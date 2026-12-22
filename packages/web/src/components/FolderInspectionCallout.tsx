@@ -1,4 +1,4 @@
-import type { ProjectCheck } from '@relay-v3/contract';
+import type { ProjectCheck, RpcOutput } from '@relay-v3/contract';
 import { useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -9,11 +9,14 @@ const INSPECT_DELAY_MS = 300;
 /** Checks named in the summary before the rest fold into "+k more", so a monorepo never floods the callout. */
 const SHOWN_CHECKS = 3;
 
+/** What `global.projects.browse` says of a repository. */
+export type RepositoryInspection = NonNullable<RpcOutput<'global.projects.browse'>['inspection']>;
+
 // `path` is the server's resolved absolute path (`~` expanded): `global.projects.add` accepts only absolute paths.
 export type FolderInspection =
   | { readonly status: 'idle' }
   | { readonly status: 'checking' }
-  | { readonly status: 'found'; readonly path: string; readonly name: string; readonly branch: string | null; readonly checks: readonly ProjectCheck[] }
+  | ({ readonly status: 'found' } & RepositoryInspection)
   | { readonly status: 'error'; readonly message: string };
 
 /** What `global.projects.browse` finds at `path`, asked 300 ms after the owner stops typing; idle while `active` is false. */
@@ -29,7 +32,7 @@ export function useFolderInspection(path: string, active: boolean): FolderInspec
       socket.call('global.projects.browse', { op: 'inspect', path: trimmed }).then(
         ({ inspection }) => {
           if (!current) return;
-          setResult(inspection === undefined ? { status: 'error', message: `No git repository at ${trimmed}.` } : { status: 'found', path: inspection.path, name: inspection.name, branch: inspection.branch, checks: inspection.detectedChecks });
+          setResult(inspection === undefined ? { status: 'error', message: `No git repository at ${trimmed}.` } : { status: 'found', ...inspection });
         },
         (error: unknown) => current && setResult({ status: 'error', message: messageOf(error) }),
       );
@@ -59,5 +62,5 @@ function formatDetectedChecks(checks: readonly ProjectCheck[]): string {
 export function FolderInspectionCallout({ inspection }: { readonly inspection: FolderInspection }) {
   if (inspection.status === 'error') return <Text variant="small" className="text-destructive">{inspection.message}</Text>;
   if (inspection.status !== 'found') return null;
-  return <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · ${formatDetectedChecks(inspection.checks)}`} />;
+  return <Callout tone="neutral" icon="circle-check" title={`Found ${inspection.name}`} description={`Branch ${inspection.branch ?? 'unknown'} · ${formatDetectedChecks(inspection.detectedChecks)}`} />;
 }

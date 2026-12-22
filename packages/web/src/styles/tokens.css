@@ -329,10 +329,12 @@
 @media (max-width: 767.98px) {
   .motion-sheet[data-state='open'][data-side='right'] { animation-name: sheet-in-bottom; }
   .motion-sheet[data-state='closed'][data-side='right'] { animation-name: sheet-out-bottom; }
+  .motion-modal[data-state='open'][data-size='dialog'],
   .motion-modal[data-state='open'][data-size^='settings'] {
     animation-name: sheet-in-bottom;
     animation-timing-function: var(--ease-drawer-open);
   }
+  .motion-modal[data-state='closed'][data-size='dialog'],
   .motion-modal[data-state='closed'][data-size^='settings'] {
     animation-name: sheet-out-bottom;
     animation-timing-function: var(--ease-drawer-close);

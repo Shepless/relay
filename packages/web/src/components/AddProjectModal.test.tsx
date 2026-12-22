@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { navigate } from '../layouts/nav';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { BELOW_MD } from '../ui/use-media-query';
 import { AddProjectModal } from './AddProjectModal';
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const button = (label: string) => {
@@ -22,19 +23,58 @@ const type = (input: HTMLInputElement, text: string) =>
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-const radios = () => Array.from(document.querySelectorAll('[aria-label="Source"] [role="radio"]')).map((each) => `${each.textContent}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
-const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
-afterEach(() => { vi.useRealTimers(); unmountPages(); window.location.hash = ''; });
-const open = () => {
-  window.location.hash = '#/home?add=1';
-  return renderOnWire(<AddProjectModal />);
+const radio = (label: string) => {
+  const found = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((each) => each.textContent?.includes(label));
+  if (found === undefined) throw new Error(`no radio ${label}`);
+  return found;
 };
-test('it opens only at ?add=1, offers a folder, a clone or a new repository, and closing replaces the query away', () => {
+const choose = (label: string) => act(() => radio(label).click());
+const checked = (label: string) => radio(label).getAttribute('aria-checked') === 'true';
+const toggle = (label: string) => {
+  const found = dialog()?.querySelector<HTMLElement>(`[role="switch"][aria-label^="${label}"]`)
+    ?? Array.from(dialog()?.querySelectorAll('label') ?? []).find((each) => each.textContent?.startsWith(label))?.querySelector<HTMLElement>('[role="checkbox"]');
+  if (!found) throw new Error(`no toggle ${label}`);
+  return found;
+};
+const heading = () => dialog()?.querySelector('h3')?.textContent;
+const progress = () => dialog()?.textContent?.match(/\d of \d/)?.[0];
+const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
+const HOST = { version: '3.0.0', updateAvailable: null, projectsDir: '/home/me/dev' };
+const inspection = (over: object = {}) => ({
+  path: '/home/me/dev/shop', name: 'shop', branch: 'main', checkCommand: 'npm test', detectedChecks: [{ cwd: '.', command: 'npm test' }],
+  branches: ['main', 'dev'], envFiles: ['.env.local'], aiDocFiles: ['CLAUDE.md'], legacyRelay: null, ...over,
+});
+const inspected = (over: object = {}) => ({ path: '/home/me/dev/shop', entries: [], inspection: inspection(over) });
+type Wire = ReturnType<typeof renderOnWire>;
+const settle = () => act(async () => void vi.advanceTimersByTime(300));
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); unmountPages(); window.location.hash = ''; });
+// Radix's Checkbox and Switch measure themselves inside a form, which jsdom cannot.
+beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
+const open = async () => {
+  window.location.hash = '#/home?add=1';
+  const wire = renderOnWire(<AddProjectModal />);
+  await wire.show('host', HOST);
+  return wire;
+};
+/** Walks to Step 3 of the local folder path, typed with `~/`. */
+const review = async (wire: Wire, over: object = {}) => {
+  vi.useFakeTimers();
+  click('Continue');
+  type(field('Folder'), '~/dev/shop');
+  await settle();
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'inspect', path: '~/dev/shop' });
+  await wire.answer('global.projects.browse', inspected(over));
+  click('Continue');
+};
+
+test('it opens only at ?add=1 on the starting choice, and Cancel replaces the query away', () => {
   window.location.hash = '#/home';
   const wire = renderOnWire(<AddProjectModal />);
   expect(dialog()).toBeNull();
   act(() => navigate('#/home?add=1'));
-  expect(radios()).toEqual(['Existing folder*', 'Clone URL', 'New repository']);
+  expect(dialog()?.querySelector('[role="radiogroup"]')).not.toBeNull();
+  expect(checked('Existing project')).toBe(true);
+  expect(progress()).toBe('1 of 3');
   const before = window.history.length;
   click('Cancel');
   expect(dialog()).toBeNull();
@@ -42,130 +82,144 @@ test('it opens only at ?add=1, offers a folder, a clone or a new repository, and
   expect(window.history.length).toBe(before);
   expect(wire.calls('global.projects.add')).toEqual([]);
 });
-test('an existing folder is added by its typed path and opens its Lead chat, without leaving ?add=1 behind', async () => {
-  const wire = open();
-  expect(button('Add project').disabled).toBe(true);
-  type(field('Folder'), ' /work/argus ');
-  act(() => button('Add project').click());
-  expect(wire.calls('global.projects.add')).toEqual([{ op: 'folder', path: '/work/argus' }]);
-  expect(button('Adding…').disabled).toBe(true);
-  await wire.answer('global.projects.add', { projectId: 'p9', said: 'Added argus' });
-  expect(window.location.hash).toBe('#/p/p9/lead');
-  expect(dialog()).toBeNull();
+
+test('Start blank finishes in two steps: it previews the folder, inits it and opens Lead chat', async () => {
+  const wire = await open();
+  choose('Start blank');
+  expect(progress()).toBe('1 of 2');
+  click('Continue');
+  expect(progress()).toBe('2 of 2');
+  expect(document.activeElement?.textContent).toBe('Name your project');
+  expect(button('Create & open Lead').disabled).toBe(true);
+  type(field('Project name'), 'a/b');
+  expect(button('Create & open Lead').disabled).toBe(true);
+  type(field('Project name'), 'notes');
+  expect(dialog()?.querySelector('[role="status"]')?.textContent).toBe('Creates/home/me/dev/notes');
+  type(field('Initial branch (optional)'), 'trunk');
+  click('Create & open Lead');
+  expect(wire.calls('global.projects.add')).toEqual([{ op: 'init', path: '/home/me/dev/notes', branch: 'trunk' }]);
+  await wire.answer('global.projects.add', { projectId: 'p1', said: null });
+  expect(window.location.hash).toBe('#/p/p1/lead');
 });
-test('an existing folder is inspected once typed, showing its repository and detected checks without changing what is added', async () => {
-  vi.useFakeTimers();
-  const wire = open();
-  type(field('Folder'), '/work/argus');
-  expect(wire.calls('global.projects.browse')).toEqual([]);
-  await act(async () => void vi.advanceTimersByTime(300));
-  expect(wire.calls('global.projects.browse')).toEqual([{ op: 'inspect', path: '/work/argus' }]);
-  await wire.answer('global.projects.browse', { path: '/work/argus', entries: [], inspection: { path: '/work/argus', name: 'argus', branch: 'main', checkCommand: null, detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null } });
-  click('Add project');
-  expect(wire.calls('global.projects.add')).toEqual([{ op: 'folder', path: '/work/argus' }]);
+
+test('Browse picks the parent folder of a blank project, walking into repositories too', async () => {
+  const wire = await open();
+  choose('Start blank');
+  click('Continue');
+  click('Browse');
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'list', path: '/home/me/dev' });
+  await wire.answer('global.projects.browse', { path: '/home/me/dev', entries: [{ name: 'mono', isDir: true, isGitRepo: true }] });
+  click('Open mono');
+  await wire.answer('global.projects.browse', { path: '/home/me/dev/mono', entries: [] });
+  click('Use this folder');
+  expect(field('Parent folder').value).toBe('/home/me/dev/mono');
 });
-test('a folder that is not a repository is said under the field, and leaving the Existing folder tab inspects nothing', async () => {
+
+test('a folder that is not a repository is said under the field and cannot be continued', async () => {
+  const wire = await open();
   vi.useFakeTimers();
-  const wire = open();
+  click('Continue');
+  expect(button('Continue').disabled).toBe(true);
   type(field('Folder'), '/work/plain');
-  await act(async () => void vi.advanceTimersByTime(300));
+  await settle();
   await wire.answer('global.projects.browse', { path: '/work/plain', entries: [] });
-  expect(dialog()?.textContent).toContain('No git repository at /work/plain.');
-  click('Clone URL');
-  expect(dialog()?.textContent).not.toContain('No git repository');
+  expect(alert()).toContain('No git repository at /work/plain.');
+  expect(button('Continue').disabled).toBe(true);
+  click('start blank');
+  expect(heading()).toBe('Name your project');
 });
-test('a duplicate or a bad folder is said inside the dialog, which stays open to try again', async () => {
-  const wire = open();
-  type(field('Folder'), '/work/argus');
-  click('Add project');
-  await wire.fail('global.projects.add', '/work/argus is already a project (argus)');
-  expect(alert()).toContain('already a project');
+
+test('a clean repository is reviewed with its defaults, and the chosen setup is what gets added', async () => {
+  const wire = await open();
+  await review(wire);
+  expect(progress()).toBe('3 of 3');
+  expect(document.activeElement?.textContent).toBe('Review shop');
+  expect(toggle('Copy gitignored .env files').getAttribute('aria-checked')).toBe('true');
+  expect(toggle('Architecture map').getAttribute('aria-checked')).toBe('false');
+  expect(toggle('Import CLAUDE.md').getAttribute('aria-checked')).toBe('true');
+  expect(toggle('Start Lead').getAttribute('aria-checked')).toBe('false');
   expect(button('Add project').disabled).toBe(false);
-  expect(window.location.hash).toBe('#/home?add=1');
-  click('Add project');
-  await wire.answer('global.projects.add', { projectId: null, said: 'Not a repository' });
-  expect(alert()).toBe('Not a repository');
+  act(() => toggle('Start Lead').click());
+  expect(button('Add & start onboarding').disabled).toBe(false);
+  act(() => toggle('Architecture map').click());
+  click('Add & start onboarding');
+  expect(wire.calls('global.projects.add')).toEqual([{
+    op: 'folder',
+    path: '/home/me/dev/shop',
+    setup: { targetBranch: 'main', checks: [{ cwd: '.', command: 'npm test' }], copyEnvFiles: true, importAiDoc: 'CLAUDE.md', enableArchitecture: true, startOnboarding: true },
+  }]);
+  await wire.fail('global.projects.add', '/home/me/dev/shop is already a project (shop)');
+  expect(alert()).toContain('already a project');
+  click('Add & start onboarding');
+  await wire.answer('global.projects.add', { projectId: 'p2', said: null });
+  expect(window.location.hash).toBe('#/p/p2/lead');
 });
-test('a new repository joins its parent folder and name into one path to init', async () => {
-  const wire = open();
-  click('New repository');
-  expect(radios()).toEqual(['Existing folder', 'Clone URL', 'New repository*']);
-  type(field('Parent folder'), '/work/');
-  type(field('Repository name'), 'a/b');
-  expect(button('Add project').disabled).toBe(true);
-  type(field('Repository name'), 'fresh');
+
+test('a legacy .relay repository defaults to modernizing with onboarding; keeping it drops the onboarding and the rules import', async () => {
+  const wire = await open();
+  await review(wire, { envFiles: [], legacyRelay: { rulesFile: true, releaseFile: true, knowledgeCount: 6, files: [] } });
+  expect(dialog()?.textContent).toContain('It holds rules.md, 6 knowledge docs, release.json.');
+  expect(checked('Modernize & migrate with Lead')).toBe(true);
+  expect(button('Add & start onboarding').disabled).toBe(false);
+  choose('Ignore .relay/ for now');
+  expect(button('Add project').disabled).toBe(false);
+  choose('Keep legacy rules');
+  expect((toggle('Import CLAUDE.md') as HTMLButtonElement).disabled).toBe(true);
   click('Add project');
-  expect(wire.calls('global.projects.add')).toEqual([{ op: 'init', path: '/work/fresh' }]);
-  await wire.answer('global.projects.add', { projectId: 'p10', said: null });
-  expect(window.location.hash).toBe('#/p/p10/lead');
+  expect(wire.calls('global.projects.add')).toEqual([{
+    op: 'folder',
+    path: '/home/me/dev/shop',
+    setup: { targetBranch: 'main', checks: [{ cwd: '.', command: 'npm test' }], copyEnvFiles: false, legacyRelayMode: 'keep', enableArchitecture: false, startOnboarding: false },
+  }]);
 });
-test('Clone URL derives the folder from the URL under the host\'s projects folder, sends the optional branch, shows cloning, and opens Lead chat', async () => {
-  const wire = open();
-  await wire.show('host', { version: '3.0.0', updateAvailable: null, projectsDir: '/home/relay/Development' });
-  click('Clone URL');
-  expect(button('Clone & add').disabled).toBe(true);
-  type(field('Repository URL'), 'git@github.com:acme/billing-api.git');
-  expect(field('Destination').value).toBe('billing-api');
-  type(field('Branch (optional)'), 'develop');
-  await act(async () => button('Clone & add').click());
-  expect(wire.calls('global.projects.add')).toEqual([{ op: 'clone', url: 'git@github.com:acme/billing-api.git', folder: 'billing-api', branch: 'develop' }]);
+
+test('Clone & inspect retries a failure, reviews the clone, adds it as a folder, and Back discards it', async () => {
+  const wire = await open();
+  click('Continue');
+  choose('Clone URL');
+  expect(button('Clone & inspect').disabled).toBe(true);
+  type(field('Repository URL'), 'git@github.com:acme/shop.git');
+  expect(field('Destination').value).toBe('shop');
+  click('Clone & inspect');
   expect(button('Cloning…').disabled).toBe(true);
-  expect(button('Existing folder').disabled).toBe(true);
-  await wire.answer('global.projects.add', { projectId: 'p11', said: null });
-  expect(window.location.hash).toBe('#/p/p11/lead');
-});
-test('a clone folder edit wins over the derived one, and no branch is sent when blank; a failure offers Try again in the open dialog', async () => {
-  const wire = open();
-  await wire.show('host', { version: '3.0.0', updateAvailable: null, projectsDir: '/srv/p' });
-  click('Clone URL');
-  type(field('Repository URL'), 'https://github.com/acme/billing-api/');
-  type(field('Destination'), 'billing');
-  click('Clone & add');
-  expect(wire.calls('global.projects.add')).toEqual([{ op: 'clone', url: 'https://github.com/acme/billing-api/', folder: 'billing' }]);
-  await wire.fail('global.projects.add', 'Authentication failed');
+  expect(radio('Local folder').disabled).toBe(true);
+  await wire.fail('global.projects.browse', 'Authentication failed');
   expect(alert()).toContain('Authentication failed');
-  type(field('Destination'), 'a/b');
-  expect(button('Try again').disabled).toBe(true);
-  type(field('Destination'), 'billing');
   click('Try again');
-  expect(wire.calls('global.projects.add')).toHaveLength(2);
-  expect(alert()).toBeUndefined();
-  await wire.answer('global.projects.add', { projectId: 'p12', said: null });
-  expect(window.location.hash).toBe('#/p/p12/lead');
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'clone', url: 'git@github.com:acme/shop.git', folder: 'shop' });
+  await wire.answer('global.projects.browse', inspected());
+  expect(heading()).toBe('Review shop');
+  click('Back');
+  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'discardClone', path: '/home/me/dev/shop' });
+  click('Clone & inspect');
+  await wire.answer('global.projects.browse', inspected());
+  click('Add project');
+  expect(wire.calls('global.projects.add')).toMatchObject([{ op: 'folder', path: '/home/me/dev/shop' }]);
 });
-test('Browse opens at the projects folder, never "/", and a new repository may make its folder on the way', async () => {
-  const wire = open();
-  click('New repository');
-  click('Browse');
-  expect(wire.calls('global.projects.browse')).toEqual([{ op: 'list', path: '~' }]);
-  await wire.answer('global.projects.browse', { path: '/home/me', entries: [] });
-  click('New folder');
-  type(document.querySelector<HTMLInputElement>('input[aria-label="New folder name"]') as HTMLInputElement, 'src');
-  click('Create folder');
-  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'mkdir', path: '/home/me/src' });
-  await wire.answer('global.projects.browse', { path: '/home/me/src', entries: [] });
-  await wire.answer('global.projects.browse', { path: '/home/me/src', entries: [] });
-  click('Use this folder');
-  expect(field('Parent folder').value).toBe('/home/me/src');
+
+test('closing discards a finished clone, and one still running is discarded when it lands', async () => {
+  const wire = await open();
+  const start = () => {
+    click('Continue');
+    choose('Clone URL');
+    type(field('Repository URL'), 'https://github.com/acme/shop');
+    click('Clone & inspect');
+  };
+  const discards = () => wire.calls('global.projects.browse').filter((call) => (call as { op: string }).op === 'discardClone');
+  start();
+  await wire.answer('global.projects.browse', inspected());
+  click('Close');
+  expect(discards()).toHaveLength(1);
+  act(() => navigate('#/home?add=1'));
+  start();
+  click('Close');
+  await wire.answer('global.projects.browse', inspected());
+  expect(discards()).toHaveLength(2);
 });
-test('an existing folder is browsed from where it is typed, with no way to make a folder', async () => {
-  const wire = open();
-  type(field('Folder'), '/work');
-  click('Browse');
-  expect(wire.calls('global.projects.browse')).toEqual([{ op: 'list', path: '/work' }]);
-  await wire.answer('global.projects.browse', { path: '/work', entries: [{ name: 'argus', isDir: true }] });
-  click('argus');
-  await wire.answer('global.projects.browse', { path: '/work/argus', entries: [] });
-  click('Use this folder');
-  expect(field('Folder').value).toBe('/work/argus');
-});
-test('a folder that cannot be listed is said, and the picker can still climb out of it', async () => {
-  const wire = open();
-  type(field('Folder'), '/nowhere');
-  click('Browse');
-  await wire.fail('global.projects.browse', 'ENOENT: no such directory');
-  expect(alert()).toContain('ENOENT');
-  click('Go up one folder');
-  expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'list', path: '/' });
-  expect(alert()).toBeUndefined();
+
+test('on a phone the dialog is a draggable sheet whose actions stay outside the scrolling body', async () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === BELOW_MD, addEventListener() {}, removeEventListener() {} }));
+  await open();
+  expect(dialog()?.querySelector('[data-slot="sheet-head"]')).not.toBeNull();
+  expect(dialog()?.querySelector('footer')?.contains(button('Continue'))).toBe(true);
 });

@@ -7,7 +7,8 @@ import { useSheetSwipe } from './sheet';
 import { BELOW_MD, useMediaQuery } from './use-media-query';
 
 /**
- * `full` fills the viewport (file, HTML and image previews); `dialog` is a centred window card for forms and confirmations;
+ * `full` fills the viewport (file, HTML and image previews); `dialog` is a centred window card for forms and confirmations
+ * (a draggable rounded-top bottom sheet below `md`);
  * `settings` and `settings-wide` are System settings' window card, centred on the available workspace from `md` up
  * (and a 94dvh rounded-top draggable bottom sheet below it).
  */
@@ -18,7 +19,7 @@ const SETTINGS_CARD =
 
 const CONTENT: Readonly<Record<ModalSize, string>> = {
   full: 'inset-0 bg-background',
-  dialog: 'inset-4 m-auto h-fit max-h-[85dvh] w-[calc(100vw-2rem)] max-w-lg overflow-hidden rounded-lg border border-raised-edge bg-background shadow-window',
+  dialog: 'inset-4 m-auto h-fit max-h-[85dvh] w-[calc(100vw-2rem)] max-w-lg overflow-hidden rounded-lg border border-raised-edge bg-background shadow-window max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:m-0 max-md:max-h-[94dvh] max-md:w-full max-md:max-w-none max-md:rounded-b-none max-md:border-b-0 max-md:pb-[env(safe-area-inset-bottom)]',
   settings: `${SETTINGS_CARD} md:max-w-[55rem]`,
   'settings-wide': `${SETTINGS_CARD} md:max-w-[77.5rem]`,
 };
@@ -45,6 +46,8 @@ type ModalProps = ModalHeading & {
   readonly onOpenChange: (open: boolean) => void;
   readonly children: ReactNode;
   readonly size?: ModalSize;
+  /** A bar held below the scrolling body (`dialog`), for the actions that must stay reachable. */
+  readonly footer?: ReactNode;
   readonly onPointerDownOutside?: ComponentProps<typeof DialogPrimitive.Content>['onPointerDownOutside'];
   readonly onCloseAutoFocus?: ComponentProps<typeof DialogPrimitive.Content>['onCloseAutoFocus'];
 };
@@ -65,13 +68,15 @@ function StandardHeader({ title, description, actions }: { readonly title: strin
 
 /**
  * A modal window: a compact header (title, a screen-reader description, the caller's controls and Close) over a body that
- * fills the rest. Esc or Close dismisses it; `full` fades with `motion-fade`, while cards use `motion-modal` (and
- * settings cards become a draggable 94dvh bottom sheet below `md`).
+ * fills the rest. Esc or Close dismisses it; `full` fades with `motion-fade`, while cards use `motion-modal` (and,
+ * below `md`, dialogs and settings cards become draggable bottom sheets).
  */
-export function Modal({ open, onOpenChange, children, size = 'full', onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
+export function Modal({ open, onOpenChange, children, size = 'full', footer, onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
   const isSettings = size === 'settings' || size === 'settings-wide';
+  const isDialog = size === 'dialog';
   const phone = useMediaQuery(BELOW_MD);
-  const { contentRef, dragProps } = useSheetSwipe(isSettings && phone ? 'bottom' : null, onOpenChange);
+  const { contentRef, dragProps } = useSheetSwipe((isSettings || isDialog) && phone ? 'bottom' : null, onOpenChange);
+  const head = heading.header === undefined ? <StandardHeader title={heading.title} description={heading.description} actions={heading.actions} /> : heading.header;
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
@@ -95,8 +100,14 @@ export function Modal({ open, onOpenChange, children, size = 'full', onPointerDo
             CONTENT[size],
           )}
         >
-          {heading.header === undefined ? <StandardHeader title={heading.title} description={heading.description} actions={heading.actions} /> : heading.header}
-          <div className={cn('flex min-h-0 flex-1 flex-col', size === 'dialog' && 'overflow-y-auto')}>{children}</div>
+          {isDialog ? (
+            <div data-slot="sheet-head" className="flex shrink-0 touch-pan-y flex-col">
+              <span aria-hidden className="mx-auto mt-2 h-1 w-9 rounded-full bg-selected md:hidden" />
+              {head}
+            </div>
+          ) : head}
+          <div className={cn('flex min-h-0 flex-1 flex-col', isDialog && 'overflow-y-auto overscroll-contain')}>{children}</div>
+          {footer === undefined ? null : <footer className="flex shrink-0 items-center gap-2 border-t border-hairline px-4 py-3 max-md:pb-5 md:justify-end">{footer}</footer>}
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
