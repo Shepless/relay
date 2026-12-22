@@ -5,7 +5,7 @@ import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { ProjectOnboardingCard, useProjectOnboarding } from './ProjectOnboardingCard';
 
 const readiness = (over: object = {}) => ({
-  branch: 'main', checksCount: 2, worktreeEnv: true, livingDocsCount: 0, legacyRelay: null, pending: true, mode: 'paused', dismissedAt: null, ...over,
+  branch: 'main', checksCount: 2, worktreeEnv: true, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null, ...over,
 });
 const LEGACY = { rulesFile: true, releaseFile: true, knowledgeCount: 6, files: [] };
 
@@ -47,10 +47,20 @@ test('a fresh repository shows what is ready, says why a start failed, and a ret
 test('a legacy .relay/ repository is flagged and briefed as a migration', async () => {
   const deliver = vi.fn<(prompt: string) => Promise<void>>().mockResolvedValue();
   const wire = renderOnWire(<Harness deliver={deliver} />);
-  await wire.answer('project.onboarding', readiness({ legacyRelay: LEGACY }));
+  await wire.answer('project.onboarding', readiness({ legacyRelay: LEGACY, migrationPending: true }));
   expect(text()).toContain('Legacy .relay/needs review');
   await press('Start onboarding with Lead');
   expect(deliver.mock.lastCall?.[0]).toMatch(/Migrate .*\.relay\/[\s\S]*rules\.md[\s\S]*House Rules[\s\S]*Living Docs[\s\S]*slice that removes \.relay\//);
+});
+
+test('a .relay/ folder the owner chose to ignore gets no legacy row and the fresh-repository brief', async () => {
+  const deliver = vi.fn<(prompt: string) => Promise<void>>().mockResolvedValue();
+  const wire = renderOnWire(<Harness deliver={deliver} />);
+  await wire.answer('project.onboarding', readiness({ legacyRelay: LEGACY }));
+  expect(text()).not.toContain('.relay/');
+  await press('Start onboarding with Lead');
+  expect(deliver.mock.lastCall?.[0]).toContain('Onboard this repository');
+  expect(deliver.mock.lastCall?.[0]).not.toContain('.relay/');
 });
 
 test('Dismiss is persisted and the card goes once the project says so', async () => {

@@ -1569,12 +1569,15 @@ test('interactive card drafts (multi-step ApprovalCard, PlaybookRunCard gate not
   expect(feedText()).toContain('Answered· 2 questions');
 });
 
-test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, then completes it and drops the card', async () => {
+test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, after a failed read is retried, then completes it and drops the card', async () => {
   act(() => navigate(projectHref('p-a', 'lead', { onboard: '1' }), { replace: true }));
   const screen = renderLeadChat();
   const { root, sent, callOf, answer } = screen;
   await openChat(screen, true);
-  await answer('project.onboarding', { branch: 'main', checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, pending: true, mode: 'paused', dismissedAt: null });
+  await act(async () => void screen.say({ type: 'rpc.error', callId: callOf('project.onboarding')?.callId, error: { code: 'failed', message: 'The project is starting.' } }));
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('The project is starting.');
+  await act(async () => textButton('Try again').click());
+  await answer('project.onboarding', { branch: 'main', checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null });
   expect(window.location.hash).toBe('#/p/p-a/lead');
   expect(callOf('chat.send')?.call?.input).toMatchObject({ kind: 'message', sessionId: CHAT, text: expect.stringContaining('Onboard this repository') });
   expect(textButton('Starting…').disabled).toBe(true);

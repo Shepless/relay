@@ -31,10 +31,10 @@ export function onboardingHandlers(conn: SqlConnection, repoDir: string | undefi
     const checksCount = readProjectChecks(conn).length;
     const livingDocsCount = docs?.files.length ?? 0;
     // a folder the owner chose to ignore waits for nothing
-    const migrationWaiting = legacy !== null && mode === 'paused' && state.legacyChoice !== 'ignore';
+    const migrationPending = legacy !== null && mode === 'paused' && state.legacyChoice !== 'ignore';
     return {
-      branch, checksCount, worktreeEnv: copiesEnv(conn), livingDocsCount, legacyRelay: inventory(legacy), mode, dismissedAt: state.dismissedAt,
-      pending: state.dismissedAt === null && state.completedAt === null && (migrationWaiting || checksCount === 0 || livingDocsCount === 0),
+      branch, checksCount, worktreeEnv: copiesEnv(conn), livingDocsCount, legacyRelay: inventory(legacy), migrationPending, mode, dismissedAt: state.dismissedAt,
+      pending: state.dismissedAt === null && state.completedAt === null && (migrationPending || checksCount === 0 || livingDocsCount === 0),
     };
   };
   const change = (input: Exclude<RpcInput<'project.onboarding'>, { op: 'get' }>): void => {

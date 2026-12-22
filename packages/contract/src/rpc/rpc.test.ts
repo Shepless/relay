@@ -413,7 +413,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     input: { op: 'setLegacyMode', mode: 'keep' },
     output: {
       branch: 'main', checksCount: 1, worktreeEnv: true, livingDocsCount: 0, legacyRelay: { rulesFile: true, releaseFile: false, knowledgeCount: 0, files: ['rules.md'] },
-      pending: true, mode: 'keep', dismissedAt: null,
+      migrationPending: false, pending: true, mode: 'keep', dismissedAt: null,
     },
     bad: { op: 'setLegacyMode', mode: 'auto' },
     badPath: '$.mode',

@@ -10,12 +10,9 @@ import { Icon } from './relay/Icon';
 
 type Readiness = RpcOutput<'project.onboarding'>;
 
-/** `.relay/` files Relay is not reading and nobody has migrated. */
-const needsMigration = ({ legacyRelay, mode }: Readiness): boolean => legacyRelay !== null && mode === 'paused';
-
 /** What Lead is asked to do, for a fresh repository or one with a legacy `.relay/` folder. */
 function onboardingPrompt(readiness: Readiness): string {
-  if (!needsMigration(readiness)) {
+  if (!readiness.migrationPending) {
     return [
       'Onboard this repository into Relay.',
       '1. Audit the code: structure and stack, how it builds and tests, and how to preview it. Compare that with the saved checks and preview setup, and tell me what is missing or wrong.',
@@ -32,6 +29,32 @@ function onboardingPrompt(readiness: Readiness): string {
   ].join('\n');
 }
 
+/** The project's readiness, read each time the chat is empty; `unread` says why the last read failed, until `retry`. */
+function useReadiness(projectId: string, empty: boolean) {
+  const socket = useTransport();
+  const [readiness, setReadiness] = useState<Readiness | null>(null);
+  const [unread, setUnread] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!empty) return undefined;
+    let live = true;
+    setUnread(null);
+    socket.call('project.onboarding', { op: 'get' }, projectId).then(
+      (read) => live && setReadiness(read),
+      (error: unknown) => live && setUnread(messageOf(error)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [socket, projectId, empty, attempt]);
+  return { readiness, setReadiness, unread, retry: () => setAttempt((count) => count + 1) };
+}
+
+function useProjectName(projectId: string): string {
+  const project = useLastReady(useView({ name: 'projects' }))?.projects.find((each) => each.projectId === projectId);
+  return project?.summary.title || project?.path?.split('/').pop() || 'this project';
+}
+
 /**
  * The card's state for a project: read while the chat is empty, started by the button (or once by itself on arriving
  * with `?onboard=1`), and gone once started or dismissed. `deliver` sends the prompt as the owner's message.
@@ -40,23 +63,11 @@ export function useProjectOnboarding(projectId: string, empty: boolean, deliver:
   const socket = useTransport();
   const location = useLocation();
   const asked = location.kind === 'project' && location.params.get('onboard') === '1';
-  const project = useLastReady(useView({ name: 'projects' }))?.projects.find((each) => each.projectId === projectId);
-  const [readiness, setReadiness] = useState<Readiness | null>(null);
+  const name = useProjectName(projectId);
+  const { readiness, setReadiness, unread, retry } = useReadiness(projectId, empty);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<{ readonly title: string; readonly message: string } | null>(null);
   const busy = useRef(false);
-
-  useEffect(() => {
-    if (!empty) return undefined;
-    let live = true;
-    socket.call('project.onboarding', { op: 'get' }, projectId).then(
-      (read) => live && setReadiness(read),
-      (error: unknown) => live && fail(error),
-    );
-    return () => {
-      live = false;
-    };
-  }, [socket, projectId, empty, fail]);
 
   const start = async () => {
     if (busy.current || readiness === null) return;
@@ -89,9 +100,19 @@ export function useProjectOnboarding(projectId: string, empty: boolean, deliver:
     if (readiness.pending) void start();
   }, [asked, empty, readiness]);
 
+  if (empty && unread !== null) return { readiness: null, unread, retry };
   // a first send opens the chat, which reads as not empty until it has caught up: the card stays through that
   if (readiness?.pending !== true || !(empty || starting)) return null;
-  return { name: project?.summary.title || project?.path?.split('/').pop() || 'this project', readiness, starting, failure, start: () => void start(), dismiss };
+  return { name, readiness, starting, failure, start: () => void start(), dismiss };
+}
+
+function Failure({ title, message }: { readonly title: string; readonly message: string }) {
+  return (
+    <p role="alert" className="m-0 flex gap-2 text-[13px] text-destructive">
+      <Icon name="circle-alert" size={14} className="mt-0.5" />
+      <span className="min-w-0 wrap-anywhere">{title} <span className="text-muted-foreground">{message}</span></span>
+    </p>
+  );
 }
 
 function Fact({ done, label, value, className }: { readonly done: boolean; readonly label: ReactNode; readonly value: string; readonly className?: string }) {
@@ -112,7 +133,7 @@ function ReadinessStrip({ readiness }: { readonly readiness: Readiness }) {
       <Fact done={checksCount > 0} label="Checks" value={checksCount > 0 ? `${checksCount} saved` : 'none yet'} />
       <Fact done={worktreeEnv} label={<>Worktree <code>.env</code></>} value={worktreeEnv ? 'on' : 'off'} />
       <Fact done={livingDocsCount > 0} label="Living Docs" value={livingDocsCount > 0 ? `${livingDocsCount} saved` : 'none yet'} />
-      {needsMigration(readiness) && (
+      {readiness.migrationPending && (
         <li className="col-span-full flex items-center gap-1.5 whitespace-nowrap">
           <Icon name="triangle-alert" size={14} className="text-warning" />
           <span className="text-muted-foreground">Legacy <code>.relay/</code></span>
@@ -123,25 +144,30 @@ function ReadinessStrip({ readiness }: { readonly readiness: Readiness }) {
   );
 }
 
-/** Nothing at all while there is nothing to onboard. */
+const CARD = 'mx-auto mb-2.5 flex w-full flex-col gap-3 rounded-lg border border-hairline bg-card px-4 py-3.5 [max-inline-size:41rem]';
+
+/** Nothing at all while there is nothing to onboard; a way to retry when that could not be read. */
 export function ProjectOnboardingCard({ card }: { readonly card: ReturnType<typeof useProjectOnboarding> }) {
   if (card === null) return null;
+  if (card.readiness === null) {
+    return (
+      <section aria-label="Project setup" className={CARD}>
+        <Failure title="Could not read this project's setup." message={card.unread} />
+        <div className="flex"><Button className="max-md:h-11 max-md:flex-1" onClick={card.retry}>Try again</Button></div>
+      </section>
+    );
+  }
   const { name, readiness, starting, failure, start, dismiss } = card;
   return (
-    <section aria-labelledby="project-onboarding" aria-busy={starting} className="mx-auto mb-2.5 flex w-full flex-col gap-3 rounded-lg border border-hairline bg-card px-4 py-3.5 [max-inline-size:41rem]">
+    <section aria-labelledby="project-onboarding" aria-busy={starting} className={CARD}>
       <div className="min-w-0">
         <h2 id="project-onboarding" className="m-0 text-sm font-semibold wrap-anywhere">Finish setting up {name}</h2>
         <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">
-          {needsMigration(readiness) ? <>Lead reviews <code>.relay/</code>, drafts House rules and Living Docs, and proposes a slice that removes the old folder.</> : 'Lead reads the code and drafts Living Docs.'}
+          {readiness.migrationPending ? <>Lead reviews <code>.relay/</code>, drafts House rules and Living Docs, and proposes a slice that removes the old folder.</> : 'Lead reads the code and drafts Living Docs.'}
         </p>
       </div>
       <ReadinessStrip readiness={readiness} />
-      {failure !== null && (
-        <p role="alert" className="m-0 flex gap-2 text-[13px] text-destructive">
-          <Icon name="circle-alert" size={14} className="mt-0.5" />
-          <span className="min-w-0 wrap-anywhere">{failure.title} <span className="text-muted-foreground">{failure.message}</span></span>
-        </p>
-      )}
+      {failure !== null && <Failure {...failure} />}
       <div className="flex gap-2">
         <Button variant="primary" className="max-md:h-11 max-md:flex-1" loading={starting} onClick={start}>
           {starting ? 'Starting…' : failure === null ? 'Start onboarding with Lead' : 'Try again'}

@@ -3,7 +3,7 @@ import type { EngineToServer, RpcInput, RpcOutput, DispatchId, SliceId } from '@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RoadmapStore } from '@relay-v3/storage';
+import { readOnboarding, RoadmapStore, writeOnboarding } from '@relay-v3/storage';
 import { afterEach, expect, test, vi } from 'vitest';
 import { addOrigin, fakeGitHub, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { RunCommand } from '../git/github';
@@ -285,7 +285,7 @@ test('settings procedures keep house rules, the check and release settings on pr
 
 test('project.onboarding reads live readiness, waits on a paused legacy folder, and dismisses once', async () => {
   const engine = engineOf();
-  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, mode: 'paused', pending: true, dismissedAt: null });
+  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, mode: 'paused', pending: true, dismissedAt: null });
 
   mkdirSync(join(engine.dir, '.relay', 'knowledge', 'ui'), { recursive: true });
   writeFileSync(join(engine.dir, '.relay', 'knowledge', 'ui', 'topic.md'), 'x');
@@ -293,9 +293,13 @@ test('project.onboarding reads live readiness, waits on a paused legacy folder, 
   engine.conn.db.exec(`INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', '{"copy":["apps/web/.env.local"]}', 1)`);
   await rpc(engine, 'pipeline.tests', { op: 'set', command: 'true' });
   expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({
-    checksCount: 1, worktreeEnv: true, pending: true,
+    checksCount: 1, worktreeEnv: true, migrationPending: true, pending: true,
     legacyRelay: { rulesFile: false, releaseFile: true, knowledgeCount: 1, files: ['knowledge/ui/topic.md', 'release.json'] },
   });
+
+  // A folder the owner chose to ignore is still listed, but asks for no migration; the missing Living Docs still do.
+  engine.conn.transaction(() => writeOnboarding(engine.conn, { state: { ...readOnboarding(engine.conn).state, legacyChoice: 'ignore' } }));
+  expect(await rpc(engine, 'project.onboarding', { op: 'get' })).toMatchObject({ mode: 'paused', legacyRelay: { releaseFile: true }, migrationPending: false, pending: true });
 
   expect(await rpc(engine, 'project.onboarding', { op: 'dismiss' })).toMatchObject({ pending: false, dismissedAt: expect.any(Number) });
 });

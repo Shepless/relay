@@ -32,6 +32,8 @@ export const PROJECT_PROCEDURES = {
       worktreeEnv: boolean(),
       livingDocsCount: count,
       legacyRelay: nullable(legacyRelaySchema),
+      /** `.relay/` holds files Relay does not read, and the owner did not choose to ignore them. */
+      migrationPending: boolean(),
       /** Setup is incomplete or a migration is waiting, and the card was neither dismissed nor completed. */
       pending: boolean(),
       mode: oneOf(LEGACY_RELAY_MODES),
