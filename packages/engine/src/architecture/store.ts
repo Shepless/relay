@@ -35,6 +35,8 @@ const UPDATE_REVIEW_WITH_COUNT = `UPDATE architecture_snapshots AS snapshot
 const LATEST_VERSION_BY_WINDOW = `SELECT coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) AS version ${LATEST_BY_WINDOW}`;
 const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
   WHERE window_days = ? AND coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ? RETURNING id`;
+const LATEST_REVIEW_META = `SELECT json_extract(snapshot_json, '$.review.reviewedAt') AS reviewedAt,
+  json_extract(snapshot_json, '$.review.depth') AS depth, json_extract(snapshot_json, '$.review.reviewCommitId') AS commitId ${LATEST_ANY}`;
 const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
 const ARCH_ENABLED_QUERY = 'SELECT architecture_enabled AS enabled FROM project_settings WHERE id = 1';
 const SET_ARCH_ENABLED = 'UPDATE project_settings SET architecture_enabled = ? WHERE id = 1';
@@ -124,6 +126,17 @@ export const readAutoRefresh = (conn: Pick<SqlConnection, 'prepare'>): { autoRef
   const row = conn.prepare(AUTO_REFRESH_QUERY).get() as { enabled: number; lastAt: number | null } | undefined;
   return { autoRefresh: row?.enabled === 1, lastAutoRefreshAt: row?.lastAt ?? null };
 };
+
+/** The daily Deep audit as the schedules screen shows it, or null while the map is off; reads only the review's header. */
+export function readAuditSchedule(conn: Pick<SqlConnection, 'prepare'>): RpcOutput<'triggers.list'>['architectureSchedule'] {
+  if (!isArchitectureEnabled(conn)) return null;
+  const meta = conn.prepare(LATEST_REVIEW_META).get() as { reviewedAt: number | null; depth: 'fast' | 'deep' | null; commitId: string | null } | undefined;
+  const { autoRefresh, lastAutoRefreshAt } = readAutoRefresh(conn);
+  return {
+    autoRefresh, lastAutoRefreshAt, lastReviewedAt: meta?.reviewedAt ?? null, lastDepth: meta?.depth ?? null,
+    active: autoRefresh && !!meta?.commitId,
+  };
+}
 
 const updateSettings = (conn: SqlConnection, sql: string, value: number): void => {
   conn.transaction(() => {

@@ -18,7 +18,7 @@ export const PROJECT_NAV = [
   { id: 'work', label: 'Work' },
   { id: 'releases', label: 'Releases' },
   { id: 'preview', label: 'Preview' },
-  { id: 'triggers', label: 'Triggers' },
+  { id: 'triggers', label: 'Triggers & Schedules' },
   { id: 'documents', label: 'Documents' },
   { id: 'architecture', label: 'Architecture' },
   { id: 'efficiency', label: 'Efficiency' },

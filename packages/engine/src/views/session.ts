@@ -27,7 +27,8 @@ import { previewHandlers } from './preview-handlers';
 import { projectHandlers, releasesSource, sliceSource } from './project-handlers';
 import { onboardingHandlers } from './onboarding-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
-import { baselineFailure, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
+import type { ReminderEngine } from '../pipeline/reminders';
+import { baselineFailure, scheduledWork, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
 import { workRailSource } from './work-rail';
 
 type ProjectConnection = ReturnType<typeof openProjectDatabase>;
@@ -200,8 +201,11 @@ export interface EngineSessionOptions {
    * the drain, which sends their final summary.
    */
   readonly triggers?: Triggers;
-  /** Durable chat reminders: their earliest due time is merged into `sync.triggers` so hibernated engines wake on time. */
-  readonly reminders?: { nextScheduleAt(): number | null; close(): void };
+  /**
+   * Durable chat reminders: listed and cancelled with the triggers, and their earliest due time is merged into
+   * `sync.triggers` so hibernated engines wake on time.
+   */
+  readonly reminders?: Pick<ReminderEngine, 'nextScheduleAt' | 'scheduled' | 'cancel' | 'close'>;
   /** Codebase architecture scanner & incremental AI review service; closed with the drain. */
   readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'close'>;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
@@ -284,7 +288,7 @@ export class EngineSession {
       ...git.views,
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
-      ...(triggers ? { triggers: () => triggersSource(triggers) } : {}),
+      ...(triggers ? { triggers: () => triggersSource(triggers, scheduledWork(conn, options.reminders)) } : {}),
       ...chatViews(reads),
       ...options.views,
     }, send);
@@ -315,7 +319,7 @@ export class EngineSession {
       ...git.handlers,
       ...terminalHandlers,
       ...recordsHandlers(options, this.now, onDeleted, chat),
-      ...(triggers ? triggerHandlers(triggers) : {}),
+      ...(triggers ? triggerHandlers(triggers, scheduledWork(conn, options.reminders), options.reminders) : {}),
       ...(options.architecture ? architectureHandlers(options.architecture) : {}),
       ...options.handlers,
     };

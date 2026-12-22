@@ -50,6 +50,29 @@ const trigger = object({
  */
 const body = { triggerId: optional(triggerId), name: optional(string()), workflowSlug: name, objective: name, enabled: optional(boolean()), cooldownMs: optional(count) };
 
+/** The built-in daily Architecture Deep audit, listed while the project's Architecture map is on. */
+const architectureSchedule = object({
+  autoRefresh: boolean(),
+  lastAutoRefreshAt: nullable(timestamp),
+  lastReviewedAt: nullable(timestamp),
+  lastDepth: nullable(oneOf(['fast', 'deep'])),
+  /** Whether merges can start the daily audit now: the switch is on and a first review exists. */
+  active: boolean(),
+});
+
+/** A reminder a chat scheduled (`chat_reminders`): pending while `enabled`, else fired or dropped. */
+const reminder = object({
+  reminderId: name,
+  sessionId,
+  sessionTitle: string(),
+  note: name,
+  cron: nullable(string(1)),
+  dueAt: nullable(timestamp),
+  enabled: boolean(),
+  fireCount: count,
+  lastFiredAt: nullable(timestamp),
+});
+
 const runStep = object({
   name,
   type: name,
@@ -85,8 +108,13 @@ const triggerRun = object({
  * must parse (`parseCron`) and its workflow must be a thinking workflow; a save that breaks either fails.
  */
 export const TRIGGER_PROCEDURES = {
-  /** Every trigger, oldest first, and how many of them are unread. */
-  'triggers.list': procedure(none, object({ triggers: array(trigger), unreadCount: count })),
+  /**
+   * Everything scheduled or automatic in the project: every trigger (oldest first) and how many are unread, the
+   * Architecture audit schedule (null while the map is off), and the pending then most recently finished reminders.
+   */
+  'triggers.list': procedure(none, object({
+    triggers: array(trigger), unreadCount: count, architectureSchedule: nullable(architectureSchedule), reminders: array(reminder),
+  })),
   'triggers.save': procedure(
     discriminated(
       'on',
@@ -103,4 +131,6 @@ export const TRIGGER_PROCEDURES = {
   'triggers.runs': procedure(object({ triggerId, limit: optional(number({ integer: true, min: 1, max: TRIGGER_RUNS_MAX })) }), object({ runs: array(triggerRun) })),
   /** Marks a trigger's output read as of now, clearing its `unread` until a run of it ends after this. */
   'triggers.markRead': procedure(object({ triggerId }), done),
+  /** Cancels and deletes a chat's scheduled reminder. */
+  'triggers.cancelReminder': procedure(object({ reminderId: name }), done),
 } as const;

@@ -44,6 +44,8 @@ const trigger = (triggerId: string, more: object) => ({
 });
 const EVENT = trigger(EVENT_ID, { eventKind: 'baseline_failed', cooldownMs: 900_000, lastFiredAt: NOW - 60_000, lastRunId: RUN, lastRunStatus: 'running', unread: true });
 const CRON = trigger(CRON_ID, { name: 'Weekly review', workflowSlug: 'architecture', objective: 'Review the week', cron: '0 9 * * 1', lastRunStatus: 'completed', nextFireAt: Date.parse('2026-12-14T09:00:00Z') });
+/** No audit schedule and no reminders. */
+const NONE = { architectureSchedule: null, reminders: [] };
 const workflow = (slug: keyof typeof DEFAULT_WORKFLOW_TEMPLATES) => ({ workflow: { id: `w-${slug}`, ...DEFAULT_WORKFLOW_TEMPLATES[slug] }, scope: 'global', overridden: false });
 const WORKFLOWS = { workflows: [workflow('feature'), workflow('research'), workflow('architecture')] };
 const step = (more: object) => ({ name: 'research', type: 'agent', status: 'running', sessionId: SESSION, artifacts: [], summary: null, startedAt: NOW - 60_000, endedAt: null, ...more });
@@ -132,8 +134,8 @@ test('desktop lists triggers beside the selected DetailHeader, disables Run now 
   const screen = render();
   expect(document.querySelector('[aria-label="Loading triggers"]')).not.toBeNull();
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
-  const [event, cron] = rows() as [HTMLElement, HTMLElement];
+  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1, ...NONE });
+  const [, event, cron] = rows() as [HTMLElement, HTMLElement, HTMLElement];
   expect([event, cron].map((row) => row.querySelector('[aria-label="Unread"]') !== null)).toEqual([true, false]);
   expect(event.textContent).toContain('The baseline check fails');
   expect(event.getAttribute('aria-selected')).toBe('true');
@@ -170,7 +172,7 @@ test('desktop lists triggers beside the selected DetailHeader, disables Run now 
   expect(modal).not.toBeNull();
   click('Delete', modal as HTMLElement);
   expect(screen.calls('triggers.remove')).toEqual([{ input: { triggerId: CRON_ID }, projectId: 'p1' }]);
-  await screen.show('triggers', { triggers: [EVENT], unreadCount: 1 });
+  await screen.show('triggers', { triggers: [EVENT], unreadCount: 1, ...NONE });
   expect(heading()).toBe('Research');
   expect(document.body.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|\b(?:bg|text|border)-(?:red|green|blue|yellow|orange|gray|slate|zinc|white|black)\b/);
 });
@@ -178,7 +180,7 @@ test('desktop lists triggers beside the selected DetailHeader, disables Run now 
 test('desktop drills a run inline via MasterDetail while keeping the rail docked, renders RecordRow files and StepRow transcripts, and returns via Back', async () => {
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
+  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1, ...NONE });
   expect(screen.calls('triggers.markRead')).toEqual([{ input: { triggerId: EVENT_ID }, projectId: 'p1' }]);
   expect(screen.calls('triggers.runs')).toEqual([{ input: { triggerId: EVENT_ID, limit: 10 }, projectId: 'p1' }]);
   expect(document.querySelector('[aria-label="Reading its runs"]')).not.toBeNull();
@@ -191,7 +193,7 @@ test('desktop drills a run inline via MasterDetail while keeping the rail docked
   // Drill into Level 3
   await press(flatRows('Run history')[0]);
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}&run=${RUN}`);
-  expect(rows()).toHaveLength(2);
+  expect(rows()).toHaveLength(3);
   expect(button('Back to Research')).toBeDefined();
   expect(output().querySelectorAll('ol[aria-label="Steps"] li').length).toBeGreaterThanOrEqual(2);
   expect(output().textContent).toContain('The culprit is a91c3e2.');
@@ -209,7 +211,7 @@ test('desktop drills a run inline via MasterDetail while keeping the rail docked
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}&run=${OLD_RUN}`);
   expect(output().querySelector('[role="alert"]')?.textContent).toBe('Runner hit its usage window');
   // Unchanged trigger view does not re-read markRead or runs
-  await screen.show('triggers', { triggers: [{ ...EVENT }], unreadCount: 1 });
+  await screen.show('triggers', { triggers: [{ ...EVENT }], unreadCount: 1, ...NONE });
   expect(screen.calls('triggers.markRead')).toHaveLength(1);
   expect(screen.calls('triggers.runs')).toHaveLength(1);
 });
@@ -218,7 +220,7 @@ test('desktop run links keep Back available while loading, on read failure and a
   window.location.hash = `#/p/p1/triggers?trigger=${EVENT_ID}&run=missing-run`;
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [EVENT], unreadCount: 0 });
+  await screen.show('triggers', { triggers: [EVENT], unreadCount: 0, ...NONE });
   expect(button('Back to Research').disabled).toBe(false);
   await screen.fail('triggers.runs', 'Read failed');
   expect(button('Back to Research').disabled).toBe(false);
@@ -235,7 +237,7 @@ test('a run parked at its gate approves or redoes via GateControl inside Callout
   window.location.hash = `#/p/p1/triggers?trigger=${EVENT_ID}&run=${RUN}`;
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0 });
+  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0, ...NONE });
   const parked = run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] });
   await screen.answer('triggers.runs', { runs: [parked] });
   const note = output().querySelector('textarea') as HTMLTextAreaElement;
@@ -252,7 +254,7 @@ test('Redo at a parked gate sends the step before it back with the note, through
   window.location.hash = `#/p/p1/triggers?trigger=${EVENT_ID}&run=${RUN}`;
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0 });
+  await screen.show('triggers', { triggers: [{ ...EVENT, lastRunStatus: 'awaiting_gate' }], unreadCount: 0, ...NONE });
   await screen.answer('triggers.runs', { runs: [run(RUN, { state: 'awaiting_gate', steps: [step({ name: 'research', status: 'succeeded' }), step({ name: 'approve', type: 'gate', status: 'waiting', sessionId: null })] })] });
   const note = output().querySelector('textarea') as HTMLTextAreaElement;
   await act(async () => {
@@ -267,7 +269,7 @@ test('an open drilled run is read again after Stop or an answered gate, and when
   window.location.hash = `#/p/p1/triggers?trigger=${EVENT_ID}&run=${RUN}`;
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [EVENT], unreadCount: 0 });
+  await screen.show('triggers', { triggers: [EVENT], unreadCount: 0, ...NONE });
   await screen.answer('triggers.runs', { runs: [RUNNING] });
   const railOf = (status: string) => ({
     active: [], queued: [], recent: [], gates: [],
@@ -295,7 +297,7 @@ test('a failed read renders EmptyState tone=error with Retry, and an empty proje
   click('Retry');
   expect(screen.subs('triggers')).toBe(2);
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [], unreadCount: 0 });
+  await screen.show('triggers', { triggers: [], unreadCount: 0, ...NONE });
   const starters = flatRows('Start from an example');
   await press(starters[2]);
   expect(field('Name').value).toBe('Weekly architecture check');
@@ -321,7 +323,7 @@ test('mobile renders FlatList -> Trigger DrillPage -> Run DrillPage -> Back -> B
   const screen = render();
   expect(document.querySelector('[aria-label="Loading triggers"]')).not.toBeNull();
   await screen.show('projectWorkflows', WORKFLOWS);
-  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1 });
+  await screen.show('triggers', { triggers: [EVENT, CRON], unreadCount: 1, ...NONE });
   expect(button('New trigger')).toBeDefined();
   expect(flatRows('Triggers')).toHaveLength(2);
   expect(screen.calls('triggers.markRead')).toEqual([]);
@@ -349,9 +351,40 @@ test('mobile renders FlatList -> Trigger DrillPage -> Run DrillPage -> Back -> B
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
   // Pop Level 2 -> Level 1 (unwinds history via popstate)
   const popToList = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
-  click('Back to Triggers');
+  click('Back to Triggers & Schedules');
   await act(() => popToList);
   expect(window.location.hash).toBe('#/p/p1/triggers');
   expect(document.activeElement).toBe(flatRows('Triggers')[0]);
   expect(document.querySelector('[data-slot="detail-header"]')).toBeNull();
+});
+
+const AUDIT = { autoRefresh: true, lastAutoRefreshAt: null, lastReviewedAt: NOW - 3_600_000, lastDepth: 'deep', active: true };
+const REMINDER = { reminderId: 'rem-1', sessionId: SESSION, sessionTitle: 'Ship notes', note: 'Report back', cron: null, dueAt: NOW + 3_600_000, enabled: true, fireCount: 0, lastFiredAt: null };
+
+test('the audit schedule toggles, runs Deep and links to Architecture; a pending reminder opens its chat or is cancelled', async () => {
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: AUDIT, reminders: [REMINDER] });
+  expect(heading()).toBe('Architecture Deep Audit');
+  click('Daily auto-refresh');
+  click('Run Deep now');
+  expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([{ op: 'setAutoRefresh', enabled: false }, { op: 'analyze', depth: 'deep' }]);
+  await press(rows()[1]);
+  expect(document.body.textContent).toContain('Once · next 2026-12-10 02:00 UTC');
+  click('Cancel');
+  expect(screen.calls('triggers.cancelReminder')).toEqual([{ input: { reminderId: 'rem-1' }, projectId: 'p1' }]);
+  click('Open chat');
+  expect(window.location.hash).toBe(`#/p/p1/lead?chat=${SESSION}`);
+});
+
+test('mobile pushes the reminders as their own page, without the audit while Architecture is off', async () => {
+  phone(true);
+  const screen = render();
+  await screen.show('projectWorkflows', WORKFLOWS);
+  await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: null, reminders: [{ ...REMINDER, enabled: false, dueAt: null, lastFiredAt: NOW }] });
+  expect(flatRows('Schedules')).toHaveLength(1);
+  await press(flatRows('Schedules')[0]);
+  expect(document.body.textContent).toContain('Sent 2026-12-10 01:00 UTC');
+  expect(() => button('Cancel')).toThrow();
+  expect(button('Back to Triggers & Schedules')).toBeDefined();
 });

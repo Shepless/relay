@@ -58,6 +58,7 @@ const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
   git_status: ['release.pullRequests'], // git itself
   tests_run: ['pipeline.baseline', 'pipeline.tests'], // runs the check and records it
   worker_read: ['pipeline.runs'], // the worker's own session transcript
+  reminder: ['triggers.cancelReminder'], // ReminderEngine over project.db
 };
 
 /** Why the owner alone sends a connection's access token, and tests an unsaved draft (which carries one). */
@@ -625,6 +626,10 @@ const PLAN: readonly Plan[] = [
   },
   { tool: 'chat', calls: one({ action: 'dismiss_need', chatIds: [LEAD] }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
   { tool: 'chat', calls: () => [{ action: 'rename', chatId: CHAT, title: 'Notes' }, ...['archive', 'unarchive', 'delete'].flatMap((action) => acts(action, { chatIds: [CHAT] }))] },
+  {
+    tool: 'reminder', calls: () => [{ action: 'cancel', reminderId: 'rem-1' }],
+    proves: (_, parity) => expect(count(parity, 'SELECT count(*) AS n FROM chat_reminders')).toBe(0),
+  },
   { tool: 'architecture_read', calls: () => [{}, { windowDays: 30 }] },
   {
     tool: 'architecture',
@@ -653,7 +658,8 @@ function made(parity: Parity): void {
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, created_at, updated_at, last_heartbeat_at)
       VALUES ('${DISPATCH}', '${WORKER_RUN}', 'task', 'agent', 'coder', 1, 'claude', 'opus', NULL, 'running', 1, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at)
-      VALUES ('${WORKER}', 'Coder', 'claude', 'opus', '${DISPATCH}', '${LEAD}', 'open', 1, 1);`);
+      VALUES ('${WORKER}', 'Coder', 'claude', 'opus', '${DISPATCH}', '${LEAD}', 'open', 1, 1);
+    INSERT INTO chat_reminders (id, session_id, note, due_at, created_at, updated_at) VALUES ('rem-1', '${LEAD}', 'Report back', 100, 1, 1);`);
   // a stash for git_status to list
   writeFileSync(join(parity.repo, 'shared.txt'), 'changed\n');
   execFileSync('git', ['stash', '--quiet'], { cwd: parity.repo });

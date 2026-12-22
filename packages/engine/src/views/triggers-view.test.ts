@@ -10,6 +10,8 @@ import { Releases } from '../pipeline/releases';
 import type { TriggerItem } from '../pipeline/triggers';
 import { TriggerEngine } from '../pipeline/triggers';
 import { EngineSession } from './session';
+import { ReminderEngine } from '../pipeline/reminders';
+import { setArchitectureEnabled, setAutoRefresh } from '../architecture/store';
 import { triggersSource } from './triggers-view';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -48,9 +50,10 @@ function engine() {
     conn, playbooks, workflows: () => [workflow('research')], now: () => T0,
     every: () => ((ticking = true), () => void (ticking = false)),
   });
+  const reminders = new ReminderEngine({ conn, onMail: () => undefined, now: () => T0, setTimer: () => () => undefined });
   const session = new EngineSession({
     conn, blobs: new BlobStore(join(dir, 'blobs')),
-    send: (message) => sent.push(message), triggers, version: '3.0.0', onClosed: () => undefined, now: () => T0, summaryDebounceMs: 0,
+    send: (message) => sent.push(message), triggers, reminders, version: '3.0.0', onClosed: () => undefined, now: () => T0, summaryDebounceMs: 0,
   });
   cleanups.push(async () => {
     await session.drain();
@@ -67,14 +70,14 @@ function engine() {
   const view = (): unknown => sent.findLast((m) => m.type === 'view.patch')?.view;
   const syncs = (): unknown[] => sent.filter((m) => m.type === 'sync.triggers');
   const objectives = (): string[] => (conn.prepare('SELECT objective FROM runs ORDER BY rowid').all() as { objective: string }[]).map((row) => row.objective);
-  return { conn, session, triggers, sent, rpc, view, syncs, objectives, ticking: () => ticking };
+  return { conn, session, triggers, reminders, sent, rpc, view, syncs, objectives, ticking: () => ticking };
 }
 
 test('the triggers view reads again for a trigger write or a run a trigger started, and runs no query for any other run', () => {
   const OURS = randomUUID() as RunId;
   const item = { triggerId: randomUUID() as TriggerId, lastRunId: OURS } as TriggerItem;
   const list = vi.fn(() => [item]);
-  const source = triggersSource({ list });
+  const source = triggersSource({ list }, { architecture: () => null, reminders: () => [] });
   const current = source.load();
   list.mockClear();
 
@@ -90,7 +93,7 @@ test('saving, toggling, testing and removing a trigger each patch the live trigg
   const e = engine();
   expect(e.syncs()).toEqual([{ type: 'sync.triggers', nextScheduleAt: null, hasPreviewTrigger: false }]);
   await e.session.receive({ type: 'view.sub', subId: 't', view: { name: 'triggers', projectId: 'p1' } });
-  expect(e.view()).toEqual({ name: 'triggers', value: { triggers: [], unreadCount: 0 } });
+  expect(e.view()).toEqual({ name: 'triggers', value: { triggers: [], unreadCount: 0, architectureSchedule: null, reminders: [] } });
 
   const { triggerId } = await e.rpc('triggers.save', { on: 'cron', cron: '0 * * * *', workflowSlug: 'research', objective: 'Sweep' }) as { triggerId: TriggerId };
   await settle();
@@ -108,7 +111,7 @@ test('saving, toggling, testing and removing a trigger each patch the live trigg
 
   expect(await e.rpc('triggers.remove', { triggerId })).toEqual({ ok: true });
   await settle();
-  expect(e.view()).toEqual({ name: 'triggers', value: { triggers: [], unreadCount: 0 } });
+  expect(e.view()).toEqual({ name: 'triggers', value: { triggers: [], unreadCount: 0, architectureSchedule: null, reminders: [] } });
 });
 
 test('a trigger run ending, and the trigger being read, each patch the live view\'s unread count; its runs and name round-trip over the procedures', async () => {
@@ -191,4 +194,25 @@ test('a milestone release completing fires an enabled release_shipped trigger wi
 
   const objectives = (conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all() as { objective: string }[]).map((row) => row.objective);
   expect(objectives).toEqual([expect.stringMatching(new RegExp(`^After release[\\s\\S]*- releaseId: ${releaseId}\\n- milestoneId: m1\\n- version: v1\\.0\\.0$`))]);
+});
+
+test('the view lists the audit schedule only while the map is on, and reminders with their chat, live until cancelled', async () => {
+  const e = engine();
+  const chat = randomUUID();
+  e.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'Ship notes', 'idle', 1, 1)").run(chat);
+  await e.session.receive({ type: 'view.sub', subId: 't', view: { name: 'triggers', projectId: 'p1' } });
+
+  setArchitectureEnabled(e.conn, true);
+  setAutoRefresh(e.conn, false);
+  const { reminderId } = e.reminders.set(chat, { note: 'Report back', afterSeconds: 60 });
+  await settle();
+  expect(e.view()).toMatchObject({ value: {
+    architectureSchedule: { autoRefresh: false, lastAutoRefreshAt: null, lastReviewedAt: null, lastDepth: null, active: false },
+    reminders: [{ reminderId, sessionId: chat, sessionTitle: 'Ship notes', note: 'Report back', cron: null, dueAt: T0 + 60_000, enabled: true }],
+  } });
+
+  expect(await e.rpc('triggers.cancelReminder', { reminderId })).toEqual({ ok: true });
+  setArchitectureEnabled(e.conn, false);
+  await settle();
+  expect(e.view()).toMatchObject({ value: { architectureSchedule: null, reminders: [] } });
 });

@@ -1,13 +1,21 @@
-// The project's workflow triggers as the owner's window and Lead see them: the live `triggers` view, the `triggers.*`
+// The project's triggers and schedules as the owner's window and Lead see them: the live `triggers` view, the `triggers.*`
 // procedures, and the facts a failed baseline commit carries into the runs it starts. Each goes through the engine's one
 // `TriggerEngine`; this file only shapes its items to the contract.
-import { formatCheckLabel, type RpcHandlerMap, type RpcOutput, type RunId, type TriggerEventKind, type TriggerId } from '@relay-v3/contract';
+import { formatCheckLabel, type RpcHandlerMap, type RpcOutput, type RunId, type SessionId, type TriggerEventKind, type TriggerId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { readAuditSchedule } from '../architecture/store';
+import type { ReminderEngine } from '../pipeline/reminders';
 import type { Changes, ViewSource } from './hub';
 
 type TriggersValue = RpcOutput<'triggers.list'>;
 type Listed = TriggersValue['triggers'][number];
-type TriggerHandlers = Pick<RpcHandlerMap, 'triggers.list' | 'triggers.save' | 'triggers.remove' | 'triggers.toggle' | 'triggers.test' | 'triggers.runs' | 'triggers.markRead'>;
+type TriggerHandlers = Pick<RpcHandlerMap, 'triggers.list' | 'triggers.save' | 'triggers.remove' | 'triggers.toggle' | 'triggers.test' | 'triggers.runs' | 'triggers.markRead' | 'triggers.cancelReminder'>;
+type Reminders = Pick<ReminderEngine, 'scheduled' | 'cancel'>;
+/** What is listed beside the triggers: the Architecture audit schedule and the chats' reminders. */
+interface Scheduled {
+  architecture(): TriggersValue['architectureSchedule'];
+  reminders(): TriggersValue['reminders'];
+}
 type EventFacts = Readonly<Record<string, string | number | null>>;
 /** A trigger as the engine lists it: the contract's item, its schedule named `cronExpr`. */
 type TriggerItem = Omit<Listed, 'cron'> & { readonly cronExpr: string | null };
@@ -41,35 +49,59 @@ const shown = (item: TriggerItem): Listed => ({
   nextFireAt: item.nextFireAt, lastReadAt: item.lastReadAt, unread: item.unread, createdAt: item.createdAt, updatedAt: item.updatedAt,
 });
 
-const listed = (triggers: Pick<Triggers, 'list'>): TriggersValue => {
+export const scheduledWork = (conn: SqlConnection, reminders?: Reminders): Scheduled => ({
+  architecture: () => readAuditSchedule(conn),
+  reminders: () => (reminders?.scheduled() ?? []).map((item) => ({
+    reminderId: item.reminderId, sessionId: item.sessionId as SessionId, sessionTitle: item.sessionTitle, note: item.note, cron: item.cron,
+    dueAt: item.dueAt, enabled: item.enabled, fireCount: item.fireCount, lastFiredAt: item.lastFiredAt,
+  })),
+});
+
+const listedTriggers = (triggers: Pick<Triggers, 'list'>): Pick<TriggersValue, 'triggers' | 'unreadCount'> => {
   const items = triggers.list().map(shown);
   return { triggers: items, unreadCount: items.filter(({ unread }) => unread).length };
 };
+
+const listed = (triggers: Pick<Triggers, 'list'>, scheduled: Scheduled): TriggersValue => ({
+  ...listedTriggers(triggers), architectureSchedule: scheduled.architecture(), reminders: scheduled.reminders(),
+});
 
 /** `work`'s result, or its throw as a rejection, so a refused save reaches the caller as a failed call. */
 const settled = <T>(work: () => T): Promise<T> => new Promise((resolve) => resolve(work()));
 
 /**
- * The `triggers` view: read again when a trigger is written (a read mark included), or when a run one of them last started
- * changes. Any other run's commit (a slice's, a chat's coordinated work) leaves the value as it is without a query.
+ * The `triggers` view. Each part is read again only for what alters it: triggers when one is written (a read mark
+ * included) or a run it last started changes, reminders on `chat_reminders`, and the audit schedule on the project's
+ * settings or a saved snapshot (an unchanged schedule keeps the value as it is).
  */
-export function triggersSource(triggers: Pick<Triggers, 'list'>): ViewSource<TriggersValue> {
+export function triggersSource(triggers: Pick<Triggers, 'list'>, scheduled: Scheduled): ViewSource<TriggersValue> {
   return {
-    tables: new Set(['workflow_triggers', 'runs']),
-    load: () => listed(triggers),
+    tables: new Set(['workflow_triggers', 'runs', 'chat_reminders', 'project_settings', 'architecture_snapshots']),
+    load: () => listed(triggers, scheduled),
     update(current: TriggersValue, changes: Changes): TriggersValue {
-      if (!changes.has('workflow_triggers')) {
-        const runs = changes.get('runs');
-        if (!runs || !current.triggers.some(({ lastRunId }) => lastRunId !== null && runs.has(lastRunId))) return current;
+      let next = current;
+      const runs = changes.get('runs');
+      if (changes.has('workflow_triggers') || (runs && current.triggers.some(({ lastRunId }) => lastRunId !== null && runs.has(lastRunId)))) {
+        next = { ...next, ...listedTriggers(triggers) };
       }
-      return listed(triggers);
+      if (changes.has('chat_reminders')) next = { ...next, reminders: scheduled.reminders() };
+      if (changes.has('project_settings') || changes.has('architecture_snapshots')) {
+        const architectureSchedule = scheduled.architecture();
+        if (JSON.stringify(architectureSchedule) !== JSON.stringify(current.architectureSchedule)) next = { ...next, architectureSchedule };
+      }
+      return next;
     },
   };
 }
 
-export function triggerHandlers(triggers: Triggers): TriggerHandlers {
+export function triggerHandlers(triggers: Triggers, scheduled: Scheduled, reminders?: Reminders): TriggerHandlers {
   return {
-    'triggers.list': () => settled(() => listed(triggers)),
+    'triggers.list': () => settled(() => listed(triggers, scheduled)),
+    'triggers.cancelReminder': ({ reminderId }) => settled(() => {
+      if (!reminders) throw new Error(`No reminder ${reminderId}`);
+      reminders.cancel(reminderId, null);
+      return { ok: true as const };
+    }),
     'triggers.save': ({ triggerId, name, workflowSlug, objective, enabled, cooldownMs, ...firing }) => settled(() => ({
       triggerId: triggers.save({
         workflowSlug, objective,

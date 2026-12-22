@@ -119,7 +119,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   files_read: look(ANY, ['files.list', 'files.readDoc', 'files.cleanup', 'files.settings'], { cleanup_preview: LEAD_ONLY }),
   files: destroy(ANY, ['files.saveDoc', 'files.delete', 'files.cleanup'], {}, { delete: LEAD_CARD, cleanup: LEAD_CARD }),
   chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
-  reminder: destroy(CHAT),
+  reminder: destroy(CHAT, ['triggers.cancelReminder']),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: look(LEAD, ['pipeline.runs', 'pipeline.dispatchHandoff']),

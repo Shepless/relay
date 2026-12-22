@@ -247,6 +247,8 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     output: {
       triggers: [TRIGGER_ROW, { ...TRIGGER_ROW, name: '', eventKind: null, cron: '0 6 * * *', enabled: false, lastFiredAt: null, lastRunId: null, lastRunStatus: null, lastReadAt: null, unread: false }],
       unreadCount: 1,
+      architectureSchedule: { autoRefresh: true, lastAutoRefreshAt: null, lastReviewedAt: 1, lastDepth: 'deep', active: true },
+      reminders: [{ reminderId: 'rem-1', sessionId: RUN, sessionTitle: 'Lead', note: 'Report back', cron: null, dueAt: 2, enabled: true, fireCount: 0, lastFiredAt: null }],
     },
     bad: { verbose: true },
     badPath: '$.verbose',
@@ -297,6 +299,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     badPath: '$.config.transport',
   },
   { name: 'triggers.markRead', input: { triggerId: TRIGGER }, output: { ok: true }, bad: { triggerId: 't-1' }, badPath: '$.triggerId' },
+  { name: 'triggers.cancelReminder', input: { reminderId: 'rem-1' }, output: { ok: true }, bad: { reminderId: '' }, badPath: '$.reminderId' },
   {
     name: 'files.list',
     input: { kind: 'report' },
@@ -905,7 +908,7 @@ test('a trigger save names exactly one way to fire, and the triggers view is a p
   expect(save.safeParse({ ...base, cron: '0 6 * * *' })).toMatchObject({ ok: false, issues: [{ path: '$.on' }] });
   expect(TRIGGER_EVENT_KINDS).toEqual(['baseline_failed', 'preview_unhealthy', 'release_shipped']);
 
-  const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'triggers', value: { triggers: [TRIGGER_ROW], unreadCount: 1 } } };
+  const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'triggers', value: { triggers: [TRIGGER_ROW], unreadCount: 1, architectureSchedule: null, reminders: [] } } };
   expect(viewPatch.parse(patch)).toEqual(patch);
   expect(viewSub.parse({ type: 'view.sub', subId: 's1', view: { name: 'triggers', projectId: 'p1' } })).toMatchObject({ view: { name: 'triggers' } });
   expect(viewSub.safeParse({ type: 'view.sub', subId: 's1', view: { name: 'triggers' } })).toMatchObject({ ok: false, issues: [{ path: '$.view.projectId' }] });
@@ -946,8 +949,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 106, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(106);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 107, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(107);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },
