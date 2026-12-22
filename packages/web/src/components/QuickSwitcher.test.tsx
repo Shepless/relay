@@ -19,38 +19,25 @@ function project(projectId: string, title: string, needs: number) {
 const LEAD = parseHash('#/p/p1/lead?chat=c1');
 const HOME = parseHash('#/home');
 afterEach(() => { unmountPages(); window.history.replaceState(null, '', '#'); });
-test('items: Home and projects always, screens only inside a project, update only when offered', () => {
-  const labels = (projectId: string | null, updateTo: string | null) => buildQuickSwitcherItems({ projects: PROJECTS, projectId, location: projectId === null ? HOME : LEAD, updateTo }).map((item) => `${item.group}/${item.label}`);
-  const outside = labels(null, null);
-  expect(outside.slice(0, 3)).toEqual(['Go to/Home', 'Go to/Alpha', 'Go to/p2']);
-  expect(outside.filter((label) => label.startsWith('This project'))).toEqual([]);
-  expect(outside.filter((label) => label.startsWith('System settings'))).toHaveLength(5);
-  expect(outside.some((label) => label.startsWith('Update'))).toBe(false);
-  const inside = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', location: LEAD, updateTo: '3.21.0' });
-  expect(inside.filter((item) => item.group === 'This project')).toHaveLength(8);
-  expect(inside.filter((item) => item.group === 'This project').map((item) => item.label)).toEqual([
-    'Lead', 'Work', 'Releases', 'Preview', 'Triggers', 'Documents', 'Efficiency', 'Project settings',
-  ]);
-  const withArch = buildQuickSwitcherItems({
-    projects: [{ projectId: 'p1', summary: { title: 'Alpha', needs: 2, architectureEnabled: true } }, PROJECTS[1]!],
-    projectId: 'p1',
-    location: LEAD,
-    updateTo: '3.21.0',
-  });
-  expect(withArch.filter((item) => item.group === 'This project')).toHaveLength(9);
-  expect(withArch.filter((item) => item.group === 'This project').map((item) => item.label)).toEqual([
-    'Lead', 'Work', 'Releases', 'Preview', 'Triggers', 'Documents', 'Architecture', 'Efficiency', 'Project settings',
-  ]);
-  expect(inside.find((item) => item.id === 'update')).toMatchObject({ label: 'Update to v3.21.0', href: '#/p/p1/lead?chat=c1&settings=server.updates' });
+test('items: Home, projects, Add project, System settings and an offered Update, never project screens', () => {
+  const labels = (location: typeof LEAD, updateTo: string | null) => buildQuickSwitcherItems({ projects: PROJECTS, location, updateTo }).map((item) => `${item.group}/${item.label}`);
+  const places = [
+    'Go to/Home', 'Go to/Alpha', 'Go to/p2', 'Go to/Add project',
+    'System settings/General', 'System settings/Subscriptions', 'System settings/Connections', 'System settings/Workflows', 'System settings/Server & Updates',
+  ];
+  expect(labels(HOME, null)).toEqual(places);
+  expect(labels(LEAD, '3.21.0')).toEqual([...places, 'Update/Update to v3.21.0']);
+  const inside = buildQuickSwitcherItems({ projects: PROJECTS, location: LEAD, updateTo: '3.21.0' });
+  expect(inside.find((item) => item.id === 'update')).toMatchObject({ href: '#/p/p1/lead?chat=c1&settings=server.updates' });
   expect(inside.find((item) => item.id === 'project:p1')?.needsYou).toBe(true);
 });
 test('items: Settings links open over the current page, keeping its parameters', () => {
-  const href = (location: typeof LEAD) => buildQuickSwitcherItems({ projects: PROJECTS, projectId: null, location, updateTo: null }).find((item) => item.id === 'settings:subscriptions')?.href;
+  const href = (location: typeof LEAD) => buildQuickSwitcherItems({ projects: PROJECTS, location, updateTo: null }).find((item) => item.id === 'settings:subscriptions')?.href;
   expect(href(LEAD)).toBe('#/p/p1/lead?chat=c1&settings=subscriptions');
   expect(href(HOME)).toBe('#/home?settings=subscriptions');
 });
 test('filter keeps items containing every token, ignoring case', () => {
-  const items = buildQuickSwitcherItems({ projects: PROJECTS, projectId: 'p1', location: LEAD, updateTo: null });
+  const items = buildQuickSwitcherItems({ projects: PROJECTS, location: LEAD, updateTo: null });
   expect(filterQuickSwitcherItems(items, '  SERVER up ').map((item) => item.label)).toEqual(['Server & Updates']);
   expect(filterQuickSwitcherItems(items, '').length).toBe(items.length);
   expect(filterQuickSwitcherItems(items, 'zzz')).toEqual([]);
@@ -59,7 +46,7 @@ function Harness({ offline }: { offline: boolean }) {
   const [open, setOpen] = useState(false);
   return <>
     <button onClick={() => setOpen(true)}>Open</button>
-    <QuickSwitcher offline={offline} open={open} onOpenChange={setOpen} projects={PROJECTS} unreadProjects={null} projectId="p1" location={LEAD} updateTo="3.21.0" />
+    <QuickSwitcher offline={offline} open={open} onOpenChange={setOpen} projects={PROJECTS} unreadProjects={null} location={LEAD} updateTo="3.21.0" />
   </>;
 }
 function mount(offline = false) {
@@ -105,7 +92,7 @@ test('offline the switcher keeps project navigation but omits host settings and 
   const root = mount(true);
   key({ key: 'k', ctrlKey: true });
   const list = document.querySelector('[role="listbox"]')!;
-  expect(list.textContent).toContain('Project settings');
+  expect(list.textContent).toContain('Alpha');
   expect(list.textContent).not.toMatch(/System settings|Update to/);
   act(() => root.unmount());
 });
@@ -143,7 +130,7 @@ test('arrows, Home and End move the selection (wrapping), and Enter navigates an
 test('typing filters live, shows the empty state, and closing by Esc or the shortcut resets query and selection', () => {
   const root = mount();
   key({ key: 'k', ctrlKey: true });
-  type('effic');
+  type('alph');
   expect(document.querySelectorAll('[role="option"]')).toHaveLength(1);
   type('nothing here');
   key({ key: 'Escape' }, input()!);

@@ -204,7 +204,6 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
         onOpenChange={setSwitcherOpen}
         projects={projects?.projects ?? []}
         unreadProjects={projects === null ? projectsView : null}
-        projectId={projectId}
         location={location}
         updateTo={updateTo}
         offline={offline}
