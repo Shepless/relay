@@ -398,3 +398,8 @@ test('.chat-scroll hides the scrollbar track in every state, tints the thumb fro
   expect(css).toMatch(/@supports not selector\(::-webkit-scrollbar\)\s*\{\s*\.chat-scroll\s*\{[^}]*scrollbar-color:[^;]*transparent/);
   expect(css).not.toMatch(/@utility chat-scroll/);
 });
+
+test('the viewport cannot pull to refresh, and a sheet head owns its drag', () => {
+  expect(css).toMatch(/html,\s*body\s*\{\s*overflow:\s*hidden;\s*overscroll-behavior:\s*none;/);
+  expect(css).toMatch(/\[data-slot='sheet-head'\]\s*\{\s*touch-action:\s*none;/);
+});

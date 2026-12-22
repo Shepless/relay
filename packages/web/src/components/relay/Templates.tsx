@@ -504,7 +504,7 @@ export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right
       >
         <SheetHead bottom={bottom} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
         {below}
-        <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">{children}</div>
         {footer ? <footer className={cn('flex shrink-0 flex-wrap gap-2 border-t border-hairline px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}
       </SheetContent>
     </UiSheet>

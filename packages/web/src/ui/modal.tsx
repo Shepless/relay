@@ -101,7 +101,7 @@ export function Modal({ open, onOpenChange, children, size = 'full', footer, onP
           )}
         >
           {isDialog ? (
-            <div data-slot="sheet-head" className="flex shrink-0 touch-pan-y flex-col">
+            <div data-slot="sheet-head" className="flex shrink-0 flex-col">
               <span aria-hidden className="mx-auto mt-2 h-1 w-9 rounded-full bg-selected md:hidden" />
               {head}
             </div>

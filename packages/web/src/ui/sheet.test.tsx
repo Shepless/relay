@@ -11,7 +11,7 @@ afterEach(() => {
   act(() => root?.unmount());
   root = null;
   document.body.innerHTML = '';
-  document.documentElement.style.removeProperty('--overlay-close');
+  document.documentElement.removeAttribute('style');
   delete (window as Partial<Window>).matchMedia;
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -43,6 +43,21 @@ function stubAnimationFinish(el: HTMLElement) {
     value: () => [{ finish }],
   });
   return finish;
+}
+
+function expectHidden(...nodes: HTMLElement[]) {
+  for (const node of nodes) expect([node.style.visibility, node.style.opacity, node.style.animation]).toEqual(['hidden', '0', 'none']);
+}
+
+/** jsdom has no WAAPI: records each `animate` call and hands back a controllable handle. */
+function stubWaapi(el: HTMLElement) {
+  const calls: { frames: unknown; options: unknown; handle: { onfinish: (() => void) | null; cancel: () => void; finish: () => void } }[] = [];
+  el.animate = ((frames: unknown, options: unknown) => {
+    const handle = { onfinish: null, cancel: vi.fn(), finish: vi.fn() };
+    calls.push({ frames, options, handle });
+    return handle;
+  }) as unknown as HTMLElement['animate'];
+  return calls;
 }
 
 function SwipeSheet({
@@ -191,10 +206,7 @@ test('bottom sheet release past 50% glides continuously from dragged offset to f
   expect(onOpenChange).toHaveBeenLastCalledWith(false);
   expect(animationsBeforeClose).toEqual(['none', 'none']);
   expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
-  expect(el.style.transform).toBe('');
-  expect(el.style.animation).toBe('');
-  expect(scrim.style.opacity).toBe('');
-  expect(scrim.style.animation).toBe('');
+  expectHidden(el, scrim);
 });
 
 test('a tap on sheet body mid-glide cannot cancel the pending dismiss', () => {
@@ -283,6 +295,7 @@ test('controlled parent refusing close restores animations and snaps sheet and s
   expect(el.style.transform).toBe('translate3d(0px, 0px, 0px)');
   expect(el.style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
   expect(scrim.style.opacity).toBe('1');
+  expect([el.style.visibility, el.style.opacity, scrim.style.visibility]).toEqual(['', '', '']);
 
   act(() => vi.advanceTimersByTime(280));
   expect(el.style.transform).toBe('');
@@ -313,12 +326,8 @@ test('reduced motion (--overlay-close: 0ms and prefers-reduced-motion: reduce) c
   expect(onOpenChange).toHaveBeenCalledTimes(1);
   expect(onOpenChange).toHaveBeenLastCalledWith(false);
   expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
-  expect(el1.style.transform).toBe('');
-  expect(el1.style.transition).toBe('');
-  expect(el1.style.animation).toBe('');
-  expect(scrim1.style.opacity).toBe('');
-  expect(scrim1.style.transition).toBe('');
-  expect(scrim1.style.animation).toBe('');
+  expect(el1.style.transform).toBe('translate3d(0px, 400px, 0px)');
+  expectHidden(el1, scrim1);
   // Only Radix's own 0ms focus-return timer may run; useSheetSwipe schedules no exit timer and cancels its guard rAF on unmount.
   expect(setTimeoutSpy.mock.calls.filter(([, delay]) => (delay ?? 0) > 0)).toEqual([]);
   for (const result of rafSpy.mock.results) {
@@ -333,6 +342,7 @@ test('reduced motion (--overlay-close: 0ms and prefers-reduced-motion: reduce) c
   setTimeoutSpy.mockClear();
   rafSpy.mockClear();
   document.documentElement.style.setProperty('--overlay-close', '0ms');
+  document.documentElement.style.setProperty('--overlay-open', '0ms');
   const refused = vi.fn();
   mount(<SwipeSheet edge="bottom" refuseClose onOpenChange={refused} />);
   const el2 = content();
@@ -355,4 +365,46 @@ test('reduced motion (--overlay-close: 0ms and prefers-reduced-motion: reduce) c
   expect(scrim2.style.transition).toBe('');
   expect(scrim2.style.animation).toBe('');
   expect(vi.getTimerCount()).toBeLessThanOrEqual(timersBeforeRefusal);
+});
+
+test('with WAAPI, release glides run from the dragged offset without layout reads, and are cancelled cleanly', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  document.documentElement.style.setProperty('--ease-drawer-close', 'cubic-bezier(0.4, 0, 1, 1)');
+  const onOpenChange = vi.fn();
+  mount(<SwipeSheet edge="bottom" onOpenChange={onOpenChange} />);
+  const el = content();
+  const scrim = overlay();
+  stubRect(el, 390, 400);
+  const sheetCalls = stubWaapi(el);
+  const scrimCalls = stubWaapi(scrim);
+
+  act(() => pointer(head(), 'pointerdown', { clientY: 100 }));
+  const reads = vi.mocked(el.getBoundingClientRect);
+  reads.mockClear();
+  act(() => {
+    pointer(head(), 'pointermove', { clientY: 150 });
+    pointer(head(), 'pointermove', { clientY: 200 });
+  });
+  expect(reads).not.toHaveBeenCalled();
+  act(() => pointer(head(), 'pointerup', { clientY: 200 }));
+  expect(sheetCalls[0]!.frames).toEqual([{ transform: 'translate3d(0px, 100px, 0px)' }, { transform: 'translate3d(0, 0, 0)' }]);
+  expect(sheetCalls[0]!.options).toMatchObject({ duration: 260, fill: 'forwards' });
+  act(() => sheetCalls[0]!.handle.onfinish?.());
+  expect(sheetCalls[0]!.handle.cancel).toHaveBeenCalled();
+  expect(el.style.transform).toBe('');
+
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    pointer(head(), 'pointermove', { clientY: 340 });
+    pointer(head(), 'pointerup', { clientY: 340 });
+  });
+  expect(sheetCalls[1]!.frames).toEqual([{ transform: 'translate3d(0px, 240px, 0px)' }, { transform: 'translate3d(0, 400px, 0)' }]);
+  expect(sheetCalls[1]!.options).toEqual({ duration: 88, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' });
+  expect(scrimCalls[1]!.frames).toEqual([{ opacity: '0.4' }, { opacity: '0' }]);
+  act(() => sheetCalls[1]!.handle.onfinish?.());
+  expect(onOpenChange).toHaveBeenCalledTimes(1);
+  expect(scrimCalls[1]!.handle.cancel).toHaveBeenCalled();
+  expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+  expectHidden(el, scrim);
 });

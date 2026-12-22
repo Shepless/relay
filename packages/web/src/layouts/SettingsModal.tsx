@@ -255,7 +255,7 @@ function PhoneHeader({ section, tabs, counts, updateDot, statusRef, actionsRef }
   const label = sectionLabel(section);
   return (
     <header className="flex shrink-0 flex-col border-b border-hairline bg-sidebar">
-      <div data-slot="sheet-head" className="flex shrink-0 touch-pan-y flex-col">
+      <div data-slot="sheet-head" className="flex shrink-0 flex-col">
         <span aria-hidden="true" className="mx-auto mt-1.5 mb-0.5 block h-1 w-9 shrink-0 rounded-full bg-selected" />
         <div className="flex h-11 shrink-0 items-center gap-2 pr-1 pl-4">
           <ModalTitle className="title m-0 min-w-0 flex-1 truncate text-foreground">{label}</ModalTitle>

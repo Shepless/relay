@@ -61,6 +61,7 @@ const FLICK_MIN_DISTANCE_PX = 24;
 const FLICK_VELOCITY_PX_PER_MS = 0.55;
 const AXIS_LOCK_PX = 6;
 const SNAP_BACK_CLEAR_MS = 280;
+const FALLBACK_OPEN_MS = 260;
 const FALLBACK_SHEET_EXTENT_PX = 320;
 const FALLBACK_CLOSE_MS = 220;
 const DISMISS_TIMEOUT_BUFFER_MS = 40;
@@ -75,6 +76,8 @@ interface SheetDrag {
   readonly startY: number;
   readonly startTime: number;
   readonly target: EventTarget | null;
+  /** Read once at pointerdown, so a move never forces layout. */
+  readonly extent: number;
   locked: boolean;
   moved: boolean;
 }
@@ -107,6 +110,7 @@ function clearOverlayMotion(overlay: HTMLElement | null) {
   overlay.style.opacity = '';
   overlay.style.transition = '';
   overlay.style.animation = '';
+  overlay.style.visibility = '';
 }
 
 function clearSheetMotion(el: HTMLDivElement | null, overlay?: HTMLElement | null) {
@@ -114,17 +118,10 @@ function clearSheetMotion(el: HTMLDivElement | null, overlay?: HTMLElement | nul
     el.style.transform = '';
     el.style.transition = '';
     el.style.animation = '';
+    el.style.visibility = '';
+    el.style.opacity = '';
   }
   clearOverlayMotion(overlay ?? findSheetOverlay(el));
-}
-
-function suppressCloseAnimation(el: HTMLElement, overlay: HTMLElement | null) {
-  el.style.transition = '';
-  el.style.animation = 'none';
-  if (overlay) {
-    overlay.style.transition = '';
-    overlay.style.animation = 'none';
-  }
 }
 
 function restoreOpenAnimations(el: HTMLElement, overlay: HTMLElement | null) {
@@ -154,10 +151,13 @@ function parseDurationMs(raw: string): number | null {
   return Number.isFinite(n) && n >= 0 ? (isMs ? n : n * 1000) : null;
 }
 
-function readCloseDurationMs(el: HTMLElement): number {
+function readToken(el: HTMLElement, name: string): string {
+  return window.getComputedStyle?.(el).getPropertyValue(name).trim() ?? '';
+}
+
+function readDurationMs(el: HTMLElement, token: '--overlay-open' | '--overlay-close'): number {
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return 0;
-  const raw = window.getComputedStyle?.(el).getPropertyValue('--overlay-close') ?? '';
-  return parseDurationMs(raw) ?? FALLBACK_CLOSE_MS;
+  return parseDurationMs(readToken(el, token)) ?? (token === '--overlay-open' ? FALLBACK_OPEN_MS : FALLBACK_CLOSE_MS);
 }
 
 function sheetExtent(edge: SwipeEdge, el: HTMLElement): number {
@@ -167,24 +167,82 @@ function sheetExtent(edge: SwipeEdge, el: HTMLElement): number {
 }
 
 function dismissDurationMs(el: HTMLElement, distance: number, extent: number): number {
-  const baseMs = readCloseDurationMs(el);
+  const baseMs = readDurationMs(el, '--overlay-close');
   if (baseMs === 0) return 0;
   const remaining = Math.min(1, Math.max(0, (extent - distance) / extent));
   return Math.round(baseMs * remaining);
 }
 
-function sheetDragOpacity(edge: SwipeEdge, el: HTMLElement, offset: number): string {
-  const range = sheetExtent(edge, el);
-  const progress = Math.min(1, Math.max(0, Math.abs(offset) / range));
+function sheetDragOpacity(offset: number, extent: number): string {
+  const progress = Math.min(1, Math.max(0, Math.abs(offset) / extent));
   return String(Number((1 - progress).toFixed(3)));
 }
 
-function applyDragStyles(el: HTMLDivElement, overlay: HTMLElement | null, edge: SwipeEdge, offset: number) {
+function applyDragStyles(el: HTMLDivElement, overlay: HTMLElement | null, edge: SwipeEdge, offset: number, extent: number) {
   el.style.transition = 'none';
   el.style.transform = swipeTransform(edge, offset);
   if (overlay) {
     overlay.style.transition = 'none';
-    overlay.style.opacity = sheetDragOpacity(edge, el, offset);
+    overlay.style.opacity = sheetDragOpacity(offset, extent);
+  }
+}
+
+interface Glide {
+  readonly transform: string;
+  /** `null` leaves the scrim alone. */
+  readonly opacity: string | null;
+  readonly durationMs: number;
+  readonly cssDuration: string;
+  readonly ease: '--ease-drawer-open' | '--ease-drawer-close';
+  readonly timeoutMs: number;
+}
+
+/**
+ * Glides the sheet and scrim from their current inline styles to the target and calls `done` once, returning the cancel.
+ * The target is written inline at once, so cancelling a finished glide changes nothing on screen. WAAPI needs no forced
+ * reflow to pin its first frame; a CSS transition stands in where `animate` is missing.
+ */
+function startGlide(el: HTMLDivElement, overlay: HTMLElement | null, glide: Glide, done: () => void): () => void {
+  const scrim = glide.opacity === null ? null : overlay;
+  const animations: Animation[] = [];
+  const onEnd = (event: TransitionEvent) => {
+    if (event.target === el && event.propertyName === 'transform') done();
+  };
+  const move = (node: HTMLElement, property: 'transform' | 'opacity', from: string, to: string) => {
+    if (typeof node.animate !== 'function') {
+      node.style.transition = `${property} ${glide.cssDuration} var(${glide.ease})`;
+      node.style[property] = to;
+      return;
+    }
+    const easing = readToken(el, glide.ease) || 'ease';
+    node.style.transition = 'none';
+    node.style[property] = to;
+    animations.push(node.animate([{ [property]: from }, { [property]: to }], { duration: glide.durationMs, easing, fill: 'forwards' }));
+  };
+  move(el, 'transform', el.style.transform || 'translate3d(0, 0, 0)', glide.transform);
+  if (scrim && glide.opacity !== null) move(scrim, 'opacity', scrim.style.opacity || '1', glide.opacity);
+  const [first] = animations;
+  if (first) first.onfinish = done;
+  else el.addEventListener('transitionend', onEnd);
+  const timer = window.setTimeout(done, glide.timeoutMs);
+  return () => {
+    window.clearTimeout(timer);
+    el.removeEventListener('transitionend', onEnd);
+    for (const animation of animations) {
+      animation.onfinish = null;
+      animation.cancel();
+    }
+  };
+}
+
+/** Keeps a dismissed sheet and its scrim unseen until Radix removes them, without the close keyframes replaying. */
+function hideDismissed(el: HTMLElement, overlay: HTMLElement | null, transform: string) {
+  el.style.transform = transform;
+  for (const node of overlay ? [el, overlay] : [el]) {
+    node.style.transition = '';
+    node.style.animation = 'none';
+    node.style.visibility = 'hidden';
+    node.style.opacity = '0';
   }
 }
 
@@ -261,6 +319,8 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
   // True only while an exit glide is pending; a new pointerdown must not cancel it, or the modal would stay open
   // fully translated with a transparent scrim, blocking all interaction.
   const dismissingRef = useRef(false);
+  // The node a swipe closed: its hidden styles must outlive the detach, or it would flash back before removal.
+  const dismissedRef = useRef<HTMLElement | null>(null);
 
   const clearReset = useCallback(() => {
     cleanupRef.current?.();
@@ -272,7 +332,7 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
   const setContentRef = useCallback((el: HTMLDivElement | null) => {
     if (el === null && contentRef.current !== null) {
       clearReset();
-      clearSheetMotion(contentRef.current, overlayRef.current);
+      if (dismissedRef.current !== contentRef.current) clearSheetMotion(contentRef.current, overlayRef.current);
       overlayRef.current = null;
     }
     contentRef.current = el;
@@ -296,32 +356,24 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     clearReset();
     const overlay = overlayRef.current ?? findSheetOverlay(el);
     overlayRef.current = overlay;
+    dismissedRef.current = null;
+    el.style.visibility = '';
+    el.style.opacity = '';
+    if (overlay) overlay.style.visibility = '';
     if (el.style.animation === 'none' || overlay?.style.animation === 'none') {
       restoreOpenAnimations(el, overlay);
     }
-    if (readCloseDurationMs(el) === 0) {
+    const durationMs = readDurationMs(el, '--overlay-open');
+    if (durationMs === 0) {
       clearSheetMotion(el, overlay);
       return;
     }
-    el.style.transition = 'transform var(--overlay-open) var(--ease-drawer-open)';
-    el.style.transform = 'translate3d(0, 0, 0)';
-    if (overlay && (overlay.style.opacity !== '' || overlay.style.transition !== '')) {
-      overlay.style.transition = 'opacity var(--overlay-open) var(--ease-drawer-open)';
-      overlay.style.opacity = '1';
-    }
-    const finish = () => {
+    const scrimDirty = overlay !== null && (overlay.style.opacity !== '' || overlay.style.transition !== '');
+    const glide: Glide = { transform: 'translate3d(0, 0, 0)', opacity: scrimDirty ? '1' : null, durationMs, cssDuration: 'var(--overlay-open)', ease: '--ease-drawer-open', timeoutMs: SNAP_BACK_CLEAR_MS };
+    cleanupRef.current = startGlide(el, overlay, glide, () => {
       clearReset();
       clearSheetMotion(el, overlay);
-    };
-    const onEnd = (event: TransitionEvent) => {
-      if (event.target === el && event.propertyName === 'transform') finish();
-    };
-    const timer = window.setTimeout(finish, SNAP_BACK_CLEAR_MS);
-    el.addEventListener('transitionend', onEnd);
-    cleanupRef.current = () => {
-      window.clearTimeout(timer);
-      el.removeEventListener('transitionend', onEnd);
-    };
+    });
   }, [clearReset]);
 
   const dismiss = (el: HTMLDivElement | null, overlay: HTMLElement | null, swipeEdge: SwipeEdge, offset: number, extent: number) => {
@@ -330,12 +382,13 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
       onOpenChange?.(false);
       return;
     }
+    const transform = swipeTransform(swipeEdge, swipeEdge === 'left' ? -extent : extent);
     const finalize = () => {
       clearReset();
       // Already closed another way mid-glide (Escape, parent): Radix owns the exit now; never close twice.
       if (el.dataset.state !== 'open') return;
-      // Suppress sheet-out-*/overlay-fade-out replay so Radix unmounts straight from the off-screen position.
-      suppressCloseAnimation(el, overlay);
+      dismissedRef.current = el;
+      hideDismissed(el, overlay, transform);
       onOpenChange?.(false);
       if (!el.isConnected || el.dataset.state !== 'open') return;
       // A controlled parent may refuse the close (e.g. a dirty-form guard); re-check before the next frame paints.
@@ -350,25 +403,8 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
       finalize();
       return;
     }
-    // Commit the dragged offset before enabling the exit transition so frame 0 never jumps back to 0px.
-    applyDragStyles(el, overlay, swipeEdge, offset);
-    el.getBoundingClientRect();
-    const targetOffset = swipeEdge === 'left' ? -extent : extent;
-    el.style.transition = `transform ${durationMs}ms var(--ease-drawer-close)`;
-    el.style.transform = swipeTransform(swipeEdge, targetOffset);
-    if (overlay) {
-      overlay.style.transition = `opacity ${durationMs}ms var(--ease-drawer-close)`;
-      overlay.style.opacity = '0';
-    }
-    const onEnd = (event: TransitionEvent) => {
-      if (event.target === el && event.propertyName === 'transform') finalize();
-    };
-    const timer = window.setTimeout(finalize, durationMs + DISMISS_TIMEOUT_BUFFER_MS);
-    el.addEventListener('transitionend', onEnd);
-    cleanupRef.current = () => {
-      window.clearTimeout(timer);
-      el.removeEventListener('transitionend', onEnd);
-    };
+    const glide: Glide = { transform, opacity: '0', durationMs, cssDuration: `${durationMs}ms`, ease: '--ease-drawer-close', timeoutMs: durationMs + DISMISS_TIMEOUT_BUFFER_MS };
+    cleanupRef.current = startGlide(el, overlay, glide, finalize);
     dismissingRef.current = true;
   };
 
@@ -384,7 +420,7 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     if (!start) return;
     clearReset();
     overlayRef.current = findSheetOverlay(el);
-    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), target: event.target, locked, moved: false };
+    dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, startTime: performance.now(), target: event.target, extent: sheetExtent(edge, el), locked, moved: false };
     if (locked) capturePointer(event.currentTarget, event.pointerId);
   };
 
@@ -403,7 +439,7 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
       drag.moved = true;
       settleOpenAnimations(el, overlay);
     }
-    applyDragStyles(el, overlay, edge, swipeOffset(edge, drag, event));
+    applyDragStyles(el, overlay, edge, swipeOffset(edge, drag, event), drag.extent);
   };
 
   const finishDrag = (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
@@ -414,13 +450,17 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
     releasePointer(event.currentTarget, event.pointerId);
     const el = contentRef.current;
     const overlay = overlayRef.current ?? findSheetOverlay(el);
-    const offset = cancelled ? 0 : swipeOffset(edge, drag, event);
-    const extent = el ? sheetExtent(edge, el) : FALLBACK_SHEET_EXTENT_PX;
-    if (!cancelled && shouldDismissSheet(edge, Math.abs(offset), performance.now() - drag.startTime, extent)) {
-      dismiss(el, overlay, edge, offset, extent);
-      return;
-    }
+    if (!cancelled && release(el, overlay, edge, drag, swipeOffset(edge, drag, event))) return;
     if (el && hasPendingMotion(el, overlay)) snapBack(el);
+  };
+
+  /** True when the release closes the sheet; otherwise it rests where the finger let go, ready to snap back. */
+  const release = (el: HTMLDivElement | null, overlay: HTMLElement | null, swipeEdge: SwipeEdge, drag: SheetDrag, offset: number): boolean => {
+    // Both glides start from the inline position, so put it where the finger let go.
+    if (drag.moved && el) applyDragStyles(el, overlay, swipeEdge, offset, drag.extent);
+    if (!shouldDismissSheet(swipeEdge, Math.abs(offset), performance.now() - drag.startTime, drag.extent)) return false;
+    dismiss(el, overlay, swipeEdge, offset, drag.extent);
+    return true;
   };
 
   const dragProps = edge ? {

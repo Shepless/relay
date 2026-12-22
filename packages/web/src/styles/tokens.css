@@ -928,6 +928,23 @@ body:has([data-desktop-sidebar]) { --workspace-left: 15rem; }
   }
   body {
     @apply bg-background text-foreground font-sans antialiased tabular-nums;
-    overflow-x: hidden;
+  }
+  /* The viewport never scrolls or overscrolls, so an installed PWA cannot pull to refresh; `#root` scrolls instead. */
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  #root {
+    overflow: hidden auto;
+  }
+  #root,
+  [data-slot='sheet-content'],
+  [data-slot='modal'] {
+    overscroll-behavior-y: contain;
+  }
+  /* A drag on a sheet's head moves the sheet; the browser must not claim it for a scroll or refresh. */
+  [data-slot='sheet-head'] {
+    touch-action: none;
   }
 }
