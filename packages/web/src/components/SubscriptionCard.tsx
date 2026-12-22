@@ -1,9 +1,9 @@
 import { effectiveUsagePercent, quotaWindowsFor, type QuotaWindow, type Subscription } from '@relay-v3/contract';
-import { useState, type ComponentProps } from 'react';
+import { useId, useState, type ComponentProps } from 'react';
 import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
 import { formatAccountParts, formatQuotaWindow, resetNote } from './format-tokens';
-import { PlanBadge } from './relay/Badge';
+import { Badge, PlanBadge } from './relay/Badge';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { Button } from './relay/Button';
@@ -13,6 +13,7 @@ import { Text } from './relay/Layout';
 import { ActionMenu } from './relay/Menu';
 import { FlatListRow } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
+import { formatEffortName, formatModelName } from './relay/StepRunner';
 import { isActiveAuthFlow, type AuthSheetTab } from './SubscriptionAuthSheet';
 
 /** What a row asks the screen to do with its subscription. */
@@ -62,6 +63,11 @@ export function SubscriptionCard({ subscription, busy, onAction }: SubscriptionC
   const isLive = subscription.status === 'probing' || subscription.status === 'updating';
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const [confirmingSignOut, setConfirmingSignOut] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const modelsListId = useId();
+  const hasModels = subscription.models.length > 0;
+  const showModels = hasModels && modelsOpen;
+  const toggleModels = () => setModelsOpen((open) => !open);
   return (
     <FlatListRow className={cn(TILE_DIVIDER, 'hover:bg-transparent focus-within:bg-transparent')}>
       <article
@@ -93,15 +99,25 @@ export function SubscriptionCard({ subscription, busy, onAction }: SubscriptionC
               </button>
             )}
           </div>
-          <Text variant="caption" muted className="min-w-0 wrap-anywhere md:truncate">
-            {metaText(subscription)}
-          </Text>
-          <RowDetails subscription={subscription} busy={busy} onAction={onAction} />
+          <MetaLine
+            subscription={subscription}
+            modelsOpen={showModels}
+            modelsListId={modelsListId}
+            onToggleModels={toggleModels}
+          />
+          <RowDetails
+            subscription={subscription}
+            busy={busy}
+            onAction={onAction}
+            modelsOpen={showModels}
+            modelsListId={modelsListId}
+          />
         </div>
         <RowActions
           subscription={subscription}
           busy={busy}
           onAction={onAction}
+          modelsToggle={hasModels ? { open: showModels, onToggle: toggleModels } : null}
           onSignOut={() => setConfirmingSignOut(true)}
           onRemove={() => setConfirmingRemove(true)}
         />
@@ -141,7 +157,7 @@ function modelSummary(subscription: Subscription): string {
   return models.length === 1 ? '1 model' : `${models.length} models`;
 }
 
-function metaText(subscription: Subscription): string {
+function metaPrefix(subscription: Subscription): string {
   const { id, auth, version, toolBridge } = subscription;
   const accountParts = auth.signedIn ? formatAccountParts(auth.account, true, false) : ['Signed out'];
   const ver = version.current === null ? 'Connector version unknown' : versionText(version.current);
@@ -152,20 +168,61 @@ function metaText(subscription: Subscription): string {
     toolBridge === 'cli' ? 'CLI bridge' : null,
     ver,
     trying,
-    modelSummary(subscription),
   ].filter((part): part is string => part !== null && part !== '').join(' · ');
 }
+
+function MetaLine({
+  subscription,
+  modelsOpen,
+  modelsListId,
+  onToggleModels,
+}: {
+  readonly subscription: Subscription;
+  readonly modelsOpen: boolean;
+  readonly modelsListId: string;
+  readonly onToggleModels: () => void;
+}) {
+  const prefix = metaPrefix(subscription);
+  const summary = modelSummary(subscription);
+  if (subscription.models.length === 0) {
+    return (
+      <Text variant="caption" muted className="min-w-0 wrap-anywhere md:truncate">
+        {`${prefix} · ${summary}`}
+      </Text>
+    );
+  }
+  return (
+    <Text variant="caption" muted className="min-w-0 wrap-anywhere md:flex md:items-center">
+      <span className="min-w-0 md:truncate">{prefix}</span>
+      <span className="shrink-0 whitespace-pre">{' · '}</span>
+      <button
+        type="button"
+        aria-expanded={modelsOpen}
+        aria-controls={modelsOpen ? modelsListId : undefined}
+        onClick={onToggleModels}
+        className="inline-flex shrink-0 cursor-pointer touch-target items-center gap-0.5 rounded-sm align-baseline text-muted-foreground underline decoration-muted-foreground/45 underline-offset-2 transition-colors hover:text-foreground hover:decoration-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      >
+        <span>{summary}</span>
+        <Icon name="chevron-down" size={12} className={cn('transition-transform duration-150', modelsOpen && 'rotate-180')} />
+      </button>
+    </Text>
+  );
+}
+
+type ModelsToggle = { readonly open: boolean; readonly onToggle: () => void } | null;
 
 function RowActions({
   subscription,
   busy,
   onAction,
+  modelsToggle,
   onSignOut,
   onRemove,
 }: {
   readonly subscription: Subscription;
   readonly busy: boolean;
   readonly onAction: OnAction;
+  readonly modelsToggle: ModelsToggle;
   readonly onSignOut: () => void;
   readonly onRemove: () => void;
 }) {
@@ -192,7 +249,7 @@ function RowActions({
         variant="ghost"
         size="sm"
         className="col-start-3 row-start-1 -mt-1 -mr-1.5 justify-self-end md:m-0"
-        items={menuItems(subscription, busy, onAction, onSignOut, onRemove)}
+        items={menuItems(subscription, busy, onAction, modelsToggle, onSignOut, onRemove)}
       />
     </div>
   );
@@ -203,6 +260,7 @@ function menuItems(
   { version, auth }: Subscription,
   busy: boolean,
   onAction: OnAction,
+  modelsToggle: ModelsToggle,
   onSignOut: () => void,
   onRemove: () => void,
 ): ComponentProps<typeof ActionMenu>['items'] {
@@ -221,6 +279,7 @@ function menuItems(
           { id: 'probe', label: 'Refresh', icon: 'refresh-cw' as const, disabled: busy, onSelect: () => onAction({ op: 'probe' }) },
           'separator' as const,
         ]),
+    ...(modelsToggle === null ? [] : [{ id: 'models', label: modelsToggle.open ? 'Hide models' : 'View models', icon: 'cpu' as const, onSelect: modelsToggle.onToggle }]),
     { id: 'edit', label: 'Edit', icon: 'pen-line', onSelect: () => onAction({ op: 'edit' }) },
     ...(newer === null ? [] : [{ id: 'update', label: `Update to ${versionText(newer)}`, icon: 'arrow-up' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: newer }) }]),
     ...(undo === null ? [] : [{ id: 'undo', label: `Undo to ${versionText(undo)}`, icon: 'undo-2' as const, disabled: busy, onSelect: () => onAction({ op: 'update', targetVersion: undo }) }]),
@@ -230,7 +289,56 @@ function menuItems(
   ];
 }
 
-function RowDetails({ subscription, busy, onAction }: { readonly subscription: Subscription; readonly busy: boolean; readonly onAction: OnAction }) {
+function ModelsList({ subscription, id }: { readonly subscription: Subscription; readonly id: string }) {
+  const defaultModelId = subscription.options.find((option) => option.category === 'model')?.current ?? null;
+  const thoughtLevels = (subscription.options.find((option) => option.category === 'thought_level')?.values ?? [])
+    .map((value) => formatEffortName(value.label || value.id))
+    .filter((label) => label !== '');
+  return (
+    <div className="mt-1 flex min-w-0 flex-col gap-1.5 rounded-md bg-secondary/45 px-3 py-2">
+      <ul
+        id={id}
+        aria-label={`${subscription.label} models`}
+        className="m-0 flex list-none flex-col divide-y divide-hairline p-0"
+      >
+        {subscription.models.map((model) => {
+          const displayLabel = formatModelName(model.label.trim() || model.id);
+          const showId = model.id !== '' && model.id !== displayLabel;
+          const isDefault = defaultModelId !== null && model.id === defaultModelId;
+          return (
+            <li
+              key={model.id}
+              className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 py-1.5 text-xs leading-[18px] first:pt-0 last:pb-0"
+            >
+              <span className="min-w-0 wrap-anywhere font-medium text-foreground">{displayLabel}</span>
+              {isDefault && <Badge variant="outline">Default</Badge>}
+              {showId && <span className="min-w-0 wrap-anywhere font-mono text-[11px] leading-4 text-muted-foreground">{model.id}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      {thoughtLevels.length > 0 && (
+        <Text variant="caption" muted className="border-t border-hairline pt-1.5 wrap-anywhere">
+          {`Thinking levels: ${thoughtLevels.join(' · ')}`}
+        </Text>
+      )}
+    </div>
+  );
+}
+
+function RowDetails({
+  subscription,
+  busy,
+  onAction,
+  modelsOpen,
+  modelsListId,
+}: {
+  readonly subscription: Subscription;
+  readonly busy: boolean;
+  readonly onAction: OnAction;
+  readonly modelsOpen: boolean;
+  readonly modelsListId: string;
+}) {
   const { auth, lastError, version } = subscription;
   const hints = auth.secretHints ?? [];
   const activeFlow = isActiveAuthFlow(auth.authFlow);
@@ -242,6 +350,7 @@ function RowDetails({ subscription, busy, onAction }: { readonly subscription: S
       {lastError !== null && (
         <Text variant="caption" className="wrap-anywhere text-destructive">{lastError}</Text>
       )}
+      {modelsOpen && <ModelsList subscription={subscription} id={modelsListId} />}
       {auth.signedIn && (
         <QuotaWindows
           windows={quotaWindowsFor(subscription.providerKey, subscription.quotaWindows)}

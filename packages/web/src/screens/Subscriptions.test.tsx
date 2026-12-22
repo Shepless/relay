@@ -304,3 +304,87 @@ test('the old tab name `subscriptions` opens Accounts, and `usage` opens Usage &
   const usage = renderSubscriptions({ tab: 'usage' });
   expect(usage.calls('global.usage.summary')).toEqual([{ days: 30 }]);
 });
+test('model count and ⋯ menu toggle an inline model catalog with formatted labels, distinct IDs, default cue, and thinking levels; empty models stay plain text', async () => {
+  const screen = renderSubscriptions();
+  screen.show([
+    subscription('claude', 'Claude Code', {
+      providerKey: 'claude',
+      models: [
+        { id: 'claude-sonnet-4-5-20250929', label: 'claude-sonnet-4-5-20250929' },
+        { id: 'oc-large', label: 'OpenCode Large' },
+        { id: 'GPT-5', label: 'GPT-5' },
+      ],
+      options: [
+        {
+          id: 'model',
+          category: 'model',
+          label: 'Model',
+          current: 'oc-large',
+          values: [
+            { id: 'claude-sonnet-4-5-20250929', label: 'claude-sonnet-4-5-20250929' },
+            { id: 'oc-large', label: 'OpenCode Large' },
+            { id: 'GPT-5', label: 'GPT-5' },
+          ],
+        },
+        {
+          id: 'effort',
+          category: 'thought_level',
+          label: 'Effort',
+          current: 'high',
+          values: [
+            { id: 'low', label: 'low' },
+            { id: 'medium', label: 'medium' },
+            { id: 'high', label: 'high' },
+          ],
+        },
+      ],
+    }),
+    subscription('probing', 'Probing Tool', { status: 'probing' }),
+    subscription('signed-in-empty', 'Empty Signed In'),
+    subscription('signed-out-empty', 'Empty Signed Out', {
+      status: 'auth_required',
+      auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] },
+    }),
+  ]);
+
+  const claude = card('Claude Code');
+  const trigger = buttonIn(claude, '3 models');
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(claude.querySelector('[aria-label="Claude Code models"]')).toBeNull();
+
+  // Open via meta line trigger
+  click(claude, '3 models');
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  const list = claude.querySelector('[aria-label="Claude Code models"]')!;
+  const rows = Array.from(list.querySelectorAll('li'));
+  expect(rows).toHaveLength(3);
+  expect(rows[0]!.textContent).toBe('Claude Sonnet 4.5claude-sonnet-4-5-20250929');
+  expect(rows[1]!.textContent).toBe('OpenCode LargeDefaultoc-large');
+  expect(rows[2]!.textContent).toBe('GPT-5');
+  expect(list.parentElement?.textContent).toContain('Thinking levels: Low · Medium · High');
+
+  // Close via ⋯ → Hide models
+  await pick('Claude Code actions', 'Hide models');
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(claude.querySelector('[aria-label="Claude Code models"]')).toBeNull();
+
+  // Re-open via ⋯ → View models
+  await pick('Claude Code actions', 'View models');
+  expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  expect(claude.querySelector('[aria-label="Claude Code models"]')).not.toBeNull();
+
+  // Empty model states stay plain non-interactive text with no View models menu item
+  for (const [label, expected] of [
+    ['Probing Tool', 'Reading its models…'],
+    ['Empty Signed In', 'No models found yet'],
+    ['Empty Signed Out', 'No models until you sign in'],
+  ] as const) {
+    const emptyCard = card(label);
+    expect(emptyCard.textContent).toContain(expected);
+    expect(emptyCard.querySelector('button[aria-expanded]:not([data-slot="dropdown-menu-trigger"])')).toBeNull();
+    expect(emptyCard.querySelector(`[aria-label="${label} models"]`)).toBeNull();
+  }
+  act(() => void buttonIn(document, 'Empty Signed In actions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const items = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((item) => item.textContent ?? '');
+  expect(items.some((text) => text === 'View models' || text === 'Hide models')).toBe(false);
+});
