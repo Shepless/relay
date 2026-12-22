@@ -67,6 +67,8 @@ const FOLDED = 6;
 /** The pill's logo: the chosen subscription's, its runner id's while subscriptions load, or none while no provider is chosen yet. */
 const PillLogo = ({ current, runner }: { readonly current: Provider | undefined; readonly runner: string }) =>
   runner === '' ? null : <BrandIcon name={brandOfProvider(current === undefined ? runner : current.providerKey)} size={14} />;
+/** A subscription's quota used as a whole percent, capped at 100; null when not known. */
+const usedOf = (provider: Provider): number | null => (provider.usedPercent === null ? null : Math.min(100, Math.round(provider.usedPercent)));
 const labelOf = (values: readonly AcpOptionValue[], id: string): string => values.find((value) => value.id === id)?.label ?? id;
 
 /** The effort kept on a move to a subscription offering `efforts`: the same one if it offers it, else `medium`, else its first. */
@@ -198,11 +200,12 @@ function SwitchFooter({ stacked, held, onDone, onSwitch }: { readonly stacked: b
 /**
  * Three columns: a rail of signed-in subscriptions' logos (one active at a time), the active one's models with
  * "Show N more", and the chosen subscription's reasoning efforts, over the active one's bar of quota used. Below `md`
- * they stack, the rail and efforts as segmented tracks. Its host (a menu, a popover or a dialog) mounts it on open,
+ * they stack, the rail as a subscription selector and the efforts as a segmented track. Its host (a menu, a popover or a dialog) mounts it on open,
  * so it opens folded on the route's subscription.
  */
 export function ModelPickerPanel({ providers, route, onChange, allowDefaultEffort = false, inStack = [] }: ModelPickerPanelProps) {
   const [tab, setTab] = useState(route.runner);
+  const phone = useMediaQuery(BELOW_MD);
   const current = providers.find((provider) => provider.runner === route.runner);
   const active = providers.find((provider) => provider.runner === tab) ?? current ?? providers[0];
   const effortsOf = (provider: Provider | undefined) => {
@@ -213,7 +216,7 @@ export function ModelPickerPanel({ providers, route, onChange, allowDefaultEffor
   return (
     <div className="flex shrink-0 flex-col md:min-h-0 md:flex-1">
       <div className="flex shrink-0 flex-col md:min-h-0 md:flex-1 md:flex-row">
-        <ProviderRail providers={providers} active={active?.runner} onTab={setTab} />
+        {phone ? <SubscriptionSelect providers={providers} active={active} onTab={setTab} /> : <ProviderRail providers={providers} active={active?.runner} onTab={setTab} />}
         <ModelColumn provider={active} route={route} inStack={inStack} onPick={pick} />
         <ReasoningColumn efforts={effortsOf(current)} chosen={route.effort} onChoose={(effort) => onChange({ ...route, effort })} />
       </div>
@@ -222,15 +225,10 @@ export function ModelPickerPanel({ providers, route, onChange, allowDefaultEffor
   );
 }
 
-/** The matte segmented track the rail and the efforts become below `md`; it scrolls sideways once its segments no longer fit. */
-const PHONE_TRACK = 'max-md:flex max-md:gap-0.5 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:rounded-full max-md:border max-md:border-edge max-md:bg-track max-md:p-[3px]';
-/** One segment of `PHONE_TRACK`: an even share of it, never narrower than its own words. */
-const PHONE_SEGMENT = 'max-md:h-9 max-md:min-w-fit max-md:flex-1 max-md:justify-center max-md:rounded-full max-md:px-3 max-md:whitespace-nowrap';
-
-/** One tab per signed-in subscription: a logo rail with a highlight bar on desktop, labelled segments on a phone. */
+/** One tab per signed-in subscription, from `md` up: a logo rail with a highlight bar. */
 function ProviderRail({ providers, active, onTab }: { readonly providers: readonly Provider[]; readonly active: string | undefined; readonly onTab: (tab: string) => void }) {
   return (
-    <div aria-label="Providers" className={cn('shrink-0 max-md:mx-4 max-md:my-1', PHONE_TRACK, 'md:flex md:flex-col md:gap-1 md:overflow-y-auto md:border-r md:p-1')}>
+    <div aria-label="Providers" className="flex shrink-0 flex-col gap-1 overflow-y-auto border-r p-1">
       {providers.map((provider) => (
         <RailTab key={provider.runner} label={provider.label} active={active === provider.runner} onClick={() => onTab(provider.runner)}>
           <BrandIcon name={brandOfProvider(provider.providerKey)} />
@@ -249,15 +247,88 @@ function RailTab({ label, active, onClick, children }: { readonly label: string;
           aria-label={label}
           aria-pressed={active}
           onClick={onClick}
-          className={cn('relative flex touch-target shrink-0 items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:size-8 md:justify-center md:rounded-md md:hover:bg-accent', PHONE_SEGMENT, active && 'text-foreground max-md:bg-selected md:bg-accent')}
+          className={cn('relative flex touch-target size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', active && 'bg-accent text-foreground')}
         >
-          {active && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-primary max-md:hidden" />}
+          {active && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-primary" />}
           {children}
-          <span className="md:hidden">{label}</span>
         </button>
       </TooltipTrigger>
-      <TooltipContent side="right" className="max-md:hidden">{label}</TooltipContent>
+      <TooltipContent side="right">{label}</TooltipContent>
     </Tooltip>
+  );
+}
+
+/** A subscription's logo, name and quota used, as the phone selector and each of its choices show it. */
+function SubscriptionSummary({ provider }: { readonly provider: Provider }) {
+  const used = usedOf(provider);
+  return (
+    <>
+      <BrandIcon name={brandOfProvider(provider.providerKey)} size={14} />
+      <span className="min-w-0 flex-1 truncate">{provider.label}</span>
+      {used !== null && <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{used}%</span>}
+    </>
+  );
+}
+
+/**
+ * The rail on a phone: a full-width button naming the active subscription, which opens a vertically scrolling list of
+ * them all, so any number fits. With a single subscription there is nothing to choose, so it is only named.
+ */
+function SubscriptionSelect({ providers, active, onTab }: { readonly providers: readonly Provider[]; readonly active: Provider | undefined; readonly onTab: (tab: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  if (active === undefined) return null;
+  const field = 'flex touch-row w-full min-w-0 items-center gap-2 rounded-lg border border-edge bg-card px-3 py-2 text-left text-[13px] font-medium';
+  if (providers.length === 1) {
+    return (
+      <div className="mx-4 my-1 shrink-0">
+        <div className={field}>
+          <SubscriptionSummary provider={active} />
+        </div>
+      </div>
+    );
+  }
+  const used = usedOf(active);
+  const choose = (runner: string) => {
+    onTab(runner);
+    setOpen(false);
+    // the chosen row unmounts with the list, which would drop focus to the page
+    toggle.current?.focus();
+  };
+  return (
+    <div className="mx-4 my-1 flex shrink-0 flex-col gap-1">
+      <button
+        ref={toggle}
+        type="button"
+        aria-label={`Subscription: ${active.label}${used === null ? '' : `, ${used}% used`}`}
+        aria-expanded={open}
+        onClick={() => setOpen((now) => !now)}
+        className={cn(field, 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary')}
+      >
+        <SubscriptionSummary provider={active} />
+        <Icon name="chevrons-up-down" size={14} className="text-muted-foreground" />
+      </button>
+      {open && (
+        <div role="group" aria-label="Subscriptions" className="flex max-h-56 flex-col overflow-y-auto rounded-lg border border-edge bg-card p-1">
+          {providers.map((provider) => {
+            const chosen = provider.runner === active.runner;
+            return (
+              <button
+                key={provider.runner}
+                type="button"
+                aria-pressed={chosen}
+                onClick={() => choose(provider.runner)}
+                className={cn('flex touch-row min-w-0 shrink-0 items-center gap-2 rounded-md px-2 py-2 text-left text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', chosen && 'bg-selected font-medium')}
+              >
+                <SubscriptionSummary provider={provider} />
+                {/* every row keeps the mark's width, so the percentages line up */}
+                <Icon name="check" size={14} className={cn('text-primary', !chosen && 'invisible')} />
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -335,6 +406,11 @@ function Note({ text }: { readonly text: string }) {
   return <p className="px-4 py-1 text-xs text-muted-foreground md:px-2">{text}</p>;
 }
 
+/** The matte segmented track the efforts become below `md`; it scrolls sideways, without a scrollbar, once its segments no longer fit. */
+const PHONE_TRACK = 'max-md:flex max-md:gap-0.5 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:scrollbar-none max-md:rounded-full max-md:border max-md:border-edge max-md:bg-track max-md:p-[3px]';
+/** One segment of `PHONE_TRACK`: an even share of it, never narrower than its own words. */
+const PHONE_SEGMENT = 'max-md:h-9 max-md:min-w-fit max-md:flex-1 max-md:justify-center max-md:rounded-full max-md:px-3 max-md:whitespace-nowrap';
+
 /** The efforts the chosen model's subscription advertises: one per line on desktop, the chosen one checked; a segmented track on a phone. */
 function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: readonly AcpOptionValue[]; readonly chosen: string; readonly onChoose: (effort: string) => void }) {
   if (efforts.length === 0) return null;
@@ -362,8 +438,8 @@ function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: read
 
 /** A thin bar of the active subscription's quota used, when it is known. */
 function QuotaFooter({ provider }: { readonly provider: Provider }) {
-  if (provider.usedPercent === null) return null;
-  const used = Math.min(100, Math.round(provider.usedPercent));
+  const used = usedOf(provider);
+  if (used === null) return null;
   return (
     <div className="flex shrink-0 items-center gap-2 border-t px-4 py-1.5 text-[11px] text-muted-foreground md:px-3">
       <span className="shrink-0">Quota</span>

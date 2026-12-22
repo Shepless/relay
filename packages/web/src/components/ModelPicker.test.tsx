@@ -20,13 +20,13 @@ const PROVIDERS: readonly Provider[] = [
 ];
 
 /** The picker over a route it keeps, as the screen does: `routes` is every route it committed, `opened` every open or close. */
-function renderPicker(start: LeadRoute = { runner: 'claude', model: 'opus', effort: 'medium' }, switching = false) {
+function renderPicker(start: LeadRoute = { runner: 'claude', model: 'opus', effort: 'medium' }, switching = false, providers = PROVIDERS) {
   const routes: LeadRoute[] = [];
   const opened: boolean[] = [];
   function Host() {
     const [route, setRoute] = useState(start);
     const change = (next: LeadRoute) => (routes.push(next), setRoute(next));
-    return <ModelPicker providers={PROVIDERS} route={route} switching={switching} onChange={change} onOpenChange={(open) => opened.push(open)} />;
+    return <ModelPicker providers={providers} route={route} switching={switching} onChange={change} onOpenChange={(open) => opened.push(open)} />;
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() =>
@@ -71,7 +71,8 @@ test('opening focuses the popover, the provider tabs and efforts are labelled co
   const picker = renderPicker();
   expect(picker.opened).toEqual([true]);
   expect(document.activeElement).toBe(menu());
-  expect(railTab('Claude Max').textContent).toBe('Claude Max'); // the label a phone's segment shows
+  expect(railTab('Claude Max').textContent).toBe(''); // the desktop rail is logos alone
+  expect(menu().querySelector('button[aria-label^="Subscription:"]')).toBeNull();
   act(() => railTab('ChatGPT Pro').click());
   expect(railTab('ChatGPT Pro').getAttribute('aria-pressed')).toBe('true');
   expect(rowLabels()).toEqual(['GPT-5.5']);
@@ -117,8 +118,41 @@ test('on a started chat the popover keeps Done and Switch inline, and Switch com
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   act(() => picker.root.unmount());
 });
-test('on a phone’s started chat the sheet footer offers Done alone, then Cancel and Switch for a held pick', () => {
+const onPhone = () => {
   window.matchMedia = (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
+};
+const selector = () => menu().querySelector<HTMLButtonElement>('button[aria-label^="Subscription:"]');
+const choices = () => Array.from(menu().querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Subscriptions"] button'));
+const many = (count: number) => Array.from({ length: count }, (_, index) => provider(`sub-${index}`, `Plan ${index}`, [`Model ${index}`], { usedPercent: index }));
+
+test.each([3, 20])('on a phone the selector switches among %i subscriptions, then commits a model of the one chosen', (count) => {
+  onPhone();
+  const picker = renderPicker({ runner: 'sub-0', model: 'model-0', effort: 'medium' }, false, many(count));
+  expect(menu().querySelector('[aria-label="Providers"]')).toBeNull();
+  expect(selector()?.getAttribute('aria-label')).toBe('Subscription: Plan 0, 0% used');
+  expect(selector()?.getAttribute('aria-expanded')).toBe('false');
+  act(() => selector()?.click());
+  expect(selector()?.getAttribute('aria-expanded')).toBe('true');
+  expect(choices()).toHaveLength(count);
+  expect(choices().map((choice) => choice.getAttribute('aria-pressed')).indexOf('true')).toBe(0);
+  act(() => choices()[count - 1]?.click());
+  expect(choices()).toHaveLength(0);
+  expect(document.activeElement).toBe(selector());
+  expect(picker.routes).toEqual([]); // a subscription alone commits nothing
+  act(() => rows()[0]?.click());
+  expect(picker.routes).toEqual([{ runner: `sub-${count - 1}`, model: `model-${count - 1}`, effort: 'medium' }]);
+  act(() => picker.root.unmount());
+});
+test('on a phone a lone subscription is named with no selector to open', () => {
+  onPhone();
+  const picker = renderPicker({ runner: 'sub-0', model: 'model-0', effort: 'medium' }, false, many(1));
+  expect(menu().textContent).toContain('Plan 0');
+  expect(selector()).toBeNull();
+  expect(menu().querySelector('[aria-expanded]')).toBeNull();
+  act(() => picker.root.unmount());
+});
+test('on a phone’s started chat the sheet footer offers Done alone, then Cancel and Switch for a held pick', () => {
+  onPhone();
   const picker = renderPicker(undefined, true);
   expect(textButton('Done')).toBeDefined();
   expect(textButton('Cancel')).toBeUndefined();
