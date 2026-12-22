@@ -241,7 +241,7 @@ export class ArchitectureService {
     const windowDays = normalizeWindowDays(requestedWindow);
     const enabled = isArchitectureEnabled(this.options.conn);
     const settings = (): Settings => ({ enabled, ...readAutoRefresh(this.options.conn) });
-    if (enabled) await this.healLegacySnapshot(windowDays);
+    if (enabled) this.healInBackground(windowDays);
     const inFlight = this.scans.get(windowDays);
     if (enabled && inFlight && !latestSnapshotRow(this.options.conn, windowDays)) await inFlight;
     const row = latestSnapshotRow(this.options.conn, windowDays);
@@ -432,11 +432,20 @@ export class ArchitectureService {
     return work;
   }
 
+  /** Rescans a snapshot saved by an older scanner, joining a scan already running. */
   private async healLegacySnapshot(windowDays: ArchitectureWindowDays): Promise<void> {
-    if (this.versionChecked.has(windowDays) || this.closed || !this.options.conn.db.isOpen) return;
-    this.versionChecked.add(windowDays);
+    if (!this.isOpen()) return;
     const version = latestScannerVersion(this.options.conn, windowDays);
     if (version !== null && version < SCANNER_VERSION) await this.runScan(windowDays);
+  }
+
+  /** Heals behind a view read, once per window so a failing scan is not repeated on every read. */
+  private healInBackground(windowDays: ArchitectureWindowDays): void {
+    if (this.versionChecked.has(windowDays)) return;
+    this.versionChecked.add(windowDays);
+    void this.healLegacySnapshot(windowDays).catch((error: unknown) => {
+      if (!this.closed) console.warn('relay-engine: architecture rescan failed', error);
+    });
   }
 
   private async executeScan(windowDays: ArchitectureWindowDays): Promise<void> {

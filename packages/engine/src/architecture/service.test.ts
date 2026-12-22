@@ -699,14 +699,29 @@ test('ArchitectureService heals older snapshots per window, carrying the paid AI
   const rows = () => conn.prepare(`SELECT id, window_days AS windowDays, json_extract(snapshot_json, '$.scannerVersion') AS v,
     json_extract(snapshot_json, '$.review.systemSummary') AS summary FROM architecture_snapshots ORDER BY window_days, id`).all();
 
-  // A rescan that fails leaves the legacy rows, and the review inside them, untouched on disk.
-  const broken = new ArchitectureService({ conn, repoDir: join(root, 'missing-repo'), recordsDir, now: () => 1_000 });
-  await expect(broken.get(30)).rejects.toThrow();
+  // A rescan that fails leaves the legacy rows, and the review inside them, untouched on disk; analysis will not use them.
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanups.push(() => warn.mockRestore());
+  const analyzeRunner = vi.fn(async () => {
+    expect(conn.prepare(`SELECT json_extract(snapshot_json, '$.scannerVersion') AS v FROM architecture_snapshots WHERE window_days = 30`).get())
+      .toEqual({ v: SCANNER_VERSION });
+    throw new Error('stop after the scan');
+  });
+  const broken = new ArchitectureService({ conn, repoDir: join(root, 'missing-repo'), recordsDir, now: () => 1_000, analyzeRunner });
+  expect((await broken.get(30)).scannedAt).toBe(500);
+  await expect(broken.analyze(30)).rejects.toThrow();
+  expect(analyzeRunner).not.toHaveBeenCalled();
   await broken.close();
   expect(rows().map((row) => (row as { id: string }).id)).toEqual(['legacy-7', 'legacy-30']);
 
-  const service = new ArchitectureService({ conn, repoDir, recordsDir, now: () => 2_000 });
+  const service = new ArchitectureService({ conn, repoDir, recordsDir, now: () => 2_000, analyzeRunner });
   cleanups.push(() => { void service.close(); });
+
+  // The saved view answers at once, while analysis waits for the rescan running behind it.
+  expect((await service.get(30)).scannedAt).toBe(500);
+  expect(rows().map((row) => (row as { id: string }).id)).toEqual(['legacy-7', 'legacy-30']);
+  await expect(service.analyze(30)).rejects.toThrow('stop after the scan');
+  expect(analyzeRunner).toHaveBeenCalledOnce();
 
   const healed = await service.get(30);
   expect(healed.hasSnapshot).toBe(true);
@@ -720,6 +735,9 @@ test('ArchitectureService heals older snapshots per window, carrying the paid AI
   expect(afterThirty.map((row) => [row.windowDays, row.v])).toEqual([[7, null], [30, SCANNER_VERSION]]);
   expect(afterThirty.every((row) => row.summary === 'Preserved summary across v2 rescan.')).toBe(true);
 
+  const rescanned = nextSnapshot(conn);
+  expect((await service.get(7)).scannedAt).toBe(500);
+  await rescanned;
   expect((await service.get(7)).scannedAt).toBe(2_000);
   expect((rows() as { windowDays: number; v: number }[]).map((row) => [row.windowDays, row.v])).toEqual([[7, SCANNER_VERSION], [30, SCANNER_VERSION]]);
 });
