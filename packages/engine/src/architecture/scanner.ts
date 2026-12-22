@@ -30,6 +30,12 @@ export interface ArchitectureScanOptions {
   readonly nowMs?: number; readonly signal?: AbortSignal;
 }
 
+export interface ArchitectureFolderCount {
+  readonly partId: string;
+  /** `.` holds the files sitting directly in the part. */
+  readonly name: string; readonly path: string; readonly fileCount: number;
+}
+
 export interface ArchitectureScanSnapshot {
   readonly scannerVersion: number;
   readonly commitSha: string | null;
@@ -42,6 +48,8 @@ export interface ArchitectureScanSnapshot {
   readonly cycles: readonly (readonly string[])[]; readonly outdatedDocCount: number;
   readonly outdatedDocs: readonly ArchitectureOutdatedDoc[]; readonly parts: readonly ArchitecturePart[];
   readonly links: readonly ArchitectureLink[]; readonly files: readonly ArchitectureFileMetric[];
+  /** Exact file count of every folder in every part, including files past the deep-parse cap; absent on older snapshots. */
+  readonly folders?: readonly ArchitectureFolderCount[];
   readonly coChangeGroups: readonly ArchitectureCoChangeGroup[];
   /** Places for the quality review to inspect; never shown as problems. */
   readonly candidates: readonly ArchitectureCandidate[];
@@ -50,10 +58,10 @@ export interface ArchitectureScanSnapshot {
   readonly findings: readonly ArchitectureFinding[]; readonly changedFiles: number;
 }
 
-export const SCANNER_VERSION = 5;
+export const SCANNER_VERSION = 6;
 
 const DEFAULT_WINDOW_DAYS = 30;
-const DEFAULT_MAX_FILES = 5000;
+const DEFAULT_MAX_FILES = 25_000;
 const DEFAULT_MAX_COMMITS = 5000;
 const MAX_FILE_BYTES = 512 * 1024;
 const SOURCE_BATCH_SIZE = 8;
@@ -108,8 +116,8 @@ async function listSourceFiles(repoDir: string, signal?: AbortSignal): Promise<s
   return found.sort();
 }
 
-async function collectSourceFiles(repoDir: string, maxFiles: number, signal?: AbortSignal) {
-  const found = await listSourceFiles(repoDir, signal);
+/** Picks the files to read in full. Every listed file is still counted and placed in a part. */
+function pickDeepParse(found: string[], maxFiles: number) {
   if (found.length <= maxFiles) return { filePaths: found, skippedFolders: [] };
   const ordered = spreadAcrossFolders(found);
   const skipped = new Map<string, number>();
@@ -120,11 +128,25 @@ async function collectSourceFiles(repoDir: string, maxFiles: number, signal?: Ab
   };
 }
 
-function folderInsidePart(filePath: string, partPath: string): string {
+function folderInsidePart(filePath: string, partPath: string): { name: string; path: string } {
   const rel = partPath === '.' ? filePath : filePath.slice(partPath.length + 1);
   const segs = rel.split('/');
-  if (segs.length <= 1) return '.';
-  return segs[0] === 'src' && segs.length >= 3 ? (segs[1] ?? '.') : (segs[0] ?? '.');
+  if (segs.length <= 1) return { name: '.', path: partPath };
+  const depth = segs[0] === 'src' && segs.length >= 3 ? 2 : 1;
+  const inner = segs.slice(0, depth).join('/');
+  return { name: segs[depth - 1] ?? '.', path: partPath === '.' ? inner : `${partPath}/${inner}` };
+}
+
+function countFolders(paths: readonly string[], byFile: ReadonlyMap<string, DiscoveredPart>): ArchitectureFolderCount[] {
+  const counts = new Map<string, ArchitectureFolderCount>();
+  for (const filePath of paths) {
+    const part = byFile.get(filePath);
+    if (!part) continue;
+    const folder = folderInsidePart(filePath, part.path);
+    const key = `${part.id}\0${folder.path}`;
+    counts.set(key, { partId: part.id, ...folder, fileCount: (counts.get(key)?.fileCount ?? 0) + 1 });
+  }
+  return [...counts.values()];
 }
 
 function countLines(text: string): number {
@@ -243,7 +265,7 @@ function readFailedBuilds(
 }
 
 /** Density-based tone for a part or folder so isolated single files do not paint an entire region red. */
-export function groupTone(fileCount: number, troubleCount: number, watchCount: number): ArchitectureTone {
+function groupTone(fileCount: number, troubleCount: number, watchCount: number): ArchitectureTone {
   if (fileCount <= 0) return 'calm';
   const troubleRatio = troubleCount / fileCount;
   if ((troubleCount >= 3 && troubleRatio >= 0.04) || troubleRatio >= 0.15) return 'trouble';
@@ -276,18 +298,21 @@ function buildLinks(files: readonly ArchitectureFileMetric[], byFile: ReadonlyMa
     .sort((a, b) => b.count - a.count || a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
 }
 
-function buildParts(discovered: readonly DiscoveredPart[], files: readonly ArchitectureFileMetric[]): ArchitecturePart[] {
+function buildParts(
+  discovered: readonly DiscoveredPart[], files: readonly ArchitectureFileMetric[], folders: readonly ArchitectureFolderCount[],
+): ArchitecturePart[] {
   return discovered.flatMap((part) => {
     const owned = files.filter((f) => f.partId === part.id);
-    if (owned.length === 0) return [];
+    const fileCount = folders.reduce((sum, f) => (f.partId === part.id ? sum + f.fileCount : sum), 0);
+    if (fileCount === 0) return [];
     const watchCount = owned.filter((f) => f.tone === 'watch').length;
     const statusLabel = watchCount > 0 ? `${watchCount} worth a look` : 'Clean';
     const topFiles = [...owned].sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.lines - a.lines || a.path.localeCompare(b.path)).slice(0, 6);
     return [{
-      id: part.id, name: part.name, path: part.path, fileCount: owned.length,
+      id: part.id, name: part.name, path: part.path, fileCount,
       totalLines: owned.reduce((sum, f) => sum + f.lines, 0), troubleCount: 0, watchCount,
       tone: groupTone(owned.length, 0, watchCount), statusLabel,
-      summary: `${owned.length} ${owned.length === 1 ? 'file' : 'files'}`,
+      summary: `${fileCount} ${fileCount === 1 ? 'file' : 'files'}`,
       topFiles,
     }];
   });
@@ -355,9 +380,10 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const maxCommits = options.maxCommits ?? DEFAULT_MAX_COMMITS;
   const nowMs = options.nowMs ?? Date.now();
   const sinceMs = nowMs - windowDays * MS_PER_DAY;
-  const { filePaths, skippedFolders } = await collectSourceFiles(options.repoDir, maxFiles, options.signal);
-  const { parts: discoveredParts, byFile } = discoverParts(options.repoDir, filePaths);
-  const resolver = buildResolverContext(options.repoDir, filePaths, discoveredParts, byFile);
+  const found = await listSourceFiles(options.repoDir, options.signal);
+  const { filePaths, skippedFolders } = pickDeepParse(found, maxFiles);
+  const { parts: discoveredParts, byFile } = discoverParts(options.repoDir, found);
+  const resolver = buildResolverContext(options.repoDir, found, discoveredParts, byFile);
   const lineCounts = new Map<string, number>();
   const complexities = new Map<string, number>();
   const importGraph = new Map<string, string[]>();
@@ -393,7 +419,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const cycleFiles = new Set(cycles.flat());
   const git = await readGitHistory(options.repoDir, readFileSet, lineCounts, sinceMs, maxCommits, options.signal);
   const { counts: failedBuilds, hasBuildHistory } = readFailedBuilds(options.conn, readFileSet, sinceMs, options.repoDir);
-  const outdatedDocs = await detectOutdatedDocs({ recordsDir: options.recordsDir, repoDir: options.repoDir, filePaths, lastCommitMs: git.lastCommitMs, nowMs });
+  const outdatedDocs = await detectOutdatedDocs({ recordsDir: options.recordsDir, repoDir: options.repoDir, filePaths: found, lastCommitMs: git.lastCommitMs, nowMs });
   options.signal?.throwIfAborted();
 
   const files: ArchitectureFileMetric[] = Array.from(byFile).flatMap(([filePath, part]) => {
@@ -405,19 +431,23 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     const imports = (importGraph.get(filePath) ?? []).filter((target) => readFileSet.has(target));
     const tone: ArchitectureTone = cycleFiles.has(filePath) ? 'watch' : 'calm';
     return [{
-      path: filePath, name: basename(filePath), partId: part.id, folder: folderInsidePart(filePath, part.path),
+      path: filePath, name: basename(filePath), partId: part.id, folder: folderInsidePart(filePath, part.path).name,
       lines, complexity, edits, failedBuilds: builds, imports, importedByCount: importedByCounts.get(filePath) ?? 0,
       tone, subtitle: fileSubtitle({ lines, edits, failedBuilds: builds }, git.historyUnavailable),
     }];
   });
 
+  // Files past the cap still count; files read and rejected (too large, gone) do not.
+  const deepSet = new Set(filePaths);
+  const counted = found.filter((path) => !deepSet.has(path) || readFileSet.has(path));
+  const folders = countFolders(counted, byFile);
   const watchCount = files.filter((f) => f.tone === 'watch').length;
   return {
     scannerVersion: SCANNER_VERSION, commitSha: git.commitSha, historyUnavailable: git.historyUnavailable, hasBuildHistory,
-    truncated: skippedFolders.length > 0, skippedFolders, windowDays, scannedAt: nowMs, fileCount: files.length,
+    truncated: skippedFolders.length > 0, skippedFolders, windowDays, scannedAt: nowMs, fileCount: counted.length,
     ...computeHealthPcts(files.length, watchCount), troubleCount: 0, watchCount,
     cycleCount: cycles.length, cycles, outdatedDocCount: outdatedDocs.length, outdatedDocs,
-    parts: buildParts(discoveredParts, files), links: buildLinks(files, byFile), files,
+    parts: buildParts(discoveredParts, files, folders), links: buildLinks(files, byFile), files, folders,
     coChangeGroups: git.coChangeGroups,
     candidates: nominateCandidates(files.filter((f) => digests.has(f.path)), digests),
     findings: buildFindings(files, cycles, outdatedDocs),

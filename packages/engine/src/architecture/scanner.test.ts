@@ -104,7 +104,7 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
-  expect(snap.scannerVersion).toBe(5);
+  expect(snap.scannerVersion).toBe(6);
   expect(snap.parts.map((p) => p.id)).toEqual(['packages/contract', 'packages/engine', 'packages/web', 'scripts']);
   expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1, summary: '1 file' });
   expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'scripts', folder: '.' });
@@ -347,7 +347,7 @@ test('checks doc paths outside the source inventory and reports only actual trun
   write(records, 'docs/refs.md', '---\ntitle: References\n---\nSee src/a.ts, src/z.ts and src/tokens.test.ts.');
   const options = { repoDir: repo, recordsDir: records };
   const partial = await scanProjectArchitecture({ ...options, maxFiles: 1 });
-  expect(partial).toMatchObject({ truncated: true, fileCount: 1, outdatedDocs: [] });
+  expect(partial).toMatchObject({ truncated: true, fileCount: 2, outdatedDocs: [] });
   expect((await scanProjectArchitecture({ ...options, maxFiles: 2 })).truncated).toBe(false);
 });
 
@@ -832,4 +832,21 @@ test('shares the file cap between folders and reports what each one lost', async
   const snap = await scanProjectArchitecture({ repoDir: repo, maxFiles: 4 });
   expect(snap.files.map((f) => f.path).sort()).toEqual(['alpha/f0.ts', 'alpha/f1.ts', 'src/first/a.ts', 'src/later/z.ts']);
   expect(snap.skippedFolders).toEqual([{ folder: 'alpha', skipped: 4 }, { folder: 'src', skipped: 1 }]);
+  // Counts stay exact for the files that were not read.
+  expect(snap.fileCount).toBe(9);
+  expect(snap.parts.map((p) => [p.path, p.fileCount])).toEqual([['alpha', 6], ['src/first', 2], ['src/later', 1]]);
 });
+
+test('counts every part and folder of a repository past 5,000 files without calling it truncated', async () => {
+  const repo = makeTemp('relay-arch-large-');
+  for (let i = 0; i < 5_100; i += 1) write(repo, `packages/big/src/area/f${i}.ts`, '');
+  write(repo, 'packages/big/src/other/a.ts', '');
+  write(repo, 'packages/big/index.ts', '');
+  write(repo, 'zeta/last.ts', '');
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap).toMatchObject({ truncated: false, fileCount: 5_103, skippedFolders: [] });
+  expect(snap.parts.map((p) => [p.path, p.fileCount])).toEqual([['packages/big', 5_102], ['zeta', 1]]);
+  expect(snap.folders?.filter((f) => f.partId === 'packages/big').map((f) => [f.path, f.fileCount]).sort()).toEqual([
+    ['packages/big', 1], ['packages/big/src/area', 5_100], ['packages/big/src/other', 1],
+  ]);
+}, 30_000);

@@ -799,13 +799,13 @@ function packageSnapshot(count: number, size: number): ArchitectureScanSnapshot 
   };
 }
 
-test('seven parts retain trouble files and real folder totals under 40 KB in the map and full Lead reads', async () => {
+test('seven parts retain trouble files and real folder totals within the view budget in the map and full Lead reads', async () => {
   const fixture = makeFixture();
   saveSnapshotRow(fixture.conn, packageSnapshot(7, 100));
   const service = new ArchitectureService(fixture);
   cleanups.push(() => { void service.close(); });
   const view = await service.get();
-  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(40_000);
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(96_000);
   expect(view.parts).toHaveLength(7);
   for (const part of view.parts) {
     expect(part.keyFiles?.[0]?.tone).toBe('trouble');
@@ -817,7 +817,7 @@ test('seven parts retain trouble files and real folder totals under 40 KB in the
   expect(summary.parts[0]).not.toHaveProperty('keyFiles');
 });
 
-test('seven parts with 10 AI roles and 42 findings stay under 40 KB without wiping role responsibilities', async () => {
+test('seven parts with 10 AI roles and 42 findings fit the view budget without wiping role responsibilities', async () => {
   const fixture = makeFixture();
   const base = packageSnapshot(7, 60);
   const findings = Array.from({ length: 42 }, (_, i) => {
@@ -887,7 +887,7 @@ test('seven parts with 10 AI roles and 42 findings stay under 40 KB without wipi
   cleanups.push(() => { void service.close(); });
 
   const view = await service.analyze(30);
-  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(40_000);
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(96_000);
   expect(view.parts).toHaveLength(7);
   for (const part of view.parts) expect(part.keyFiles?.length).toBeGreaterThan(0);
   expect(view.roles).toHaveLength(10);
@@ -926,7 +926,7 @@ test('4,000 files, large cycles, groups, links and docs fit both UTF-8 payload b
   cleanups.push(() => { void service.close(); });
   const view = await service.get();
   expect(view.fileCount).toBe(4_000);
-  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(40_000);
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(96_000);
   expect(view.cycles[0]?.length).toBeLessThanOrEqual(10);
   expect(view.findings[0]?.linkedFiles.length).toBeLessThanOrEqual(10);
   expect(view.coChangeGroups[0]?.files.length).toBeLessThanOrEqual(10);

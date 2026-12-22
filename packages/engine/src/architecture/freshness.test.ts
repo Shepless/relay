@@ -14,7 +14,7 @@ const finding = (key: string, path: string, extra: Partial<ArchitectureSemanticF
   { key, kind: 'fragile', label: 'Fragile', severity: 'watch', subject: key, path, why: 'why', linkedFiles: [], status: 'open', ...extra }
 );
 const review = (extra: Partial<ArchitectureReviewData> = {}): ArchitectureReviewData => (
-  { reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, blueprintVersion: 5, ...extra }
+  { reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, blueprintVersion: 6, ...extra }
 );
 
 test('stored quotes are re-checked on disk: moved stays open, changed or deleted may be fixed, restored reopens', async () => {
@@ -38,8 +38,8 @@ test('stored quotes are re-checked on disk: moved stays open, changed or deleted
 });
 
 test('reviews older than the current blueprint version are stale', () => {
-  expect(isReviewVersionStale(review({ blueprintVersion: 4 }))).toBe(true);
-  expect(isReviewVersionStale(review({ blueprintVersion: 5 }))).toBe(false);
+  expect(isReviewVersionStale(review({ blueprintVersion: 5 }))).toBe(true);
+  expect(isReviewVersionStale(review({ blueprintVersion: 6 }))).toBe(false);
   expect(isReviewVersionStale(null)).toBe(false);
 });
 
@@ -58,7 +58,7 @@ test('the daily refresh waits 24 hours, needs both switches, a first review and 
   expect(shouldAutoRefreshDaily({ ...base, review: null })).toBe(false);
   expect(shouldAutoRefreshDaily({ ...base, changedPaths: ['notes.txt'] })).toBe(false);
   expect(shouldAutoRefreshDaily({ ...base, changedPaths: [], mapChanged: true })).toBe(true);
-  expect(shouldAutoRefreshDaily({ ...base, changedPaths: [], review: review({ blueprintVersion: 4 }) })).toBe(true);
+  expect(shouldAutoRefreshDaily({ ...base, changedPaths: [], review: review({ blueprintVersion: 5 }) })).toBe(true);
 });
 
 test('a scoped refresh asks only about touched items and keeps the rest', () => {

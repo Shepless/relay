@@ -102,6 +102,15 @@ test('a bad approach used everywhere is flagged, unverified drift leaves a good 
   expect(view.patterns.map((p) => p.status)).toEqual(['good', 'mixed']);
 });
 
+test('an approach keeps checked interface files, callers and its drift note', () => {
+  const approach = { id: 'runner', title: 'Runner adapter', files: [FILE], status: 'mixed', driftingFiles: [FILE], interfaceFiles: [FILE, 'src/ghost.ts'], usedBy: ['relay_engine', '`web`', 7, 'relay_engine'], driftNote: 'One caller **skips** it.' };
+  const many = Array.from({ length: 11 }, (_, i) => ({ id: `good-${i}`, title: 'Good', files: [FILE], status: 'good', driftNote: 'Nothing drifts.' }));
+  const reply = parseQualityReviewResponse(JSON.stringify({ findings: [], approaches: [approach, ...many] }), inventory())!;
+  expect(reply.approaches).toHaveLength(10);
+  expect(reply.approaches[0]).toMatchObject({ interfaceFiles: [FILE], usedBy: ['relay_engine', 'web'], driftNote: 'One caller skips it.' });
+  expect(reply.approaches[1]).not.toHaveProperty('driftNote');
+});
+
 test('the prompt offers candidates to reject and passes earlier finding IDs back', async () => {
   const [prior] = await review([claim({})]);
   const prompt = buildQualityReviewPrompt({

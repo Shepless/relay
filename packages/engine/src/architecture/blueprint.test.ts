@@ -63,6 +63,43 @@ test('buildFallbackBlueprint synthesizes ordered tiers, roles, and verified boun
   expect(view.patternSummary).toEqual({ goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 });
 });
 
+test('the map carries counted sub-modules, linked patterns, typed flows and the worst finding tone', () => {
+  const { inventory } = makeInventory();
+  const folders = [
+    { partId: 'web', name: '.', path: 'packages/web', fileCount: 2 },
+    { partId: 'web', name: 'src', path: 'packages/web/src', fileCount: 10 },
+  ];
+  const stored = { parts: SAMPLE_PARTS, links: SAMPLE_LINKS, folders };
+  const pattern = { id: 'screens', category: 'UI', title: 'Screens', rule: '', files: ['packages/web/src/App.tsx'], status: 'good' as const, driftCount: 0, driftingFiles: [] };
+  const base = { reviewCommitId: null, reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, patterns: [pattern] };
+  const watch = { key: 'w', kind: 'fragile', label: 'Fragile', severity: 'watch', subject: 'App.tsx', path: 'packages/web/src/App.tsx', partId: 'web', why: '', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false } as const;
+
+  const fallback = resolveBlueprintView(stored, base, [{ ...watch, linkedFiles: [] }]);
+  expect(fallback.roles.find((r) => r.id === 'web')).toMatchObject({
+    tone: 'watch', patternIds: ['screens'], subModules: [{ name: 'src', path: 'packages/web/src', fileCount: 10 }],
+  });
+  expect(fallback.roles.find((r) => r.id === 'server')).toMatchObject({ patternIds: [], subModules: [] });
+  expect(fallback.flows.map((f) => [f.kind, f.verified])).toEqual([['import', true], ['import', true]]);
+
+  const map = parseBlueprintResponse(JSON.stringify({
+    roles: [
+      { id: 'web', partId: 'web', name: 'Web', paths: ['packages/web'], subModules: [
+        { name: 'App shell', path: 'packages/web/src/App.tsx', summary: 'Starts the screens', fileCount: 99 },
+        { name: 'Ghost', path: 'packages/web/ghost' },
+      ] },
+      { id: 'server', partId: 'server', name: 'Server' },
+    ],
+    flows: [
+      { fromRoleId: 'web', toRoleId: 'server', label: 'Imports', kind: 'import' },
+      { fromRoleId: 'server', toRoleId: 'web', label: 'Pushes live updates', kind: 'runtime' },
+      { fromRoleId: 'server', toRoleId: 'web', id: 'claimed', label: 'Claims an import', kind: 'import' },
+    ],
+  }), new Set(['web', 'server']), new Set(), inventory)!;
+  const view = resolveBlueprintView(stored, { ...base, roles: map.roles, flows: map.flows }, []);
+  expect(view.roles[0]?.subModules).toEqual([{ name: 'App shell', path: 'packages/web/src/App.tsx', fileCount: 1, summary: 'Starts the screens' }]);
+  expect(view.flows.map((f) => [f.kind, f.verified])).toEqual([['import', true], ['runtime', true], ['import', false]]);
+});
+
 test('buildBlueprintPrompt is domain-neutral, only draws the map, and includes compact prior context', () => {
   const { inventory, recordsDir } = makeInventory();
   const prompt = buildBlueprintPrompt({
@@ -134,7 +171,8 @@ test('mergeBlueprintData atomically replaces the map and quality lists, and keep
   expect(redrawn.semanticFindings?.map((f) => f.key)).toEqual(['q-new']);
   expect(redrawn.flows).toEqual([
     expect.objectContaining({ id: 'a', verified: true, count: 6 }),
-    expect.objectContaining({ id: 'b', verified: false }),
+    // No import backs it, so it is a runtime boundary rather than an unproven import.
+    expect.objectContaining({ id: 'b', kind: 'runtime', verified: true }),
   ]);
 
   const rechecked = mergeBlueprintData({ ...shared, prior: redrawn, map: null, quality: quality('q-later'), nextCommitSha: 'ccc3333', reviewedAt: 30 });

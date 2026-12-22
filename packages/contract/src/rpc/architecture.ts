@@ -136,6 +136,13 @@ const architectureRoleFlowStep = object({
   tone: optional(tone),
 });
 
+const architectureSubModule = object({
+  name: string(1),
+  path: optional(string(1)),
+  fileCount: count,
+  summary: optional(string()),
+});
+
 const architectureRole = object({
   id: string(1),
   tierId: string(1),
@@ -154,6 +161,7 @@ const architectureRole = object({
   tone,
   statusLabel: string(),
   partId: optional(nullable(string(1))),
+  subModules: optional(array(architectureSubModule)),
 });
 
 const architectureFlow = object({
@@ -165,6 +173,7 @@ const architectureFlow = object({
   dashed: optional(boolean()),
   count: optional(count),
   verified: optional(boolean()),
+  kind: optional(oneOf(['import', 'runtime'])),
 });
 
 const architecturePattern = object({
@@ -176,6 +185,9 @@ const architecturePattern = object({
   status: patternStatus,
   driftCount: count,
   driftingFiles: array(string(1)),
+  interfaceFiles: optional(array(string(1))),
+  usedBy: optional(array(string(1))),
+  driftNote: optional(string()),
 });
 
 const architecturePatternSummary = object({

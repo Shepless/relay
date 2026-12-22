@@ -1,7 +1,7 @@
 // Pure helpers for incremental plain-English architecture review: JSON parsing, jargon/markdown sanitization,
 // and the byte-bounded view projection.
 import type { RpcOutput } from '@relay-v3/contract';
-import type { ArchitectureScanSnapshot } from './scanner';
+import type { ArchitectureFolderCount, ArchitectureScanSnapshot } from './scanner';
 
 type ArchitectureTone = 'calm' | 'watch' | 'trouble';
 type PartInput = ArchitectureScanSnapshot['parts'][number];
@@ -45,6 +45,7 @@ export interface StoredBlueprintRole {
   readonly flowSteps: ArchitectureRole['flowSteps'];
   readonly patternIds: readonly string[];
   readonly partId?: string | null;
+  readonly subModules?: ArchitectureRole['subModules'];
 }
 
 export interface ArchitecturePartReview {
@@ -194,12 +195,14 @@ export function parseReviewResponse(
 type ArchView = RpcOutput<'architecture.get'>;
 type FolderSummary = NonNullable<ArchView['parts'][number]['folderSummaries']>[number];
 
-const MAX_VIEW_BYTES = 38_000;
+const MAX_VIEW_BYTES = 96_000;
 const slimFile = (file: FileInput): FileInput => ({ ...file, imports: [] });
 const byRisk = (a: FileInput, b: FileInput): number =>
   toneRank(b.tone) - toneRank(a.tone) || b.failedBuilds - a.failedBuilds || b.lines - a.lines || a.path.localeCompare(b.path);
 
-function folderSummariesFor(files: readonly FileInput[], limit: number, filesPerFolder: number): FolderSummary[] {
+function folderSummariesFor(
+  files: readonly FileInput[], exact: ReadonlyMap<string, number>, limit: number, filesPerFolder: number,
+): FolderSummary[] {
   if (limit <= 0) return [];
   const grouped = new Map<string, FileInput[]>();
   for (const file of files) {
@@ -213,7 +216,9 @@ function folderSummariesFor(files: readonly FileInput[], limit: number, filesPer
       const troubleCount = items.filter((f) => f.tone === 'trouble').length;
       const watchCount = items.filter((f) => f.tone === 'watch').length;
       const tone: FolderSummary['tone'] = troubleCount > 0 ? 'trouble' : watchCount > 0 ? 'watch' : 'calm';
-      return { folder, label: humanizeFolder(folder), fileCount: items.length, troubleCount, watchCount, tone, topFiles: items.slice(0, filesPerFolder).map(slimFile) };
+      // The scan's own counts include files past the deep-parse cap.
+      const fileCount = [...new Set(items.map((f) => f.folder))].reduce((sum, name) => sum + (exact.get(name) ?? 0), 0) || items.length;
+      return { folder, label: humanizeFolder(folder), fileCount, troubleCount, watchCount, tone, topFiles: items.slice(0, filesPerFolder).map(slimFile) };
     })
     .sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.fileCount - a.fileCount || a.folder.localeCompare(b.folder))
     .slice(0, limit);
@@ -224,6 +229,7 @@ export function compactPartsView(
   parts: readonly PartInput[],
   files: readonly FileInput[],
   review: ArchitectureReviewData | null,
+  folders: readonly ArchitectureFolderCount[] = [],
 ): ArchView['parts'] {
   const count = parts.length;
   const { maxTop, maxKey, maxFolders, perFolder } = count > 20
@@ -244,7 +250,9 @@ export function compactPartsView(
       ...part, summary: ai?.summary || part.summary, ...(ai?.overview ? { overview: ai.overview } : {}),
       topFiles: owned.slice(0, maxTop).map(slimFile),
       keyFiles: owned.slice(0, maxKey).map(slimFile),
-      folderSummaries: folderSummariesFor(owned, maxFolders, perFolder),
+      folderSummaries: folderSummariesFor(
+        owned, new Map(folders.filter((f) => f.partId === part.id).map((f) => [f.name, f.fileCount])), maxFolders, perFolder,
+      ),
     };
   });
 }
@@ -273,6 +281,7 @@ function trimRoleDetails(roles: readonly ArchitectureRole[], boundsLimit: number
     owns: role.owns.slice(0, boundsLimit),
     staysOutOf: role.staysOutOf.slice(0, boundsLimit),
     flowSteps: role.flowSteps.slice(0, stepLimit),
+    ...(role.subModules ? { subModules: role.subModules.slice(0, boundsLimit) } : {}),
   }));
 }
 
@@ -351,7 +360,7 @@ export function boundViewSize(view: ArchView): ArchView {
     ...ranked,
     parts: trimPartSecondary([...view.parts].sort(byPartPriority).slice(0, 40), 1),
     roles: [...(view.roles ?? [])].sort(byPartPriority).slice(0, 40)
-      .map((role) => ({ ...role, owns: [], staysOutOf: [], flowSteps: [], patternIds: [] })),
+      .map((role) => ({ ...role, owns: [], staysOutOf: [], flowSteps: [], patternIds: [], subModules: [] })),
   };
   for (const limit of [40, 20, 10, 5, 1]) {
     const candidate = reduceView(compact, limit);

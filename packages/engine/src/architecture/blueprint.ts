@@ -11,7 +11,7 @@ import {
   type ArchitectureReviewData, type ArchitectureRole, type ArchitectureSemanticFinding,
   type ArchitectureTier, type StoredBlueprintRole,
 } from './review';
-import { groupTone, type ArchitectureScanSnapshot } from './scanner';
+import type { ArchitectureFolderCount, ArchitectureScanSnapshot } from './scanner';
 
 type PartInput = ArchitectureScanSnapshot['parts'][number];
 type FileInput = ArchitectureScanSnapshot['files'][number];
@@ -21,13 +21,14 @@ type ViewFinding = RpcOutput<'architecture.get'>['findings'][number];
 type PatternSummary = NonNullable<RpcOutput<'architecture.get'>['patternSummary']>;
 type CheckingStep = NonNullable<RpcOutput<'architecture.get'>['checking']['steps']>[number];
 
-export const BLUEPRINT_VERSION = 5;
+export const BLUEPRINT_VERSION = 6;
 const MAX_TIERS = 4;
 const MAX_ROLES = 12;
 const MAX_FLOWS = 20;
 const MAX_BOUNDS = 6;
 const MAX_ROLE_STEPS = 6;
 const MAX_LIST_PATHS = 8;
+const MAX_SUB_MODULES = 8;
 const ROLE_KINDS = new Set<ArchitectureRole['kind']>(['internal', 'external', 'shared']);
 const SEVERITY_RANK: Readonly<Record<ViewFinding['severity'], number>> = { trouble: 2, watch: 1, info: 0 };
 const MANIFEST_NAMES = new Set([
@@ -124,11 +125,29 @@ const statusLabelFor = (trouble: number, watch: number, optional: boolean, kind:
     : watch > 0 ? `${watch} worth a look`
       : kind === 'external' ? 'External tools' : optional ? 'Optional' : 'Clean';
 
+type SubModule = NonNullable<ArchitectureRole['subModules']>[number];
+
+const isWithin = (path: string, scope: string): boolean =>
+  scope === '.' ? !path.includes('/') : path === scope || path.startsWith(`${scope}/`);
+
+/** The scanned folders a role covers, biggest first. */
+function folderModules(
+  role: Pick<StoredBlueprintRole, 'partId' | 'paths'>, part: PartInput | undefined, folders: readonly ArchitectureFolderCount[],
+): SubModule[] {
+  const covers = (path: string): boolean => role.paths.length === 0 || role.paths.some((p) => p === part?.path || isWithin(path, p));
+  return folders
+    .filter((f) => f.partId === role.partId && f.name !== '.' && covers(f.path))
+    .sort((a, b) => b.fileCount - a.fileCount || a.path.localeCompare(b.path))
+    .slice(0, MAX_SUB_MODULES)
+    .map((f) => ({ name: f.name, path: f.path, fileCount: f.fileCount }));
+}
+
 /** Synthesizes deterministic fallback tiers, roles, and labeled boundary flows directly from discovered parts and links.
  *  Ownership and process steps stay empty: only the AI Architect, having read the code, may claim them. */
 export function buildFallbackBlueprint(
   parts: readonly PartInput[], links: readonly LinkInput[],
   partReviews: Readonly<Record<string, ArchitecturePartReview>> = {},
+  folders: readonly ArchitectureFolderCount[] = [],
 ): { tiers: ArchitectureTier[]; roles: StoredBlueprintRole[]; flows: ArchitectureFlow[] } {
   const tierMap = new Map<string, ArchitectureTier>();
   const roles: StoredBlueprintRole[] = parts.map((part) => {
@@ -139,6 +158,7 @@ export function buildFallbackBlueprint(
       id: part.id, tierId: tier.id, kind: isSharedPart(part) ? 'shared' : 'internal', optional: false,
       name: part.name, summary: ai?.summary || part.summary, ...(ai?.overview ? { overview: ai.overview } : {}),
       paths: [part.path], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: part.id,
+      subModules: folderModules({ partId: part.id, paths: [part.path] }, part, folders),
     };
   });
   const roleById = new Map(roles.map((r) => [r.id, r]));
@@ -147,7 +167,7 @@ export function buildFallbackBlueprint(
     return {
       id: `${l.from}->${l.to}`, fromRoleId: l.from, toRoleId: l.to,
       label: target.kind === 'shared' ? `Shared types (${l.count})` : `${l.count} ${l.count === 1 ? 'link' : 'links'}`,
-      busy: l.busy, dashed: target.kind === 'shared', count: l.count, verified: true,
+      busy: l.busy, dashed: target.kind === 'shared', count: l.count, verified: true, kind: 'import',
     };
   });
   return { tiers: [...tierMap.values()].sort((a, b) => a.order - b.order), roles, flows };
@@ -184,6 +204,8 @@ export function buildBlueprintPrompt(input: {
     'Step 2 — Return ONLY one valid JSON object (no prose outside JSON, no Markdown formatting, no CS jargon like AST, cyclomatic, SCC, Tarjan, coupling, cohesion, fan-in, fan-out, monolithic, or heuristic).',
     '- Cite ONLY real repository paths that you inspected or that appear below.',
     '- Keep every summary and rule in crisp plain English for a product owner.',
+    `- subModules: up to ${MAX_SUB_MODULES} real folders or files inside the role, each with a short name and what it does.`,
+    '- Flow kind: "import" when one side imports the other\'s code; "runtime" for HTTP, sockets, processes, queues, files, databases or outside services.',
     `- Return a non-empty systemSummary and at least 1 valid role. Return the COMPLETE current set of tiers, roles, and flows — your reply atomically replaces prior lists so renamed or obsolete items are removed.`,
     ...(input.isIncremental ? ['- Reuse existing role IDs from "Current blueprint" where the concept is unchanged.'] : []),
     ...priorBlueprintLines(input.priorReview),
@@ -194,7 +216,7 @@ export function buildBlueprintPrompt(input: {
     ...(input.targetParts.length > 0 ? ['', 'Parts to describe:', ...input.targetParts.map((p) => `- id="${p.id}" path="${p.path}" top=[${p.topFiles.slice(0, 4).map((f) => f.path).join(', ')}]`)] : []),
     ...(input.targetFindings.length > 0 ? ['', 'Findings to explain (1 sentence each):', ...input.targetFindings.slice(0, 16).map((f) => `- key="${f.key}" path="${f.path}" label="${f.label}" stats="${f.stats}"`)] : []),
     '',
-    'JSON shape (example names only; every partId and "parts" key must be an id from "Discovered parts"): {"systemSummary":"<=2 plain sentences","tiers":[{"id":"ui","order":1,"label":"Interface","subtitle":"What people use"}],"roles":[{"id":"storefront","tierId":"ui","kind":"internal|external|shared","optional":false,"name":"Storefront","summary":"1 short phrase","overview":"1-2 sentences","paths":["apps/storefront"],"owns":[{"label":"Checkout pages","detail":"optional note"}],"staysOutOf":[{"label":"Payment rules","detail":"Billing module"}],"flowSteps":[{"order":1,"title":"Step","summary":"1 short phrase","file":"path"}],"partId":"apps/storefront"}],"flows":[{"id":"storefront->billing","fromRoleId":"storefront","toRoleId":"billing","label":"Submits orders","busy":false,"dashed":false}],"parts":{"apps/storefront":{"summary":"","overview":""}},"findings":{"findingKey":"1 plain sentence"}}',
+    'JSON shape (example names only; every partId and "parts" key must be an id from "Discovered parts"): {"systemSummary":"<=2 plain sentences","tiers":[{"id":"ui","order":1,"label":"Interface","subtitle":"What people use"}],"roles":[{"id":"storefront","tierId":"ui","kind":"internal|external|shared","optional":false,"name":"Storefront","summary":"1 short phrase","overview":"1-2 sentences","paths":["apps/storefront"],"owns":[{"label":"Checkout pages","detail":"optional note"}],"staysOutOf":[{"label":"Payment rules","detail":"Billing module"}],"flowSteps":[{"order":1,"title":"Step","summary":"1 short phrase","file":"path"}],"partId":"apps/storefront","subModules":[{"name":"Cart","path":"apps/storefront/cart","summary":"1 short phrase"}]}],"flows":[{"id":"storefront->billing","fromRoleId":"storefront","toRoleId":"billing","label":"Submits orders","kind":"import|runtime","busy":false,"dashed":false}],"parts":{"apps/storefront":{"summary":"","overview":""}},"findings":{"findingKey":"1 plain sentence"}}',
   ];
   return lines.join('\n');
 }
@@ -226,6 +248,23 @@ function parseRoleFlowSteps(raw: unknown, inventory: RepoInventory): Architectur
   return out;
 }
 
+/** Keeps only sub-modules that hold real files; their counts are counted here, never taken from the reply. */
+function parseSubModules(raw: unknown, inventory: RepoInventory): SubModule[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Map<string, SubModule>();
+  for (const item of raw) {
+    if (out.size >= MAX_SUB_MODULES || !item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    const name = sanitizePlainEnglish(entry.name, 48, 1);
+    const path = normalizeRepoPath(entry.path, inventory);
+    if (!name || !path || out.has(path)) continue;
+    const fileCount = [...inventory.files].filter((f) => isWithin(f, path) && !MANIFEST_NAMES.has(f.slice(f.lastIndexOf('/') + 1).toLowerCase())).length;
+    const summary = sanitizePlainEnglish(entry.summary, 110, 1);
+    if (fileCount > 0) out.set(path, { name, path, fileCount, ...(summary ? { summary } : {}) });
+  }
+  return [...out.values()];
+}
+
 function parseTiers(raw: unknown): ArchitectureTier[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -254,11 +293,13 @@ function parseRoleEntry(item: unknown, inventory: RepoInventory, validPartIds: R
   if (!id || !name) return null;
   const kind = typeof entry.kind === 'string' && ROLE_KINDS.has(entry.kind as ArchitectureRole['kind']) ? (entry.kind as ArchitectureRole['kind']) : 'internal';
   const overview = sanitizePlainEnglish(entry.overview, 320, 2);
+  const subModules = parseSubModules(entry.subModules, inventory);
   return {
     id, tierId: slugifyId(entry.tierId) || 'core', kind, optional: entry.optional === true, name,
     summary: sanitizePlainEnglish(entry.summary, 140, 1), ...(overview ? { overview } : {}),
     paths: uniqueValidPaths(entry.paths, inventory, 6), owns: parseBounds(entry.owns), staysOutOf: parseBounds(entry.staysOutOf),
     flowSteps: parseRoleFlowSteps(entry.flowSteps, inventory), patternIds: [], partId: resolvePartId(entry.partId, id, validPartIds),
+    ...(subModules.length > 0 ? { subModules } : {}),
   };
 }
 
@@ -273,6 +314,8 @@ function parseRoles(raw: unknown, inventory: RepoInventory, validPartIds: Readon
   return out;
 }
 
+const flowKindOf = (raw: unknown): Pick<ArchitectureFlow, 'kind'> => (raw === 'import' || raw === 'runtime' ? { kind: raw } : {});
+
 function parseFlows(raw: unknown): ArchitectureFlow[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -286,7 +329,7 @@ function parseFlows(raw: unknown): ArchitectureFlow[] {
     const id = slugifyId(entry.id) || `${fromRoleId}->${toRoleId}`;
     if (!fromRoleId || !toRoleId || !label || seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, fromRoleId, toRoleId, label, busy: entry.busy === true, dashed: entry.dashed === true });
+    out.push({ id, fromRoleId, toRoleId, label, busy: entry.busy === true, dashed: entry.dashed === true, ...flowKindOf(entry.kind) });
   }
   return out;
 }
@@ -307,6 +350,14 @@ function mergeRecord<T>(prior: Readonly<Record<string, T>> | undefined, next: Re
   for (const [key, value] of Object.entries(prior ?? {})) if (validKeys.has(key)) merged[key] = value;
   return { ...merged, ...next };
 }
+/** A scanned link proves an import. Anything else is a runtime boundary, which imports cannot show; only a flow that
+ *  claims to be an import and has no link behind it stays unproven. */
+function verifyFlow(flow: ArchitectureFlow, linkCount: number | undefined): ArchitectureFlow {
+  const kind = flow.kind ?? (linkCount === undefined ? 'runtime' : 'import');
+  const verified = kind === 'runtime' || linkCount !== undefined;
+  return { ...flow, kind, verified, ...(linkCount === undefined ? {} : { count: linkCount }) };
+}
+
 function verifyFlows(flows: readonly ArchitectureFlow[], roles: readonly StoredBlueprintRole[], links: readonly LinkInput[]): ArchitectureFlow[] {
   const roleById = new Map(roles.map((r) => [r.id, r]));
   const linkCounts = new Map(links.map((l) => [`${l.from}\0${l.to}`, l.count]));
@@ -315,7 +366,7 @@ function verifyFlows(flows: readonly ArchitectureFlow[], roles: readonly StoredB
     const toRole = roleById.get(flow.toRoleId);
     if (!fromRole || !toRole) return [];
     const linkCount = fromRole.partId && toRole.partId ? linkCounts.get(`${fromRole.partId}\0${toRole.partId}`) : undefined;
-    return [{ ...flow, verified: linkCount !== undefined, ...(linkCount !== undefined ? { count: linkCount } : {}) }];
+    return [verifyFlow(flow, linkCount)];
   });
 }
 
@@ -399,18 +450,33 @@ function roleHealth(role: StoredBlueprintRole, partById: ReadonlyMap<string, Par
   ));
   const troubleCount = matching.filter((f) => f.severity === 'trouble').length;
   const watchCount = matching.filter((f) => f.severity === 'watch').length;
-  return { troubleCount, watchCount, tone: groupTone(Math.max(1, matching.length), troubleCount, watchCount), statusLabel: statusLabelFor(troubleCount, watchCount, role.optional, role.kind) };
+  const tone: ArchitectureRole['tone'] = troubleCount > 0 ? 'trouble' : watchCount > 0 ? 'watch' : 'calm';
+  return { troubleCount, watchCount, tone, statusLabel: statusLabelFor(troubleCount, watchCount, role.optional, role.kind) };
 }
 
-const blueprintSource = (stored: Pick<ArchitectureScanSnapshot, 'parts' | 'links'>, review: ArchitectureReviewData | null) => {
-  if (!review?.roles?.length) return buildFallbackBlueprint(stored.parts, stored.links, review?.parts ?? {});
+type MapSource = Pick<ArchitectureScanSnapshot, 'parts' | 'links' | 'folders'>;
+
+const blueprintSource = (stored: MapSource, review: ArchitectureReviewData | null) => {
+  if (!review?.roles?.length) return buildFallbackBlueprint(stored.parts, stored.links, review?.parts ?? {}, stored.folders);
   return { tiers: review.tiers ?? [], roles: review.roles, flows: review.flows ?? [] };
 };
 
+/** The Architect's labels with this scan's counts, or the scanned folders when it named none. */
+function roleModules(role: StoredBlueprintRole, part: PartInput | undefined, folders: readonly ArchitectureFolderCount[]): SubModule[] {
+  if (!role.subModules?.length) return folderModules(role, part, folders);
+  const counts = new Map(folders.filter((f) => f.name !== '.').map((f) => [f.path, f.fileCount]));
+  return role.subModules.map((m) => ({ ...m, fileCount: (m.path === undefined ? undefined : counts.get(m.path)) ?? m.fileCount }));
+}
+
+function rolePatternIds(role: StoredBlueprintRole, part: PartInput | undefined, patterns: readonly ArchitecturePattern[]): string[] {
+  const scopes = role.paths.length > 0 ? role.paths : part ? [part.path] : [];
+  const touches = (files: readonly string[]): boolean => files.some((file) => scopes.some((scope) => isWithin(file, scope)));
+  return patterns.filter((p) => touches([...p.files, ...p.driftingFiles, ...(p.interfaceFiles ?? [])])).map((p) => p.id);
+}
+
 /** Resolves the unified v3 blueprint view (falling back deterministically to discovered parts+links when no AI blueprint exists). */
 export function resolveBlueprintView(
-  stored: Pick<ArchitectureScanSnapshot, 'parts' | 'links'>,
-  review: ArchitectureReviewData | null, findings: readonly ViewFinding[],
+  stored: MapSource, review: ArchitectureReviewData | null, findings: readonly ViewFinding[],
 ): { tiers: ArchitectureTier[]; roles: ArchitectureRole[]; flows: ArchitectureFlow[]; patterns: ArchitecturePattern[]; patternSummary: PatternSummary } {
   const base = blueprintSource(stored, review);
   const partById = new Map(stored.parts.map((p) => [p.id, p]));
@@ -419,7 +485,11 @@ export function resolveBlueprintView(
   const tierIds = new Set(tiers.map((t) => t.id));
   const roles = base.roles.map((role) => {
     if (!tierIds.has(role.tierId)) { tiers.push({ id: role.tierId, order: tiers.length + 1, label: role.tierId, subtitle: '' }); tierIds.add(role.tierId); }
-    return { ...role, ...roleHealth(role, partById, findings) };
+    const part = role.partId ? partById.get(role.partId) : undefined;
+    return {
+      ...role, ...roleHealth(role, partById, findings),
+      subModules: roleModules(role, part, stored.folders ?? []), patternIds: rolePatternIds(role, part, patterns),
+    };
   });
   const flows = verifyFlows(base.flows, base.roles, stored.links);
   return { tiers: tiers.sort((a, b) => a.order - b.order), roles, flows, patterns, patternSummary: computePatternSummary(patterns) };

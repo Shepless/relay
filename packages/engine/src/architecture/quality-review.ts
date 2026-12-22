@@ -22,9 +22,10 @@ const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonl
 };
 
 export const MAX_FINDINGS = 8;
-export const MAX_APPROACHES = 6;
+export const MAX_APPROACHES = 10;
 const MAX_CHANGED_PATHS = { full: 16, scoped: 60 } as const;
 const MAX_APPROACH_FILES = 8;
+const MAX_USED_BY = 8;
 /** Shorter quotes (a brace, a lone keyword) appear everywhere and prove nothing. */
 const MIN_QUOTE_CHARS = 12;
 /** Room for the longest quote the prompt allows, at 150 characters a line. */
@@ -89,13 +90,15 @@ export function buildQualityReviewPrompt(input: {
     `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
     'costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
     '',
-    `Also judge 0-${MAX_APPROACHES} approaches the code takes (again, no minimum). Judge whether the idea is sound before whether it is followed:`,
+    `Also judge 0-${MAX_APPROACHES} software design patterns the code takes (again, no minimum). Judge whether the idea is sound before whether it is followed:`,
+    'Name concrete patterns a developer would recognise, such as: interface or adapter, module boundary, single source of truth, process safety, trust boundary, authentication, input validation.',
     '- good: a sound idea, used consistently',
     '- rethink: a simpler or safer approach fits better, even if it is used everywhere',
     '- mixed: a sound idea that some places do differently (list them in driftingFiles)',
+    'interfaceFiles: the files that define the contract or entry point. usedBy: up to 8 short names of the modules that rely on it. driftNote: 1 sentence on what the drifting places do instead (leave empty when good).',
     '',
     'Write every sentence in plain English for a product owner. Return ONLY one JSON object (no prose, no Markdown):',
-    '{"findings":[{"kind":"built_twice","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"approaches":[{"id":"short-id","category":"Data access","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"]}]}',
+    '{"findings":[{"kind":"built_twice","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"approaches":[{"id":"short-id","category":"Data access","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"],"interfaceFiles":["path"],"usedBy":["name"],"driftNote":"1 sentence"}]}',
   ].join('\n');
 }
 
@@ -144,6 +147,21 @@ function parseClaim(item: unknown, inventory: RepoInventory): ClaimedFinding | n
 const slug = (raw: unknown): string =>
   typeof raw === 'string' ? raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) : '';
 
+/** Short module names shown as chips; underscores are part of a name, so only Markdown marks are removed. */
+function namesOf(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const names = raw.map((item) => (typeof item === 'string' ? item.replace(/[`*#]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 48) : ''));
+  return [...new Set(names.filter(Boolean))].slice(0, MAX_USED_BY);
+}
+
+/** The optional developer detail of an approach; a good one has no drift to explain. */
+function proofOf(entry: Record<string, unknown>, status: ArchitecturePattern['status'], inventory: RepoInventory) {
+  const interfaceFiles = filePaths(entry.interfaceFiles, inventory);
+  const usedBy = namesOf(entry.usedBy);
+  const driftNote = status === 'good' ? '' : text(entry.driftNote);
+  return { ...(interfaceFiles.length > 0 ? { interfaceFiles } : {}), ...(usedBy.length > 0 ? { usedBy } : {}), ...(driftNote ? { driftNote } : {}) };
+}
+
 function parseApproach(item: unknown, inventory: RepoInventory): ArchitecturePattern | null {
   const entry = entryOf(item);
   const title = sanitizePlainEnglish(entry.title, 72, 1);
@@ -158,7 +176,7 @@ function parseApproach(item: unknown, inventory: RepoInventory): ArchitecturePat
   const status = verdict === 'good' && driftingFiles.length > 0 ? 'mixed' : verdict;
   return {
     id, title, category: sanitizePlainEnglish(entry.category, 32, 1) || 'Approach', rule: sanitizePlainEnglish(entry.rule, 180, 1),
-    files, status, driftCount: driftingFiles.length, driftingFiles,
+    files, status, driftCount: driftingFiles.length, driftingFiles, ...proofOf(entry, status, inventory),
   };
 }
 

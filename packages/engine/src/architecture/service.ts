@@ -199,7 +199,7 @@ function buildView(
   changedPathsSinceReview: readonly string[], history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings,
 ): ArchitectureView {
   const review = stored.review ?? null;
-  const parts = compactPartsView(stored.parts, stored.files, review);
+  const parts = compactPartsView(stored.parts, stored.files, review, stored.folders);
   const findings = fuseFindings(stored.findings, review?.semanticFindings ?? [], stored.files, suppressions, review?.findings ?? {});
   const blueprint = resolveBlueprintView(stored, review, findings);
   return boundViewSize({
