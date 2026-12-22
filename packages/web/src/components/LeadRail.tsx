@@ -5,7 +5,7 @@ import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
-import { ActiveWork, WorkGroup, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
+import { ActiveWork, WorkGroup, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailGate, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState, StatusRow } from './relay/Panel';
 import { StatusBadge, StatusDot } from './relay/Status';
@@ -26,7 +26,6 @@ const LeadTerminal = lazy(() => import('./LeadTerminal'));
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
-type Release = RpcOutput<'release.list'>['releases'][number];
 
 export interface ChatJumpTarget {
   readonly itemId: number;
@@ -50,7 +49,7 @@ interface LeadRailProps {
 
 /**
  * Agents, Source and Terminal, docked beside the chat from `xl` up.
- * Narrower screens mount nothing, so no live `workRail`/`releases` subscription or timer runs for a rail nobody sees;
+ * Narrower screens mount nothing, so no live `workRail` subscription or timer runs for a rail nobody sees;
  * they open the same items in `LeadActivity`.
  */
 export function LeadRail(props: LeadRailProps) {
@@ -199,7 +198,7 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
   );
 }
 
-const NO_RELEASES: readonly Release[] = [];
+const NO_GATES: readonly RailGate[] = [];
 const NO_NEEDS: readonly Need[] = [];
 const NO_SLICES: readonly RailSlice[] = [];
 const NO_PLAYBOOKS: readonly RailPlaybook[] = [];
@@ -207,8 +206,7 @@ const NO_PLAYBOOKS: readonly RailPlaybook[] = [];
 /** The rail's facts: what needs the owner, what runs and what is queued. */
 function useRailFacts(projectId: string, needList: readonly Need[] | null, agents: readonly RunningAgent[]) {
   const work = useRailWork(projectId);
-  const releases = useLastReady(useView({ name: 'releases', projectId }))?.releases ?? NO_RELEASES;
-  const gates = useMemo(() => releases.filter((release) => release.state === 'awaiting_gate'), [releases]);
+  const gates = work?.gates ?? NO_GATES;
   const ownerSlices = work?.owner ?? NO_SLICES;
   // The inbox also carries held slices. Prefer the full card once its workflow and hold details arrive.
   const needs = useMemo(() => {
@@ -221,7 +219,7 @@ function useRailFacts(projectId: string, needList: readonly Need[] | null, agent
   const runningCount = running.length + runningPlaybooks.length;
   const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
   return {
-    loadingWork: work === null, loadingOwner: releases === NO_RELEASES || needList === null,
+    loadingWork: work === null,
     gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount,
     activeCount: runningCount + otherAgents.filter(agent => agent.state === 'running').length,
     liveCount: needCount + runningCount + otherAgents.length + queued.length,
@@ -358,8 +356,8 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
   return (
     <>
       <div key={`${projectId}-${facts.loadingWork}`} aria-label="Agents" role="region" className="flex shrink-0 flex-col px-1 tabular-nums empty:hidden">
-        <WorkGroup key={String(facts.loadingOwner)} title="Needs you" count={needCount}>
-          {gates.map((release) => <GateRow key={release.releaseId} release={release} onOpenReleases={onOpenReleases} />)}
+        <WorkGroup key={String(facts.loading)} title="Needs you" count={needCount}>
+          {gates.map((gate) => <GateRow key={gate.releaseId} gate={gate} onOpenReleases={onOpenReleases} />)}
           {facts.needs.map((need) => (
             <NeedRow key={need.id} projectId={projectId} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
           ))}
@@ -381,15 +379,15 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
 const waiting = (since: number): string => `waiting ${duration(Date.now() - since)}`;
 
 /** A release waiting at its gate for the owner's go, reviewed on the Releases screen. */
-function GateRow({ release, onOpenReleases }: { readonly release: Release; readonly onOpenReleases: () => void }) {
+function GateRow({ gate, onOpenReleases }: { readonly gate: RailGate; readonly onOpenReleases: () => void }) {
   return (
     <StatusRow
       layout="stacked"
       icon="rocket"
-      code={release.milestoneCode}
-      title={`Approve release ${release.version ?? plainTitle(release.milestoneTitle)}`}
+      code={gate.milestoneCode}
+      title={`Approve release ${gate.version ?? plainTitle(gate.milestoneTitle)}`}
       badge={<StatusBadge tone="needs_user">Gate</StatusBadge>}
-      cue={waiting(release.updatedAt)}
+      cue={waiting(gate.updatedAt)}
       onClick={onOpenReleases}
     />
   );

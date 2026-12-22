@@ -118,14 +118,20 @@ const workRailPlaybook = object({
   runId, workflowSlug: name, title: string(), objective: string(), state: oneOf(['running', 'awaiting_gate', 'completed', 'failed', 'stopped']),
   error: nullable(string()), createdAt: timestamp, updatedAt: timestamp, steps: array(workRailPlaybookStep),
 });
+/** A release waiting at its approval gate, as the rail lists it: the release itself is read on the Releases screen. */
+const workRailGate = object({
+  releaseId: name, milestoneCode: nullable(name), milestoneTitle: string(), version: nullable(name), updatedAt: timestamp,
+});
 /**
  * The work Lead Chat's rail shows, bounded whatever the roadmap's size: every running slice and every held one not yet
  * finished (`active`, least recently changed first), the first 50 unheld queued slices in queue order (`queued`), and
  * the 4 most recently finished (`recent`, newest first). An unheld planned slice is never on it. `playbooks` lists every
  * open playbook run (running or awaiting its gate, newest started first) and then the 4 most recently started of the finished.
+ * `gates` lists every release awaiting its gate, most recently changed first.
  */
 const workRail = projectView('workRail', {}, object({
   active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice), playbooks: array(workRailPlaybook),
+  gates: array(workRailGate),
 }));
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
 const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);

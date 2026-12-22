@@ -618,11 +618,11 @@ test('the workRail view is a project view of three bounded slice lists, each sli
   expect(viewSub.parse({ type: 'view.sub', subId: 's', view: { name: 'workRail', projectId: 'p' } }).view.name).toBe('workRail');
   const railSlice = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M47', milestoneTitle: 'Rail', title: 'S', state: 'queued', hold: null,
     nextRetryAt: null, currentStep: null, workflowSlug: 'feature', queuedSeq: 3, updatedAt: 1 };
-  const patchOf = (slice: object) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [], queued: [slice], recent: [], playbooks: [] } } });
+  const patchOf = (slice: object) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [], queued: [slice], recent: [], playbooks: [], gates: [] } } });
   expect(viewPatch.parse(patchOf(railSlice))).toEqual(patchOf(railSlice));
   expect(viewPatch.safeParse(patchOf(omit(railSlice, 'milestoneTitle')))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.queued[0].milestoneTitle' }] });
   expect(viewPatch.safeParse({ ...patchOf(railSlice), view: { name: 'workRail', value: { active: [], queued: [], recent: [] } } }))
-    .toMatchObject({ ok: false, issues: [{ path: '$.view.value.playbooks' }] });
+    .toMatchObject({ ok: false, issues: [{ path: '$.view.value.playbooks' }, { path: '$.view.value.gates' }] });
 });
 
 test('M93: a live rail slice, a playbook step and a pipeline step carry their runner, model and progress, each optional', () => {
@@ -634,7 +634,7 @@ test('M93: a live rail slice, a playbook step and a pipeline step carry their ru
     runner: 'codex', model: 'gpt', summary: 'Found it' };
   const playbook = { runId: RUN, workflowSlug: 'research', title: 'Research', objective: 'Q'.repeat(400), state: 'running', error: null, createdAt: 1, updatedAt: 2, steps: [step] };
   const patchOf = (slice: object, steps: object[] = [step]) =>
-    ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [slice], queued: [], recent: [], playbooks: [{ ...playbook, steps }] } } });
+    ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [slice], queued: [], recent: [], playbooks: [{ ...playbook, steps }], gates: [] } } });
   expect(viewPatch.parse(patchOf(live))).toEqual(patchOf(live));
   expect(viewPatch.safeParse(patchOf({ ...live, activeRunner: '' }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.active[0].activeRunner' }] });
   expect(viewPatch.safeParse(patchOf({ ...live, stepIndex: -1 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.active[0].stepIndex' }] });

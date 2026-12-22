@@ -92,7 +92,7 @@ test('only a slice with a live build is selectable; retry stays on it and its re
       const patch = (value: unknown, rev = 1) => events.message(JSON.stringify({ type: 'view.patch', subId, rev, view: { name: view.name, value } }));
       if (view.name === 'workRail') {
         let rev = 0;
-        updateCode = sliceCode => patch({ active: [{ ...slice, sliceCode }, held], queued: [], recent: [], playbooks: [] }, ++rev);
+        updateCode = sliceCode => patch({ active: [{ ...slice, sliceCode }, held], queued: [], recent: [], playbooks: [], gates: [] }, ++rev);
         updateCode('M127-2');
       }
       if (view.name === 'source') {
@@ -132,6 +132,13 @@ test('only a slice with a live build is selectable; retry stays on it and its re
   expect(items()).toEqual(['main']);
   act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 });
+test('an approval gate is listed from workRail, and opening the rail sends no releases subscription', async () => {
+  const wire = mountRail();
+  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [],
+    gates: [{ releaseId: 'rel-1', milestoneCode: 'M127', milestoneTitle: 'Source', version: 'v1.2.0', updatedAt: 0 }] });
+  expect(document.querySelector('section[aria-label="Needs you"]')?.textContent).toContain('Approve release v1.2.0');
+  expect(wire.views()).not.toContain('releases');
+});
 test('the phone inspector subscribes only on activation and retries a failed view', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   const mount = (open: boolean) => renderOnWire(<LeadActivity {...props} open={open} onOpenChange={noop} />);
@@ -139,7 +146,7 @@ test('the phone inspector subscribes only on activation and retries a failed vie
   expect(closed.views()).toEqual([]);
   expect(closed.calls('git.diff')).toEqual([]);
   const wire = mount(true);
-  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [] });
+  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [], gates: [] });
   const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-slot="toggle-group-item"]'));
   const [agents, source] = tabs;
   expect(agents?.dataset.state).toBe('on');
@@ -165,8 +172,7 @@ test('chat need rows pass jump targets on click and dismiss via chat.inbox witho
       onOpenChat={(id, target) => void opened.push([id, target])}
     />,
   );
-  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [] });
-  await wire.show('releases', { releases: [] });
+  await wire.show('workRail', { active: [], queued: [], recent: [], playbooks: [], gates: [] });
   const rows = Array.from(document.querySelectorAll<HTMLElement>('section[aria-label="Needs you"] [role="button"]'));
   const chatRow = rows.find((row) => row.textContent?.includes('Pick a theme'))!;
   const sliceRow = rows.find((row) => row.textContent?.includes('Approve slice'))!;

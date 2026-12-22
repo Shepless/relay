@@ -40,7 +40,7 @@ function open(runId: RunId | null = RUN) {
   const show = (...playbooks: object[]) =>
     act(() => events?.message(JSON.stringify({
       type: 'view.patch', subId: sent.find((message) => message.view?.name === 'workRail')?.subId, rev: (rev += 1),
-      view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks } },
+      view: { name: 'workRail', value: { active: [], queued: [], recent: [], gates: [], playbooks } },
     })));
   const calls = () => sent.filter((message) => message.type === 'rpc.call');
   /** Answers the latest `pipeline.runs` call with these dispatches, or fails it. */

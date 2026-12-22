@@ -110,13 +110,14 @@ function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | nul
 
 /** The title of the project `projectId` in the host's list (its id while it has none), or null while either is unknown. */
 function projectMetaOf(
-  projects: { readonly projects: readonly { readonly projectId: string; readonly summary: { readonly title: string; readonly architectureEnabled?: boolean } }[] } | null,
+  projects: { readonly projects: readonly { readonly projectId: string; readonly summary: { readonly title: string; readonly architectureEnabled?: boolean; readonly releaseReady: number } }[] } | null,
   projectId: string | null,
-): { readonly title: string | null; readonly architectureEnabled: boolean } {
+): { readonly title: string | null; readonly architectureEnabled: boolean; readonly releaseReady: boolean } {
   const project = projects?.projects.find((each) => each.projectId === projectId);
   return {
     title: project === undefined ? null : project.summary.title || project.projectId,
     architectureEnabled: project?.summary.architectureEnabled === true,
+    releaseReady: (project?.summary.releaseReady ?? 0) > 0,
   };
 }
 
@@ -184,10 +185,10 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
   if (host === null) return <HostPending entry={hostView} onRetry={retryHost} />;
   const updateTo = host.updateAvailable;
   const version = host.version;
-  const { title: projectTitle, architectureEnabled } = projectMetaOf(projects, projectId);
+  const { title: projectTitle, architectureEnabled, releaseReady } = projectMetaOf(projects, projectId);
   return (
     <FirstRunGate host={host}>
-      {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} onChange={markUnread} />}
+      {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} releaseReady={releaseReady} onChange={markUnread} />}
       <AppShell
         location={location}
         projectTitle={projectTitle}
@@ -261,12 +262,13 @@ interface UnreadWatchProps {
 }
 
 /** The open project's unread watchers, remounted per project so none carries state across projects. */
-function UnreadWatchers({ projectId, onChange }: UnreadWatchProps) {
+function UnreadWatchers({ projectId, releaseReady, onChange }: UnreadWatchProps & { readonly releaseReady: boolean }) {
   return (
     <>
       <LeadUnread projectId={projectId} onChange={onChange} />
       <TriggersUnread projectId={projectId} onChange={onChange} />
-      <ReleasesUnread projectId={projectId} onChange={onChange} />
+      {/* No subscription of its own: the engine counts, in the `projects` view, the releases that wait on the owner or failed to publish. */}
+      <UnreadMark screen="releases" unread={releaseReady} onChange={onChange} />
     </>
   );
 }
@@ -281,12 +283,6 @@ function LeadUnread({ projectId, onChange }: UnreadWatchProps) {
 function TriggersUnread({ projectId, onChange }: UnreadWatchProps) {
   const triggers = useLastReady(useView({ name: 'triggers', projectId }));
   return <UnreadMark screen="triggers" unread={(triggers?.unreadCount ?? 0) > 0} onChange={onChange} />;
-}
-
-/** Says whether any release waits on the owner (non-deferred `awaiting_gate`) or failed to publish (`held`), from the `releases` view the Releases screen shares. */
-function ReleasesUnread({ projectId, onChange }: UnreadWatchProps) {
-  const releases = useLastReady(useView({ name: 'releases', projectId }));
-  return <UnreadMark screen="releases" unread={releases?.releases.some((release) => (release.state === 'awaiting_gate' && !release.notYet) || release.state === 'held') ?? false} onChange={onChange} />;
 }
 
 /** Reports one screen's unread flag to the app, and clears it when the watcher goes away. */

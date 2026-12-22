@@ -4,6 +4,7 @@
 // statement reads the Playbook runs (every open one and the 4 last finished, from their chat cards), and runs again only
 // when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A dispatch of an
 // active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
+// The releases at their gate are a statement of their own, read again when a release or a shown one's milestone changes.
 import { enabledSteps, stepOutputOf, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
@@ -16,6 +17,7 @@ type WorkRail = Extract<ViewPatch['view'], { name: 'workRail' }>['value'];
 type RailSlice = WorkRail['active'][number];
 type RailPlaybook = WorkRail['playbooks'][number];
 type RailStep = RailPlaybook['steps'][number];
+type RailGate = WorkRail['gates'][number];
 
 const QUEUED_SHOWN = 50;
 const RECENT_SHOWN = 4;
@@ -139,6 +141,16 @@ const DISPATCHES = `SELECT run_id AS runId, step_name AS stepName, outcome, crea
 const DISPATCH_RUNS = `SELECT DISTINCT run_id AS runId FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 /** Whether any changed run is a Playbook run: one primary-key lookup per changed id. */
 const PROBE_RUNS = `SELECT 1 FROM runs AS r WHERE r.id IN (SELECT value FROM json_each(?)) AND ${PLAYBOOK} LIMIT 1`;
+
+/** The open releases waiting at their gate, through `releases_open`: a cost that does not grow with shipped history. */
+const GATES = `SELECT g.id AS releaseId, g.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode,
+    coalesce(m.title, g.title) AS milestoneTitle, nullif(g.version, '') AS version, g.updated_at AS updatedAt
+  FROM releases AS g INDEXED BY releases_open LEFT JOIN milestones AS m ON m.id = g.milestone_id
+  WHERE g.released_at IS NULL AND g.state = 'awaiting_gate' ORDER BY g.updated_at DESC`;
+
+interface GateRow extends RailGate {
+  readonly milestoneId: string | null;
+}
 
 interface PlaybookRow {
   readonly arm: 0 | 1;
@@ -293,7 +305,7 @@ export function workRailSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
 }
 
 class WorkRailSource implements ViewSource<WorkRail> {
-  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches']);
+  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'releases']);
   /** The slices and milestones the value shows: a change to one of them always re-reads it. */
   private readonly shownSlices = new Set<string>();
   private readonly shownMilestones = new Set<string>();
@@ -304,24 +316,28 @@ class WorkRailSource implements ViewSource<WorkRail> {
   private readonly openRuns = new Set<string>();
   /** The runs of the slices shown live: a change to one of their dispatches (a step opened, its route stamped) re-reads the slices. */
   private readonly liveRuns = new Set<string>();
+  /** The milestones the gates name: a change to one of them re-reads the gates. */
+  private readonly gateMilestones = new Set<string>();
 
   constructor(private readonly conn: Pick<SqlConnection, 'prepare'>) {}
 
   private hasRanks = false;
 
   load(): WorkRail {
-    return { ...this.readSlices(null), playbooks: this.readPlaybooks([]) };
+    return { ...this.readSlices(null), playbooks: this.readPlaybooks([]), gates: this.readGates([]) };
   }
 
   update(current: WorkRail, changes: Changes): WorkRail {
     const owners = this.dispatchOwners(changes);
     const slicesTouched = this.slicesTouched(changes, owners);
     const playbooksTouched = this.playbooksTouched(changes, owners);
-    if (!slicesTouched && !playbooksTouched) return current;
+    const gatesTouched = this.gatesTouched(changes);
+    if (!slicesTouched && !playbooksTouched && !gatesTouched) return current;
     const lists = slicesTouched ? this.readSlices(current) : current;
     const playbooks = playbooksTouched ? this.readPlaybooks(current.playbooks) : current.playbooks;
-    return lists.active === current.active && lists.queued === current.queued && lists.recent === current.recent && playbooks === current.playbooks
-      ? current : { active: lists.active, queued: lists.queued, recent: lists.recent, playbooks };
+    const gates = gatesTouched ? this.readGates(current.gates) : current.gates;
+    return lists.active === current.active && lists.queued === current.queued && lists.recent === current.recent && playbooks === current.playbooks && gates === current.gates
+      ? current : { active: lists.active, queued: lists.queued, recent: lists.recent, playbooks, gates };
   }
 
   /** Whether `changes` touch a shown slice or milestone, a dispatch of a live slice's run, or a slice that could now be on the rail. */
@@ -343,6 +359,11 @@ class WorkRailSource implements ViewSource<WorkRail> {
       || (runs.length > 0 && this.conn.prepare(PROBE_RUNS).get(JSON.stringify(runs)) !== undefined);
   }
 
+  /** Whether `changes` touch a release, or a milestone a gate names. */
+  private gatesTouched(changes: Changes): boolean {
+    return changes.has('releases') || [...(changes.get('milestones') ?? [])].some((id) => this.gateMilestones.has(String(id)));
+  }
+
   /** The runs owning the changed dispatches; no statement when none changed or no shown run (open Playbook or live slice) could own one. */
   private dispatchOwners(changes: Changes): readonly string[] {
     const dispatches = [...(changes.get('step_dispatches') ?? [])].map(String);
@@ -351,7 +372,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
   }
 
   /** The slice lists as stored, reusing every slice and list of `old` that shows the same. */
-  private readSlices(old: Omit<WorkRail, 'playbooks'> | null): Omit<WorkRail, 'playbooks'> {
+  private readSlices(old: Omit<WorkRail, 'playbooks' | 'gates'> | null): Omit<WorkRail, 'playbooks' | 'gates'> {
     const rows = this.conn.prepare(LOAD).all() as unknown as RailRow[];
     const was = old ?? { active: [], queued: [], recent: [] };
     const before = new Map([...was.active, ...was.queued, ...was.recent].map((slice) => [slice.sliceId, slice]));
@@ -374,6 +395,19 @@ class WorkRailSource implements ViewSource<WorkRail> {
       queued: keepList(was.queued, queued.sort(ORDERS[1])),
       recent: keepList(was.recent, recent.sort(ORDERS[2])),
     };
+  }
+
+  /** The gates as stored, reusing every one of `old` that shows the same, and the list itself when none changed. */
+  private readGates(old: readonly RailGate[]): readonly RailGate[] {
+    const rows = this.conn.prepare(GATES).all() as unknown as GateRow[];
+    const before = new Map(old.map((gate) => [gate.releaseId, gate]));
+    this.gateMilestones.clear();
+    const next = rows.map(({ milestoneId, ...gate }) => {
+      if (milestoneId !== null) this.gateMilestones.add(milestoneId);
+      const kept = before.get(gate.releaseId);
+      return kept && sameValue(kept, gate) ? kept : gate;
+    });
+    return keepList(old, next);
   }
 
   /** The playbooks as stored, reusing every one of `old` that shows the same, and the list itself when none changed. */

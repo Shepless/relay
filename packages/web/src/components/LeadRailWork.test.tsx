@@ -17,11 +17,7 @@ const railSlice = (n: number, title: string, over: object = {}) => ({
   sliceId: sliceId(n), milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Rail', sliceCode: `M6-${n}`, title, state: 'active', hold: null, nextRetryAt: null,
   currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0, ...over,
 });
-const RELEASE = { milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Rail', notes: '', notYet: false, notYetNote: null, steps: [], commitId: null, releasedAt: null, updatedAt: 0 };
-const RELEASES = [
-  { ...RELEASE, releaseId: 'r3', version: 'v3.14.0', state: 'awaiting_gate' },
-  { ...RELEASE, releaseId: 'r2', version: 'v3.13.0', state: 'released', commitId: 'e325b03abc', releasedAt: 0 },
-];
+const GATES = [{ releaseId: 'r3', milestoneCode: 'M6', milestoneTitle: 'Rail', version: 'v3.14.0', updatedAt: 0 }];
 const AGENT: RunningAgent = { sessionId: '22222222-3333-4444-8555-666666666666' as SessionId, agent: 'Coder', title: 'Fix the parser', kind: 'worker', state: 'running', startedAt: 0, endedAt: null };
 const WORK = {
   active: [
@@ -29,15 +25,15 @@ const WORK = {
     railSlice(2, 'Retry one', { nextRetryAt: 5, currentStep: 'test' }),
     railSlice(3, 'Gated one', held('waiting_owner', 'Ready for review')),
   ],
-  queued: [], recent: [], playbooks: [],
+  queued: [], recent: [], playbooks: [], gates: GATES,
 };
 const roots: Root[] = [];
 afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-type Fed = { readonly work: object; readonly releases: readonly object[]; readonly needs: RpcOutput<'chat.inbox'>['needs']; readonly agents: readonly RunningAgent[] };
-const BUSY: Fed = { work: WORK, releases: RELEASES, needs: [{ id: 'n1', sessionId: null, sliceId: sliceId(3), title: 'Approve the gate', at: 0 }], agents: [AGENT] };
+type Fed = { readonly work: object; readonly needs: RpcOutput<'chat.inbox'>['needs']; readonly agents: readonly RunningAgent[] };
+const BUSY: Fed = { work: WORK, needs: [{ id: 'n1', sessionId: null, sliceId: sliceId(3), title: 'Approve the gate', at: 0 }], agents: [AGENT] };
 
-/** The docked rail on a fake wire, with the work rail and releases views sent. */
+/** The docked rail on a fake wire, with the work rail view sent. */
 function renderRail(fed: Fed = BUSY) {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 1280px)', media: query, addEventListener() {}, removeEventListener() {} }));
   const { sent, events, socket } = openWire<Sent>();
@@ -58,7 +54,6 @@ function renderRail(fed: Fed = BUSY) {
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name, value } })));
   };
   patch('workRail', fed.work);
-  patch('releases', { releases: fed.releases });
   return { sent, opened, agents };
 }
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
@@ -75,7 +70,7 @@ test.each([
   ['The build step failed after 3 attempts', { ...exhausted, budgetCapReached: false }],
 ] as const)('%s fires Retry once while pending and only Inspect opens the held slice', (reason, hold) => {
   const active = [railSlice(4, 'Failed step', hold)];
-  const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active }, needs: [], releases: [] });
+  const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active, gates: [] }, needs: [] });
   expect(texts('Needs you')[0]).toContain(reason);
   expect(section('Needs you')?.textContent).toContain('Retry uses saved models to rerun the step or start a repair. It may rebuild if no committed work is available.');
   const retry = link('Retry');
@@ -96,7 +91,7 @@ test.each([
   ['The build step failed after 3 attempts', exhausted],
 ] as const)('%s only offers inspection for %j', (reason, hold) => {
   const active = [railSlice(7, 'Paused step', { ...hold, currentStep: 'build', stepNames: ['build', 'test'] })];
-  const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active }, needs: [], releases: [] });
+  const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active, gates: [] }, needs: [] });
   expect(texts('Needs you')[0]).toContain(reason);
   expect(rows('Needs you')[0]?.querySelector('[aria-label="Build · Needs you"]')).not.toBeNull();
   expect(section('Needs you')?.querySelectorAll('button')).toHaveLength(1);

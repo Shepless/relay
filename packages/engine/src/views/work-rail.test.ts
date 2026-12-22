@@ -101,7 +101,7 @@ test('runs starting together tie-break by slice id', () => {
   expect(ids(source.load().active)).toEqual([slice(1), slice(2)]);
 });
 
-test('at 100x history the rail loads in 2 indexed statements under 5 ms, at most 50 queued and 4 finished', async () => {
+test('at 100x history the rail loads in 3 indexed statements under 5 ms, at most 50 queued and 4 finished', async () => {
   const rows: Row[] = Array.from({ length: 10_000 }, (_, i) => {
     const n = i + 1;
     if (n <= 3) return { n, state: 'active', updatedAt: n };
@@ -111,11 +111,12 @@ test('at 100x history the rail loads in 2 indexed statements under 5 ms, at most
   });
   const engine = engineWith(rows);
   const allowScans = {
+    g: 'only open releases, through the partial index releases_open',
     s: 'only the finished arm walks slices_done_recent in order, stopping at its LIMIT (asserted below)',
     r: 'only open runs (runs_open) and the finished arm walking runs_playbook_recent in order, stopping at its LIMIT (asserted in the playbook test)',
   };
   const statements: string[] = [];
-  const rail = await withinBudget(engine.conn.db, { maxQueries: 2, allowScans }, (db) => workRailSource({
+  const rail = await withinBudget(engine.conn.db, { maxQueries: 3, allowScans }, (db) => workRailSource({
     prepare: (sql) => {
       statements.push(sql);
       return db.prepare(sql);
@@ -135,6 +136,23 @@ test('at 100x history the rail loads in 2 indexed statements under 5 ms, at most
     best = Math.min(best, performance.now() - started);
   }
   expect(best).toBeLessThan(5);
+});
+
+test('a release at its gate appears on the rail and clears once decided, unchanged lists keeping their identity', () => {
+  const engine = engineWith([{ n: 1, state: 'active', updatedAt: 1 }]);
+  const { conn } = engine;
+  const source = workRailSource(conn);
+  const before = source.load();
+  expect(before.gates).toEqual([]);
+  conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, created_at, updated_at)
+    VALUES ('rel-1', '${M1}', 'k1', 'Ship', 'none', 'awaiting_gate', 'v1', 1, 7)`);
+  const gated = source.update(before, new Map([['releases', new Set(['rel-1'])]]));
+  expect(gated.gates).toEqual([{ releaseId: 'rel-1', milestoneCode: 'M1', milestoneTitle: 'Rail', version: 'v1', updatedAt: 7 }]);
+  expect(gated.active).toBe(before.active);
+  expect(source.update(gated, new Map([['releases', new Set(['rel-1'])]]))).toBe(gated);
+
+  conn.db.exec(`UPDATE releases SET state = 'running' WHERE id = 'rel-1'`);
+  expect(source.update(gated, new Map([['releases', new Set(['rel-1'])]])).gates).toEqual([]);
 });
 
 test('editing a planned slice pushes nothing; a shown slice changing pushes the rail once', async () => {

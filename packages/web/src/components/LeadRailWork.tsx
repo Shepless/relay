@@ -20,6 +20,7 @@ import { duration, RailSliceTrack, retryableStep, StepGlyph } from './SliceStepT
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 export type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
+export type RailGate = ViewValue<'workRail'>['gates'][number];
 export interface RailSlice { readonly slice: WorkRailSlice; readonly status: SliceStatus }
 
 /** The work rail's slices by where the rail shows them, each with its one status. */
@@ -28,6 +29,8 @@ export interface RailWork {
   readonly owner: readonly RailSlice[];
   readonly queued: readonly RailSlice[];
   readonly running: readonly RailSlice[];
+  /** The releases waiting at their gate, as the view lists them. */
+  readonly gates: readonly RailGate[];
   /** The playbook runs, grouped as the slices are: waiting at their gate or running. */
   readonly playbooks: {
     readonly owner: readonly RailPlaybook[];
@@ -55,7 +58,7 @@ function railWorkOf(value: ViewValue<'workRail'>): RailWork {
     running: value.playbooks.filter((run) => run.state === 'running'),
   };
   const playbookSessions = new Set(value.playbooks.flatMap((run) => run.steps.flatMap((step) => (step.sessionId === null ? [] : [step.sessionId]))));
-  return { owner, queued, running, playbooks, playbookSessions };
+  return { owner, queued, running, gates: value.gates, playbooks, playbookSessions };
 }
 
 /** The project's live work for the Lead rail, from the bounded `workRail` view; null until it first arrives. */

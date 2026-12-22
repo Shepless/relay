@@ -416,7 +416,7 @@ function feedRail(screen: ReturnType<typeof renderLeadChat>) {
     sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'M6', title: 'Composer', state: 'active', hold: null, nextRetryAt: null,
     currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0,
   };
-  screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], recent: [], playbooks: [] } } });
+  screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], recent: [], playbooks: [], gates: [] } } });
 }
 
 /** A running playbook run on the work rail, as its view carries it. */
@@ -426,7 +426,7 @@ function feedPlaybook(screen: ReturnType<typeof renderLeadChat>) {
     createdAt: 0, updatedAt: 0, steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: null, artifacts: [], startedAt: 0, endedAt: null }],
   };
   const subId = screen.sent.findLast((message) => message.view?.name === 'workRail')?.subId;
-  screen.say({ type: 'view.patch', subId, rev: 1, view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks: [run] } } });
+  screen.say({ type: 'view.patch', subId, rev: 1, view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks: [run], gates: [] } } });
 }
 const playbookRow = (scope: ParentNode) => Array.from(scope.querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Plan the launch'))!;
 // the slide-over heads itself with the run's subject (its objective's first sentence), the workflow's title in a pill
@@ -1200,7 +1200,7 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   await press(box); // typed out whole, Enter runs it rather than choosing it again
   const status = () => document.querySelector('section[aria-label="Status"]');
   const running = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'M6', title: 'Composer', state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0 };
-  say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], recent: [], playbooks: [] } } });
+  say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], recent: [], playbooks: [], gates: [] } } });
   say({ type: 'view.patch', subId: subOf('baseline'), rev: 1, view: { name: 'baseline', value: { standing: 'failing', checkedAt: null } } });
   expect(status()?.textContent).toContain('1 running · 0 need you · 0 queued');
   expect(status()?.textContent).toContain('Main failing');
