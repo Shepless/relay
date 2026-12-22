@@ -20,6 +20,7 @@ import { duration, ModelPill, StepGlyph, TimelineRow, TranscriptButton } from '.
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
 import { RecordRow } from './TurnArtifactsCard';
+import { ExitPresence } from '../ui/presence';
 
 type Run = ViewValue<'workRail'>['playbooks'][number];
 type Step = Run['steps'][number];
@@ -35,7 +36,7 @@ interface PlaybookSlideOverProps {
 const tabs = ['Overview', 'Artifacts', 'Transcript'].map((label) => ({ label, value: label }));
 
 export function PlaybookSlideOver({ runId, ...body }: PlaybookSlideOverProps) {
-  return runId === null ? null : <PlaybookBody key={runId} runId={runId} {...body} />;
+  return <ExitPresence value={runId}>{(shown) => <PlaybookBody key={shown} runId={shown} {...body} />}</ExitPresence>;
 }
 
 function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlideOverProps, 'runId'> & { readonly runId: RunId }) {

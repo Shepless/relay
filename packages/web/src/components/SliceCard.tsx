@@ -47,7 +47,7 @@ export function SliceCard({ projectId, card, loadPlan, onOpen = null }: SliceCar
       {projectId === undefined ? fallback : <SubscribedSlice projectId={projectId} card={card} open={open} fallback={fallback} />}
       {onOpen === null && (
         <Sheet open={planOpen} onOpenChange={setPlanOpen} kind="inspector" title={title} breadcrumb={card.sliceId}>
-          <div className="px-4 pb-4 md:px-6">{planOpen && <SlicePlan sliceId={card.sliceId} loadPlan={loadPlan} />}</div>
+          <div className="px-4 pb-4 md:px-6"><SlicePlan sliceId={card.sliceId} loadPlan={loadPlan} /></div>
         </Sheet>
       )}
     </>

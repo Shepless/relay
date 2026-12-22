@@ -25,6 +25,7 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { messageOf } from '../transport/error';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
+import { ExitPresence } from '../ui/presence';
 
 /** The chosen project's running product, full canvas. */
 export function Preview({ projectId }: { readonly projectId: string }) {
@@ -277,9 +278,9 @@ function PreviewScreen({ projectId, status }: { readonly projectId: string; read
           </div>
         </div>
       </CanvasPage>
-      {sheet === 'logs' ? <LogsSheet key={logKey} projectId={projectId} services={status.services} browser={bridge.entries} count={bridge.errors} branch={status.target?.branch ?? null} onClose={() => setSheet(null)} /> : null}
-      {sheet === 'configure' ? <ConfigureSheet projectId={projectId} status={status} onClose={() => setSheet(null)} /> : null}
-      {sheet === 'controls' ? <MobileControlsSheet projectId={projectId} status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} /> : null}
+      <ExitPresence value={sheet === 'logs' || null}>{() => <LogsSheet key={logKey} projectId={projectId} services={status.services} browser={bridge.entries} count={bridge.errors} branch={status.target?.branch ?? null} onClose={() => setSheet(null)} />}</ExitPresence>
+      <ExitPresence value={sheet === 'configure' || null}>{() => <ConfigureSheet projectId={projectId} status={status} onClose={() => setSheet(null)} />}</ExitPresence>
+      <ExitPresence value={sheet === 'controls' || null}>{() => <MobileControlsSheet projectId={projectId} status={status} busy={busy} stopping={stopping} control={control} onLogs={tools.onLogs} onConfigure={tools.onConfigure} onClose={() => setSheet(null)} />}</ExitPresence>
     </>
   );
 }

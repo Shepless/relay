@@ -2,12 +2,13 @@
 import { ADAPTER_CAPABILITIES, type PreviewConfig } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { AppShell } from '../layouts/AppShell';
 import { parseHash } from '../layouts/nav';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
+import { EXIT_MS } from '../ui/presence';
 import { BELOW_MD } from '../ui/use-media-query';
 import { Preview } from './Preview';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -348,7 +349,11 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   const subId = screen.subOf('previewLog');
   output(screen, ['listening on 5173'], 1);
   output(screen, ['GET / 200'], 2);
+  // the log stays subscribed while its drawer slides away, then is let go
+  vi.useFakeTimers();
   click(control('Close'));
+  act(() => vi.advanceTimersByTime(EXIT_MS));
+  vi.useRealTimers();
   expect(screen.sent.at(-1)).toEqual({ type: 'stream.unsub', subId });
   // Changing project closes the sheet and its log with it.
   click(control('Logs'));

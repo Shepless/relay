@@ -28,6 +28,7 @@ import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { ExitPresence } from '../ui/presence';
 
 /**
  * Triggers (`#/triggers`): 3-level drill matching Work (`Triggers → Trigger → Run`).
@@ -198,19 +199,21 @@ function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: str
 
 /** The add/edit sheet while one is open, mounted per trigger so each opening starts from its saved values. */
 function SheetHost({ sheets, workflows, changes }: { readonly sheets: ReturnType<typeof useSheet>; readonly workflows: Workflows; readonly changes: ReturnType<typeof useTriggerChanges> }) {
-  const { sheet } = sheets;
-  if (sheet === null) return null;
   return (
-    <TriggerSheet
-      key={sheet.editing?.triggerId ?? 'new'}
-      editing={sheet.editing}
-      prefill={sheet.prefill}
-      workflows={workflows}
-      busy={changes.saving}
-      error={changes.saveError}
-      onSave={(trigger) => void sheets.save(trigger)}
-      onClose={sheets.close}
-    />
+    <ExitPresence value={sheets.sheet}>
+      {(sheet) => (
+        <TriggerSheet
+          key={sheet.editing?.triggerId ?? 'new'}
+          editing={sheet.editing}
+          prefill={sheet.prefill}
+          workflows={workflows}
+          busy={changes.saving}
+          error={changes.saveError}
+          onSave={(trigger) => void sheets.save(trigger)}
+          onClose={sheets.close}
+        />
+      )}
+    </ExitPresence>
   );
 }
 

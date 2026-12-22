@@ -15,6 +15,7 @@ import { Sheet } from '../relay/Templates';
 import { STEP_OUTPUT } from './step-output';
 import { moveWorkflowStep, renameWorkflowStep, reorderStepModels, stepNameProblem, stepSlug } from './workflow-model';
 import { SlotModelPicker, slotLabels, SlotTuning, SortableModelList } from './SortableModelList';
+import { ExitPresence } from '../../ui/presence';
 
 /** The one canvas item the drawer edits: the Trigger, a step card, or one of its model circles. */
 type WorkflowEntity =
@@ -83,21 +84,26 @@ function titleOf(workflow: WorkflowDefinition, entity: WorkflowEntity, providers
  * The one slide-over for every canvas edit, scoped to the item clicked: a step's output, brief, models, limits, Enabled and Remove;
  * a model slot's picker, Effort, Speed and Remove; or the Trigger's summary. Nothing else shows.
  */
-export function WorkflowDrawer({ workflow, entity, providers, onChange, onRemove, onMove, onRenamed, onClose, undo }: WorkflowDrawerProps) {
+export function WorkflowDrawer(props: WorkflowDrawerProps) {
+  const { workflow, entity } = props;
   const step = entity === null || entity.kind === 'trigger' ? undefined : workflow.steps.find((each) => each.step_name === entity.step);
   const open = entity !== null && (entity.kind === 'trigger' || (step !== undefined && (entity.kind !== 'model' || step.models[entity.slot] !== undefined)));
+  // the closing drawer keeps showing the item it showed, though the selection is already gone
+  return <ExitPresence value={open ? entity : null}>{(shown) => <EntityDrawer {...props} entity={shown} />}</ExitPresence>;
+}
+
+function EntityDrawer({ workflow, entity, providers, onChange, onRemove, onMove, onRenamed, onClose, undo }: WorkflowDrawerProps & { readonly entity: WorkflowEntity }) {
+  const step = entity.kind === 'trigger' ? undefined : workflow.steps.find((each) => each.step_name === entity.step);
   return (
-    <Sheet open={open} onOpenChange={(next) => !next && onClose()} kind="form" title={open ? titleOf(workflow, entity, providers) : ''}>
-      {open && (
-        <div className="flex flex-col gap-4 p-4">
-          {entity.kind === 'trigger' ? (
-            <p className="text-sm text-muted-foreground">{TRIGGER[workflow.kind].summary}</p>
-          ) : (
-            step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} onMove={onMove} onRenamed={onRenamed} />
-          )}
-          {undo}
-        </div>
-      )}
+    <Sheet open onOpenChange={(next) => !next && onClose()} kind="form" title={titleOf(workflow, entity, providers)}>
+      <div className="flex flex-col gap-4 p-4">
+        {entity.kind === 'trigger' ? (
+          <p className="text-sm text-muted-foreground">{TRIGGER[workflow.kind].summary}</p>
+        ) : (
+          step !== undefined && <EntityBody key={keyOf(entity)} workflow={workflow} entity={entity} step={step} providers={providers} onChange={onChange} onRemove={onRemove} onMove={onMove} onRenamed={onRenamed} />
+        )}
+        {undo}
+      </div>
     </Sheet>
   );
 }

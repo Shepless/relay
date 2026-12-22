@@ -13,6 +13,7 @@ import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { SourceTree } from './SourceTree';
+import { ExitPresence } from '../ui/presence';
 
 interface SourceActions {
   loadFullFile: ReturnType<typeof useLoadFullFile>;
@@ -103,8 +104,8 @@ function WorkingTree({ projectId, sliceId, diff, files, loadFullFile }: Pick<Sou
           description={files ? 'Add a file to see it here.' : 'Changes you make in this worktree will appear here.'} />
       ) : files ? <SourceTree paths={paths} changes={byPath} onOpen={select} />
         : <ChangedFilesList files={changes} onOpen={select} />}
-      {selected && <SourceDiffSheet key={selected} path={selected} loadFullFile={loadFullFile}
-        projectId={sliceId === null ? projectId : null} onClose={() => select(undefined)} />}
+      <ExitPresence value={selected || null}>{(path) => <SourceDiffSheet key={path} path={path} loadFullFile={loadFullFile}
+        projectId={sliceId === null ? projectId : null} onClose={() => select(undefined)} />}</ExitPresence>
     </>
   );
 }

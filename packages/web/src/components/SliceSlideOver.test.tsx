@@ -45,20 +45,22 @@ async function open(plan = PLAN) {
   });
   act(() => events?.opened());
   const root = pageRoot();
-  act(() => root.render(
+  const render = (sliceId: SliceId | null) => act(() => root.render(
     <TransportProvider socket={socket}>
       <TooltipProvider>
-        <SliceSlideOver projectId="p1" sliceId={SLICE} place="M6 · 11c" deps={[{ sliceId: DEP, place: 'M6 · 11a', status: { kind: 'merged', label: 'Merged' } }]}
+        <SliceSlideOver projectId="p1" sliceId={sliceId} place="M6 · 11c" deps={[{ sliceId: DEP, place: 'M6 · 11a', status: { kind: 'merged', label: 'Merged' } }]}
           onClose={() => void (closed += 1)} onOpenSlice={(id) => void opened.push(id)} />
       </TooltipProvider>
     </TransportProvider>,
   ));
+  render(SLICE);
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   let rev = 0;
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   const screen = {
     opened,
     closed: () => closed,
+    hide: () => render(null),
     calls: (name: string) => named(name).map((message) => message.call?.input),
     /** The sessions whose transcripts were followed, in order. */
     transcripts: () => sent.filter((message) => message.type === 'stream.sub' && message.stream?.name === 'chat').map((message) => message.stream?.sessionId),
@@ -117,6 +119,21 @@ test('System settings take the screen from the drawer, so its scrim never covers
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   } finally { window.location.hash = ''; }
 });
+test('closing keeps the drawer mounted as closed so its exit animation can play', async () => {
+  // jsdom runs no CSS animations: name one per state so Radix holds the content as a browser would
+  const real = window.getComputedStyle.bind(window);
+  const styles = vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) => {
+    if (el.getAttribute('data-slot') !== 'sheet-content') return real(el, pseudo);
+    return { get animationName() { return el.getAttribute('data-state') === 'open' ? 'in' : 'out'; }, display: 'flex', getPropertyValue: () => '' } as unknown as CSSStyleDeclaration;
+  });
+  try {
+    const screen = await open();
+    screen.hide();
+    expect(document.querySelector('[data-slot="sheet-content"]')?.getAttribute('data-state')).toBe('closed');
+    expect(document.querySelector('[data-slot="sheet-content"]')?.textContent).toContain('Gate cards');
+  } finally { styles.mockRestore(); }
+});
+
 test('a planned slice is deleted only after a confirmation, then the drawer closes; a failure stays in the header', async () => {
   const screen = await open();
   await screen.show(detail({ state: 'planned' }));

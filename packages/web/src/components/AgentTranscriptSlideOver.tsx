@@ -12,6 +12,7 @@ import { StatusDot, type StatusTone } from './relay/Status';
 import { ModelBadge } from './relay/StepRunner';
 import { Sheet } from './relay/Templates';
 import { duration, useNow, type TranscriptAgent } from './SliceStepTrack';
+import { ExitPresence } from '../ui/presence';
 
 export { useNow };
 
@@ -35,7 +36,7 @@ interface AgentTranscriptSlideOverProps {
  * worked, then its feed streaming live. There is no composer: the owner watches, Lead talks to it.
  */
 export function AgentTranscriptSlideOver({ projectId, agent, onClose }: AgentTranscriptSlideOverProps) {
-  return agent === null ? null : <TranscriptBody key={agent.sessionId} projectId={projectId} agent={agent} onClose={onClose} />;
+  return <ExitPresence value={agent}>{(shown) => <TranscriptBody key={shown.sessionId} projectId={projectId} agent={shown} onClose={onClose} />}</ExitPresence>;
 }
 
 function TurnTokens({ turn }: { readonly turn: TurnMeta }) {
@@ -87,7 +88,7 @@ function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: str
   const turn = turnId == null ? undefined : stream.turns.get(turnId);
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector"
-      className="max-md:h-[92vh] border-hairline [&>header]:border-b [&>header]:border-hairline"
+      className="max-md:h-[92vh] border-hairline [&_[data-slot=sheet-head]]:border-b [&_[data-slot=sheet-head]]:border-hairline"
       title={<TranscriptBack agent={agent} onClose={onClose} />}
       badges={<Telemetry agent={agent} turn={turn} />}>
       <div className="flex h-full min-h-0 flex-col [&_article_p]:leading-relaxed [&_article_.bg-card_button[aria-expanded]]:w-full [&_article_.bg-card_button[aria-expanded]]:min-h-11 md:[&_article_.bg-card_button[aria-expanded]]:min-h-9">

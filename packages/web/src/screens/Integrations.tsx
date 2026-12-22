@@ -20,6 +20,7 @@ import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { ExitPresence } from '../ui/presence';
 
 type Definition = (typeof INTEGRATION_CATALOG)[number];
 
@@ -80,13 +81,15 @@ function IntegrationsScreen({ tab, onRetry }: { readonly tab: ConnectionsTab; re
           : <Button size="sm" variant="primary" icon="plus" onClick={add}>Add connection</Button>}
       />
       {body}
-      {adding && (
-        <AddConnectionSheet
-          servers={listing?.mcpServers ?? []}
-          onDockerRegistry={() => { setAdding(false); setEditing({ connection: null, focusToken: false }); }}
-          onClose={() => setAdding(false)}
-        />
-      )}
+      <ExitPresence value={adding || null}>
+        {() => (
+          <AddConnectionSheet
+            servers={listing?.mcpServers ?? []}
+            onDockerRegistry={() => { setAdding(false); setEditing({ connection: null, focusToken: false }); }}
+            onClose={() => setAdding(false)}
+          />
+        )}
+      </ExitPresence>
       <EditOverlays
         editing={editing}
         removing={removing}
@@ -116,10 +119,10 @@ interface EditOverlaysProps {
 function EditOverlays({ editing, removing, removingServer, editingServer, onCloseEditing, onCloseRemoving, onCloseRemovingServer, onCloseServer }: EditOverlaysProps) {
   return (
     <>
-      {editing !== null && <IntegrationModal key={editing.connection?.id ?? 'new'} connection={editing.connection} focusToken={editing.focusToken} onClose={onCloseEditing} />}
-      {removing !== null && <IntegrationRemoveDialog key={removing.id} connection={removing} onClose={onCloseRemoving} />}
-      {removingServer !== null && <McpRemoveDialog key={removingServer.id} server={removingServer} onClose={onCloseRemovingServer} />}
-      {editingServer !== null && <McpServerSheet key={editingServer.id} server={editingServer} onClose={onCloseServer} />}
+      <ExitPresence value={editing}>{(shown) => <IntegrationModal key={shown.connection?.id ?? 'new'} connection={shown.connection} focusToken={shown.focusToken} onClose={onCloseEditing} />}</ExitPresence>
+      <ExitPresence value={removing}>{(connection) => <IntegrationRemoveDialog key={connection.id} connection={connection} onClose={onCloseRemoving} />}</ExitPresence>
+      <ExitPresence value={removingServer}>{(server) => <McpRemoveDialog key={server.id} server={server} onClose={onCloseRemovingServer} />}</ExitPresence>
+      <ExitPresence value={editingServer}>{(server) => <McpServerSheet key={server.id} server={server} onClose={onCloseServer} />}</ExitPresence>
     </>
   );
 }

@@ -115,7 +115,7 @@ export function NavDrawer({ open, onOpenChange, header, groups, headings, active
     <UiSheet open={open} onOpenChange={onOpenChange}>
       <SheetContent ref={swipe.contentRef} {...swipe.dragProps} side="left" aria-describedby={undefined} className={cn('flex-row gap-0 px-0 pt-0 touch-pan-y', SURFACE)}>
         <SheetTitle className="sr-only">Navigation</SheetTitle>
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div data-slot="sheet-inner" className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-15 shrink-0 items-center gap-1 border-b border-border px-2.5">
             <div className="min-w-0 flex-1">{header}</div>
             <SheetClose asChild>

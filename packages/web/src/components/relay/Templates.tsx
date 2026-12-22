@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useRef, useState, type Comp
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
 import { useBackDismiss, useDrillDirection, useDrillTargetKey } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
+import { useIsOpen } from '../../ui/presence';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle, useSheetSwipe } from '../../ui/sheet';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from './Button';
@@ -485,7 +486,8 @@ function useSheetFocus(onCloseAutoFocus: SheetProps['onCloseAutoFocus']) {
  * it. Below `md` it is always a bottom sheet (`ui/sheet.tsx` docks every side there), so it always has the drag
  * handle, a touch-size close and no desktop actions.
  */
-export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right', title, wrapTitle = false, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
+export function Sheet({ open: wanted, onOpenChange, onEscapeKeyDown, kind, side = 'right', title, wrapTitle = false, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
+  const open = useIsOpen(wanted);
   const focus = useSheetFocus(onCloseAutoFocus);
   const phone = useMediaQuery(BELOW_MD);
   const bottom = side === 'bottom' || phone;
@@ -503,10 +505,13 @@ export function Sheet({ open, onOpenChange, onEscapeKeyDown, kind, side = 'right
         // the footer carries the bottom inset itself, so the sheet adds none under it
         className={cn('gap-0 overflow-hidden', kind === 'inspector' && 'md:w-sheet-lg md:max-w-sheet-lg', bottom && footer && 'pb-0', className)}
       >
-        <SheetHead bottom={bottom} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
-        {below}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">{children}</div>
-        {footer ? <footer className={cn('flex shrink-0 flex-wrap gap-2 border-t border-hairline px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}
+        {/* the content fades on its own (tokens.css) so the drawer surface stays opaque */}
+        <div data-slot="sheet-inner" className="flex min-h-0 flex-auto flex-col">
+          <SheetHead bottom={bottom} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
+          {below}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">{children}</div>
+          {footer ? <footer className={cn('flex shrink-0 flex-wrap gap-2 border-t border-hairline px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}
+        </div>
       </SheetContent>
     </UiSheet>
   );

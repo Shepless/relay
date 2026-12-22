@@ -13,6 +13,7 @@ import { enqueueLeadDiffHandoff } from './lead-handoff';
 import { LookClosely, NO_LOOKS, type Focus, type LookItem } from './LookClosely';
 import { PreviewSliceButton, QaProofStrip } from './QaProofStrip';
 import { ReviewFooter, type ReviewMode } from './ReviewFooter';
+import { ExitPresence } from '../../ui/presence';
 
 /** The shared diff also supplies the live worktree for Overview. */
 export interface SliceDiff {
@@ -161,8 +162,8 @@ function Changes({ projectId, diffRef, diff, review, busy, looks, attachments, o
       <LookClosely items={looks} open={looking} onToggle={() => setLooking((now) => !now)} onJump={(item) => setFocus({ path: item.file, line: item.line })} />
       <ChangedFilesList files={full.files} onOpen={select} focus={focus}
         review={{ full, load, controls, onLine, looks: looking ? looks : NO_LOOKS }} />
-      {selected && <SourceDiffSheet key={selected} path={selected} loadFullFile={loadFullFile}
-        projectId={null} onClose={() => select(undefined)} />}
+      <ExitPresence value={selected || null}>{(path) => <SourceDiffSheet key={path} path={path} loadFullFile={loadFullFile}
+        projectId={null} onClose={() => select(undefined)} />}</ExitPresence>
       {footer}
     </>
   );

@@ -20,6 +20,7 @@ import { useLoadFullFile, type DiffRef } from './diff/SourceDiffSheet';
 import { plainTitle } from './display-subject';
 import { useCardAction } from './InlineCard';
 import { duration } from './SliceStepTrack';
+import { ExitPresence } from '../ui/presence';
 
 const LeadTerminal = lazy(() => import('./LeadTerminal'));
 
@@ -166,7 +167,7 @@ interface LeadActivityProps extends LeadRailProps {
 
 /** Below `xl`: the rail's items in an inspector Sheet, opened by the Activity button. Closed, it subscribes to nothing. */
 export function LeadActivity({ open, ...props }: LeadActivityProps) {
-  return open ? <OpenActivity {...props} /> : null;
+  return <ExitPresence value={open || null}>{() => <OpenActivity {...props} />}</ExitPresence>;
 }
 
 function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook, ...rail }: Omit<LeadActivityProps, 'open'>) {

@@ -1,5 +1,5 @@
 import { recordUrlOf } from '@relay-v3/contract';
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFileDrop, useFilePicker } from '../components/attachments';
 import { CleanupSheet } from '../components/CleanupSheet';
 import { DocEditorSheet } from '../components/DocEditorSheet';
@@ -32,6 +32,7 @@ import { useTransport } from '../transport/react';
 import { uploadFile } from '../transport/uploads';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { ExitPresence } from '../ui/presence';
 
 const TABS = [
   { value: 'files', label: 'Files', short: 'Files' },
@@ -191,15 +192,12 @@ function Files({ projectId }: { readonly projectId: string }) {
       </Page>
       {phone && <FilterSheet open={filtering} onOpenChange={setFiltering} view={view} />}
       {opened !== null && <OpenedRecord key={opened.attempt} record={{ path: opened.path, url: recordUrlOf(projectId, opened.path) }} onClose={() => setOpened(null)} onFail={setFailed} />}
-      <OpenCleanup open={cleaning} projectId={projectId} onClose={() => setCleaning(false)} onCleaned={reload} />
+      <ExitPresence value={cleaning || null}>{() => <CleanupSheet projectId={projectId} onClose={() => setCleaning(false)} onCleaned={reload} />}</ExitPresence>
       <EditedDoc projectId={projectId} editing={editing} files={all} onClose={() => setEditing(null)} onChanged={reload} />
-      {asking !== null && <FileDialogs projectId={projectId} asking={asking} files={all} onClose={() => setAsking(null)} onAttached={reload} onDeleted={() => { setPicked(new Set()); reload(); }} />}
+      <ExitPresence value={asking}>{(shown) => <FileDialogs projectId={projectId} asking={shown} files={all} onClose={() => setAsking(null)} onAttached={reload} onDeleted={() => { setPicked(new Set()); reload(); }} />}</ExitPresence>
     </>
   );
 }
-
-/** The clean-up sheet while it is open: mounted afresh each time, so it always previews what is there now. */
-const OpenCleanup = ({ open, ...rest }: ComponentProps<typeof CleanupSheet> & { readonly open: boolean }) => (open ? <CleanupSheet {...rest} /> : null);
 
 interface EditedDocProps {
   readonly projectId: string;
@@ -212,10 +210,9 @@ interface EditedDocProps {
 
 /** The editor for a new doc or an existing one; a doc that has left the list (deleted) has nothing to edit. */
 function EditedDoc({ editing, files, ...rest }: EditedDocProps) {
-  if (editing === null) return null;
-  const file = editing.path === null ? null : files.find((each) => each.path === editing.path);
-  if (file === undefined) return null;
-  return <DocEditorSheet key={editing.path ?? 'new'} file={file} {...rest} />;
+  const file = editing === null || editing.path === null ? null : files.find((each) => each.path === editing.path);
+  const target = editing === null || file === undefined ? null : { key: editing.path ?? 'new', file };
+  return <ExitPresence value={target}>{({ key, file: shown }) => <DocEditorSheet key={key} file={shown} {...rest} />}</ExitPresence>;
 }
 
 interface HeaderActionsProps {
@@ -741,7 +738,7 @@ function HouseRules({ projectId }: { readonly projectId: string }) {
           </FlatList>
         </FlatGroup>
       </Page>
-      {editor !== undefined && <RulesSheet key={editor.id} set={editor} onClose={() => setEditing(null)} />}
+      <ExitPresence value={editor ?? null}>{(set) => <RulesSheet key={set.id} set={set} onClose={() => setEditing(null)} />}</ExitPresence>
     </>
   );
 }

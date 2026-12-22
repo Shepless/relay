@@ -114,8 +114,18 @@ function clearOverlayMotion(overlay: HTMLElement | null) {
   overlay.style.visibility = '';
 }
 
+/** The drawer's content, faded apart from its opaque surface; a modal has none. */
+function findSheetInner(el: HTMLElement | null): HTMLElement | null {
+  return el?.querySelector<HTMLElement>(':scope > [data-slot="sheet-inner"]') ?? null;
+}
+
 function clearSheetMotion(el: HTMLDivElement | null, overlay?: HTMLElement | null) {
   if (el) {
+    const inner = findSheetInner(el);
+    if (inner) {
+      inner.style.opacity = '';
+      inner.style.transition = '';
+    }
     el.style.transform = '';
     el.style.transition = '';
     el.style.animation = '';
@@ -132,7 +142,8 @@ function clearSheetMotion(el: HTMLDivElement | null, overlay?: HTMLElement | nul
  * `animationName: none` on a later close and unmount without the close slide.
  */
 function settleOpenAnimations(el: HTMLElement, overlay: HTMLElement | null) {
-  for (const node of overlay ? [el, overlay] : [el]) {
+  for (const node of [el, overlay, findSheetInner(el)]) {
+    if (!node) continue;
     for (const animation of node.getAnimations?.() ?? []) animation.finish();
   }
 }
@@ -173,9 +184,22 @@ function sheetDragOpacity(offset: number, extent: number): string {
   return String(Number((1 - progress).toFixed(3)));
 }
 
+/** Content fades from 1 to this as its drawer leaves; matches `sheet-content-out` in tokens.css. */
+const INNER_REST_OPACITY = 0.25;
+
+function innerDragOpacity(offset: number, extent: number): string {
+  const progress = Math.min(1, Math.max(0, Math.abs(offset) / extent));
+  return String(Number((1 - (1 - INNER_REST_OPACITY) * progress).toFixed(3)));
+}
+
 function applyDragStyles(el: HTMLDivElement, overlay: HTMLElement | null, edge: SwipeEdge, offset: number, extent: number) {
   el.style.transition = 'none';
   el.style.transform = swipeTransform(edge, offset);
+  const inner = findSheetInner(el);
+  if (inner) {
+    inner.style.transition = 'none';
+    inner.style.opacity = innerDragOpacity(offset, extent);
+  }
   if (overlay) {
     overlay.style.transition = 'none';
     overlay.style.opacity = sheetDragOpacity(offset, extent);
@@ -186,6 +210,7 @@ interface Glide {
   readonly transform: string;
   /** `null` leaves the scrim alone. */
   readonly opacity: string | null;
+  readonly innerOpacity: string;
   readonly durationMs: number;
   readonly cssDuration: string;
   readonly ease: '--ease-drawer-open' | '--ease-drawer-close';
@@ -216,6 +241,8 @@ function startGlide(el: HTMLDivElement, overlay: HTMLElement | null, glide: Glid
   };
   move(el, 'transform', el.style.transform || 'translate3d(0, 0, 0)', glide.transform);
   if (scrim && glide.opacity !== null) move(scrim, 'opacity', scrim.style.opacity || '1', glide.opacity);
+  const inner = findSheetInner(el);
+  if (inner) move(inner, 'opacity', inner.style.opacity || '1', glide.innerOpacity);
   const [first] = animations;
   if (first) first.onfinish = done;
   else el.addEventListener('transitionend', onEnd);
@@ -370,7 +397,7 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
       return;
     }
     const scrimDirty = overlay !== null && (overlay.style.opacity !== '' || overlay.style.transition !== '');
-    const glide: Glide = { transform: 'translate3d(0, 0, 0)', opacity: scrimDirty ? '1' : null, durationMs, cssDuration: 'var(--overlay-open)', ease: '--ease-drawer-open', timeoutMs: SNAP_BACK_CLEAR_MS };
+    const glide: Glide = { transform: 'translate3d(0, 0, 0)', opacity: scrimDirty ? '1' : null, innerOpacity: '1', durationMs, cssDuration: 'var(--overlay-open)', ease: '--ease-drawer-open', timeoutMs: SNAP_BACK_CLEAR_MS };
     cleanupRef.current = startGlide(el, overlay, glide, () => {
       clearReset();
       clearSheetMotion(el, overlay);
@@ -406,7 +433,7 @@ export function useSheetSwipe(edge: SwipeEdge | null, onOpenChange: ((open: bool
       finalize();
       return;
     }
-    const glide: Glide = { transform, opacity: '0', durationMs, cssDuration: `${durationMs}ms`, ease: '--ease-drawer-close', timeoutMs: durationMs + DISMISS_TIMEOUT_BUFFER_MS };
+    const glide: Glide = { transform, opacity: '0', innerOpacity: String(INNER_REST_OPACITY), durationMs, cssDuration: `${durationMs}ms`, ease: '--ease-drawer-close', timeoutMs: durationMs + DISMISS_TIMEOUT_BUFFER_MS };
     cleanupRef.current = startGlide(el, overlay, glide, finalize);
     dismissingRef.current = true;
   };

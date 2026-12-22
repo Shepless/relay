@@ -11,6 +11,7 @@ import { Column, Text } from './relay/Layout';
 import { FlatGroup, FlatList, FlatListRow } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { SubscriptionAuthSheet } from './SubscriptionAuthSheet';
+import { ExitPresence } from '../ui/presence';
 
 type Capabilities = RpcOutput<'global.host.environment'>['capabilities'];
 export type Tool = Capabilities['claude'];
@@ -310,7 +311,7 @@ export function WizardAiClis({ capabilities, onResult, recheck }: Props) {
       {loading && <Text variant="small" muted>Loading more AI CLIs…</Text>}
       {native && <Text variant="small" muted>{builtIn.label} is installed from its own site, then Check again.</Text>}
       {connect.error !== null && <Text variant="small" className="text-destructive">{connect.error}</Text>}
-      {signIn.target !== undefined && <SubscriptionAuthSheet key={signIn.target.id} subscription={signIn.target} onClose={signIn.close} />}
+      <ExitPresence value={signIn.target ?? null}>{(target) => <SubscriptionAuthSheet key={target.id} subscription={target} onClose={signIn.close} />}</ExitPresence>
     </Column>
   );
 }

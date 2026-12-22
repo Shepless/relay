@@ -14,6 +14,7 @@ import { messageOf } from '../transport/error';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { ExitPresence } from '../ui/presence';
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 /** The busy key of a call about every subscription at once. */
@@ -134,8 +135,11 @@ interface ActiveSheetProps {
   readonly onClose: () => void;
 }
 
-function ActiveSheet({ sheet, subscriptions, taken, onClose }: ActiveSheetProps) {
-  if (sheet === null) return null;
+function ActiveSheet({ sheet, ...rest }: ActiveSheetProps) {
+  return <ExitPresence value={sheet}>{(shown) => <SheetFor sheet={shown} {...rest} />}</ExitPresence>;
+}
+
+function SheetFor({ sheet, subscriptions, taken, onClose }: ActiveSheetProps & { readonly sheet: NonNullable<Sheet> }) {
   if (sheet.kind === 'add') return <AddSubscriptionSheet taken={taken} onClose={onClose} />;
   const target = subscriptions?.find((subscription) => subscription.id === sheet.id);
   if (target === undefined) return null;

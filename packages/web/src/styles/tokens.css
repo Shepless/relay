@@ -262,6 +262,14 @@
 @keyframes overlay-fade-out {
   to { opacity: 0; }
 }
+/* Drawer content fades 25% in and out inside its opaque surface; `out` has no `from`, so a swipe glides on. */
+@keyframes sheet-content-in {
+  from { opacity: 0.25; }
+  to { opacity: 1; }
+}
+@keyframes sheet-content-out {
+  to { opacity: 0.25; }
+}
 @keyframes modal-in {
   from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.975); }
   to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
@@ -324,6 +332,13 @@
 .motion-sheet[data-state='closed'][data-side='left'] { animation-name: sheet-out-left; }
 .motion-sheet[data-state='open'][data-side='bottom'] { animation-name: sheet-in-bottom; }
 .motion-sheet[data-state='closed'][data-side='bottom'] { animation-name: sheet-out-bottom; }
+
+.motion-sheet[data-state='open'] [data-slot='sheet-inner'] {
+  animation: sheet-content-in var(--overlay-open) var(--ease-drawer-open) backwards;
+}
+.motion-sheet[data-state='closed'] [data-slot='sheet-inner'] {
+  animation: sheet-content-out var(--overlay-close) var(--ease-drawer-close) forwards;
+}
 
 /* Below `md` (the `max-md` breakpoint) every drawer is a bottom sheet (see ui/sheet.tsx), so every side slides vertically. */
 @media (max-width: 767.98px) {

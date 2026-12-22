@@ -21,6 +21,7 @@ import { FlatGroup, FlatList, FlatListRow, IconTile } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { foundAiClis, ToolRow, ToolStatus, useAddedAiCliTools, WIZARD_TILE_DIVIDER, WizardAiClis, type Tool } from './WizardAiClis';
+import { ExitPresence } from '../ui/presence';
 
 type Environment = RpcOutput<'global.host.environment'>;
 type Capabilities = Environment['capabilities'];
@@ -493,8 +494,8 @@ function ConnectionsStep({ onBack, onLead, onOpen, dockerInstalled }: Connection
         <Button icon="message-square" className="shrink-0" onClick={onLead}>{phone ? 'Lead Chat' : 'Go to Lead Chat'}</Button>
         <Button variant="primary" iconRight="arrow-right" className="min-w-0 max-md:flex-1" onClick={onOpen}>Open Relay</Button>
       </Footer>
-      {opened?.kind === 'registry' && <IntegrationModal connection={opened.connection} onClose={close} />}
-      {opened?.kind === 'mcp' && <McpServerSheet server={opened.server} preset={opened.preset} onClose={close} />}
+      <ExitPresence value={opened?.kind === 'registry' ? opened : null}>{(registry) => <IntegrationModal connection={registry.connection} onClose={close} />}</ExitPresence>
+      <ExitPresence value={opened?.kind === 'mcp' ? opened : null}>{(mcp) => <McpServerSheet server={mcp.server} preset={mcp.preset} onClose={close} />}</ExitPresence>
     </>
   );
 }

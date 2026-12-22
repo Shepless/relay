@@ -4,6 +4,7 @@ import { Icon } from '../components/relay/Icon';
 import { useBackDismiss } from '../layouts/nav';
 import { Button } from './button';
 import { cn } from './cn';
+import { useIsOpen } from './presence';
 import { useSheetSwipe } from './sheet';
 import { BELOW_MD, useMediaQuery } from './use-media-query';
 
@@ -97,9 +98,10 @@ function useViewerBackDismiss(open: boolean, phone: boolean, size: ModalSize, on
  * A modal window: a compact single-row header over a body that fills the rest. Esc or Close dismisses it; `full` fades with `motion-fade`, while cards use `motion-modal` (and,
  * below `md`, dialogs and settings cards become draggable bottom sheets).
  */
-export function Modal({ open, onOpenChange, children, size = 'full', footer, onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
+export function Modal({ open: wanted, onOpenChange, children, size = 'full', footer, onPointerDownOutside, onCloseAutoFocus, ...heading }: ModalProps) {
   const isSettings = size === 'settings' || size === 'settings-wide';
   const isDialog = size === 'dialog';
+  const open = useIsOpen(wanted);
   const phone = useMediaQuery(BELOW_MD);
   useViewerBackDismiss(open, phone, size, onOpenChange);
   const { contentRef, dragProps } = useSheetSwipe((isSettings || isDialog) && phone ? 'bottom' : null, onOpenChange);

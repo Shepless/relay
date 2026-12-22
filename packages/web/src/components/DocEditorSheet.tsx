@@ -25,7 +25,7 @@ interface DocFields {
   readonly body: string;
 }
 
-const DOC_CHROME = 'border-hairline [&>header]:border-b [&>header]:border-hairline md:[&>footer]:px-6';
+const DOC_CHROME = 'border-hairline [&_[data-slot=sheet-head]]:border-b [&_[data-slot=sheet-head]]:border-hairline md:[&_[data-slot=sheet-inner]>footer]:px-6';
 
 const BLANK: DocFields = { title: '', summary: '', alwaysInclude: false, body: '' };
 

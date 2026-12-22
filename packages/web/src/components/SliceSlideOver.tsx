@@ -27,6 +27,7 @@ import { PreviewSliceButton, QaProofStrip } from './diff/QaProofStrip';
 import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
 import { stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
+import { ExitPresence } from '../ui/presence';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
@@ -69,7 +70,8 @@ export function SliceSlideOver({ sliceId, ...body }: SliceSlideOverProps) {
   // System settings take the screen: this sheet's scrim would otherwise cover the Settings Dock and its modal focus trap would
   // keep the dock from being used. The page keeps the slice, so the sheet returns when settings close.
   const settingsOpen = useLocation().settings !== null;
-  return sliceId === null || settingsOpen ? null : <SliceBody key={sliceId} sliceId={sliceId} {...body} />;
+  if (settingsOpen) return null;
+  return <ExitPresence value={sliceId}>{(shown) => <SliceBody key={shown} sliceId={shown} {...body} />}</ExitPresence>;
 }
 
 const SLICE_BODY_CLASS = 'flex flex-col gap-4 text-[13px]';
@@ -208,7 +210,7 @@ function SliceBody(props: SliceDetailProps) {
   const detail = useSliceDetail(props);
   return (
     <>
-      <Sheet open onOpenChange={(open) => !open && props.onClose()} kind="inspector" className="max-md:h-[92vh] [&>footer]:justify-end [&>header>div]:items-start"
+      <Sheet open onOpenChange={(open) => !open && props.onClose()} kind="inspector" className="max-md:h-[92vh] [&_[data-slot=sheet-inner]>footer]:justify-end [&_[data-slot=sheet-head]>div]:items-start"
         wrapTitle title={detail.title}
         breadcrumb={detail.breadcrumb}
         badges={detail.badges}

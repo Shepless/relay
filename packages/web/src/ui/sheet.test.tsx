@@ -2,6 +2,7 @@
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { EXIT_MS, ExitPresence, useIsOpen } from './presence';
 import { Sheet, SheetContent, SheetTitle, useSheetSwipe } from './sheet';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -81,10 +82,12 @@ function SwipeSheet({
   return (
     <Sheet open={open} onOpenChange={handleChange}>
       <SheetContent ref={swipe.contentRef} {...swipe.dragProps} side={edge} aria-describedby={undefined}>
-        <div data-slot="sheet-head">
-          <SheetTitle>Panel</SheetTitle>
+        <div data-slot="sheet-inner">
+          <div data-slot="sheet-head">
+            <SheetTitle>Panel</SheetTitle>
+          </div>
+          <p>Body</p>
         </div>
-        <p>Body</p>
       </SheetContent>
     </Sheet>
   );
@@ -437,4 +440,53 @@ test('an accepted close stays hidden when the next frame runs before React would
   expect(glides).toHaveLength(1);
   expect(el.isConnected).toBe(false);
   expectHidden(el, scrim);
+});
+
+test('a swipe fades the content with the finger, out with the dismiss and back to full on a snap back', () => {
+  vi.useFakeTimers();
+  setReducedMotion(false);
+  mount(<SwipeSheet edge="bottom" />);
+  stubRect(content(), 390, 400);
+  const inner = () => document.querySelector<HTMLElement>('[data-slot="sheet-inner"]')!;
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    vi.advanceTimersByTime(100);
+    pointer(head(), 'pointermove', { clientY: 200 });
+  });
+  expect(inner().style.opacity).toBe('0.813');
+  act(() => pointer(head(), 'pointerup', { clientY: 200 }));
+  expect(inner().style.opacity).toBe('1');
+  act(() => vi.advanceTimersByTime(300));
+  expect(inner().style.opacity).toBe('');
+  act(() => {
+    pointer(head(), 'pointerdown', { clientY: 100 });
+    pointer(head(), 'pointermove', { clientY: 340 });
+    pointer(head(), 'pointerup', { clientY: 340 });
+  });
+  expect(inner().style.opacity).toBe('0.25');
+});
+
+test('ExitPresence keeps a drawer mounted, closed, with its last value while it leaves, then lets it go and reopens afresh', () => {
+  vi.useFakeTimers();
+  let mounts = 0;
+  let show: (value: string | null) => void = () => undefined;
+  function Probe({ value }: { readonly value: string }) {
+    const open = useIsOpen(true);
+    const [opening] = useState(() => (mounts += 1));
+    return <output>{`${value} ${open ? 'open' : 'closed'} ${opening}`}</output>;
+  }
+  function Host() {
+    const [value, setValue] = useState<string | null>('a');
+    show = setValue;
+    return <ExitPresence value={value}>{(shown) => <Probe value={shown} />}</ExitPresence>;
+  }
+  mount(<Host />);
+  const shown = () => document.querySelector('output')?.textContent;
+  act(() => show(null));
+  expect(shown()).toBe('a closed 1');
+  act(() => show('a'));
+  expect(shown()).toBe('a open 2');
+  act(() => show(null));
+  act(() => vi.advanceTimersByTime(EXIT_MS));
+  expect(shown()).toBeUndefined();
 });

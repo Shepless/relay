@@ -222,11 +222,13 @@ test('sheet and overlay motion is compositor-only: translate3d for drawers, opac
   }
   expect(keyframes.map(([, name]) => name)).toEqual([
     'sheet-in-right', 'sheet-out-right', 'sheet-in-left', 'sheet-out-left', 'sheet-in-bottom', 'sheet-out-bottom', 'overlay-fade-in', 'overlay-fade-out',
+    'sheet-content-in', 'sheet-content-out',
   ]);
   for (const [, name, body] of keyframes) {
     expect(body, name).not.toMatch(/filter|var\(/);
-    expect(body, name).toMatch(name!.startsWith('sheet') ? /transform:\s*translate3d/ : /opacity:/);
-    expect(body, name).not.toMatch(name!.startsWith('sheet') ? /opacity/ : /transform/);
+    const slides = name!.startsWith('sheet') && !name!.startsWith('sheet-content');
+    expect(body, name).toMatch(slides ? /transform:\s*translate3d/ : /opacity:/);
+    expect(body, name).not.toMatch(slides ? /opacity/ : /transform/);
     if (name!.endsWith('-out') || name!.includes('-out-')) expect(body, `${name} continues from the swipe state`).not.toMatch(/from\s*\{/);
   }
   expect(css).toMatch(/--ease-drawer-open:\s*cubic-bezier\(0\.32, 0\.72, 0, 1\)/);
@@ -238,6 +240,13 @@ test('sheet and overlay motion is compositor-only: translate3d for drawers, opac
   }
   expect(ruleBody('.motion-sheet')).toMatch(/will-change:\s*transform;[^}]*contain:\s*layout style;/);
   expect(ruleBody('.motion-fade')).toMatch(/will-change:\s*opacity;/);
+});
+
+test('drawer content fades 25% to 100% in and back out, on the overlay tokens that reduced motion zeroes', () => {
+  expect(css).toMatch(/@keyframes sheet-content-in\s*\{\s*from \{ opacity: 0\.25; \}\s*to \{ opacity: 1; \}/);
+  expect(css).toMatch(/@keyframes sheet-content-out\s*\{\s*to \{ opacity: 0\.25; \}/);
+  expect(ruleBody(".motion-sheet[data-state='open'] [data-slot='sheet-inner']")).toContain('animation: sheet-content-in var(--overlay-open) var(--ease-drawer-open) backwards;');
+  expect(ruleBody(".motion-sheet[data-state='closed'] [data-slot='sheet-inner']")).toContain('animation: sheet-content-out var(--overlay-close) var(--ease-drawer-close) forwards;');
 });
 
 test('the update splash glow and heartbeat are compositor-only and held still under reduced motion', () => {
