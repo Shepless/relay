@@ -153,7 +153,7 @@ export function ProjectOnboardingCard({ card }: { readonly card: ReturnType<type
     return (
       <section aria-label="Project setup" className={CARD}>
         <Failure title="Could not read this project's setup." message={card.unread} />
-        <div className="flex"><Button className="max-md:h-11 max-md:flex-1" onClick={card.retry}>Try again</Button></div>
+        <div className="flex"><Button className="max-md:flex-1" onClick={card.retry}>Try again</Button></div>
       </section>
     );
   }
@@ -169,10 +169,10 @@ export function ProjectOnboardingCard({ card }: { readonly card: ReturnType<type
       <ReadinessStrip readiness={readiness} />
       {failure !== null && <Failure {...failure} />}
       <div className="flex gap-2">
-        <Button variant="primary" className="max-md:h-11 max-md:flex-1" loading={starting} onClick={start}>
+        <Button variant="primary" className="max-md:flex-1" loading={starting} onClick={start}>
           {starting ? 'Starting…' : failure === null ? 'Start onboarding with Lead' : 'Try again'}
         </Button>
-        <Button variant="ghost" className="max-md:h-11" disabled={starting} onClick={dismiss}>Dismiss</Button>
+        <Button variant="ghost" disabled={starting} onClick={dismiss}>Dismiss</Button>
       </div>
     </section>
   );
