@@ -1,0 +1,23 @@
+// How much of the code an AI review actually opened, from its ACP tool calls. Both claude-agent-acp and codex-acp report a
+// file read as `kind: 'read'` with the file in `locations`; searches and listings are not reads.
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+
+/** The paths one stored tool call read; none for any other kind of call, or a failed one. */
+export function toolCallReads(payload: unknown): string[] {
+  const call = (payload ?? {}) as { kind?: unknown; status?: unknown; locations?: unknown };
+  if (call.kind !== 'read' || call.status === 'failed' || !Array.isArray(call.locations)) return [];
+  return call.locations.flatMap((location) => {
+    const path = (location as { path?: unknown } | null)?.path;
+    return typeof path === 'string' ? [path] : [];
+  });
+}
+
+/** Unique scanned files among `reads`; docs, directories and anything outside the repo do not count. */
+export function readCoverage(reads: readonly string[], repoDir: string, scanned: ReadonlySet<string>): number {
+  const covered = new Set<string>();
+  for (const read of reads) {
+    const path = relative(repoDir, isAbsolute(read) ? read : resolve(repoDir, read)).split(sep).join('/');
+    if (scanned.has(path)) covered.add(path);
+  }
+  return covered.size;
+}

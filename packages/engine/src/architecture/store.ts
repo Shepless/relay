@@ -51,6 +51,7 @@ export const ADD_REVIEW_SESSION = `INSERT INTO sessions (id, agent_name, runner_
   VALUES (?, 'Architecture', ?, ?, ?, ?, 'Architecture review', 'open', ?, ?)`;
 export const CLOSE_REVIEW_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
 export const LAST_ASSISTANT_ITEM = `SELECT id FROM items WHERE session_id = ? AND kind IN ('assistant_message', 'agent_message_chunk') ORDER BY ordinal DESC LIMIT 1`;
+export const TOOL_CALL_ITEMS = `SELECT id FROM items WHERE session_id = ? AND kind = 'tool_call' ORDER BY ordinal`;
 export const LAST_TOOL_CALL_ITEM = `SELECT id FROM items WHERE session_id = ? AND kind = 'tool_call' ORDER BY ordinal DESC LIMIT 1`;
 
 export interface SnapshotRow {

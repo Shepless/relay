@@ -696,3 +696,18 @@ test('renders first-run, disabled and load-failure states', async () => {
   expect(text()).toContain("Couldn't read the code");
   expect(text()).not.toContain('ENOENT');
 });
+
+test('the header offers a Deep audit beside Update and says how much of the code was read', async () => {
+  const screen = renderPage(false);
+  const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'sonnet', systemSummary: '', depth: 'fast' as const, filesRead: 19 };
+  await screen.answer('architecture.get', sampleView({ review }));
+  expect(text()).toContain('Fast · 19/515 files read');
+
+  const trigger = document.body.querySelector('[aria-label="Update options"]')!;
+  act(() => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  click(body('[role="menuitem"]')[0] as HTMLElement);
+  await screen.answer('architecture.act', sampleView({ review }));
+  await screen.answer('architecture.act', sampleView({ review: { ...review, depth: 'deep', filesRead: 94 } }));
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze', depth: 'deep' }]);
+  expect(text()).toContain('Deep audit · 94/515 files read');
+});

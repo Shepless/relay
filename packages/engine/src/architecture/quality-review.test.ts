@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { buildRepoInventory, computePatternSummary, resolveBlueprintView } from './blueprint';
-import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse } from './quality-review';
+import { mergeDeepReplies, planDeepPasses } from './deep-review';
+import { buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse } from './quality-review';
 
 const FILE = 'src/run.ts';
 const CODE = [
@@ -156,4 +157,28 @@ test('the prompt carries the systemic reliability and security checklist', () =>
   for (const expected of ['empty or log-only catch', 'permission check', '(N+1)', 'child processes', 'passes calls through', 'Quote the offending lines exactly']) {
     expect(prompt).toContain(expected);
   }
+});
+
+test('a deep audit plans a bounded set of part passes, biggest first', () => {
+  const parts = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, name: `Part ${i}`, path: `p${i}` }));
+  const files = parts.map((part, i) => ({ partId: part.id, path: `${part.id}/a.ts`, lines: i + 1 }));
+  const passes = planDeepPasses({ parts, files } as never, [], null, ['p0/a.ts']);
+  expect(passes.map((pass) => pass.focus?.label)).toEqual([
+    ...[9, 8, 7, 6, 5, 4, 3].map((i) => `Part ${i} (p${i})`), 'the remaining smaller parts',
+  ]);
+  expect(passes.at(-1)).toMatchObject({ changedPaths: ['p0/a.ts'], focus: { files: ['p2/a.ts', 'p1/a.ts', 'p0/a.ts'] } });
+});
+
+test('deep replies merge into one: repeats join, and the ceiling is higher than one pass', async () => {
+  const lines = Array.from({ length: 30 }, (_, i) => `const value${i} = compute(${i});`);
+  writeFileSync(join(repoDir, 'src/guards.ts'), lines.join('\n'));
+  const reply = (from: number, status: string) => parseQualityReviewResponse(JSON.stringify({
+    findings: lines.slice(from, from + 12).map((quote, i) => claim({ path: 'src/guards.ts', symbol: '', quote, quoteLine: from + i + 1 })),
+    approaches: [{ id: 'guard', title: 'Guards', status, files: [from === 0 ? FILE : 'src/guards.ts'] }],
+  }), inventory())!;
+  const merged = mergeDeepReplies([reply(0, 'good'), reply(0, 'good'), reply(8, 'rethink'), reply(16, 'good')]);
+  expect(merged.approaches).toMatchObject([{ id: 'guard', status: 'rethink', files: [FILE, 'src/guards.ts'] }]);
+  const { semanticFindings } = await finishQualityReview(repoDir, merged, [], MAX_DEEP_FINDINGS);
+  expect(semanticFindings).toHaveLength(20);
+  expect(new Set(semanticFindings.map((finding) => finding.quote)).size).toBe(20);
 });

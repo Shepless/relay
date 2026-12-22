@@ -236,11 +236,17 @@ const architectureCheckingProgress = object({
   progressPct: optional(number({ integer: true, min: 0, max: 100 })),
 });
 
+const reviewDepth = oneOf(['fast', 'deep']);
+
 const architectureReviewMeta = object({
   reviewCommitId: nullable(string()),
   reviewedAt: timestamp,
   model: nullable(string()),
   systemSummary: string(),
+  /** Absent on reviews stored before depths and read coverage were recorded. */
+  depth: optional(reviewDepth),
+  /** Unique scanned files the AI opened during this review. */
+  filesRead: optional(count),
 });
 
 const architectureView = object({
@@ -294,7 +300,7 @@ export const ARCHITECTURE_PROCEDURES = {
     discriminated(
       'op',
       object({ op: literal('scan'), windowDays: optional(windowDays) }),
-      object({ op: literal('analyze'), windowDays: optional(windowDays) }),
+      object({ op: literal('analyze'), depth: optional(reviewDepth), windowDays: optional(windowDays) }),
       object({ op: literal('cancel'), windowDays: optional(windowDays) }),
       object({ op: literal('keepAsIs'), findingKey: string(1), keptAsIs: boolean(), note: optional(nullable(string())), windowDays: optional(windowDays) }),
       object({ op: literal('setEnabled'), enabled: boolean(), windowDays: optional(windowDays) }),

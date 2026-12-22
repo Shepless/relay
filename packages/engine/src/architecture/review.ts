@@ -53,6 +53,8 @@ export interface ArchitecturePartReview {
   readonly overview: string;
 }
 
+export type ReviewDepth = 'fast' | 'deep';
+
 export interface ArchitectureReviewData {
   readonly reviewCommitId: string | null;
   readonly reviewedAt: number;
@@ -67,6 +69,9 @@ export interface ArchitectureReviewData {
   readonly mapSignature?: string;
   /** Set on a map saved ahead of its quality review, so the review stays due until one finishes. */
   readonly qualityPending?: boolean;
+  /** How the quality review ran, and how many scanned files the AI opened; absent on older reviews. */
+  readonly depth?: ReviewDepth;
+  readonly filesRead?: number;
   readonly tiers?: readonly ArchitectureTier[];
   readonly roles?: readonly StoredBlueprintRole[];
   readonly flows?: readonly ArchitectureFlow[];

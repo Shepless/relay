@@ -655,6 +655,7 @@ const ACTION_SETS = {
     fields: {
       enabled: bool('Whether to turn on (true) or off (false) the Architecture map ("set_enabled") or its daily AI refresh ("set_auto_refresh").'),
       windowDays: int('Time window in days: 7, 30 (default), or 90.', 7, 90),
+      depth: choice(['fast', 'deep'], 'How far "analyze" reads: "fast" (default) is a quick pass; "deep" audits each major part in turn.'),
       findingKey: text('The finding key to mark or unmark as "Keep as-is" ("keep_as_is").'),
       keptAsIs: bool('Whether to keep this finding as-is (true) or restore it to Worth fixing (false).'),
       note: strOrNull('Optional note explaining why this finding is kept as-is ("keep_as_is").'),
@@ -663,7 +664,7 @@ const ACTION_SETS = {
       set_enabled: { does: 'Turn the Architecture map on or off for this project; turning it on runs an immediate scan and starts the initial blueprint pass when unreviewed.', needs: ['enabled'], takes: ['windowDays'] },
       set_auto_refresh: { does: 'Turn the daily AI refresh after merges (at most once every 24 hours) on or off for this project.', needs: ['enabled'], takes: ['windowDays'] },
       scan: { does: 'Run a zero-token codebase architecture scan and save a fresh snapshot.', takes: ['windowDays'] },
-      analyze: { does: 'Run an incremental code-reading AI Architect pass to update tiered roles, boundary flows, patterns, and semantic findings.', takes: ['windowDays'] },
+      analyze: { does: 'Run an incremental code-reading AI Architect pass to update tiered roles, boundary flows, patterns, and semantic findings.', takes: ['depth', 'windowDays'] },
       cancel: { does: 'Cancel an active AI Architect blueprint pass, keeping the latest vital signs and previous blueprint intact.', takes: ['windowDays'] },
       keep_as_is: { does: 'Mark or unmark a finding as "Keep as-is".', needs: ['findingKey', 'keptAsIs'], takes: ['note', 'windowDays'] },
     },

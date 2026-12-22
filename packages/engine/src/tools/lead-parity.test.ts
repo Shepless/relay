@@ -632,7 +632,7 @@ const PLAN: readonly Plan[] = [
       { action: 'set_enabled', enabled: true, windowDays: 30 },
       { action: 'set_auto_refresh', enabled: false, windowDays: 30 },
       { action: 'scan', windowDays: 30 },
-      { action: 'analyze', windowDays: 30 },
+      { action: 'analyze', depth: 'deep', windowDays: 30 },
       { action: 'cancel', windowDays: 30 },
       { action: 'keep_as_is', findingKey: 'file:src/a.ts', keptAsIs: true, note: 'Intentional', windowDays: 30 },
     ],

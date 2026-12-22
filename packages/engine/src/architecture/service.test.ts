@@ -340,7 +340,7 @@ async function reviewedProject(reply: (prompt: string) => Promise<string>) {
   return { service, prompts, clock, merge, statuses };
 }
 
-test('merges start at most one scoped AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
+test('merges start at most one deep AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
   const { service, prompts, clock, merge, statuses } = await reviewedProject(async () => NO_QUALITY);
 
   await service.setAutoRefresh(false);
@@ -355,33 +355,62 @@ test('merges start at most one scoped AI refresh a day, only while the toggle is
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const refreshed = await service.get();
   expect(refreshed.lastAutoRefreshAt).toBeGreaterThan(1_000);
-  expect(prompts[1]).toContain('This is an incremental review');
-  expect(prompts[1]).toContain(`path="${LOGIN}"`);
-  expect(prompts[1]).not.toContain(`path="${HOME}"`);
+  // One audit pass per part, each given only its own part's earlier findings and changes.
+  expect(refreshed.review?.depth).toBe('deep');
+  const passes = prompts.slice(1);
+  expect(passes).toHaveLength(2);
+  const loginPass = passes.find((prompt) => prompt.includes('(packages/server)'))!;
+  expect(loginPass).toContain(`path="${LOGIN}"`);
+  expect(loginPass).not.toContain(`path="${HOME}"`);
   // Only scanned source is listed as changed.
-  expect(prompts[1]).toContain(`Changed since the last review: ${LOGIN}\n`);
-  expect(refreshed.findings.map((f) => f.path)).toEqual([HOME]);
+  expect(loginPass).toContain(`Changed since the last review: ${LOGIN}\n`);
+  expect(refreshed.findings).toEqual([]);
 
   clock.now += 60_000;
   await merge({ [LOGIN]: 'export const login = 3;\n' });
   expect((await service.get()).lastAutoRefreshAt).toBe(refreshed.lastAutoRefreshAt);
-  expect(prompts).toHaveLength(2);
+  expect(prompts).toHaveLength(3);
 });
 
-test('a refresh finishing after another merge keeps that merge\'s "may be fixed" marks', async () => {
+test('a Fast update after an audit keeps untouched findings, and keeps a later merge\'s "may be fixed" marks', async () => {
   let release!: (reply: string) => void;
   const held = new Promise<string>((resolve) => { release = resolve; });
-  const { service, prompts, merge, statuses } = await reviewedProject(() => held);
+  const audit = JSON.stringify({ approaches: [], findings: [
+    { kind: 'fragile', path: HOME, quote: 'export const home = () => "ok";', quoteLine: 1, why: 'Breaks easily.', costToOwner: 'Bugs.', simplerAlternative: 'Simplify it.' },
+  ] });
+  const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => (prompt.includes('deep audit') ? audit : held));
+  await service.setAutoRefresh(false);
+  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep' });
   await merge({ [LOGIN]: 'export const login = 1;\n' });
-  await vi.waitFor(() => expect(prompts).toHaveLength(2));
+  const fast = service.analyze();
+  await vi.waitFor(() => expect(prompts).toHaveLength(4));
+  expect(prompts[3]).toContain('This is an incremental review');
   await merge({ [HOME]: 'export const home = 1;\n' });
-  expect(await statuses()).toEqual([[LOGIN, 'may_be_fixed'], [HOME, 'may_be_fixed']]);
 
   release(NO_QUALITY);
-  await vi.waitFor(async () => expect((await service.get()).checking.active).toBe(false));
-  const view = await service.get();
+  expect((await fast).review).toMatchObject({ depth: 'fast' });
   expect(await statuses()).toEqual([[HOME, 'may_be_fixed']]);
-  expect(view.history.at(-1)?.findingCount).toBe(0);
+  expect((await service.get()).history.at(-1)?.findingCount).toBe(0);
+});
+
+test('each depth runs on its own model, and coverage counts the unique scanned files the AI read', async () => {
+  const { repoDir, conn } = makeFixture();
+  const depths: string[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir,
+    analyzeRunner: async ({ pass, depth }) => {
+      depths.push(`${pass}:${depth}`);
+      return {
+        model: null, reads: [HOME, join(repoDir, HOME), 'README.md', '../outside.ts', ...(depths.length > 2 ? [LOGIN] : [])],
+        text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }),
+      };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  expect((await service.analyze()).review).toMatchObject({ depth: 'fast', filesRead: 1 });
+  // Nothing changed, but a Fast review is not an audit, so asking for one still runs it.
+  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep', filesRead: 2 });
+  expect(depths).toEqual(['map:fast', 'quality:fast', 'quality:deep', 'quality:deep']);
 });
 
 test('a failed daily refresh is retried once after a short wait, then waits out the day', async () => {
@@ -506,7 +535,7 @@ test('an ACP architecture review grants only one-time reads and stays out of cha
             const toolCall = { toolCallId: String(answers.length), kind };
             answers.push(await runner.peer.request('session/request_permission', { sessionId: 'review', toolCall, options }));
           }
-          runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'tool_call', toolCallId: 'read-home', title: `Read ${join(repoDir, HOME)}`, kind: 'read', status: 'completed' } });
+          runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'tool_call', toolCallId: 'read-home', title: `Read ${join(repoDir, HOME)}`, kind: 'read', locations: [{ path: join(repoDir, HOME) }], status: 'completed' } });
           await vi.waitFor(async () => expect((await service.get(30)).checking.steps?.find((s) => s.id === 'read')?.label).toBe(`Reading ${HOME}…`));
           runner.peer.notify('session/update', { sessionId: 'review', update: {
             sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, findings: [], approaches: [] }) },
@@ -518,7 +547,8 @@ test('an ACP architecture review grants only one-time reads and stays out of cha
     },
   });
   cleanups.push(() => { void service.close(); });
-  expect((await service.analyze()).systemSummary).toBe('Shows pages.');
+  const reviewed = await service.analyze();
+  expect(reviewed).toMatchObject({ systemSummary: 'Shows pages.', review: { depth: 'fast', filesRead: 1 } });
   const allowed = { outcome: { outcome: 'selected', optionId: 'once' } };
   const denied = { outcome: { outcome: 'cancelled' } };
   const onePass = [allowed, allowed, allowed, allowed, denied, denied, denied, denied, denied];

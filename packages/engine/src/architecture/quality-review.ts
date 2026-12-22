@@ -23,6 +23,10 @@ const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonl
 
 export const MAX_FINDINGS = 8;
 export const MAX_APPROACHES = 10;
+/** Ceilings across all the passes of a deep audit; each pass keeps the two above. */
+export const MAX_DEEP_FINDINGS = 20;
+export const MAX_DEEP_APPROACHES = 16;
+const MAX_FOCUS_FILES = 40;
 const MAX_CHANGED_PATHS = { full: 16, scoped: 60 } as const;
 const MAX_APPROACH_FILES = 8;
 const MAX_USED_BY = 8;
@@ -47,7 +51,7 @@ interface ClaimedFinding extends Evidence {
   readonly linkedFiles: readonly string[];
 }
 
-interface QualityReviewReply {
+export interface QualityReviewReply {
   readonly findings: readonly ClaimedFinding[];
   readonly approaches: readonly ArchitecturePattern[];
 }
@@ -62,6 +66,22 @@ const patternReadingLines = ({ patternFiles }: RepoInventory, scoped = false): s
   scoped || patternFiles.length === 0
     ? [] : ['', `Likely abstraction layers, listed to help you find design patterns (read the promising ones): ${patternFiles.join(', ')}`]
 );
+
+/** One part's own pass in a deep audit. */
+export interface ReviewFocus {
+  readonly label: string;
+  /** Largest first. */
+  readonly files: readonly string[];
+}
+
+function focusLines(focus: ReviewFocus | undefined): string[] {
+  if (!focus) return ['Your time is limited. Read files in parallel batches, not one at a time. Focus on the 15–20 highest-signal files rather than opening every candidate. Return the JSON as soon as your findings are verified against the code.'];
+  const omitted = focus.files.length - MAX_FOCUS_FILES;
+  return [
+    `This is one pass of a deep audit, covering only this part: ${focus.label}. Judge its code; open files outside it only to confirm a problem that crosses parts.`,
+    `Read files in parallel batches, not one at a time, and open 20–30 of this part's files. Its files, largest first: ${focus.files.slice(0, MAX_FOCUS_FILES).join(', ')}${omitted > 0 ? ` (and ${omitted} more)` : ''}`,
+  ];
+}
 
 /** Failures typical of AI-written code; each maps onto one of the categories above. */
 const SYSTEMIC_CHECKLIST: readonly string[] = [
@@ -79,6 +99,7 @@ export function buildQualityReviewPrompt(input: {
   readonly changedPaths: readonly string[]; readonly priorReview?: ArchitectureReviewData | null;
   /** A daily refresh: only the changed code is judged, and everything else already stored is kept. */
   readonly scoped?: boolean;
+  readonly focus?: ReviewFocus;
 }): string {
   const priorFindings = (input.priorReview?.semanticFindings ?? []).slice(0, MAX_FINDINGS)
     .map((f) => `- id="${f.key}" kind="${f.kind}" path="${f.path}"${f.quoteLine ? ` line=${f.quoteLine}` : ''}: ${f.why}`);
@@ -93,7 +114,7 @@ export function buildQualityReviewPrompt(input: {
     ...input.candidates.map((c) => `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`),
     ...patternReadingLines(input.inventory, input.scoped),
     '',
-    'Your time is limited. Read files in parallel batches, not one at a time. Focus on the 15–20 highest-signal files rather than opening every candidate. Return the JSON as soon as your findings are verified against the code.',
+    ...focusLines(input.focus),
     ...(input.changedPaths.length > 0 ? ['', changedPathsLine(input.changedPaths, MAX_CHANGED_PATHS[input.scoped ? 'scoped' : 'full'])] : []),
     ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again with the same kind, path and quote only if it still holds:', ...priorFindings] : []),
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
@@ -331,10 +352,10 @@ function priorKey(claim: VerifiedClaim, prior: readonly ArchitectureSemanticFind
 
 /** Verifies, merges and identifies the claimed findings, most severe first. */
 export async function finishQualityReview(
-  repoDir: string, reply: QualityReviewReply, priorFindings: readonly ArchitectureSemanticFinding[] = [],
+  repoDir: string, reply: QualityReviewReply, priorFindings: readonly ArchitectureSemanticFinding[] = [], maxFindings = MAX_FINDINGS,
 ): Promise<{ semanticFindings: ArchitectureSemanticFinding[]; patterns: readonly ArchitecturePattern[] }> {
   const taken = new Set<string>();
-  const semanticFindings = mergeOverlaps(await verifyFindingQuotes(repoDir, reply.findings)).slice(0, MAX_FINDINGS).map((claim) => {
+  const semanticFindings = mergeOverlaps(await verifyFindingQuotes(repoDir, reply.findings)).slice(0, maxFindings).map((claim) => {
     const key = priorKey(claim, priorFindings, taken) ?? findingKey(claim, taken);
     taken.add(key);
     const { kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles } = claim;

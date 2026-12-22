@@ -1,9 +1,11 @@
-// Keeps stored AI findings fresh: a zero-token quote re-check on every scan, and the rules for the daily AI refresh that
-// judges only what merges changed while keeping the rest of the review.
+// Keeps stored AI findings fresh: a zero-token quote re-check on every scan, the rules for the daily deep audit, and the
+// Fast update that judges only what changed while keeping the rest of a deep audit.
 import { join } from 'node:path';
 import { BLUEPRINT_VERSION } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
-import { findQuoteLine, MAX_APPROACHES, MAX_FINDINGS, readQuotableLines } from './quality-review';
+import {
+  findQuoteLine, MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_DEEP_FINDINGS, MAX_FINDINGS, readQuotableLines,
+} from './quality-review';
 import type { ArchitecturePattern, ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
 
 const AUTO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
@@ -80,7 +82,11 @@ export function shouldAutoRefreshDaily(input: {
   return isReviewVersionStale(review) || input.mapChanged || input.changedPaths.some((path) => input.trackedPaths.has(path));
 }
 
-/** Splits a review and its candidates into what a daily refresh asks about again and what it keeps untouched. */
+/** Whether a review holds more than one Fast pass could, so a Fast update must add to it rather than replace it. */
+export const isAuditReview = (review: ArchitectureReviewData): boolean =>
+  review.depth === 'deep' || (review.semanticFindings?.length ?? 0) > MAX_FINDINGS || (review.patterns?.length ?? 0) > MAX_APPROACHES;
+
+/** Splits a review and its candidates into what a Fast update after an audit asks about again and what it keeps untouched. */
 export function scopeReview(
   review: ArchitectureReviewData, candidates: readonly ArchitectureCandidate[], changedPaths: readonly string[],
 ) {
@@ -108,7 +114,7 @@ export function mergeScopedQuality(
   const trouble = (finding: Finding): number => Number(finding.severity === 'trouble');
   return {
     semanticFindings: [...quality.semanticFindings, ...scope.keptFindings.filter((finding) => !keys.has(finding.key))]
-      .sort((a, b) => trouble(b) - trouble(a)).slice(0, MAX_FINDINGS),
-    patterns: [...quality.patterns, ...scope.keptPatterns.filter((pattern) => !ids.has(pattern.id))].slice(0, MAX_APPROACHES),
+      .sort((a, b) => trouble(b) - trouble(a)).slice(0, MAX_DEEP_FINDINGS),
+    patterns: [...quality.patterns, ...scope.keptPatterns.filter((pattern) => !ids.has(pattern.id))].slice(0, MAX_DEEP_APPROACHES),
   };
 }

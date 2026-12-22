@@ -1,7 +1,7 @@
 // ArchitectureService: cached zero-token snapshots, sparkline history, "Keep as-is" suppressions,
 // debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under one `agent` lease,
 // live multi-stage checking progress, cancel support, and compact RPC views.
-import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput, StepSlotConfig, Subscription, Workflow } from '@relay-v3/contract';
+import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
@@ -10,21 +10,25 @@ import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { runGit } from '../git/git';
 import type { Leased } from '../pipeline/containment';
-import { defaultLeadRoute } from '../routing/router';
+import { architectureRoute } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
   fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
+import { mergeDeepReplies, planDeepPasses, type QualityPass } from './deep-review';
 import {
-  AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
+  AUTO_REFRESH_RETRY_MS, isAuditReview, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
 } from './freshness';
-import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse } from './quality-review';
-import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData } from './review';
+import {
+  buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, type QualityReviewReply,
+} from './quality-review';
+import { readCoverage, toolCallReads } from './read-coverage';
+import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
-  ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM,
+  ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM, TOOL_CALL_ITEMS,
   listedFindingCount, isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
   latestReview, readAutoRefresh, readHistory, readSuppressions, recordAutoRefresh, saveSnapshotRow, setArchitectureEnabled,
   setAutoRefresh, updateSnapshotReview, upsertSuppression,
@@ -44,25 +48,23 @@ const IDLE_TIMEOUT_MS = 180_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 const CANCEL_REASON = 'Blueprint update cancelled.';
 
-interface AnalyzeSnapshots {
-  readonly config: { readonly settings: { readonly leadDefault?: StepSlotConfig | null | undefined } } | null;
-  readonly workflows: {
-    readonly workflows: readonly Workflow[];
-    readonly catalog: Parameters<typeof defaultLeadRoute>[0]['workflows'] extends infer W
-      ? W extends { readonly catalog: infer C } ? C : never : never;
-  } | null;
-  readonly quota: { readonly subscriptions: readonly Subscription[] } | null;
+type AnalyzeSnapshots = Parameters<typeof architectureRoute>[0] & {
   readonly secrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;
-}
+};
 interface AnalyzeProgressUpdate { readonly label?: string; readonly progressPct?: number; readonly stage?: 'reading' | 'writing' }
 interface AnalyzePromptRequest {
   readonly pass: keyof typeof PASS_TIMEOUT_MS;
+  readonly depth: ReviewDepth;
   readonly prompt: string;
   readonly files: readonly string[];
   readonly signal: AbortSignal;
   readonly onProgress?: (update: AnalyzeProgressUpdate) => void;
 }
-interface AnalyzePromptResult { readonly text: string; readonly model: string | null }
+interface AnalyzePromptResult {
+  readonly text: string; readonly model: string | null;
+  /** Paths the model's read tool calls named, as the runner sent them. */
+  readonly reads?: readonly string[];
+}
 type ArchitectureAnalyzeRunner = (request: AnalyzePromptRequest) => Promise<AnalyzePromptResult>;
 
 type ChangeBusConn = SqlConnection & {
@@ -91,8 +93,11 @@ interface AnalyzePassParams {
   readonly targets: ReturnType<typeof pickReviewTargets>;
   readonly changedPaths: readonly string[]; readonly inventory: RepoInventory; readonly files: readonly CheckingFile[];
   readonly windowDays: ArchitectureWindowDays; readonly signal: AbortSignal;
-  /** Set on a daily refresh, which judges only the changed code. */
+  readonly depth: ReviewDepth;
+  /** Set on a Fast update after an audit, which judges only the changed code. */
   readonly scoped: boolean;
+  /** Every path read by any pass of this review so far. */
+  readonly reads: string[];
 }
 
 const idleChecking = (): CheckingProgress => ({
@@ -168,10 +173,11 @@ const isMapDue = (stored: StoredSnapshot, review: ArchitectureReviewData | null)
 const NO_QUALITY_YET = { patterns: [], semanticFindings: [], reviewCommitId: null, reviewedAt: 0, model: null, blueprintVersion: 0 };
 
 /** The map is redrawn only when it is missing or the parts or their links changed; quality follows any code change. */
-function duePasses(stored: StoredSnapshot, review: ArchitectureReviewData | null, changedPaths: readonly string[]) {
+function duePasses(stored: StoredSnapshot, review: ArchitectureReviewData | null, changedPaths: readonly string[], depth: ReviewDepth) {
   const map = isMapDue(stored, review);
   // Reviews from before quote verification are redone once.
-  const quality = map || Boolean(review?.qualityPending) || isReviewVersionStale(review) || changedPaths.length > 0;
+  const quality = map || Boolean(review?.qualityPending) || isReviewVersionStale(review) || changedPaths.length > 0
+    || (depth === 'deep' && review?.depth !== 'deep');
   return { map, quality };
 }
 
@@ -188,10 +194,32 @@ function collectCheckingFiles(
   return [...seen].map((path) => ({ path, name: basename(path), status: 'pending' }));
 }
 
+/** A Fast update keeps what an audit found outside the changed code. An outdated or unfinished review is redone whole. */
+const isIncremental = (depth: ReviewDepth, prior: ArchitectureReviewData | null): boolean =>
+  depth === 'fast' && prior !== null && isAuditReview(prior) && !isReviewVersionStale(prior) && !prior.qualityPending;
+
+/** One pass for Fast, over what `scope` asks about; one per major part for Deep. */
+function planPasses(
+  { stored, priorReview, changedPaths, depth }: AnalyzePassParams, scope: ReturnType<typeof scopeReview> | null,
+): QualityPass[] {
+  const scanned = new Set(stored.files.map((file) => file.path));
+  const pass = {
+    focus: undefined, candidates: scope?.candidates ?? stored.candidates ?? [], priorReview: scope?.promptReview ?? priorReview,
+    changedPaths: changedPaths.filter((path) => scanned.has(path)),
+  };
+  return depth === 'deep' ? planDeepPasses(stored, pass.candidates, pass.priorReview, pass.changedPaths) : [pass];
+}
+
+/** What a saved review records about how its quality review ran; nothing for older reviews. */
+const coverageOf = (review: ArchitectureReviewData | null) => ({
+  ...(review?.depth === undefined ? {} : { depth: review.depth }),
+  ...(review?.filesRead === undefined ? {} : { filesRead: review.filesRead }),
+});
+
 /** A review from an older reviewer never judged quality, so it is not reported as a quality check. */
 function qualityCheckOf(review: ArchitectureReviewData | null): ArchitectureView['review'] {
   if (!review || isReviewVersionStale(review)) return null;
-  return { reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary };
+  return { reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary, ...coverageOf(review) };
 }
 
 function buildView(
@@ -313,11 +341,11 @@ export class ArchitectureService {
     return this.get(windowDays);
   }
 
-  async analyze(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
-    return this.startAnalysis(requestedWindow, false);
+  async analyze(requestedWindow?: ArchitectureWindowDays, depth: ReviewDepth = 'fast'): Promise<ArchitectureView> {
+    return this.startAnalysis(requestedWindow, depth);
   }
 
-  private startAnalysis(requestedWindow: ArchitectureWindowDays | undefined, scoped: boolean): Promise<ArchitectureView> {
+  private startAnalysis(requestedWindow: ArchitectureWindowDays | undefined, depth: ReviewDepth): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     const active = this.analyses.get(windowDays);
     if (active && !active.controller.signal.aborted) return active.work;
@@ -325,7 +353,7 @@ export class ArchitectureService {
     this.checking = { ...idleChecking(), active: true, startedAt: this.now() };
     const work = Promise.allSettled(this.pendingAnalyses()).then(() => {
       this.abort.signal.throwIfAborted();
-      return this.performAnalyze(windowDays, controller.signal, scoped);
+      return this.performAnalyze(windowDays, controller.signal, depth);
     }).finally(() => {
       if (this.analyses.get(windowDays)?.work === work) this.analyses.delete(windowDays);
     });
@@ -352,14 +380,14 @@ export class ArchitectureService {
     this.checking = { ...this.checking, active: false, error: null, files: this.checking.files.map((f) => ({ ...f, status: 'pending' })) };
   }
 
-  private canAutoAnalyze(): boolean {
+  private canAutoAnalyze(depth: ReviewDepth): boolean {
     if (this.options.analyzeRunner) return true;
     if (!this.options.blobs || !this.options.snapshots) return false;
-    return defaultLeadRoute(this.options.snapshots()) !== null;
+    return architectureRoute(this.options.snapshots(), depth) !== null;
   }
 
   private maybeAutoAnalyze(windowDays: ArchitectureWindowDays): void {
-    if (this.closed || !this.canAutoAnalyze()) return;
+    if (this.closed || !this.canAutoAnalyze('fast')) return;
     const row = latestSnapshotRow(this.options.conn, windowDays);
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
     if (!stored || stored.review?.reviewCommitId || (stored.review?.roles?.length ?? 0) > 0) return;
@@ -375,7 +403,7 @@ export class ArchitectureService {
   private async refreshDaily(windowDays: ArchitectureWindowDays): Promise<void> {
     const { conn, repoDir } = this.options;
     // Read before the diff below, so turning the toggle on meanwhile cannot spend the day's refresh on a merge from while it was off.
-    if (!this.isOpen() || !readAutoRefresh(conn).autoRefresh || !this.canAutoAnalyze()) return;
+    if (!this.isOpen() || !readAutoRefresh(conn).autoRefresh || !this.canAutoAnalyze('deep')) return;
     const row = latestSnapshotRow(conn, windowDays);
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
     if (!stored?.review?.reviewCommitId) return;
@@ -397,7 +425,7 @@ export class ArchitectureService {
     const isRetry = this.refreshRetryAt !== null;
     this.refreshRetryAt = null;
     try {
-      await this.startAnalysis(windowDays, true);
+      await this.startAnalysis(windowDays, 'deep');
     } catch (error) {
       // One retry per failure, so a lasting fault costs two runs a day at most. A cancelled run does not throw.
       if (!isRetry) this.refreshRetryAt = this.now() + AUTO_REFRESH_RETRY_MS;
@@ -489,35 +517,53 @@ export class ArchitectureService {
     return parsed;
   }
 
+  private async runQualityPasses(params: AnalyzePassParams, passes: readonly QualityPass[], scoped: boolean) {
+    const { inventory } = params;
+    const replies: QualityReviewReply[] = [];
+    let model: string | null = null;
+    for (const [index, pass] of passes.entries()) {
+      const { focus } = pass;
+      const prompt = buildQualityReviewPrompt({
+        inventory, changedPaths: pass.changedPaths, scoped, candidates: pass.candidates, priorReview: pass.priorReview,
+        ...(focus ? { focus } : {}),
+      });
+      const label = focus ? `Auditing ${focus.label} (${index + 1} of ${passes.length})…` : 'Checking code quality…';
+      const response = await this.runPass(params, 'quality', prompt, label, focus && 50 + Math.floor((35 * index) / passes.length));
+      const reply = parseQualityReviewResponse(response.text, inventory);
+      if (!reply) throw new Error('Quality review returned invalid JSON.');
+      replies.push(reply);
+      model = response.model;
+    }
+    return { replies, model };
+  }
+
   private async runQualityPass(params: AnalyzePassParams) {
-    const { stored, priorReview, changedPaths, inventory, signal } = params;
-    const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], changedPaths) : null;
-    const scanned = new Set(stored.files.map((file) => file.path));
-    const prompt = buildQualityReviewPrompt({
-      inventory, changedPaths: changedPaths.filter((path) => scanned.has(path)), scoped: scope !== null,
-      candidates: scope?.candidates ?? stored.candidates ?? [], priorReview: scope?.promptReview ?? priorReview,
-    });
-    const response = await this.runPass(params, 'quality', prompt, 'Checking code quality…');
-    const reply = parseQualityReviewResponse(response.text, inventory);
-    if (!reply) throw new Error('Quality review returned invalid JSON.');
-    const quality = await finishQualityReview(this.options.repoDir, reply, priorReview?.semanticFindings);
+    const { stored, priorReview, signal, depth } = params;
+    const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths) : null;
+    const passes = planPasses(params, scope);
+    const { replies, model } = await this.runQualityPasses(params, passes, scope !== null);
+    const quality = depth === 'deep'
+      ? await finishQualityReview(this.options.repoDir, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
+      : await finishQualityReview(this.options.repoDir, replies[0]!, priorReview?.semanticFindings);
     signal.throwIfAborted();
-    return { quality: scope ? mergeScopedQuality(scope, quality) : quality, model: response.model };
+    return { quality: scope ? mergeScopedQuality(scope, quality) : quality, model };
   }
 
   private async runPass(
-    { stored, files, windowDays, signal }: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string, label: string,
+    { stored, files, windowDays, signal, depth, reads }: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string,
+    label: string, pct?: number,
   ): Promise<AnalyzePromptResult> {
     signal.throwIfAborted();
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', label, 50);
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', label, pct ?? 50);
     const response = await this.invokeAnalyze({
-      pass, prompt, files: files.map((file) => file.path), signal,
+      pass, depth, prompt, files: files.map((file) => file.path), signal,
       onProgress: (update) => {
         if (!this.checking.active || signal.aborted) return;
-        this.updateCheckingSteps(stored.fileCount, windowDays, update.stage ?? 'reading', update.label ?? label, update.progressPct ?? 58);
+        this.updateCheckingSteps(stored.fileCount, windowDays, update.stage ?? 'reading', update.label ?? label, pct ?? update.progressPct ?? 58);
       },
     });
     signal.throwIfAborted();
+    reads.push(...(response.reads ?? []));
     return response;
   }
 
@@ -551,7 +597,7 @@ export class ArchitectureService {
     const { patterns, semanticFindings, reviewCommitId, reviewedAt, model, blueprintVersion } = { ...NO_QUALITY_YET, ...params.priorReview };
     await this.saveReview(params, {
       ...this.mergePasses(params, map, { patterns, semanticFindings }, null),
-      reviewCommitId, reviewedAt, model, blueprintVersion, qualityPending: true,
+      reviewCommitId, reviewedAt, model, blueprintVersion, qualityPending: true, ...coverageOf(params.priorReview),
     });
   }
 
@@ -562,7 +608,9 @@ export class ArchitectureService {
     if (map) await this.checkpointMap(params, map);
     const { quality, model } = await this.runQualityPass(params);
     this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
-    await this.saveReview(params, this.mergePasses(params, map, quality, model));
+    const scanned = new Set(stored.files.map((file) => file.path));
+    const filesRead = readCoverage(params.reads, this.options.repoDir, scanned);
+    await this.saveReview(params, { ...this.mergePasses(params, map, quality, model), depth: params.depth, filesRead });
     this.setAllFileStatuses('done');
     this.updateCheckingSteps(stored.fileCount, windowDays, 'done', undefined, 100);
     this.checking = { ...this.checking, active: false, done: this.checking.total, error: null };
@@ -580,7 +628,7 @@ export class ArchitectureService {
     return pickReviewTargets(stored, review, sinceDrawn, suppressions);
   }
 
-  private async performAnalyze(windowDays: ArchitectureWindowDays, signal: AbortSignal, autoRefresh: boolean): Promise<ArchitectureView> {
+  private async performAnalyze(windowDays: ArchitectureWindowDays, signal: AbortSignal, depth: ReviewDepth): Promise<ArchitectureView> {
     let fileCount = 0;
     try {
       signal.throwIfAborted();
@@ -597,7 +645,7 @@ export class ArchitectureService {
       const priorReview = stored.review ?? null;
       const changedPaths = await computeChangedSinceReview(this.options.repoDir, stored, priorReview?.reviewCommitId ?? null, suppressions, signal);
       signal.throwIfAborted();
-      const due = duePasses(stored, priorReview, changedPaths);
+      const due = duePasses(stored, priorReview, changedPaths, depth);
       if (!due.quality) {
         this.checking = { ...this.checking, active: false };
         return this.get(windowDays);
@@ -606,12 +654,11 @@ export class ArchitectureService {
         ? await this.pickMapTargets(stored, priorReview, changedPaths, suppressions, signal)
         : { targetParts: [], targetFindings: [], changedPaths };
       signal.throwIfAborted();
-      // An outdated review is redone whole; only a current one can be refreshed in part.
-      const scoped = autoRefresh && !isReviewVersionStale(priorReview);
+      const scoped = isIncremental(depth, priorReview);
       const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
       this.checking = { active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
-      const execute = () => this.runAnalyzePasses({ rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal, scoped }, due.map);
+      const execute = () => this.runAnalyzePasses({ rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, reads: [] }, due.map);
       return this.options.lease ? await this.options.lease(execute, signal) : await execute();
     } catch (error) {
       if (signal.aborted) return this.get(windowDays);
@@ -631,11 +678,11 @@ export class ArchitectureService {
     return this.options.analyzeRunner ? this.options.analyzeRunner(request) : this.runWithAcp(request);
   }
 
-  private resolveAnalyzeLaunch() {
+  private resolveAnalyzeLaunch(depth: ReviewDepth) {
     const { conn, blobs, snapshots } = this.options;
     if (!blobs || !snapshots) throw new Error('Architecture AI review is not configured on this engine.');
     const snap = snapshots();
-    const route = defaultLeadRoute(snap);
+    const route = architectureRoute(snap, depth);
     if (!route) throw new Error('No signed-in AI model is available to review architecture changes.');
     const launch = runnerLaunch(route.runner, snap.quota?.subscriptions ?? null, secretEnvFor(snap.secrets, route.runner));
     if (typeof launch === 'string') throw new Error(launch);
@@ -643,7 +690,7 @@ export class ArchitectureService {
   }
 
   private async runWithAcp(request: AnalyzePromptRequest): Promise<AnalyzePromptResult> {
-    const { route, launch, conn, blobs } = this.resolveAnalyzeLaunch();
+    const { route, launch, conn, blobs } = this.resolveAnalyzeLaunch(request.depth);
     const sessionId = randomUUID();
     const at = this.now();
     conn.transaction(() => {
@@ -689,7 +736,12 @@ export class ArchitectureService {
         abort.signal.throwIfAborted();
         if (end.state === 'failed') throw new Error(end.stopReason ?? 'Architecture review failed');
         const row = conn.prepare(LAST_ASSISTANT_ITEM).get(sessionId) as { id: number } | undefined;
-        return { text: messageOf(row ? new ItemPayloads(conn, blobs).read(row.id) : null).text, model: `${route.runner}/${route.model}` };
+        const payloads = new ItemPayloads(conn, blobs);
+        const calls = conn.prepare(TOOL_CALL_ITEMS).all(sessionId) as { id: number }[];
+        return {
+          text: messageOf(row ? payloads.read(row.id) : null).text, model: `${route.runner}/${route.model}`,
+          reads: calls.flatMap((call) => toolCallReads(payloadOf(payloads.read(call.id)))),
+        };
       } finally { abort.signal.removeEventListener('abort', acp.kill); acp.kill(); await acp.exited; }
     } finally {
       offItems();
@@ -711,7 +763,7 @@ export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 
       if (input.op === 'setEnabled') return service.setEnabled(input.enabled, input.windowDays);
       if (input.op === 'setAutoRefresh') return service.setAutoRefresh(input.enabled, input.windowDays);
       if (input.op === 'scan') return service.scan(input.windowDays);
-      if (input.op === 'analyze') return service.analyze(input.windowDays);
+      if (input.op === 'analyze') return service.analyze(input.windowDays, input.depth);
       if (input.op === 'cancel') return service.cancel(input.windowDays);
       return service.keepAsIs(input);
     },

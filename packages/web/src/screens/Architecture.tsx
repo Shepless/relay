@@ -10,6 +10,7 @@ import { isOpenFinding, type ArchitectureFinding, type ArchitectureView } from '
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { Icon, Spinner } from '../components/relay/Icon';
+import { Menu } from '../components/relay/Menu';
 import { EmptyState } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { MobileTabBar, Tabs, TabViewport } from '../components/relay/Tabs';
@@ -27,6 +28,7 @@ type Loaded =
 type ArchitectureAction = RpcInput<'architecture.act'>;
 type SingleAction = Extract<ArchitectureAction, { readonly op: 'scan' | 'cancel' | 'keepAsIs' | 'setEnabled' }>;
 type BusyAction = 'scan' | 'keep' | 'enable' | 'cancel';
+type Depth = NonNullable<Extract<ArchitectureAction, { readonly op: 'analyze' }>['depth']>;
 /** The two halves of `Update`: the free scan, then the AI review. */
 type Updating = 'scan' | 'analyze';
 /** `update` failures are shown over the last good map; `review` ones are settled by the next status read. */
@@ -64,6 +66,12 @@ function ArchitectureLoading() {
   );
 }
 
+/** How much of the code the last AI review opened; nothing for reviews from before this was recorded. */
+function coverageOf({ review, fileCount }: ArchitectureView): string | null {
+  if (!review || review.filesRead === undefined) return null;
+  return `${review.depth === 'deep' ? 'Deep audit' : 'Fast'} · ${review.filesRead}/${fileCount} files read`;
+}
+
 /** When the map was last refreshed. The count is of files the next review covers, not files changed: when the reviewed
  *  commit is gone, the engine lists every file. */
 function freshnessOf(view: ArchitectureView, scannedAt: number): string {
@@ -83,19 +91,38 @@ function tabItems(phone: boolean, openCount: number) {
   ];
 }
 
-function headerMeta(mapped: ArchitectureView | null, active: boolean): ReactNode {
+function headerMeta(mapped: ArchitectureView | null, active: boolean, phone: boolean): ReactNode {
   if (active && mapped) return <><Spinner size={14} className="shrink-0 text-primary" /><span className="truncate text-foreground">Updating map &amp; patterns…</span></>;
   if (!mapped || mapped.scannedAt === null) return undefined;
-  return <span className="truncate tabular-nums">{freshnessOf(mapped, mapped.scannedAt)}</span>;
+  const coverage = coverageOf(mapped);
+  // A phone header has room for one fact, and the coverage is the one the owner cannot see elsewhere.
+  const facts = phone && coverage ? coverage : [coverage, freshnessOf(mapped, mapped.scannedAt)].filter(Boolean).join(' · ');
+  return <span className="truncate tabular-nums">{facts}</span>;
 }
+
+const DEEP_AUDIT_LABEL = (
+  <span className="flex flex-col">
+    <span>Deep audit</span>
+    <span className="text-xs text-muted-foreground">Reads each major part in turn. Takes longer and uses more AI.</span>
+  </span>
+);
 
 function HeaderButton({ phone, active, disabled, cancelling, onUpdate, onCancel }: {
   readonly phone: boolean; readonly active: boolean; readonly disabled: boolean; readonly cancelling: boolean;
-  readonly onUpdate: () => void; readonly onCancel: () => void;
+  readonly onUpdate: (depth: Depth) => void; readonly onCancel: () => void;
 }) {
   if (active) return <Button size="sm" loading={cancelling} onClick={onCancel}>Cancel</Button>;
-  if (phone) return <IconButton icon="refresh-cw" label="Update" disabled={disabled} onClick={onUpdate} />;
-  return <Button size="sm" icon="refresh-cw" disabled={disabled} onClick={onUpdate}>Update</Button>;
+  return (
+    <ButtonGroup className="flex-nowrap gap-1">
+      {phone
+        ? <IconButton icon="refresh-cw" label="Update" disabled={disabled} onClick={() => onUpdate('fast')} />
+        : <Button size="sm" icon="refresh-cw" disabled={disabled} onClick={() => onUpdate('fast')}>Update</Button>}
+      <Menu
+        items={[{ id: 'deep', label: DEEP_AUDIT_LABEL, icon: 'search', onSelect: () => onUpdate('deep') }]}
+        trigger={<IconButton icon="chevron-down" label="Update options" size="sm" disabled={disabled} />}
+      />
+    </ButtonGroup>
+  );
 }
 
 /** A thin bar under the header while the map updates; the tabs beneath stay usable. */
@@ -279,6 +306,8 @@ function useArchitectureData(projectId: string) {
   const requestSeq = useRef(0);
   const cancelRequested = useRef(false);
   const reviewObserved = useRef(false);
+  /** A retry repeats the depth that was asked for. */
+  const lastDepth = useRef<Depth>('fast');
 
   const accept = useCallback((view: ArchitectureView) => {
     // Any answer carries the review's status, so it settles one whose own reply never came.
@@ -350,7 +379,8 @@ function useArchitectureData(projectId: string) {
       .finally(() => setBusyAction(null));
   }, [act]);
 
-  const updateMap = useCallback(async function update() {
+  const updateMap = useCallback(async function update(depth: Depth = lastDepth.current) {
+    lastDepth.current = depth;
     cancelRequested.current = false;
     reviewObserved.current = false;
     setActionError(null);
@@ -363,7 +393,7 @@ function useArchitectureData(projectId: string) {
       if (cancelRequested.current) return;
       phase = 'analyze';
       setUpdating(phase);
-      await act({ op: 'analyze' });
+      await act(depth === 'deep' ? { op: 'analyze', depth } : { op: 'analyze' });
     } catch (error) {
       const review = phase === 'analyze';
       // Once the engine has reported progress, its status determines the outcome even if the action reply is lost.
@@ -447,11 +477,11 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   return (
     <>
       <PageHeader
-        title="Architecture" tabs={phone ? undefined : tabs} meta={headerMeta(mapped, data.active)}
+        title="Architecture" tabs={phone ? undefined : tabs} meta={headerMeta(mapped, data.active, phone)}
         actions={(
           <HeaderButton
             phone={phone} active={data.active} disabled={mapped === null || data.busyAction !== null} cancelling={data.busyAction === 'cancel'}
-            onUpdate={() => void data.updateMap()} onCancel={data.cancel}
+            onUpdate={(depth) => void data.updateMap(depth)} onCancel={data.cancel}
           />
         )}
       />
