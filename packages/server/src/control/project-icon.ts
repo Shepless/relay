@@ -31,8 +31,11 @@ export const removeProjectIconFile = (home: string, projectId: string): Promise<
 const startsWith = (bytes: Buffer, signature: readonly number[], at = 0): boolean =>
   signature.every((byte, index) => bytes[at + index] === byte);
 
-/** The XML declaration, comments, doctype and space that may come before an SVG's root element. */
-const SVG_PROLOG = /^(?:\s|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?\s*>)*/i;
+/**
+ * The XML declaration, comments, doctype and space that may come before an SVG's root element. It runs on untrusted files
+ * on the server's one thread, so no two neighbouring parts may match the same text: that would backtrack quadratically.
+ */
+const SVG_PROLOG = /^(?:\s|<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\]\s*)?>)*/i;
 
 const MAGIC: readonly (readonly [IconMime, (bytes: Buffer) => boolean])[] = [
   ['image/png', (bytes) => startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
@@ -160,8 +163,9 @@ export function projectIconHandlers({ store, home }: { readonly store: GlobalSto
       const project = store.projects.get(input.projectId);
       if (project === undefined) throw new CodedError('notFound', 'There is no such project');
       if (input.op === 'clear') {
+        // with nothing running between, so an icon saved meanwhile keeps its file
         store.projects.setIcon(project.id, null);
-        await removeProjectIconFile(home, project.id);
+        rmSync(projectIconFile(home, project.id), { force: true });
       } else if (input.op === 'detect') await detectProjectIcon(store, home, project.id, project.path);
       else await saveIcon(store, home, project.id, input.op === 'set' ? await readRepositoryIcon(project.path, input.path) : uploadedIcon(input.data, input.mime));
       return { iconUrl: projectIconUrl(project.id, store.projects.get(project.id)?.icon ?? null) };

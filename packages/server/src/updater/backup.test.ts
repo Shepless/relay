@@ -5,11 +5,14 @@ import { expect, test } from 'vitest';
 import { backupRelay, drillBackup } from './backup';
 import { relayHome, scratch } from './fixture';
 
-test('a backup holds global.db and each project database, blobs, records and uploads, and its drill restores and checks clean', async () => {
+test('a backup holds global.db, project icons and each project database, blobs, records and uploads, and its drill restores and checks clean', async () => {
   const home = relayHome();
   mkdirSync(join(home, 'projects', 'p-a', 'uploads', '.relay-media'), { recursive: true });
   writeFileSync(join(home, 'projects', 'p-a', 'uploads', '.relay-media', 'thumb.webp'), 'sidecar');
   rmSync(join(home, 'projects', 'p-b', 'uploads'), { recursive: true, force: true });
+  mkdirSync(join(home, 'project-icons'));
+  writeFileSync(join(home, 'project-icons', 'p-a'), 'icon');
+  writeFileSync(join(home, 'project-icons', 'p-a.1.tmp'), 'half');
   // a write still in the WAL must be in the backup too
   const live = new DatabaseSync(join(home, 'projects', 'p-a', 'project.db'));
   live.exec('INSERT INTO parent (id) VALUES (2)');
@@ -25,6 +28,7 @@ test('a backup holds global.db and each project database, blobs, records and upl
   expect(readFileSync(join(backup.path, 'projects', 'p-a', 'uploads', 'big.bin'), 'utf8')).toBe('not backed up');
   expect(readFileSync(join(backup.path, 'projects', 'p-a', 'uploads', '.relay-media', 'thumb.webp'), 'utf8')).toBe('sidecar');
   expect(existsSync(join(backup.path, 'projects', 'p-b', 'uploads'))).toBe(false);
+  expect(readdirSync(join(backup.path, 'project-icons'))).toEqual(['p-a']);
   const copy = new DatabaseSync(join(backup.path, 'projects', 'p-a', 'project.db'), { readOnly: true });
   expect(copy.prepare('SELECT count(*) AS n FROM parent').get()).toEqual({ n: 2 });
   copy.close();

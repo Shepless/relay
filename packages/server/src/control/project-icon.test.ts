@@ -51,9 +51,11 @@ test('an icon is set from a repository file or an upload, shown in the projects 
 
   const uploaded = await set({ op: 'upload', projectId: 'p-r', data: png().toString('base64'), mime: 'image/png' });
   expect(uploaded.iconUrl).not.toBe(iconUrl);
-  expect((await set({ op: 'clear', projectId: 'p-r' })).iconUrl).toBeNull();
+  const clearing = set({ op: 'clear', projectId: 'p-r' });
+  // row and file go together, before anything else can run: an icon saved meanwhile would lose its file
   expect(listed()).toBeNull();
   expect(() => readFileSync(projectIconFile(home, 'p-r'))).toThrow('ENOENT');
+  expect((await clearing).iconUrl).toBeNull();
 });
 
 test('an icon outside the repository, of no allowed type or too large is refused', async () => {
@@ -73,6 +75,19 @@ test('an icon outside the repository, of no allowed type or too large is refused
   await expect(set({ op: 'upload', projectId: 'p-r', data: png().toString('base64'), mime: 'image/svg+xml' })).rejects.toThrow('not image/svg+xml');
   await expect(set({ op: 'upload', projectId: 'p-r', data: '!!', mime: 'image/png' })).rejects.toThrow('base64');
   expect(listed()).toBeNull();
+});
+
+test('an SVG may open with a doctype, and an unclosed one near the size cap is refused promptly', async () => {
+  const { set } = setup({
+    'plain.svg': `<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "svg11.dtd" >\n${SVG.slice(SVG.indexOf('<svg'))}`,
+    'subset.svg': '<!DOCTYPE svg [ <!ENTITY a "b"> ] >\n<svg/>',
+    'slow.svg': `<!DOCTYPE${' '.repeat(250 * 1024)}`,
+  });
+  for (const path of ['plain.svg', 'subset.svg']) expect((await set({ op: 'set', projectId: 'p-r', path })).iconUrl).not.toBeNull();
+  const started = performance.now();
+  await expect(set({ op: 'set', projectId: 'p-r', path: 'slow.svg' })).rejects.toThrow('must be a PNG');
+  // milliseconds when linear, tens of seconds when quadratic
+  expect(performance.now() - started).toBeLessThan(2000);
 });
 
 test('detection prefers PNG and SVG over .ico across the root and workspace asset folders', async () => {
@@ -113,7 +128,7 @@ test('the icon is served with safe headers, and only a current PNG has a public 
   expect(await current.text()).toBe(SVG);
   expect(Object.fromEntries(current.headers)).toMatchObject({
     'content-type': 'image/svg+xml', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
-    'cache-control': 'public, max-age=31536000, immutable',
+    'cache-control': 'private, max-age=31536000, immutable',
   });
   expect((await fetch(`${base}/api/projects/p-r/icon?v=stale`, { method: 'HEAD' })).headers.get('cache-control')).toBe('no-cache');
   const svgPath = `/icons/project/p-r-${store.projects.get('p-r')?.icon?.version}.png`;
@@ -124,6 +139,7 @@ test('the icon is served with safe headers, and only a current PNG has a public 
   expect(publicProjectIcon(store.projects, path)).toBe('p-r');
   expect(publicProjectIcon(store.projects, svgPath)).toBeNull();
   const shown = await fetch(`${base}${path}`);
-  expect([shown.status, shown.headers.get('content-type'), shown.headers.get('content-security-policy')]).toEqual([200, 'image/png', null]);
+  expect([shown.status, shown.headers.get('content-type'), shown.headers.get('content-security-policy'), shown.headers.get('cache-control')])
+    .toEqual([200, 'image/png', null, 'public, max-age=31536000, immutable']);
   expect((await fetch(`${base}${svgPath}`)).status).toBe(404);
 });

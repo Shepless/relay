@@ -6,7 +6,7 @@ import { projectIconFile } from '../control/project-icon';
 import { HttpError, type RouteContext, type RouteHandlers } from './router';
 
 const PUBLIC_PATH = /^\/icons\/project\/([A-Za-z0-9-]+)-([0-9a-f]{16})\.png$/;
-const IMMUTABLE = 'public, max-age=31536000, immutable';
+const IMMUTABLE = 'max-age=31536000, immutable';
 
 type Projects = Pick<GlobalStore['projects'], 'get'>;
 
@@ -42,13 +42,13 @@ export function projectIconRoutes(projects: Projects, home: string): RouteHandle
     '/api/projects/:id/icon': async (context) => {
       const icon = projects.get(context.id)?.icon;
       if (!icon) throw new HttpError(404, 'Not found');
-      await send(context, projectIconFile(home, context.id), icon.mime, context.query.get('v') === icon.version ? IMMUTABLE : 'no-cache');
+      await send(context, projectIconFile(home, context.id), icon.mime, context.query.get('v') === icon.version ? `private, ${IMMUTABLE}` : 'no-cache');
     },
     '/icons/project/:id': async (context) => {
       const path = (context.req.url ?? '').split('?', 1)[0] ?? '';
       const projectId = publicProjectIcon(projects, path);
       if (projectId === null) throw new HttpError(404, 'Not found');
-      await send(context, projectIconFile(home, projectId), 'image/png', IMMUTABLE);
+      await send(context, projectIconFile(home, projectId), 'image/png', `public, ${IMMUTABLE}`);
     },
   };
 }

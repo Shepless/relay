@@ -1,5 +1,5 @@
-// Relay's backups: one folder per backup holding `global.db` and each project's `project.db`, `blobs/`, `records/` and
-// `uploads/`, written under a partial name and renamed into place whole; restored into a fresh folder and proved by
+// Relay's backups: one folder per backup holding `global.db`, `project-icons/` and each project's `project.db`, `blobs/`,
+// `records/` and `uploads/`, written under a partial name and renamed into place whole; restored into a fresh folder and proved by
 // SQLite's own integrity and foreign-key checks. Nothing here blocks the sidecar's one thread: files are copied with
 // `fs/promises` and SQLite runs on a worker thread. Only `node:*` modules may be imported here.
 import { constants, existsSync } from 'node:fs';
@@ -11,6 +11,7 @@ import { Worker } from 'node:worker_threads';
 const GLOBAL_DB = 'global.db';
 const PROJECT_DB = 'project.db';
 const PROJECTS = 'projects';
+const PROJECT_ICONS = 'project-icons';
 const BLOBS = 'blobs';
 const RECORDS = 'records';
 const UPLOADS = 'uploads';
@@ -136,12 +137,25 @@ export async function backupRelay(home: string, backupDir: string, keep: number,
       if (await isDir(join(from, RECORDS))) await cp(join(from, RECORDS), join(to, RECORDS), { recursive: true });
       if (await isDir(join(from, UPLOADS))) await cp(join(from, UPLOADS), join(to, UPLOADS), { recursive: true });
     }
+    await copyIcons(join(home, PROJECT_ICONS), join(partial, PROJECT_ICONS));
     await rename(partial, done);
     await prune(backupDir, keep);
     return { path: done, projects: ids.length };
   } catch (error) {
     await rm(partial, { recursive: true, force: true });
     throw error;
+  }
+}
+
+/** Copies the projects' icons. Relay may be running: one half-written is left out, and one cleared meanwhile is passed over. */
+async function copyIcons(from: string, to: string): Promise<void> {
+  if (!(await isDir(from))) return;
+  await mkdir(to, { recursive: true, mode: 0o700 });
+  for (const name of await readdir(from)) {
+    if (name.endsWith('.tmp')) continue;
+    await copyFile(join(from, name), join(to, name)).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    });
   }
 }
 
