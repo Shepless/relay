@@ -27,7 +27,7 @@ const MAX_CANDIDATES = 40;
 const QUOTAS: Readonly<Record<Exclude<CandidateKind, 'spot_check'>, number>> = {
   tangled_function: 10, duplicate_logic: 10, widely_used: 6, recently_changed: 6,
 };
-/** The sample grows past this, within the cap, so that no part goes unread. */
+/** The sample grows past this when more parts are still unread. */
 const MIN_SPOT_CHECKS = 8;
 const MIN_TANGLED_DECISIONS = 10;
 const MIN_HUB_CALLERS = 5;
@@ -161,11 +161,18 @@ function churned(files: readonly CandidateFile[]): Draft[] {
   }));
 }
 
-/** Ordinary files in an order fixed by their paths, so the review also sees code no signal points at. */
-function spotChecks(files: readonly CandidateFile[]): Draft[] {
-  return files.filter((f) => f.lines >= MIN_SPOT_CHECK_LINES).map((f) => ({
+/** Files no signal points at, in an order fixed by their paths, so the review also sees ordinary code. */
+function spotChecks(files: readonly CandidateFile[], signalled: ReadonlySet<string>): Draft[] {
+  return files.filter((f) => f.lines >= MIN_SPOT_CHECK_LINES && !signalled.has(f.path)).map((f) => ({
     kind: 'spot_check', path: f.path, detail: 'Ordinary file picked as a sample', linkedFiles: [], score: hashOf(f.path),
   }));
+}
+
+interface Nomination {
+  readonly partOf: ReadonlyMap<string, string>;
+  readonly chosen: Map<string, ArchitectureCandidate>;
+  /** Parts that have something to nominate but no candidate yet; each has a place held for it while places last. */
+  readonly unread: Set<string>;
 }
 
 function countByPart(chosen: ReadonlyMap<string, ArchitectureCandidate>): Map<string, number> {
@@ -174,14 +181,22 @@ function countByPart(chosen: ReadonlyMap<string, ArchitectureCandidate>): Map<st
   return counts;
 }
 
-function takeUnused(queue: Draft[], chosen: ReadonlyMap<string, ArchitectureCandidate>): Draft | undefined {
+/** The part's next unused draft, unless taking it would use a place held for an unread part. */
+function takeNext(queue: Draft[], partId: string, { chosen, unread }: Nomination): Draft | undefined {
+  const room = MAX_CANDIDATES - chosen.size;
+  if (room <= (unread.has(partId) ? 0 : unread.size)) {
+    // Spare room never grows back, so this part is finished.
+    queue.length = 0;
+    return undefined;
+  }
   let next = queue.shift();
   while (next && chosen.has(next.path)) next = queue.shift();
   return next;
 }
 
 /** Takes up to `quota` unused drafts, one per part in turn, starting with the parts nominated least so far. */
-function takeAcrossParts(drafts: readonly Draft[], quota: number, partOf: ReadonlyMap<string, string>, chosen: Map<string, ArchitectureCandidate>): void {
+function takeAcrossParts(drafts: readonly Draft[], quota: number, nomination: Nomination): void {
+  const { partOf, chosen, unread } = nomination;
   const queues = new Map<string, Draft[]>();
   for (const draft of [...drafts].sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))) {
     const part = partOf.get(draft.path) ?? '';
@@ -194,9 +209,10 @@ function takeAcrossParts(drafts: readonly Draft[], quota: number, partOf: Readon
   let taken = 0;
   while (taken < quota && order.some(([, queue]) => queue.length > 0)) {
     for (const [partId, queue] of order) {
-      const next = taken < quota ? takeUnused(queue, chosen) : undefined;
+      const next = taken < quota ? takeNext(queue, partId, nomination) : undefined;
       if (!next) continue;
       chosen.set(next.path, { kind: next.kind, path: next.path, partId, detail: next.detail, linkedFiles: next.linkedFiles });
+      unread.delete(partId);
       taken += 1;
     }
   }
@@ -205,15 +221,21 @@ function takeAcrossParts(drafts: readonly Draft[], quota: number, partOf: Readon
 /** Up to 40 diverse places to inspect, at most one per file. `files` must hold product source only. */
 export function nominateCandidates(files: readonly CandidateFile[], digests: ReadonlyMap<string, SourceDigest>): ArchitectureCandidate[] {
   const partOf = new Map(files.map((f) => [f.path, f.partId]));
-  const chosen = new Map<string, ArchitectureCandidate>();
+  const partIdOf = (draft: Draft): string => partOf.get(draft.path) ?? '';
   const signals: readonly (readonly [keyof typeof QUOTAS, Draft[]])[] = [
     ['tangled_function', tangled(files, digests)],
     ['duplicate_logic', [...copiedBlocks(files, digests), ...sameNames(files, digests)]],
     ['widely_used', hubs(files)],
     ['recently_changed', churned(files)],
   ];
-  for (const [kind, drafts] of signals) takeAcrossParts(drafts, QUOTAS[kind], partOf, chosen);
-  const unread = new Set(partOf.values()).size - countByPart(chosen).size;
-  takeAcrossParts(spotChecks(files), Math.min(MAX_CANDIDATES - chosen.size, Math.max(MIN_SPOT_CHECKS, unread)), partOf, chosen);
-  return [...chosen.values()];
+  const signalDrafts = signals.flatMap(([, drafts]) => drafts);
+  const ordinary = spotChecks(files, new Set(signalDrafts.map((d) => d.path)));
+  const nomination: Nomination = { partOf, chosen: new Map(), unread: new Set([...signalDrafts, ...ordinary].map(partIdOf)) };
+  for (const [kind, drafts] of signals) takeAcrossParts(drafts, QUOTAS[kind], nomination);
+
+  // A part whose every file has a signal, none within quota, is read through one of those under its true reason.
+  const ordinaryParts = new Set(ordinary.map(partIdOf));
+  const missed = signalDrafts.filter((d) => nomination.unread.has(partIdOf(d)) && !ordinaryParts.has(partIdOf(d)));
+  takeAcrossParts([...ordinary, ...missed], Math.max(MIN_SPOT_CHECKS, nomination.unread.size), nomination);
+  return [...nomination.chosen.values()];
 }

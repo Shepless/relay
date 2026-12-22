@@ -787,6 +787,8 @@ test('keeps counting after nested templates and screen-text apostrophes, and ign
     // nested template: the inner ternary and the `if` after it both count
     ['src/template.ts', 'export const a = (x: boolean) => `v ${x ? `in ${"}"}` : \'o\'} `;\nif (a(true)) {}\n', 3],
     ['src/screen.tsx', "export const P = () => <p>Don't ask if you're for it?</p>;\nexport const Q = ({ n }) => <p>It's {n && 'x'}</p>;\nif (n) {}\n", 3],
+    ['src/wrapped.tsx', "export const P = () => <p>\n  Ask if you want, for a while?\n  <b>x</b> or (if not) wait; ok?\n  <i>y</i>\n</p>;\nif (y) {}\n", 2],
+    ['src/attributes.tsx', "export const P = () => <p style={{ top: 1 }} onClick={() => go()}>Why? If so: {n}</p>;\nconst f = <T extends X>(a: T) => { if (a) {} };\nconst g = m<string>(a ? 1 : 2, {});\n", 3],
     ['src/match.ts', 'const match = /a/.exec(s) ?? s.match(/b/);\n', 2],
     ['src/Nullable.cs', 'string? name = user?.Name;\nint n = ok ? 1 : 2;\n', 2],
     ['src/Nullable.kt', 'val name: String? = user?.name\n', 1],

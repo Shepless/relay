@@ -34,12 +34,28 @@ test('nominates the tangled function by name, copies and same-named helpers, hub
   expect(byPath.size).toBe(found.length);
 });
 
-test('stays within 40 and reaches every part even when one part has most of the signals', () => {
+test('stays within 40 and reaches every part even when one busy part fills all four signal quotas', () => {
+  const busy = Array.from({ length: 60 }, (_, i) => file(`big/f${i}.ts`, 'big', { importedByCount: 10 + i, edits: 5 }));
+  const digests = new Map(busy.map(({ path }, i): [string, SourceDigest] =>
+    [path, { functions: [{ name: `helper${Math.floor(i / 2)}`, decisions: 20 }], blocks: [] }]));
+  const quiet = Array.from({ length: 12 }, (_, i) => file(`p${i}/quiet.ts`, `p${i}`));
+
+  const alone = nominateCandidates(busy, digests);
+  const signalKinds = ['tangled_function', 'duplicate_logic', 'widely_used', 'recently_changed'];
+  expect(signalKinds.map((kind) => alone.filter((c) => c.kind === kind).length)).toEqual([10, 10, 6, 6]);
+
+  const found = nominateCandidates([...busy, ...quiet], digests);
+  expect(found).toHaveLength(40);
+  expect(new Set(found.map((c) => c.partId)).size).toBe(13);
+});
+
+test('samples only files without a signal, and reads an all-signal part under its true reason', () => {
   const files = [
-    ...Array.from({ length: 200 }, (_, i) => file(`big/f${i}.ts`, 'big', { importedByCount: 10 + i, edits: 5 })),
-    ...Array.from({ length: 12 }, (_, i) => file(`p${i}/quiet.ts`, `p${i}`)),
+    ...Array.from({ length: 30 }, (_, i) => file(`a/hub${i}.ts`, 'a', { importedByCount: 50 })),
+    file('a/plain.ts', 'a'),
+    ...Array.from({ length: 8 }, (_, i) => file(`b${i}/hub.ts`, `b${i}`, { importedByCount: 5 })),
   ];
   const found = nominateCandidates(files, new Map());
-  expect(found.length).toBeLessThanOrEqual(40);
-  expect(new Set(found.map((c) => c.partId)).size).toBe(13);
+  expect(found.filter((c) => c.kind === 'spot_check').map((c) => c.path)).toEqual(['a/plain.ts']);
+  expect(new Set(found.map((c) => c.partId)).size).toBe(9);
 });

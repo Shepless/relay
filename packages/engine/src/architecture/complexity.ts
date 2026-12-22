@@ -23,9 +23,18 @@ function operatorPattern(ext: string): RegExp {
   return /&&|\|\||\?\?|\?(?![.?]|\s*:)/g;
 }
 
+/** An opening tag (or `<>`); a `<` right after a name is a type argument or a comparison instead. */
+const OPENING_TAG = String.raw`(?<![\w$)\]])<(?:[A-Za-z][\w.:-]*(?:[\w\s.:="'-]|\{(?:[^{}<>]|=>|\{[^{}<>]*\})*\})*)?>`;
+/** Text up to a child tag or `{`, where punctuation is safe to blank because only screen text can follow such a tag. */
+const TEXT_AFTER_OPENING_TAG = new RegExp(String.raw`(?<=${OPENING_TAG})[^<>{}]+(?=\{|<[A-Za-z])`, 'g');
+/** After a closed tag code may follow, but never a word on the same line. */
+const TEXT_AFTER_CLOSED_TAG = /(?<=<\/[\w.:-]*>|\/>)[ \t]*\p{L}[^<>{}]*(?=\{|<[A-Za-z])/gu;
+
 /** Blanks screen text between tags, whose ordinary words ("if", "for", "?") are not branches. */
 const stripJsxText = (code: string): string => code
   .replace(/(?<=[>}])[^<>{}]*(?=<\/)/g, ' ')
+  .replace(TEXT_AFTER_OPENING_TAG, ' ')
+  .replace(TEXT_AFTER_CLOSED_TAG, ' ')
   .replace(/(?<=(?<![=-])>)[^<>{}()=&|;?:]*(?=\{|<[A-Za-z])/g, ' ');
 
 /** A file's code with comments, literals and screen text removed. */
