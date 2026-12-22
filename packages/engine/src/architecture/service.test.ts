@@ -528,7 +528,6 @@ test('ArchitectureService heals older snapshots per window, carrying the paid AI
     links: [],
     files: [],
     coChangeGroups: [],
-    tiles: [],
     findings: [],
     review: {
       reviewCommitId: firstCommit,
@@ -568,11 +567,11 @@ test('ArchitectureService heals older snapshots per window, carrying the paid AI
   expect(healed.roles?.map((role) => [role.id, role.partId])).toEqual([['web', 'packages/web'], ['gone', null]]);
   // Only the healed window's legacy rows are purged, in the same transaction as the new save.
   const afterThirty = rows() as { id: string; windowDays: number; v: number | null; summary: string }[];
-  expect(afterThirty.map((row) => [row.windowDays, row.v])).toEqual([[7, null], [30, 4]]);
+  expect(afterThirty.map((row) => [row.windowDays, row.v])).toEqual([[7, null], [30, SCANNER_VERSION]]);
   expect(afterThirty.every((row) => row.summary === 'Preserved summary across v2 rescan.')).toBe(true);
 
   expect((await service.get(7)).scannedAt).toBe(2_000);
-  expect((rows() as { windowDays: number; v: number }[]).map((row) => [row.windowDays, row.v])).toEqual([[7, 4], [30, 4]]);
+  expect((rows() as { windowDays: number; v: number }[]).map((row) => [row.windowDays, row.v])).toEqual([[7, SCANNER_VERSION], [30, SCANNER_VERSION]]);
 });
 
 test('ArchitectureService gates scheduleScan when disabled, scans on enable and prunes to 20 snapshots per window', async () => {
@@ -646,7 +645,7 @@ function packageSnapshot(count: number, size: number): ArchitectureScanSnapshot 
     scannerVersion: SCANNER_VERSION, commitSha: 'a'.repeat(40), historyUnavailable: false, hasBuildHistory: false, truncated: false,
     windowDays: 30, scannedAt: 1_000, fileCount: files.length, healthPct: 99, watchPct: 0, troublePct: 1,
     troubleCount: count, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
-    parts, links: [], files, coChangeGroups: [], tiles: [], findings: [], changedFiles: 0,
+    parts, links: [], files, coChangeGroups: [], candidates: [], skippedFolders: [], findings: [], changedFiles: 0,
   };
 }
 

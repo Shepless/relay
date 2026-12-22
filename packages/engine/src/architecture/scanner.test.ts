@@ -60,7 +60,7 @@ const commitAll = (root: string, message: string, isoDate = '2026-12-10T12:00:00
 const expectNoJargon = (snapshot: Awaited<ReturnType<typeof scanProjectArchitecture>>): void => {
   const texts = [
     ...snapshot.parts.flatMap((p) => [p.name, p.statusLabel, p.summary]),
-    ...snapshot.tiles.flatMap((t) => [t.label, t.subtitle]),
+    ...snapshot.files.map((f) => f.subtitle),
     ...snapshot.findings.flatMap((f) => [f.label, f.subject, f.why, f.stats]),
     ...snapshot.outdatedDocs.flatMap((d) => [d.reason, d.detail]),
   ];
@@ -104,7 +104,7 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
-  expect(snap.scannerVersion).toBe(4);
+  expect(snap.scannerVersion).toBe(5);
   expect(snap.parts.map((p) => p.id)).toEqual(['packages/contract', 'packages/engine', 'packages/web', 'scripts']);
   expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1, summary: '1 file' });
   expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'scripts', folder: '.' });
@@ -225,36 +225,28 @@ test('groups high-affinity co-change files (>= 75% across >= 5 commits) and igno
   expect(group?.totalCommits).toBe(7);
   expect(group?.label).toBe('tools.ts + 2 linked files');
   expect(group?.detail).toBe('Edited together 6 of 7 times');
-  expect(snap.findings.some((f) => f.kind === 'split_across_files' && f.label === 'Split across 3 files')).toBe(true);
-  expect(snap.tiles.some((t) => t.kind === 'group' && t.label === 'tools.ts + 2 linked files' && t.tone === 'watch')).toBe(true);
+  // Edited-together files are supporting detail, never a verdict.
+  expect(snap.findings).toEqual([]);
+  expect(snap.files.every((f) => f.tone === 'calm')).toBe(true);
   expectNoJargon(snap);
 });
 
-test('correlates project.db failed slices with worktree path normalization, bystander protection, and deduplication', async () => {
+test('counts only repairs that followed a failed test, per slice, with worktree path normalization', async () => {
   const repo = makeTemp('relay-arch-db-');
   initRepo(repo);
   const nowMs = Date.parse('2026-12-21T12:00:00Z');
   const recent = nowMs - 2 * 86_400_000;
 
-  // 720-line stable file with 0 failures -> must stay calm
-  write(repo, 'src/migrator.ts', Array.from({ length: 720 }, (_, i) => `export const line${i} = ${i};`).join('\n'));
-  // Modified across 2 failed slices (one via worktree path, one relative) -> trouble ("Too much in one file")
   write(repo, 'src/runner.ts', Array.from({ length: 640 }, (_, i) => `export const r${i} = ${i};`).join('\n'));
-  // Narrow <=3-file failed slice with no file_changes -> 1 failure via landed_paths_json (watch)
-  write(repo, 'src/session.ts', 'export function start(ok: boolean) { if (ok) return 1; return 0; }\n');
-  // Passing approve_with_fixes review only -> 0 failures
-  write(repo, 'src/reviewed.ts', 'export const ok = true;\n');
-  // Direct failed-dispatch edit with absolute repo prefix and slice_id = NULL -> 1 failure
-  write(repo, 'src/direct.ts', 'export {};\n');
-  // Build-dispatch bystander in a failed slice that has a repair dispatch -> 0 failures
-  write(repo, 'src/bystander.ts', 'export {};\n');
-  // Repo-relative path that merely contains a worktrees/look/<x>/ segment -> kept verbatim, 1 failure
+  // session: a repair with no file_changes falls back to the slice's <=3 landed paths; reviewed: a reviewer asked for the repair
+  // direct: absolute repo prefix and no slice id; bystander: touched by the build only; keep: a real worktrees/look/ folder
+  for (const name of ['session', 'reviewed', 'direct', 'bystander', 'wide1', 'wide2', 'wide3', 'wide4']) write(repo, `src/${name}.ts`, 'export {};\n');
   write(repo, 'src/worktrees/look/tool/keep.ts', 'export {};\n');
-  // Wide 4-file failed slice with no file_changes -> 0 failures (no landed fallback)
-  for (let i = 1; i <= 4; i += 1) write(repo, `src/wide${i}.ts`, 'export {};\n');
 
   const dbDir = makeTemp('relay-arch-sqlite-');
   const conn = openProjectDatabase(join(dbDir, 'project.db'));
+  const dispatch = (id: string, run: string, step: string, type: string, attempt: number, outcome: string): string =>
+    `('${id}', '${run}', '${step}', '${type}', 'done', ${attempt}, '${outcome}', ${recent}, ${recent}, ${recent})`;
   conn.db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'M1', 1, ${recent}, ${recent});
     INSERT INTO slices (id, milestone_id, title, position, state, landed_paths_json, created_at, updated_at) VALUES
@@ -269,26 +261,22 @@ test('correlates project.db failed slices with worktree path normalization, byst
       ('r3', 's3', 'Run', '[]', 'done', ${recent}, ${recent}),
       ('r4', 's4', 'Run', '[]', 'done', ${recent}, ${recent}),
       ('r5', 's5', 'Run', '[]', 'done', ${recent}, ${recent});
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, attempt, required_repair, verdict, outcome, created_at, updated_at) VALUES
-      ('d-build', 'r1', 'build', 'agent', 'done', 1, 0, NULL, 'succeeded', ${recent}, ${recent}),
-      ('d1', 'r1', 'repair', 'agent', 'done', 1, 1, NULL, 'failed', ${recent}, ${recent}),
-      ('d2', 'r1', 'repair', 'agent', 'done', 2, 1, NULL, 'failed', ${recent}, ${recent}),
-      ('d3', 'r3', 'review', 'agent', 'done', 1, 1, 'approve_with_fixes', 'succeeded', ${recent}, ${recent}),
-      ('d4', 'r4', 'repair', 'agent', 'done', 1, 0, NULL, 'succeeded', ${recent}, ${recent});
-    INSERT INTO check_runs (slice_id, command, outcome, failed, created_at) VALUES
-      ('s2', 'npm test', 'failed', 1, ${recent}),
-      ('s2', 'npm test', 'failed', 2, ${recent}),
-      ('s4', 'npm test', 'failed', 1, ${recent}),
-      ('s5', 'npm test', 'failed', 1, ${recent}),
-      ('s3', 'npm test', 'passed', 0, ${recent}),
-      ('s3', 'npm test', 'failed', 1, 1);
-    UPDATE step_dispatches SET ended_at = ${recent} WHERE id IN ('d-build', 'd1', 'd2', 'd3', 'd4');
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, attempt, outcome, created_at, updated_at, ended_at) VALUES
+      ${[
+        dispatch('b1', 'r1', 'build', 'agent', 1, 'succeeded'), dispatch('t1', 'r1', 'test', 'command', 1, 'failed'),
+        dispatch('d1', 'r1', 'repair', 'repair', 1, 'failed'), dispatch('d2', 'r1', 'repair', 'repair', 2, 'succeeded'),
+        dispatch('t2', 'r2', 'test', 'command', 1, 'failed'), dispatch('d-session', 'r2', 'repair', 'repair', 1, 'succeeded'),
+        dispatch('t3', 'r3', 'test', 'command', 1, 'succeeded'), dispatch('v3', 'r3', 'review', 'review', 1, 'succeeded'),
+        dispatch('d3', 'r3', 'repair', 'repair', 1, 'succeeded'),
+        dispatch('t4', 'r4', 'test', 'command', 1, 'failed'), dispatch('d4', 'r4', 'repair', 'repair', 1, 'succeeded'),
+        dispatch('t5', 'r5', 'test', 'command', 1, 'failed'), dispatch('d5', 'r5', 'repair', 'repair', 1, 'succeeded'),
+      ].join(',')};
     INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at)
       VALUES ('w', 'Coder', 'codex', 'open', 1, 1);
     INSERT INTO turns (id, session_id, dispatch_id, ordinal, source, state, created_at)
       VALUES (1, 'w', 'd1', 1, 'agent', 'done', ${recent});
     INSERT INTO file_changes (turn_id, dispatch_id, slice_id, path, at) VALUES
-      (1, 'd-build', 's1', 'src/bystander.ts', ${recent}),
+      (1, 'b1', 's1', 'src/bystander.ts', ${recent}),
       (1, 'd1', 's1', '/abs/project/worktrees/build/slice-1/src/runner.ts', ${recent}),
       (1, 'd2', 's1', 'src/runner.ts', ${recent}),
       (1, 'd2', 's1', 'src/worktrees/look/tool/keep.ts', ${recent}),
@@ -305,86 +293,34 @@ test('correlates project.db failed slices with worktree path normalization, byst
   expect(plan).toContain('SEARCH fc USING INDEX file_changes_dispatch');
   expect(plan).toMatch(/SEARCH fc USING (?:COVERING )?INDEX file_changes_slice/);
   expect(plan).not.toMatch(/SCAN fc\b/);
-  expect(plan).toContain('SEARCH check_runs USING INDEX check_runs_created');
+  expect(plan).toContain('SEARCH p USING INDEX step_dispatches_run_created');
 
   const byPath = new Map(snap.files.map((f) => [f.path, f]));
   expect(snap.historyUnavailable).toBe(false);
   expect(snap.hasBuildHistory).toBe(true);
-  expect(byPath.get('src/migrator.ts')).toMatchObject({ lines: 720, failedBuilds: 0, tone: 'calm', subtitle: '720 lines · Stable' });
-  expect(byPath.get('src/runner.ts')).toMatchObject({ failedBuilds: 2, tone: 'trouble', subtitle: '640 lines · 2 failed builds' });
-  expect(byPath.get('src/session.ts')).toMatchObject({ failedBuilds: 1, tone: 'watch' });
-  expect(byPath.get('src/direct.ts')).toMatchObject({ failedBuilds: 1, tone: 'watch' });
-  expect(byPath.get('src/reviewed.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
-  expect(byPath.get('src/bystander.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
+  expect(byPath.get('src/runner.ts')).toMatchObject({ failedBuilds: 2, tone: 'calm', subtitle: '640 lines · 2 repairs after failed tests' });
+  expect(byPath.get('src/session.ts')).toMatchObject({ failedBuilds: 1, subtitle: '1 lines · 1 repair after a failed test' });
+  expect(byPath.get('src/direct.ts')).toMatchObject({ failedBuilds: 1 });
   expect(byPath.get('src/worktrees/look/tool/keep.ts')).toMatchObject({ failedBuilds: 1 });
-  expect(byPath.get('src/wide1.ts')).toMatchObject({ failedBuilds: 0, tone: 'calm' });
-
-  expect(snap.healthPct + snap.watchPct + snap.troublePct).toBe(100);
-  expect(snap.findings.find((f) => f.path === 'src/migrator.ts')).toBeUndefined();
-  expect(snap.findings.find((f) => f.path === 'src/runner.ts')?.label).toBe('Repeated repair history');
-  expect(snap.findings.find((f) => f.path === 'src/session.ts')?.label).toBe('Recent repair history');
+  for (const path of ['src/reviewed.ts', 'src/bystander.ts', 'src/wide1.ts']) expect(byPath.get(path), path).toMatchObject({ failedBuilds: 0 });
+  expect(snap.findings).toEqual([]);
   expectNoJargon(snap);
 });
 
-test('flags zero-failure static monoliths, oversized tangled files, and high-import hubs with density-based part tones', async () => {
+test('keeps size, branches and imports as supporting metrics without raising a verdict', async () => {
   const repo = makeTemp('relay-arch-static-');
-  // Create 35 small leaf modules for imports
-  for (let i = 0; i < 35; i += 1) {
-    write(repo, `packages/big/src/leaf${i}.ts`, `export const l${i} = ${i};\n`);
-  }
-  // 1000+ line, 150+ complexity file with 0 failures -> trouble
-  write(
-    repo,
-    'packages/big/src/big-engine.ts',
-    Array.from({ length: 1010 }, (_, i) => (i < 160 ? `export const b${i} = (x: number) => (x > ${i} ? x : 0);` : `export const c${i} = ${i};`)).join('\n'),
-  );
-  // 500+ line file with 35 imports and 0 failures -> watch
-  const hubImports = Array.from({ length: 35 }, (_, i) => `import { l${i} } from './leaf${i}';`);
-  const hubBody = Array.from({ length: 480 }, (_, i) => `export const h${i} = ${i};`);
-  write(repo, 'packages/big/src/hub.ts', [...hubImports, 'export const all = [l0, l1];', ...hubBody].join('\n'));
-  // 710-line, 115-complexity file with 0 failures -> watch
-  write(
-    repo,
-    'packages/small/src/tangled.ts',
-    Array.from({ length: 710 }, (_, i) => (i < 115 ? `export const t${i} = (x: number) => (x > ${i} ? x : 0);` : `export const d${i} = ${i};`)).join('\n'),
-  );
+  for (let i = 0; i < 35; i += 1) write(repo, `src/leaf${i}.ts`, `export const l${i} = ${i};\n`);
+  const branchy = Array.from({ length: 1010 }, (_, i) => (i < 160 ? `export const b${i} = (x: number) => (x > ${i} ? x : 0);` : `export const c${i} = ${i};`));
+  write(repo, 'src/big-engine.ts', branchy.join('\n'));
+  write(repo, 'src/hub.ts', Array.from({ length: 35 }, (_, i) => `import { l${i} } from './leaf${i}';`).join('\n'));
 
-  const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
-  const byPath = new Map(snap.files.map((f) => [f.path, f]));
+  const snap = await scanProjectArchitecture({ repoDir: repo });
 
-  expect(byPath.get('packages/big/src/big-engine.ts')).toMatchObject({ failedBuilds: 0, tone: 'trouble' });
-  expect(byPath.get('packages/big/src/hub.ts')).toMatchObject({ failedBuilds: 0, tone: 'watch' });
-  expect(byPath.get('packages/small/src/tangled.ts')).toMatchObject({ failedBuilds: 0, tone: 'watch' });
-
-  // 1 trouble in 37 files (2.7% < 4%) -> part tone is watch, statusLabel strictly counts troubleCount
-  expect(snap.parts.find((p) => p.id === 'packages/big')).toMatchObject({
-    troubleCount: 1,
-    watchCount: 1,
-    tone: 'watch',
-    statusLabel: '1 trouble spot',
-  });
-  // 0 trouble, 1 watch -> statusLabel is "1 worth a look"
-  expect(snap.parts.find((p) => p.id === 'packages/small')).toMatchObject({
-    troubleCount: 0,
-    watchCount: 1,
-    tone: 'calm',
-    statusLabel: '1 worth a look',
-  });
-
-  expect(snap.findings.find((f) => f.path === 'packages/big/src/big-engine.ts')?.label).toBe('Large complex file');
-  expect(snap.findings.find((f) => f.path === 'packages/big/src/hub.ts')).toMatchObject({
-    label: 'Many dependencies',
-    why: expect.stringContaining('35 local files'),
-  });
-  expect(snap.findings.find((f) => f.path === 'packages/small/src/tangled.ts')?.label).toBe('Large complex file');
-  expect(snap.findings.every((f) => f.label !== 'Mixed responsibilities')).toBe(true);
-  // Findings are ranked by impact: severity first, then size (710-line tangled.ts before the 516-line hub despite key order)
-  expect(snap.findings.map((f) => f.path)).toEqual([
-    'packages/big/src/big-engine.ts',
-    'packages/small/src/tangled.ts',
-    'packages/big/src/hub.ts',
-  ]);
-  expectNoJargon(snap);
+  expect(snap.files.find((f) => f.path === 'src/big-engine.ts')).toMatchObject({ lines: 1010, complexity: 161, tone: 'calm' });
+  expect(snap.files.find((f) => f.path === 'src/hub.ts')?.imports).toHaveLength(35);
+  expect(snap.findings).toEqual([]);
+  expect(snap).toMatchObject({ troubleCount: 0, watchCount: 0, healthPct: 100 });
+  expect(snap.parts[0]).toMatchObject({ statusLabel: 'Clean', tone: 'calm' });
 });
 
 test.each(['status', 'log'])('reports a failed git %s and preserves the other git results', async (command) => {
@@ -763,18 +699,6 @@ test('links Go modules across a go.work workspace, including root-package and ne
   ]);
 });
 
-test('labels a small branchy file in an import loop by what was measured, not as large', async () => {
-  const repo = makeTemp('relay-arch-small-loop-');
-  initRepo(repo);
-  write(repo, 'src/a.ts', `import { b } from './b';\nexport const a = (n: number) => ${'n > 1 && '.repeat(20)}b;\n`);
-  write(repo, 'src/b.ts', "import { a } from './a';\nexport const b = () => a;\n");
-  commitAll(repo, 'initial');
-  const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
-  expect(snap.findings.find((f) => f.key === 'file:src/a.ts')).toMatchObject({
-    label: 'Many decision points', why: 'Changed 1 time in 30 days with 21 decision points.',
-  });
-});
-
 test('never mistakes regex literals, docstrings, template text, or inline type imports for runtime imports', async () => {
   const repo = makeTemp('relay-arch-lexing-');
   write(repo, 'src/re_a.ts', "const r=/[/*]/;\nconst half = (n: number) => n / 2 / 1;\nexport { b } from './re_b'; // it's kept\n");
@@ -855,4 +779,55 @@ test('strips comments before imports, ignores compile-time cycles, excludes gene
   expect(byPath.has('src/huge.ts')).toBe(false);
   expect(snap.fileCount).toBe(9);
   expect(snap.findings.every((f) => !f.why.includes('Changed 0 times') && f.label !== 'Mixed responsibilities')).toBe(true);
+});
+
+test('keeps counting after nested templates and screen-text apostrophes, and ignores words that are not branches', async () => {
+  const repo = makeTemp('relay-arch-counting-');
+  const cases: readonly (readonly [string, string, number])[] = [
+    // nested template: the inner ternary and the `if` after it both count
+    ['src/template.ts', 'export const a = (x: boolean) => `v ${x ? `in ${"}"}` : \'o\'} `;\nif (a(true)) {}\n', 3],
+    ['src/screen.tsx', "export const P = () => <p>Don't ask if you're for it?</p>;\nexport const Q = ({ n }) => <p>It's {n && 'x'}</p>;\nif (n) {}\n", 3],
+    ['src/match.ts', 'const match = /a/.exec(s) ?? s.match(/b/);\n', 2],
+    ['src/Nullable.cs', 'string? name = user?.Name;\nint n = ok ? 1 : 2;\n', 2],
+    ['src/Nullable.kt', 'val name: String? = user?.name\n', 1],
+    ['src/lib.rs', 'let v = read()?;\n', 1],
+    ['src/guard.rb', 'return unless ok\n', 2],
+  ];
+  for (const [path, content] of cases) write(repo, path, content);
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  for (const [path, , expected] of cases) expect(snap.files.find((f) => f.path === path)?.complexity, path).toBe(expected);
+});
+
+test('ignores lazy Python imports when finding loops', async () => {
+  const repo = makeTemp('relay-arch-lazy-');
+  write(repo, 'src/a.py', 'from .b import B\n');
+  write(repo, 'src/b.py', 'def load(\n    name,\n) -> None:\n    from .a import A\n');
+  write(repo, 'src/c.py', 'try:\n    from .d import D\nexcept ImportError:\n    D = None\n');
+  write(repo, 'src/d.py', 'from .c import C\n');
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.cycles).toEqual([['src/c.py', 'src/d.py']]);
+});
+
+test('leaves vendored code out, and keeps test and data files out of findings and candidates', async () => {
+  const repo = makeTemp('relay-arch-product-');
+  for (const dir of ['deps', 'third_party', 'vendor']) write(repo, `${dir}/lib.c`, 'int x;\n');
+  write(repo, 'src/deps/own.ts', 'export const own = 1;\n');
+  write(repo, 'tests/a.ts', "import './b';\n");
+  write(repo, 'tests/b.ts', "import './a';\n");
+  write(repo, 'src/weights.ts', `export const W = [\n${'  0.125, -3e-4, 7,\n'.repeat(200)}];\n`);
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.files.map((f) => f.path).sort()).toEqual(['src/deps/own.ts', 'src/weights.ts', 'tests/a.ts', 'tests/b.ts']);
+  expect(snap.findings).toEqual([]);
+  expect(snap.candidates).toEqual([]);
+});
+
+test('shares the file cap between folders and reports what each one lost', async () => {
+  const repo = makeTemp('relay-arch-cap-');
+  for (let i = 0; i < 6; i += 1) write(repo, `alpha/f${i}.ts`, 'export {};\n');
+  write(repo, 'src/first/a.ts', 'export {};\n');
+  write(repo, 'src/first/b.ts', 'export {};\n');
+  write(repo, 'src/later/z.ts', 'export {};\n');
+  const snap = await scanProjectArchitecture({ repoDir: repo, maxFiles: 4 });
+  expect(snap.files.map((f) => f.path).sort()).toEqual(['alpha/f0.ts', 'alpha/f1.ts', 'src/first/a.ts', 'src/later/z.ts']);
+  expect(snap.skippedFolders).toEqual([{ folder: 'alpha', skipped: 4 }, { folder: 'src', skipped: 1 }]);
 });

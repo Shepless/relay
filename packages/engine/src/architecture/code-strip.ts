@@ -14,15 +14,20 @@ function skipToNewline(code: string, start: number): number {
   return end === -1 ? code.length : end;
 }
 
-function skipQuotedString(code: string, start: number, quote: string): number {
+/** With `oneLine`, an unclosed quote is not a string (JSX text such as `Don't`), so null. */
+function skipQuotedString(code: string, start: number, quote: string, oneLine: boolean): number | null {
   let i = start + 1;
   while (i < code.length) {
     if (code[i] === '\\') { i += 2; continue; }
     if (code[i] === quote) return i + 1;
+    if (oneLine && code[i] === '\n') return null;
     i += 1;
   }
-  return code.length;
+  return oneLine ? null : code.length;
 }
+
+/** A JS string never follows a word directly (bar a keyword), so such an apostrophe is prose in screen text. */
+const PROSE_APOSTROPHE = /(?<!\b(?:return|typeof|case|in|of|from|import|else|throw|await|yield|default|as))(?<=\p{L})$/u;
 
 function skipLuaComment(code: string, i: number): number | null {
   if (code[i] !== '-' || code[i + 1] !== '-') return null;
@@ -90,31 +95,83 @@ function skipString(code: string, i: number, ext: string): number | null {
     RUST_CHAR_LITERAL.lastIndex = i;
     return RUST_CHAR_LITERAL.exec(code) ? RUST_CHAR_LITERAL.lastIndex : null;
   }
-  return skipQuotedString(code, i, ch);
+  const js = JS_EXTS.has(ext) && ch !== '`';
+  if (js && ch === '\'' && PROSE_APOSTROPHE.test(code.slice(Math.max(0, i - 8), i))) return null;
+  return skipQuotedString(code, i, ch, js);
 }
 
-/** Strips comments and text blocks (and, unless `keepStrings`, every string and regex literal), leaving `""` for each literal. */
-export function stripNoise(code: string, ext: string, keepStrings: boolean): string {
+interface Stripped { readonly out: string; readonly end: number; }
+
+/** Walks a JS template literal, returning the code of its `${...}` interpolations so their branches still count. */
+function stripTemplate(code: string, start: number, ext: string): Stripped {
   let out = '';
-  let i = 0;
+  let i = start + 1;
+  while (i < code.length) {
+    if (code[i] === '\\') { i += 2; continue; }
+    if (code[i] === '`') return { out, end: i + 1 };
+    if (code[i] !== '$' || code[i + 1] !== '{') { i += 1; continue; }
+    const inner = stripRange(code, i + 2, ext, false, true);
+    out += ` ${inner.out} `;
+    i = inner.end;
+  }
+  return { out, end: code.length };
+}
+
+/** The literal starting at `i`, as what replaces it and where it ends; null when `i` starts none. */
+function stripLiteral(code: string, i: number, lastSignificant: number, ext: string, keepStrings: boolean): Stripped | null {
+  if (code[i] === '`' && JS_EXTS.has(ext)) {
+    const template = stripTemplate(code, i, ext);
+    return { out: keepStrings ? '""' : `""${template.out}`, end: template.end };
+  }
+  const end = skipString(code, i, ext) ?? skipRegexLiteral(code, i, lastSignificant, ext);
+  if (end === null) return null;
+  return { out: keepStrings && !isTextBlock(code, i, ext) ? code.slice(i, end) : '""', end };
+}
+
+/** Strips from `start`; with `untilBrace`, stops after the `}` that closes an interpolation. */
+function stripRange(code: string, start: number, ext: string, keepStrings: boolean, untilBrace: boolean): Stripped {
+  let out = '';
+  let i = start;
   let lastSignificant = -1;
+  let depth = 0;
   while (i < code.length) {
     const commentEnd = skipComment(code, i, ext);
     if (commentEnd !== null) { i = commentEnd; continue; }
-    const literalEnd = skipString(code, i, ext) ?? skipRegexLiteral(code, i, lastSignificant, ext);
-    if (literalEnd !== null) {
-      out += keepStrings && !isTextBlock(code, i, ext) ? code.slice(i, literalEnd) : '""';
-      lastSignificant = literalEnd - 1;
-      i = literalEnd;
+    const literal = stripLiteral(code, i, lastSignificant, ext, keepStrings);
+    if (literal) {
+      out += literal.out;
+      lastSignificant = literal.end - 1;
+      i = literal.end;
       continue;
     }
     const ch = code[i] ?? '';
+    if (untilBrace) {
+      if (ch === '}' && depth === 0) return { out, end: i + 1 };
+      depth += ch === '{' ? 1 : ch === '}' ? -1 : 0;
+    }
     if (ch.trim()) lastSignificant = i;
     out += ch;
     i += 1;
   }
-  return out;
+  return { out, end: code.length };
 }
+
+/** Strips comments and text blocks (and, unless `keepStrings`, every string and regex literal), leaving `""` for each literal. */
+export const stripNoise = (code: string, ext: string, keepStrings: boolean): string =>
+  stripRange(code, 0, ext, keepStrings, false).out;
 
 /** Strips comments and text blocks while preserving ordinary string literals verbatim (safe for import extraction regexes). */
 export const stripCommentsOnly = (code: string, ext: string): string => stripNoise(code, ext, true);
+
+/** Extracts `<script>` blocks (and Astro `--- ... ---` frontmatter) from SFC files. */
+export function extractScriptContent(code: string, ext: string): string {
+  const blocks: string[] = [];
+  if (ext === '.astro') {
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(code);
+    if (fm?.[1]) blocks.push(fm[1]);
+  }
+  for (const match of code.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+    if (match[1]) blocks.push(match[1]);
+  }
+  return blocks.join('\n');
+}

@@ -166,7 +166,7 @@ test('a game repo with engine, server and tools folders is never described as Re
   expect(view.roles?.flatMap((r) => [...r.owns, ...r.flowSteps])).toEqual([]);
 });
 
-test('three rounds of AI updates replace renamed items, reject an empty reply and keep the scan severity', async () => {
+test('three rounds of AI updates replace renamed items, reject an empty reply and add no verdict for size', async () => {
   const big = `export function run(a: boolean) {\n${'  if (a && a) return;\n'.repeat(1_100)}}\n`;
   let reply = '';
   const { repoDir, commit, service } = serviceFor(
@@ -199,6 +199,6 @@ test('three rounds of AI updates replace renamed items, reject an empty reply an
   const kept = await service.get(30);
   expect(kept.review).toEqual(second.review);
   expect(kept.roles?.map((r) => r.id)).toEqual(['logic-two']);
-  // The AI called it minor; the measured trouble spot stays one.
-  expect(kept.findings.find((f) => f.path === 'src/core/big.ts')).toMatchObject({ severity: 'trouble', why: 'Does several jobs.' });
+  // A huge branchy file is no verdict of its own, so the AI's severity stands.
+  expect(kept.findings.filter((f) => f.path === 'src/core/big.ts')).toMatchObject([{ severity: 'info', why: 'Does several jobs.' }]);
 });

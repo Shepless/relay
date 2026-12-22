@@ -2,10 +2,10 @@
 // and 18+ language local-import extraction for the zero-token architecture scanner.
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, join, posix } from 'node:path';
-import { JS_EXTENSIONS, stripCommentsOnly, stripNoise } from './code-strip';
+import { extractScriptContent, JS_EXTENSIONS, stripCommentsOnly } from './code-strip';
 import { loadAliasConfigs, resolvePathAlias, type AliasConfig } from './tsconfig-paths';
 
-const SFC_EXTENSIONS = new Set(['.vue', '.svelte', '.astro']);
+export const SFC_EXTENSIONS = new Set(['.vue', '.svelte', '.astro']);
 const JVM_EXTENSIONS = new Set(['.java', '.kt', '.kts', '.scala']);
 const C_EXTENSIONS = new Set(['.c', '.h', '.cc', '.cpp', '.cxx', '.hpp', '.hh', '.hxx']);
 const ELIXIR_EXTENSIONS = new Set(['.ex', '.exs']);
@@ -21,7 +21,7 @@ const SOURCE_EXTENSIONS = new Set<string>([
 
 export const IGNORED_DIRS = new Set([
   'node_modules', '.git', 'dist', 'build', 'out', 'target', '.next', '.turbo',
-  'coverage', '__pycache__', '.venv', 'venv', 'vendor', '.relay-v3', 'fixtures',
+  'coverage', '__pycache__', '.venv', 'venv', 'vendor', 'third_party', '.relay-v3', 'fixtures',
   '.dart_tool', '.nuxt', '.svelte-kit', '.gradle', '.build', 'Pods', 'DerivedData', 'obj',
 ]);
 
@@ -38,28 +38,21 @@ const TEST_AND_GENERATED_PATTERNS = [
 const isIgnoredSourceFile = (name: string): boolean => TEST_AND_GENERATED_PATTERNS.some((p) => p.test(name));
 export const isSupportedSource = (name: string): boolean => SOURCE_EXTENSIONS.has(extname(name)) && !isIgnoredSourceFile(name);
 
-/** Extracts `<script>` blocks (and Astro `--- ... ---` frontmatter) from SFC files. */
-function extractScriptContent(code: string, ext: string): string {
-  const blocks: string[] = [];
-  if (ext === '.astro') {
-    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(code);
-    if (fm?.[1]) blocks.push(fm[1]);
-  }
-  for (const match of code.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
-    if (match[1]) blocks.push(match[1]);
-  }
-  return blocks.join('\n');
+const TEST_DIR = /(?:^|\/)(?:__tests__|__mocks__|tests?|specs?|testdata)\//i;
+const DATA_LINE = /^[\s\d.,:;"'`[\]{}()+-]*$/;
+const NUMBER_LITERAL = /\b(?:0x[\da-f]+|\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)\b/gi;
+
+/** Tables, weights and bundles: mostly bare literals, or lines far too long to be hand-written. */
+function isDataContent(content: string): boolean {
+  const lines = content.split('\n');
+  if (content.length / lines.length > 300) return true;
+  if (lines.length < 100) return false;
+  const literal = lines.filter((line) => DATA_LINE.test(line.replace(NUMBER_LITERAL, '0').replace(/(["'])(?:\\.|(?!\1)[^\\])*\1/g, '""'))).length;
+  return literal / lines.length > 0.7;
 }
 
-export function measureComplexity(code: string, ext: string): number {
-  const cleaned = SFC_EXTENSIONS.has(ext) ? stripNoise(extractScriptContent(code, ext), '.ts', false) : stripNoise(code, ext, false);
-  const keywords = cleaned.match(/\b(?:if|else\s+if|elif|elsif|elseif|for|foreach|while|case|catch|except|rescue|match|when|guard)\b/g)?.length ?? 0;
-  const wordOps = ext === '.py' || ext === '.rb' || ext === '.lua';
-  const ops = wordOps
-    ? (cleaned.match(/\b(?:and|or)\b/g)?.length ?? 0)
-    : (cleaned.match(/&&|\|\||\?\?|\?(?![.?]|\s*:)/g)?.length ?? 0);
-  return 1 + keywords + ops;
-}
+/** Code the owner maintains as product: only this can raise a finding or be nominated for review. */
+export const isProductSource = (path: string, content: string): boolean => !TEST_DIR.test(path) && !isDataContent(content);
 
 interface JvmEntry { readonly file: string; readonly stem: string; }
 interface GoModuleEntry { readonly dir: string; readonly moduleName: string; }
@@ -252,18 +245,22 @@ function addIfNew(set: Set<string>, hit: string | null | undefined, self: string
   if (hit && hit !== self) set.add(hit);
 }
 
-function stripPythonTypeCheckingBlocks(code: string): string {
+const PY_TYPE_GUARD = /^\s*if\s+(?:\w+\.)?TYPE_CHECKING\s*:\s*$/;
+const PY_FUNCTION = /^\s*(?:async\s+)?def\s/;
+
+/** Drops blocks whose imports never run at module load: `TYPE_CHECKING` guards and function bodies (lazy imports). */
+function stripPythonDeferredBlocks(code: string): string {
   const out: string[] = [];
   let skipIndent: number | null = null;
   for (const line of code.split(/\r?\n/)) {
     if (!line.trim()) { if (skipIndent === null) out.push(line); continue; }
     const indent = line.length - line.trimStart().length;
     if (skipIndent !== null) {
-      if (indent > skipIndent) continue;
+      // A wrapped signature closes with `)` back at the `def` indent.
+      if (indent > skipIndent || line.trimStart().startsWith(')')) continue;
       skipIndent = null;
     }
-    const guard = /^(\s*)if\s+(?:\w+\.)?TYPE_CHECKING\s*:\s*$/.exec(line);
-    if (guard?.[1] !== undefined) { skipIndent = guard[1].length; continue; }
+    if (PY_TYPE_GUARD.test(line) || PY_FUNCTION.test(line)) { skipIndent = indent; continue; }
     out.push(line);
   }
   return out.join('\n');
@@ -316,7 +313,7 @@ function resolvePythonModule(filePath: string, mod: string, roots: readonly stri
 }
 
 function extractPythonImports(filePath: string, code: string, ctx: ResolverContext, runtimeOnly = false): string[] {
-  const source = runtimeOnly ? stripPythonTypeCheckingBlocks(code) : code;
+  const source = runtimeOnly ? stripPythonDeferredBlocks(code) : code;
   const out = new Set<string>();
   const fromRe = /^\s*from\s+(\.*)([\w.]*)\s+import\s+(\([^)]*\)|[^\r\n]+)/gm;
   for (const m of source.matchAll(fromRe)) resolvePythonFrom(filePath, m[1] ?? '', m[2] ?? '', m[3] ?? '', ctx, out);
