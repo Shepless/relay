@@ -268,4 +268,18 @@ test('the seams pass is told how parts connect and what the part passes found', 
   expect(prompt).toContain('- A (a) -> B (b): 3');
   expect(prompt).toContain('change together:\n- b/x.ts, c/x.ts\n');
   expect(prompt).toContain('- fragile a/x.ts: Breaks.');
+
+  // One part with many results cannot push another's out of the summary.
+  const many = Array.from({ length: 60 }, (_, i) => ({ kind: 'fragile' as const, path: 'a/x.ts', why: `Big ${i}.` }));
+  const crowded = withPartResults(seams, [{ findings: many, approaches: [] }, { findings: [{ kind: 'fragile', path: 'c/x.ts', why: 'Small.' }], approaches: [] }]);
+  expect(crowded.focus!.brief).toContain('- fragile c/x.ts: Small.');
+  expect(crowded.focus!.brief).not.toContain('- fragile a/x.ts: Big 59.');
+});
+
+test('the seams pass names a bounded number of parts, those its links mention first', () => {
+  const parts = Array.from({ length: 100 }, (_, i) => ({ id: `p${i}`, name: `Part ${i}`, path: `p${i}` }));
+  const files = parts.map((part, i) => ({ partId: part.id, path: `${part.id}/a.ts`, lines: 100 - i }));
+  const seams = planDeepPasses({ parts, files, links: [{ from: 'p99', to: 'p0', count: 1, busy: false }] } as never, [], null, []).at(-1)!;
+  const line = seams.focus!.brief!.find((text) => text.startsWith('Parts: '))!;
+  expect(line).toMatch(/^Parts: Part 0 \(p0\); Part 99 \(p99\); Part 1 \(p1\); .*; and 60 more$/);
 });

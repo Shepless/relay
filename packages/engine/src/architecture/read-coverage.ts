@@ -22,12 +22,10 @@ export function readPaths(reads: readonly string[], repoDir: string, scanned: Re
   return [...covered];
 }
 
-/** The last-read times after a review: files now gone or changed since they were read drop out, and this run's reads are stamped. */
-export function auditedAfter(
-  prior: Readonly<Record<string, number>> | undefined, read: readonly string[], scanned: ReadonlySet<string>,
-  changed: readonly string[], at: number,
+/** The last-read times that still hold: files now gone, or changed since they were read, drop out. */
+export function stillAudited(
+  prior: Readonly<Record<string, number>> | undefined, scanned: ReadonlySet<string>, changed: readonly string[],
 ): Record<string, number> {
   const stale = new Set(changed);
-  const kept = Object.entries(prior ?? {}).filter(([path]) => scanned.has(path) && !stale.has(path));
-  return Object.fromEntries([...kept, ...read.map((path) => [path, at] as const)]);
+  return Object.fromEntries(Object.entries(prior ?? {}).filter(([path]) => scanned.has(path) && !stale.has(path)));
 }

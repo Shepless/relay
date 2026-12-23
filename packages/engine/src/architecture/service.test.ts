@@ -1336,6 +1336,7 @@ test('with three parts an audit ends on a seams pass, retried alone when it fail
   git(repoDir, 'commit', '-m', 'core');
   const isSeams = (prompt: string): boolean => prompt.includes('Cross-part seams') || prompt.includes('last pass of a deep audit');
   let seamsFails = true;
+  let fastReads: string[] | null = null;
   const asked: string[] = [];
   const service = new ArchitectureService({
     conn, repoDir,
@@ -1344,7 +1345,9 @@ test('with three parts an audit ends on a seams pass, retried alone when it fail
       asked.push(isSeams(prompt) ? 'seams' : 'part');
       if (isSeams(prompt) && seamsFails) throw new Error('Architecture review timed out');
       const reads = prompt.includes('(packages/web)') ? [HOME] : prompt.includes('(packages/server)') ? [LOGIN] : [CORE];
-      return { model: null, text: NO_QUALITY, reads: isSeams(prompt) ? [] : reads };
+      if (isSeams(prompt)) return { model: null, text: NO_QUALITY, reads: [HOME, LOGIN] };
+      const findings = prompt.includes('(packages/web)') ? [{ ...homeClaim, kind: 'built_twice', linkedFiles: [LOGIN] }] : [];
+      return { model: null, text: JSON.stringify({ findings, approaches: [] }), reads: fastReads ?? reads };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -1359,14 +1362,40 @@ test('with three parts an audit ends on a seams pass, retried alone when it fail
   const complete = await service.analyze(undefined, 'deep');
   expect(asked).toEqual(['seams']);
   expect(complete.checking.error).toBeNull();
+  // The seams pass did not repeat the web pass's finding, and re-read files that pass had already opened.
+  expect(complete.findings).toContainEqual(expect.objectContaining({ kind: 'built_twice', path: HOME, linkedFiles: [LOGIN] }));
+  expect(complete.review).toMatchObject({ filesRead: 3, filesAudited: 3 });
 
   // A Fast review skips the seams pass; the changed file is no longer counted as audited unless it is read again.
   writeFiles(repoDir, { [CORE]: 'export const core = 2;\n' });
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'change core');
-  await service.scan();
+  expect((await service.scan()).review).toMatchObject({ filesAudited: 2 });
   asked.length = 0;
+  fastReads = [HOME];
   const fast = await service.analyze();
   expect(asked).toEqual(['part']);
-  expect(fast.review).toMatchObject({ depth: 'fast', filesAudited: 3 });
+  expect(fast.review).toMatchObject({ depth: 'fast', filesAudited: 2 });
+});
+
+test('a file changed after a partly failed first audit is no longer counted as audited', async () => {
+  const { repoDir, conn } = makeFixture();
+  let serverFails = true;
+  const service = new ArchitectureService({
+    conn, repoDir,
+    analyzeRunner: async ({ pass, prompt }) => {
+      if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
+      if (serverFails && prompt.includes('(packages/server)')) throw new Error('Architecture review timed out');
+      return { model: null, text: NO_QUALITY, reads: serverFails ? [HOME] : [LOGIN] };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ reviewCommitId: null, filesAudited: 1 });
+
+  serverFails = false;
+  writeFiles(repoDir, { [HOME]: 'export const home = () => "changed";\n' });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'change home');
+  expect((await service.scan()).review).toMatchObject({ filesAudited: 0 });
+  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ filesRead: 1, filesAudited: 1 });
 });

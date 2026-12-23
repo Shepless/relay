@@ -19,7 +19,7 @@ import {
   foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import {
-  joinSavedApproaches, mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, withPartResults, type QualityPass,
+  joinSavedResults, mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, withPartResults, type QualityPass,
 } from './deep-review';
 import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
@@ -27,7 +27,7 @@ import {
 import {
   buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, qualityLimits, type QualityReviewReply,
 } from './quality-review';
-import { auditedAfter, readPaths, toolCallReads } from './read-coverage';
+import { readPaths, stillAudited, toolCallReads } from './read-coverage';
 import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
@@ -161,6 +161,19 @@ async function computeChangedSinceReview(
   }
 }
 
+/** What changed since the audited stamps were last brought up to date. A partly failed audit does that at its own commit,
+ *  ahead of the last full review's. Without any commit to compare with, every file counts as changed. */
+async function computeChangedSinceAudited(
+  repoDir: string, stored: StoredSnapshot, changedSinceReview: readonly string[],
+  suppressions: ReadonlyMap<string, SuppressionEntry>, signal: AbortSignal,
+): Promise<readonly string[]> {
+  const { review } = stored;
+  if (!review?.auditedFiles) return [];
+  const auditedAt = review.completedPasses?.commitSha ?? review.reviewCommitId;
+  if (auditedAt === null) return stored.files.map((file) => file.path);
+  return auditedAt === review.reviewCommitId ? changedSinceReview : computeChangedSinceReview(repoDir, stored, auditedAt, suppressions, signal);
+}
+
 const intersectPaths = (partPath: string, changedPaths: readonly string[]): boolean => {
   if (partPath === '.') return changedPaths.length > 0;
   const prefix = partPath.endsWith('/') ? partPath : `${partPath}/`;
@@ -224,8 +237,19 @@ function planPasses(
   return depth === 'deep' ? planDeepPasses(stored, pass.candidates, pass.priorReview, pass.changedPaths) : [pass];
 }
 
-const checkpointOf = (commitSha: string | null, answered: readonly QualityPass[]): ArchitectureReviewData['completedPasses'] =>
-  (commitSha ? { commitSha, labels: answered.flatMap(({ focus }) => (focus ? [focus.label] : [])) } : undefined);
+const checkpointOf = (commitSha: string | null, answered: readonly QualityPass[], startedAt: number): ArchitectureReviewData['completedPasses'] =>
+  (commitSha ? { commitSha, labels: answered.flatMap(({ focus }) => (focus ? [focus.label] : [])), startedAt } : undefined);
+
+/** What a run read, on top of the earlier run it resumes: a file both opened counts once. */
+function readCoverage({ stored, priorReview, reads, cwd }: AnalyzePassParams, resumed: boolean, at: number) {
+  const read = readPaths(reads, cwd, new Set(stored.files.map((file) => file.path)));
+  const earlier = priorReview?.auditedFiles ?? {};
+  const auditedFiles = { ...earlier, ...Object.fromEntries(read.map((path) => [path, at])) };
+  if (!resumed) return { startedAt: at, filesRead: read.length, auditedFiles };
+  const startedAt = priorReview?.completedPasses?.startedAt ?? 0;
+  const added = read.filter((path) => (earlier[path] ?? -1) < startedAt);
+  return { startedAt, filesRead: Math.min(stored.fileCount, (priorReview?.filesRead ?? 0) + added.length), auditedFiles };
+}
 
 /** The passes this run makes; a Deep audit leaves out those already answered for the commit. */
 function planRun(params: AnalyzePassParams, scope: ReturnType<typeof scopeReview> | null) {
@@ -247,23 +271,23 @@ const coverageOf = (review: ArchitectureReviewData | null) => ({
 });
 
 /** A review from an older reviewer never judged quality, so it is not reported as a quality check. */
-function qualityCheckOf(review: ArchitectureReviewData | null, files: StoredSnapshot['files']): ArchitectureView['review'] {
+function qualityCheckOf(
+  review: ArchitectureReviewData | null, files: StoredSnapshot['files'], changedSinceAudited: readonly string[],
+): ArchitectureView['review'] {
   if (!review || isReviewVersionStale(review)) return null;
   return {
     reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary,
     ...coverageOf(review),
-    ...(review.auditedFiles === undefined ? {} : { filesAudited: auditedCountOf(review, files) }),
+    ...(review.auditedFiles === undefined ? {} : {
+      filesAudited: Object.keys(stillAudited(review.auditedFiles, new Set(files.map((file) => file.path)), changedSinceAudited)).length,
+    }),
   };
-}
-
-/** Counted against the scan shown, which may have lost files since the review. */
-function auditedCountOf({ auditedFiles }: ArchitectureReviewData, files: StoredSnapshot['files']): number {
-  return files.filter((file) => Object.hasOwn(auditedFiles ?? {}, file.path)).length;
 }
 
 function buildView(
   stored: StoredSnapshot, windowDays: ArchitectureWindowDays, suppressions: ReadonlyMap<string, SuppressionEntry>,
-  changedPathsSinceReview: readonly string[], history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings,
+  changed: { readonly sinceReview: readonly string[]; readonly sinceAudited: readonly string[] },
+  history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings,
 ): ArchitectureView {
   const review = stored.review ?? null;
   const findings = fuseFindings(stored.findings, review?.semanticFindings ?? [], stored.files, suppressions, review?.findings ?? {});
@@ -274,9 +298,9 @@ function buildView(
     historyUnavailable: stored.historyUnavailable, hasBuildHistory: stored.hasBuildHistory ?? stored.files.some((f) => f.failedBuilds > 0), truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
     fileCount: stored.fileCount, ...health, cycleCount: stored.cycleCount, cycles: stored.cycles,
     outdatedDocCount: stored.outdatedDocCount, outdatedDocs: stored.outdatedDocs, changedFiles: stored.changedFiles,
-    changedFilesSinceReview: changedPathsSinceReview.length, changedPathsSinceReview: [...changedPathsSinceReview],
+    changedFilesSinceReview: changed.sinceReview.length, changedPathsSinceReview: [...changed.sinceReview],
     systemSummary: review?.systemSummary || null,
-    review: qualityCheckOf(review, stored.files),
+    review: qualityCheckOf(review, stored.files, changed.sinceAudited),
     parts, links: stored.links, ...blueprint, coChangeGroups: stored.coChangeGroups, findings, history, checking,
   });
 }
@@ -316,8 +340,10 @@ export class ArchitectureService {
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
     if (!row || !stored) return emptyView(windowDays, this.snapshotChecking(), settings());
     const suppressions = readSuppressions(this.options.conn);
-    const changedPaths = await computeChangedSinceReview(this.options.repoDir, stored, stored.review?.reviewCommitId ?? null, suppressions, this.abort.signal);
-    return buildView(stored, windowDays, suppressions, changedPaths, readHistory(this.options.conn, row.windowDays), this.snapshotChecking(), settings());
+    const { repoDir } = this.options;
+    const sinceReview = await computeChangedSinceReview(repoDir, stored, stored.review?.reviewCommitId ?? null, suppressions, this.abort.signal);
+    const sinceAudited = await computeChangedSinceAudited(repoDir, stored, sinceReview, suppressions, this.abort.signal);
+    return buildView(stored, windowDays, suppressions, { sinceReview, sinceAudited }, readHistory(this.options.conn, row.windowDays), this.snapshotChecking(), settings());
   }
 
   async setEnabled(enabled: boolean, requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
@@ -637,13 +663,13 @@ export class ArchitectureService {
       : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings, qualityLimits(scope !== null).findings);
     signal.throwIfAborted();
     const merged = depth === 'deep'
-      ? joinSavedApproaches(priorReview, done, unjudgedResults(stored, priorReview, ran, failed), quality) : { kept: scope, quality };
+      ? joinSavedResults(priorReview, done, unjudgedResults(stored, priorReview, ran, failed), quality) : { kept: scope, quality };
+    const { startedAt, ...coverage } = readCoverage(params, done.length > 0, this.now());
     const answered = [...done, ...ran.filter((pass) => !failed.includes(pass))];
     return {
       quality: merged.kept ? mergeScopedQuality(merged.kept, merged.quality) : merged.quality, model, incomplete,
-      completedPasses: incomplete === null ? undefined : checkpointOf(stored.commitSha, answered),
-      // Only counts survive a run, so a file read by both runs counts twice until the ceiling.
-      earlierFilesRead: done.length > 0 ? priorReview?.filesRead : undefined,
+      completedPasses: incomplete === null ? undefined : checkpointOf(stored.commitSha, answered, startedAt),
+      coverage,
     };
   }
 
@@ -705,16 +731,10 @@ export class ArchitectureService {
     this.setAllFileStatuses('checking');
     const map = drawMap ? await this.runMapPass(params) : null;
     if (map) await this.checkpointMap(params, map);
-    const { quality, model, incomplete, completedPasses, earlierFilesRead } = await this.runQualityPass(params);
+    const { quality, model, incomplete, completedPasses, coverage } = await this.runQualityPass(params);
     this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
-    const scanned = new Set(stored.files.map((file) => file.path));
-    const read = readPaths(params.reads, params.cwd, scanned);
-    const filesRead = Math.min(stored.fileCount, (earlierFilesRead ?? 0) + read.length);
-    // A retry of a partly failed audit of this commit: what its first run read is already current.
-    const changed = priorReview?.completedPasses?.commitSha === stored.commitSha ? [] : params.changedPaths;
-    const auditedFiles = auditedAfter(priorReview?.auditedFiles, read, scanned, changed, this.now());
     await this.saveReview(params, {
-      ...this.mergePasses(params, map, quality, model), depth, filesRead, auditedFiles, includesAudit: depth === 'deep' || scoped, completedPasses,
+      ...this.mergePasses(params, map, quality, model), depth, ...coverage, includesAudit: depth === 'deep' || scoped, completedPasses,
       // Parts still owed a verdict keep the review due, measured from the last commit that was judged in full.
       ...(incomplete === null ? {} : { qualityPending: true, reviewCommitId: priorReview?.reviewCommitId ?? null }),
     });
@@ -762,11 +782,16 @@ export class ArchitectureService {
         : { targetParts: [], targetFindings: [], changedPaths };
       signal.throwIfAborted();
       const scoped = isIncremental(depth, priorReview);
+      const sinceAudited = await computeChangedSinceAudited(this.options.repoDir, stored, changedPaths, suppressions, signal);
+      // Dropped before planning, so a changed file is not passed over as recently read.
+      const currentReview = priorReview && {
+        ...priorReview, auditedFiles: stillAudited(priorReview.auditedFiles, new Set(stored.files.map((file) => file.path)), sinceAudited),
+      };
       const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
       this.checking = { ...this.checking, active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
       const execute = () => this.withAnalysisDir(stored.commitSha, (dir) => this.runAnalyzePasses(
-        { rowId, stored, priorReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, reads: [], ...dir }, due.map,
+        { rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, reads: [], ...dir }, due.map,
       ));
       return this.options.lease ? await this.options.lease(execute, signal) : await execute();
     } catch (error) {

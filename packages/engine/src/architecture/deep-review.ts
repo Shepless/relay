@@ -12,6 +12,7 @@ const MAX_SOLO_PARTS = 7;
 const MIN_SEAM_PARTS = 3;
 const SEAMS_LABEL = 'Cross-part seams & shared contracts';
 const MAX_SEAM_LINKS = 30;
+const MAX_SEAM_PARTS = 40;
 const MAX_SEAM_GROUPS = 8;
 const MAX_SEAM_GROUP_FILES = 6;
 const MAX_SUMMARY_FINDINGS = 40;
@@ -28,6 +29,10 @@ export interface QualityPass {
 
 type File = StoredSnapshot['files'][number];
 const linesOf = (files: readonly File[]): number => files.reduce((sum, file) => sum + file.lines, 0);
+
+/** Takes the first of each list, then the second of each, so a ceiling never cuts off whole parts. */
+const interleave = <T>(lists: readonly (readonly T[])[]): T[] =>
+  Array.from({ length: Math.max(0, ...lists.map((list) => list.length)) }, (_, at) => lists.flatMap((list) => list.slice(at, at + 1))).flat();
 
 /** Files a pass should open first: changed since the last review, nominated by the scan, or already flagged. */
 const priorityPaths = (
@@ -91,6 +96,17 @@ export function planDeepPasses(
   return stored.parts.length >= MIN_SEAM_PARTS ? [...passes, seamsPass(stored, candidates, review, changedPaths)] : passes;
 }
 
+/** The parts the listed links name, then the largest; a big monorepo's others are only counted. */
+function partsLine(stored: StoredSnapshot, links: StoredSnapshot['links'], nameOf: ReadonlyMap<string, string>): string {
+  const lines = new Map<string, number>();
+  for (const file of stored.files) lines.set(file.partId, (lines.get(file.partId) ?? 0) + file.lines);
+  const bySize = [...nameOf.keys()].sort((a, b) => (lines.get(b) ?? 0) - (lines.get(a) ?? 0));
+  const linked = new Set(links.flatMap((link) => [link.from, link.to]));
+  const shown = [...bySize.filter((id) => linked.has(id)), ...bySize.filter((id) => !linked.has(id))].slice(0, MAX_SEAM_PARTS);
+  const more = nameOf.size - shown.length;
+  return `Parts: ${shown.map((id) => nameOf.get(id)).join('; ')}${more > 0 ? `; and ${more} more` : ''}`;
+}
+
 /** Asked about what already spans parts, and told how the parts connect. */
 function seamsPass(
   stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
@@ -112,7 +128,7 @@ function seamsPass(
   const brief = [
     'This is the last pass of a deep audit: each part has been audited on its own. Judge only what crosses parts: one job or rule built in two parts, contracts or types that have drifted apart, competing approaches to one job, and a part bypassing another.',
     'Read files on both sides of a boundary in parallel batches, 20–30 in all.',
-    `Parts: ${[...nameOf.values()].join('; ')}`,
+    partsLine(stored, links, nameOf),
     ...(links.length > 0 ? ['Imports between parts:', ...links.map((link) => `- ${nameOf.get(link.from)} -> ${nameOf.get(link.to)}: ${link.count}`)] : []),
     ...(groups.length > 0 ? ['Files in different parts that change together:', ...groups.map((group) => `- ${group.files.slice(0, MAX_SEAM_GROUP_FILES).join(', ')}`)] : []),
   ];
@@ -129,8 +145,8 @@ type Results = { readonly findings: readonly Pick<ArchitectureSemanticFinding, '
 /** Tells the seams pass what the part passes reported, this run or one it resumes, so it can connect them. */
 export function withPartResults(pass: QualityPass, results: readonly Results[]): QualityPass {
   if (!pass.focus?.brief) return pass;
-  const findings = [...new Set(results.flatMap((result) => result.findings.map((f) => `- ${f.kind} ${f.path}: ${f.why}`)))];
-  const approaches = [...new Set(results.flatMap((result) => result.approaches.map((a) => `- ${a.title} (${a.status}): ${a.files.slice(0, 3).join(', ')}`)))];
+  const findings = [...new Set(interleave(results.map((result) => result.findings.map((f) => `- ${f.kind} ${f.path}: ${f.why}`))))];
+  const approaches = [...new Set(interleave(results.map((result) => result.approaches.map((a) => `- ${a.title} (${a.status}): ${a.files.slice(0, 3).join(', ')}`))))];
   const brief = [
     ...pass.focus.brief,
     ...(approaches.length > 0 ? ['Approaches the part passes found:', ...approaches.slice(0, MAX_SUMMARY_APPROACHES)] : []),
@@ -165,10 +181,6 @@ export function unjudgedResults(
   };
 }
 
-/** Takes the first of each list, then the second of each, so a ceiling never cuts off whole parts. */
-const interleave = <T>(lists: readonly (readonly T[])[]): T[] =>
-  Array.from({ length: Math.max(0, ...lists.map((list) => list.length)) }, (_, at) => lists.flatMap((list) => list.slice(at, at + 1))).flat();
-
 const union = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])];
 
 /** The same approach seen in two parts is one: its files add up, and the less favourable verdict wins. */
@@ -181,12 +193,14 @@ function joinPatterns(first: ArchitecturePattern, next: ArchitecturePattern): Ar
   };
 }
 
-/** Approaches saved from a finished pass are that pass's answer, so a resumed audit joins them with the new ones as a full
- *  run would, and keeps those not repeated. Joined ones come first, so the ceiling never cuts off a saved answer. */
-export function joinSavedApproaches<Q extends { readonly patterns: readonly ArchitecturePattern[] }>(
+/** What a finished part pass saved is that pass's answer, so a resumed audit keeps it even when the seams pass was asked about
+ *  it too and did not repeat it. Approaches found again are joined as in a full run, and come first, so the ceiling never
+ *  cuts off a saved answer. */
+export function joinSavedResults<Q extends { readonly patterns: readonly ArchitecturePattern[] }>(
   review: ArchitectureReviewData | null, done: readonly QualityPass[], kept: KeptResults, quality: Q,
 ): { kept: KeptResults; quality: Q } {
-  const doneFiles = new Set(done.flatMap(({ focus }) => focus?.files ?? []));
+  const doneFiles = new Set(done.flatMap(({ focus, seams }) => (seams ? [] : focus?.files ?? [])));
+  const savedFindings = (review?.semanticFindings ?? []).filter((finding) => doneFiles.has(finding.path));
   const saved = (review?.patterns ?? []).filter((pattern) => drawsOn(pattern, doneFiles));
   const savedIds = new Set(saved.map((pattern) => pattern.id));
   const found = new Map(quality.patterns.map((pattern) => [pattern.id, pattern]));
@@ -196,7 +210,7 @@ export function joinSavedApproaches<Q extends { readonly patterns: readonly Arch
   });
   return {
     kept: {
-      ...kept,
+      keptFindings: [...new Set([...savedFindings, ...kept.keptFindings])],
       keptPatterns: [...saved.filter(({ id }) => !found.has(id)), ...kept.keptPatterns.filter(({ id }) => !savedIds.has(id))],
     },
     quality: { ...quality, patterns: [...joined, ...quality.patterns.filter(({ id }) => !savedIds.has(id))] },

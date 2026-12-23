@@ -69,8 +69,9 @@ export interface ArchitectureReviewData {
   readonly mapSignature?: string;
   /** Set on a map saved ahead of its quality review, so the review stays due until one finishes. */
   readonly qualityPending?: boolean;
-  /** The Deep audit passes already answered for a commit, so a retry of a partly failed audit runs only the others. */
-  readonly completedPasses?: { readonly commitSha: string; readonly labels: readonly string[] } | undefined;
+  /** The Deep audit passes already answered for a commit, so a retry of a partly failed audit runs only the others.
+   *  Files read since `startedAt` were read by this audit; absent on older reviews. */
+  readonly completedPasses?: { readonly commitSha: string; readonly labels: readonly string[]; readonly startedAt?: number } | undefined;
   /** How the quality review ran, and how many scanned files the AI opened; absent on older reviews. */
   readonly depth?: ReviewDepth;
   readonly filesRead?: number;

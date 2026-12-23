@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { auditedAfter, readPaths } from './read-coverage';
+import { readPaths, stillAudited } from './read-coverage';
 
 test('reads become unique scanned repo paths, however the runner wrote them', () => {
   const scanned = new Set(['src/a.ts', 'src/b.ts']);
@@ -7,8 +7,8 @@ test('reads become unique scanned repo paths, however the runner wrote them', ()
     .toEqual(['src/a.ts', 'src/b.ts']);
 });
 
-test('last-read times drop deleted and changed files, and stamp what was just read', () => {
-  const prior = { 'kept.ts': 1, 'changed.ts': 1, 'reread.ts': 1, 'deleted.ts': 1 };
-  const scanned = new Set(['kept.ts', 'changed.ts', 'reread.ts']);
-  expect(auditedAfter(prior, ['reread.ts'], scanned, ['changed.ts', 'reread.ts'], 9)).toEqual({ 'kept.ts': 1, 'reread.ts': 9 });
+test('last-read times drop deleted and changed files', () => {
+  const prior = { 'kept.ts': 1, 'changed.ts': 1, 'deleted.ts': 1 };
+  const scanned = new Set(['kept.ts', 'changed.ts']);
+  expect(stillAudited(prior, scanned, ['changed.ts'])).toEqual({ 'kept.ts': 1 });
 });
