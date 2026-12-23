@@ -237,7 +237,7 @@ function parseApproach(item: unknown, inventory: RepoInventory): ArchitecturePat
 
 /** Null unless the reply is a JSON object carrying both lists; bad entries inside them are dropped one by one. */
 export function parseQualityReviewResponse(raw: string, inventory: RepoInventory): QualityReviewReply | null {
-  const json = extractJsonObject(raw);
+  const json = extractJsonObject(raw, ({ findings, approaches }) => Array.isArray(findings) && Array.isArray(approaches));
   if (!json || !Array.isArray(json.findings) || !Array.isArray(json.approaches)) return null;
   const approaches = new Map<string, ArchitecturePattern>();
   for (const item of json.approaches) {

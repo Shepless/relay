@@ -311,7 +311,7 @@ const homeClaim = {
 };
 
 /** A project already reviewed once, with one open finding on HOME and one on LOGIN; `reply` answers later quality passes. */
-async function reviewedProject(reply: (prompt: string) => Promise<string>) {
+async function reviewedProject(reply: (prompt: string) => Promise<string>, reads: (prompt: string) => string[] = () => []) {
   const { repoDir, conn } = makeFixture();
   const claim = (path: string, quote: string) => ({
     kind: 'fragile', path, quote, quoteLine: 1, why: 'Breaks easily.', costToOwner: 'Bugs.', simplerAlternative: 'Simplify it.',
@@ -326,7 +326,7 @@ async function reviewedProject(reply: (prompt: string) => Promise<string>) {
     analyzeRunner: async ({ pass, prompt }) => {
       if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
       prompts.push(prompt);
-      return { model: null, text: prompts.length > 1 ? await reply(prompt) : firstReply };
+      return { model: null, text: prompts.length > 1 ? await reply(prompt) : firstReply, reads: reads(prompt) };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -450,28 +450,35 @@ test('audit results outlive several Fast updates, even when the audit found litt
   }
 });
 
-test('a failed audit pass keeps its own part\'s earlier findings, saves the others and leaves the audit due', async () => {
+test('a failed audit pass keeps its own part\'s earlier findings, saves the others, and a retry runs only the failed one', async () => {
   let webFails = true;
-  const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => {
-    if (prompt.includes('(packages/web)') && webFails) throw new Error('Architecture review timed out');
-    return NO_QUALITY;
-  });
+  const serverReply = JSON.stringify({ approaches: [], findings: [{ ...homeClaim, path: LOGIN, quote: 'export const login = (x: number) => (x > 0 ? x : 0);' }] });
+  const { service, prompts, merge, statuses } = await reviewedProject(
+    async (prompt) => {
+      if (!prompt.includes('(packages/web)')) return serverReply;
+      if (webFails) throw new Error('Architecture review timed out');
+      return NO_QUALITY;
+    },
+    (prompt) => [prompt.includes('(packages/web)') ? HOME : LOGIN],
+  );
   await service.setAutoRefresh(false);
   const before = (await service.get()).reviewCommitId;
   await merge({ 'packages/server/src/more.ts': 'export const more = 1;\n' });
   const partial = await service.analyze(undefined, 'deep');
   expect(partial.checking).toMatchObject({ active: false, error: expect.stringContaining('1 of 2 audit passes failed') });
-  // LOGIN's pass answered and did not repeat its finding; HOME's never answered.
-  expect(await statuses()).toEqual([[HOME, 'open']]);
+  expect(partial.review).toMatchObject({ filesRead: 1 });
+  expect(await statuses()).toEqual([[LOGIN, 'open'], [HOME, 'open']]);
   expect(partial.reviewCommitId).toBe(before);
 
   webFails = false;
   const asked = prompts.length;
   const complete = await service.analyze(undefined, 'deep');
-  expect(prompts).toHaveLength(asked + 2);
+  expect(prompts.slice(asked)).toEqual([expect.stringContaining('(packages/web)')]);
   expect(complete.checking.error).toBeNull();
   expect(complete.changedFilesSinceReview).toBe(0);
-  expect(await statuses()).toEqual([]);
+  expect(complete.review).toMatchObject({ filesRead: 2 });
+  // The finished pass's finding survives; HOME's pass answered this time and did not repeat its own.
+  expect(await statuses()).toEqual([[LOGIN, 'open']]);
 });
 
 test('a Deep audit asked for during a Fast review is refused, not answered with the Fast result', async () => {
@@ -789,6 +796,49 @@ test('a working ACP review outlives the idle limit, a stalled one fails, and its
   held[1]!.finish();
   expect((await retry).reviewCommitId).toBe(firstCommit);
   expect(passes).toEqual(['map', 'quality', 'quality']);
+});
+
+test('an unreadable ACP reply is asked for once more in the same session, keeping what the first turn read', async () => {
+  const { root, repoDir, conn } = makeFixture();
+  const prompts: string[] = [];
+  let sessions = 0;
+  let repairs = true;
+  const service = new ArchitectureService({
+    conn, repoDir, blobs: new BlobStore(join(root, 'blobs')), snapshots: architectSnapshots,
+    spawn: () => {
+      sessions += 1;
+      const runner = mockRunner(7004, {
+        notification: () => undefined,
+        request: async (method, params) => {
+          if (method === 'session/new') return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
+          if (method !== 'session/prompt') return {};
+          const prompt = JSON.stringify(params);
+          prompts.push(prompt);
+          const say = (text: string): void => runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+          const first = !prompt.includes('could not be read');
+          if (first) {
+            const path = join(repoDir, HOME);
+            runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'tool_call', toolCallId: `read-${prompts.length}`, title: `Read ${path}`, kind: 'read', locations: [{ path }], status: 'completed' } });
+          }
+          if (first || !repairs) say('{"findings":[');
+          else say(JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, findings: [], approaches: [] }));
+          return CAPTURED.claude.promptResult;
+        },
+      });
+      return runner.child;
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  expect((await service.analyze()).review).toMatchObject({ filesRead: 1 });
+  // Map and quality: one session each, with one repair turn apiece.
+  expect({ sessions, turns: prompts.length }).toEqual({ sessions: 2, turns: 4 });
+
+  repairs = false;
+  writeFiles(repoDir, { [HOME]: 'export const home = () => "new";\n' });
+  git(repoDir, 'commit', '-am', 'change');
+  await service.scan();
+  await expect(service.analyze()).rejects.toThrow('invalid JSON');
+  expect({ sessions, turns: prompts.length }).toEqual({ sessions: 3, turns: 6 });
 });
 
 test('promptAssembler never injects # Project architecture even when snapshots and reviews exist', async () => {

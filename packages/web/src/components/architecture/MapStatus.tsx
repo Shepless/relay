@@ -14,9 +14,21 @@ const REVIEW_CAUSES: readonly (readonly [RegExp, string])[] = [
   [/invalid json|incomplete blueprint/i, 'The AI sent back an incomplete answer.'],
 ];
 
-/** Plain words for a failed AI review; the provider's raw error never reaches the page. */
-export const reviewErrorCopy = (raw: string): string =>
+/** The engine's words for a Deep audit that saved some of its passes. */
+const PARTIAL_AUDIT = /^(\d+) of (\d+) audit passes failed[^:]*: ([\s\S]*)/;
+
+export const isPartialAudit = (raw: string): boolean => PARTIAL_AUDIT.test(raw);
+
+const causeCopy = (raw: string): string =>
   REVIEW_CAUSES.find(([pattern]) => pattern.test(raw))?.[1] ?? 'The AI review stopped before it was done.';
+
+/** Plain words for a failed AI review; the provider's raw error never reaches the page. */
+export function reviewErrorCopy(raw: string): string {
+  const partial = PARTIAL_AUDIT.exec(raw);
+  if (!partial) return causeCopy(raw);
+  const [, failed, total, cause = ''] = partial;
+  return `${failed} of ${total} audit passes failed. ${causeCopy(cause)} The other passes were saved, and Retry runs only the missing ones unless the code has changed.`;
+}
 
 /** The model a running review was routed to; nothing until the engine names one. */
 export function CheckingModel({ checking, compact = false }: { readonly checking: ArchitectureView['checking']; readonly compact?: boolean }) {
@@ -78,13 +90,13 @@ export function CheckingCard({ checking }: { readonly checking: ArchitectureView
   );
 }
 
-/** A failed update over a map that is still good: what stopped it, and the two ways on. */
-export function UpdateFailedCard({ cause, onRetry }: { readonly cause: string; readonly onRetry: () => void }) {
+/** A failed or partly finished update over a map that is still good: what stopped it, and the two ways on. */
+export function UpdateFailedCard({ cause, partial, onRetry }: { readonly cause: string; readonly partial: boolean; readonly onRetry: () => void }) {
   return (
     <div role="alert" aria-label="Update failed">
       <Callout
-        icon="triangle-alert" title="Couldn't finish the update"
-        description={`${cause} You're seeing the last good map.`}
+        icon="triangle-alert" title={partial ? 'Deep audit partly finished' : "Couldn't finish the update"}
+        description={partial ? cause : `${cause} You're seeing the last good map.`}
         actions={(
           <>
             <Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>

@@ -1,6 +1,6 @@
 // The Deep audit's plan and merge: one bounded quality pass per major part, then one reply for the quote verifier.
 import type { ArchitectureCandidate } from './candidates';
-import type { KeptResults } from './freshness';
+import { isReviewVersionStale, type KeptResults } from './freshness';
 import { MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_FINDINGS, type QualityReviewReply, type ReviewFocus } from './quality-review';
 import type { ArchitecturePattern, ArchitectureReviewData } from './review';
 import type { StoredSnapshot } from './store';
@@ -59,6 +59,15 @@ export function planDeepPasses(
       priorReview: review && askedOf(review, own),
     };
   });
+}
+
+/** The passes of a partly failed audit still to run. All of them when nothing was saved for this commit by this reviewer. */
+export function resumablePasses(passes: readonly QualityPass[], review: ArchitectureReviewData | null, commitSha: string | null) {
+  const saved = review?.qualityPending && !isReviewVersionStale(review) ? review.completedPasses : undefined;
+  const answered = new Set(saved && saved.commitSha === commitSha ? saved.labels : []);
+  const isDone = ({ focus }: QualityPass): boolean => focus !== undefined && answered.has(focus.label);
+  const pending = passes.filter((pass) => !isDone(pass));
+  return pending.length === 0 ? { pending: passes, done: [] } : { pending, done: passes.filter(isDone) };
 }
 
 /** Earlier results no finished pass was asked about, or that a failed pass still owes a verdict on. Those whose files are

@@ -69,6 +69,8 @@ export interface ArchitectureReviewData {
   readonly mapSignature?: string;
   /** Set on a map saved ahead of its quality review, so the review stays due until one finishes. */
   readonly qualityPending?: boolean;
+  /** The Deep audit passes already answered for a commit, so a retry of a partly failed audit runs only the others. */
+  readonly completedPasses?: { readonly commitSha: string; readonly labels: readonly string[] } | undefined;
   /** How the quality review ran, and how many scanned files the AI opened; absent on older reviews. */
   readonly depth?: ReviewDepth;
   readonly filesRead?: number;
@@ -145,20 +147,91 @@ export function normalizePatternStatus(raw: unknown): ArchitecturePattern['statu
   return raw === 'rethink' ? raw : null;
 }
 
-/** Extracts the first JSON object from raw or fenced model output. */
-export function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
-  const candidate = (fenced?.[1] ?? raw).trim();
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start === -1 || end <= start) return null;
+type JsonObject = Record<string, unknown>;
+type Accepts = (json: JsonObject) => boolean;
+
+/** Characters all the balanced scans of one reply may read, so a reply full of stray braces cannot stall the engine. */
+const MAX_SCAN_CHARS = 4_000_000;
+
+const isJsonObject = (value: unknown): value is JsonObject => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function parseAccepted(text: string, accepts: Accepts): JsonObject | null {
   try {
-    const parsed: unknown = JSON.parse(candidate.slice(start, end + 1));
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    const parsed: unknown = JSON.parse(text);
+    return isJsonObject(parsed) && accepts(parsed) ? parsed : null;
   } catch {
     return null;
   }
 }
+
+/** Where the string opening at `open` closes; -1 when it never does or holds a raw control character, which JSON forbids. */
+function stringEnd(text: string, open: number): number {
+  for (let at = open + 1; at < text.length; at += 1) {
+    const char = text[at]!;
+    if (char === '"') return at;
+    if (char === '\\') at += 1;
+    else if (char < ' ') return -1;
+  }
+  return -1;
+}
+
+/** Where the object opening at `start` closes, skipping braces inside strings; `end` is -1 when it does not. */
+function balancedEnd(text: string, start: number): { readonly end: number; readonly read: number } {
+  const closers: string[] = [];
+  let at = start;
+  for (; at < text.length; at += 1) {
+    const char = text[at];
+    if (char === '"') {
+      const close = stringEnd(text, at);
+      if (close === -1) break;
+      at = close;
+    } else if (char === '{' || char === '[') {
+      closers.push(char === '{' ? '}' : ']');
+    } else if (char === '}' || char === ']') {
+      if (closers.pop() !== char) break;
+      if (closers.length === 0) return { end: at, read: at - start + 1 };
+    }
+  }
+  return { end: -1, read: at - start + 1 };
+}
+
+/** The longest accepted object anywhere in the text. Every `{` is tried afresh, so a reply restarted mid-stream is found
+ *  even though the cut-off attempt before it left a string open. */
+function scanForObject(text: string, accepts: Accepts): JsonObject | null {
+  let best: JsonObject | null = null;
+  let bestLength = 0;
+  let budget = MAX_SCAN_CHARS;
+  for (let start = text.indexOf('{'); start !== -1 && budget > 0;) {
+    const { end, read } = balancedEnd(text, start);
+    budget -= read;
+    const found = end === -1 ? null : parseAccepted(text.slice(start, end + 1), accepts);
+    if (found && end - start >= bestLength) {
+      best = found;
+      bestLength = end - start;
+    }
+    // What a parsed object holds is part of it, so the search goes on after it.
+    const whole = found !== null || (end !== -1 && parseAccepted(text.slice(start, end + 1), () => true) !== null);
+    start = text.indexOf('{', whole ? end + 1 : start + 1);
+  }
+  return best;
+}
+
+/** Extracts the JSON object `accepts` recognises from model output: the whole reply, else its last fenced block that
+ *  holds one, else the longest one found anywhere in the text. */
+export function extractJsonObject(raw: string, accepts: Accepts = () => true): JsonObject | null {
+  const direct = parseAccepted(raw.trim(), accepts);
+  if (direct) return direct;
+  const blocks = [...raw.matchAll(/```[\w-]*([\s\S]*?)```/g)].map((match) => match[1]!);
+  for (const block of blocks.reverse()) {
+    const found = scanForObject(block, accepts);
+    if (found) return found;
+  }
+  return scanForObject(raw, accepts);
+}
+
+/** Whether an object is a map-note reply; `{}` still counts, as an empty one. */
+const isReviewReply: Accepts = (json) =>
+  typeof json.systemSummary === 'string' || isJsonObject(json.parts) || isJsonObject(json.findings) || Object.keys(json).length === 0;
 
 function parsePartReviews(raw: unknown, validPartIds: ReadonlySet<string>): Record<string, ArchitecturePartReview> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -190,7 +263,7 @@ export function parseReviewResponse(
   validPartIds: ReadonlySet<string>,
   validFindingKeys: ReadonlySet<string>,
 ): { systemSummary: string; parts: Record<string, ArchitecturePartReview>; findings: Record<string, string> } | null {
-  const json = extractJsonObject(raw);
+  const json = extractJsonObject(raw, isReviewReply);
   if (!json) return null;
   return {
     systemSummary: sanitizePlainEnglish(json.systemSummary, MAX_SYSTEM_SUMMARY_CHARS, 2),

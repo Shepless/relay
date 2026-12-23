@@ -18,7 +18,7 @@ import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
   foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
-import { mergeDeepReplies, planDeepPasses, unjudgedResults, type QualityPass } from './deep-review';
+import { mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, type QualityPass } from './deep-review';
 import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
 } from './freshness';
@@ -48,6 +48,8 @@ const PASS_TIMEOUT_MS = { map: 300_000, quality: 600_000 } as const;
 const IDLE_TIMEOUT_MS = 180_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 const CANCEL_REASON = 'Blueprint update cancelled.';
+const JSON_REPAIR_PROMPT = 'Your last reply could not be read as the JSON asked for. Do not read any more files. Send your answer again '
+  + 'as ONE complete JSON object in exactly the shape requested above: no prose, no Markdown fences.';
 
 type AnalyzeSnapshots = Parameters<typeof architectureRoute>[0] & {
   readonly secrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;
@@ -63,6 +65,8 @@ interface AnalyzePromptRequest {
   readonly isolated: boolean;
   readonly signal: AbortSignal;
   readonly onProgress?: (update: AnalyzeProgressUpdate) => void;
+  /** Whether a reply can be used; a live session is asked once to resend one that cannot. */
+  readonly validate?: (text: string) => boolean;
 }
 interface AnalyzePromptResult {
   readonly text: string; readonly model: string | null;
@@ -216,6 +220,15 @@ function planPasses(
     changedPaths: changedPaths.filter((path) => scanned.has(path)),
   };
   return depth === 'deep' ? planDeepPasses(stored, pass.candidates, pass.priorReview, pass.changedPaths) : [pass];
+}
+
+const checkpointOf = (commitSha: string | null, answered: readonly QualityPass[]): ArchitectureReviewData['completedPasses'] =>
+  (commitSha ? { commitSha, labels: answered.flatMap(({ focus }) => (focus ? [focus.label] : [])) } : undefined);
+
+/** The passes this run makes; a Deep audit leaves out those already answered for the commit. */
+function planRun(params: AnalyzePassParams, scope: ReturnType<typeof scopeReview> | null) {
+  const planned = planPasses(params, scope);
+  return params.depth === 'deep' ? resumablePasses(planned, params.priorReview, params.stored.commitSha) : { pending: planned, done: [] };
 }
 
 /** What a saved review records about how its quality review ran; nothing for older reviews. */
@@ -521,10 +534,14 @@ export class ArchitectureService {
       isIncremental: Boolean(priorReview?.reviewCommitId), priorReview,
       targetParts: targets.targetParts, targetFindings: targets.targetFindings,
     });
-    const response = await this.runPass(params, 'map', prompt, readingLabel);
-    const parsed = parseBlueprintResponse(
-      response.text, new Set(stored.parts.map((part) => part.id)), new Set(stored.findings.map((finding) => finding.key)), inventory,
+    const parse = (text: string) => parseBlueprintResponse(
+      text, new Set(stored.parts.map((part) => part.id)), new Set(stored.findings.map((finding) => finding.key)), inventory,
     );
+    const response = await this.runPass(params, 'map', prompt, readingLabel, (text) => {
+      const reply = parse(text);
+      return Boolean(reply?.systemSummary.trim()) && reply!.roles.length > 0;
+    });
+    const parsed = parse(response.text);
     signal.throwIfAborted();
     if (!parsed) throw new Error('Architecture review returned invalid JSON.');
     if (!parsed.systemSummary.trim() || parsed.roles.length === 0) {
@@ -565,7 +582,7 @@ export class ArchitectureService {
       inventory, changedPaths: pass.changedPaths, scoped, candidates: pass.candidates, priorReview: pass.priorReview,
       ...(pass.focus ? { focus: pass.focus } : {}),
     });
-    const response = await this.runPass(params, 'quality', prompt, label, pct);
+    const response = await this.runPass(params, 'quality', prompt, label, (text) => parseQualityReviewResponse(text, inventory) !== null, pct);
     const reply = parseQualityReviewResponse(response.text, inventory);
     if (!reply) throw new Error('Quality review returned invalid JSON.');
     return { reply, model: response.model };
@@ -574,24 +591,30 @@ export class ArchitectureService {
   private async runQualityPass(params: AnalyzePassParams) {
     const { stored, priorReview, signal, depth, cwd } = params;
     const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths) : null;
-    const passes = planPasses(params, scope);
-    const { replies, model, failed, incomplete } = await this.runQualityPasses(params, passes, scope !== null);
+    const { pending, done } = planRun(params, scope);
+    const { replies, model, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null);
     const quality = depth === 'deep'
       ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
       : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings);
     signal.throwIfAborted();
-    const kept = depth === 'deep' ? unjudgedResults(stored, priorReview, passes, failed) : scope;
-    return { quality: kept ? mergeScopedQuality(kept, quality) : quality, model, incomplete };
+    const kept = depth === 'deep' ? unjudgedResults(stored, priorReview, pending, failed) : scope;
+    const answered = [...done, ...pending.filter((pass) => !failed.includes(pass))];
+    return {
+      quality: kept ? mergeScopedQuality(kept, quality) : quality, model, incomplete,
+      completedPasses: incomplete === null ? undefined : checkpointOf(stored.commitSha, answered),
+      // Only counts survive a run, so a file read by both runs counts twice until the ceiling.
+      earlierFilesRead: done.length > 0 ? priorReview?.filesRead : undefined,
+    };
   }
 
   private async runPass(
     { stored, files, windowDays, signal, depth, reads, cwd, isolated }: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string,
-    label: string, pct?: number,
+    label: string, validate: (text: string) => boolean, pct?: number,
   ): Promise<AnalyzePromptResult> {
     signal.throwIfAborted();
     this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', label, pct ?? 50);
     const response = await this.invokeAnalyze({
-      pass, depth, prompt, files: files.map((file) => file.path), cwd, isolated, signal,
+      pass, depth, prompt, files: files.map((file) => file.path), cwd, isolated, signal, validate,
       onProgress: (update) => {
         if (!this.checking.active || signal.aborted) return;
         this.updateCheckingSteps(stored.fileCount, windowDays, update.stage ?? 'reading', update.label ?? label, pct ?? update.progressPct ?? 58);
@@ -633,6 +656,7 @@ export class ArchitectureService {
     await this.saveReview(params, {
       ...this.mergePasses(params, map, { patterns, semanticFindings }, null),
       reviewCommitId, reviewedAt, model, blueprintVersion, includesAudit, qualityPending: true, ...coverageOf(params.priorReview),
+      completedPasses: params.priorReview?.completedPasses,
     });
   }
 
@@ -641,12 +665,12 @@ export class ArchitectureService {
     this.setAllFileStatuses('checking');
     const map = drawMap ? await this.runMapPass(params) : null;
     if (map) await this.checkpointMap(params, map);
-    const { quality, model, incomplete } = await this.runQualityPass(params);
+    const { quality, model, incomplete, completedPasses, earlierFilesRead } = await this.runQualityPass(params);
     this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
     const scanned = new Set(stored.files.map((file) => file.path));
-    const filesRead = readCoverage(params.reads, params.cwd, scanned);
+    const filesRead = Math.min(stored.fileCount, (earlierFilesRead ?? 0) + readCoverage(params.reads, params.cwd, scanned));
     await this.saveReview(params, {
-      ...this.mergePasses(params, map, quality, model), depth, filesRead, includesAudit: depth === 'deep' || scoped,
+      ...this.mergePasses(params, map, quality, model), depth, filesRead, includesAudit: depth === 'deep' || scoped, completedPasses,
       // Parts still owed a verdict keep the review due, measured from the last commit that was judged in full.
       ...(incomplete === null ? {} : { qualityPending: true, reviewCommitId: priorReview?.reviewCommitId ?? null }),
     });
@@ -788,16 +812,22 @@ export class ArchitectureService {
       }, abort.signal);
       abort.signal.addEventListener('abort', acp.kill, { once: true });
       try {
-        abort.signal.throwIfAborted();
-        const end = await acp.prompt(request.prompt, 'system');
-        abort.signal.throwIfAborted();
-        if (end.stopReason === 'cancelled') throw new Error('Architecture review was cancelled');
-        if (end.state === 'failed') throw new Error(end.stopReason ?? 'Architecture review failed');
-        const row = conn.prepare(LAST_ASSISTANT_ITEM).get(sessionId) as { id: number } | undefined;
         const payloads = new ItemPayloads(conn, blobs);
+        const ask = async (prompt: string): Promise<string> => {
+          abort.signal.throwIfAborted();
+          const end = await acp.prompt(prompt, 'system');
+          abort.signal.throwIfAborted();
+          if (end.stopReason === 'cancelled') throw new Error('Architecture review was cancelled');
+          if (end.state === 'failed') throw new Error(end.stopReason ?? 'Architecture review failed');
+          const row = conn.prepare(LAST_ASSISTANT_ITEM).get(sessionId) as { id: number } | undefined;
+          return messageOf(row ? payloads.read(row.id) : null).text;
+        };
+        let text = await ask(request.prompt);
+        // The session still holds everything it read, so resending costs far less than another pass.
+        if (request.validate && !request.validate(text)) text = await ask(JSON_REPAIR_PROMPT);
         const calls = conn.prepare(TOOL_CALL_ITEMS).all(sessionId) as { id: number }[];
         return {
-          text: messageOf(row ? payloads.read(row.id) : null).text, model: `${route.runner}/${route.model}`,
+          text, model: `${route.runner}/${route.model}`,
           reads: calls.flatMap((call) => toolCallReads(payloadOf(payloads.read(call.id)))),
         };
       } finally { abort.signal.removeEventListener('abort', acp.kill); acp.kill(); await acp.exited; }

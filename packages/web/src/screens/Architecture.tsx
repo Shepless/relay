@@ -1,6 +1,6 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CheckingCard, CheckingModel, ReviewedModel, reviewErrorCopy, UpdateFailedCard } from '../components/architecture/MapStatus';
+import { CheckingCard, CheckingModel, isPartialAudit, ReviewedModel, reviewErrorCopy, UpdateFailedCard } from '../components/architecture/MapStatus';
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import { PatternsTab } from '../components/architecture/PatternsTab';
@@ -339,6 +339,9 @@ function useArchitectureData(projectId: string) {
     } else if (pending && !cancelRequested.current && (view.review?.reviewedAt ?? null) === pending.reviewedAt) {
       setActionError((failure) => failure ?? pending.failure);
     }
+    // A review seen running or failed, perhaps before a reload, is the one a Retry repeats.
+    const { active, error, depth } = view.checking;
+    if (depth && (active || error)) lastDepth.current = depth;
     setLoaded({ status: 'ready', view });
     setPollLost(false);
   }, []);
@@ -408,6 +411,8 @@ function useArchitectureData(projectId: string) {
     setUpdating(phase);
     try {
       const scanned = await act({ op: 'scan' });
+      // The scan's answer still names the last review's depth.
+      lastDepth.current = depth;
       reviewedAt = scanned.review?.reviewedAt ?? null;
       if (cancelRequested.current) return;
       phase = 'analyze';
@@ -463,10 +468,10 @@ function failureOf(data: ReturnType<typeof useArchitectureData>, mapped: boolean
 }
 
 /** Why the last update of a map that is still shown failed, or null. */
-function updateFailureOf({ actionError, reviewError, active }: ReturnType<typeof useArchitectureData>): string | null {
+function updateFailureOf({ actionError, reviewError, active }: ReturnType<typeof useArchitectureData>): { readonly cause: string; readonly partial: boolean } | null {
   if (active) return null;
-  if (actionError?.update) return actionError.message;
-  return reviewError === null ? null : reviewErrorCopy(reviewError);
+  if (actionError?.update) return { cause: actionError.message, partial: false };
+  return reviewError === null ? null : { cause: reviewErrorCopy(reviewError), partial: isPartialAudit(reviewError) };
 }
 
 function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureData>, mapped: boolean): ReactNode {
@@ -477,7 +482,7 @@ function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureDat
   if (![failure, updateFailure, retryPoll].some(Boolean) && quiet) return null;
   return (
     <div className="flex shrink-0 flex-col gap-2 has-[+*]:px-4 has-[+*]:pt-3">
-      {updateFailure !== null && <UpdateFailedCard cause={updateFailure} onRetry={() => void data.updateMap()} />}
+      {updateFailure !== null && <UpdateFailedCard {...updateFailure} onRetry={() => void data.updateMap()} />}
       {retryPoll && <FailureNotice message="Couldn't follow the update's progress." onRetry={retryPoll} />}
       {failure && <FailureNotice message={failure.message} onRetry={failure.retry} />}
       {lead.phase === 'failed' && <FailureNotice message="Couldn't send that to Lead." onRetry={data.loaded.status === 'failed' ? undefined : () => data.askLead(lead.text)} />}

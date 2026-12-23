@@ -476,6 +476,22 @@ test('a failed AI review reads in plain words and offers the Lead model setting'
   expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
 });
 
+test('a partly failed Deep audit says what was saved, and Retry after a reload repeats it as a Deep audit', async () => {
+  const screen = renderPage(false);
+  const error = '1 of 3 audit passes failed, so their earlier results were kept: Architecture review timed out';
+  const partial = sampleView({ checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error, depth: 'deep' } });
+  await screen.answer('architecture.get', partial);
+  const alert = document.body.querySelector('[role="alert"]')?.textContent;
+  expect(alert).toContain('Deep audit partly finished');
+  expect(alert).toContain('1 of 3 audit passes failed. The AI review took too long. The other passes were saved, and Retry runs only the missing ones');
+  expect(alert).not.toContain('last good map');
+
+  click(btn('Retry'));
+  await screen.answer('architecture.act', partial);
+  await screen.answer('architecture.act', sampleView());
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze', depth: 'deep' }]);
+});
+
 test('a capped map that leaves out the finding just kept still offers its Undo', async () => {
   const screen = renderPage(false, '?tab=issues');
   const first = { ...finding('a', 'trouble', 'runner.ts'), note: 'Later' };
