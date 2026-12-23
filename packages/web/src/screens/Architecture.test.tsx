@@ -278,16 +278,17 @@ test.each([['docked beside', true], ['floating over', false]])('details %s the m
     const left = Number(/translate\(([-\d.]+)px/.exec(box.style.transform)![1]);
     return x + (left + Number.parseFloat(box.style.width)) * zoom;
   };
+  const rightmost = () => Math.max(...body('.react-flow__node').map((each) => rightEdge(each.dataset.id!)));
 
   const screen = renderPage(false);
   if (docks) window.matchMedia = ((query: string) => ({ matches: query.includes('1240'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
   await screen.answer('architecture.get', sampleView());
   await settle();
-  expect(rightEdge('docker')).toBeGreaterThan(680);
+  expect(rightmost()).toBeGreaterThan(680);
 
   click(node('docker'));
   await settle();
-  expect(rightEdge('docker')).toBeLessThanOrEqual(680);
+  expect(rightmost()).toBeLessThanOrEqual(680);
   const fitted = viewport();
 
   click(body('button[aria-label="Zoom out"]')[0]);

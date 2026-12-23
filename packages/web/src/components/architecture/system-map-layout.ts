@@ -1,4 +1,5 @@
 // What the System Map draws: the parts and connections of a view, and where each one sits.
+import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js';
 import type { ArchitectureLink, ArchitecturePart, ArchitectureView, BlueprintRole } from './tone';
 
 type BlueprintTier = NonNullable<ArchitectureView['tiers']>[number];
@@ -28,10 +29,19 @@ export interface MapNode {
   readonly height: number;
 }
 export type Side = 'top' | 'bottom' | 'left' | 'right';
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+export interface Box extends Point {
+  readonly width: number;
+  readonly height: number;
+}
 export interface MapEdge {
   readonly id: string;
   readonly source: string;
   readonly target: string;
+  /** Only used until ELK has routed the line. */
   readonly sourceSide: Side;
   readonly targetSide: Side;
   readonly label: string;
@@ -40,8 +50,16 @@ export interface MapEdge {
   readonly runtime: boolean;
   /** Touches the selected part. */
   readonly on: boolean;
-  /** Edges into one part stack their labels so they stay readable. */
-  readonly labelRow: number;
+  /** Another part is selected and this line does not touch it. */
+  readonly dimmed: boolean;
+  /** ELK's orthogonal route, start to end. */
+  readonly points?: readonly Point[];
+  /** Where the label sits, clear of every card and other label. */
+  readonly labelBox?: Box;
+}
+export interface ElkMapLayout {
+  readonly nodes: MapNode[];
+  readonly edges: MapEdge[];
 }
 
 const MAIN_W = 288;
@@ -52,12 +70,19 @@ export const COMPACT_H = 108;
 const CHIP_ROW_H = 32;
 export const MAX_NODE_CHIPS = 4;
 const LEFT = 60;
-const COL_GAP = 24;
+const COL_GAP = 48;
 const ASIDE_GAP = 140;
 const ASIDE_STACK_GAP = 16;
-const TIER_GAP = 76;
+const TIER_GAP = 96;
 const FOOT_GAP = 14;
 const MAX_MAIN_COLS = 2;
+export const LABEL_MAX_W = 210;
+const LABEL_H = 18;
+/** A generous width for one character of the 11px label text, so the box reserved is never smaller than the pill. */
+const LABEL_CHAR_W = 6.5;
+const LABEL_PAD = 14;
+/** ELK wraps a tier after this many internal parts, so a large one does not become one very wide row. */
+const ELK_ROW = 4;
 
 /** The labels the engine gives a connection it only read from imports; no AI review has described it. */
 const IMPORT_ONLY_LABEL = /^(\d+ links?|Shared types \(\d+\))$/;
@@ -158,11 +183,17 @@ function placeTier(band: readonly BlueprintRole[], y: number, asideX: number, su
   return { nodes, height };
 }
 
-/** Deterministic tier layout: the same view always draws the same picture. */
-export function layoutMap(data: MapData, subModules: boolean): MapNode[] {
+/** The tiers down the map, and the foundations taken out of them. */
+function stackOf(data: MapData) {
   const bands = bandsOf(data);
   const footer = footerOf(bands);
   const tiers = bands.map((band) => band.filter((role) => !footer.includes(role))).filter((band) => band.length > 0);
+  return { tiers, footer };
+}
+
+/** Deterministic tier layout, drawn at once while ELK works: the same view always gives the same picture. */
+export function layoutMap(data: MapData, subModules: boolean): MapNode[] {
+  const { tiers, footer } = stackOf(data);
   const cols = Math.min(MAX_MAIN_COLS, Math.max(1, ...tiers.map((band) => band.filter((role) => role.kind !== 'external').length)));
   const asideX = LEFT + cols * MAIN_W + (cols - 1) * COL_GAP + ASIDE_GAP;
   const nodes: MapNode[] = [];
@@ -201,31 +232,134 @@ function visibleFlows({ roles, flows }: MapData, nodes: readonly MapNode[], sele
   return kept;
 }
 
-/** Which sides a line leaves and arrives on, so it runs round the cards instead of behind them. */
-function sidesOf(from: MapNode, to: MapNode, nodes: readonly MapNode[]): readonly [Side, Side] {
-  const below = to.y >= from.y + from.height;
-  const above = from.y >= to.y + to.height;
-  if (!below && !above) return to.x > from.x ? ['right', 'left'] : ['left', 'right'];
-  if (above) return ['top', 'bottom'];
-  const x = from.x + from.width / 2;
-  const blocked = nodes.some((node) => node !== from && node !== to && node.y > from.y && node.y < to.y && x > node.x && x < node.x + node.width);
-  return blocked ? ['left', 'top'] : ['bottom', 'top'];
+/** Straight sides for the first paint, before ELK has routed the lines. */
+function sidesOf(from: MapNode, to: MapNode): readonly [Side, Side] {
+  if (to.y >= from.y + from.height) return ['bottom', 'top'];
+  if (from.y >= to.y + to.height) return ['top', 'bottom'];
+  return to.x > from.x ? ['right', 'left'] : ['left', 'right'];
 }
 
 export function mapEdges(data: MapData, nodes: readonly MapNode[], selectedId: string | null): MapEdge[] {
   const byId = new Map(nodes.map((node) => [node.role.id, node]));
-  const arrivals = new Map<string, number>();
   return visibleFlows(data, nodes, selectedId).flatMap((flow) => {
     const from = byId.get(flow.fromRoleId);
     const to = byId.get(flow.toRoleId);
     if (!from || !to) return [];
-    const [sourceSide, targetSide] = sidesOf(from, to, nodes);
-    const labelRow = arrivals.get(flow.toRoleId) ?? 0;
-    arrivals.set(flow.toRoleId, labelRow + 1);
+    const [sourceSide, targetSide] = sidesOf(from, to);
+    const on = selectedId !== null && (flow.fromRoleId === selectedId || flow.toRoleId === selectedId);
     return [{
       id: flow.id, source: flow.fromRoleId, target: flow.toRoleId, sourceSide, targetSide, label: flow.label,
-      ...(flow.note ? { note: flow.note } : {}), runtime: flow.runtime, labelRow,
-      on: selectedId !== null && (flow.fromRoleId === selectedId || flow.toRoleId === selectedId),
+      ...(flow.note ? { note: flow.note } : {}), runtime: flow.runtime, on, dimmed: selectedId !== null && !on,
     }];
   });
+}
+
+const ELK_OPTIONS: Readonly<Record<string, string>> = {
+  'elk.algorithm': 'layered',
+  'elk.direction': 'DOWN',
+  'elk.edgeRouting': 'ORTHOGONAL',
+  'elk.partitioning.activate': 'true',
+  // Parts with no connection still belong in their tier, not off to one side.
+  'elk.separateConnectedComponents': 'false',
+  'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
+  'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
+  'elk.spacing.nodeNode': '56',
+  'elk.spacing.edgeNode': '24',
+  'elk.spacing.edgeEdge': '18',
+  'elk.spacing.edgeLabel': '6',
+  'elk.spacing.labelNode': '10',
+  'elk.spacing.labelLabel': '8',
+  'elk.layered.spacing.nodeNodeBetweenLayers': '64',
+  'elk.layered.spacing.edgeNodeBetweenLayers': '24',
+  'elk.layered.spacing.edgeEdgeBetweenLayers': '18',
+};
+
+/** The ELK partition of every part: tiers top to bottom, then the foundations, each wrapped into rows. */
+function partitionsOf(data: MapData): Map<string, number> {
+  const { tiers, footer } = stackOf(data);
+  const partitions = new Map<string, number>();
+  let next = 0;
+  for (const band of [...tiers, footer]) {
+    const main = band.filter((role) => role.kind !== 'external');
+    main.forEach((role, index) => partitions.set(role.id, next + Math.floor(index / ELK_ROW)));
+    for (const role of band) if (role.kind === 'external') partitions.set(role.id, next);
+    if (band.length > 0) next += Math.max(1, Math.ceil(main.length / ELK_ROW));
+  }
+  return partitions;
+}
+
+const labelWidth = ({ label, note }: MapEdge) =>
+  Math.min(LABEL_MAX_W, Math.ceil((note ? `${label} ${note}` : label).length * LABEL_CHAR_W) + LABEL_PAD);
+
+function toElkGraph(data: MapData, nodes: readonly MapNode[], edges: readonly MapEdge[]): ElkNode {
+  const partitions = partitionsOf(data);
+  return {
+    id: 'system-map',
+    layoutOptions: { ...ELK_OPTIONS },
+    children: nodes.map(({ role, width, height }) => ({
+      id: role.id, width, height, layoutOptions: { 'elk.partitioning.partition': String(partitions.get(role.id) ?? 0) },
+    })),
+    edges: edges.map((edge) => ({
+      id: edge.id, sources: [edge.source], targets: [edge.target],
+      ...(edge.label ? { labels: [{ text: edge.label, width: labelWidth(edge), height: LABEL_H }] } : {}),
+    })),
+  };
+}
+
+function routeOf(edge: ElkExtendedEdge | undefined): Point[] | undefined {
+  const section = edge?.sections?.[0];
+  return section && [section.startPoint, ...(section.bendPoints ?? []), section.endPoint].map(({ x, y }) => ({ x, y }));
+}
+
+export const boxesOverlap = (a: Box, b: Box) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+/** Places along a route, middles of its stretches first, where a label could sit on or beside the line. */
+function* labelSpots(points: readonly Point[], width: number): Generator<Box> {
+  for (const t of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+    for (let i = 1; i < points.length; i += 1) {
+      const a = points[i - 1]!;
+      const b = points[i]!;
+      const x = a.x + (b.x - a.x) * t - width / 2;
+      const y = a.y + (b.y - a.y) * t - LABEL_H / 2;
+      for (const shift of [0, width / 2 + 6, -width / 2 - 6]) yield { x: x + shift, y, width, height: LABEL_H };
+    }
+  }
+}
+
+/**
+ * ELK's own label spot when it is clear, else the first clear one along the line. A label with nowhere clear to go is
+ * left off rather than drawn over a card or another label.
+ */
+function placeLabel(edge: MapEdge, own: Box | undefined, taken: readonly Box[]): Box | undefined {
+  const clear = (box: Box) => !taken.some((other) => boxesOverlap(box, other));
+  if (own && clear(own)) return own;
+  for (const spot of labelSpots(edge.points ?? [], labelWidth(edge))) if (clear(spot)) return spot;
+  return undefined;
+}
+
+const boxOf = (label: { x?: number; y?: number; width?: number; height?: number } | undefined): Box | undefined =>
+  label?.x === undefined || label.y === undefined ? undefined : { x: label.x, y: label.y, width: label.width ?? 0, height: label.height ?? 0 };
+
+let elk: InstanceType<typeof ELK> | undefined;
+
+/** Layered, orthogonal layout: lines run round the cards and every label has its own room. */
+export async function layoutMapWithElk(data: MapData, subModules: boolean, selectedId: string | null): Promise<ElkMapLayout> {
+  const initial = layoutMap(data, subModules);
+  const flows = mapEdges(data, initial, selectedId);
+  elk ??= new ELK();
+  const graph = await elk.layout(toElkGraph(data, initial, flows));
+  const placed = new Map(graph.children?.map((child) => [child.id, child]));
+  const routed = new Map(graph.edges?.map((edge) => [edge.id, edge]));
+  const nodes = initial.map((node) => ({ ...node, x: placed.get(node.role.id)?.x ?? node.x, y: placed.get(node.role.id)?.y ?? node.y }));
+  const taken: Box[] = [...nodes];
+  const edges = flows.map((flow): MapEdge => {
+    const points = routeOf(routed.get(flow.id));
+    if (!points) return flow;
+    const edge = { ...flow, points };
+    const labelBox = edge.label ? placeLabel(edge, boxOf(routed.get(flow.id)?.labels?.[0]), taken) : undefined;
+    if (!labelBox) return edge;
+    taken.push(labelBox);
+    return { ...edge, labelBox };
+  });
+  return { nodes, edges };
 }

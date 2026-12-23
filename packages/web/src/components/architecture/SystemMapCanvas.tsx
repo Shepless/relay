@@ -6,7 +6,7 @@ import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
-import { layoutMap, mapEdges, type MapData, type MapNode } from './system-map-layout';
+import { layoutMap, layoutMapWithElk, mapEdges, type ElkMapLayout, type MapData, type MapEdge, type MapNode } from './system-map-layout';
 import { FlowEdge, MapEdgeMarkers, type MapEdgeData } from './SystemMapEdges';
 import { declaredHandles, PartNode, type PartNodeData } from './SystemMapNodes';
 
@@ -51,25 +51,61 @@ function SubModulesToggle({ on, onToggle }: { readonly on: boolean; readonly onT
   );
 }
 
+type SettledLayout = ElkMapLayout & { readonly data: MapData; readonly subModules: boolean };
+
+/**
+ * ELK's layout once it has one for this view, and the lines to draw. It runs again only when the parts, their heights or
+ * the drawn connections change, so moving the selection just re-lights the lines where they are.
+ */
+function useMapLayout(data: MapData, subModules: boolean, selectedId: string | null) {
+  const initial = useMemo(() => layoutMap(data, subModules), [data, subModules]);
+  const flows = useMemo(() => mapEdges(data, initial, selectedId), [data, initial, selectedId]);
+  const drawn = flows.map((edge) => `${edge.id}:${edge.label}:${edge.note ?? ''}`).join('|');
+  const selected = useRef(selectedId);
+  useLayoutEffect(() => { selected.current = selectedId; });
+  const [settled, setSettled] = useState<SettledLayout | null>(null);
+  useEffect(() => {
+    let stale = false;
+    layoutMapWithElk(data, subModules, selected.current).then(
+      (layout) => { if (!stale) setSettled({ ...layout, data, subModules }); },
+      // The first-paint layout stays on screen.
+      (error: unknown) => console.error('System map layout failed', error),
+    );
+    return () => { stale = true; };
+  }, [data, subModules, drawn]);
+  const current = settled?.data === data ? settled : null;
+  const edges = useMemo<MapEdge[]>(() => {
+    const routes = new Map(current?.edges.map((edge) => [edge.id, edge]));
+    return flows.map((flow) => {
+      const route = routes.get(flow.id);
+      return route?.points ? { ...flow, points: route.points, ...(route.labelBox ? { labelBox: route.labelBox } : {}) } : flow;
+    });
+  }, [current, flows]);
+  return { nodes: current?.nodes ?? initial, edges, settled: current };
+}
+
 interface MapControlsProps {
+  readonly settled: SettledLayout | null;
   readonly subModules: boolean;
   readonly onToggle: () => void;
   readonly panelOpen: boolean;
   readonly fit: typeof FIT | typeof FIT_BESIDE_PANEL;
 }
 
-function MapControls({ subModules, onToggle, panelOpen, fit }: MapControlsProps) {
+function MapControls({ settled, subModules, onToggle, panelOpen, fit }: MapControlsProps) {
   const { fitView, zoomIn, zoomOut } = useReactFlow();
   const { zoom } = useViewport();
-  // Sub-modules changes every node's height and the details panel the room left for them, so either fits the picture
-  // again; moving between parts does not, which keeps the owner's zoom. React Flow measures its new width after the
+  // A new view or Sub-modules lays the picture out again and the details panel changes the room left for it, so each
+  // fits it again; moving between parts does not, which keeps the owner's zoom. React Flow measures its new width after the
   // first frame's callbacks, so the fit waits for the second.
   const first = useRef(true);
+  const laidOut = settled?.data;
+  const expanded = settled?.subModules;
   useEffect(() => {
     if (first.current) { first.current = false; return; }
     let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => void fitView(fit)); });
     return () => cancelAnimationFrame(frame);
-  }, [subModules, panelOpen, fit, fitView]);
+  }, [laidOut, expanded, panelOpen, fit, fitView]);
   return (
     <Panel position="bottom-left" role="toolbar" aria-label="Map controls" className="flex items-center gap-0.5 rounded-full border border-edge bg-composer p-1">
       <IconButton icon="minus" label="Zoom out" onClick={() => void zoomOut()} />
@@ -107,15 +143,15 @@ export function SystemMapCanvas({ data, selectedId, onSelect }: SystemMapCanvasP
   const latest = useRef(onSelect);
   useLayoutEffect(() => { latest.current = onSelect; });
   const select = useMemo(() => (id: string) => latest.current(id), []);
-  const layout = useMemo(() => layoutMap(data, subModules), [data, subModules]);
-  const nodes = useMemo(() => layout.map((node) => toNode(node, { subModules, onSelect: select }, selectedId)), [layout, subModules, select, selectedId]);
+  const layout = useMapLayout(data, subModules, selectedId);
+  const nodes = useMemo(() => layout.nodes.map((node) => toNode(node, { subModules, onSelect: select }, selectedId)), [layout.nodes, subModules, select, selectedId]);
   const edges = useMemo<CanvasEdge[]>(
     // Highlighted lines come last so they paint over the rest; a z-index would also lift them over the labels.
-    () => mapEdges(data, layout, selectedId).sort((a, b) => Number(a.on) - Number(b.on)).map((edge) => ({
+    () => [...layout.edges].sort((a, b) => Number(a.on) - Number(b.on)).map((edge) => ({
       id: edge.id, type: 'flow', source: edge.source, target: edge.target, sourceHandle: `source-${edge.sourceSide}`, targetHandle: `target-${edge.targetSide}`,
       selectable: false, deletable: false, focusable: false, data: { edge },
     })),
-    [data, layout, selectedId],
+    [layout.edges],
   );
   return (
     <div data-map-layout="canvas" role="group" aria-label="System diagram" className="relative min-h-0 min-w-0 flex-1">
@@ -126,7 +162,7 @@ export function SystemMapCanvas({ data, selectedId, onSelect }: SystemMapCanvasP
       >
         <Background variant={BackgroundVariant.Dots} gap={20} bgColor="var(--background)" color={DOT} />
         <MapEdgeMarkers />
-        <MapControls subModules={subModules} onToggle={() => setSubModules((on) => !on)} panelOpen={panelOpen} fit={fit} />
+        <MapControls settled={layout.settled} subModules={subModules} onToggle={() => setSubModules((on) => !on)} panelOpen={panelOpen} fit={fit} />
         {!phone && <Panel position="bottom-right" className="pointer-events-none"><Legend /></Panel>}
       </ReactFlow>
     </div>
