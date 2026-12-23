@@ -1124,3 +1124,47 @@ test('a worker\'s visual_qa captures attach to the slice its dispatch builds (on
   await shoot({ role: 'worker', sessionId: 'w', dispatchId: 'd1' as never });
   expect(attached()).toEqual([{ path: 'qa/home-mobile-dark.png', note: 'Visual QA' }]);
 });
+
+/** `architecture_read`'s default answer to a Lead, for a stored view of roughly Relay's own size. */
+async function architectureSummaryOf(view: object) {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-arch-summary-'));
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  made.push({ remove: () => { conn.db.close(); rmSync(dir, { recursive: true, force: true }); } });
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const assembled = assembleLeadTools({
+    reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 1 }),
+    conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: () => true,
+    snapshots: () => ({ workflows: null, quota: null, config: null }), now: () => 1,
+    bridge: new HostBridge(() => undefined), projectId: 'p1', procedures: { answer: () => Promise.resolve(view as never) },
+    worktrees: { remove: () => Promise.resolve() },
+  });
+  const tools = new ToolServer(assembled.handlers);
+  const result = await tools.call(tools.grant({ role: 'lead', sessionId: 'lead', dispatchId: null }), 'architecture_read', {});
+  if (!result.ok) throw new Error(JSON.stringify(result));
+  return result.value as Record<string, unknown> & Record<'roles' | 'flows' | 'patterns' | 'findings' | 'history', unknown[]>;
+}
+
+test('a Relay-sized architecture summary keeps roles, flows, patterns and findings, and counts every finding', async () => {
+  const many = <T>(count: number, make: (i: number) => T): T[] => Array.from({ length: count }, (_, i) => make(i));
+  const words = (length: number): string => 'word '.repeat(length / 5);
+  const counts = { troubleCount: 1, watchCount: 2, tone: 'trouble', statusLabel: '1 trouble spot' };
+  const summary = await architectureSummaryOf({
+    truncated: false,
+    checking: { active: false, done: 4, total: 4, progressPct: 100, error: null, files: many(200, (i) => ({ path: `packages/engine/src/f${i}.ts` })), steps: many(4, () => ({ label: words(40) })) },
+    parts: many(10, (i) => ({ id: `packages/p${i}`, name: `Part ${i}`, path: `packages/p${i}`, fileCount: 90, totalLines: 9000, summary: words(120), ...counts })),
+    roles: many(10, (i) => ({ id: `role-${i}`, tierId: 'core', kind: 'internal', optional: false, name: `Role ${i}`, summary: words(160), paths: [`packages/p${i}`], partId: `packages/p${i}`, ...counts })),
+    flows: many(16, (i) => ({ id: `role-${i % 10}->role-0`, fromRoleId: `role-${i % 10}`, toRoleId: 'role-0', label: words(40), busy: false, dashed: false })),
+    links: many(30, (i) => ({ from: `packages/p${i % 10}`, to: 'packages/p0', count: 4, busy: false })),
+    patterns: many(16, (i) => ({ id: `pattern-${i}`, category: 'Adapter', patternKind: 'Adapter', title: `Pattern ${i}`, status: 'good', driftCount: 3, driftingFiles: many(3, (j) => `packages/engine/src/drift${j}.ts`) })),
+    findings: many(22, (i) => ({
+      key: `quality:fragile:${i}`, kind: 'fragile', label: 'Fragile', severity: i < 5 ? 'trouble' : 'watch', path: `packages/engine/src/some/file${i}.ts`,
+      partId: 'packages/p1', why: words(200), stats: '600 lines', source: 'architect', keptAsIs: i >= 20,
+    })),
+    history: many(30, (i) => ({ scannedAt: i, healthPct: 90 })),
+  });
+  expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThanOrEqual(15_500);
+  expect(summary).toMatchObject({ truncated: false, summaryTruncated: true, findingCounts: { total: 22, open: 20, trouble: 5, watch: 15, keptAsIs: 2 } });
+  expect([summary.roles, summary.flows, summary.patterns, summary.findings].map((list) => list.length)).toEqual([10, 16, 16, 20]);
+  expect(summary.checking).not.toHaveProperty('files');
+  expect(summary.checking).not.toHaveProperty('steps');
+});

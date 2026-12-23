@@ -524,6 +524,16 @@ test('history counts fused findings after review and rescan, using each windowâ€
   const reviewed = await service.analyze(30);
   expect(reviewed.findings).toMatchObject([{ kind: 'wrong_place', quoteLine: 1, costToOwner: 'Rules change in two places.', status: 'open' }]);
   expect(reviewed.history.at(-1)?.findingCount).toBe(1);
+  // The open AI finding shows on its part and in the totals, until it is kept as-is.
+  const web = (view: typeof reviewed) => view.parts.find((part) => part.id === 'packages/web');
+  expect(web(reviewed)).toMatchObject({ troubleCount: 0, watchCount: 1, tone: 'watch', statusLabel: '1 worth a look' });
+  expect(reviewed).toMatchObject({ troubleCount: 0, watchCount: 1 });
+  expect(reviewed.healthPct).toBeLessThan(100);
+  expect(reviewed.healthPct + reviewed.watchPct + reviewed.troublePct).toBe(100);
+  const kept = await service.keepAsIs({ windowDays: 30, findingKey: reviewed.findings[0]!.key, keptAsIs: true });
+  expect(web(kept)).toMatchObject({ watchCount: 0, tone: 'calm' });
+  expect(kept).toMatchObject({ healthPct: 100, watchPct: 0, watchCount: 0 });
+  await service.keepAsIs({ windowDays: 30, findingKey: reviewed.findings[0]!.key, keptAsIs: false });
   const week = await service.get(7);
   expect(week.findings).toHaveLength(2);
   expect(week.history.at(-1)?.findingCount).toBe(2);

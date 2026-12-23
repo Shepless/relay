@@ -270,15 +270,31 @@ function reminderTools(reminders: LeadAssemblyPlaces['reminders']): ToolParts {
 
 const MAX_ARCH_SUMMARY_BYTES = 15_500;
 
-function compactArchitectureSummary(view: RpcOutput<'architecture.get'>) {
-  const base = {
+type ArchitectureView = RpcOutput<'architecture.get'>;
+
+const fitsSummary = (summary: object): boolean => Buffer.byteLength(JSON.stringify(summary)) <= MAX_ARCH_SUMMARY_BYTES;
+const clip = (value: string, max: number): string => (value.length <= max ? value : `${value.slice(0, max - 1)}…`);
+
+function findingCountsOf(findings: ArchitectureView['findings']) {
+  const open = findings.filter((f) => !f.keptAsIs && f.status !== 'may_be_fixed');
+  return {
+    total: findings.length, open: open.length,
+    trouble: open.filter((f) => f.severity === 'trouble').length, watch: open.filter((f) => f.severity === 'watch').length,
+    keptAsIs: findings.filter((f) => f.keptAsIs).length,
+  };
+}
+
+function baseArchitectureSummary(view: ArchitectureView) {
+  const { active, done, total, progressPct, depth, runner, model, effort, error } = view.checking;
+  return {
     enabled: view.enabled, autoRefresh: view.autoRefresh, lastAutoRefreshAt: view.lastAutoRefreshAt, hasSnapshot: view.hasSnapshot, commitSha: view.commitSha, reviewCommitId: view.reviewCommitId,
     historyUnavailable: view.historyUnavailable, hasBuildHistory: view.hasBuildHistory ?? false, truncated: view.truncated,
     windowDays: view.windowDays, scannedAt: view.scannedAt, fileCount: view.fileCount,
     healthPct: view.healthPct, watchPct: view.watchPct, troublePct: view.troublePct,
     troubleCount: view.troubleCount, watchCount: view.watchCount, cycleCount: view.cycleCount,
     outdatedDocCount: view.outdatedDocCount, changedFiles: view.changedFiles, changedFilesSinceReview: view.changedFilesSinceReview,
-    systemSummary: view.systemSummary, review: view.review, patternSummary: view.patternSummary, checking: view.checking,
+    systemSummary: view.systemSummary, review: view.review, patternSummary: view.patternSummary, findingCounts: findingCountsOf(view.findings),
+    checking: { active, done, total, progressPct, depth, runner, model, effort, error: error && clip(error, 512) },
     parts: view.parts.map(({ id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }) => (
       { id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }
     )),
@@ -288,35 +304,46 @@ function compactArchitectureSummary(view: RpcOutput<'architecture.get'>) {
       { id, tierId, kind, optional, name, summary, paths: paths.slice(0, 2), troubleCount, watchCount, tone, statusLabel, partId }
     )),
     flows: (view.flows ?? []).slice(0, 20),
-    patterns: (view.patterns ?? []).slice(0, 12).map((p) => ({
+    patterns: (view.patterns ?? []).slice(0, 16).map((p) => ({
       id: p.id, category: p.category, patternKind: p.patternKind, title: p.title, status: p.status, driftCount: p.driftCount, driftingFiles: p.driftingFiles.slice(0, 3),
     })),
-    findings: view.findings.filter((f) => !f.keptAsIs).slice(0, 15).map(({ key, kind, label, severity, path, partId, why, stats, source }) => (
-      { key, kind, label, severity, path, partId, why, stats, source }
+    findings: view.findings.filter((f) => !f.keptAsIs && Buffer.byteLength(f.key) < MAX_ARCH_SUMMARY_BYTES).slice(0, 20)
+      .map(({ key, kind, label, severity, path, partId, why, stats, source }) => (
+        { key, kind, label, severity, path, partId, why, stats, source }
+      )),
+    history: view.history.slice(-5),
+  };
+}
+
+/** Same entries, fewer words: what an agent can look up with `detail: "full"` goes first. */
+function leanArchitectureSummary(base: ReturnType<typeof baseArchitectureSummary>) {
+  return {
+    ...base, summaryTruncated: true, history: [], links: [],
+    parts: base.parts.slice(0, 40).map(({ id, name, fileCount, troubleCount, watchCount, tone }) => ({ id, name, fileCount, troubleCount, watchCount, tone })),
+    roles: base.roles.slice(0, 20).map(({ id, tierId, name, summary, paths, troubleCount, watchCount, partId }) => (
+      { id, tierId, name, summary: clip(summary, 80), paths: paths.slice(0, 1), troubleCount, watchCount, partId }
     )),
-    history: view.history.slice(-12),
+    flows: base.flows.map(({ fromRoleId, toRoleId, label }) => ({ fromRoleId, toRoleId, label: clip(label, 60) })),
+    patterns: base.patterns.map(({ id, patternKind, title, status, driftCount }) => ({ id, patternKind, title, status, driftCount })),
+    findings: base.findings.map(({ key, kind, severity, path, why }) => ({ key, kind, severity, path, why: clip(why, 100) })),
   };
-  if (Buffer.byteLength(JSON.stringify(base)) <= MAX_ARCH_SUMMARY_BYTES) return base;
-  const trimmed = {
-    ...base, truncated: true,
-    parts: base.parts.slice(0, 40),
-    roles: base.roles.slice(0, 20),
-    links: base.links.slice(0, 10),
-    flows: base.flows.slice(0, 10),
-    findings: base.findings.filter((finding) => Buffer.byteLength(finding.key) < MAX_ARCH_SUMMARY_BYTES).slice(0, 10),
-  };
-  if (Buffer.byteLength(JSON.stringify(trimmed)) <= MAX_ARCH_SUMMARY_BYTES) return trimmed;
-  for (const limit of [16, 8, 4, 1]) {
+}
+
+function compactArchitectureSummary(view: ArchitectureView) {
+  const base = baseArchitectureSummary(view);
+  if (fitsSummary(base)) return base;
+  const lean = leanArchitectureSummary(base);
+  if (fitsSummary(lean)) return lean;
+  for (const limit of [16, 10, 8, 4, 1]) {
     const summary = {
-      ...trimmed, parts: trimmed.parts.slice(0, limit), roles: [], links: [], flows: [],
-      patterns: trimmed.patterns.slice(0, Math.min(6, limit)), findings: trimmed.findings.slice(0, Math.min(6, limit)),
-      history: trimmed.history.slice(-limit), checking: { ...trimmed.checking, files: [] },
+      ...lean, parts: lean.parts.slice(0, limit), roles: lean.roles.slice(0, limit), flows: lean.flows.slice(0, limit),
+      patterns: lean.patterns.slice(0, limit), findings: lean.findings.slice(0, limit),
     };
-    if (Buffer.byteLength(JSON.stringify(summary)) <= MAX_ARCH_SUMMARY_BYTES) return summary;
+    if (fitsSummary(summary)) return summary;
   }
   return {
-    enabled: view.enabled, hasSnapshot: view.hasSnapshot, truncated: true, windowDays: view.windowDays,
-    fileCount: view.fileCount, troubleCount: view.troubleCount, watchCount: view.watchCount,
+    enabled: view.enabled, hasSnapshot: view.hasSnapshot, truncated: view.truncated, summaryTruncated: true, windowDays: view.windowDays,
+    fileCount: view.fileCount, troubleCount: view.troubleCount, watchCount: view.watchCount, findingCounts: base.findingCounts,
     cycleCount: view.cycleCount, outdatedDocCount: view.outdatedDocCount, checking: { active: view.checking.active },
     parts: [], roles: [], links: [], flows: [], patterns: [], findings: [],
   };

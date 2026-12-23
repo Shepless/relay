@@ -488,11 +488,50 @@ function roleCovers(role: StoredBlueprintRole, part: PartInput | undefined, part
   ));
 }
 
+/** A finding that still counts against health: not kept as-is, not possibly fixed, and more than a note. */
+const countsAgainstHealth = (f: ViewFinding): boolean => !f.keptAsIs && f.status !== 'may_be_fixed' && f.severity !== 'info';
+
+type HealthTotals = Pick<ArchitectureScanSnapshot, 'troubleCount' | 'watchCount' | 'healthPct' | 'watchPct' | 'troublePct'>;
+
+/** Rounded share of the files, never 0 while something is affected. */
+const sharePct = (affected: number, total: number): number =>
+  affected === 0 ? 0 : Math.min(100, Math.max(1, Math.round((affected / Math.max(1, total)) * 100)));
+
+/** Adds the open AI findings to the scan's counts, for the whole repo and each part; scan facts are already counted by the scan. */
+export function foldAiFindings(
+  stored: HealthTotals & Pick<ArchitectureScanSnapshot, 'files'>, parts: RpcOutput<'architecture.get'>['parts'], findings: readonly ViewFinding[],
+): HealthTotals & { parts: RpcOutput<'architecture.get'>['parts'] } {
+  const open = findings.filter((f) => f.source === 'architect' && countsAgainstHealth(f));
+  const { troubleCount, watchCount, healthPct, watchPct, troublePct } = stored;
+  if (open.length === 0) return { parts, troubleCount, watchCount, healthPct, watchPct, troublePct };
+  const count = (list: readonly ViewFinding[], severity: ViewFinding['severity']) => list.filter((f) => f.severity === severity).length;
+  const troubled = new Set(open.filter((f) => f.severity === 'trouble').map((f) => f.path));
+  // A file is counted once, under its worst signal.
+  const watched = new Set([
+    ...stored.files.filter((f) => f.tone === 'watch').map((f) => f.path),
+    ...open.filter((f) => f.severity === 'watch').map((f) => f.path),
+  ].filter((path) => !troubled.has(path)));
+  const troubleShare = sharePct(troubled.size, stored.files.length);
+  const watchShare = Math.min(100 - troubleShare, sharePct(watched.size, stored.files.length));
+  return {
+    troubleCount: troubleCount + count(open, 'trouble'), watchCount: watchCount + count(open, 'watch'),
+    troublePct: troubleShare, watchPct: watchShare, healthPct: 100 - troubleShare - watchShare,
+    parts: parts.map((part) => {
+      const own = open.filter((f) => f.partId === part.id);
+      if (own.length === 0) return part;
+      const trouble = part.troubleCount + count(own, 'trouble');
+      const watch = part.watchCount + count(own, 'watch');
+      return {
+        ...part, troubleCount: trouble, watchCount: watch,
+        tone: trouble > 0 ? 'trouble' as const : 'watch' as const, statusLabel: statusLabelFor(trouble, watch, false, 'internal'),
+      };
+    }),
+  };
+}
+
 function roleHealth(role: StoredBlueprintRole, part: PartInput | undefined, covers: (file: string) => boolean, findings: readonly ViewFinding[]) {
   const wholePart = part && (role.paths.length === 0 || role.paths.includes(part.path)) ? part : undefined;
-  const matching = findings.filter((f) => !f.keptAsIs && f.status !== 'may_be_fixed' && f.severity !== 'info' && (
-    (wholePart && f.partId === wholePart.id) || covers(f.path)
-  ));
+  const matching = findings.filter((f) => countsAgainstHealth(f) && ((wholePart && f.partId === wholePart.id) || covers(f.path)));
   const troubleCount = matching.filter((f) => f.severity === 'trouble').length;
   const watchCount = matching.filter((f) => f.severity === 'watch').length;
   const tone: ArchitectureRole['tone'] = troubleCount > 0 ? 'trouble' : watchCount > 0 ? 'watch' : 'calm';

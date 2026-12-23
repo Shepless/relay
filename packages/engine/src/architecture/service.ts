@@ -16,7 +16,7 @@ import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
-  fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
+  foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import { mergeDeepReplies, planDeepPasses, unjudgedResults, type QualityPass } from './deep-review';
 import {
@@ -235,14 +235,13 @@ function buildView(
   changedPathsSinceReview: readonly string[], history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings,
 ): ArchitectureView {
   const review = stored.review ?? null;
-  const parts = compactPartsView(stored.parts, stored.files, review, stored.folders);
   const findings = fuseFindings(stored.findings, review?.semanticFindings ?? [], stored.files, suppressions, review?.findings ?? {});
   const blueprint = resolveBlueprintView(stored, review, findings);
+  const { parts, ...health } = foldAiFindings(stored, compactPartsView(stored.parts, stored.files, review, stored.folders), findings);
   return boundViewSize({
     ...settings, hasSnapshot: true, commitSha: stored.commitSha, reviewCommitId: review?.reviewCommitId ?? null,
     historyUnavailable: stored.historyUnavailable, hasBuildHistory: stored.hasBuildHistory ?? stored.files.some((f) => f.failedBuilds > 0), truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
-    fileCount: stored.fileCount, healthPct: stored.healthPct, watchPct: stored.watchPct, troublePct: stored.troublePct,
-    troubleCount: stored.troubleCount, watchCount: stored.watchCount, cycleCount: stored.cycleCount, cycles: stored.cycles,
+    fileCount: stored.fileCount, ...health, cycleCount: stored.cycleCount, cycles: stored.cycles,
     outdatedDocCount: stored.outdatedDocCount, outdatedDocs: stored.outdatedDocs, changedFiles: stored.changedFiles,
     changedFilesSinceReview: changedPathsSinceReview.length, changedPathsSinceReview: [...changedPathsSinceReview],
     systemSummary: review?.systemSummary || null,

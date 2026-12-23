@@ -160,6 +160,12 @@ test('the prompt carries the systemic reliability and security checklist', () =>
   }
 });
 
+test('the prompt keeps "trouble" for high-impact defects', () => {
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [] });
+  expect(prompt).toContain('reserve "trouble" for high-impact defects: security or auth bypasses, data loss');
+  expect(prompt).toMatch(/Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts/);
+});
+
 test('a deep audit plans a bounded set of part passes, biggest first', () => {
   const parts = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, name: `Part ${i}`, path: `p${i}` }));
   const files = parts.map((part, i) => ({ partId: part.id, path: `${part.id}/a.ts`, lines: i + 1 }));
