@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LAUNCHER_GRID, LauncherCard, LauncherCardSkeleton, LauncherColumn, LinkButton } from '../components/preview/LauncherCard';
+import { isLive, type Status } from '../components/preview/preview-state';
 import { Button, IconButton } from '../components/relay/Button';
 import { Callout } from '../components/relay/Extras';
 import { EmptyState } from '../components/relay/Panel';
@@ -15,38 +16,62 @@ const PROJECTS_VIEW = { name: 'projects' } as const;
 type Action = 'start' | 'stop';
 type Project = ViewValue<'projects'>['projects'][number];
 
-interface Failure {
+interface ControlRequest {
   readonly projectId: string;
   readonly title: string;
   readonly action: Action;
+  /** The run shown when the owner asked, so a newer one is told apart from it. */
+  readonly startedAt: number | null;
+}
+
+interface Failure extends ControlRequest {
   readonly message: string;
 }
 
-/** Start and Stop over every project: what is in flight, and the last refusal. Only a card's latest action reports. */
+/** Whether `status` still shows the run a finished Stop ended: the preview view follows the answer, so it can lag behind it. */
+const showsStoppedRun = (status: Status, stopped: ControlRequest): boolean =>
+  isLive(status.state) && (status.startedAt == null || status.startedAt === stopped.startedAt);
+
+/** The map without `key`; the same map when it has none, so nothing re-renders. */
+function without<V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> {
+  return map.has(key) ? new Map([...map].filter(([each]) => each !== key)) : map;
+}
+
+/**
+ * Start and Stop over every project: what is in flight, the stops done whose card has yet to show it, and the last
+ * refusal. Only a card's latest action reports.
+ */
 function useLauncherControl() {
   const socket = useTransport();
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const [stopped, setStopped] = useState<ReadonlyMap<string, ControlRequest>>(new Map());
   const [failure, setFailure] = useState<Failure | null>(null);
   const latest = useRef(new Map<string, number>());
   const control = useCallback(
-    (projectId: string, title: string, action: Action) => {
+    (request: ControlRequest) => {
+      const { projectId, action } = request;
       const key = `${projectId}:${action}`;
       const turn = (latest.current.get(projectId) ?? 0) + 1;
       latest.current.set(projectId, turn);
       setPending((now) => new Set(now).add(key));
+      setStopped((now) => without(now, projectId));
       setFailure((now) => (now?.projectId === projectId ? null : now));
       socket
         .call('preview.control', { action }, projectId)
+        .then(() => {
+          if (action === 'stop' && latest.current.get(projectId) === turn) setStopped((now) => new Map(now).set(projectId, request));
+        })
         .catch((error: unknown) => {
           // a start the owner has since stopped is no longer news
-          if (latest.current.get(projectId) === turn) setFailure({ projectId, title, action, message: messageOf(error) });
+          if (latest.current.get(projectId) === turn) setFailure({ ...request, message: messageOf(error) });
         })
         .finally(() => setPending((now) => new Set([...now].filter((each) => each !== key))));
     },
     [socket],
   );
   const dismiss = useCallback(() => setFailure(null), []);
-  return { pending, failure, control, dismiss };
+  const settle = useCallback((projectId: string) => setStopped((now) => without(now, projectId)), []);
+  return { pending, stopped, failure, control, dismiss, settle };
 }
 
 type OnRunning = (projectId: string, running: boolean) => void;
@@ -56,12 +81,15 @@ interface CardProps {
   readonly offline: boolean;
   readonly starting: boolean;
   readonly stopping: boolean;
-  readonly control: (projectId: string, title: string, action: Action) => void;
+  /** The Stop that was done but may not show in the preview view yet. */
+  readonly stopped: ControlRequest | undefined;
+  readonly control: (request: ControlRequest) => void;
+  readonly onSettled: (projectId: string) => void;
   readonly onRunning: OnRunning;
 }
 
 /** Follows one project's `preview` view, which the server serves itself: no engine wakes for it. */
-function ProjectCard({ project, control, onRunning, ...card }: CardProps) {
+function ProjectCard({ project, stopping, stopped, control, onSettled, onRunning, ...card }: CardProps) {
   const { projectId, iconUrl, summary } = project;
   const ref = { name: 'preview', projectId } as const;
   const view = useView(ref);
@@ -69,6 +97,10 @@ function ProjectCard({ project, control, onRunning, ...card }: CardProps) {
   const status = useLastReady(view);
   const title = summary.title || projectId;
   const running = status?.state === 'running';
+  const settling = stopped !== undefined && status !== null && showsStoppedRun(status, stopped);
+  useEffect(() => {
+    if (stopped !== undefined && !settling) onSettled(projectId);
+  }, [onSettled, projectId, settling, stopped]);
   useEffect(() => {
     onRunning(projectId, running);
     return () => onRunning(projectId, false);
@@ -77,13 +109,14 @@ function ProjectCard({ project, control, onRunning, ...card }: CardProps) {
     <li className="min-w-0">
       <LauncherCard
         {...card}
+        stopping={stopping || settling}
         projectId={projectId}
         title={title}
         iconUrl={iconUrl}
         status={status}
         error={view.status === 'error' ? view.message : null}
         onRetry={retry}
-        onControl={(action) => control(projectId, title, action)}
+        onControl={(action) => control({ projectId, title, action, startedAt: status?.startedAt ?? null })}
       />
     </li>
   );
@@ -139,12 +172,14 @@ function LauncherHeader({ relayHref, offline, running, total }: LauncherHeaderPr
 interface FailureAlertProps {
   readonly failure: Failure;
   readonly offline: boolean;
-  readonly onRetry: (projectId: string, title: string, action: Action) => void;
+  readonly onRetry: (request: ControlRequest) => void;
   readonly onDismiss: () => void;
 }
 
 /** A refused Start or Stop, kept in view while scrolling so it is seen from the last card on a phone. */
-function FailureAlert({ failure: { projectId, title, action, message }, offline, onRetry, onDismiss }: FailureAlertProps) {
+function FailureAlert({ failure, offline, onRetry, onDismiss }: FailureAlertProps) {
+  const { message, ...request } = failure;
+  const { title, action } = request;
   return (
     <div role="alert" className="sticky top-3 z-10 mb-4">
       <Callout
@@ -154,7 +189,7 @@ function FailureAlert({ failure: { projectId, title, action, message }, offline,
         description={message}
         actions={
           <>
-            <Button icon="rotate-cw" disabled={offline} aria-label={`Try again: ${action} ${title}`} onClick={() => onRetry(projectId, title, action)}>Try again</Button>
+            <Button icon="rotate-cw" disabled={offline} aria-label={`Try again: ${action} ${title}`} onClick={() => onRetry(request)}>Try again</Button>
             <IconButton icon="x" label="Dismiss" onClick={onDismiss} />
           </>
         }
@@ -174,7 +209,7 @@ export function PreviewLauncher({ relayHref, offline }: PreviewLauncherProps) {
   const view = useView(PROJECTS_VIEW);
   const retry = useRetryView(PROJECTS_VIEW);
   const projects = useLastReady(view)?.projects ?? null;
-  const { pending, failure, control, dismiss } = useLauncherControl();
+  const { pending, stopped, failure, control, dismiss, settle } = useLauncherControl();
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set());
   const onRunning = useCallback<OnRunning>((projectId, isRunning) => {
     setRunning((current) => {
@@ -212,7 +247,9 @@ export function PreviewLauncher({ relayHref, offline }: PreviewLauncherProps) {
                   offline={offline}
                   starting={pending.has(`${project.projectId}:start`)}
                   stopping={pending.has(`${project.projectId}:stop`)}
+                  stopped={stopped.get(project.projectId)}
                   control={control}
+                  onSettled={settle}
                   onRunning={onRunning}
                 />
               ))}

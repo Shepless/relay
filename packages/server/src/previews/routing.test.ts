@@ -185,9 +185,12 @@ test('the public address of a preview is known while stopped, and Relay’s own 
   manager.configure('p-b', { kind: 'external', integrationKey: 'docker-registry', url: 'https://staging.example.org/' });
   expect(await manager.status('p-b')).toMatchObject({ publicUrl: 'https://staging.example.org/' });
 
-  expect(manager.hostNames()).toEqual({ previewDomain: 'example.test', relayHost: 'example.test' });
-  // the launcher's own host is not Relay's main one
+  expect(manager.hostNames()).toEqual({ previewDomain: 'example.test' });
+  // the launcher's own host is not Relay's main one, and no other has been seen yet
   await visit(url, '/', 'preview.example.test');
+  expect(manager.hostNames()).toEqual({ previewDomain: 'example.test' });
+  // the bare domain counts only once Relay was reached there, and a sibling host is preferred to it
+  await visit(url, '/', 'example.test');
   expect(manager.hostNames().relayHost).toBe('example.test');
   await visit(url, '/', 'relay.example.test');
   expect(manager.hostNames().relayHost).toBe('relay.example.test');

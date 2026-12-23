@@ -145,12 +145,15 @@ export class PreviewManager {
    * Relay's own page is always loaded, and so noted, before it frames a preview.
    */
   private readonly relayHosts = new Set<string>();
+  /** Whether a request reached Relay at the bare domain: `relayHosts` holds that name from the start, which is no proof Relay is served there. */
+  private servedAtDomain = false;
   private readonly annotations: AnnotateLimiter;
 
   /** Previews are served under `domain` (null: none); hosts noted under the old domain are forgotten. */
   private applyDomain(domain: string | null): void {
     this.hostSuffix = domain === null ? null : `.${domain.toLowerCase()}`;
     this.relayHosts.clear();
+    this.servedAtDomain = false;
     if (domain !== null) this.relayHosts.add(domain.toLowerCase());
   }
 
@@ -218,12 +221,12 @@ export class PreviewManager {
     return this.addressOf(adapter, projectId, reported);
   }
 
-  /** The preview domain, and the hostname Relay itself is reached at under it (a sibling such as `relay.<domain>` once seen, else the domain). */
+  /** The preview domain, and the hostname Relay itself was seen served at: a sibling such as `relay.<domain>`, else the domain. Left out until a request shows one. */
   hostNames(): { previewDomain?: string; relayHost?: string } {
     const domain = this.network.previewDomain?.toLowerCase();
     if (domain === undefined) return {};
-    const relayHost = [...this.relayHosts].find((host) => host !== domain && host !== `preview.${domain}`) ?? domain;
-    return { previewDomain: domain, relayHost };
+    const relayHost = [...this.relayHosts].find((host) => host !== domain && host !== `preview.${domain}`) ?? (this.servedAtDomain ? domain : undefined);
+    return { previewDomain: domain, ...(relayHost === undefined ? {} : { relayHost }) };
   }
 
   /** The Preview Browser's state, only for a web preview the proxy serves (the one a browser can open) on a host given one. */
@@ -866,14 +869,18 @@ export class PreviewManager {
 
   /** Notes `host` as one Relay's own pages are served at when it is the domain or one label under it, never a preview's. */
   private noteRelayHost(host: string | undefined): void {
-    if (this.hostSuffix === null || host === undefined || this.relayHosts.size >= MAX_RELAY_HOSTS) return;
+    if (this.hostSuffix === null || host === undefined) return;
     const name = host.toLowerCase().replace(/:\d+$/, '');
-    if (!name.endsWith(this.hostSuffix)) return;
-    const label = name.slice(0, -this.hostSuffix.length);
-    if (label.startsWith(HOST_PREFIX) || !DNS_LABEL.test(label) || this.relayHosts.has(name)) return;
     const before = this.hostNames().relayHost;
-    this.relayHosts.add(name);
+    if (`.${name}` === this.hostSuffix) this.servedAtDomain = true;
+    else if (this.isSiblingHost(name, this.hostSuffix) && this.relayHosts.size < MAX_RELAY_HOSTS) this.relayHosts.add(name);
     if (this.hostNames().relayHost !== before) this.options.onHostsChanged?.();
+  }
+
+  /** Whether `name` is one label under the domain that is not a preview's. */
+  private isSiblingHost(name: string, suffix: string): boolean {
+    const label = name.slice(0, -suffix.length);
+    return name.endsWith(suffix) && !label.startsWith(HOST_PREFIX) && DNS_LABEL.test(label);
   }
 
   /** Every registered project's slug label, by project ID. */

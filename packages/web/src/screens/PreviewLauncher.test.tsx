@@ -110,6 +110,36 @@ test('Start and Stop call preview.control for the project, show as pending, and 
   act(() => app.root.unmount());
 });
 
+test('a finished Stop reads Stopping… until the preview view shows it, while a refused one or a newer run is live at once', async () => {
+  const app = renderLauncher();
+  app.projects('up');
+  app.show('up', status('running', 'web-process', { startedAt: 1 }));
+  const stop = async (reply: object) => {
+    act(() => button('Stop up').click());
+    await act(async () => app.say({ callId: app.controls().at(-1)?.callId, ...reply }));
+  };
+  const done = { type: 'rpc.answer', answer: { name: 'preview.control', output: { ok: true } } };
+
+  await stop({ type: 'rpc.error', error: { code: 'failed', message: 'busy' } });
+  expect(button('Stop up').disabled).toBe(false);
+
+  await stop(done);
+  expect(card('up').textContent).toContain('Stopping…');
+  expect(button('Open up preview').disabled).toBe(true);
+  app.show('up', status('stopped'));
+  expect(card('up').textContent).toContain('Stopped');
+  expect(button('Start up').disabled).toBe(false);
+  // later runs, started from anywhere, are not taken for the stopped one
+  app.show('up', status('starting'));
+  expect(card('up').textContent).toContain('Starting…');
+
+  app.show('up', status('running', 'web-process', { startedAt: 2 }));
+  await stop(done);
+  app.show('up', status('running', 'web-process', { startedAt: 3 }));
+  expect(button('Stop up').disabled).toBe(false);
+  act(() => app.root.unmount());
+});
+
 test('while offline the last known status is kept and every control is off', () => {
   const app = renderLauncher(true);
   app.projects('up');
