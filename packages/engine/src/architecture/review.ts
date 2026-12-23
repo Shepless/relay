@@ -229,9 +229,9 @@ export function extractJsonObject(raw: string, accepts: Accepts = () => true): J
   return scanForObject(raw, accepts);
 }
 
-/** Whether an object is a map-note reply; `{}` still counts, as an empty one. */
+/** Whether an object is a map-note reply. An empty one never is: `{}` turns up in any quoted code. */
 const isReviewReply: Accepts = (json) =>
-  typeof json.systemSummary === 'string' || isJsonObject(json.parts) || isJsonObject(json.findings) || Object.keys(json).length === 0;
+  typeof json.systemSummary === 'string' || isJsonObject(json.parts) || isJsonObject(json.findings);
 
 function parsePartReviews(raw: unknown, validPartIds: ReadonlySet<string>): Record<string, ArchitecturePartReview> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -257,7 +257,7 @@ function parseFindingReasons(raw: unknown, validFindingKeys: ReadonlySet<string>
   return result;
 }
 
-/** Parses and sanitizes the AI review JSON output; returns null only when no valid JSON object is present. */
+/** Parses and sanitizes the AI review JSON output; returns null when no map-note reply is present. */
 export function parseReviewResponse(
   raw: string,
   validPartIds: ReadonlySet<string>,

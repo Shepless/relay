@@ -481,6 +481,44 @@ test('a failed audit pass keeps its own part\'s earlier findings, saves the othe
   expect(await statuses()).toEqual([[LOGIN, 'open']]);
 });
 
+test('a resumed audit joins approaches with those the finished pass saved, and keeps the ones not repeated', async () => {
+  let webReply: string | null = null;
+  const approach = (id: string, status: string, files: string[]) => ({ id, title: id, status, files });
+  const { service } = await reviewedProject(async (prompt) => {
+    if (!prompt.includes('(packages/web)')) {
+      return JSON.stringify({ findings: [], approaches: [approach('data-access', 'rethink', [LOGIN]), approach('shared', 'good', [LOGIN, HOME])] });
+    }
+    if (webReply === null) throw new Error('Architecture review timed out');
+    return webReply;
+  });
+  await service.setAutoRefresh(false);
+  expect((await service.analyze(undefined, 'deep')).checking.error).toContain('1 of 2 audit passes failed');
+
+  webReply = JSON.stringify({ findings: [], approaches: [approach('data-access', 'good', [HOME])] });
+  const { checking, patterns } = await service.analyze(undefined, 'deep');
+  expect(checking.error).toBeNull();
+  expect(patterns).toHaveLength(2);
+  expect(patterns).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'data-access', status: 'rethink', files: [LOGIN, HOME] }),
+    expect.objectContaining({ id: 'shared', files: [LOGIN, HOME] }),
+  ]));
+});
+
+test('a merge after a partly failed audit makes the next one ask every part again', async () => {
+  let webFails = true;
+  const { service, prompts, merge } = await reviewedProject(async (prompt) => {
+    if (webFails && prompt.includes('(packages/web)')) throw new Error('Architecture review timed out');
+    return NO_QUALITY;
+  });
+  await service.setAutoRefresh(false);
+  await service.analyze(undefined, 'deep');
+  webFails = false;
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
+  const asked = prompts.length;
+  expect((await service.analyze(undefined, 'deep')).checking.error).toBeNull();
+  expect(prompts.slice(asked).map((prompt) => prompt.includes('(packages/web)')).sort()).toEqual([false, true]);
+});
+
 test('a Deep audit asked for during a Fast review is refused, not answered with the Fast result', async () => {
   let release!: (reply: string) => void;
   const held = new Promise<string>((resolve) => { release = resolve; });

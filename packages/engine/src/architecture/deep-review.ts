@@ -103,6 +103,28 @@ function joinPatterns(first: ArchitecturePattern, next: ArchitecturePattern): Ar
   };
 }
 
+/** Approaches saved from a finished pass are that pass's answer, so a resumed audit joins them with the new ones as a full
+ *  run would, and keeps those not repeated. Joined ones come first, so the ceiling never cuts off a saved answer. */
+export function joinSavedApproaches<Q extends { readonly patterns: readonly ArchitecturePattern[] }>(
+  review: ArchitectureReviewData | null, done: readonly QualityPass[], kept: KeptResults, quality: Q,
+): { kept: KeptResults; quality: Q } {
+  const doneFiles = new Set(done.flatMap(({ focus }) => focus?.files ?? []));
+  const saved = (review?.patterns ?? []).filter((pattern) => drawsOn(pattern, doneFiles));
+  const savedIds = new Set(saved.map((pattern) => pattern.id));
+  const found = new Map(quality.patterns.map((pattern) => [pattern.id, pattern]));
+  const joined = saved.flatMap((pattern) => {
+    const next = found.get(pattern.id);
+    return next ? [joinPatterns(pattern, next)] : [];
+  });
+  return {
+    kept: {
+      ...kept,
+      keptPatterns: [...saved.filter(({ id }) => !found.has(id)), ...kept.keptPatterns.filter(({ id }) => !savedIds.has(id))],
+    },
+    quality: { ...quality, patterns: [...joined, ...quality.patterns.filter(({ id }) => !savedIds.has(id))] },
+  };
+}
+
 /** One reply from all the passes. Duplicate findings are left to the verifier, which merges overlapping quotes. */
 export function mergeDeepReplies(replies: readonly QualityReviewReply[]): QualityReviewReply {
   const approaches = new Map<string, ArchitecturePattern>();

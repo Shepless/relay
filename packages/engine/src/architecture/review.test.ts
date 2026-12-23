@@ -27,6 +27,10 @@ test('each parser picks its own reply over inner objects and unrelated blocks', 
   const map = { systemSummary: 'Shows pages.', roles: [] };
   expect(parseBlueprintResponse(JSON.stringify(map) + unrelated, new Set(), new Set(), inventory)).toMatchObject({ systemSummary: 'Shows pages.' });
   expect(parseReviewResponse(JSON.stringify(map) + unrelated, new Set(), new Set())).toMatchObject({ systemSummary: 'Shows pages.' });
+  // An empty object in quoted code is not an empty reply.
+  const quoted = `\`\`\`json\n${JSON.stringify(map)}\n\`\`\`\n\`\`\`ts\nconst a = {};\n\`\`\``;
+  expect(parseBlueprintResponse(quoted, new Set(), new Set(), inventory)).toMatchObject({ systemSummary: 'Shows pages.' });
+  expect(parseReviewResponse(quoted, new Set(), new Set())).toMatchObject({ systemSummary: 'Shows pages.' });
   // A cut-off reply holds only inner objects, none of which is the reply.
   expect(parseQualityReviewResponse('{"findings":[{"why":"a"}],"approaches":[', inventory)).toBeNull();
 });

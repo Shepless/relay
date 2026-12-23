@@ -369,8 +369,9 @@ function parseFlows(raw: unknown): ArchitectureFlow[] {
 
 /** Parses and sanitizes the Architect JSON response, dropping any cited paths absent from the real repo inventory. */
 export function parseBlueprintResponse(raw: string, validPartIds: ReadonlySet<string>, validFindingKeys: ReadonlySet<string>, inventory: RepoInventory): ParsedBlueprintResponse | null {
-  // `{}` is let through so it reads as an incomplete blueprint, not as unreadable.
-  const json = extractJsonObject(raw, (reply) => Array.isArray(reply.roles) || typeof reply.systemSummary === 'string' || Object.keys(reply).length === 0);
+  // Only a reply that is nothing but `{}` reads as an incomplete blueprint; one beside other text is not the reply.
+  const json = raw.trim() === '{}' ? {}
+    : extractJsonObject(raw, (reply) => Array.isArray(reply.roles) || typeof reply.systemSummary === 'string');
   if (!json) return null;
   // Read the notes from the object chosen here, never from another one in the reply.
   const legacy = parseReviewResponse(JSON.stringify(json), validPartIds, validFindingKeys) ?? { systemSummary: '', parts: {}, findings: {} };

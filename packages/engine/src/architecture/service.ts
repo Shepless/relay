@@ -18,7 +18,7 @@ import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
   foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
-import { mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, type QualityPass } from './deep-review';
+import { joinSavedApproaches, mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, type QualityPass } from './deep-review';
 import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
 } from './freshness';
@@ -597,10 +597,11 @@ export class ArchitectureService {
       ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
       : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings);
     signal.throwIfAborted();
-    const kept = depth === 'deep' ? unjudgedResults(stored, priorReview, pending, failed) : scope;
+    const merged = depth === 'deep'
+      ? joinSavedApproaches(priorReview, done, unjudgedResults(stored, priorReview, pending, failed), quality) : { kept: scope, quality };
     const answered = [...done, ...pending.filter((pass) => !failed.includes(pass))];
     return {
-      quality: kept ? mergeScopedQuality(kept, quality) : quality, model, incomplete,
+      quality: merged.kept ? mergeScopedQuality(merged.kept, merged.quality) : merged.quality, model, incomplete,
       completedPasses: incomplete === null ? undefined : checkpointOf(stored.commitSha, answered),
       // Only counts survive a run, so a file read by both runs counts twice until the ceiling.
       earlierFilesRead: done.length > 0 ? priorReview?.filesRead : undefined,
