@@ -1,24 +1,53 @@
-// The Deep audit's plan and merge: one bounded quality pass per major part, then one reply for the quote verifier.
+// The Deep audit's plan and merge: one bounded quality pass per major part, one across the seams between them, then one
+// reply for the quote verifier.
 import type { ArchitectureCandidate } from './candidates';
 import { isReviewVersionStale, type KeptResults } from './freshness';
 import { MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_FINDINGS, type QualityReviewReply, type ReviewFocus } from './quality-review';
-import type { ArchitecturePattern, ArchitectureReviewData } from './review';
+import { findingFiles, patternFiles, type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding } from './review';
 import type { StoredSnapshot } from './store';
 
 /** Parts audited on their own; all smaller ones share one last pass, so the number of passes stays bounded. */
 const MAX_SOLO_PARTS = 7;
+/** With fewer parts, the part passes already see across what few seams there are. */
+const MIN_SEAM_PARTS = 3;
+const SEAMS_LABEL = 'Cross-part seams & shared contracts';
+const MAX_SEAM_LINKS = 30;
+const MAX_SEAM_GROUPS = 8;
+const MAX_SEAM_GROUP_FILES = 6;
+const MAX_SUMMARY_FINDINGS = 40;
+const MAX_SUMMARY_APPROACHES = 30;
 
 export interface QualityPass {
   readonly focus: ReviewFocus | undefined;
   readonly candidates: readonly ArchitectureCandidate[];
   readonly priorReview: ArchitectureReviewData | null;
   readonly changedPaths: readonly string[];
+  /** The synthesis pass, which runs only once every part pass has answered. */
+  readonly seams?: boolean;
 }
 
 type File = StoredSnapshot['files'][number];
 const linesOf = (files: readonly File[]): number => files.reduce((sum, file) => sum + file.lines, 0);
 
-function focuses(stored: StoredSnapshot): ReviewFocus[] {
+/** Files a pass should open first: changed since the last review, nominated by the scan, or already flagged. */
+const priorityPaths = (
+  candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null, changedPaths: readonly string[],
+): Set<string> => new Set([
+  ...changedPaths,
+  ...candidates.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]),
+  ...(review?.semanticFindings ?? []).flatMap(findingFiles),
+  ...(review?.patterns ?? []).filter((pattern) => pattern.status !== 'good').flatMap(patternFiles),
+]);
+
+/** Priority files, then unread and longest-unread ones, so successive audits work through the whole part. */
+function readingOrder(
+  files: readonly File[], priority: ReadonlySet<string>, auditedFiles: Readonly<Record<string, number>> = {},
+): string[] {
+  const rank = ({ path }: File): number => (priority.has(path) ? -1 : auditedFiles[path] ?? 0);
+  return [...files].sort((a, b) => rank(a) - rank(b) || b.lines - a.lines).map((file) => file.path);
+}
+
+function focuses(stored: StoredSnapshot, priority: ReadonlySet<string>, review: ArchitectureReviewData | null): ReviewFocus[] {
   const groups = stored.parts
     .map((part) => ({ label: `${part.name} (${part.path})`, files: stored.files.filter((file) => file.partId === part.id) }))
     .filter((group) => group.files.length > 0)
@@ -27,7 +56,7 @@ function focuses(stored: StoredSnapshot): ReviewFocus[] {
   const shown = rest.length > 0
     ? [...groups.slice(0, MAX_SOLO_PARTS), { label: 'the remaining smaller parts', files: rest.flatMap((group) => group.files) }]
     : groups;
-  return shown.map(({ label, files }) => ({ label, files: [...files].sort((a, b) => b.lines - a.lines).map((file) => file.path) }));
+  return shown.map(({ label, files }) => ({ label, files: readingOrder(files, priority, review?.auditedFiles) }));
 }
 
 const drawsOn = (pattern: ArchitecturePattern, files: ReadonlySet<string>): boolean =>
@@ -45,12 +74,12 @@ export function planDeepPasses(
   stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
   changedPaths: readonly string[],
 ): QualityPass[] {
-  const planned = focuses(stored);
+  const planned = focuses(stored, priorityPaths(candidates, review, changedPaths), review);
   if (planned.length === 0) {
     const all = new Set(stored.files.map((file) => file.path));
     return [{ focus: undefined, candidates, priorReview: review && askedOf(review, all), changedPaths }];
   }
-  return planned.map((focus) => {
+  const passes: QualityPass[] = planned.map((focus) => {
     const own = new Set(focus.files);
     return {
       focus,
@@ -59,6 +88,55 @@ export function planDeepPasses(
       priorReview: review && askedOf(review, own),
     };
   });
+  return stored.parts.length >= MIN_SEAM_PARTS ? [...passes, seamsPass(stored, candidates, review, changedPaths)] : passes;
+}
+
+/** Asked about what already spans parts, and told how the parts connect. */
+function seamsPass(
+  stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
+  changedPaths: readonly string[],
+): QualityPass {
+  const partOf = new Map(stored.files.map((file) => [file.path, file.partId]));
+  const nameOf = new Map(stored.parts.map((part) => [part.id, `${part.name} (${part.path})`]));
+  const crosses = (paths: readonly string[]): boolean => new Set(paths.flatMap((path) => partOf.get(path) ?? [])).size > 1;
+  const crossing = candidates.filter((candidate) => crosses([candidate.path, ...candidate.linkedFiles]));
+  const groups = (stored.coChangeGroups ?? []).filter((group) => crosses(group.files)).slice(0, MAX_SEAM_GROUPS);
+  const findings = (review?.semanticFindings ?? []).filter((finding) => crosses(findingFiles(finding)));
+  const patterns = (review?.patterns ?? []).filter((pattern) => crosses(patternFiles(pattern)));
+  const links = [...(stored.links ?? [])].sort((a, b) => b.count - a.count).slice(0, MAX_SEAM_LINKS);
+  const files = [...new Set([
+    ...crossing.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]),
+    ...groups.flatMap((group) => group.files.slice(0, MAX_SEAM_GROUP_FILES)),
+    ...findings.flatMap(findingFiles),
+  ])].filter((path) => partOf.has(path));
+  const brief = [
+    'This is the last pass of a deep audit: each part has been audited on its own. Judge only what crosses parts: one job or rule built in two parts, contracts or types that have drifted apart, competing approaches to one job, and a part bypassing another.',
+    'Read files on both sides of a boundary in parallel batches, 20–30 in all.',
+    `Parts: ${[...nameOf.values()].join('; ')}`,
+    ...(links.length > 0 ? ['Imports between parts:', ...links.map((link) => `- ${nameOf.get(link.from)} -> ${nameOf.get(link.to)}: ${link.count}`)] : []),
+    ...(groups.length > 0 ? ['Files in different parts that change together:', ...groups.map((group) => `- ${group.files.slice(0, MAX_SEAM_GROUP_FILES).join(', ')}`)] : []),
+  ];
+  return {
+    seams: true, focus: { label: SEAMS_LABEL, files, brief }, candidates: crossing, changedPaths,
+    priorReview: review && {
+      ...review, semanticFindings: findings.slice(0, MAX_FINDINGS), patterns: patterns.slice(0, MAX_APPROACHES),
+    },
+  };
+}
+
+type Results = { readonly findings: readonly Pick<ArchitectureSemanticFinding, 'kind' | 'path' | 'why'>[]; readonly approaches: readonly ArchitecturePattern[] };
+
+/** Tells the seams pass what the part passes reported, this run or one it resumes, so it can connect them. */
+export function withPartResults(pass: QualityPass, results: readonly Results[]): QualityPass {
+  if (!pass.focus?.brief) return pass;
+  const findings = [...new Set(results.flatMap((result) => result.findings.map((f) => `- ${f.kind} ${f.path}: ${f.why}`)))];
+  const approaches = [...new Set(results.flatMap((result) => result.approaches.map((a) => `- ${a.title} (${a.status}): ${a.files.slice(0, 3).join(', ')}`)))];
+  const brief = [
+    ...pass.focus.brief,
+    ...(approaches.length > 0 ? ['Approaches the part passes found:', ...approaches.slice(0, MAX_SUMMARY_APPROACHES)] : []),
+    ...(findings.length > 0 ? ['Problems the part passes reported (do not repeat one unless it reaches into another part):', ...findings.slice(0, MAX_SUMMARY_FINDINGS)] : []),
+  ];
+  return { ...pass, focus: { ...pass.focus, brief } };
 }
 
 /** The passes of a partly failed audit still to run. All of them when nothing was saved for this commit by this reviewer. */

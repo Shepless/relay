@@ -12,12 +12,22 @@ export function toolCallReads(payload: unknown): string[] {
   });
 }
 
-/** Unique scanned files among `reads`; docs, directories and anything outside the repo do not count. */
-export function readCoverage(reads: readonly string[], repoDir: string, scanned: ReadonlySet<string>): number {
+/** Unique scanned files among `reads`, as repo paths; docs, directories and anything outside the repo do not count. */
+export function readPaths(reads: readonly string[], repoDir: string, scanned: ReadonlySet<string>): string[] {
   const covered = new Set<string>();
   for (const read of reads) {
     const path = relative(repoDir, isAbsolute(read) ? read : resolve(repoDir, read)).split(sep).join('/');
     if (scanned.has(path)) covered.add(path);
   }
-  return covered.size;
+  return [...covered];
+}
+
+/** The last-read times after a review: files now gone or changed since they were read drop out, and this run's reads are stamped. */
+export function auditedAfter(
+  prior: Readonly<Record<string, number>> | undefined, read: readonly string[], scanned: ReadonlySet<string>,
+  changed: readonly string[], at: number,
+): Record<string, number> {
+  const stale = new Set(changed);
+  const kept = Object.entries(prior ?? {}).filter(([path]) => scanned.has(path) && !stale.has(path));
+  return Object.fromEntries([...kept, ...read.map((path) => [path, at] as const)]);
 }

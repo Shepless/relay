@@ -66,10 +66,12 @@ function ArchitectureLoading() {
   );
 }
 
-/** How much of the code the last AI review opened; nothing for reviews from before this was recorded. */
+/** How much of the code the last AI review opened, and all reviews together; nothing for reviews from before this was recorded. */
 function coverageOf({ review, fileCount }: ArchitectureView): string | null {
   if (!review || review.filesRead === undefined) return null;
-  return `${review.depth === 'deep' ? 'Deep audit' : 'Fast'} · ${review.filesRead}/${fileCount} files read`;
+  const latest = `${review.depth === 'deep' ? 'Deep audit' : 'Fast'} · ${review.filesRead}/${fileCount} files read`;
+  const total = review.filesAudited ?? 0;
+  return total > review.filesRead ? `${latest} · ${total} in all` : latest;
 }
 
 /** When the map was last refreshed. The count is of files the next review covers, not files changed: when the reviewed

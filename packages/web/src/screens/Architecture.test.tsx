@@ -799,9 +799,9 @@ test('the header offers a Deep audit beside Update and says how much of the code
   act(() => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
   click(body('[role="menuitem"]')[0] as HTMLElement);
   await screen.answer('architecture.act', sampleView({ review }));
-  await screen.answer('architecture.act', sampleView({ review: { ...review, depth: 'deep', filesRead: 94 } }));
+  await screen.answer('architecture.act', sampleView({ review: { ...review, depth: 'deep', filesRead: 94, filesAudited: 240 } }));
   expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze', depth: 'deep' }]);
-  expect(text()).toContain('Deep audit · 94/515 files read');
+  expect(text()).toContain('Deep audit · 94/515 files read · 240 in all');
 });
 
 test.each([

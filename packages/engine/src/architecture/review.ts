@@ -74,6 +74,8 @@ export interface ArchitectureReviewData {
   /** How the quality review ran, and how many scanned files the AI opened; absent on older reviews. */
   readonly depth?: ReviewDepth;
   readonly filesRead?: number;
+  /** When an AI review last opened each scanned file, so audits reach unread code first; absent on older reviews. */
+  readonly auditedFiles?: Readonly<Record<string, number>>;
   /** Whether the stored results still hold a Deep audit's, which outlives the Fast updates added on top of it. */
   readonly includesAudit?: boolean;
   readonly tiers?: readonly ArchitectureTier[];
@@ -275,7 +277,7 @@ export function parseReviewResponse(
 type ArchView = RpcOutput<'architecture.get'>;
 type FolderSummary = NonNullable<ArchView['parts'][number]['folderSummaries']>[number];
 
-const MAX_VIEW_BYTES = 96_000;
+const MAX_VIEW_BYTES = 192_000;
 const slimFile = (file: FileInput): FileInput => ({ ...file, imports: [] });
 const byRisk = (a: FileInput, b: FileInput): number =>
   toneRank(b.tone) - toneRank(a.tone) || b.failedBuilds - a.failedBuilds || b.lines - a.lines || a.path.localeCompare(b.path);

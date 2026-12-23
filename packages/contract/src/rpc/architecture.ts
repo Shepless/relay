@@ -252,6 +252,8 @@ const architectureReviewMeta = object({
   depth: optional(reviewDepth),
   /** Unique scanned files the AI opened during this review. */
   filesRead: optional(count),
+  /** Scanned files any review has opened and that have not changed since, so audits add up. */
+  filesAudited: optional(count),
 });
 
 const architectureView = object({

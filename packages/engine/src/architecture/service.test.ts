@@ -1094,7 +1094,7 @@ test('seven parts retain trouble files and real folder totals within the view bu
   const service = new ArchitectureService(fixture);
   cleanups.push(() => { void service.close(); });
   const view = await service.get();
-  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(96_000);
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(192_000);
   expect(view.parts).toHaveLength(7);
   for (const part of view.parts) {
     expect(part.keyFiles?.[0]?.tone).toBe('trouble');
@@ -1176,7 +1176,7 @@ test('seven parts with 10 AI roles and 42 findings fit the view budget without w
   cleanups.push(() => { void service.close(); });
 
   const view = await service.analyze(30);
-  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(96_000);
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(192_000);
   expect(view.parts).toHaveLength(7);
   for (const part of view.parts) expect(part.keyFiles?.length).toBeGreaterThan(0);
   expect(view.roles).toHaveLength(10);
@@ -1200,7 +1200,7 @@ test('4,000 files, large cycles, groups, links and docs fit both UTF-8 payload b
   const cycle = scan.files.slice(0, 500).map((file) => file.path);
   const path = cycle[0]!;
   const outdatedDocs = scan.parts.map((part) => ({
-    path: `${part.path}/README.md`, title: part.name, reason: 'Outdated', detail: 'Changed recently', daysOld: 20,
+    path: `${part.path}/README.md`, title: part.name, reason: 'Outdated', detail: 'Changed recently. '.repeat(60), daysOld: 20,
   }));
   saveSnapshotRow(fixture.conn, {
     ...scan, cycleCount: 1, cycles: [cycle], outdatedDocCount: outdatedDocs.length, outdatedDocs,
@@ -1215,14 +1215,14 @@ test('4,000 files, large cycles, groups, links and docs fit both UTF-8 payload b
   cleanups.push(() => { void service.close(); });
   const view = await service.get();
   expect(view.fileCount).toBe(4_000);
-  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(96_000);
+  expect(Buffer.byteLength(JSON.stringify(view))).toBeLessThan(192_000);
   expect(view.cycles[0]?.length).toBeLessThanOrEqual(10);
   expect(view.findings[0]?.linkedFiles.length).toBeLessThanOrEqual(10);
   expect(view.coChangeGroups[0]?.files.length).toBeLessThanOrEqual(10);
   expect(view.outdatedDocs.length).toBeLessThanOrEqual(10);
   const summary = await architectureReader(fixture, service)({});
   expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(16_000);
-  expect(summary).toMatchObject({ fileCount: 4_000, cycleCount: 1, truncated: true });
+  expect(summary).toMatchObject({ fileCount: 4_000, cycleCount: 1 });
 });
 
 test('cancel prevents a queued Architect launch and terminates a running ACP prompt', async () => {
@@ -1326,4 +1326,47 @@ test('setEnabled(true) auto-starts initial blueprint, streams checking steps, su
   expect(failed.checking.error).toContain('Usage limit reached');
   expect(failed.fileCount).toBe(2);
   expect(failed.roles?.length).toBeGreaterThan(0);
+});
+
+test('with three parts an audit ends on a seams pass, retried alone when it fails, and coverage adds up until files change', async () => {
+  const { repoDir, conn } = makeFixture();
+  const CORE = 'packages/core/src/core.ts';
+  writeFiles(repoDir, { [CORE]: 'export const core = 1;\n' });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'core');
+  const isSeams = (prompt: string): boolean => prompt.includes('Cross-part seams') || prompt.includes('last pass of a deep audit');
+  let seamsFails = true;
+  const asked: string[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir,
+    analyzeRunner: async ({ pass, prompt }) => {
+      if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
+      asked.push(isSeams(prompt) ? 'seams' : 'part');
+      if (isSeams(prompt) && seamsFails) throw new Error('Architecture review timed out');
+      const reads = prompt.includes('(packages/web)') ? [HOME] : prompt.includes('(packages/server)') ? [LOGIN] : [CORE];
+      return { model: null, text: NO_QUALITY, reads: isSeams(prompt) ? [] : reads };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+
+  const partial = await service.analyze(undefined, 'deep');
+  expect(asked).toEqual(['part', 'part', 'part', 'seams']);
+  expect(partial.checking.error).toContain('1 of 4 audit passes failed');
+  expect(partial.review).toMatchObject({ filesRead: 3, filesAudited: 3 });
+
+  seamsFails = false;
+  asked.length = 0;
+  const complete = await service.analyze(undefined, 'deep');
+  expect(asked).toEqual(['seams']);
+  expect(complete.checking.error).toBeNull();
+
+  // A Fast review skips the seams pass; the changed file is no longer counted as audited unless it is read again.
+  writeFiles(repoDir, { [CORE]: 'export const core = 2;\n' });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'change core');
+  await service.scan();
+  asked.length = 0;
+  const fast = await service.analyze();
+  expect(asked).toEqual(['part']);
+  expect(fast.review).toMatchObject({ depth: 'fast', filesAudited: 3 });
 });

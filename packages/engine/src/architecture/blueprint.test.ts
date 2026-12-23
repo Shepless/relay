@@ -232,7 +232,7 @@ const BASE_VIEW: RpcOutput<'architecture.get'> = {
   coChangeGroups: [], findings: [], history: [], checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
 };
 
-test('a full view between the old 38 KB budget and 96 KB comes back whole', () => {
+test('a full view between the old 38 KB budget and 192 KB comes back whole', () => {
   const ids = Array.from({ length: 18 }, (_, i) => `role-${i}`);
   const text = 'Plain words describing what this does for the owner. '.repeat(3);
   const bounds = Array.from({ length: 5 }, (_, i) => ({ label: `Bound ${i}`, detail: text }));
@@ -255,13 +255,13 @@ test('a full view between the old 38 KB budget and 96 KB comes back whole', () =
   };
   const bytes = Buffer.byteLength(JSON.stringify(view));
   expect(bytes).toBeGreaterThan(60_000);
-  expect(bytes).toBeLessThan(96_000);
+  expect(bytes).toBeLessThan(192_000);
   const bounded = boundViewSize(view);
   expect(bounded).toEqual(view);
   expect(bounded.truncated).toBe(false);
 });
 
-test.each([2_000, 4_000])('both response limits keep open fixes ahead of kept trouble spots (%i bytes per note)', (size) => {
+test.each([5_000, 9_000])('both response limits keep open fixes ahead of kept trouble spots (%i bytes per note)', (size) => {
   const findings: RpcOutput<'architecture.get'>['findings'] = Array.from({ length: 42 }, (_, i) => ({
     key: `file:${i}`, kind: 'hard_to_change_safely', label: 'Repeated repair history',
     severity: i < 41 ? 'trouble' : 'watch', subject: `${i}.ts`, path: `${i}.ts`, partId: 'server',
@@ -291,15 +291,15 @@ test('an oversized view keeps every changed path its findings and patterns rest 
       key: `quality:${i}`, kind: 'fragile', label: 'Fragile', severity: 'watch', subject: 'm.ts', path: 'm.ts', partId: 'server', why: '', stats: '',
       linkedFiles: linked, actionLabel: 'Fix with Lead', keptAsIs: false, note: 'x'.repeat(note),
     })),
-    checking: { ...BASE_VIEW.checking, error: 'x'.repeat(100_000) },
+    checking: { ...BASE_VIEW.checking, error: 'x'.repeat(200_000) },
   });
   // Trimmed lightly, then hard enough to drop some findings too.
-  for (const bounded of [view(0), view(15_000)]) {
+  for (const bounded of [view(0), view(25_000)]) {
     expect(bounded.changedPathsSinceReview).toEqual([linked[11], ...drifting]);
     expect(bounded.findings[0]?.linkedFiles).toContain(linked[11]);
     expect(bounded.changedFilesSinceReview).toBe(82);
   }
-  expect(view(15_000).findings.length).toBeLessThan(10);
+  expect(view(25_000).findings.length).toBeLessThan(10);
 });
 
 test('the inventory surfaces abstraction-layer files by whole words, most imported first and capped', () => {

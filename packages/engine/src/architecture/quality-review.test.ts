@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { buildRepoInventory, computePatternSummary, resolveBlueprintView } from './blueprint';
-import { mergeDeepReplies, planDeepPasses, unjudgedResults } from './deep-review';
+import { mergeDeepReplies, planDeepPasses, unjudgedResults, withPartResults } from './deep-review';
 import { mergeScopedQuality, scopeReview } from './freshness';
 import { buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse } from './quality-review';
 
@@ -164,6 +164,7 @@ test('the prompt keeps "trouble" for high-impact defects', () => {
   const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [] });
   expect(prompt).toContain('reserve "trouble" for high-impact defects: security or auth bypasses, data loss');
   expect(prompt).toMatch(/Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts/);
+  expect(prompt).toContain('"trouble" is rare: expect 0-3 in this reply.');
 });
 
 test('a deep audit plans a bounded set of part passes, biggest first', () => {
@@ -171,9 +172,9 @@ test('a deep audit plans a bounded set of part passes, biggest first', () => {
   const files = parts.map((part, i) => ({ partId: part.id, path: `${part.id}/a.ts`, lines: i + 1 }));
   const passes = planDeepPasses({ parts, files } as never, [], null, ['p0/a.ts']);
   expect(passes.map((pass) => pass.focus?.label)).toEqual([
-    ...[9, 8, 7, 6, 5, 4, 3].map((i) => `Part ${i} (p${i})`), 'the remaining smaller parts',
+    ...[9, 8, 7, 6, 5, 4, 3].map((i) => `Part ${i} (p${i})`), 'the remaining smaller parts', 'Cross-part seams & shared contracts',
   ]);
-  expect(passes.at(-1)).toMatchObject({ changedPaths: ['p0/a.ts'], focus: { files: ['p2/a.ts', 'p1/a.ts', 'p0/a.ts'] } });
+  expect(passes.at(-2)).toMatchObject({ changedPaths: ['p0/a.ts'], focus: { files: ['p0/a.ts', 'p2/a.ts', 'p1/a.ts'] } });
 });
 
 test('deep replies merge into one: repeats join, and the ceiling is higher than one pass', async () => {
@@ -186,8 +187,9 @@ test('deep replies merge into one: repeats join, and the ceiling is higher than 
   const merged = mergeDeepReplies([reply(0, 'good'), reply(0, 'good'), reply(8, 'rethink'), reply(16, 'good')]);
   expect(merged.approaches).toMatchObject([{ id: 'guard', status: 'rethink', files: [FILE, 'src/guards.ts'] }]);
   const { semanticFindings } = await finishQualityReview(repoDir, merged, [], MAX_DEEP_FINDINGS);
-  expect(semanticFindings).toHaveLength(20);
-  expect(new Set(semanticFindings.map((finding) => finding.quote)).size).toBe(20);
+  // Each pass offers 8; all 24 different ones survive.
+  expect(semanticFindings).toHaveLength(24);
+  expect(new Set(semanticFindings.map((finding) => finding.quote)).size).toBe(24);
 });
 
 test('results beyond what one pass can be asked about are kept, not dropped, by a Fast update and by an audit', () => {
@@ -229,8 +231,41 @@ test('one scoped re-check can be asked about, and can confirm, more flagged item
   const scope = scopeReview(prior, [], []);
   const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], scoped: true, priorReview: scope.promptReview });
   for (const { key } of semanticFindings) expect(prompt).toContain(`id="${key}"`);
-  expect(prompt).toContain('Report 0-20 findings.');
+  expect(prompt).toContain('Report 0-24 findings.');
   expect(prompt).toContain('catalog 0-16 software design patterns');
   // Nothing comes back, so all of them were cleared.
   expect(mergeScopedQuality(scope, { semanticFindings: [], patterns: [] }).semanticFindings).toEqual([]);
+});
+
+test('an audit reads changed, nominated and flagged files first, then unread and longest-unread ones', () => {
+  const stored = {
+    parts: [{ id: 'p', name: 'P', path: 'p' }],
+    files: ['recent', 'old', 'unread', 'changed', 'nominated', 'flagged'].map((name) => ({ partId: 'p', path: `p/${name}.ts`, lines: 1 })),
+  } as never;
+  const review = {
+    reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {},
+    auditedFiles: { 'p/recent.ts': 20, 'p/old.ts': 10, 'p/changed.ts': 20, 'p/nominated.ts': 20, 'p/flagged.ts': 20 },
+    patterns: [{ id: 'a', category: 'Adapter', title: 'A', rule: '', files: ['p/flagged.ts'], status: 'mixed' as const, driftCount: 0, driftingFiles: [] }],
+  };
+  const candidate = { kind: 'spot_check' as const, path: 'p/nominated.ts', partId: 'p', detail: '', linkedFiles: [] };
+  const [pass] = planDeepPasses(stored, [candidate], review, ['p/changed.ts']);
+  expect(pass!.focus!.files.slice(3)).toEqual(['p/unread.ts', 'p/old.ts', 'p/recent.ts']);
+});
+
+test('the seams pass is told how parts connect and what the part passes found', () => {
+  const parts = ['a', 'b', 'c'].map((id) => ({ id, name: id.toUpperCase(), path: id }));
+  const files = parts.map((part) => ({ partId: part.id, path: `${part.id}/x.ts`, lines: 1 }));
+  const stored = {
+    parts, files, links: [{ from: 'a', to: 'b', count: 3, busy: false }],
+    coChangeGroups: [{ files: ['b/x.ts', 'c/x.ts'] }, { files: ['a/x.ts'] }],
+  } as never;
+  const nominated = (linked: string[]) => ({ kind: 'duplicate_logic' as const, path: 'a/x.ts', partId: 'a', detail: 'copy', linkedFiles: linked });
+  const passes = planDeepPasses(stored, [nominated(['c/x.ts']), nominated([])], null, []);
+  const seams = passes.at(-1)!;
+  expect(seams.candidates).toEqual([nominated(['c/x.ts'])]);
+  const told = withPartResults(seams, [{ findings: [{ kind: 'fragile', path: 'a/x.ts', why: 'Breaks.' }], approaches: [] }]);
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: told.candidates, changedPaths: [], focus: told.focus! });
+  expect(prompt).toContain('- A (a) -> B (b): 3');
+  expect(prompt).toContain('change together:\n- b/x.ts, c/x.ts\n');
+  expect(prompt).toContain('- fragile a/x.ts: Breaks.');
 });

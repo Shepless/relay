@@ -18,14 +18,16 @@ import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
   foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
-import { joinSavedApproaches, mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, type QualityPass } from './deep-review';
+import {
+  joinSavedApproaches, mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, withPartResults, type QualityPass,
+} from './deep-review';
 import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
 } from './freshness';
 import {
   buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, qualityLimits, type QualityReviewReply,
 } from './quality-review';
-import { readCoverage, toolCallReads } from './read-coverage';
+import { auditedAfter, readPaths, toolCallReads } from './read-coverage';
 import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
@@ -231,6 +233,13 @@ function planRun(params: AnalyzePassParams, scope: ReturnType<typeof scopeReview
   return params.depth === 'deep' ? resumablePasses(planned, params.priorReview, params.stored.commitSha) : { pending: planned, done: [] };
 }
 
+/** A resumed audit's finished passes answered in an earlier run, and only their saved results remain. */
+const savedResults = (review: ArchitectureReviewData | null, resumed: boolean) =>
+  (resumed ? [{ findings: review?.semanticFindings ?? [], approaches: review?.patterns ?? [] }] : []);
+
+const incompleteNote = (failed: number, ran: number, cause: unknown): string | null => (failed === 0 ? null
+  : `${failed} of ${ran} audit passes failed, so their earlier results were kept: ${cause instanceof Error ? cause.message : String(cause)}`);
+
 /** What a saved review records about how its quality review ran; nothing for older reviews. */
 const coverageOf = (review: ArchitectureReviewData | null) => ({
   ...(review?.depth === undefined ? {} : { depth: review.depth }),
@@ -238,9 +247,18 @@ const coverageOf = (review: ArchitectureReviewData | null) => ({
 });
 
 /** A review from an older reviewer never judged quality, so it is not reported as a quality check. */
-function qualityCheckOf(review: ArchitectureReviewData | null): ArchitectureView['review'] {
+function qualityCheckOf(review: ArchitectureReviewData | null, files: StoredSnapshot['files']): ArchitectureView['review'] {
   if (!review || isReviewVersionStale(review)) return null;
-  return { reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary, ...coverageOf(review) };
+  return {
+    reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary,
+    ...coverageOf(review),
+    ...(review.auditedFiles === undefined ? {} : { filesAudited: auditedCountOf(review, files) }),
+  };
+}
+
+/** Counted against the scan shown, which may have lost files since the review. */
+function auditedCountOf({ auditedFiles }: ArchitectureReviewData, files: StoredSnapshot['files']): number {
+  return files.filter((file) => Object.hasOwn(auditedFiles ?? {}, file.path)).length;
 }
 
 function buildView(
@@ -258,7 +276,7 @@ function buildView(
     outdatedDocCount: stored.outdatedDocCount, outdatedDocs: stored.outdatedDocs, changedFiles: stored.changedFiles,
     changedFilesSinceReview: changedPathsSinceReview.length, changedPathsSinceReview: [...changedPathsSinceReview],
     systemSummary: review?.systemSummary || null,
-    review: qualityCheckOf(review),
+    review: qualityCheckOf(review, stored.files),
     parts, links: stored.links, ...blueprint, coChangeGroups: stored.coChangeGroups, findings, history, checking,
   });
 }
@@ -567,13 +585,19 @@ export class ArchitectureService {
     return parsed;
   }
 
-  /** One pass's failure costs only its own part; the run fails when no pass succeeds or it is cancelled. */
-  private async runQualityPasses(params: AnalyzePassParams, passes: readonly QualityPass[], scoped: boolean) {
+  /** One pass's failure costs only its own part; the run fails when no pass succeeds or it is cancelled. The seams pass
+   *  is left for a retry when a part pass failed, as it would judge an incomplete picture. */
+  private async runQualityPasses(params: AnalyzePassParams, passes: readonly QualityPass[], scoped: boolean, resumed: boolean) {
     const replies: QualityReviewReply[] = [];
+    const ran: QualityPass[] = [];
     const failed: QualityPass[] = [];
+    const saved = savedResults(params.priorReview, resumed);
     let model: string | null = null;
     let cause: unknown = null;
-    for (const [index, pass] of passes.entries()) {
+    for (const [index, planned] of passes.entries()) {
+      if (planned.seams && failed.length > 0) continue;
+      const pass = planned.seams ? withPartResults(planned, [...saved, ...replies]) : planned;
+      ran.push(planned);
       const { focus } = pass;
       const label = focus ? `Auditing ${focus.label} (${index + 1} of ${passes.length})…` : 'Checking code quality…';
       try {
@@ -583,14 +607,12 @@ export class ArchitectureService {
       } catch (error) {
         params.signal.throwIfAborted();
         if (passes.length > 1) console.warn(`relay-engine: architecture audit pass ${index + 1} of ${passes.length} failed`, error);
-        failed.push(pass);
+        failed.push(planned);
         cause ??= error;
       }
     }
     if (replies.length === 0) throw cause;
-    const incomplete = failed.length === 0 ? null
-      : `${failed.length} of ${passes.length} audit passes failed, so their earlier results were kept: ${cause instanceof Error ? cause.message : String(cause)}`;
-    return { replies, model, failed, incomplete };
+    return { replies, model, ran, failed, incomplete: incompleteNote(failed.length, ran.length, cause) };
   }
 
   private async askQuality(params: AnalyzePassParams, pass: QualityPass, scoped: boolean, label: string, pct: number | undefined) {
@@ -609,14 +631,14 @@ export class ArchitectureService {
     const { stored, priorReview, signal, depth, cwd } = params;
     const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths) : null;
     const { pending, done } = planRun(params, scope);
-    const { replies, model, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null);
+    const { replies, model, ran, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null, done.length > 0);
     const quality = depth === 'deep'
       ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
       : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings, qualityLimits(scope !== null).findings);
     signal.throwIfAborted();
     const merged = depth === 'deep'
-      ? joinSavedApproaches(priorReview, done, unjudgedResults(stored, priorReview, pending, failed), quality) : { kept: scope, quality };
-    const answered = [...done, ...pending.filter((pass) => !failed.includes(pass))];
+      ? joinSavedApproaches(priorReview, done, unjudgedResults(stored, priorReview, ran, failed), quality) : { kept: scope, quality };
+    const answered = [...done, ...ran.filter((pass) => !failed.includes(pass))];
     return {
       quality: merged.kept ? mergeScopedQuality(merged.kept, merged.quality) : merged.quality, model, incomplete,
       completedPasses: incomplete === null ? undefined : checkpointOf(stored.commitSha, answered),
@@ -674,7 +696,7 @@ export class ArchitectureService {
     await this.saveReview(params, {
       ...this.mergePasses(params, map, { patterns, semanticFindings }, null),
       reviewCommitId, reviewedAt, model, blueprintVersion, includesAudit, qualityPending: true, ...coverageOf(params.priorReview),
-      completedPasses: params.priorReview?.completedPasses,
+      completedPasses: params.priorReview?.completedPasses, auditedFiles: params.priorReview?.auditedFiles ?? {},
     });
   }
 
@@ -686,9 +708,13 @@ export class ArchitectureService {
     const { quality, model, incomplete, completedPasses, earlierFilesRead } = await this.runQualityPass(params);
     this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
     const scanned = new Set(stored.files.map((file) => file.path));
-    const filesRead = Math.min(stored.fileCount, (earlierFilesRead ?? 0) + readCoverage(params.reads, params.cwd, scanned));
+    const read = readPaths(params.reads, params.cwd, scanned);
+    const filesRead = Math.min(stored.fileCount, (earlierFilesRead ?? 0) + read.length);
+    // A retry of a partly failed audit of this commit: what its first run read is already current.
+    const changed = priorReview?.completedPasses?.commitSha === stored.commitSha ? [] : params.changedPaths;
+    const auditedFiles = auditedAfter(priorReview?.auditedFiles, read, scanned, changed, this.now());
     await this.saveReview(params, {
-      ...this.mergePasses(params, map, quality, model), depth, filesRead, includesAudit: depth === 'deep' || scoped, completedPasses,
+      ...this.mergePasses(params, map, quality, model), depth, filesRead, auditedFiles, includesAudit: depth === 'deep' || scoped, completedPasses,
       // Parts still owed a verdict keep the review due, measured from the last commit that was judged in full.
       ...(incomplete === null ? {} : { qualityPending: true, reviewCommitId: priorReview?.reviewCommitId ?? null }),
     });

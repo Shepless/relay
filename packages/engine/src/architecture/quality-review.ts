@@ -24,11 +24,14 @@ const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonl
 export const MAX_FINDINGS = 8;
 export const MAX_APPROACHES = 10;
 /** Ceilings across all the passes of a deep audit; each pass keeps the two above. */
-export const MAX_DEEP_FINDINGS = 20;
-export const MAX_DEEP_APPROACHES = 16;
+export const MAX_DEEP_FINDINGS = 64;
+export const MAX_DEEP_APPROACHES = 32;
+/** A scoped refresh asks one prompt about more than a full pass reports, but not about everything an audit can hold. */
+const MAX_SCOPED_FINDINGS = 24;
+const MAX_SCOPED_APPROACHES = 16;
 /** What one pass may be asked about and report. A scoped refresh covers everything a cleanup touched, so none is dropped. */
 export const qualityLimits = (scoped = false): { readonly findings: number; readonly approaches: number } => (scoped
-  ? { findings: MAX_DEEP_FINDINGS, approaches: MAX_DEEP_APPROACHES } : { findings: MAX_FINDINGS, approaches: MAX_APPROACHES });
+  ? { findings: MAX_SCOPED_FINDINGS, approaches: MAX_SCOPED_APPROACHES } : { findings: MAX_FINDINGS, approaches: MAX_APPROACHES });
 const MAX_FOCUS_FILES = 40;
 const MAX_CHANGED_PATHS = { full: 16, scoped: 60 } as const;
 const MAX_APPROACH_FILES = 8;
@@ -73,16 +76,20 @@ const patternReadingLines = ({ patternFiles }: RepoInventory, scoped = false): s
 /** One part's own pass in a deep audit. */
 export interface ReviewFocus {
   readonly label: string;
-  /** Largest first. */
+  /** In the order they should be read. */
   readonly files: readonly string[];
+  /** Replaces the one-part reading instructions, for a pass that is not about one part. */
+  readonly brief?: readonly string[];
 }
 
 function focusLines(focus: ReviewFocus | undefined): string[] {
   if (!focus) return ['Your time is limited. Read files in parallel batches, not one at a time. Focus on the 15–20 highest-signal files rather than opening every candidate. Return the JSON as soon as your findings are verified against the code.'];
   const omitted = focus.files.length - MAX_FOCUS_FILES;
+  const listed = `${focus.files.slice(0, MAX_FOCUS_FILES).join(', ')}${omitted > 0 ? ` (and ${omitted} more)` : ''}`;
+  if (focus.brief) return [...focus.brief, ...(listed ? [`Files that touch more than one part: ${listed}`] : [])];
   return [
     `This is one pass of a deep audit, covering only this part: ${focus.label}. Judge its code; open files outside it only to confirm a problem that crosses parts.`,
-    `Read files in parallel batches, not one at a time, and open 20–30 of this part's files. Its files, largest first: ${focus.files.slice(0, MAX_FOCUS_FILES).join(', ')}${omitted > 0 ? ` (and ${omitted} more)` : ''}`,
+    `Read files in parallel batches, not one at a time, and open 20–30 of this part's files, starting from the top of this list: ${listed}`,
   ];
 }
 
@@ -132,6 +139,7 @@ export function buildQualityReviewPrompt(input: {
     'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',
     'severity: reserve "trouble" for high-impact defects: security or auth bypasses, data loss or corruption, backups or rollbacks that fail silently, broken core workflows, and severe leaks or deadlocks.',
     'Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts, repeated work, and minor UX or heuristic drift. When unsure, use "watch".',
+    '"trouble" is rare: expect 0-3 in this reply. Structural and duplication problems (built_twice, over_complicated, poor_approach, competing_approaches, wrong_place) are "watch" unless they already cause one of those high-impact defects.',
     `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
     'costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
     '',
