@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test } from 'vitest';
+import { pendingLeadDraft, setPendingLeadDraft } from './lead-draft-handoff';
 import { PatternsTab } from './PatternsTab';
 import type { ArchitecturePattern } from './tone';
 
@@ -12,10 +13,10 @@ beforeAll(() => {
 });
 afterEach(() => cleanups.splice(0).forEach((done) => done()));
 
-function cardText(pattern: ArchitecturePattern): string {
+function cardText(pattern: ArchitecturePattern, changedPaths: string[] = []): string {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
-  act(() => root.render(<PatternsTab projectId="p1" patterns={[pattern]} />));
+  act(() => root.render(<PatternsTab projectId="p1" patterns={[pattern]} changedPaths={changedPaths} />));
   cleanups.push(() => { act(() => root.unmount()); host.remove(); });
   return host.querySelector(`[data-pattern-id="${pattern.id}"]`)!.textContent!;
 }
@@ -38,4 +39,17 @@ test('an older snapshot without the new fields renders as before', () => {
   const text = cardText(base);
   expect(text).toContain('Ruleacp/session.ts');
   expect(text).not.toContain('Implementations');
+});
+
+test('a pattern whose files changed since the review may be fixed, or is only marked changed when solid', () => {
+  const drifting = cardText({ ...base, id: 'drifting' }, ['acp/raw.ts']);
+  expect(drifting).toContain('May be fixed');
+  expect(drifting).toContain('The code has changed since the last review');
+  act(() => document.querySelector<HTMLButtonElement>('[data-pattern-id="drifting"] button')!.click());
+  expect(pendingLeadDraft('p1')).toContain('first check whether this is already fixed');
+  setPendingLeadDraft('p1', null);
+  const solid = cardText({ ...base, id: 'solid', status: 'good', driftCount: 0, driftingFiles: [] }, ['acp/session.ts']);
+  expect(solid).toContain('Changed');
+  expect(solid).not.toContain('May be fixed');
+  expect(cardText({ ...base, id: 'untouched' }, ['other.ts'])).not.toContain('May be fixed');
 });

@@ -203,10 +203,11 @@ test('results beyond what one pass can be asked about are kept, not dropped, by 
 
   const scope = scopeReview(prior, [], paths.slice(0, 12));
   const passes = planDeepPasses(stored, [], prior, paths);
-  for (const [asked, kept] of [
-    [scope.promptReview, scope], [passes[0]!.priorReview!, unjudgedResults(stored, prior, passes, [])],
+  // A scoped update is asked about all 12 it touched; an audit pass about one pass's worth.
+  for (const [asked, kept, scoped, keptFindings, keptPatterns] of [
+    [scope.promptReview, scope, true, 8, 4], [passes[0]!.priorReview!, unjudgedResults(stored, prior, passes, []), false, 12, 6],
   ] as const) {
-    const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], priorReview: asked });
+    const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], priorReview: asked, scoped });
     for (const { key } of asked.semanticFindings!) expect(prompt).toContain(`id="${key}"`);
     for (const { id } of asked.patterns!) expect(prompt).toContain(`id="${id}"`);
     // The AI confirms everything it was shown, so nothing may go missing.
@@ -215,7 +216,21 @@ test('results beyond what one pass can be asked about are kept, not dropped, by 
     expect(all.patterns).toHaveLength(16);
     // It repeats nothing, so only what it was shown goes.
     const rest = mergeScopedQuality(kept, { semanticFindings: [], patterns: [] });
-    expect(rest.semanticFindings).toHaveLength(12);
-    expect(rest.patterns).toHaveLength(6);
+    expect(rest.semanticFindings).toHaveLength(keptFindings);
+    expect(rest.patterns).toHaveLength(keptPatterns);
   }
+});
+
+test('one scoped re-check can be asked about, and can confirm, more flagged items than a full Fast review reports', () => {
+  const semanticFindings = Array.from({ length: 20 }, (_, i) => ({
+    key: `k${i}`, kind: 'fragile' as const, label: 'Fragile', severity: 'watch' as const, subject: 's', path: `p/f${i}.ts`, why: 'why', linkedFiles: [], status: 'may_be_fixed' as const,
+  }));
+  const prior = { reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, semanticFindings };
+  const scope = scopeReview(prior, [], []);
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], scoped: true, priorReview: scope.promptReview });
+  for (const { key } of semanticFindings) expect(prompt).toContain(`id="${key}"`);
+  expect(prompt).toContain('Report 0-20 findings.');
+  expect(prompt).toContain('catalog 0-16 software design patterns');
+  // Nothing comes back, so all of them were cleared.
+  expect(mergeScopedQuality(scope, { semanticFindings: [], patterns: [] }).semanticFindings).toEqual([]);
 });

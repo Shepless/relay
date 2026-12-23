@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import {
-  isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
+  isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
 } from './freshness';
 import type { ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
 
@@ -84,4 +84,24 @@ test('a scoped refresh asks only about touched items and keeps the rest', () => 
   const implemented = review({ patterns: [{ ...pattern('factory', []), implementations: ['impl.ts'] }, pattern('other', [])] });
   expect(reviewedPaths(implemented, [], [])).toContain('impl.ts');
   expect(scopeReview(implemented, [], ['impl.ts']).promptReview.patterns.map((p) => p.id)).toEqual(['factory']);
+});
+
+test('an automatic Fast re-check needs an audit in cooldown, its own 15-minute wait and a change to something flagged', () => {
+  const pattern = (status: 'good' | 'mixed') => ({ id: 'p', category: 'c', title: 't', rule: '', files: ['p.ts'], status, driftCount: 0, driftingFiles: [] });
+  const audited = review({ includesAudit: true, semanticFindings: [finding('f', 'a.ts')], patterns: [pattern('mixed')] });
+  const base = {
+    enabled: true, autoRefresh: true, lastAutoRefreshAt: 1_000, lastFastRecheckAt: null, nowMs: 2_000, review: audited,
+    changedPaths: ['a.ts'], suppressedKeys: new Set<string>(), mapChanged: false,
+  };
+  expect(shouldAutoRecheckFast(base)).toBe(true);
+  expect(shouldAutoRecheckFast({ ...base, changedPaths: ['p.ts'] })).toBe(true);
+  expect(shouldAutoRecheckFast({ ...base, changedPaths: ['p.ts'], review: { ...audited, patterns: [pattern('good')] } })).toBe(false);
+  expect(shouldAutoRecheckFast({ ...base, suppressedKeys: new Set(['f']) })).toBe(false);
+  expect(shouldAutoRecheckFast({ ...base, lastFastRecheckAt: 2_000, nowMs: 2_000 + 15 * 60_000 - 1 })).toBe(false);
+  expect(shouldAutoRecheckFast({ ...base, lastFastRecheckAt: 2_000, nowMs: 2_000 + 15 * 60_000 })).toBe(true);
+  expect(shouldAutoRecheckFast({ ...base, nowMs: 1_000 + 24 * 60 * 60_000 })).toBe(false);
+  expect(shouldAutoRecheckFast({ ...base, lastAutoRefreshAt: null })).toBe(false);
+  expect(shouldAutoRecheckFast({ ...base, autoRefresh: false })).toBe(false);
+  expect(shouldAutoRecheckFast({ ...base, mapChanged: true })).toBe(false);
+  expect(shouldAutoRecheckFast({ ...base, review: { ...audited, includesAudit: false } })).toBe(false);
 });

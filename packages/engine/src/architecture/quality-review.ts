@@ -26,6 +26,9 @@ export const MAX_APPROACHES = 10;
 /** Ceilings across all the passes of a deep audit; each pass keeps the two above. */
 export const MAX_DEEP_FINDINGS = 20;
 export const MAX_DEEP_APPROACHES = 16;
+/** What one pass may be asked about and report. A scoped refresh covers everything a cleanup touched, so none is dropped. */
+export const qualityLimits = (scoped = false): { readonly findings: number; readonly approaches: number } => (scoped
+  ? { findings: MAX_DEEP_FINDINGS, approaches: MAX_DEEP_APPROACHES } : { findings: MAX_FINDINGS, approaches: MAX_APPROACHES });
 const MAX_FOCUS_FILES = 40;
 const MAX_CHANGED_PATHS = { full: 16, scoped: 60 } as const;
 const MAX_APPROACH_FILES = 8;
@@ -101,9 +104,10 @@ export function buildQualityReviewPrompt(input: {
   readonly scoped?: boolean;
   readonly focus?: ReviewFocus;
 }): string {
-  const priorFindings = (input.priorReview?.semanticFindings ?? []).slice(0, MAX_FINDINGS)
+  const limits = qualityLimits(input.scoped);
+  const priorFindings = (input.priorReview?.semanticFindings ?? []).slice(0, limits.findings)
     .map((f) => `- id="${f.key}" kind="${f.kind}" path="${f.path}"${f.quoteLine ? ` line=${f.quoteLine}` : ''}: ${f.why}`);
-  const priorApproaches = (input.priorReview?.patterns ?? []).slice(0, MAX_APPROACHES)
+  const priorApproaches = (input.priorReview?.patterns ?? []).slice(0, limits.approaches)
     .map((p) => `- id="${p.id}" title="${p.title}" status="${p.status}"`);
   return [
     'You are reviewing the quality of this codebase for its owner. Work in strict read-only mode: NEVER edit, create, or delete files.',
@@ -124,14 +128,14 @@ export function buildQualityReviewPrompt(input: {
     '',
     ...SYSTEMIC_CHECKLIST,
     '',
-    `Report 0-${MAX_FINDINGS} findings. There is no minimum: an empty list is a good answer when nothing qualifies.`,
+    `Report 0-${limits.findings} findings. There is no minimum: an empty list is a good answer when nothing qualifies.`,
     'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',
     'severity: reserve "trouble" for high-impact defects: security or auth bypasses, data loss or corruption, backups or rollbacks that fail silently, broken core workflows, and severe leaks or deadlocks.',
     'Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts, repeated work, and minor UX or heuristic drift. When unsure, use "watch".',
     `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
     'costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
     '',
-    `Also catalog 0-${MAX_APPROACHES} software design patterns the code really implements (again, no minimum), then judge whether each idea is sound before whether it is followed.`,
+    `Also catalog 0-${limits.approaches} software design patterns the code really implements (again, no minimum), then judge whether each idea is sound before whether it is followed.`,
     'Look for concrete patterns, for example:',
     '- Creational: Factory, Builder',
     '- Structural: Adapter, Facade, Proxy, Bridge, Decorator, Composite',
@@ -236,7 +240,9 @@ function parseApproach(item: unknown, inventory: RepoInventory): ArchitecturePat
 }
 
 /** Null unless the reply is a JSON object carrying both lists; bad entries inside them are dropped one by one. */
-export function parseQualityReviewResponse(raw: string, inventory: RepoInventory): QualityReviewReply | null {
+export function parseQualityReviewResponse(
+  raw: string, inventory: RepoInventory, maxApproaches = MAX_APPROACHES,
+): QualityReviewReply | null {
   const json = extractJsonObject(raw, ({ findings, approaches }) => Array.isArray(findings) && Array.isArray(approaches));
   if (!json || !Array.isArray(json.findings) || !Array.isArray(json.approaches)) return null;
   const approaches = new Map<string, ArchitecturePattern>();
@@ -246,7 +252,7 @@ export function parseQualityReviewResponse(raw: string, inventory: RepoInventory
   }
   return {
     findings: json.findings.map((item) => parseClaim(item, inventory)).filter((claim): claim is ClaimedFinding => claim !== null),
-    approaches: [...approaches.values()].slice(0, MAX_APPROACHES),
+    approaches: [...approaches.values()].slice(0, maxApproaches),
   };
 }
 

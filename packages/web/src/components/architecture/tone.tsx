@@ -27,6 +27,24 @@ export const FINDING_LABELS: Readonly<Partial<Record<ArchitectureFinding['kind']
 /** Open means still to do: not kept, and its quoted code has not gone. */
 export const isOpenFinding = (finding: ArchitectureFinding): boolean => !finding.keptAsIs && finding.status !== 'may_be_fixed';
 
+const touches = (paths: readonly string[], changed: ReadonlySet<string>): boolean => paths.some((path) => changed.has(path));
+
+/** Whether any file the pattern rests on changed since the last review; the same files the engine asks about again. */
+export const isPatternTouched = (pattern: ArchitecturePattern, changed: ReadonlySet<string>): boolean => touches(
+  [...pattern.files, ...pattern.driftingFiles, ...(pattern.interfaceFiles ?? []), ...(pattern.implementations ?? [])], changed,
+);
+
+/** Whether a re-check could change something flagged: an issue or a drifting pattern that newer commits reached. */
+export function hasStaleFlags({ review, changedFilesSinceReview, changedPathsSinceReview, findings, patterns = [] }: ArchitectureView): boolean {
+  if (!review || changedFilesSinceReview === 0) return false;
+  const changed = new Set(changedPathsSinceReview);
+  return findings.some((finding) => !finding.keptAsIs && (finding.status === 'may_be_fixed' || touches([finding.path, ...finding.linkedFiles], changed)))
+    || patterns.some((pattern) => pattern.status !== 'good' && isPatternTouched(pattern, changed));
+}
+
+/** A quiet neutral pill for a fact about an item, not its verdict. */
+export const NOTE_PILL = 'inline-flex h-[18px] shrink-0 items-center rounded-full bg-foreground/6 px-[7px] text-[11px] whitespace-nowrap';
+
 /** Shared semantic pill/border styles derived solely from CSS tokens so tones stay consistent across the map and its details. */
 const TONE_DOT: Readonly<Record<ArchitectureTone, string>> = {
   calm: 'var(--success)',

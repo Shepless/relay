@@ -375,6 +375,26 @@ test('merges start at most one deep AI refresh a day, only while the toggle is o
   expect(prompts).toHaveLength(3);
 });
 
+test('between daily audits, a merge touching a flagged finding starts one scoped Fast re-check per 15 minutes', async () => {
+  const audit = JSON.stringify({ approaches: [], findings: [homeClaim] });
+  const { service, prompts, clock, merge } = await reviewedProject(async () => audit);
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
+  await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
+  const { lastAutoRefreshAt } = await service.get();
+  expect(prompts).toHaveLength(3);
+
+  await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
+  await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
+  expect(prompts).toHaveLength(4);
+  expect(prompts[3]).toContain('This is an incremental review');
+  expect((await service.get()).lastAutoRefreshAt).toBe(lastAutoRefreshAt);
+
+  clock.now += 60_000;
+  await merge({ [HOME]: 'export const home = () => "ok";\n// again\n' });
+  await service.get();
+  expect(prompts).toHaveLength(4);
+});
+
 test('a Fast update after an audit keeps untouched findings, and keeps a later merge\'s "may be fixed" marks', async () => {
   let release!: (reply: string) => void;
   const held = new Promise<string>((resolve) => { release = resolve; });

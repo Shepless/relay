@@ -107,3 +107,15 @@ export function UpdateFailedCard({ cause, partial, onRetry }: { readonly cause: 
     </div>
   );
 }
+
+/** Newer commits reached something flagged: one click re-checks just what changed. */
+export function StaleReviewBanner({ onRecheck }: { readonly onRecheck: () => void }) {
+  return (
+    <div role="status" aria-label="Review out of date">
+      <Callout
+        icon="refresh-cw" title="Flagged code has changed" description="Some items may already be fixed."
+        actions={<Button size="sm" icon="refresh-cw" onClick={onRecheck}>Re-check changed</Button>}
+      />
+    </div>
+  );
+}

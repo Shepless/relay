@@ -20,10 +20,10 @@ import {
 } from './blueprint';
 import { joinSavedApproaches, mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, type QualityPass } from './deep-review';
 import {
-  AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRefreshDaily,
+  AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
 } from './freshness';
 import {
-  buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, type QualityReviewReply,
+  buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, qualityLimits, type QualityReviewReply,
 } from './quality-review';
 import { readCoverage, toolCallReads } from './read-coverage';
 import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
@@ -276,6 +276,8 @@ export class ArchitectureService {
   private readonly mergedWindows = new Set<ArchitectureWindowDays>();
   /** When a merge may retry a failed daily refresh. Kept in memory: after a restart the 24-hour wait simply applies. */
   private refreshRetryAt: number | null = null;
+  /** Kept in memory: after a restart the next merge may simply re-check. */
+  private lastFastRecheckAt: number | null = null;
   private readonly versionChecked = new Set<ArchitectureWindowDays>();
   private checking: CheckingProgress = idleChecking();
   private closed = false;
@@ -327,7 +329,7 @@ export class ArchitectureService {
     return this.get(windowDays);
   }
 
-  /** Re-scans after a merge, then starts the daily AI refresh if one is due. */
+  /** Re-scans after a merge, then starts the daily AI audit, or a Fast re-check of flagged items, if one is due. */
   onPostMerge(windowDays: ArchitectureWindowDays = DEFAULT_WINDOW_DAYS): void {
     this.mergedWindows.add(windowDays);
     this.scheduleScan(windowDays);
@@ -432,22 +434,37 @@ export class ArchitectureService {
   private async refreshDaily(windowDays: ArchitectureWindowDays): Promise<void> {
     const { conn, repoDir } = this.options;
     // Read before the diff below, so turning the toggle on meanwhile cannot spend the day's refresh on a merge from while it was off.
-    if (!this.isOpen() || !readAutoRefresh(conn).autoRefresh || !this.canAutoAnalyze('deep')) return;
+    if (!this.isOpen() || !readAutoRefresh(conn).autoRefresh) return;
     const row = latestSnapshotRow(conn, windowDays);
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
     if (!stored?.review?.reviewCommitId) return;
     const { review } = stored;
-    const changedPaths = await computeChangedSinceReview(repoDir, stored, review.reviewCommitId, readSuppressions(conn), this.abort.signal);
+    const suppressions = readSuppressions(conn);
+    const changedPaths = await computeChangedSinceReview(repoDir, stored, review.reviewCommitId, suppressions, this.abort.signal);
     // No await from here to the claim, so two merges can never both start a run.
     if (!this.isOpen() || this.analyses.size > 0) return;
     const nowMs = this.now();
-    const due = shouldAutoRefreshDaily({
-      enabled: isArchitectureEnabled(conn), ...readAutoRefresh(conn), nowMs, retryAt: this.refreshRetryAt, review, changedPaths,
-      trackedPaths: reviewedPaths(review, stored.files, stored.candidates ?? []), mapChanged: isMapDue(stored, review),
+    const common = {
+      enabled: isArchitectureEnabled(conn), ...readAutoRefresh(conn), nowMs, review, changedPaths, mapChanged: isMapDue(stored, review),
+    };
+    const deepDue = this.canAutoAnalyze('deep') && shouldAutoRefreshDaily({
+      ...common, retryAt: this.refreshRetryAt, trackedPaths: reviewedPaths(review, stored.files, stored.candidates ?? []),
     });
-    if (!due) return;
+    if (!deepDue) return this.recheckFlagged(windowDays, common, suppressions);
     recordAutoRefresh(conn, nowMs);
     await this.runDailyRefresh(windowDays);
+  }
+
+  /** Leaves `lastAutoRefreshAt` alone, so the daily audit still falls due on time. */
+  private async recheckFlagged(
+    windowDays: ArchitectureWindowDays,
+    state: Omit<Parameters<typeof shouldAutoRecheckFast>[0], 'lastFastRecheckAt' | 'suppressedKeys'>,
+    suppressions: ReadonlyMap<string, SuppressionEntry>,
+  ): Promise<void> {
+    const suppressedKeys = new Set([...suppressions].filter(([, entry]) => entry.keptAsIs).map(([key]) => key));
+    if (!this.canAutoAnalyze('fast') || !shouldAutoRecheckFast({ ...state, suppressedKeys, lastFastRecheckAt: this.lastFastRecheckAt })) return;
+    this.lastFastRecheckAt = state.nowMs;
+    await this.startAnalysis(windowDays, 'fast');
   }
 
   private async runDailyRefresh(windowDays: ArchitectureWindowDays): Promise<void> {
@@ -583,7 +600,7 @@ export class ArchitectureService {
       ...(pass.focus ? { focus: pass.focus } : {}),
     });
     const response = await this.runPass(params, 'quality', prompt, label, (text) => parseQualityReviewResponse(text, inventory) !== null, pct);
-    const reply = parseQualityReviewResponse(response.text, inventory);
+    const reply = parseQualityReviewResponse(response.text, inventory, qualityLimits(scoped).approaches);
     if (!reply) throw new Error('Quality review returned invalid JSON.');
     return { reply, model: response.model };
   }
@@ -595,7 +612,7 @@ export class ArchitectureService {
     const { replies, model, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null);
     const quality = depth === 'deep'
       ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
-      : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings);
+      : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings, qualityLimits(scope !== null).findings);
     signal.throwIfAborted();
     const merged = depth === 'deep'
       ? joinSavedApproaches(priorReview, done, unjudgedResults(stored, priorReview, pending, failed), quality) : { kept: scope, quality };

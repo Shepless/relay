@@ -4,13 +4,15 @@ import { join } from 'node:path';
 import { BLUEPRINT_VERSION } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
 import {
-  findQuoteLine, MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_DEEP_FINDINGS, MAX_FINDINGS, readQuotableLines,
+  findQuoteLine, MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_DEEP_FINDINGS, MAX_FINDINGS, qualityLimits, readQuotableLines,
 } from './quality-review';
 import type { ArchitecturePattern, ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
 
 const AUTO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 /** How long after a failed daily refresh a merge may try it once more. */
 export const AUTO_REFRESH_RETRY_MS = 15 * 60 * 1_000;
+/** The least time between two automatic Fast re-checks of flagged items. */
+const FAST_RECHECK_COOLDOWN_MS = 15 * 60 * 1_000;
 
 type Finding = ArchitectureSemanticFinding;
 interface QuoteCheck { readonly quote: string | undefined; readonly quoteLine: number | undefined; readonly status: 'open' | 'may_be_fixed' }
@@ -82,17 +84,47 @@ export function shouldAutoRefreshDaily(input: {
   return isReviewVersionStale(review) || input.mapChanged || input.changedPaths.some((path) => input.trackedPaths.has(path));
 }
 
+/** Whether changed files reach an issue not kept as-is, or an approach that is not solid. */
+function touchesFlagged(review: ArchitectureReviewData, changedPaths: readonly string[], suppressedKeys: ReadonlySet<string>): boolean {
+  const changed = new Set(changedPaths);
+  const touches = (paths: readonly string[]): boolean => paths.some((path) => changed.has(path));
+  return (review.semanticFindings ?? []).some((finding) => !suppressedKeys.has(finding.key) && touches(filesOf(finding)))
+    || (review.patterns ?? []).some((pattern) => pattern.status !== 'good' && touches(patternFiles(pattern)));
+}
+
+/** A current review backed by an audit, so a scoped update keeps everything it was not asked about. */
+const isAudited = (review: ArchitectureReviewData | null): review is ArchitectureReviewData =>
+  Boolean(review?.reviewCommitId && review.includesAudit) && !isReviewVersionStale(review);
+
+const within = (since: number | null, nowMs: number, spanMs: number): boolean => since !== null && nowMs - since < spanMs;
+
+/** Between daily audits, a merge that touches something flagged earns one scoped Fast re-check, so a cleanup shows as
+ *  done. Never when the map or reviewer changed, which needs more than that. */
+export function shouldAutoRecheckFast(input: {
+  readonly enabled: boolean; readonly autoRefresh: boolean; readonly lastAutoRefreshAt: number | null; readonly nowMs: number;
+  readonly lastFastRecheckAt: number | null;
+  readonly review: ArchitectureReviewData | null; readonly changedPaths: readonly string[];
+  readonly suppressedKeys: ReadonlySet<string>; readonly mapChanged: boolean;
+}): boolean {
+  const { review, nowMs } = input;
+  if (!input.enabled || !input.autoRefresh || input.mapChanged || !isAudited(review)) return false;
+  return within(input.lastAutoRefreshAt, nowMs, AUTO_REFRESH_INTERVAL_MS)
+    && !within(input.lastFastRecheckAt, nowMs, FAST_RECHECK_COOLDOWN_MS)
+    && touchesFlagged(review, input.changedPaths, input.suppressedKeys);
+}
+
 /** Splits a review and its candidates into what a Fast update after an audit asks about again and what it keeps untouched.
  *  Anything beyond what one pass can answer for is kept too: a finding is dropped only when the AI was asked about it. */
 export function scopeReview(
   review: ArchitectureReviewData, candidates: readonly ArchitectureCandidate[], changedPaths: readonly string[],
 ) {
+  const limits = qualityLimits(true);
   const changed = new Set(changedPaths);
   const touches = (paths: readonly string[]): boolean => paths.some((path) => changed.has(path));
   const findings = review.semanticFindings ?? [];
   const patterns = review.patterns ?? [];
-  const asked = findings.filter((finding) => finding.status === 'may_be_fixed' || touches(filesOf(finding))).slice(0, MAX_FINDINGS);
-  const askedPatterns = patterns.filter((pattern) => touches(patternFiles(pattern))).slice(0, MAX_APPROACHES);
+  const asked = findings.filter((finding) => finding.status === 'may_be_fixed' || touches(filesOf(finding))).slice(0, limits.findings);
+  const askedPatterns = patterns.filter((pattern) => touches(patternFiles(pattern))).slice(0, limits.approaches);
   return {
     promptReview: { ...review, semanticFindings: asked, patterns: askedPatterns },
     candidates: candidates.filter((candidate) => touches([candidate.path, ...candidate.linkedFiles])),

@@ -7,7 +7,7 @@ import { Button } from '../relay/Button';
 import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
-import { PatternTag, type ArchitecturePattern } from './tone';
+import { isPatternTouched, NOTE_PILL, PatternTag, type ArchitecturePattern } from './tone';
 
 const MAX_PATHS = 4;
 const INTERFACE_CATEGORY = /interface|adapter|contract|api/i;
@@ -22,7 +22,7 @@ type Filter = (typeof FILTERS)[number]['value'];
 const driftCountOf = (pattern: ArchitecturePattern): number => Math.max(pattern.driftCount, pattern.driftingFiles.length);
 
 /** Builds a concise, plain-English brief handed to Lead Chat's composer for a flagged pattern. */
-function buildPatternBrief(pattern: ArchitecturePattern): string {
+function buildPatternBrief(pattern: ArchitecturePattern, changed: boolean): string {
   const rethink = pattern.status === 'rethink';
   const count = driftCountOf(pattern);
   const targets = !rethink && pattern.driftingFiles.length > 0 ? pattern.driftingFiles : [...new Set([...pattern.driftingFiles, ...pattern.files])];
@@ -39,6 +39,7 @@ function buildPatternBrief(pattern: ArchitecturePattern): string {
       '',
       `Convention (${pattern.category}): ${pattern.rule}`,
     ];
+  if (changed) lines.push('Its code has changed since the last review, so first check whether this is already fixed.');
   if (pattern.driftNote) lines.push(`What differs: ${pattern.driftNote}`);
   if (pattern.implementations?.length) lines.push(`Implementations: ${pattern.implementations.join(', ')}`);
   if (targets.length > 0) lines.push(`Files to inspect: ${targets.join(', ')}`);
@@ -108,20 +109,23 @@ function Structure({ pattern }: { readonly pattern: ArchitecturePattern }) {
   );
 }
 
-function Drift({ projectId, pattern }: { readonly projectId: string; readonly pattern: ArchitecturePattern }) {
+function Drift({ projectId, pattern, changed }: {
+  readonly projectId: string; readonly pattern: ArchitecturePattern; readonly changed: boolean;
+}) {
   return (
     <Fact term="Drift">
       <Paths paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
       {pattern.driftNote && <span className="text-[12.5px] leading-[18px] text-muted-foreground wrap-anywhere">{pattern.driftNote}</span>}
-      <Button size="sm" icon="sparkles" className="my-1 max-md:w-full" onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern))}>
+      {changed && <span className="text-[12.5px] leading-[18px] text-muted-foreground">The code has changed since the last review, so this may already be fixed.</span>}
+      <Button size="sm" icon="sparkles" className="my-1 max-md:w-full" onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern, changed))}>
         Fix with Lead
       </Button>
     </Fact>
   );
 }
 
-function PatternCard({ projectId, pattern, highlighted }: {
-  readonly projectId: string; readonly pattern: ArchitecturePattern; readonly highlighted: boolean;
+function PatternCard({ projectId, pattern, highlighted, changed }: {
+  readonly projectId: string; readonly pattern: ArchitecturePattern; readonly highlighted: boolean; readonly changed: boolean;
 }) {
   return (
     <article
@@ -133,21 +137,26 @@ function PatternCard({ projectId, pattern, highlighted }: {
     >
       <div className="flex items-center justify-between gap-2">
         <Kind pattern={pattern} />
-        <PatternTag status={pattern.status} />
+        <div className="flex shrink-0 items-center gap-1.5">
+          {changed && <span className={NOTE_PILL}>{pattern.status === 'good' ? 'Changed' : 'May be fixed'}</span>}
+          <PatternTag status={pattern.status} />
+        </div>
       </div>
       <h3 className="m-0 mt-2 text-[15px] leading-5 font-semibold tracking-[-0.015em] wrap-anywhere">{pattern.title}</h3>
       <p className="m-0 mt-1 mb-3 text-[13px] leading-[19px] text-muted-foreground wrap-anywhere">{pattern.rule}</p>
       <dl className="m-0 mt-auto">
         <Structure pattern={pattern} />
-        {pattern.status !== 'good' && <Drift projectId={projectId} pattern={pattern} />}
+        {pattern.status !== 'good' && <Drift projectId={projectId} pattern={pattern} changed={changed} />}
       </dl>
     </article>
   );
 }
 
-export function PatternsTab({ projectId, patterns, highlightedId = null }: {
+export function PatternsTab({ projectId, patterns, changedPaths = [], highlightedId = null }: {
   readonly projectId: string;
   readonly patterns: readonly ArchitecturePattern[];
+  /** Files changed since the last review. */
+  readonly changedPaths?: readonly string[];
   /** The pattern arrived at from the map. */
   readonly highlightedId?: string | null;
 }) {
@@ -158,6 +167,7 @@ export function PatternsTab({ projectId, patterns, highlightedId = null }: {
   }
   const countOf = (value: Filter) => (value === 'all' ? patterns.length : patterns.filter((pattern) => pattern.status === value).length);
   const shown = patterns.filter((pattern) => filter === 'all' || pattern.status === filter);
+  const changed = new Set(changedPaths);
   return (
     <section aria-label="Design patterns" className="flex flex-col gap-3 tabular-nums">
       <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
@@ -171,7 +181,12 @@ export function PatternsTab({ projectId, patterns, highlightedId = null }: {
         />
       </div>
       <div role="list" className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        {shown.map((pattern) => <PatternCard key={pattern.id} projectId={projectId} pattern={pattern} highlighted={pattern.id === highlightedId} />)}
+        {shown.map((pattern) => (
+          <PatternCard
+            key={pattern.id} projectId={projectId} pattern={pattern} highlighted={pattern.id === highlightedId}
+            changed={isPatternTouched(pattern, changed)}
+          />
+        ))}
       </div>
     </section>
   );

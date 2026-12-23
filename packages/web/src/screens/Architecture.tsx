@@ -1,12 +1,12 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CheckingCard, CheckingModel, isPartialAudit, ReviewedModel, reviewErrorCopy, UpdateFailedCard } from '../components/architecture/MapStatus';
+import { CheckingCard, CheckingModel, isPartialAudit, ReviewedModel, reviewErrorCopy, StaleReviewBanner, UpdateFailedCard } from '../components/architecture/MapStatus';
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import { PatternsTab } from '../components/architecture/PatternsTab';
 import { resolveMapData } from '../components/architecture/system-map-layout';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
-import { isOpenFinding, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
+import { hasStaleFlags, isOpenFinding, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { Icon, Spinner } from '../components/relay/Icon';
@@ -275,7 +275,10 @@ function WorkspaceTab(props: {
           initialExpandedKey={focused('findingKey')}
         />
       ) : (
-        <PatternsTab projectId={projectId} patterns={view.patterns ?? []} highlightedId={focused('patternId')} />
+        <PatternsTab
+          projectId={projectId} patterns={view.patterns ?? []} changedPaths={view.review ? view.changedPathsSinceReview : []}
+          highlightedId={focused('patternId')}
+        />
       )}
     </Page>
   );
@@ -474,15 +477,22 @@ function updateFailureOf({ actionError, reviewError, active }: ReturnType<typeof
   return reviewError === null ? null : { cause: reviewErrorCopy(reviewError), partial: isPartialAudit(reviewError) };
 }
 
+/** Whether a shown map with no failed or running update has flagged items worth re-checking. */
+function isStale(data: ReturnType<typeof useArchitectureData>, mapped: boolean): boolean {
+  return mapped && !data.active && updateFailureOf(data) === null && data.activeView !== null && hasStaleFlags(data.activeView);
+}
+
 function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureData>, mapped: boolean): ReactNode {
   const failure = failureOf(data, mapped);
   const updateFailure = mapped ? updateFailureOf(data) : null;
   const { retryPoll, lead } = data;
   const quiet = lead.phase === 'idle' || lead.phase === 'sending';
-  if (![failure, updateFailure, retryPoll].some(Boolean) && quiet) return null;
+  const stale = isStale(data, mapped);
+  if (![failure, updateFailure, retryPoll, stale].some(Boolean) && quiet) return null;
   return (
     <div className="flex shrink-0 flex-col gap-2 has-[+*]:px-4 has-[+*]:pt-3">
       {updateFailure !== null && <UpdateFailedCard {...updateFailure} onRetry={() => void data.updateMap()} />}
+      {stale && <StaleReviewBanner onRecheck={() => void data.updateMap('fast')} />}
       {retryPoll && <FailureNotice message="Couldn't follow the update's progress." onRetry={retryPoll} />}
       {failure && <FailureNotice message={failure.message} onRetry={failure.retry} />}
       {lead.phase === 'failed' && <FailureNotice message="Couldn't send that to Lead." onRetry={data.loaded.status === 'failed' ? undefined : () => data.askLead(lead.text)} />}

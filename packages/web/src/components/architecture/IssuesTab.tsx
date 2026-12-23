@@ -8,7 +8,7 @@ import { Icon } from '../relay/Icon';
 import { EmptyState, FlatList, FlatListRow } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
-import { FINDING_LABELS, type ArchitectureFinding, type ArchitectureView } from './tone';
+import { FINDING_LABELS, NOTE_PILL, type ArchitectureFinding, type ArchitectureView } from './tone';
 
 type Kind = ArchitectureFinding['kind'];
 type Severity = ArchitectureFinding['severity'];
@@ -65,7 +65,6 @@ function buildFindingBrief(finding: ArchitectureFinding): string {
 export const draftFindingFix = (projectId: string, finding: ArchitectureFinding): void =>
   enqueueLeadDraftHandoff(projectId, buildFindingBrief(finding));
 
-const PILL = 'inline-flex h-[18px] shrink-0 items-center rounded-full bg-foreground/6 px-[7px] text-[11px] whitespace-nowrap';
 
 function Quote({ finding, commitSha }: { readonly finding: ArchitectureFinding; readonly commitSha: string | null }) {
   if (!finding.quote) return null;
@@ -135,8 +134,8 @@ function Heading({ finding, phone }: Pick<RowProps, 'finding' | 'phone'>) {
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={cn('text-[13.5px] leading-5 font-medium wrap-anywhere', finding.keptAsIs && 'text-muted-foreground')}>{finding.why}</span>
         <span className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground">
-          <span className={PILL}>{labelOf(finding)}</span>
-          {finding.status === 'may_be_fixed' && <span className={PILL}>May be fixed</span>}
+          <span className={NOTE_PILL}>{labelOf(finding)}</span>
+          {finding.status === 'may_be_fixed' && <span className={NOTE_PILL}>May be fixed</span>}
           <code className="min-w-0 truncate font-mono text-xs" title={finding.path}>{path}{finding.quoteLine ? `:${finding.quoteLine}` : ''}</code>
         </span>
       </span>

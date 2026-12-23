@@ -580,6 +580,16 @@ test('a review whose commit is gone never claims the whole project changed', asy
   expect(text()).not.toMatch(/files? changed/);
 });
 
+test('code changed under a flagged issue offers a one-click Fast re-check', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView({ changedPathsSinceReview: ['packages/server/src/subscriptions.ts'] }));
+  click(btn('Re-check changed'));
+  await screen.answer('architecture.act', sampleView({ changedFilesSinceReview: 0, changedPathsSinceReview: [] }));
+  await screen.answer('architecture.act', sampleView({ changedFilesSinceReview: 0, changedPathsSinceReview: [] }));
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze' }]);
+  expect(btn('Re-check changed')).toBeUndefined();
+});
+
 test('a slow progress read is never doubled up, and its finished answer brings back Update', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const screen = renderPage(false);
