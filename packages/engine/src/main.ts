@@ -175,6 +175,7 @@ const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);
 // Before anything is dispatched: what the last engine left running is ended as interrupted, and its worktrees tidied.
 await pipeline.recover();
+architecture.recover();
 const session: EngineSession = new EngineSession({
   // The server is our own parent process: production checks only each message's type; dev and tests check it in full.
   checkInFull: process.env['NODE_ENV'] !== 'production',
@@ -190,12 +191,13 @@ const session: EngineSession = new EngineSession({
   architecture,
   handlers: pipeline.handlers,
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
-  // Start the trigger schedules and reminders (catching up slots missed while cold) only after
+  // Start the trigger schedules and reminders (catching up slots missed while cold), and wake chats for review reports, only after
   // the server has pushed initial host snapshots (config, workflows, quota): a triggered run needs its workflow
   // and a woken chat needs its runner subscriptions.
   onQuota: () => {
     triggers.start();
     reminders.start(conn);
+    architecture.start();
   },
   repoDir,
   worktrees,

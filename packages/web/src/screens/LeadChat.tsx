@@ -781,12 +781,7 @@ interface OpenedStep {
   readonly step: PlaybookStep;
 }
 
-/**
- * Stop and step transcripts on the open chat's playbook cards. The step shown follows its card as the engine rewrites it;
- * once the step moves on to another attempt's session (or its card leaves the items shown), it stays as it was opened, a
- * running attempt then read as failed, since only a failed one is retried.
- */
-/** What a chat's Architecture review card and the rail's can do. */
+/** What a chat's Architecture review card can do. */
 function useArchitectureReview(socket: RelaySocket, projectId: string): ArchitectureReviewActions {
   return useMemo(
     () => ({
@@ -797,6 +792,11 @@ function useArchitectureReview(socket: RelaySocket, projectId: string): Architec
   );
 }
 
+/**
+ * Stop and step transcripts on the open chat's playbook cards. The step shown follows its card as the engine rewrites it;
+ * once the step moves on to another attempt's session (or its card leaves the items shown), it stays as it was opened, a
+ * running attempt then read as failed, since only a failed one is retried.
+ */
 function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonly ChatItem[]) {
   const [opened, setOpened] = useState<OpenedStep | null>(null);
   const actions = useMemo<PlaybookActions>(

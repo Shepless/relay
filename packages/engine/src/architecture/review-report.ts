@@ -42,6 +42,16 @@ export type ReviewEnd =
   | { readonly state: 'failed'; readonly error: string }
   | { readonly state: 'cancelled' };
 
+const RESTARTED = 'The engine restarted while this review ran.';
+/** The open chats, and the range of `items (session_id, item_key)` holding a chat's review cards: neither reads other items. */
+const OPEN_CHATS = 'FROM sessions AS s INDEXED BY sessions_open';
+const REVIEW_CARDS = "i.session_id = s.id AND i.item_key >= 'architecture:' AND i.item_key < 'architecture;'";
+const RUNNING_CARDS = `SELECT s.id AS sessionId, json_extract(i.payload_json, '$.text') AS card
+  ${OPEN_CHATS} CROSS JOIN items AS i ON ${REVIEW_CARDS}
+  WHERE s.ended_at IS NULL AND json_extract(i.payload_json, '$.state') = 'running'`;
+const UNREAD_REPORTS = `SELECT s.id ${OPEN_CHATS} WHERE s.ended_at IS NULL
+  AND EXISTS (SELECT 1 FROM agent_mail AS m WHERE m.recipient_session_id = s.id AND m.read_at IS NULL)
+  AND EXISTS (SELECT 1 FROM items AS i WHERE ${REVIEW_CARDS})`;
 const SESSION = 'SELECT 1 AS yes FROM sessions WHERE id = ?';
 
 function statsOf(view: ArchitectureView): ReviewStats {
@@ -93,4 +103,16 @@ export function reportReview(conn: SqlConnection, sessionId: string, card: Revie
     keepMail(conn, { runId: null, from: null, to: sessionId, kind: 'report', body: reportOf(card), at }, blobs);
     return true;
   });
+}
+
+/** Settles every review card a stopped engine left running as failed, and mails each chat; waking them is the caller's. */
+export function settleInterruptedReviews(conn: SqlConnection, at: number, blobs?: BlobStore): void {
+  for (const { sessionId, card } of conn.prepare(RUNNING_CARDS).all() as { sessionId: string; card: string }[]) {
+    reportReview(conn, sessionId, endedCard(JSON.parse(card) as ReviewCard, { state: 'failed', error: RESTARTED }, at), at, blobs);
+  }
+}
+
+/** The open chats that asked for a review and have mail no turn has read. */
+export function chatsWithUnreadReport(conn: SqlConnection): string[] {
+  return (conn.prepare(UNREAD_REPORTS).all() as { id: string }[]).map(({ id }) => id);
 }

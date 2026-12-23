@@ -28,7 +28,7 @@ import {
   buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, qualityLimits, type QualityReviewReply,
 } from './quality-review';
 import { readPaths, stillAudited, toolCallReads } from './read-coverage';
-import { endedCard, reportReview, saveReviewCard, type ReviewCardRoute, type ReviewEnd } from './review-report';
+import { chatsWithUnreadReport, endedCard, reportReview, saveReviewCard, settleInterruptedReviews, type ReviewCardRoute, type ReviewEnd } from './review-report';
 import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
@@ -51,6 +51,8 @@ const PASS_TIMEOUT_MS = { map: 300_000, quality: 600_000 } as const;
 const IDLE_TIMEOUT_MS = 180_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 const CANCEL_REASON = 'Blueprint update cancelled.';
+/** Why `close` ends a review: nobody cancelled it, so its chats are told by the next engine's `recover`. */
+const ENGINE_STOPPING = 'The engine is stopping.';
 const FAST_RUNNING = 'A Fast review is already running. Wait for it to finish or cancel it, then start the Deep audit.';
 const JSON_REPAIR_PROMPT = 'Your last reply could not be read as the JSON asked for. Do not read any more files. Send your answer again '
   + 'as ONE complete JSON object in exactly the shape requested above: no prose, no Markdown fences.';
@@ -133,6 +135,8 @@ interface ReviewRun extends ReviewCardRoute {
   readonly runId: string;
   readonly depth: ReviewDepth;
   readonly startedAt: number;
+  /** What `checking` reads as this review begins. */
+  readonly checking: CheckingProgress;
   /** The chats that asked for it: each has its card and is told how it ends. */
   readonly watchers: Set<string>;
 }
@@ -354,6 +358,7 @@ export class ArchitectureService {
   private lastFastRecheckAt: number | null = null;
   private readonly versionChecked = new Set<ArchitectureWindowDays>();
   private checking: CheckingProgress = idleChecking();
+  private started = false;
   private closed = false;
 
   constructor(private readonly options: ArchitectureServiceOptions) {
@@ -464,6 +469,18 @@ export class ArchitectureService {
     return { started: true, alreadyRunning, runId, depth: run.depth, runner, model, effort };
   }
 
+  /** Settles the cards and mails the reports of reviews the last engine left running. Call once, before any review starts. */
+  recover(): void {
+    settleInterruptedReviews(this.options.conn, this.now(), this.options.blobs);
+  }
+
+  /** Wakes, once, the chats whose review report no engine has delivered yet. Call when their runners can start. */
+  start(): void {
+    if (this.started || !this.isOpen()) return;
+    this.started = true;
+    for (const sessionId of chatsWithUnreadReport(this.options.conn)) this.options.onMail?.(sessionId);
+  }
+
   /** The review under way, as the work rail shows it; read from memory alone. */
   railState(): ArchitectureRailState | null {
     const run = this.current;
@@ -498,9 +515,10 @@ export class ArchitectureService {
     const { conn, blobs, onMail } = this.options;
     conn.transaction(() => saveReviewCard(conn, sessionId, this.runningCard(run), this.now()));
     const tell = (end: ReviewEnd): void => {
-      if (!conn.db.isOpen) return;
+      // A review the engine's stop cut short keeps its running card, which `recover` settles on the next start.
+      if (!conn.db.isOpen || (controller.signal.reason as Error | undefined)?.message === ENGINE_STOPPING) return;
       const at = this.now();
-      // Closing: the mail is kept for the next start, but nothing is left to wake.
+      // Closing leaves nothing to wake: `start` wakes the chat on the next start.
       if (reportReview(conn, sessionId, endedCard(this.cardOf(run), end, at), at, blobs) && !this.closed) onMail?.(sessionId);
     };
     void work
@@ -523,15 +541,15 @@ export class ArchitectureService {
   /** A review on the model routed for `depth`; `checking` reads as under way from here. */
   private newRun(depth: ReviewDepth): ReviewRun {
     const route = this.options.snapshots ? architectureRoute(this.options.snapshots(), depth) : null;
-    const run: ReviewRun = {
-      runId: randomUUID(), depth, startedAt: this.now(), watchers: new Set(),
-      runner: route?.runner ?? null, model: route?.model ?? null, effort: route?.effort ?? null,
-    };
+    const startedAt = this.now();
     this.checking = {
-      ...idleChecking(), active: true, startedAt: run.startedAt, depth,
+      ...idleChecking(), active: true, startedAt, depth,
       ...(route ? { runner: route.runner, model: route.model, effort: route.effort ?? null } : {}),
     };
-    return run;
+    return {
+      runId: randomUUID(), depth, startedAt, checking: this.checking, watchers: new Set(),
+      runner: route?.runner ?? null, model: route?.model ?? null, effort: route?.effort ?? null,
+    };
   }
 
   private startAnalysis(requestedWindow: ArchitectureWindowDays | undefined, depth: ReviewDepth, rescan = false): Promise<ArchitectureView> {
@@ -547,6 +565,11 @@ export class ArchitectureService {
     const work = Promise.allSettled(this.pendingAnalyses()).then(() => {
       this.abort.signal.throwIfAborted();
       this.current = run;
+      // The review it waited for left `checking` ended, and may have been cancelled or for another window.
+      if (!controller.signal.aborted) {
+        this.checking = run.checking;
+        this.publish();
+      }
       return this.performAnalyze(windowDays, controller.signal, depth, rescan);
     }).finally(() => {
       if (this.analyses.get(windowDays)?.work === work) this.analyses.delete(windowDays);
@@ -561,7 +584,7 @@ export class ArchitectureService {
     this.closed = true;
     for (const timer of this.scanTimers.values()) clearTimeout(timer);
     this.scanTimers.clear();
-    this.abortActiveAnalysis();
+    this.abortActiveAnalysis(ENGINE_STOPPING);
     this.abort.abort();
     await Promise.allSettled([...this.scans.values(), ...this.pendingAnalyses()]);
   }
@@ -570,9 +593,9 @@ export class ArchitectureService {
     return [...this.analyses.values()].map((pass) => pass.work);
   }
 
-  private abortActiveAnalysis(): void {
+  private abortActiveAnalysis(reason = CANCEL_REASON): void {
     if (!this.analyses.size) return;
-    for (const pass of this.analyses.values()) pass.controller.abort(new Error(CANCEL_REASON));
+    for (const pass of this.analyses.values()) pass.controller.abort(new Error(reason));
     this.checking = { ...this.checking, active: false, error: null, files: this.checking.files.map((f) => ({ ...f, status: 'pending' })) };
     this.publish();
   }

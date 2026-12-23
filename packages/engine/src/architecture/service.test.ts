@@ -1,4 +1,4 @@
-import { BlobStore } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1402,9 +1402,9 @@ test('a file changed after a partly failed first audit is no longer counted as a
 });
 
 /** A Lead chat that asks for background reviews, and the card and reports it is given. */
-function leadChat(conn: ReturnType<typeof testProject>) {
+function leadChat(conn: ReturnType<typeof testProject>, create = true) {
   const id = '11111111-2222-4333-8444-555555555555';
-  conn.db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'opus', 'open', 1, 1)").run(id);
+  if (create) conn.db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'opus', 'open', 1, 1)").run(id);
   let woken = (): void => undefined;
   return {
     id,
@@ -1487,4 +1487,70 @@ test('a background review that fails or is cancelled says so in the card and the
   await service.cancel();
   await silent;
   expect(chat.reports()).toHaveLength(2);
+});
+
+test.each(['crash', 'drain'])('a review cut short by an engine %s is settled, reported and woken for once by the next engine', async (stop) => {
+  const { root, repoDir, recordsDir, conn } = makeFixture();
+  const chat = leadChat(conn);
+  const { entered, started } = runnerEntry();
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir,
+    analyzeRunner: ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      entered();
+    }),
+  });
+  cleanups.push(() => { void service.close(); });
+  service.startAnalyzeAsync({ depth: 'deep', sessionId: chat.id });
+  await started;
+  if (stop === 'drain') await service.close();
+  conn.db.close();
+
+  const reopened = openProjectDatabase(join(root, 'project.db'), () => 1);
+  cleanups.push(() => reopened.db.close());
+  const after = leadChat(reopened, false);
+  expect(after.cards()).toEqual([expect.objectContaining({ state: 'running' })]);
+  const mailed: string[] = [];
+  const next = new ArchitectureService({ conn: reopened, repoDir, recordsDir, onMail: (sessionId) => mailed.push(sessionId) });
+  cleanups.push(() => { void next.close(); });
+  next.recover();
+  expect(mailed).toEqual([]);
+  next.start();
+  next.start();
+  expect(mailed).toEqual([chat.id]);
+  expect(after.cards()).toEqual([expect.objectContaining({ state: 'failed', endedAt: expect.any(Number), error: 'The engine restarted while this review ran.' })]);
+  expect(after.reports()).toEqual([{ kind: 'report', body: 'Architecture Deep audit failed: The engine restarted while this review ran.' }]);
+});
+
+test('a review that waited for another window shows as under way as soon as it takes over, through its rescan', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  const chat = leadChat(conn);
+  const { entered, started } = runnerEntry();
+  let fail = (): void => undefined;
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir, onMail: chat.onMail,
+    analyzeRunner: () => new Promise((_, reject) => {
+      fail = () => reject(new Error('runner broke'));
+      entered();
+    }),
+  });
+  cleanups.push(() => { void service.close(); });
+  const first = service.analyze(30);
+  await started;
+  const { runId } = service.startAnalyzeAsync({ windowDays: 7, sessionId: chat.id });
+  expect(chat.cards()).toEqual([expect.objectContaining({ label: 'Waiting for another review to finish…' })]);
+
+  // The first change seen once the queued review is current comes before its rescan is saved.
+  const takeover = new Promise<unknown>((resolve) => {
+    const off = conn.onChange(({ table }) => {
+      const rail = service.railState();
+      if (table !== 'architecture_checking' || rail?.runId !== runId) return;
+      off();
+      resolve({ label: rail.label, card: chat.cards()[0]!['label'], scanned: conn.prepare('SELECT count(*) AS n FROM architecture_snapshots WHERE window_days = 7').get() });
+    });
+    cleanups.push(off);
+  });
+  fail();
+  await expect(first).rejects.toThrow('runner broke');
+  expect(await takeover).toEqual({ label: 'Scanning the codebase…', card: 'Scanning the codebase…', scanned: { n: 0 } });
 });
