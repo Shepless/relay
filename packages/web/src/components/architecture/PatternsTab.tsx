@@ -39,7 +39,7 @@ function buildPatternBrief(pattern: ArchitecturePattern, changed: boolean): stri
       '',
       `Convention (${pattern.category}): ${pattern.rule}`,
     ];
-  if (changed) lines.push('Its code has changed since the last review, so first check whether this is already fixed.');
+  if (changed) lines.push('Its code may have changed since the last review, so first check whether this is already fixed.');
   if (pattern.driftNote) lines.push(`What differs: ${pattern.driftNote}`);
   if (pattern.implementations?.length) lines.push(`Implementations: ${pattern.implementations.join(', ')}`);
   if (targets.length > 0) lines.push(`Files to inspect: ${targets.join(', ')}`);
@@ -116,7 +116,7 @@ function Drift({ projectId, pattern, changed }: {
     <Fact term="Drift">
       <Paths paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
       {pattern.driftNote && <span className="text-[12.5px] leading-[18px] text-muted-foreground wrap-anywhere">{pattern.driftNote}</span>}
-      {changed && <span className="text-[12.5px] leading-[18px] text-muted-foreground">The code has changed since the last review, so this may already be fixed.</span>}
+      {changed && <span className="text-[12.5px] leading-[18px] text-muted-foreground">The code may have changed since the last review, so this may already be fixed.</span>}
       <Button size="sm" icon="sparkles" className="my-1 max-md:w-full" onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern, changed))}>
         Fix with Lead
       </Button>

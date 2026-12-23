@@ -375,7 +375,7 @@ test('the audit schedule toggles, runs Deep and links to Architecture; a pending
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: AUDIT, reminders: [{ ...REMINDER, note: '## **Check**\n#42 merged?' }] });
   expect(heading()).toBe('Architecture Deep Audit');
-  click('Daily auto-refresh');
+  click('Auto-refresh after merges');
   click('Run Deep now');
   expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([{ op: 'setAutoRefresh', enabled: false }, { op: 'scan' }]);
   await screen.answer('architecture.act', SCANNED);

@@ -654,7 +654,7 @@ const ACTION_SETS = {
   },
   architecture: {
     fields: {
-      enabled: bool('Whether to turn on (true) or off (false) the Architecture map ("set_enabled") or its daily AI refresh ("set_auto_refresh").'),
+      enabled: bool('Whether to turn on (true) or off (false) the Architecture map ("set_enabled") or its AI refresh after merges ("set_auto_refresh").'),
       windowDays: int('Time window in days: 7, 30 (default), or 90.', 7, 90),
       depth: choice(['fast', 'deep'], 'How far "analyze" reads: "fast" (default) is a quick pass; "deep" audits each major part in turn.'),
       findingKey: text('The finding key to mark or unmark as "Keep as-is" ("keep_as_is").'),
@@ -663,7 +663,7 @@ const ACTION_SETS = {
     },
     actions: {
       set_enabled: { does: 'Turn the Architecture map on or off for this project; turning it on runs an immediate scan and starts the initial blueprint pass when unreviewed.', needs: ['enabled'], takes: ['windowDays'] },
-      set_auto_refresh: { does: 'Turn the daily AI refresh after merges (at most once every 24 hours) on or off for this project.', needs: ['enabled'], takes: ['windowDays'] },
+      set_auto_refresh: { does: 'Turn the AI refresh after merges on or off for this project (a Deep audit at most once every 24 hours, plus a quick re-check at most every 15 minutes when a merge touches flagged code).', needs: ['enabled'], takes: ['windowDays'] },
       scan: { does: 'Run a zero-token codebase architecture scan and save a fresh snapshot.', takes: ['windowDays'] },
       analyze: { does: 'Run an incremental code-reading AI Architect pass to update tiered roles, boundary flows, patterns, and semantic findings.', takes: ['depth', 'windowDays'] },
       cancel: { does: 'Cancel an active AI Architect blueprint pass, keeping the latest vital signs and previous blueprint intact.', takes: ['windowDays'] },

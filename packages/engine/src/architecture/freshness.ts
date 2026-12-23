@@ -6,7 +6,7 @@ import type { ArchitectureCandidate } from './candidates';
 import {
   findQuoteLine, MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_DEEP_FINDINGS, MAX_FINDINGS, qualityLimits, readQuotableLines,
 } from './quality-review';
-import type { ArchitecturePattern, ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
+import { findingFiles, patternFiles, type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding } from './review';
 
 const AUTO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 /** How long after a failed daily refresh a merge may try it once more. */
@@ -52,11 +52,6 @@ export async function reverifyStoredReviewQuotes(
 export const isReviewVersionStale = (review: ArchitectureReviewData | null): boolean =>
   review !== null && (review.blueprintVersion ?? 0) < BLUEPRINT_VERSION;
 
-const filesOf = (finding: Finding): string[] => [finding.path, ...finding.linkedFiles];
-const patternFiles = (pattern: ArchitecturePattern): string[] => (
-  [...pattern.files, ...pattern.driftingFiles, ...(pattern.interfaceFiles ?? []), ...(pattern.implementations ?? [])]
-);
-
 /** Everything a merge could touch that the review or the next one cares about, deleted files included. */
 export function reviewedPaths(
   review: ArchitectureReviewData, files: readonly { readonly path: string }[], candidates: readonly ArchitectureCandidate[],
@@ -64,7 +59,7 @@ export function reviewedPaths(
   return new Set([
     ...files.map((file) => file.path),
     ...candidates.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]),
-    ...(review.semanticFindings ?? []).flatMap(filesOf),
+    ...(review.semanticFindings ?? []).flatMap(findingFiles),
     ...(review.patterns ?? []).flatMap(patternFiles),
   ]);
 }
@@ -88,7 +83,7 @@ export function shouldAutoRefreshDaily(input: {
 function touchesFlagged(review: ArchitectureReviewData, changedPaths: readonly string[], suppressedKeys: ReadonlySet<string>): boolean {
   const changed = new Set(changedPaths);
   const touches = (paths: readonly string[]): boolean => paths.some((path) => changed.has(path));
-  return (review.semanticFindings ?? []).some((finding) => !suppressedKeys.has(finding.key) && touches(filesOf(finding)))
+  return (review.semanticFindings ?? []).some((finding) => !suppressedKeys.has(finding.key) && touches(findingFiles(finding)))
     || (review.patterns ?? []).some((pattern) => pattern.status !== 'good' && touches(patternFiles(pattern)));
 }
 
@@ -123,7 +118,7 @@ export function scopeReview(
   const touches = (paths: readonly string[]): boolean => paths.some((path) => changed.has(path));
   const findings = review.semanticFindings ?? [];
   const patterns = review.patterns ?? [];
-  const asked = findings.filter((finding) => finding.status === 'may_be_fixed' || touches(filesOf(finding))).slice(0, limits.findings);
+  const asked = findings.filter((finding) => finding.status === 'may_be_fixed' || touches(findingFiles(finding))).slice(0, limits.findings);
   const askedPatterns = patterns.filter((pattern) => touches(patternFiles(pattern))).slice(0, limits.approaches);
   return {
     promptReview: { ...review, semanticFindings: asked, patterns: askedPatterns },

@@ -19,7 +19,7 @@ export const REMINDERS_TITLE = 'Scheduled tasks & reminders';
 /** When the audit runs, in one line. */
 export function auditText({ autoRefresh, active }: AuditSchedule): string {
   if (!autoRefresh) return 'Auto-refresh off';
-  return active ? 'Runs after merges, at most once a day' : 'Waiting for the first review';
+  return active ? 'After merges: a Deep audit at most once a day, plus a quick re-check of flagged code at most every 15 minutes' : 'Waiting for the first review';
 }
 
 export function remindersText(reminders: readonly Reminder[]): string {
@@ -62,12 +62,12 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
   return (
     <div className="flex flex-col gap-3 px-4 py-3 tabular-nums md:px-0">
       <SettingRow
-        label="Daily auto-refresh"
+        label="Auto-refresh after merges"
         description={auditText(schedule)}
         control={(
           <Switch
             touch={phone}
-            aria-label="Daily auto-refresh"
+            aria-label="Auto-refresh after merges"
             checked={schedule.autoRefresh}
             disabled={busy === 'toggle'}
             onCheckedChange={(enabled) => run('toggle', () => socket.call('architecture.act', { op: 'setAutoRefresh', enabled }, projectId), 'Not changed')}

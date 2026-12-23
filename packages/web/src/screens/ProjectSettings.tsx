@@ -98,7 +98,7 @@ function FlatSettingRow({ icon, iconClassName, label, description, control, stac
   );
 }
 
-/** The map's switch, and while it is on, whether merges may re-check the code with AI once a day. */
+/** The map's switch, and while it is on, whether merges may re-check the code with AI. */
 function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const architecture = useRemote(() => socket.call('architecture.get', {}, projectId));
@@ -125,9 +125,9 @@ function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) 
       {view?.enabled && (
         <FlatSettingRow
           icon="refresh-cw"
-          label="Daily auto-check after merges"
-          description="Re-checks changed code with AI at most once a day, after your first Update map. Uses AI tokens"
-          control={toggle('Daily auto-check after merges', view.autoRefresh, 'setAutoRefresh')}
+          label="Auto-check after merges"
+          description="After your first Update map: a Deep audit at most once a day, plus a quick re-check at most every 15 minutes when a merge touches flagged code. Uses AI tokens"
+          control={toggle('Auto-check after merges', view.autoRefresh, 'setAutoRefresh')}
         />
       )}
     </>

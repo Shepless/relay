@@ -280,6 +280,28 @@ test.each([2_000, 4_000])('both response limits keep open fixes ahead of kept tr
   expect(ranked.findings[0]?.key).toBe('quality:watch');
 });
 
+test('an oversized view keeps every changed path its findings and patterns rest on', () => {
+  const unrelated = Array.from({ length: 60 }, (_, i) => `packages/engine/src/a${i}.ts`);
+  const linked = Array.from({ length: 12 }, (_, i) => `packages/web/src/linked${i}.ts`);
+  const drifting = Array.from({ length: 21 }, (_, i) => `packages/web/src/z${i}.ts`);
+  const view = (note: number) => boundViewSize({
+    ...BASE_VIEW, changedFilesSinceReview: 82, changedPathsSinceReview: [...unrelated, linked[11]!, ...drifting],
+    patterns: [{ id: 'p', category: 'State', title: 'P', rule: 'R.', files: ['a.ts'], status: 'mixed', driftCount: 21, driftingFiles: drifting }],
+    findings: Array.from({ length: 10 }, (_, i) => ({
+      key: `quality:${i}`, kind: 'fragile', label: 'Fragile', severity: 'watch', subject: 'm.ts', path: 'm.ts', partId: 'server', why: '', stats: '',
+      linkedFiles: linked, actionLabel: 'Fix with Lead', keptAsIs: false, note: 'x'.repeat(note),
+    })),
+    checking: { ...BASE_VIEW.checking, error: 'x'.repeat(100_000) },
+  });
+  // Trimmed lightly, then hard enough to drop some findings too.
+  for (const bounded of [view(0), view(15_000)]) {
+    expect(bounded.changedPathsSinceReview).toEqual([linked[11], ...drifting]);
+    expect(bounded.findings[0]?.linkedFiles).toContain(linked[11]);
+    expect(bounded.changedFilesSinceReview).toBe(82);
+  }
+  expect(view(15_000).findings.length).toBeLessThan(10);
+});
+
 test('the inventory surfaces abstraction-layer files by whole words, most imported first and capped', () => {
   const file = (path: string, importedByCount = 0) => ({ path, importedByCount } as ArchitectureScanSnapshot['files'][number]);
   const signals = [

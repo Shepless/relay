@@ -44,7 +44,7 @@ test('an older snapshot without the new fields renders as before', () => {
 test('a pattern whose files changed since the review may be fixed, or is only marked changed when solid', () => {
   const drifting = cardText({ ...base, id: 'drifting' }, ['acp/raw.ts']);
   expect(drifting).toContain('May be fixed');
-  expect(drifting).toContain('The code has changed since the last review');
+  expect(drifting).toContain('The code may have changed since the last review');
   act(() => document.querySelector<HTMLButtonElement>('[data-pattern-id="drifting"] button')!.click());
   expect(pendingLeadDraft('p1')).toContain('first check whether this is already fixed');
   setPendingLeadDraft('p1', null);

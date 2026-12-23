@@ -256,7 +256,7 @@ const architectureReviewMeta = object({
 
 const architectureView = object({
   enabled: boolean(),
-  /** Whether merges may start the daily AI refresh, and when one last started. */
+  /** Whether merges may start the daily Deep audit and the quick re-checks between, and when an audit last started. */
   autoRefresh: boolean(),
   lastAutoRefreshAt: nullable(timestamp),
   hasSnapshot: boolean(),

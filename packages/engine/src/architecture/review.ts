@@ -402,18 +402,40 @@ function trimFindingsAndRolesToFit(sampled: ArchView): ArchView | null {
   return null;
 }
 
+/** Every file a finding or a pattern rests on. */
+export const findingFiles = (finding: Pick<ViewFinding, 'path' | 'linkedFiles'>): string[] => [finding.path, ...finding.linkedFiles];
+export const patternFiles = (pattern: ArchitecturePattern): string[] => (
+  [...pattern.files, ...pattern.driftingFiles, ...(pattern.interfaceFiles ?? []), ...(pattern.implementations ?? [])]
+);
+
+/** Keeps every changed path a shown finding or pattern rests on, since the page marks those stale by it; the limit only
+ *  cuts the others. */
+function boundChangedPaths(changed: readonly string[], shown: Pick<ArchView, 'findings' | 'patterns'>, limit: number): string[] {
+  const cited = new Set([...shown.findings.flatMap(findingFiles), ...(shown.patterns ?? []).flatMap(patternFiles)]);
+  const flagged = changed.filter((path) => cited.has(path));
+  const others = changed.filter((path) => !cited.has(path));
+  return [...flagged, ...others.slice(0, Math.max(0, limit - flagged.length))];
+}
+
+/** The first linked files, changed ones ahead, so a cut never hides that a finding was touched. */
+function boundLinkedFiles(linkedFiles: readonly string[], changed: ReadonlySet<string>): string[] {
+  return [...linkedFiles].sort((a, b) => Number(changed.has(b)) - Number(changed.has(a))).slice(0, 10);
+}
+
 function reduceView(view: ArchView, limit: number): ArchView {
   const parts = view.parts.slice(0, limit);
   const roles = (view.roles ?? []).slice(0, limit);
   const partIds = new Set(parts.map((part) => part.id));
   const roleIds = new Set(roles.map((role) => role.id));
+  const patterns = (view.patterns ?? []).slice(0, limit);
+  const findings = view.findings.slice(0, limit);
   return {
     ...view, truncated: true, parts, roles,
     links: view.links.filter((link) => partIds.has(link.from) && partIds.has(link.to)).slice(0, limit),
     flows: (view.flows ?? []).filter((flow) => roleIds.has(flow.fromRoleId) && roleIds.has(flow.toRoleId)).slice(0, limit),
-    patterns: (view.patterns ?? []).slice(0, limit), findings: view.findings.slice(0, limit),
+    patterns, findings,
     cycles: view.cycles.slice(0, limit), coChangeGroups: view.coChangeGroups.slice(0, limit),
-    outdatedDocs: view.outdatedDocs.slice(0, limit), changedPathsSinceReview: view.changedPathsSinceReview.slice(0, limit),
+    outdatedDocs: view.outdatedDocs.slice(0, limit), changedPathsSinceReview: boundChangedPaths(view.changedPathsSinceReview, { findings, patterns }, limit),
     history: view.history.slice(Math.max(0, view.history.length - limit)),
     checking: { ...view.checking, files: view.checking.files.slice(0, limit) },
   };
@@ -422,14 +444,15 @@ function reduceView(view: ArchView, limit: number): ArchView {
 /** Bound UTF-8 bytes while preserving the risk-ranked samples used by the map and drill-down. */
 export function boundViewSize(view: ArchView): ArchView {
   if (fitsView(view)) return view;
+  const changed = new Set(view.changedPathsSinceReview);
   const sampled: ArchView = {
     ...view,
     checking: { ...view.checking, error: view.checking.error?.slice(0, 512) ?? null },
     cycles: view.cycles.slice(0, 10).map((cycle) => cycle.slice(0, 10)),
     coChangeGroups: view.coChangeGroups.slice(0, 10).map((group) => ({ ...group, files: group.files.slice(0, 10) })),
     outdatedDocs: view.outdatedDocs.slice(0, 10),
-    findings: view.findings.map((finding) => ({ ...finding, linkedFiles: finding.linkedFiles.slice(0, 10) })),
-    changedPathsSinceReview: view.changedPathsSinceReview.slice(0, 20),
+    findings: view.findings.map((finding) => ({ ...finding, linkedFiles: boundLinkedFiles(finding.linkedFiles, changed) })),
+    changedPathsSinceReview: boundChangedPaths(view.changedPathsSinceReview, view, 20),
   };
   const partsOnly = trimPartsToFit(sampled);
   if (partsOnly) return partsOnly;

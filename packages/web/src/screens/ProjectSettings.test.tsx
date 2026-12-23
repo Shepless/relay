@@ -101,11 +101,11 @@ test('General renders the Architecture map switch and toggles architecture.act s
   const defaults = region('Project defaults') as HTMLElement;
   const toggle = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Architecture map"]')!;
   expect(toggle.getAttribute('aria-checked')).toBe('false');
-  expect(defaults.querySelector('[aria-label="Daily auto-check after merges"]')).toBeNull();
+  expect(defaults.querySelector('[aria-label="Auto-check after merges"]')).toBeNull();
   act(() => toggle.click());
   await screen.answer('architecture.act', archView(true));
   expect(toggle.getAttribute('aria-checked')).toBe('true');
-  const daily = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Daily auto-check after merges"]')!;
+  const daily = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Auto-check after merges"]')!;
   act(() => daily.click());
   await screen.answer('architecture.act', archView(true, false));
   expect(daily.getAttribute('aria-checked')).toBe('false');
