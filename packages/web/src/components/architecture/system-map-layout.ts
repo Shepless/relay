@@ -138,9 +138,22 @@ export function resolveMapData(view: ArchitectureView): MapData {
   return { tiers: [...tiers].sort((a, b) => a.order - b.order), roles, flows };
 }
 
+const chipsOf = (role: BlueprintRole, subModules: boolean): number =>
+  subModules ? Math.min(MAX_NODE_CHIPS, role.subModules?.length ?? 0) : 0;
+
+/** Everything that moves a card or a line, and nothing else: equal keys lay out identically, whatever a card says. */
+export function mapLayoutKey({ tiers, roles, flows }: MapData, subModules: boolean): string {
+  return JSON.stringify([
+    subModules,
+    tiers.map(({ id, order }) => [id, order]),
+    roles.map((role) => [role.id, role.kind, role.tierId, chipsOf(role, subModules)]),
+    flows.map(({ id, fromRoleId, toRoleId, label, runtime }) => [id, fromRoleId, toRoleId, label, runtime]),
+  ]);
+}
+
 function mainHeight(role: BlueprintRole, subModules: boolean): number {
-  const chips = Math.min(MAX_NODE_CHIPS, role.subModules?.length ?? 0);
-  return subModules && chips > 0 ? SHORT_H + 8 + Math.ceil(chips / 2) * CHIP_ROW_H : COMPACT_H;
+  const chips = chipsOf(role, subModules);
+  return chips > 0 ? SHORT_H + 8 + Math.ceil(chips / 2) * CHIP_ROW_H : COMPACT_H;
 }
 
 /** Roles by tier in tier order; a role naming no known tier joins the last one. */

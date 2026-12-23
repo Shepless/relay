@@ -3,8 +3,16 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { pendingLeadDraft, setPendingLeadDraft } from '../components/architecture/lead-draft-handoff';
-import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { layoutMapWithElk, resolveMapData, type MapData } from '../components/architecture/system-map-layout';
+import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
+import { pageRoot, renderOnWire, unmountPages } from '../transport/fake-wire';
+import { TooltipProvider } from '../ui/tooltip';
 import { Architecture } from './Architecture';
+
+vi.mock('../components/architecture/system-map-layout', async (original) => {
+  const actual = await original<typeof import('../components/architecture/system-map-layout')>();
+  return { ...actual, layoutMapWithElk: vi.fn(actual.layoutMapWithElk) };
+});
 
 type ArchView = RpcOutput<'architecture.get'>;
 
@@ -233,8 +241,8 @@ test('phones label the tabs briefly and pan the same canvas, with the part in a 
   expect(sheet()?.dataset.state).toBe('closed');
 });
 
-test.each([['docked beside', true], ['floating over', false]])('details %s the map re-fit it clear of the panel, and moving between parts keeps the zoom', async (_, docks) => {
-  // jsdom has no layout: the canvas is 1040px wide, less the panel's 360px when that docks.
+/** jsdom has no layout: the canvas is 1040px wide, less the details panel's 360px when that docks. */
+function stubCanvasSizes(docks: boolean) {
   const panel = () => document.body.querySelector('aside[aria-label$="details"]');
   const width = () => 1040 - (docks && panel() ? 360 : 0);
   const observers = new Set<() => void>();
@@ -272,6 +280,12 @@ test.each([['docked beside', true], ['floating over', false]])('details %s the m
     }
   };
   const viewport = () => document.body.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+  const cards = () => body('.react-flow__node').map((each) => each.style.transform);
+  return { settle, viewport, cards };
+}
+
+test.each([['docked beside', true], ['floating over', false]])('details %s the map re-fit it clear of the panel, and moving between parts keeps the zoom', async (_, docks) => {
+  const { settle, viewport, cards } = stubCanvasSizes(docks);
   const rightEdge = (id: string) => {
     const [, x, zoom] = /translate\(([-\d.]+)px.*scale\(([\d.]+)\)/.exec(viewport())!.map(Number) as [number, number, number];
     const box = document.body.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!;
@@ -287,7 +301,6 @@ test.each([['docked beside', true], ['floating over', false]])('details %s the m
   await screen.answer('architecture.get', { ...view, flows: [...view.flows!, ...shared] });
   await settle();
   expect(rightmost()).toBeGreaterThan(680);
-  const cards = () => body('.react-flow__node').map((each) => each.style.transform);
   const placed = cards();
 
   click(node('docker'));
@@ -305,6 +318,51 @@ test.each([['docked beside', true], ['floating over', false]])('details %s the m
     expect(viewport()).toBe(zoomed);
     expect(cards()).toEqual(placed);
   }
+});
+
+test('live updates keep the layout and the owner\'s zoom; only a new structure lays out and fits again', async () => {
+  const { settle, viewport, cards } = stubCanvasSizes(false);
+  const elk = vi.mocked(layoutMapWithElk);
+  elk.mockClear();
+  setPhone(false);
+  const root = pageRoot();
+  const show = (data: MapData) => act(async () => root.render(<TooltipProvider><SystemMapCanvas data={data} selectedId={null} onSelect={() => undefined} /></TooltipProvider>));
+  const laidOut = async () => {
+    await act(async () => { await elk.mock.results.at(-1)!.value; });
+    await settle();
+  };
+  const data = resolveMapData(sampleView());
+  await show(data);
+  const fallback = cards();
+  await laidOut();
+  const placed = cards();
+  expect(placed).not.toEqual(fallback);
+  click(body('button[aria-label="Zoom out"]')[0]);
+  await settle();
+  const zoomed = viewport();
+
+  const roles = data.roles.map((role) => (role.id === 'engine' ? { ...role, statusLabel: '9 trouble spots', troubleCount: 9 } : role));
+  await show({ ...data, roles });
+  await settle();
+  expect(elk).toHaveBeenCalledTimes(1);
+  expect(cards()).toEqual(placed);
+  expect(viewport()).toBe(zoomed);
+  expect(node('engine').textContent).toContain('9 trouble spots');
+
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const real = await vi.importActual<typeof import('../components/architecture/system-map-layout')>('../components/architecture/system-map-layout');
+  elk.mockImplementationOnce(async (...args) => { await gate; return real.layoutMapWithElk(...args); });
+  await show({ ...data, roles: [...roles, { ...roles[0]!, id: 'cli', name: 'CLI' }] });
+  await settle();
+  expect(elk).toHaveBeenCalledTimes(2);
+  expect(cards()).toEqual(placed);
+  expect(viewport()).toBe(zoomed);
+
+  release();
+  await laidOut();
+  expect(cards()).toHaveLength(placed.length + 1);
+  expect(viewport()).not.toBe(zoomed);
 });
 
 test('parts are labelled buttons, external ones dashed, and Sub-modules swaps chips for the summary', async () => {
