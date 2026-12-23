@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { boxesOverlap, COMPACT_H, LABEL_MAX_W, layoutMap, layoutMapWithElk, mapEdges, type Box, type ElkMapLayout, type MapData, type MapNode, type Point } from './system-map-layout';
+import { boxesOverlap, COMPACT_H, LABEL_MAX_W, layoutMap, layoutMapWithElk, mapEdges, roundedOrthogonalPath, routeEdges, type Box, type MapData, type MapEdge, type MapNode, type Point } from './system-map-layout';
 import type { BlueprintRole } from './tone';
 
 const role = (id: string, tierId: string, over: Partial<BlueprintRole> = {}): BlueprintRole => ({
@@ -61,12 +61,22 @@ const STRESS: MapData = {
   ],
 };
 
+/** 24 parts in 4 tiers, each using both shared parts and two of the others: enough lines for the faster card placement. */
+const DENSE: MapData = {
+  tiers: STRESS.tiers,
+  roles: [
+    ...Array.from({ length: 24 }, (_, i) => role(`p${i}`, 'abcd'[Math.floor(i / 6)]!, i % 7 === 6 ? { kind: 'external' } : {})),
+    role('contract', 'd', { kind: 'shared' }), role('utils', 'd', { kind: 'shared' }),
+  ],
+  flows: Array.from({ length: 24 }, (_, i) => [`p${(i + 5) % 24}`, `p${(i * 7 + 3) % 24}`, 'contract', 'utils'].filter((to) => to !== `p${i}`).map((to) => flow(`p${i}`, to))).flat(),
+};
+
 /** Whether a horizontal or vertical stretch of a line passes through the inside of a box. */
 const crosses = (a: Point, b: Point, box: Box) =>
   boxesOverlap({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) },
     { x: box.x + 0.5, y: box.y + 0.5, width: box.width - 1, height: box.height - 1 });
 
-function collisions({ nodes, edges }: ElkMapLayout): string[] {
+function collisions(nodes: readonly MapNode[], edges: readonly MapEdge[]): string[] {
   const found: string[] = [];
   const labels = edges.flatMap((edge) => (edge.labelBox ? [{ id: edge.id, box: edge.labelBox }] : []));
   nodes.forEach((a, i) => nodes.slice(i + 1).forEach((b) => { if (boxesOverlap(a, b)) found.push(`nodes ${a.role.id}/${b.role.id}`); }));
@@ -83,21 +93,30 @@ function collisions({ nodes, edges }: ElkMapLayout): string[] {
   return found;
 }
 
-test.each([['small', DATA], ['stress', STRESS]] as const)('the %s map lays out in tier order with no collisions, the same every time', async (_, data) => {
-  for (const [expanded, selected] of [[false, null], [true, null], [true, 'contract']] as const) {
-    const layout = await layoutMapWithElk(data, expanded, selected);
-    expect(collisions(layout)).toEqual([]);
-    expect(layout).toEqual(await layoutMapWithElk(data, expanded, selected));
-    for (const edge of layout.edges) {
-      expect(edge.points!.length).toBeGreaterThan(1);
-      expect(Boolean(edge.labelBox)).toBe(edge.label !== '');
-      expect(edge.labelBox?.width ?? 0).toBeLessThanOrEqual(LABEL_MAX_W);
+test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE]] as const)('the %s map keeps tier order with no collisions for any selection, the same every time', async (_, data) => {
+  for (const expanded of [false, true]) {
+    const layout = await layoutMapWithElk(data, expanded);
+    expect(layout).toEqual(await layoutMapWithElk(data, expanded));
+    for (const selected of [null, ...data.roles.map((each) => each.id)]) {
+      const edges = routeEdges(mapEdges(data, layoutMap(data, expanded), selected), layout);
+      expect(collisions(layout.nodes, edges)).toEqual([]);
+      for (const edge of edges) {
+        expect(edge.points!.length).toBeGreaterThan(1);
+        expect(Boolean(edge.labelBox)).toBe(edge.label !== '');
+        expect(edge.labelBox?.width ?? 0).toBeLessThanOrEqual(LABEL_MAX_W);
+      }
     }
     const tops = data.tiers.map((each) => layout.nodes.filter((node) => node.role.tierId === each.id && node.kind === 'main').map((node) => node.y));
     tops.slice(1).forEach((ys, i) => { if (ys.length && tops[i]!.length) expect(Math.min(...ys)).toBeGreaterThan(Math.max(...tops[i]!)); });
     const lowest = Math.max(...layout.nodes.filter((node) => node.kind !== 'footer').map((node) => node.y));
     for (const node of layout.nodes) if (node.kind === 'footer') expect(node.y).toBeGreaterThan(lowest);
   }
+});
+
+test('a route keeps its exact ends, rounds corners by 12 and clamps to half of a short stretch', () => {
+  expect(roundedOrthogonalPath([{ x: 0, y: 0 }, { x: 0, y: 100 }, { x: 10, y: 100 }, { x: 10, y: 200 }]))
+    .toBe('M 0 0 L 0 95 Q 0 100 5 100 L 5 100 Q 10 100 10 105 L 10 200');
+  expect(roundedOrthogonalPath([{ x: 0, y: 0 }, { x: 0, y: 100 }, { x: 100, y: 100 }])).toBe('M 0 0 L 0 88 Q 0 100 12 100 L 100 100');
 });
 
 test('selecting a part lights its lines and dims the rest', () => {

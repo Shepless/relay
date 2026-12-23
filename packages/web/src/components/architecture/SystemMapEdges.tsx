@@ -2,7 +2,7 @@
 import { BaseEdge, EdgeLabelRenderer, getSmoothStepPath, type Edge, type EdgeProps } from '@xyflow/react';
 import { memo } from 'react';
 import { cn } from '../../ui/cn';
-import type { MapEdge, Point } from './system-map-layout';
+import { roundedOrthogonalPath, type MapEdge } from './system-map-layout';
 
 export interface MapEdgeData extends Record<string, unknown> {
   readonly edge: MapEdge;
@@ -10,22 +10,6 @@ export interface MapEdgeData extends Record<string, unknown> {
 
 const WIRE = 'color-mix(in srgb, var(--foreground) 40%, transparent)';
 const WIRE_ON = 'color-mix(in srgb, var(--primary) 85%, var(--foreground))';
-
-/** An orthogonal route with its corners rounded, never by more than half of either stretch beside them. */
-function roundedOrthogonalPath(points: readonly Point[], radius = 12): string {
-  const toward = (from: Point, to: Point, by: number): string => {
-    const length = Math.hypot(to.x - from.x, to.y - from.y) || 1;
-    return `${from.x + ((to.x - from.x) * by) / length} ${from.y + ((to.y - from.y) * by) / length}`;
-  };
-  return points.map((point, i) => {
-    if (i === 0) return `M ${point.x} ${point.y}`;
-    const next = points[i + 1];
-    if (!next) return `L ${point.x} ${point.y}`;
-    const before = points[i - 1]!;
-    const r = Math.min(radius, Math.hypot(point.x - before.x, point.y - before.y) / 2, Math.hypot(next.x - point.x, next.y - point.y) / 2);
-    return `L ${toward(point, before, r)} Q ${point.x} ${point.y} ${toward(point, next, r)}`;
-  }).join(' ');
-}
 
 export function MapEdgeMarkers() {
   return (
@@ -42,7 +26,7 @@ export function MapEdgeMarkers() {
 }
 
 function FlowLabel({ edge, x, y }: { readonly edge: MapEdge; readonly x: number; readonly y: number }) {
-  const { label, note, on, dimmed } = edge;
+  const { label, note, on, dimmed, labelBox } = edge;
   return (
     <span
       title={note ? `${label} ${note}` : label}
@@ -51,8 +35,8 @@ function FlowLabel({ edge, x, y }: { readonly edge: MapEdge; readonly x: number;
         on ? 'border-primary/35 text-foreground' : 'border-transparent text-muted-foreground',
         dimmed && 'opacity-25',
       )}
-      // React Flow's label layer ignores the pointer; the full text's tooltip needs it.
-      style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`, pointerEvents: 'all' }}
+      // React Flow's label layer ignores the pointer; the full text's tooltip needs it. Wide text is cut to the room kept for it.
+      style={{ maxWidth: labelBox?.width, transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`, pointerEvents: 'all' }}
     >
       {label}
       {note && <span className="text-muted-foreground"> {note}</span>}

@@ -6,7 +6,7 @@ import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
-import { layoutMap, layoutMapWithElk, mapEdges, type ElkMapLayout, type MapData, type MapEdge, type MapNode } from './system-map-layout';
+import { layoutMap, layoutMapWithElk, mapEdges, routeEdges, type ElkMapLayout, type MapData, type MapNode } from './system-map-layout';
 import { FlowEdge, MapEdgeMarkers, type MapEdgeData } from './SystemMapEdges';
 import { declaredHandles, PartNode, type PartNodeData } from './SystemMapNodes';
 
@@ -54,33 +54,26 @@ function SubModulesToggle({ on, onToggle }: { readonly on: boolean; readonly onT
 type SettledLayout = ElkMapLayout & { readonly data: MapData; readonly subModules: boolean };
 
 /**
- * ELK's layout once it has one for this view, and the lines to draw. It runs again only when the parts, their heights or
- * the drawn connections change, so moving the selection just re-lights the lines where they are.
+ * ELK's layout once it has one for this view, and the lines to draw. It runs again only for a new view or Sub-modules:
+ * every connection is already routed, so moving the selection picks and lights lines without moving a card.
  */
 function useMapLayout(data: MapData, subModules: boolean, selectedId: string | null) {
   const initial = useMemo(() => layoutMap(data, subModules), [data, subModules]);
-  const flows = useMemo(() => mapEdges(data, initial, selectedId), [data, initial, selectedId]);
-  const drawn = flows.map((edge) => `${edge.id}:${edge.label}:${edge.note ?? ''}`).join('|');
-  const selected = useRef(selectedId);
-  useLayoutEffect(() => { selected.current = selectedId; });
   const [settled, setSettled] = useState<SettledLayout | null>(null);
   useEffect(() => {
     let stale = false;
-    layoutMapWithElk(data, subModules, selected.current).then(
+    layoutMapWithElk(data, subModules).then(
       (layout) => { if (!stale) setSettled({ ...layout, data, subModules }); },
       // The first-paint layout stays on screen.
       (error: unknown) => console.error('System map layout failed', error),
     );
     return () => { stale = true; };
-  }, [data, subModules, drawn]);
+  }, [data, subModules]);
   const current = settled?.data === data ? settled : null;
-  const edges = useMemo<MapEdge[]>(() => {
-    const routes = new Map(current?.edges.map((edge) => [edge.id, edge]));
-    return flows.map((flow) => {
-      const route = routes.get(flow.id);
-      return route?.points ? { ...flow, points: route.points, ...(route.labelBox ? { labelBox: route.labelBox } : {}) } : flow;
-    });
-  }, [current, flows]);
+  const edges = useMemo(() => {
+    const flows = mapEdges(data, initial, selectedId);
+    return current ? routeEdges(flows, current) : flows;
+  }, [data, initial, selectedId, current]);
   return { nodes: current?.nodes ?? initial, edges, settled: current };
 }
 

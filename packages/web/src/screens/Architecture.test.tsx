@@ -282,9 +282,13 @@ test.each([['docked beside', true], ['floating over', false]])('details %s the m
 
   const screen = renderPage(false);
   if (docks) window.matchMedia = ((query: string) => ({ matches: query.includes('1240'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
-  await screen.answer('architecture.get', sampleView());
+  const view = sampleView();
+  const shared = ['web', 'engine', 'storage'].map((id) => ({ id: `${id}->contract`, fromRoleId: id, toRoleId: 'contract', label: 'Shared types (3)', busy: false, verified: true }));
+  await screen.answer('architecture.get', { ...view, flows: [...view.flows!, ...shared] });
   await settle();
   expect(rightmost()).toBeGreaterThan(680);
+  const cards = () => body('.react-flow__node').map((each) => each.style.transform);
+  const placed = cards();
 
   click(node('docker'));
   await settle();
@@ -295,9 +299,12 @@ test.each([['docked beside', true], ['floating over', false]])('details %s the m
   await settle();
   const zoomed = viewport();
   expect(zoomed).not.toBe(fitted);
-  click(node('engine'));
-  await settle();
-  expect(viewport()).toBe(zoomed);
+  for (const id of ['engine', 'contract']) {
+    click(node(id));
+    await settle();
+    expect(viewport()).toBe(zoomed);
+    expect(cards()).toEqual(placed);
+  }
 });
 
 test('parts are labelled buttons, external ones dashed, and Sub-modules swaps chips for the summary', async () => {

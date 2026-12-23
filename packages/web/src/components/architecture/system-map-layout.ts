@@ -57,9 +57,12 @@ export interface MapEdge {
   /** Where the label sits, clear of every card and other label. */
   readonly labelBox?: Box;
 }
+type Route = Required<Pick<MapEdge, 'points'>> & Pick<MapEdge, 'labelBox'>;
+/** Where everything sits, whatever part is selected; `routeEdges` picks the lines a selection shows. */
 export interface ElkMapLayout {
-  readonly nodes: MapNode[];
-  readonly edges: MapEdge[];
+  readonly nodes: readonly MapNode[];
+  /** The route of every connection by its ID, including the shared-part ones that only some selections show. */
+  readonly routes: ReadonlyMap<string, Route>;
 }
 
 const MAIN_W = 288;
@@ -262,7 +265,6 @@ const ELK_OPTIONS: Readonly<Record<string, string>> = {
   // Parts with no connection still belong in their tier, not off to one side.
   'elk.separateConnectedComponents': 'false',
   'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
-  'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
   'elk.spacing.nodeNode': '56',
   'elk.spacing.edgeNode': '24',
   'elk.spacing.edgeEdge': '18',
@@ -273,6 +275,12 @@ const ELK_OPTIONS: Readonly<Record<string, string>> = {
   'elk.layered.spacing.edgeNodeBetweenLayers': '24',
   'elk.layered.spacing.edgeEdgeBetweenLayers': '18',
 };
+
+/**
+ * Network simplex centres cards best, but its time climbs steeply with the lines (over a second at about 70) and layout
+ * blocks the page. Past this many, linear segments give a map of much the same size in a fraction of the time.
+ */
+const MAX_SIMPLEX_FLOWS = 40;
 
 /** The ELK partition of every part: tiers top to bottom, then the foundations, each wrapped into rows. */
 function partitionsOf(data: MapData): Map<string, number> {
@@ -291,18 +299,16 @@ function partitionsOf(data: MapData): Map<string, number> {
 const labelWidth = ({ label, note }: MapEdge) =>
   Math.min(LABEL_MAX_W, Math.ceil((note ? `${label} ${note}` : label).length * LABEL_CHAR_W) + LABEL_PAD);
 
-function toElkGraph(data: MapData, nodes: readonly MapNode[], edges: readonly MapEdge[]): ElkNode {
+function toElkGraph(data: MapData, nodes: readonly MapNode[], labelled: ReadonlyMap<string, MapEdge>): ElkNode {
   const partitions = partitionsOf(data);
+  const labelsOf = (edge: MapEdge | undefined) => (edge?.label ? { labels: [{ text: edge.label, width: labelWidth(edge), height: LABEL_H }] } : {});
   return {
     id: 'system-map',
-    layoutOptions: { ...ELK_OPTIONS },
+    layoutOptions: { ...ELK_OPTIONS, 'elk.layered.nodePlacement.strategy': data.flows.length > MAX_SIMPLEX_FLOWS ? 'LINEAR_SEGMENTS' : 'NETWORK_SIMPLEX' },
     children: nodes.map(({ role, width, height }) => ({
       id: role.id, width, height, layoutOptions: { 'elk.partitioning.partition': String(partitions.get(role.id) ?? 0) },
     })),
-    edges: edges.map((edge) => ({
-      id: edge.id, sources: [edge.source], targets: [edge.target],
-      ...(edge.label ? { labels: [{ text: edge.label, width: labelWidth(edge), height: LABEL_H }] } : {}),
-    })),
+    edges: data.flows.map((flow) => ({ id: flow.id, sources: [flow.fromRoleId], targets: [flow.toRoleId], ...labelsOf(labelled.get(flow.id)) })),
   };
 }
 
@@ -342,24 +348,55 @@ const boxOf = (label: { x?: number; y?: number; width?: number; height?: number 
 
 let elk: InstanceType<typeof ELK> | undefined;
 
-/** Layered, orthogonal layout: lines run round the cards and every label has its own room. */
-export async function layoutMapWithElk(data: MapData, subModules: boolean, selectedId: string | null): Promise<ElkMapLayout> {
+/**
+ * Layered, orthogonal layout: lines run round the cards and every label has its own room. Every connection is routed, so
+ * selecting a part never moves a card; only the lines drawn with nothing selected reserve room for a label.
+ */
+export async function layoutMapWithElk(data: MapData, subModules: boolean): Promise<ElkMapLayout> {
   const initial = layoutMap(data, subModules);
-  const flows = mapEdges(data, initial, selectedId);
+  const resting = new Map(mapEdges(data, initial, null).map((edge) => [edge.id, edge]));
   elk ??= new ELK();
-  const graph = await elk.layout(toElkGraph(data, initial, flows));
+  const graph = await elk.layout(toElkGraph(data, initial, resting));
   const placed = new Map(graph.children?.map((child) => [child.id, child]));
-  const routed = new Map(graph.edges?.map((edge) => [edge.id, edge]));
   const nodes = initial.map((node) => ({ ...node, x: placed.get(node.role.id)?.x ?? node.x, y: placed.get(node.role.id)?.y ?? node.y }));
   const taken: Box[] = [...nodes];
-  const edges = flows.map((flow): MapEdge => {
-    const points = routeOf(routed.get(flow.id));
-    if (!points) return flow;
-    const edge = { ...flow, points };
-    const labelBox = edge.label ? placeLabel(edge, boxOf(routed.get(flow.id)?.labels?.[0]), taken) : undefined;
-    if (!labelBox) return edge;
+  const routes = new Map<string, Route>();
+  for (const routed of graph.edges ?? []) {
+    const points = routeOf(routed);
+    if (!points) continue;
+    const edge = resting.get(routed.id);
+    const labelBox = edge?.label ? placeLabel({ ...edge, points }, boxOf(routed.labels?.[0]), taken) : undefined;
+    if (labelBox) taken.push(labelBox);
+    routes.set(routed.id, { points, ...(labelBox ? { labelBox } : {}) });
+  }
+  return { nodes, routes };
+}
+
+/** The drawn lines on their routes. A shared part's label moves to the selected user's line, into room clear of the rest. */
+export function routeEdges(edges: readonly MapEdge[], { nodes, routes }: ElkMapLayout): MapEdge[] {
+  const taken: Box[] = [...nodes, ...edges.flatMap((edge) => routes.get(edge.id)?.labelBox ?? [])];
+  return edges.map((edge) => {
+    const routed = { ...edge, ...routes.get(edge.id) };
+    if (!routed.points || routed.labelBox || !routed.label) return routed;
+    const labelBox = placeLabel(routed, undefined, taken);
+    if (!labelBox) return routed;
     taken.push(labelBox);
-    return { ...edge, labelBox };
+    return { ...routed, labelBox };
   });
-  return { nodes, edges };
+}
+
+/** An orthogonal route with its corners rounded, never by more than half of either stretch beside them. */
+export function roundedOrthogonalPath(points: readonly Point[], radius = 12): string {
+  const toward = (from: Point, to: Point, by: number): string => {
+    const length = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+    return `${from.x + ((to.x - from.x) * by) / length} ${from.y + ((to.y - from.y) * by) / length}`;
+  };
+  return points.map((point, i) => {
+    if (i === 0) return `M ${point.x} ${point.y}`;
+    const next = points[i + 1];
+    if (!next) return `L ${point.x} ${point.y}`;
+    const before = points[i - 1]!;
+    const r = Math.min(radius, Math.hypot(point.x - before.x, point.y - before.y) / 2, Math.hypot(next.x - point.x, next.y - point.y) / 2);
+    return `L ${toward(point, before, r)} Q ${point.x} ${point.y} ${toward(point, next, r)}`;
+  }).join(' ');
 }
