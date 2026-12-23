@@ -1054,6 +1054,7 @@ function architectureReader({ root, repoDir, recordsDir, conn }: ReturnType<type
   const handlers = architectureHandlers(service);
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs: new BlobStore(join(root, 'blobs')), onMail: () => undefined, now: () => 1 }),
+    architecture: { startAnalyzeAsync: () => { throw new Error('unused'); } },
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir, recordsDir, post: () => true,
     snapshots: () => ({ workflows: null, quota: null, config: null }), now: () => 1,
     bridge: new HostBridge(() => undefined), projectId: 'p1',
@@ -1398,4 +1399,92 @@ test('a file changed after a partly failed first audit is no longer counted as a
   git(repoDir, 'commit', '-m', 'change home');
   expect((await service.scan()).review).toMatchObject({ filesAudited: 0 });
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ filesRead: 1, filesAudited: 1 });
+});
+
+/** A Lead chat that asks for background reviews, and the card and reports it is given. */
+function leadChat(conn: ReturnType<typeof testProject>) {
+  const id = '11111111-2222-4333-8444-555555555555';
+  conn.db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 'opus', 'open', 1, 1)").run(id);
+  let woken = (): void => undefined;
+  return {
+    id,
+    woken: () => new Promise<void>((resolve) => { woken = resolve; }),
+    onMail: (sessionId: string) => { if (sessionId === id) woken(); },
+    cards: () => (conn.db.prepare("SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key LIKE 'architecture:%' ORDER BY ordinal").all(id) as { payload: string }[])
+      .map((row) => JSON.parse((JSON.parse(row.payload) as { text: string }).text) as Record<string, unknown>),
+    reports: () => (conn.db.prepare('SELECT kind, body FROM agent_mail WHERE recipient_session_id = ? ORDER BY id').all(id) as { kind: string; body: string }[]),
+  };
+}
+
+test('startAnalyzeAsync returns at once, keeps one live card in the calling chat and mails it the report', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  const chat = leadChat(conn);
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { entered, started } = runnerEntry();
+  let tick = 1_000;
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir, now: () => (tick += 1_000), onMail: chat.onMail,
+    analyzeRunner: async ({ pass }) => {
+      entered();
+      await gate;
+      return { model: 'claude/sonnet', text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Web shows pages.', roles: webRoles, parts: {}, findings: {} }) };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+
+  const woken = chat.woken();
+  const first = service.startAnalyzeAsync({ sessionId: chat.id });
+  expect(first).toMatchObject({ started: true, alreadyRunning: false, depth: 'fast' });
+  expect(chat.cards()).toEqual([expect.objectContaining({ runId: first.runId, state: 'running' })]);
+  await started;
+  expect(service.railState()).toMatchObject({ runId: first.runId, depth: 'fast', sessionId: null });
+  expect(service.startAnalyzeAsync({ sessionId: chat.id })).toMatchObject({ alreadyRunning: true, runId: first.runId });
+  expect(() => service.startAnalyzeAsync({ depth: 'deep', sessionId: chat.id })).toThrow('A Fast review is already running');
+
+  release();
+  await woken;
+  expect(service.railState()).toBeNull();
+  expect(chat.cards()).toEqual([expect.objectContaining({ state: 'completed', progressPct: 100, stats: expect.objectContaining({ findings: expect.any(Number) }) })]);
+  expect(chat.reports()).toEqual([{ kind: 'report', body: expect.stringContaining('Architecture Fast review finished.') }]);
+});
+
+test('a background review that fails or is cancelled says so in the card and the report; one nobody asked for mails nobody', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  const chat = leadChat(conn);
+  let fail = true;
+  let entry = runnerEntry();
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir, onMail: chat.onMail,
+    analyzeRunner: ({ signal }) => {
+      if (fail) return Promise.reject(new Error('runner broke'));
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        entry.entered();
+      });
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+
+  let woken = chat.woken();
+  service.startAnalyzeAsync({ sessionId: chat.id });
+  await woken;
+  expect(chat.cards().at(-1)).toMatchObject({ state: 'failed', error: 'runner broke' });
+  expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review failed: runner broke');
+
+  fail = false;
+  woken = chat.woken();
+  service.startAnalyzeAsync({ sessionId: chat.id });
+  await entry.started;
+  await service.cancel();
+  await woken;
+  expect(chat.cards().at(-1)).toMatchObject({ state: 'cancelled' });
+  expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
+
+  entry = runnerEntry();
+  const silent = service.analyze();
+  await entry.started;
+  await service.cancel();
+  await silent;
+  expect(chat.reports()).toHaveLength(2);
 });

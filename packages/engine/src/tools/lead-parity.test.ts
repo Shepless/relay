@@ -300,6 +300,13 @@ function leadParity() {
   const recordsDir = join(root, 'records');
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
+    // the background starter is `architecture.act` `analyze`, reached from the engine itself
+    architecture: {
+      startAnalyzeAsync: ({ windowDays, depth }) => {
+        reached.push({ name: 'architecture.act', input: { op: 'analyze', ...(windowDays ? { windowDays } : {}), ...(depth ? { depth } : {}) } });
+        return { started: true, alreadyRunning: false, runId: 'run', depth: depth ?? 'fast', runner: null, model: null, effort: null };
+      },
+    },
     conn, blobs, repoDir: repo, recordsDir, post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },

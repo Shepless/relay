@@ -16,6 +16,7 @@ import { ContextMeter, latestContext, type ThreadUsage } from '../components/Con
 import { mergeThreadUsage } from '../components/thread-usage';
 import { attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail, type ChatJumpTarget } from '../components/LeadRail';
+import type { ArchitectureReviewActions } from '../components/ArchitectureReviewCard';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
@@ -132,6 +133,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
   const shownRun = useShownRun();
   const abTest = useAbTestTrials(socket, projectId, stream.items);
+  const architecture = useArchitectureReview(socket, projectId);
   const mentionSource = useMentionSource(socket, projectId);
   const cards = useComposerCards(socket, projectId, fail);
   const workflows = useProjectWorkflows(projectId);
@@ -214,7 +216,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || feed.length === 0 ? (
           <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} />
+          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} />
         )}
       </WorkspaceSplit>
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
@@ -784,6 +786,17 @@ interface OpenedStep {
  * once the step moves on to another attempt's session (or its card leaves the items shown), it stays as it was opened, a
  * running attempt then read as failed, since only a failed one is retried.
  */
+/** What a chat's Architecture review card and the rail's can do. */
+function useArchitectureReview(socket: RelaySocket, projectId: string): ArchitectureReviewActions {
+  return useMemo(
+    () => ({
+      cancel: () => socket.call('architecture.act', { op: 'cancel' }, projectId),
+      open: () => navigate(projectHref(projectId, 'architecture')),
+    }),
+    [socket, projectId],
+  );
+}
+
 function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonly ChatItem[]) {
   const [opened, setOpened] = useState<OpenedStep | null>(null);
   const actions = useMemo<PlaybookActions>(

@@ -252,6 +252,7 @@ test('reminder MCP tool enforces session scoping for non-Lead chats and allows L
     snapshots: () => ({ workflows: null, quota: null, config: null }), bridge, projectId: 'p1',
     procedures: { answer: () => Promise.reject(new Error('unused')) }, worktrees: { remove: () => Promise.resolve() },
     now: clock.now, reminders,
+    architecture: { startAnalyzeAsync: () => { throw new Error('unused'); } },
   });
   const server = new ToolServer(assembled.handlers);
   const leadToken = server.grant({ role: 'lead', sessionId: LEAD, dispatchId: null });

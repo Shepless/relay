@@ -14,6 +14,7 @@ import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
 import { ChatReleaseCard, type ReleaseActions } from './ChatReleaseCard';
 import { AbTestCard, type AbTestActions } from './AbTestCard';
+import { ArchitectureReviewCard, type ArchitectureReviewActions } from './ArchitectureReviewCard';
 import { ActivityDivider, WorkGroup } from './ChatWork';
 import { CopyButton } from './CodeBlock';
 import { useFileMeta } from './FileCard';
@@ -112,6 +113,8 @@ interface FeedProps {
   readonly playbook?: PlaybookActions | null;
   /** Stopping, settling and opening trial transcripts from an A/B test's card; without them, its card only shows the run. */
   readonly abTest?: AbTestActions | null;
+  /** Cancelling a background Architecture review and opening Architecture from its card; without them, its card only shows the review. */
+  readonly architecture?: ArchitectureReviewActions | null;
   /** The message a search last went to: scrolled to the middle of the feed and ringed. */
   readonly jump?: FeedJump | null;
   /** Each turn's roadmap changes as one live card, and slices opened live; without it, neither is drawn. */
@@ -158,6 +161,7 @@ interface FeedContext {
   readonly roadmap: RoadmapOpens | null;
   readonly playbook: PlaybookActions | null;
   readonly abTest: AbTestActions | null;
+  readonly architecture: ArchitectureReviewActions | null;
   /** Live release actions; null in a read-only feed or without a transport. */
   readonly releases: ReleaseActions | null;
 }
@@ -176,13 +180,14 @@ interface FeedAccess {
   readonly turnActions: TurnActions | null;
   readonly playbook: PlaybookActions | null;
   readonly abTest: AbTestActions | null;
+  readonly architecture: ArchitectureReviewActions | null;
 }
 
 /** What a feed lets the owner do: nothing beyond reading in a read-only one. */
 function feedAccess(props: ChatFeedProps): FeedAccess {
-  if (props.readOnly === true) return { readOnly: true, writes: null, turnActions: null, playbook: null, abTest: null };
-  const { actions, turnActions = null, playbook = null, abTest = null } = props;
-  return { readOnly: false, writes: actions, turnActions, playbook, abTest };
+  if (props.readOnly === true) return { readOnly: true, writes: null, turnActions: null, playbook: null, abTest: null, architecture: null };
+  const { actions, turnActions = null, playbook = null, abTest = null, architecture = null } = props;
+  return { readOnly: false, writes: actions, turnActions, playbook, abTest, architecture };
 }
 
 const LOCAL_CHAT_KEY = '__local__';
@@ -218,7 +223,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const paging = useFeedPaging(history, items, list);
   // a feed moved back from the newest end (a search jump) shows none of the newest exchange's live state or offers
   const { atLive } = paging;
-  const { readOnly, writes, turnActions, playbook, abTest } = feedAccess(props);
+  const { readOnly, writes, turnActions, playbook, abTest, architecture } = feedAccess(props);
   const reads = props.actions;
   const actions = useMemo<ChatActions>(() => writes ?? { ...reads, ...UNOFFERED }, [writes, reads]);
   const { draftStore, attachStore, chatKey, projectId, resolved, onResolve } = useFeedDrafts(props.draftScope);
@@ -234,8 +239,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, releases: readOnly ? null : releaseActions }),
-    [openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, releaseActions],
+    () => ({ openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releases: readOnly ? null : releaseActions }),
+    [openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releaseActions],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
@@ -761,6 +766,17 @@ function RoadmapEntry({ items, roadmap, readOnly }: { readonly readOnly: boolean
   );
 }
 
+/** The card of work running beside the chat: an A/B test or an Architecture review. */
+function BackgroundEntry({ entry, context }: { readonly entry: Extract<ExchangeEntry, { type: 'abtest' | 'archreview' }>; readonly context: FeedContext }) {
+  return (
+    <CardFrame>
+      {entry.type === 'abtest'
+        ? <AbTestCard run={entry.run} actions={context.abTest} />
+        : <ArchitectureReviewCard review={entry.review} actions={context.architecture} />}
+    </CardFrame>
+  );
+}
+
 /** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
 function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswer, context }: EntryProps) {
   switch (entry.type) {
@@ -798,12 +814,6 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
           />
         </CardFrame>
       );
-    case 'abtest':
-      return (
-        <CardFrame>
-          <AbTestCard run={entry.run} actions={context.abTest} />
-        </CardFrame>
-      );
     case 'release':
       return (
         <CardFrame highlighted={entry.item.id === highlight}>
@@ -835,6 +845,8 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
         </div>
       );
     }
+    default:
+      return <BackgroundEntry entry={entry} context={context} />;
   }
 }
 

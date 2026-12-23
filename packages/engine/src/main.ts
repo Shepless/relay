@@ -127,6 +127,7 @@ const architecture = new ArchitectureService({
   lease: leasedBy(leases, 'agent'),
   onAuthFailed,
   onTurnUsage,
+  onMail: (sessionId) => scheduler.notify(sessionId),
 });
 const integrations = new ProjectIntegrationsStore(conn);
 // Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
@@ -168,7 +169,7 @@ const lead = assembleLeadTools({
   // A tool posts into a chat's turn, else a playbook step's (which keeps the report or design it names as the step's output).
   post: (sessionId, update): boolean => runner.post(sessionId, update) || playbooks.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
-  worktrees, leases, reminders,
+  worktrees, leases, reminders, architecture,
 });
 const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);

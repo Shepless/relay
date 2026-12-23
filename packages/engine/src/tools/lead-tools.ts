@@ -17,6 +17,7 @@ import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
 import type { ReminderEngine } from '../pipeline/reminders';
+import type { ArchitectureService } from '../architecture/service';
 import { readActiveDispatches } from './active-dispatches';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
@@ -350,7 +351,7 @@ function compactArchitectureSummary(view: ArchitectureView) {
 }
 
 /** The `architecture_read` and `architecture` tools: compact codebase architecture summary by default, full per-part files on demand, zero-token scan, atomic AI review, and "Keep as-is" toggles. */
-function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'architecture.act'>): ToolParts {
+function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'architecture.act'>, architecture: LeadAssemblyPlaces['architecture']): ToolParts {
   return {
     architecture_read: async (args) => {
       const view = await procedures['architecture.get'](input('architecture.get', args.windowDays === undefined ? {} : { windowDays: args.windowDays }));
@@ -360,7 +361,11 @@ function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'ar
       set_enabled: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setEnabled', ...args })),
       set_auto_refresh: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setAutoRefresh', ...args })),
       scan: (args) => procedures['architecture.act'](input('architecture.act', { op: 'scan', ...args })),
-      analyze: (args) => procedures['architecture.act'](input('architecture.act', { op: 'analyze', ...args })),
+      // In the background: the review reports back to the calling chat, so its turn is never held.
+      analyze: (args, caller) => {
+        const asked = input('architecture.act', { op: 'analyze', ...args }) as Extract<RpcInput<'architecture.act'>, { op: 'analyze' }>;
+        return architecture.startAnalyzeAsync({ windowDays: asked.windowDays, depth: asked.depth, sessionId: caller.sessionId });
+      },
       cancel: (args) => procedures['architecture.act'](input('architecture.act', { op: 'cancel', ...args })),
       keep_as_is: (args) => procedures['architecture.act'](input('architecture.act', { op: 'keepAsIs', ...args })),
     },
@@ -587,6 +592,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   /** Global concurrency leases `tests_run` runs the project check under. */
   readonly leases?: LeaseClient;
   readonly reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel' | 'clearSent'>;
+  readonly architecture: Pick<ArchitectureService, 'startAnalyzeAsync'>;
 }
 
 /** Every Lead tool, the drain that ends the project checks they started, and the run of approved cards. */
@@ -607,7 +613,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   return {
     handlers: composeTools(
       leadTools(places, procedures),
-      architectureTools(procedures),
+      architectureTools(procedures, places.architecture),
       reminderTools(places.reminders),
       releaseTools(procedures),
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),

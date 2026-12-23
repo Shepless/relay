@@ -215,25 +215,26 @@ function useRailFacts(projectId: string, needList: readonly Need[] | null, agent
   }, [needList, ownerSlices]);
   const running = work?.running ?? NO_SLICES;
   const queued = work?.queued ?? NO_SLICES;
-  const { ownerPlaybooks, runningPlaybooks, otherAgents } = usePlaybookFacts(work, agents);
-  const runningCount = running.length + runningPlaybooks.length;
+  const { ownerPlaybooks, runningPlaybooks, architecture, otherAgents } = usePlaybookFacts(work, agents);
+  const runningCount = running.length + runningPlaybooks.length + Number(architecture !== null);
   const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
   return {
     loadingWork: work === null,
-    gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount,
+    gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, architecture, otherAgents, queued, needCount,
     activeCount: runningCount + otherAgents.filter(agent => agent.state === 'running').length,
     liveCount: needCount + runningCount + otherAgents.length + queued.length,
     loading: needList === null || work === null,
   };
 }
 
-/** The rail's playbook runs by group, and the running agents that are not a playbook step (those show as their run). */
+/** The rail's playbook runs by group, and the running agents that are not already a card (a playbook step, the Architecture review). */
 function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]) {
   // The chats view keeps each worker until its run closes, even after its own dispatch ends.
-  const otherAgents = useMemo(() => work === null ? agents : agents.filter(agent => !work.playbookSessions.has(agent.sessionId)), [agents, work]);
+  const otherAgents = useMemo(() => work === null ? agents : agents.filter(agent => !work.shownSessions.has(agent.sessionId)), [agents, work]);
   return {
     ownerPlaybooks: work?.playbooks.owner ?? NO_PLAYBOOKS,
     runningPlaybooks: work?.playbooks.running ?? NO_PLAYBOOKS,
+    architecture: work?.architecture ?? null,
     otherAgents,
   };
 }
@@ -364,7 +365,7 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
           {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} projectId={projectId} onOpenSlice={onOpenSlice} />)}
           {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
         </WorkGroup>
-        <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
+        <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} architecture={facts.architecture} projectId={projectId} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
         <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
       </div>
       {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : (

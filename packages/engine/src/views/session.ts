@@ -207,7 +207,7 @@ export interface EngineSessionOptions {
    */
   readonly reminders?: Pick<ReminderEngine, 'nextScheduleAt' | 'scheduled' | 'cancel' | 'clearSent' | 'close'>;
   /** Codebase architecture scanner & incremental AI review service; closed with the drain. */
-  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'close'>;
+  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'railState' | 'close'>;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the project checks they started (after the chats' runners). */
@@ -284,7 +284,7 @@ export class EngineSession {
       plan: () => planSource(conn),
       slice: ({ sliceId }) => sliceSource(conn, sliceId, options.blobs),
       roadmapScope: (scope) => roadmapScopeSource(conn, scope, () => this.snapshots.workflows?.workflows ?? null),
-      workRail: () => workRailSource(conn),
+      workRail: () => workRailSource(conn, options.architecture && (() => options.architecture!.railState())),
       ...git.views,
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),

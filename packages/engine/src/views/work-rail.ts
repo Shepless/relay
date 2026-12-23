@@ -18,6 +18,7 @@ type RailSlice = WorkRail['active'][number];
 type RailPlaybook = WorkRail['playbooks'][number];
 type RailStep = RailPlaybook['steps'][number];
 type RailGate = WorkRail['gates'][number];
+type RailArchitecture = NonNullable<WorkRail['architecture']>;
 
 const QUEUED_SHOWN = 50;
 const RECENT_SHOWN = 4;
@@ -300,12 +301,13 @@ function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): 
 /** Open runs first, each group newest started first. */
 const byPlaybookOrder = (a: PlaybookRow, b: PlaybookRow): number => a.arm - b.arm || b.createdAt - a.createdAt || (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0);
 
-export function workRailSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<WorkRail> {
-  return new WorkRailSource(conn);
+/** `architecture` answers the Architecture review under way, from memory. */
+export function workRailSource(conn: Pick<SqlConnection, 'prepare'>, architecture?: () => RailArchitecture | null): ViewSource<WorkRail> {
+  return new WorkRailSource(conn, architecture);
 }
 
 class WorkRailSource implements ViewSource<WorkRail> {
-  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'releases']);
+  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'releases', 'architecture_checking']);
   /** The slices and milestones the value shows: a change to one of them always re-reads it. */
   private readonly shownSlices = new Set<string>();
   private readonly shownMilestones = new Set<string>();
@@ -319,15 +321,29 @@ class WorkRailSource implements ViewSource<WorkRail> {
   /** The milestones the gates name: a change to one of them re-reads the gates. */
   private readonly gateMilestones = new Set<string>();
 
-  constructor(private readonly conn: Pick<SqlConnection, 'prepare'>) {}
+  constructor(
+    private readonly conn: Pick<SqlConnection, 'prepare'>,
+    private readonly architecture?: () => RailArchitecture | null,
+  ) {}
 
   private hasRanks = false;
 
   load(): WorkRail {
-    return { ...this.readSlices(null), playbooks: this.readPlaybooks([]), gates: this.readGates([]) };
+    return this.withArchitecture({ ...this.readSlices(null), playbooks: this.readPlaybooks([]), gates: this.readGates([]) });
+  }
+
+  private withArchitecture(value: WorkRail): WorkRail {
+    return this.architecture ? { ...value, architecture: this.architecture() } : value;
   }
 
   update(current: WorkRail, changes: Changes): WorkRail {
+    const next = this.updateStored(current, changes);
+    if (!changes.has('architecture_checking')) return next;
+    const live = this.withArchitecture(next);
+    return JSON.stringify(live.architecture) === JSON.stringify(next.architecture) ? next : live;
+  }
+
+  private updateStored(current: WorkRail, changes: Changes): WorkRail {
     const owners = this.dispatchOwners(changes);
     const slicesTouched = this.slicesTouched(changes, owners);
     const playbooksTouched = this.playbooksTouched(changes, owners);
@@ -337,7 +353,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
     const playbooks = playbooksTouched ? this.readPlaybooks(current.playbooks) : current.playbooks;
     const gates = gatesTouched ? this.readGates(current.gates) : current.gates;
     return lists.active === current.active && lists.queued === current.queued && lists.recent === current.recent && playbooks === current.playbooks && gates === current.gates
-      ? current : { active: lists.active, queued: lists.queued, recent: lists.recent, playbooks, gates };
+      ? current : { ...current, active: lists.active, queued: lists.queued, recent: lists.recent, playbooks, gates };
   }
 
   /** Whether `changes` touch a shown slice or milestone, a dispatch of a live slice's run, or a slice that could now be on the rail. */

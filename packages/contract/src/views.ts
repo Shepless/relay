@@ -123,6 +123,11 @@ const workRailPlaybook = object({
 const workRailGate = object({
   releaseId: name, milestoneCode: nullable(name), milestoneTitle: string(), version: nullable(name), updatedAt: timestamp,
 });
+/** The Architecture review under way, whoever started it: its live pass and the session that pass runs in. */
+const workRailArchitecture = object({
+  runId: name, depth: oneOf(['fast', 'deep']), label: string(), progressPct: count, startedAt: timestamp, sessionId: nullable(sessionId),
+  runner: optional(name), model: optional(string()), effort: optional(nullable(string())),
+});
 /**
  * The work Lead Chat's rail shows, bounded whatever the roadmap's size: every running slice and every held one not yet
  * finished (`active`, least recently changed first), the first 50 unheld queued slices in queue order (`queued`), and
@@ -133,6 +138,7 @@ const workRailGate = object({
 const workRail = projectView('workRail', {}, object({
   active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice), playbooks: array(workRailPlaybook),
   gates: array(workRailGate),
+  architecture: optional(nullable(workRailArchitecture)),
 }));
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
 const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);

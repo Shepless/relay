@@ -1,7 +1,7 @@
 // ArchitectureService: cached zero-token snapshots, sparkline history, "Keep as-is" suppressions,
 // debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under one `agent` lease,
 // live multi-stage checking progress, cancel support, and compact RPC views.
-import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput } from '@relay-v3/contract';
+import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput, ViewPatch } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
@@ -28,6 +28,7 @@ import {
   buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, qualityLimits, type QualityReviewReply,
 } from './quality-review';
 import { readPaths, stillAudited, toolCallReads } from './read-coverage';
+import { endedCard, reportReview, saveReviewCard, type ReviewCardRoute, type ReviewEnd } from './review-report';
 import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
@@ -50,6 +51,7 @@ const PASS_TIMEOUT_MS = { map: 300_000, quality: 600_000 } as const;
 const IDLE_TIMEOUT_MS = 180_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 const CANCEL_REASON = 'Blueprint update cancelled.';
+const FAST_RUNNING = 'A Fast review is already running. Wait for it to finish or cancel it, then start the Deep audit.';
 const JSON_REPAIR_PROMPT = 'Your last reply could not be read as the JSON asked for. Do not read any more files. Send your answer again '
   + 'as ONE complete JSON object in exactly the shape requested above: no prose, no Markdown fences.';
 
@@ -94,6 +96,8 @@ interface ArchitectureServiceOptions {
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
   readonly analyzeRunner?: ArchitectureAnalyzeRunner;
+  /** Wakes a chat that was mailed a review's report. */
+  readonly onMail?: (sessionId: string) => void;
   readonly now?: () => number;
   readonly debounceMs?: number;
   readonly maxFiles?: number;
@@ -112,6 +116,31 @@ interface AnalyzePassParams {
   readonly reads: string[];
   readonly cwd: string;
   readonly isolated: boolean;
+}
+
+/** The live review the work rail shows. */
+type ArchitectureRailState = NonNullable<Extract<ViewPatch['view'], { name: 'workRail' }>['value']['architecture']>;
+
+interface AsyncAnalyzeStart extends ReviewCardRoute {
+  readonly started: true;
+  readonly alreadyRunning: boolean;
+  readonly runId: string;
+  readonly depth: ReviewDepth;
+}
+
+/** One review under way. */
+interface ReviewRun extends ReviewCardRoute {
+  readonly runId: string;
+  readonly depth: ReviewDepth;
+  readonly startedAt: number;
+  /** The chats that asked for it: each has its card and is told how it ends. */
+  readonly watchers: Set<string>;
+}
+
+interface Analysis {
+  readonly work: Promise<ArchitectureView>;
+  readonly controller: AbortController;
+  readonly run: ReviewRun;
 }
 
 const idleChecking = (): CheckingProgress => ({
@@ -313,7 +342,10 @@ export class ArchitectureService {
   private readonly scanTimers = new Map<ArchitectureWindowDays, NodeJS.Timeout>();
   private readonly scans = new Map<ArchitectureWindowDays, Promise<void>>();
   private readonly rescanPending = new Set<ArchitectureWindowDays>();
-  private readonly analyses = new Map<ArchitectureWindowDays, { work: Promise<ArchitectureView>; controller: AbortController; depth: ReviewDepth }>();
+  private readonly analyses = new Map<ArchitectureWindowDays, Analysis>();
+  /** The review whose progress `checking` shows, and the session its current AI pass runs in. */
+  private current: ReviewRun | null = null;
+  private passSessionId: string | null = null;
   /** Windows whose next saved scan follows a merge, and so may start the daily refresh. */
   private readonly mergedWindows = new Set<ArchitectureWindowDays>();
   /** When a merge may retry a failed daily refresh. Kept in memory: after a restart the 24-hour wait simply applies. */
@@ -411,28 +443,117 @@ export class ArchitectureService {
     return this.startAnalysis(requestedWindow, depth);
   }
 
-  private startAnalysis(requestedWindow: ArchitectureWindowDays | undefined, depth: ReviewDepth): Promise<ArchitectureView> {
+  /**
+   * Scans and reviews in the background. A chat that asks gets a live card, and a report mailed to wake it when the
+   * review ends, also when it joins one already running.
+   */
+  startAnalyzeAsync(
+    { windowDays: requested, depth = 'fast', sessionId }: { readonly windowDays?: ArchitectureWindowDays | undefined; readonly depth?: ReviewDepth | undefined; readonly sessionId?: string | undefined },
+  ): AsyncAnalyzeStart {
+    const windowDays = normalizeWindowDays(requested);
+    const active = this.analyses.get(windowDays);
+    const alreadyRunning = active !== undefined && !active.controller.signal.aborted;
+    if (alreadyRunning && depth === 'deep' && active.run.depth === 'fast') throw new Error(FAST_RUNNING);
+    void this.startAnalysis(windowDays, depth, true).catch((error: unknown) => {
+      if (!this.closed) console.warn('relay-engine: background architecture review failed', error);
+    });
+    const analysis = this.analyses.get(windowDays)!;
+    const { run } = analysis;
+    if (sessionId !== undefined && !run.watchers.has(sessionId)) this.watch(analysis, sessionId);
+    const { runId, runner, model, effort } = run;
+    return { started: true, alreadyRunning, runId, depth: run.depth, runner, model, effort };
+  }
+
+  /** The review under way, as the work rail shows it; read from memory alone. */
+  railState(): ArchitectureRailState | null {
+    const run = this.current;
+    if (!run || !this.checking.active) return null;
+    const { runId, depth, startedAt, runner, model, effort } = run;
+    return {
+      runId, depth, startedAt, label: this.progressLabel(), progressPct: this.checking.progressPct ?? 0, sessionId: this.passSessionId as ArchitectureRailState['sessionId'],
+      ...(runner ? { runner } : {}), ...(model ? { model } : {}), effort,
+    };
+  }
+
+  private progressLabel(): string {
+    return this.checking.steps?.find((step) => step.status === 'running')?.label ?? 'Scanning the codebase…';
+  }
+
+  /** What a card says of a review whatever its state. */
+  private cardOf(run: ReviewRun) {
+    const { runId, depth, startedAt, runner, model, effort } = run;
+    const shown = run === this.current;
+    return {
+      runId, depth, startedAt, runner, model, effort,
+      label: shown ? this.progressLabel() : 'Waiting for another review to finish…', progressPct: shown ? this.checking.progressPct ?? 0 : 0,
+    };
+  }
+
+  private runningCard(run: ReviewRun) {
+    return { ...this.cardOf(run), state: 'running' as const, endedAt: null };
+  }
+
+  private watch({ work, controller, run }: Analysis, sessionId: string): void {
+    run.watchers.add(sessionId);
+    const { conn, blobs, onMail } = this.options;
+    conn.transaction(() => saveReviewCard(conn, sessionId, this.runningCard(run), this.now()));
+    const tell = (end: ReviewEnd): void => {
+      if (!conn.db.isOpen) return;
+      const at = this.now();
+      // Closing: the mail is kept for the next start, but nothing is left to wake.
+      if (reportReview(conn, sessionId, endedCard(this.cardOf(run), end, at), at, blobs) && !this.closed) onMail?.(sessionId);
+    };
+    void work
+      .then((view) => tell(controller.signal.aborted ? { state: 'cancelled' } : { state: 'completed', view }),
+        (error: unknown) => tell(controller.signal.aborted ? { state: 'cancelled' } : { state: 'failed', error: error instanceof Error ? error.message : String(error) }))
+      .catch((error: unknown) => console.warn('relay-engine: reporting an architecture review failed', error));
+  }
+
+  /** Tells the work rail the review moved, and rewrites the cards of the chats watching it. */
+  private publish(): void {
+    const { conn } = this.options;
+    if (!conn.db.isOpen) return;
+    const run = this.checking.active ? this.current : null;
+    conn.transaction(() => {
+      conn.changed('architecture_checking', '1');
+      for (const sessionId of run?.watchers ?? []) saveReviewCard(conn, sessionId, this.runningCard(run!), this.now());
+    });
+  }
+
+  /** A review on the model routed for `depth`; `checking` reads as under way from here. */
+  private newRun(depth: ReviewDepth): ReviewRun {
+    const route = this.options.snapshots ? architectureRoute(this.options.snapshots(), depth) : null;
+    const run: ReviewRun = {
+      runId: randomUUID(), depth, startedAt: this.now(), watchers: new Set(),
+      runner: route?.runner ?? null, model: route?.model ?? null, effort: route?.effort ?? null,
+    };
+    this.checking = {
+      ...idleChecking(), active: true, startedAt: run.startedAt, depth,
+      ...(route ? { runner: route.runner, model: route.model, effort: route.effort ?? null } : {}),
+    };
+    return run;
+  }
+
+  private startAnalysis(requestedWindow: ArchitectureWindowDays | undefined, depth: ReviewDepth, rescan = false): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     const active = this.analyses.get(windowDays);
     if (active && !active.controller.signal.aborted) {
-      if (depth === 'deep' && active.depth === 'fast') {
-        return Promise.reject(new Error('A Fast review is already running. Wait for it to finish or cancel it, then start the Deep audit.'));
-      }
+      if (depth === 'deep' && active.run.depth === 'fast') return Promise.reject(new Error(FAST_RUNNING));
       return active.work;
     }
     const controller = new AbortController();
-    const route = this.options.snapshots ? architectureRoute(this.options.snapshots(), depth) : null;
-    this.checking = {
-      ...idleChecking(), active: true, startedAt: this.now(), depth,
-      ...(route ? { runner: route.runner, model: route.model, effort: route.effort ?? null } : {}),
-    };
+    const run = this.newRun(depth);
+    if (this.analyses.size === 0) this.current = run;
     const work = Promise.allSettled(this.pendingAnalyses()).then(() => {
       this.abort.signal.throwIfAborted();
-      return this.performAnalyze(windowDays, controller.signal, depth);
+      this.current = run;
+      return this.performAnalyze(windowDays, controller.signal, depth, rescan);
     }).finally(() => {
       if (this.analyses.get(windowDays)?.work === work) this.analyses.delete(windowDays);
+      this.publish();
     });
-    this.analyses.set(windowDays, { work, controller, depth });
+    this.analyses.set(windowDays, { work, controller, run });
+    this.publish();
     return work;
   }
 
@@ -453,6 +574,7 @@ export class ArchitectureService {
     if (!this.analyses.size) return;
     for (const pass of this.analyses.values()) pass.controller.abort(new Error(CANCEL_REASON));
     this.checking = { ...this.checking, active: false, error: null, files: this.checking.files.map((f) => ({ ...f, status: 'pending' })) };
+    this.publish();
   }
 
   private canAutoAnalyze(depth: ReviewDepth): boolean {
@@ -538,6 +660,7 @@ export class ArchitectureService {
       ...(readingPct === undefined ? {} : { readingPct }),
     });
     this.checking = { ...this.checking, steps, progressPct };
+    this.publish();
   }
 
   private runScan(windowDays: ArchitectureWindowDays): Promise<void> {
@@ -579,8 +702,8 @@ export class ArchitectureService {
     if (!this.closed && this.options.conn.db.isOpen) saveSnapshotRow(this.options.conn, scan, refresh);
   }
 
-  private async ensureSnapshotRow(windowDays: ArchitectureWindowDays): Promise<{ rowId: string; stored: StoredSnapshot } | null> {
-    await this.healLegacySnapshot(windowDays);
+  private async ensureSnapshotRow(windowDays: ArchitectureWindowDays, rescan: boolean): Promise<{ rowId: string; stored: StoredSnapshot } | null> {
+    await (rescan ? this.runScan(windowDays) : this.healLegacySnapshot(windowDays));
     let targetRow = latestSnapshotRow(this.options.conn, windowDays);
     if (!targetRow) { await this.runScan(windowDays); targetRow = latestSnapshotRow(this.options.conn, windowDays); }
     const stored = targetRow ? parseStoredSnapshot(targetRow.snapshotJson) : null;
@@ -755,11 +878,11 @@ export class ArchitectureService {
     return pickReviewTargets(stored, review, sinceDrawn, suppressions);
   }
 
-  private async performAnalyze(windowDays: ArchitectureWindowDays, signal: AbortSignal, depth: ReviewDepth): Promise<ArchitectureView> {
+  private async performAnalyze(windowDays: ArchitectureWindowDays, signal: AbortSignal, depth: ReviewDepth, rescan: boolean): Promise<ArchitectureView> {
     let fileCount = 0;
     try {
       signal.throwIfAborted();
-      const target = await this.ensureSnapshotRow(windowDays);
+      const target = await this.ensureSnapshotRow(windowDays, rescan);
       signal.throwIfAborted();
       if (!target) {
         this.checking = { ...this.checking, active: false };
@@ -848,6 +971,8 @@ export class ArchitectureService {
       conn.prepare(ADD_REVIEW_SESSION).run(sessionId, route.runner, route.model, route.effort ?? null, BACKGROUND_OWNER, at, at);
       conn.changed('sessions', sessionId);
     });
+    this.passSessionId = sessionId;
+    this.publish();
     const abort = new AbortController();
     const onCallerAbort = (): void => abort.abort(request.signal.reason);
     request.signal.addEventListener('abort', onCallerAbort, { once: true });
@@ -906,6 +1031,8 @@ export class ArchitectureService {
       clearTimeout(idleTimer);
       request.signal.removeEventListener('abort', onCallerAbort);
       conn.transaction(() => { conn.prepare(CLOSE_REVIEW_SESSION).run(this.now(), sessionId); conn.changed('sessions', sessionId); });
+      this.passSessionId = null;
+      this.publish();
     }
   }
 }

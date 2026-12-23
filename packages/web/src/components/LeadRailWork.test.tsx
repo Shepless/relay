@@ -143,3 +143,16 @@ test('active slice card renders formatted model, effort, brand icon and raw slug
   expect(active[1]?.querySelector('[data-provider-logo="claude"]')).not.toBeNull();
   expect(active[1]?.querySelector('[title="opus"]')?.textContent).toBe('Opus');
 });
+
+test('the Architecture review under way is one Active card: its pass agent is not listed again, and it opens and cancels', () => {
+  const architecture = { runId: 'run', depth: 'deep', label: 'Auditing web…', progressPct: 40, startedAt: 0, sessionId: AGENT.sessionId };
+  const { agents, sent } = renderRail({ work: { active: [], queued: [], recent: [], playbooks: [], gates: [], architecture }, needs: [], agents: [AGENT] });
+  expect(texts('Active')).toEqual([expect.stringContaining('Deep architecture audit')]);
+  expect(section('Active')?.textContent).not.toContain('Fix the parser');
+  act(() => rows('Active')[0]!.click());
+  expect(agents).toEqual(['Deep architecture audit']);
+  act(() => link('Cancel').click());
+  expect(sent.filter(frame => frame.type === 'rpc.call')).toEqual([expect.objectContaining({ projectId: 'p1', call: { name: 'architecture.act', input: { op: 'cancel' } } })]);
+  act(() => link('Open Architecture').click());
+  expect(window.location.hash).toBe('#/p/p1/architecture');
+});

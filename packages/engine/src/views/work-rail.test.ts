@@ -616,3 +616,19 @@ test('a run snapshot with no step list leaves the slice without step progress', 
     INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES ('${slice(1)}', '${RUN(1)}', 1)`);
   expect(workRailSource(engine.conn).load().active[0]).not.toHaveProperty('stepIndex');
 });
+
+test('the Architecture review under way rides the rail from memory, and leaves it when the review ends', async () => {
+  const engine = engineWith([]);
+  let live: ReturnType<NonNullable<Parameters<typeof workRailSource>[1]>> = null;
+  const source = await withinBudget(engine.conn.db, { maxQueries: 3, allowScans: { g: 'releases_open', s: 'slices_done_recent', r: 'runs_open' } },
+    (db) => workRailSource(db, () => live));
+  const idle = source.load();
+  expect(idle.architecture).toBeNull();
+  live = { runId: 'run', depth: 'deep', label: 'Auditing web…', progressPct: 50, startedAt: 1, sessionId: null };
+  const changes = new Map([['architecture_checking', new Set(['1'])]]);
+  const running = source.update(idle, changes);
+  expect(running.architecture).toEqual(live);
+  expect(source.update(running, changes)).toBe(running);
+  live = null;
+  expect(source.update(running, changes).architecture).toBeNull();
+});

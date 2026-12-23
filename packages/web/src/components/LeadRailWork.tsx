@@ -1,3 +1,4 @@
+import { navigate, projectHref } from '../layouts/nav';
 import { RETRY_HINT } from './HoldHints';
 import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
@@ -8,19 +9,23 @@ import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailGroup } from './lead-rail-parts';
 import { playbookStepMs, spent, TRACK_STATE } from './PlaybookRunCard';
+import { reviewTitle } from './ArchitectureReviewCard';
+import { formatElapsed } from './update-splash-state';
+import { Progress } from './relay/Form';
 import type { RunningAgent } from './lead-chat-state';
 import { CardError, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
 import { ItemCard } from './relay/ItemCard';
 import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, StatusDot, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
-import { StepRunner } from './relay/StepRunner';
+import { ModelBadge, StepRunner } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
 import { duration, RailSliceTrack, retryableStep, StepGlyph } from './SliceStepTrack';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 export type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
 export type RailGate = ViewValue<'workRail'>['gates'][number];
+type RailArchitecture = NonNullable<ViewValue<'workRail'>['architecture']>;
 export interface RailSlice { readonly slice: WorkRailSlice; readonly status: SliceStatus }
 
 /** The work rail's slices by where the rail shows them, each with its one status. */
@@ -36,8 +41,10 @@ export interface RailWork {
     readonly owner: readonly RailPlaybook[];
     readonly running: readonly RailPlaybook[];
   };
-  /** The sessions the playbooks' steps ran in: the rail shows each once, as its run, not again as an agent. */
-  readonly playbookSessions: ReadonlySet<SessionId>;
+  /** The Architecture review under way; null when none is. */
+  readonly architecture: RailArchitecture | null;
+  /** The sessions the playbooks' steps and the review's pass run in: the rail shows each once, as its card, not again as an agent. */
+  readonly shownSessions: ReadonlySet<SessionId>;
 }
 
 /**
@@ -57,8 +64,10 @@ function railWorkOf(value: ViewValue<'workRail'>): RailWork {
     owner: value.playbooks.filter((run) => run.state === 'awaiting_gate'),
     running: value.playbooks.filter((run) => run.state === 'running'),
   };
-  const playbookSessions = new Set(value.playbooks.flatMap((run) => run.steps.flatMap((step) => (step.sessionId === null ? [] : [step.sessionId]))));
-  return { owner, queued, running, gates: value.gates, playbooks, playbookSessions };
+  const architecture = value.architecture ?? null;
+  const shownSessions = new Set(value.playbooks.flatMap((run) => run.steps.flatMap((step) => (step.sessionId === null ? [] : [step.sessionId]))));
+  if (architecture?.sessionId) shownSessions.add(architecture.sessionId);
+  return { owner, queued, running, gates: value.gates, playbooks, architecture, shownSessions };
 }
 
 /** The project's live work for the Lead rail, from the bounded `workRail` view; null until it first arrives. */
@@ -214,6 +223,37 @@ export function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPl
   );
 }
 
+interface ArchitectureRowProps {
+  readonly review: RailArchitecture;
+  readonly now: number;
+  readonly onOpenAgent: (agent: RunningAgent) => void;
+  readonly projectId: string;
+}
+
+/** The Architecture review under way: opens its current pass's transcript, or Architecture between passes. */
+function ArchitectureRow({ review, now, onOpenAgent, projectId }: ArchitectureRowProps) {
+  const socket = useTransport();
+  const action = useCardAction();
+  const onOpenArchitecture = () => navigate(projectHref(projectId, 'architecture'));
+  const onCancel = () => socket.call('architecture.act', { op: 'cancel' }, projectId);
+  const title = reviewTitle(review.depth);
+  const { sessionId, startedAt } = review;
+  const inspect = sessionId === null ? null : () => onOpenAgent({ sessionId, agent: 'Architecture', title, kind: 'worker', state: 'running', startedAt, endedAt: null });
+  return (
+    <ItemCard kind="architecture" singleLine title={title} cue={formatElapsed(now - startedAt)} indicator={<StepNode state="active" label="Running" />}
+      onClick={inspect ?? onOpenArchitecture}
+      actions={<div className="flex flex-wrap items-center gap-1">
+        <Button size="sm" variant="ghost" onClick={onOpenArchitecture}>Open Architecture</Button>
+        <Button size="sm" variant="ghost" icon="square" loading={action.pending} onClick={() => action.run(onCancel)}>Cancel</Button>
+        <CardError error={action.error} />
+      </div>}>
+      {review.model !== undefined && <ModelBadge model={review.model} runner={review.runner} effort={review.effort ?? undefined} size={14} className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground" />}
+      <p className="caption truncate text-muted-foreground" title={review.label}>{review.label}</p>
+      <Progress value={review.progressPct} aria-label="Review progress" />
+    </ItemCard>
+  );
+}
+
 type Card = { element: ReactElement; phase: 'still' | 'enter' | 'exit' };
 
 function cardsOf(children: React.ReactNode, previous: readonly Card[], animate: boolean): Card[] {
@@ -274,14 +314,16 @@ interface ActiveProps {
   readonly running: readonly RailSlice[];
   readonly playbooks: readonly RailPlaybook[];
   readonly agents: readonly RunningAgent[];
+  readonly architecture: RailArchitecture | null;
+  readonly projectId: string;
   readonly onOpenSlice: (sliceId: SliceId) => void;
   readonly onOpenPlaybook: (runId: RunId) => void;
   readonly onOpenAgent: (agent: RunningAgent) => void;
 }
 
-/** Active: the slices in flight, the playbook runs, then the other agents working for Lead; a click opens the slice, the run or the agent's transcript. */
-export function ActiveWork({ running, playbooks, agents, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent }: ActiveProps) {
-  const count = running.length + playbooks.length + agents.length;
+/** Active: the slices in flight, the playbook runs, the Architecture review, then the other agents working for Lead; a click opens the slice, the run or the agent's transcript. */
+export function ActiveWork({ running, playbooks, agents, architecture, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent, projectId }: ActiveProps) {
+  const count = running.length + playbooks.length + agents.length + (architecture ? 1 : 0);
   const now = useNow(ticking);
   return (
     <WorkGroup title="Active" count={count}>
@@ -291,6 +333,9 @@ export function ActiveWork({ running, playbooks, agents, ticking, onOpenSlice, o
       {playbooks.map((run) => (
         <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} />
       ))}
+      {architecture && (
+        <ArchitectureRow key={architecture.runId} review={architecture} now={now} onOpenAgent={onOpenAgent} projectId={projectId} />
+      )}
       {agents.map((agent) => {
         const tone = STEP_STATUS_TONE[agent.state === 'done' ? 'succeeded' : agent.state];
         return <div key={agent.sessionId} className="[&_[data-tone=building]]:text-foreground">

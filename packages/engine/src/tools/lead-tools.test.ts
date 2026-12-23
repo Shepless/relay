@@ -109,6 +109,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
+    architecture: { startAnalyzeAsync: () => { throw new Error('unused'); } },
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
     worktrees: { remove: () => Promise.resolve() },
@@ -1133,6 +1134,7 @@ async function architectureSummaryOf(view: object) {
   const blobs = new BlobStore(join(dir, 'blobs'));
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 1 }),
+    architecture: { startAnalyzeAsync: () => { throw new Error('unused'); } },
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: () => true,
     snapshots: () => ({ workflows: null, quota: null, config: null }), now: () => 1,
     bridge: new HostBridge(() => undefined), projectId: 'p1', procedures: { answer: () => Promise.resolve(view as never) },

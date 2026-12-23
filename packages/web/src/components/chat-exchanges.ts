@@ -36,7 +36,9 @@ export type ExchangeEntry =
   /** A playbook run's one card, rewritten in place as its steps go. */
   | { readonly type: 'playbook'; readonly key: number; readonly item: NoticeItem; readonly run: PlaybookRun }
   /** An A/B test's one scorecard, rewritten in place as its trials finish. */
-  | { readonly type: 'abtest'; readonly key: number; readonly item: NoticeItem; readonly run: AbTestCard };
+  | { readonly type: 'abtest'; readonly key: number; readonly item: NoticeItem; readonly run: AbTestCard }
+  /** A background Architecture review's one card, rewritten in place as it goes. */
+  | { readonly type: 'archreview'; readonly key: number; readonly item: NoticeItem; readonly review: ArchitectureReview };
 
 type NoticeItem = Of<'notice'>;
 
@@ -84,6 +86,30 @@ export interface PlaybookRun {
   readonly steps: readonly PlaybookStep[];
   /** Why it failed or who stopped it. */
   readonly error: string | null;
+}
+
+/** A background Architecture review, as the engine's `architecture_review` notice carries it (JSON in its text). */
+export interface ArchitectureReview {
+  readonly runId: string;
+  readonly state: 'running' | 'completed' | 'failed' | 'cancelled';
+  readonly depth: 'fast' | 'deep';
+  readonly label: string;
+  readonly progressPct: number;
+  readonly startedAt: number;
+  readonly endedAt: number | null;
+  readonly runner?: string;
+  readonly model?: string;
+  readonly effort?: string;
+  readonly stats?: {
+    readonly findings: number;
+    readonly trouble: number;
+    readonly watch: number;
+    readonly patterns: number;
+    readonly filesRead: number | null;
+    readonly healthPct: number;
+  };
+  /** Why it failed, or what a finished review left out. */
+  readonly error?: string;
 }
 
 type ProposalAnswer = 'Accepted' | 'Dismissed';
@@ -228,6 +254,35 @@ export function findAbTestRun(items: readonly ChatItem[], runId: RunId): AbTestC
   return null;
 }
 
+const REVIEW_STATES: ReadonlySet<string> = new Set<ArchitectureReview['state']>(['running', 'completed', 'failed', 'cancelled']);
+
+/** The review an `architecture_review` notice carries; null for any other notice (or one it cannot read). */
+function architectureReviewOf(item: NoticeItem): ArchitectureReview | null {
+  if (item.noticeKind !== 'architecture_review') return null;
+  try {
+    return reviewFrom(JSON.parse(item.text) as Record<string, unknown>);
+  } catch {
+    return null;
+  }
+}
+
+function reviewFrom({ runId, state, depth, startedAt, ...rest }: Record<string, unknown>): ArchitectureReview | null {
+  if (!str(runId) || typeof state !== 'string' || !REVIEW_STATES.has(state)) return null;
+  if ((depth !== 'fast' && depth !== 'deep') || typeof startedAt !== 'number') return null;
+  return { runId, state: state as ArchitectureReview['state'], depth, startedAt, ...reviewProgressOf(rest), ...reviewResultOf(rest) };
+}
+
+function reviewProgressOf({ endedAt, label, progressPct, runner, model, effort }: Record<string, unknown>) {
+  return {
+    endedAt: time(endedAt), label: str(label) ? label : '', progressPct: typeof progressPct === 'number' ? progressPct : 0,
+    ...(str(runner) ? { runner } : {}), ...(str(model) ? { model } : {}), ...(str(effort) ? { effort } : {}),
+  };
+}
+
+function reviewResultOf({ stats, error }: Record<string, unknown>): Pick<ArchitectureReview, 'stats' | 'error'> {
+  return { ...(isRecord(stats) ? { stats: stats as NonNullable<ArchitectureReview['stats']> } : {}), ...(str(error) ? { error } : {}) };
+}
+
 /** One turn of the conversation: what the owner asked (null before the first prompt) and everything Lead did about it. */
 export interface Exchange {
   readonly key: number;
@@ -303,7 +358,8 @@ type Building =
   | (Entry<'artifacts'> & { readonly items: NoticeItem[]; readonly artifacts: TurnArtifact[] })
   | (Entry<'roadmap'> & { readonly items: RoadmapItem[] })
   | Entry<'playbook'>
-  | Entry<'abtest'>;
+  | Entry<'abtest'>
+  | Entry<'archreview'>;
 interface Grouping {
   readonly key: number;
   readonly prompt: Of<'user_message'> | null;
@@ -349,6 +405,7 @@ function cardTurnId(entry: ExchangeEntry): number | null | undefined {
     case 'release':
     case 'playbook':
     case 'abtest':
+    case 'archreview':
       return entry.item.turnId;
     case 'questions':
     case 'artifacts':
@@ -493,8 +550,16 @@ function appendArtifact(entries: Building[], item: NoticeItem): boolean {
   return true;
 }
 
-/** Adds the card a notice carries (a turn's artifact, a playbook run or an A/B test); false for a plain notice. */
-const appendCard = (entries: Building[], item: NoticeItem): boolean => appendArtifact(entries, item) || appendPlaybook(entries, item) || appendAbTest(entries, item);
+/** Adds the card a notice carries (a turn's artifact, a playbook run, an A/B test or an Architecture review); false for a plain notice. */
+const appendCard = (entries: Building[], item: NoticeItem): boolean =>
+  appendArtifact(entries, item) || appendPlaybook(entries, item) || appendAbTest(entries, item) || appendArchitectureReview(entries, item);
+
+/** Adds an Architecture review's card; false when the notice carries none. */
+function appendArchitectureReview(entries: Building[], item: NoticeItem): boolean {
+  const review = architectureReviewOf(item);
+  if (review !== null) entries.push({ type: 'archreview', key: item.id, item, review });
+  return review !== null;
+}
 
 /** Adds an A/B test's scorecard; false when the notice carries none. */
 function appendAbTest(entries: Building[], item: NoticeItem): boolean {

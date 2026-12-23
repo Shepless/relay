@@ -3,7 +3,7 @@ import { cn } from '../../ui/cn';
 import { pressable } from './Panel';
 
 interface ItemCardProps {
-  readonly kind: 'slice' | 'playbook';
+  readonly kind: 'slice' | 'playbook' | 'architecture';
   readonly indicator: ReactNode;
   readonly title: string;
   /** Keeps the title on one line, cut with an ellipsis; the full title stays in the tooltip. */
