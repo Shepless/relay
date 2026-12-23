@@ -109,6 +109,8 @@ export const PREVIEW_PROCEDURES = {
       /** What the preview runs; null while none is saved (a project not set up yet). */
       config: nullable(previewConfig),
       url: nullable(name),
+      /** Where the preview is (or would be) shown, known even while stopped; null when only a running one has an address. */
+      publicUrl: optional(nullable(name)),
       pinned: boolean(),
       services: array(service),
       /** The adapter the preview runs (or will start) with. */

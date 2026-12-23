@@ -97,6 +97,8 @@ interface PreviewManagerOptions {
   readonly browser?: PreviewBrowserManager;
   /** Told when the health check finds a running preview's checkout moved off (or back to) the commit it was started at, so open tabs re-read its status. */
   readonly onSourceChanged?: (projectId: string) => void;
+  /** Told when `previewDomain` or `relayHost` changes. */
+  readonly onHostsChanged?: () => void;
 }
 
 /** A preview's activity is written at most this often (or twice per idle window), so a busy page does not write `global.db` per request. */
@@ -198,6 +200,7 @@ export class PreviewManager {
       capabilities: adapter.capabilities,
       config,
       url: isActive(state) ? this.addressOf(adapter, projectId, status.url) : null,
+      publicUrl: this.publicUrlOf(adapter, projectId, config, status.url),
       pinned,
       adapter: adapter.kind,
       target: shown?.adapter === adapter ? shown.target : null,
@@ -207,6 +210,20 @@ export class PreviewManager {
       ...(sourceUpdated ? { sourceUpdated } : {}),
       ...this.browserOf(projectId, adapter),
     };
+  }
+
+  /** Where the preview is shown once running: an external one at its configured address, one with no page of its own at what it reports. */
+  private publicUrlOf(adapter: ServedAdapter, projectId: string, config: PreviewConfig | null, reported: string | null | undefined): string | null {
+    if (config?.kind === 'external' && adapter.kind === 'external') return config.url ?? null;
+    return this.addressOf(adapter, projectId, reported);
+  }
+
+  /** The preview domain, and the hostname Relay itself is reached at under it (a sibling such as `relay.<domain>` once seen, else the domain). */
+  hostNames(): { previewDomain?: string; relayHost?: string } {
+    const domain = this.network.previewDomain?.toLowerCase();
+    if (domain === undefined) return {};
+    const relayHost = [...this.relayHosts].find((host) => host !== domain && host !== `preview.${domain}`) ?? domain;
+    return { previewDomain: domain, relayHost };
   }
 
   /** The Preview Browser's state, only for a web preview the proxy serves (the one a browser can open) on a host given one. */
@@ -505,7 +522,10 @@ export class PreviewManager {
     const browsers = this.browserOrigins();
     const domainChanged = config.previewDomain !== this.network.previewDomain;
     this.network = config;
-    if (domainChanged) this.applyDomain(config.previewDomain);
+    if (domainChanged) {
+      this.applyDomain(config.previewDomain);
+      this.options.onHostsChanged?.();
+    }
     if (this.loopbackMode) await this.bindRunning();
     else await this.loopback.closeAll();
     this.refreshUrls();
@@ -850,7 +870,10 @@ export class PreviewManager {
     const name = host.toLowerCase().replace(/:\d+$/, '');
     if (!name.endsWith(this.hostSuffix)) return;
     const label = name.slice(0, -this.hostSuffix.length);
-    if (!label.startsWith(HOST_PREFIX) && DNS_LABEL.test(label)) this.relayHosts.add(name);
+    if (label.startsWith(HOST_PREFIX) || !DNS_LABEL.test(label) || this.relayHosts.has(name)) return;
+    const before = this.hostNames().relayHost;
+    this.relayHosts.add(name);
+    if (this.hostNames().relayHost !== before) this.options.onHostsChanged?.();
   }
 
   /** Every registered project's slug label, by project ID. */

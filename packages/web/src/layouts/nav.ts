@@ -58,7 +58,10 @@ export interface SettingsOverlay {
  * `legacyProject` is an old project-less link (`#/work`) the app resolves once it knows the projects.
  */
 export type AppLocation =
-  | { readonly kind: 'home'; readonly params: URLSearchParams; readonly settings: SettingsOverlay | null; readonly canonical?: string }
+  /** `root`: the hash names no page at all (`''`, `#/`), which the preview host shows as the launcher. */
+  | { readonly kind: 'home'; readonly params: URLSearchParams; readonly settings: SettingsOverlay | null; readonly canonical?: string; readonly root?: true }
+  /** The standalone Preview Launcher, which has no settings overlay. */
+  | { readonly kind: 'previews'; readonly params: URLSearchParams; readonly settings: null; readonly canonical?: string }
   | { readonly kind: 'project'; readonly projectId: string; readonly screen: ProjectScreen; readonly params: URLSearchParams; readonly settings: SettingsOverlay | null; readonly canonical?: string }
   | { readonly kind: 'legacyProject'; readonly screen: ProjectScreen; readonly params: URLSearchParams; readonly settings: SettingsOverlay | null };
 
@@ -87,6 +90,8 @@ const paramsOf = (params: Readonly<Record<string, string | undefined>> = {}): UR
 const projectPath = (projectId: string, screen: ProjectScreen): string => `#/p/${encodeURIComponent(projectId)}/${screen}`;
 
 export const homeHref = (params?: Readonly<Record<string, string | undefined>>): string => withQuery('#/home', paramsOf(params));
+
+const previewsHref = (): string => '#/previews';
 
 export const projectHref = (projectId: string, screen: ProjectScreen, params?: Readonly<Record<string, string | undefined>>): string =>
   withQuery(projectPath(projectId, screen), paramsOf(params));
@@ -148,15 +153,24 @@ function placeOf(segments: readonly string[], params: URLSearchParams, settings:
   const [first = 'home', second, third] = segments;
   if (first === 'p' && second !== undefined) return projectPlace(safeDecode(second), third, params, settings);
   if (first === 'settings') return legacySettingsPlace(second, params);
+  if (first === 'previews') return { kind: 'previews', params: new URLSearchParams(), settings: null };
   const legacySection = LEGACY_SECTIONS.get(first);
   if (legacySection !== undefined) return legacySettingsPlace(legacySection, params);
   const legacy = LEGACY_SCREENS.has(first) && segments.length === 1 ? screenOf(first, params) : null;
   if (legacy !== null) return { kind: 'legacyProject', ...legacy, settings };
-  return { kind: 'home', params: first === 'home' && segments.length <= 1 ? params : new URLSearchParams(), settings };
+  return homePlace(segments, params, settings);
+}
+
+/** Home, which anything unreadable is too; marked when the hash names no page at all. */
+function homePlace(segments: readonly string[], params: URLSearchParams, settings: SettingsOverlay | null): Place {
+  const [first = 'home'] = segments;
+  const home = { kind: 'home', params: first === 'home' && segments.length <= 1 ? params : new URLSearchParams(), settings } as const;
+  return segments.length === 0 && settings === null ? { ...home, root: true } : home;
 }
 
 /** A place's hash with `settings` as the overlay on it: the page's own parameters first, so the page never sees the overlay's. */
 function placeHref(place: Place, settings: SettingsOverlay | null): string {
+  if (place.kind === 'previews') return previewsHref();
   const params = new URLSearchParams(place.params);
   if (settings !== null) params.set('settings', overlayParam(settings));
   return withQuery(place.kind === 'project' ? projectPath(place.projectId, place.screen) : '#/home', params);

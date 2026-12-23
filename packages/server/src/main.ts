@@ -436,6 +436,8 @@ const previews = new PreviewManager({
   annotate: (projectId, input): Promise<RpcOutput<'preview.annotate'>> => mux.callEngine(projectId, 'preview.annotate', input),
   // a merge into a running preview's checkout writes no `previews` row, so open tabs are told here
   onSourceChanged: (projectId) => mux.projectChanged('preview', projectId),
+  // `hostView` is built below; this runs only on a later request or setting change
+  onHostsChanged: () => hostView.changed(),
 });
 const runPreviewSweep = createSweepRunner([() => previews.checkActive(), () => previews.stopIdle(), () => triggerWake.sweep(), async () => void store.tokenUsage.prune()]);
 const previewSweep = setInterval(() => {
@@ -540,8 +542,8 @@ const repeat = (ms: number, run: () => void): (() => void) => {
 const previewServed = previewServices(previews, repeat);
 /** The host's live telemetry, read only while a tab follows it (Home, Server & Updates). */
 const serverView = new PolledViewService({ name: 'server', read: () => handlers['global.server.status']({}), intervalMs: 5_000, repeat });
-/** The host's version, update and local registry, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
-const hostView = new PolledViewService({ name: 'host', read: hostInfo, intervalMs: 300_000, repeat, retainWhenIdle: true });
+/** The host's version, update, local registry and preview hosts, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
+const hostView = new PolledViewService({ name: 'host', read: async () => ({ ...(await hostInfo()), ...previews.hostNames() }), intervalMs: 300_000, repeat, retainWhenIdle: true });
 const served: ProjectServices = { ...previewServed, rpcs: { ...previewServed.rpcs, ...mcpBindingServices(mcpServers) }, views: { ...previewServed.views, ...workflowServices(store).views } };
 const mux = new Multiplexer({
   global: handlers,

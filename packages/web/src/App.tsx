@@ -34,8 +34,9 @@ const Documents = lazyScreen(() => import('./screens/Documents').then((module) =
 const Architecture = lazyScreen(() => import('./screens/Architecture').then((module) => module.Architecture));
 const Triggers = lazyScreen(() => import('./screens/Triggers').then((module) => module.Triggers));
 const Efficiency = lazyScreen(() => import('./screens/Efficiency').then((module) => module.Efficiency));
+const PreviewLauncher = lazyScreen(() => import('./screens/PreviewLauncher').then((module) => module.PreviewLauncher));
 /** Preload order: the pages an owner opens most come first. */
-const SCREENS = [Home, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workflows];
+const SCREENS = [Home, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workflows, PreviewLauncher];
 
 // Module-scoped so its identity is stable: the sign-out effect depends on it and must not re-run on every render.
 const reloadPage = () => window.location.reload();
@@ -47,13 +48,15 @@ interface AppProps {
   readonly reload?: () => void;
   /** The version this web bundle was built as; replaced in tests. */
   readonly bundleVersion?: string | null;
+  /** The hostname the page is served at; replaced in tests. */
+  readonly hostname?: string;
 }
 
 /**
  * The web app: the shell around the place the location hash names. Once the server announces an update or restart,
  * the update splash replaces all of it, so no half-empty shell paints while the server is away.
  */
-export function App({ socket, themePreference, reload = reloadPage, bundleVersion = BUNDLE_VERSION }: AppProps) {
+export function App({ socket, themePreference, reload = reloadPage, bundleVersion = BUNDLE_VERSION, hostname = window.location.hostname }: AppProps) {
   const lifecycle = useStore(socket.lifecycle, whole);
   const connection = useStore(socket.connection, whole);
   const toasts = useStore(socket.toasts, whole);
@@ -71,7 +74,7 @@ export function App({ socket, themePreference, reload = reloadPage, bundleVersio
   return (
     <TransportProvider socket={socket}>
       <TooltipProvider>
-        <Workspace themePreference={themePreference} offline={connection !== 'open'} bundleVersion={bundleVersion} reload={reload} />
+        <Workspace themePreference={themePreference} offline={connection !== 'open'} bundleVersion={bundleVersion} reload={reload} hostname={hostname} />
         <ToastRegion toasts={toasts} onDismiss={dismissToast} />
       </TooltipProvider>
     </TransportProvider>
@@ -106,6 +109,42 @@ function redirectOf(location: AppLocation, projectIds: ReadonlySet<string> | nul
     return only !== undefined && others.length === 0 ? onlyProjectHref(only, location) : homeKeeping(location);
   }
   return location.kind === 'project' && !projectIds.has(location.projectId) ? homeKeeping(location) : null;
+}
+
+/** The IDs of the host's projects, or null while they are unknown. */
+function projectIdsOf(projects: ViewValue<'projects'> | null): ReadonlySet<string> | null {
+  return projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
+}
+
+/** The project the location names, only if the host knows it: an unknown one is never subscribed to, so no engine wakes for it. */
+function openProjectOf(location: AppLocation, projectIds: ReadonlySet<string> | null): string | null {
+  return location.kind === 'project' && projectIds?.has(location.projectId) === true ? location.projectId : null;
+}
+
+/**
+ * Whether the location is the Preview Launcher, and where its "Open Relay" goes. On `preview.<domain>` a hash naming no
+ * page is the launcher, so such a hash stays put (`holdRoot`) until the host view says which host this is.
+ */
+function launcherRoute(location: AppLocation, host: ViewValue<'host'> | null, hostname: string) {
+  const onPreviewHost = host?.previewDomain !== undefined && hostname === `preview.${host.previewDomain}`;
+  const atRoot = location.kind === 'home' && location.root === true;
+  const relayHost = onPreviewHost && host.relayHost !== hostname ? host.relayHost : undefined;
+  return {
+    launcher: location.kind === 'previews' || (atRoot && onPreviewHost),
+    holdRoot: atRoot && (host === null || onPreviewHost),
+    relayHref: relayHost === undefined ? homeHref() : `https://${relayHost}/`,
+  };
+}
+
+/** The standalone Preview Launcher: no shell around it. */
+function Launcher({ host, relayHref, offline }: { readonly host: ViewValue<'host'>; readonly relayHref: string; readonly offline: boolean }) {
+  return (
+    <FirstRunGate host={host}>
+      <Suspense fallback={<div className="flex min-h-dvh min-w-0 bg-background"><PageSkeleton /></div>}>
+        <PreviewLauncher relayHref={relayHref} offline={offline} />
+      </Suspense>
+    </FirstRunGate>
+  );
 }
 
 /** The title of the project `projectId` in the host's list (its id while it has none), or null while either is unknown. */
@@ -159,21 +198,20 @@ function HostPending({ entry, onRetry }: { readonly entry: TypedViewEntry<'host'
 }
 
 /** The shell and its page, both read from the location hash alone. */
-function Workspace({ themePreference, offline, bundleVersion, reload }: { readonly themePreference: ThemePreference; readonly offline: boolean; readonly bundleVersion: string | null; readonly reload: () => void }) {
+function Workspace({ themePreference, offline, bundleVersion, reload, hostname }: { readonly themePreference: ThemePreference; readonly offline: boolean; readonly bundleVersion: string | null; readonly reload: () => void; readonly hostname: string }) {
   const location = useLocation();
   const projectsView = useView(PROJECTS_VIEW);
   const projects = useLastReady(projectsView);
   const hostView = useView(HOST_VIEW);
   const retryHost = useRetryView(HOST_VIEW);
   const host = useLastReady(hostView);
-  const projectIds = projects === null ? null : new Set(projects.projects.map((project) => project.projectId));
-  const target = redirectOf(location, projectIds);
+  const projectIds = projectIdsOf(projects);
+  const { launcher, holdRoot, relayHref } = launcherRoute(location, host, hostname);
+  const target = holdRoot ? null : redirectOf(location, projectIds);
   useEffect(() => {
     if (target !== null) navigate(target, { replace: true });
   }, [target]);
-  // Only a project the host knows is opened: an unknown one is never subscribed to, so no engine wakes for it.
-  const known = (projectId: string | null) => (projectId !== null && projectIds?.has(projectId) === true ? projectId : null);
-  const projectId = known(location.kind === 'project' ? location.projectId : null);
+  const projectId = openProjectOf(location, projectIds);
   useEffect(() => {
     if (target === null && location.kind === 'project' && projectId !== null) seedProjectHierarchy(location);
   }, [target, location, projectId]);
@@ -186,6 +224,7 @@ function Workspace({ themePreference, offline, bundleVersion, reload }: { readon
   const updateTo = host.updateAvailable;
   const version = host.version;
   const { title: projectTitle, architectureEnabled, releaseReady } = projectMetaOf(projects, projectId);
+  if (launcher) return <Launcher host={host} relayHref={relayHref} offline={offline} />;
   return (
     <FirstRunGate host={host}>
       {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} releaseReady={releaseReady} onChange={markUnread} />}

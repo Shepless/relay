@@ -177,3 +177,20 @@ test('setNetwork moves previews to another domain at once, and a network host wi
   expect((await manager.status('p-a')).url).toBe('/preview/p-a/');
   expect(store.previews.get('p-a')?.url).toBe('/preview/p-a/');
 });
+
+test('the public address of a preview is known while stopped, and Relay’s own host under the domain is learned from the pages it serves', async () => {
+  host = await previewHost();
+  const { manager, url } = host;
+  expect(await manager.status('p-a')).toMatchObject({ state: 'stopped', url: null, publicUrl: 'https://preview-a.example.test/' });
+  manager.configure('p-b', { kind: 'external', integrationKey: 'docker-registry', url: 'https://staging.example.org/' });
+  expect(await manager.status('p-b')).toMatchObject({ publicUrl: 'https://staging.example.org/' });
+
+  expect(manager.hostNames()).toEqual({ previewDomain: 'example.test', relayHost: 'example.test' });
+  // the launcher's own host is not Relay's main one
+  await visit(url, '/', 'preview.example.test');
+  expect(manager.hostNames().relayHost).toBe('example.test');
+  await visit(url, '/', 'relay.example.test');
+  expect(manager.hostNames().relayHost).toBe('relay.example.test');
+  await manager.setNetwork({ previewDomain: null, listenMode: 'network', relayPort: 4170 });
+  expect(manager.hostNames()).toEqual({});
+});

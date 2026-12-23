@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { App } from './App';
 import type { ThemePreference } from './components/theme-preference';
+import { navigate } from './layouts/nav';
 import { RelaySocket } from './transport/ws';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,6 +13,7 @@ vi.mock('./screens/Home', () => ({ Home: () => <p>Home page</p> }));
 vi.mock('./screens/LeadChat', () => ({ LeadChat: ({ projectId }: { projectId: string }) => <p>Lead of {projectId}</p> }));
 vi.mock('./screens/Releases', () => ({ Releases: ({ projectId }: { projectId: string }) => <p>Releases of {projectId}</p> }));
 vi.mock('./screens/Efficiency', () => ({ Efficiency: () => null }));
+vi.mock('./screens/PreviewLauncher', () => ({ PreviewLauncher: ({ relayHref }: { relayHref: string }) => <p>Launcher to {relayHref}</p> }));
 vi.mock('./screens/SystemSettings', () => ({ SystemSettings: () => <p>General page</p> }));
 // The Workflows chunk stays pending until the test lets it load, to watch the Settings modal meanwhile.
 const workflowsChunk = vi.hoisted(() => ({ release: () => undefined as void, loaded: undefined as unknown as Promise<void> }));
@@ -32,7 +34,7 @@ afterEach(() => { document.body.innerHTML = ''; window.history.replaceState(null
 const EXISTING_HOST = { version: '3.20.0', updateAvailable: null, onboarding: { required: false, dismissedAt: 1, initialPath: null } };
 
 /** The app at `hash` over a socket whose views the test patches by name; its host view is answered at once unless `host` is false. */
-function renderApp(hash: string, { host = true, bundleVersion }: { readonly host?: boolean; readonly bundleVersion?: string } = {}) {
+function renderApp(hash: string, { host = true, bundleVersion, hostname }: { readonly host?: boolean; readonly bundleVersion?: string; readonly hostname?: string } = {}) {
   window.history.replaceState(null, '', hash);
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(code?: number): void } | undefined;
@@ -43,7 +45,7 @@ function renderApp(hash: string, { host = true, bundleVersion }: { readonly host
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   const reload = vi.fn();
-  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} reload={reload} {...(bundleVersion === undefined ? {} : { bundleVersion })} />));
+  act(() => root.render(<App socket={socket} themePreference={{} as ThemePreference} reload={reload} {...(bundleVersion === undefined ? {} : { bundleVersion })} {...(hostname === undefined ? {} : { hostname })} />));
   let rev = 0;
   const send = (name: string, value: object) => {
     const subId = sent.findLast((message) => message.type === 'view.sub' && message.view?.name === name)?.subId;
@@ -402,5 +404,30 @@ test('Releases unread dot follows the projects view\'s releaseReady without subs
   await ready(0);
   expect(dot()).toBeNull();
   expect(app.sent.some((message) => message.view?.name === 'releases')).toBe(false);
+  act(() => app.root.unmount());
+});
+test('the preview host shows the launcher at its root and at #/previews, without the shell, and still opens the workspace', async () => {
+  const hosted = { ...EXISTING_HOST, previewDomain: 'example.test', relayHost: 'relay.example.test' };
+  const app = renderApp('#', { host: false, hostname: 'preview.example.test' });
+  await app.patch('host', hosted);
+  await settle();
+  expect(document.body.textContent).toContain('Launcher to https://relay.example.test/');
+  expect(window.location.hash).toBe('');
+  expect(document.querySelector('header')).toBeNull();
+  await app.projects('p1');
+  act(() => navigate('#/p/p1/lead'));
+  await settle();
+  expect(document.body.textContent).toContain('Lead of p1');
+  act(() => app.root.unmount());
+});
+test('#/previews opens the launcher from any host, and the root of another host is still Home', async () => {
+  let app = renderApp('#/previews');
+  await settle();
+  expect(document.body.textContent).toContain('Launcher to #/home');
+  act(() => app.root.unmount());
+  app = renderApp('#', { hostname: 'relay.example.test' });
+  await settle();
+  expect(window.location.hash).toBe('#/home');
+  expect(document.body.textContent).toContain('Home page');
   act(() => app.root.unmount());
 });
