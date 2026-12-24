@@ -92,6 +92,11 @@ async function databasesIn(dir: string): Promise<string[]> {
   return files.filter((file) => existsSync(join(dir, file)));
 }
 
+/** A home or backup without `global.db` is the wrong folder or a broken one: never back it up or pass it as checked. */
+function requireGlobalDb(dir: string): void {
+  if (!existsSync(join(dir, GLOBAL_DB))) throw new Error(`No ${GLOBAL_DB} in ${dir}`);
+}
+
 /** The finished backups in `backupDir`, newest first. */
 async function backupsIn(backupDir: string): Promise<string[]> {
   const names = await readdir(backupDir).catch(() => []);
@@ -120,6 +125,8 @@ export async function checkBackupDir(backupDir: string): Promise<void> {
  * added since. A backup that fails part-way leaves only a `.partial-` folder, which is removed.
  */
 export async function backupRelay(home: string, backupDir: string, keep: number, at: Date = new Date()): Promise<BackupResult> {
+  // checked first, so a refused backup creates nothing and prunes no earlier backup
+  requireGlobalDb(home);
   const stamp = stampOf(at);
   const partial = join(backupDir, `.partial-${stamp}`);
   const done = join(backupDir, stamp);
@@ -210,6 +217,7 @@ export async function restoreDatabases(backup: string, home: string): Promise<nu
 
 /** The drill: restores `backup` into a fresh scratch folder, checks every database there, and removes the scratch. */
 export async function drillBackup(backup: string, scratchRoot: string = tmpdir()): Promise<DrillResult> {
+  requireGlobalDb(backup);
   const scratch = await mkdtemp(join(scratchRoot, 'relay-drill-'));
   try {
     const target = join(scratch, 'restored');

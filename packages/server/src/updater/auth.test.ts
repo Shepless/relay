@@ -45,6 +45,9 @@ test('every relay-updater route refuses a missing or wrong X-Docker-Token or X-U
       }
     }
   }
+  // the container healthcheck's probe needs no token and reaches neither Docker nor the disk
+  const health = await fetch(`${base}/healthz`);
+  expect([health.status, await health.json()]).toEqual([200, { ok: true }]);
   expect(docker.calls).toEqual([]);
 
   for (const header of ['x-docker-token', 'x-updater-token']) {

@@ -35,7 +35,7 @@ test('the root compose file runs relay and relay-docker always-on, with the Dock
   const environment = docker.slice(docker.indexOf('    environment:'), docker.indexOf('    volumes:'));
   for (const name of interpolated) expect(environment).toMatch(new RegExp(`^      ${name}: `, 'm'));
   // the sidecar's healthcheck probes its own port
-  expect(docker).toContain('127.0.0.1:4179/status');
+  expect(docker).toContain("fetch('http://127.0.0.1:4179/healthz').then((r) => process.exit(r.ok ? 0 : 1)");
   expect(docker).toMatch(/RELAY_DOCKER_PORT: "4179"/);
 });
 

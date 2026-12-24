@@ -94,6 +94,16 @@ test('when the previous image is unhealthy on the migrated databases, the rollba
   expect(tables(globalDb)).toEqual(['child', 'parent']);
 });
 
+test('an update is refused, with nothing pulled or stopped, when the running image cannot be read', async () => {
+  const docker = scriptedDocker((args) => (args[0] === 'inspect' ? { code: 1, output: 'No such container: relay' } : ''));
+  const updater = new Updater({ config: testConfig(relayHome()), run: docker.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null, latestVersion: async () => null });
+
+  updater.startApply();
+
+  expect(await updater.settled()).toMatchObject({ ok: false, rolledBack: false, message: expect.stringContaining('Update refused') });
+  expect(composeCalls(docker.calls)).toEqual([]);
+});
+
 test('status answers the real version of the newest image, asked once per registry and digest it sees, and null digest means no version asked', async () => {
   const asked: string[] = [];
   const versions: Record<string, string | null> = { 'sha256:new': '3.13.0', 'sha256:newer': null };
@@ -145,7 +155,7 @@ test.each([
 test.each([0, 1])('an update with credentials pulls through a 0600 DOCKER_CONFIG that is removed afterwards (pull exit %i), and no secret reaches the outcome', async (pullCode) => {
   const auth = { username: 'me', password: 's3cret-pw' };
   const encoded = Buffer.from('me:s3cret-pw').toString('base64');
-  const docker = scriptedDocker();
+  const docker = scriptedDocker((args) => (args[0] === 'inspect' ? 'sha256:old' : ''));
   let pulled: { dir: string; mode: number; auths: unknown } | undefined;
   const run: RunCommand = async (cmd, args, ms, extraEnv) => {
     if (!args.includes('pull')) return docker.run(cmd, args, ms);

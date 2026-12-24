@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
 import { backupRelay, drillBackup } from './backup';
@@ -52,4 +52,17 @@ test("the drill reports a backed-up database whose foreign keys do not hold", as
   const backup = await backupRelay(home, scratch(), 10);
 
   expect((await drillBackup(backup.path, scratch())).faults).toEqual([{ db: join('projects', 'p-b', 'project.db'), problem: 'foreign_key_check: 1 rows' }]);
+});
+
+test('a home or backup without global.db is refused, leaving earlier backups alone', async () => {
+  const home = relayHome();
+  const backupDir = scratch();
+  const backup = await backupRelay(home, backupDir, 1);
+  rmSync(join(home, 'global.db'));
+
+  await expect(backupRelay(home, backupDir, 1)).rejects.toThrow('No global.db');
+  expect(readdirSync(backupDir)).toEqual([basename(backup.path)]);
+
+  rmSync(join(backup.path, 'global.db'));
+  await expect(drillBackup(backup.path, scratch())).rejects.toThrow('No global.db');
 });

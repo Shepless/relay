@@ -326,7 +326,9 @@ export function problemsOf(report) {
     for (const kind of report.kinds) if (!kinds.has(kind)) problems.push(`${at}: no ${kind} slice released`);
   }
   for (const fault of report.backup.faults) problems.push(`backup ${fault.db}: ${fault.problem}`);
-  if (report.backup.databases !== report.projects.length) problems.push(`backup restored ${report.backup.databases} of ${report.projects.length} databases`);
+  // global.db and each project's
+  const expected = report.projects.length + 1;
+  if (report.backup.databases !== expected) problems.push(`backup restored ${report.backup.databases} of ${expected} databases`);
   if (!report.backup.restoredMatches) problems.push('the restored home differs from the live one');
   if (report.lagP99Ms === null) problems.push('no engine recorded an event-loop lag sample');
   else if (!(report.lagP99Ms < LAG_P99_BUDGET_MS)) problems.push(`event-loop lag p99 ${report.lagP99Ms} ms, over ${LAG_P99_BUDGET_MS} ms`);
@@ -341,6 +343,9 @@ export async function soak({ projects = 3, rounds = 1, from = null, scratch = tm
     const kit = await loadKit(kitPath);
     const home = join(dir, 'home');
     const ids = Array.from({ length: projects }, (_, n) => `p${n + 1}`);
+    // the backup requires a `global.db`, as every Relay home has one
+    mkdirSync(home);
+    new DatabaseSync(join(home, 'global.db')).close();
     const results = await Promise.all(ids.map((id, n) => soakProject(kitPath, home, id, CRASH_POINTS[n % CRASH_POINTS.length], rounds, from)));
     const backup = await backupDrill(kit, dir, home, ids);
     const lagP99Ms = pooledP99(results.map((project) => project.lag));

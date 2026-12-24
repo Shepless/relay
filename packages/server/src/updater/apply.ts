@@ -153,6 +153,8 @@ export class Updater {
   private async apply(auth: RegistryAuth | undefined, source: string): Promise<Outcome> {
     const { registry, image, tag } = this.deps.config;
     const previous = await this.runningImage();
+    // without the running image there is nothing to roll back to, so nothing is pulled or stopped
+    if (previous === null) return this.finish({ ok: false, rolledBack: false, message: `Update refused: the image of the ${this.service} container could not be read, so it could not be rolled back.` });
     try {
       // pulled while Relay still runs, so a slow or failed download costs no downtime
       const pulled = `${source}/${image}:${tag}`;
@@ -246,8 +248,7 @@ export class Updater {
    * Puts the previous image back under the tag and starts it; if it is still not healthy, the databases are restored
    * from this update's backup (a failed release may have migrated them) and it is started once more.
    */
-  private async rollback(previous: string | null, backup: string | null, reason: string): Promise<Outcome> {
-    if (previous === null) return this.finish({ ok: false, rolledBack: false, message: `${reason}; no previous image to roll back to.` });
+  private async rollback(previous: string, backup: string | null, reason: string): Promise<Outcome> {
     try {
       const { registry, image, tag, relayHome } = this.deps.config;
       await must(this.deps.run, 'docker', ['tag', previous, `${registry}/${image}:${tag}`], INSPECT_MS);

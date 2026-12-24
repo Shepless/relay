@@ -19,7 +19,7 @@ afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => reso
  * `compose stop` waits for `stopping`, so a job can be held running.
  */
 async function sidecar(stopping: Promise<void> = Promise.resolve()) {
-  const docker = scriptedDocker();
+  const docker = scriptedDocker((args) => (args[0] === 'inspect' ? 'sha256:old' : ''));
   const registry = { asked: 0, from: [] as string[] };
   const updater = new Updater({
     config: testConfig(relayHome()),
