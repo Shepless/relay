@@ -140,6 +140,20 @@ function sameOrigin(req: IncomingMessage): boolean {
   return isOwnOrigin(origin, req.headers.host);
 }
 
+/** What an upgrade is for, or the status that refuses it before any sign-in check. */
+function upgradeTarget(req: IncomingMessage, previews: PreviewUpgrade | undefined): 'preview' | 'relay' | number {
+  let path: string;
+  try {
+    path = new URL(req.url ?? '/', 'http://relay').pathname;
+  } catch {
+    return 400;
+  }
+  const preview = previews?.match(req) === true;
+  if (!preview && path !== '/ws') return 404;
+  if (!sameOrigin(req)) return 403;
+  return preview ? 'preview' : 'relay';
+}
+
 interface Held {
   readonly remote: boolean;
   sessionId?: string | undefined;
@@ -167,22 +181,15 @@ export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage
     // Node has removed its own listeners by now: a reset while this is refused or signed in must not end the server
     socket.on('error', () => socket.destroy());
     const refuse = (status: number): void => refuseUpgrade(socket, status);
-    let path: string;
-    try {
-      path = new URL(req.url ?? '/', 'http://relay').pathname;
-    } catch {
-      return refuse(400);
-    }
-    const preview = previews?.match(req) === true;
-    if (!preview && path !== '/ws') return refuse(404);
-    if (!sameOrigin(req)) return refuse(403);
+    const target = upgradeTarget(req, previews);
+    if (typeof target === 'number') return refuse(target);
     // tracked before the sign-in check, so one admitted by rules that change while it is being checked is cut too
     const held = track(req, socket);
     const admitted = await admit(auth, req);
     if (socket.destroyed) return;
     if (!admitted.ok) return refuse(admitted.status);
     if (admitted.sessionId !== undefined && held.endedWhileSigningIn.has(admitted.sessionId)) return void socket.destroy();
-    if (!preview) {
+    if (target === 'relay') {
       // from here the multiplexer holds it, and cuts it itself
       sockets.delete(socket);
       return accept(req, socket, head, admitted.sessionId);
