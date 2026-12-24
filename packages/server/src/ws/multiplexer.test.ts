@@ -3,7 +3,7 @@ import { openGlobalStore } from '@relay-v3/storage';
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { PreviewManager } from '../previews/manager';
 import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';
@@ -21,6 +21,7 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, s
   const holds = { held: 0 };
   const workflows = { value: [] as unknown[] };
   const projects = { value: [] as unknown[] };
+  const link = { up: true };
   const mux = new Multiplexer({
     global: { 'global.workflows.list': async () => ({ workflows: [] }) },
     engines: {
@@ -28,7 +29,10 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, s
         holds.held++;
         return () => void holds.held--;
       },
-      send: (projectId, message) => void sent.push([projectId, message]),
+      send: (projectId, message) => {
+        sent.push([projectId, message]);
+        return link.up;
+      },
     },
     readView: (name) => (name === 'projects' ? { name, value: { projects: projects.value } } : { name, value: { workflows: workflows.value } }) as ViewPatch['view'],
     project,
@@ -43,7 +47,7 @@ function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }, s
   };
   const engine = (projectId: string, message: EngineToServer) => mux.fromEngine(projectId, message);
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
-  return { mux, clock, sent, holds, workflows, projects, tab, engine, settle };
+  return { mux, clock, sent, link, holds, workflows, projects, tab, engine, settle };
 }
 
 const chatDelta = (subId: string, seq: number): EngineToServer => ({
@@ -151,6 +155,27 @@ test('a call the server makes itself holds the engine until it answers, resolves
   mux.engineStopped('p-a');
   await expect(stopped).rejects.toMatchObject({ code: 'failed', message: 'The project engine stopped' });
   expect(holds.held).toBe(0);
+});
+
+test('a call the server makes itself is rejected and released when it cannot be sent or is never answered', async () => {
+  const input = { kind: 'console', fromLine: 1, toLine: 1, lines: ['x'], tag: 'note', note: '' } as const;
+  const { mux, holds, link } = host();
+
+  link.up = false;
+  await expect(mux.callEngine('p-a', 'preview.annotate', input)).rejects.toMatchObject({ code: 'failed', message: 'preview.annotate could not be sent to the project engine' });
+  expect(holds.held).toBe(0);
+
+  link.up = true;
+  vi.useFakeTimers();
+  try {
+    const unanswered = expect(mux.callEngine('p-a', 'preview.annotate', input)).rejects.toMatchObject({ code: 'failed', message: 'The project engine did not answer preview.annotate in time' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await unanswered;
+    expect(holds.held).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('when an engine stops, its pending call is answered, its subscription ended, its holds released, and /all re-read', async () => {

@@ -174,7 +174,7 @@ test('setSecret, clearSecret and logout persist/clear SecretBox, invoke driver h
     global: rpc,
     readView: systemViews(store, () => 'active', () => subscriptions.list()),
     project: { rpcs: {}, views: {}, streams: {} },
-    engines: { hold: async () => () => undefined, send: () => undefined },
+    engines: { hold: async () => () => undefined, send: () => true },
   });
   notifySubscriptions = () => mux.changed('subscriptions');
   conn.onChange(({ table }) => {

@@ -15,6 +15,8 @@ const PROJECT_ICONS = 'project-icons';
 const BLOBS = 'blobs';
 const RECORDS = 'records';
 const UPLOADS = 'uploads';
+/** Where a restore gathers its copies, inside `home` so each is moved into place by a same-filesystem rename. */
+const RESTORE_STAGING = '.restore-staging';
 const STAMP = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})$/;
 
 export interface BackupResult {
@@ -214,18 +216,31 @@ async function prune(backupDir: string, keep: number): Promise<void> {
 }
 
 /**
- * Puts a backup's databases back over Relay's `home` after a failed update, dropping each live `-wal`/`-shm` first so
- * SQLite never replays a newer log onto the older file. Blobs are content-addressed and only ever added, so the live
- * ones are kept.
+ * Puts a backup's databases back over Relay's `home` after a failed update. Every copy is staged first, so one that
+ * fails leaves the live databases and their logs as they were. Only then is each moved into place, after its live
+ * `-wal`/`-shm` is dropped so SQLite never replays a newer log onto the older file. Blobs are content-addressed and only
+ * ever added, so the live ones are kept.
  */
 export async function restoreDatabases(backup: string, home: string): Promise<number> {
   requireGlobalDb(backup);
   const files = await databasesIn(backup);
-  for (const file of files) {
-    const live = join(home, file);
-    await rm(`${live}-wal`, { force: true });
-    await rm(`${live}-shm`, { force: true });
-    await copyFile(join(backup, file), live);
+  const staging = join(home, RESTORE_STAGING);
+  // a restore a crash cut short may have left its copies behind
+  await rm(staging, { recursive: true, force: true });
+  try {
+    for (const file of files) {
+      await mkdir(dirname(join(staging, file)), { recursive: true, mode: 0o700 });
+      await mkdir(dirname(join(home, file)), { recursive: true, mode: 0o700 });
+      await copyFile(join(backup, file), join(staging, file));
+    }
+    for (const file of files) {
+      const live = join(home, file);
+      await rm(`${live}-wal`, { force: true });
+      await rm(`${live}-shm`, { force: true });
+      await rename(join(staging, file), live);
+    }
+  } finally {
+    await rm(staging, { recursive: true, force: true });
   }
   return files.length;
 }

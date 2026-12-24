@@ -65,8 +65,8 @@ export class EngineSupervisor implements ActiveEngines {
     return this.lifecycle.inState('active');
   }
 
-  send(projectId: string, message: ServerToEngine): void {
-    this.running.get(projectId)?.link.send(message);
+  send(projectId: string, message: ServerToEngine): boolean {
+    return this.running.get(projectId)?.link.send(message) ?? false;
   }
 
   /** Resolves once the project's engine is active. */

@@ -88,3 +88,19 @@ test('a projects folder or project database that cannot be read fails the backup
   rmSync(join(home, 'projects'));
   expect((await backupRelay(home, backupDir, 10)).projects).toBe(0);
 });
+
+test('a restore whose copy fails part-way leaves the live databases and their logs as they were', async () => {
+  const home = relayHome();
+  const backup = await backupRelay(home, scratch(), 10);
+  // the last database cannot be copied: a folder stands where the file was
+  const broken = join(backup.path, 'projects', 'p-b', 'project.db');
+  rmSync(broken);
+  mkdirSync(broken);
+  const live = ['global.db', join('projects', 'p-a', 'project.db')].flatMap((db) => [join(home, db), join(home, `${db}-wal`)]);
+  for (const path of live) writeFileSync(path, 'live');
+
+  await expect(restoreDatabases(backup.path, home)).rejects.toThrow();
+
+  expect(live.map((path) => readFileSync(path, 'utf8'))).toEqual(live.map(() => 'live'));
+  expect(existsSync(join(home, '.restore-staging'))).toBe(false);
+});

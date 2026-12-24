@@ -214,6 +214,31 @@ test('disconnecting remote sockets cuts remote preview sockets, one still signin
   expect(proxied).toBe(3);
 });
 
+test('an /ws upgrade still signing in when access rules change or its session is logged out is never accepted', async () => {
+  const signIns: (() => void)[] = [];
+  const auth: AuthProvider = {
+    authenticate: async () => {
+      await new Promise<void>((resolve) => signIns.push(resolve));
+      return { subject: 'token', sessionId: 's' };
+    },
+  };
+  let accepted = 0;
+  const upgrade = guardedUpgrade(auth, () => void accepted++);
+  const open = () => {
+    const socket = new PassThrough();
+    const done = upgrade({ url: '/ws', headers: {}, socket: { remoteAddress: '203.0.113.9' } } as unknown as IncomingMessage, socket, Buffer.alloc(0));
+    return { socket, done };
+  };
+  for (const cut of [() => upgrade.disconnectRemote(), () => upgrade.endSession('s')]) {
+    const pending = open();
+    cut();
+    signIns.pop()?.();
+    await pending.done;
+    expect(pending.socket.destroyed).toBe(true);
+  }
+  expect(accepted).toBe(0);
+});
+
 test('guardedHandler serves exact public PWA manifest and icon paths unauthenticated from Relay\'s own files, never on a preview host', async () => {
   const PREVIEW = 'preview-app.relay.example.com';
   const reached: string[] = [];

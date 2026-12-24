@@ -649,7 +649,7 @@ test('integrations.connections answers its listing on every op, from the window 
   const rpc = integrationHandlers(new IntegrationsService(store, new SecretBox(Buffer.alloc(32)), fetch, () => 2_000, () => `c${++id}`), new McpServersService(store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret')));
   const mux = new Multiplexer({
     global: rpc as never, readView: systemViews(store, () => 'active'), project: { rpcs: {}, views: {}, streams: {} },
-    engines: { hold: async () => () => undefined, send: () => undefined },
+    engines: { hold: async () => () => undefined, send: () => true },
   });
   conn.onChange(({ table }) => {
     const view = viewOfTable(table);
@@ -948,7 +948,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   // wired as main.ts wires it: a committed global.db write re-reads the view it changes for that view's followers
   const mux = new Multiplexer({
     global: handlers, readView: systemViews(store, () => 'active'), project: { rpcs: {}, views: {}, streams: {} },
-    engines: { hold: async () => () => undefined, send: () => undefined },
+    engines: { hold: async () => () => undefined, send: () => true },
   });
   conn.onChange(({ table }) => {
     const view = viewOfTable(table);
@@ -995,7 +995,7 @@ test('a workflows change patches its followers, while an unchanged workflows vie
   const rpc = globalHandlers({ store, engines, subscriptions: new SubscriptionService(store, engines, fakeTools()) });
   const mux = new Multiplexer({
     global: rpc, readView: systemViews(store, () => 'active'), project: { rpcs: {}, views: {}, streams: {} },
-    engines: { hold: async () => () => undefined, send: () => undefined },
+    engines: { hold: async () => () => undefined, send: () => true },
   });
   conn.onChange(({ table }) => {
     const view = viewOfTable(table);

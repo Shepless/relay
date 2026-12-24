@@ -140,18 +140,27 @@ function sameOrigin(req: IncomingMessage): boolean {
   return isOwnOrigin(origin, req.headers.host);
 }
 
+interface Held {
+  readonly remote: boolean;
+  sessionId?: string | undefined;
+  /** Sessions logged out before this socket's own was known. */
+  readonly endedWhileSigningIn: Set<string>;
+}
+
 /**
  * An upgrade is let through behind the same sign-in as every request, and only from this server's own pages. One for a
  * preview (`previews`) is proxied to it; any other is the `/ws` socket, and any other path is refused. `accept` is told
  * the cookie session that let the socket in; `endSession` cuts that session's preview sockets when it is logged out, and
- * `disconnectRemote` every preview socket that is not a direct local one, when who is let in changes.
+ * `disconnectRemote` every preview socket that is not a direct local one, when who is let in changes. Both also cut an
+ * upgrade still signing in, so one admitted by the old rules never reaches `accept` or a preview.
  */
 export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage, socket: Duplex, head: Buffer, sessionId?: string) => void, previews?: PreviewUpgrade) {
-  const previewSockets = new Map<Duplex, { readonly remote: boolean; sessionId?: string | undefined }>();
-  const track = (req: IncomingMessage, socket: Duplex) => {
-    const held: { readonly remote: boolean; sessionId?: string | undefined } = { remote: !isDirectLocal({ headers: req.headers, remoteAddress: req.socket.remoteAddress }) };
-    previewSockets.set(socket, held);
-    socket.once('close', () => previewSockets.delete(socket));
+  /** Sockets these rules can still cut: every upgrade while it signs in, and each preview socket until it closes. */
+  const sockets = new Map<Duplex, Held>();
+  const track = (req: IncomingMessage, socket: Duplex): Held => {
+    const held: Held = { remote: !isDirectLocal({ headers: req.headers, remoteAddress: req.socket.remoteAddress }), endedWhileSigningIn: new Set() };
+    sockets.set(socket, held);
+    socket.once('close', () => sockets.delete(socket));
     return held;
   };
   const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
@@ -168,20 +177,29 @@ export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage
     if (!preview && path !== '/ws') return refuse(404);
     if (!sameOrigin(req)) return refuse(403);
     // tracked before the sign-in check, so one admitted by rules that change while it is being checked is cut too
-    const tracked = preview ? track(req, socket) : undefined;
+    const held = track(req, socket);
     const admitted = await admit(auth, req);
     if (socket.destroyed) return;
     if (!admitted.ok) return refuse(admitted.status);
-    if (!tracked) return accept(req, socket, head, admitted.sessionId);
-    tracked.sessionId = admitted.sessionId;
+    if (admitted.sessionId !== undefined && held.endedWhileSigningIn.has(admitted.sessionId)) return void socket.destroy();
+    if (!preview) {
+      // from here the multiplexer holds it, and cuts it itself
+      sockets.delete(socket);
+      return accept(req, socket, head, admitted.sessionId);
+    }
+    held.sessionId = admitted.sessionId;
     await previews?.handle(req, socket, head).catch(() => refuse(502));
   };
   return Object.assign(upgrade, {
     endSession: (sessionId: string): void => {
-      for (const [socket, held] of previewSockets) if (held.sessionId === sessionId) socket.destroy();
+      for (const [socket, held] of sockets) {
+        // one still signing in has no session yet: it is checked against this once it does
+        if (held.sessionId === undefined) held.endedWhileSigningIn.add(sessionId);
+        else if (held.sessionId === sessionId) socket.destroy();
+      }
     },
     disconnectRemote: (): void => {
-      for (const [socket, held] of previewSockets) if (held.remote) socket.destroy();
+      for (const [socket, held] of sockets) if (held.remote) socket.destroy();
     },
   });
 }

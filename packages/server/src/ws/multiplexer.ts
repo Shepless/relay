@@ -14,7 +14,7 @@ interface MultiplexerOptions {
   /** The procedures the server answers itself (the `global.*` control plane). */
   readonly global: Partial<RpcHandlerMap>;
   /** The supervisor: a project is held (its engine awake) while a call or subscription needs it. */
-  readonly engines: { hold(projectId: string): Promise<() => void>; send(projectId: string, message: ServerToEngine): void };
+  readonly engines: { hold(projectId: string): Promise<() => void>; send(projectId: string, message: ServerToEngine): boolean };
   /** Reads a server-served view's whole value. */
   readonly readView: (name: SystemViewName) => ViewPatch['view'];
   /** What the server serves itself for a project (what it owns, such as its preview): its engine is never woken for it. */
@@ -27,6 +27,8 @@ interface MultiplexerOptions {
 
 /** How long a tab that connects after `server.lifecycle` was announced is still told of it (it may have reloaded mid-update). */
 const LIFECYCLE_REPLAY_MS = 45_000;
+/** How long an engine has to answer a call the server made itself; no socket closing would ever drop it. */
+const ENGINE_CALL_TIMEOUT_MS = 60_000;
 
 interface Connection {
   readonly id: number;
@@ -231,19 +233,37 @@ export class Multiplexer {
     this.options.engines.send(projectId, { type: 'rpc.call', callId: engineCallId, call });
   }
 
-  /** Calls a procedure of the project's engine on the server's own behalf, waking it for the call; rejects with what the engine refused, or when it stops. */
+  /**
+   * Calls a procedure of the project's engine on the server's own behalf, waking it for the call; rejects with what the
+   * engine refused, when it stops, when the call cannot be sent, or when no answer comes in time.
+   */
   async callEngine<N extends RpcCall['name']>(projectId: string, name: N, input: RpcInput<N>): Promise<RpcOutput<N>> {
     const release = await this.options.engines.hold(projectId);
     const engineCallId = this.nextCall++;
     return new Promise((resolve, reject) => {
+      const fail = (reason: string): void => {
+        this.settle(engineCallId)?.release();
+        clearTimeout(timer);
+        reject(new CodedError('failed', reason));
+      };
+      const timer = setTimeout(() => fail(`The project engine did not answer ${name} in time`), ENGINE_CALL_TIMEOUT_MS).unref();
       this.pending.set(engineCallId, {
         conn: null,
         projectId,
         release,
-        reply: (message) => (message.type === 'rpc.answer' ? resolve(message.answer.output as RpcOutput<N>) : reject(new CodedError(message.error.code, message.error.message))),
+        reply: (message) => {
+          clearTimeout(timer);
+          if (message.type === 'rpc.answer') resolve(message.answer.output as RpcOutput<N>);
+          else reject(new CodedError(message.error.code, message.error.message));
+        },
       });
       this.owedBy(projectId).calls.add(engineCallId);
-      this.options.engines.send(projectId, { type: 'rpc.call', callId: engineCallId, call: { name, input } as RpcCall });
+      const unsent = `${name} could not be sent to the project engine`;
+      try {
+        if (!this.options.engines.send(projectId, { type: 'rpc.call', callId: engineCallId, call: { name, input } as RpcCall })) fail(unsent);
+      } catch (error) {
+        fail(`${unsent}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     });
   }
 

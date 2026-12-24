@@ -32,7 +32,7 @@ async function host(projectName?: (projectId: string) => string | null, projectI
   });
   const mux = new Multiplexer({
     global: {},
-    engines: { hold: async () => () => undefined, send: () => undefined },
+    engines: { hold: async () => () => undefined, send: () => true },
     readView: (name) => ({ name, value: {} }) as ViewPatch['view'],
     project: { rpcs: {}, views: {}, streams: {} },
   });
