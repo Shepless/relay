@@ -77,6 +77,37 @@ test('a custom statusTtlMs keeps the status for 5 min, and invalidateStatusCache
   expect(registry.asked).toBe(3);
 });
 
+test('a busy status is reused for only 2 s, and apply, backup and docker prune drop the cache', async () => {
+  let busy = true;
+  let reads = 0;
+  const stub = createServer((req, res) => {
+    if (req.url === '/status') reads++;
+    const status = { image: 'reg/app:latest', latestDigest: 'sha256:a', latestVersion: '1.0.0', updateAvailable: false, busy };
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(status));
+  });
+  await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve) => stub.close(() => resolve())));
+  const clock = { now: 0 };
+  const client = new UpdaterClient({ baseUrl: `http://127.0.0.1:${(stub.address() as AddressInfo).port}`, token: TOKEN, now: () => clock.now, statusTtlMs: 300_000 });
+
+  await client.status();
+  busy = false;
+  clock.now = 1_999;
+  expect(await client.status()).toMatchObject({ busy: true });
+  clock.now = 2_000;
+  expect(await client.status()).toMatchObject({ busy: false });
+  clock.now = 301_999;
+  await client.status();
+  expect(reads).toBe(2);
+
+  for (const act of [() => client.apply(), () => client.backup(), () => client.dockerPrune()]) {
+    const before = reads;
+    await act();
+    await client.status();
+    expect(reads).toBe(before + 1);
+  }
+});
+
 test('status from an update source is read over POST and cached apart per registry and credential, and invalidateStatusCache drops all and any read in flight', async () => {
   const seen: { method: string; url: string; body: unknown }[] = [];
   let version = '1.0.0';

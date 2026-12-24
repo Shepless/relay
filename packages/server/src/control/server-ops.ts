@@ -53,6 +53,7 @@ export interface UpdateSource {
 }
 
 const STATUS_TTL_MS = 10_000;
+const BUSY_STATUS_TTL_MS = 2_000;
 const STATUS_MS = 5_000;
 const BACKUP_MS = 60_000;
 const PRUNE_MS = 120_000;
@@ -70,7 +71,8 @@ const statusKeyOf = (source?: UpdateSource): string =>
 
 /**
  * The `relay-docker` sidecar, asked over HTTP. Its status is read at most once per `statusTtlMs` (default 10 s) per
- * credential, however many ask; concurrent askers with the same credential share one request. Only answers are kept:
+ * credential, however many ask; concurrent askers with the same credential share one request. A `busy` answer is
+ * reused for at most 2 s, since it ends by itself (and may be read just before the sidecar finishes). Only answers are kept:
  * a failed read (null) is never cached, so one transient sidecar or network error does not hide updates for a whole TTL.
  */
 export class UpdaterClient {
@@ -96,7 +98,8 @@ export class UpdaterClient {
     const key = statusKeyOf(source);
     if (!fresh) {
       const hit = this.cached.get(key);
-      if (hit && this.options.now() - hit.at < this.statusTtlMs) return Promise.resolve(hit.value);
+      const ttl = hit?.value.busy ? Math.min(this.statusTtlMs, BUSY_STATUS_TTL_MS) : this.statusTtlMs;
+      if (hit && this.options.now() - hit.at < ttl) return Promise.resolve(hit.value);
       const inFlight = this.pending.get(key);
       if (inFlight) return inFlight;
     }
@@ -128,16 +131,16 @@ export class UpdaterClient {
   }
 
   async backup(): Promise<void> {
-    await this.call('POST', '/backup', BACKUP_MS);
+    await this.act('/backup', BACKUP_MS);
   }
 
   async dockerPrune(): Promise<void> {
-    await this.call('POST', '/docker-prune', PRUNE_MS);
+    await this.act('/docker-prune', PRUNE_MS);
   }
 
   /** Starts an update from `source`; the sidecar answers 202 at once and replaces this container shortly after. */
   async apply(source?: UpdateSource): Promise<void> {
-    await this.call('POST', '/apply', START_MS, source);
+    await this.act('/apply', START_MS, source);
   }
 
   async restart(): Promise<void> {
@@ -158,6 +161,15 @@ export class UpdaterClient {
 
   async cancelReleaseJob(projectId: string, jobId: string): Promise<ReleaseJobOutput> {
     return releaseJobOf(await this.call('POST', `${releaseJobPath(projectId, jobId)}/cancel`, RELEASE_JOB_MS));
+  }
+
+  /** A job that changes what `/status` says: cached answers are dropped once it ends, however it ends. */
+  private async act(path: string, timeoutMs: number, json?: object): Promise<void> {
+    try {
+      await this.call('POST', path, timeoutMs, json);
+    } finally {
+      this.invalidateStatusCache();
+    }
   }
 
   private async readStatus(source?: UpdateSource): Promise<UpdaterStatus | null> {
