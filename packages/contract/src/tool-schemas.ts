@@ -12,7 +12,7 @@ import { MCP_ROLE_SCOPES } from './mcp';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
-import { ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
+import { ARCHITECTURE_FINDING_AREAS, ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { LEGACY_RELAY_MODES } from './rpc/project';
 import { TEST_IMAGES_MAX } from './rpc/integrations';
@@ -776,6 +776,7 @@ export const TOOL_SCHEMAS = {
   }),
   architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map. Returns a compact summary (< 16 KB) by default; pass detail: "full" or includeFiles: true for per-part keyFiles and folderSummaries.', {}, {
     windowDays,
+    area: choice(ARCHITECTURE_FINDING_AREAS, 'Only the findings of one area: "bug" (reliability defects) or "structure" (design issues, which never lower health). Default: all findings.'),
     detail: choice(['summary', 'full'], 'Default "summary" returns a compact overview (< 16 KB). "full" includes per-part keyFiles and folderSummaries.'),
     includeFiles: bool('Include per-part keyFiles and folderSummaries (equivalent to detail: "full").'),
   }),

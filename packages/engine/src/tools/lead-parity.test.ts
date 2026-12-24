@@ -641,7 +641,7 @@ const PLAN: readonly Plan[] = [
     tool: 'reminder', calls: () => [{ action: 'cancel', reminderId: 'rem-1' }, { action: 'clear_sent' }],
     proves: (_, parity) => expect(count(parity, 'SELECT count(*) AS n FROM chat_reminders')).toBe(0),
   },
-  { tool: 'architecture_read', calls: () => [{}, { windowDays: 30 }] },
+  { tool: 'architecture_read', calls: () => [{}, { windowDays: 30, area: 'structure' }] },
   {
     tool: 'architecture',
     calls: () => [

@@ -353,9 +353,9 @@ function compactArchitectureSummary(view: ArchitectureView) {
 /** The `architecture_read` and `architecture` tools: compact codebase architecture summary by default, full per-part files on demand, zero-token scan, atomic AI review, and "Keep as-is" toggles. */
 function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'architecture.act'>, architecture: LeadAssemblyPlaces['architecture']): ToolParts {
   return {
-    architecture_read: async (args) => {
-      const view = await procedures['architecture.get'](input('architecture.get', args.windowDays === undefined ? {} : { windowDays: args.windowDays }));
-      return args.detail === 'full' || args.includeFiles === true ? view : compactArchitectureSummary(view);
+    architecture_read: async ({ detail, includeFiles, ...query }) => {
+      const view = await procedures['architecture.get'](input('architecture.get', query));
+      return detail === 'full' || includeFiles === true ? view : compactArchitectureSummary(view);
     },
     architecture: {
       set_enabled: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setEnabled', ...args })),

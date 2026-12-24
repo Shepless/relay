@@ -3,6 +3,7 @@ import { count, procedure, timestamp } from './common';
 
 export const ARCHITECTURE_WINDOW_DAYS = [7, 30, 90] as const;
 export type ArchitectureWindowDays = (typeof ARCHITECTURE_WINDOW_DAYS)[number];
+export const ARCHITECTURE_FINDING_AREAS = ['bug', 'structure'] as const;
 
 const windowDays = anyOf(literal(7), literal(30), literal(90));
 const tone = oneOf(['calm', 'watch', 'trouble']);
@@ -27,7 +28,7 @@ const findingSeverity = oneOf(['trouble', 'watch', 'info']);
 const findingSource = oneOf(['static', 'architect']);
 const roleKind = oneOf(['internal', 'external', 'shared']);
 const patternStatus = oneOf(['good', 'rethink', 'mixed']);
-const findingArea = oneOf(['bug', 'structure']);
+const findingArea = oneOf(ARCHITECTURE_FINDING_AREAS);
 export type ArchitectureFindingArea = Infer<typeof findingArea>;
 
 const architectureFileMetric = object({
