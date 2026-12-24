@@ -2,15 +2,16 @@
 // file is stored unless its quote is found in that file, and finding IDs are computed here, not taken from the reply.
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { findingAreaOf, type ArchitectureFindingArea } from '@relay-v3/contract';
 import { normalizeRepoPath, type RepoInventory } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
 import {
   extractJsonObject, normalizePatternStatus, sanitizePlainEnglish,
-  type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding,
+  type ArchitectureEvidenceSite, type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding,
 } from './review';
 import type { SuppressionEntry } from './store';
 import {
-  MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, occurrencesOf, readQuotableLines, trimmedLines,
+  MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, occurrencesOf, readQuotableLines, trimmedLines, verifyStructureEvidence,
 } from './structure-evidence';
 
 export type Suppressions = ReadonlyMap<string, SuppressionEntry>;
@@ -23,7 +24,8 @@ export function splitAccepted<F extends { readonly key: string }>(
   return { active: findings.filter((finding) => !isAccepted(finding)), accepted: findings.filter(isAccepted) };
 }
 
-type QualityKind = 'built_twice' | 'over_complicated' | 'poor_approach' | 'competing_approaches' | 'wrong_place' | 'fragile';
+type QualityKind = 'built_twice' | 'over_complicated' | 'poor_approach' | 'competing_approaches' | 'wrong_place' | 'fragile'
+  | 'mixed_responsibilities' | 'boundary_leak';
 
 const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonly meaning: string }>> = {
   built_twice: { label: 'Built twice', meaning: 'one job or rule has two implementations' },
@@ -32,7 +34,13 @@ const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonl
   competing_approaches: { label: 'Competing approaches', meaning: 'two ways of doing one job' },
   wrong_place: { label: 'In the wrong place', meaning: "a part does another part's job or bypasses it" },
   fragile: { label: 'Fragile', meaning: 'hidden failures, or timing, state or clean-up that can go wrong' },
+  mixed_responsibilities: { label: 'Mixed responsibilities', meaning: 'one file holds unrelated jobs that change for different reasons' },
+  boundary_leak: { label: 'Boundary leak', meaning: "a part's private detail is relied on from outside it" },
 };
+/** Kinds that only mean something with every place shown, so the older single list cannot claim them. */
+const PROOF_ONLY_KINDS: ReadonlySet<QualityKind> = new Set(['mixed_responsibilities', 'boundary_leak']);
+/** A pattern the code does not use is never a defect in itself. */
+const MISSING_PATTERN = /\b(?:missing|lacks?|without)\s+(?:an?\s+|the\s+)?(?:\w+\s+)?(?:factory|strategy|builder|adapter|facade|observer|decorator|registry|repository|state machine|design pattern)\b/i;
 
 export const MAX_FINDINGS = 8;
 export const MAX_APPROACHES = 10;
@@ -45,6 +53,19 @@ const MAX_SCOPED_APPROACHES = 16;
 /** What one pass may be asked about and report. A scoped refresh covers everything a cleanup touched, so none is dropped. */
 export const qualityLimits = (scoped = false): { readonly findings: number; readonly approaches: number } => (scoped
   ? { findings: MAX_SCOPED_FINDINGS, approaches: MAX_SCOPED_APPROACHES } : { findings: MAX_FINDINGS, approaches: MAX_APPROACHES });
+/** How one pass's finding slots are shared. Either side may use what the other leaves. */
+export interface QualityBudget { readonly bug: number; readonly structure: number }
+export const QUALITY_BUDGETS = {
+  part: { bug: 5, structure: 3 },
+  seams: { bug: 2, structure: 6 },
+  scoped: { bug: 15, structure: 9 },
+  deep: { bug: 48, structure: 16 },
+} as const satisfies Readonly<Record<string, QualityBudget>>;
+/** The share of a pass that is not the Deep aggregate. */
+export const passBudget = (scoped: boolean, seams: boolean): QualityBudget =>
+  (scoped ? QUALITY_BUDGETS.scoped : QUALITY_BUDGETS[seams ? 'seams' : 'part']);
+const MAX_SITE_FILES = 2;
+const MAX_REFACTOR_CHARS = 160;
 const MAX_FOCUS_FILES = 40;
 const MAX_CHANGED_PATHS = { full: 16, scoped: 60 } as const;
 const MAX_APPROACH_FILES = 8;
@@ -66,6 +87,11 @@ interface ClaimedFinding extends Evidence {
   readonly costToOwner: string;
   readonly simplerAlternative: string;
   readonly linkedFiles: readonly string[];
+  /** Absent on a claim from the older single list. */
+  readonly area?: ArchitectureFindingArea;
+  /** Further places a Structure claim rests on; set together with `refactor`. */
+  readonly support?: readonly ArchitectureEvidenceSite[];
+  readonly refactor?: ArchitectureSemanticFinding['refactor'];
 }
 
 export interface QualityReviewReply {
@@ -114,13 +140,44 @@ const SYSTEMIC_CHECKLIST: readonly string[] = [
   '- over_complicated: unused code, or a wrapper or abstraction layer that only passes calls through (check for dynamic loading before calling a file unused)',
 ];
 
+const STRUCTURAL_CANDIDATES: ReadonlySet<ArchitectureCandidate['kind']> = new Set(['large_mixed_file', 'repeated_decision', 'boundary_reach']);
+
+const candidateLine = (c: ArchitectureCandidate): string =>
+  `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`;
+
+/** Structural nominations are listed apart, so they are read with the question they raise. */
+function candidateLines(candidates: readonly ArchitectureCandidate[]): string[] {
+  const structural = candidates.filter((c) => STRUCTURAL_CANDIDATES.has(c.kind));
+  return [
+    'Candidates below were picked by simple counting. None is a problem until you have read the code: confirm it, reject it, or replace it with something worse you found while reading.',
+    ...candidates.filter((c) => !STRUCTURAL_CANDIDATES.has(c.kind)).map(candidateLine),
+    ...(structural.length > 0 ? ['Possible design problems (often intentional, so check why before reporting):', ...structural.map(candidateLine)] : []),
+  ];
+}
+
+/** What each of the two issue lists asks for. */
+const bugAndStructureLines = (): string[] => [
+  'Report problems in two separate lists. Either or both may be empty.',
+  '',
+  'bugs: a specific trigger, what then fails, and what the owner sees. Read the guard or caller that might disprove it.',
+  ...SYSTEMIC_CHECKLIST,
+  '',
+  'structure: a concrete, costly change this code forces, for example one rule that must be edited in several places, or one file doing unrelated jobs.',
+  "- Show at least 2 places: the finding's own quote plus 1-2 entries in support. They must be in different files, except mixed_responsibilities, which may show two separate regions of one file.",
+  '- refactor is required: preserve (what must keep working), firstStep (the smallest first move) and check (one test or behaviour that proves it).',
+  '- Prefer deleting, reusing, a function or a typed table. Reject a declarative lookup table, a switch over two cases, an interface with one implementation, and any split that is intentional.',
+  '- Never report a "missing Factory", "missing Strategy" or any other missing design pattern as a problem. A pattern may be named only inside simplerAlternative, when the code clearly calls for it.',
+];
+
 /** Earlier findings to judge again, and apart from them the accepted ones with the owner's notes. */
 function findingLists(
   review: ArchitectureReviewData | null | undefined, suppressions: Suppressions = new Map(), limit: number,
 ): { priorFindings: string[]; acceptedFindings: string[] } {
   const { active, accepted } = splitAccepted(review?.semanticFindings ?? [], suppressions);
+  const alsoAt = ({ support }: ArchitectureSemanticFinding): string =>
+    (support ? ` also="${support.map((site) => `${site.path}:${site.quoteLine}`).join(', ')}"` : '');
   const listing = (f: ArchitectureSemanticFinding): string =>
-    `- id="${f.key}" kind="${f.kind}" path="${f.path}"${f.quoteLine ? ` line=${f.quoteLine}` : ''}: ${f.why}`;
+    `- id="${f.key}" kind="${f.kind}" path="${f.path}"${f.quoteLine ? ` line=${f.quoteLine}` : ''}${alsoAt(f)}: ${f.why}`;
   const noted = (f: ArchitectureSemanticFinding): string => {
     const note = suppressions.get(f.key)?.note?.replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE_CHARS);
     return `${listing(f)}${note ? ` (owner note: ${note})` : ''}`;
@@ -139,6 +196,7 @@ export function buildQualityReviewPrompt(input: {
 }): string {
   const limits = qualityLimits(input.scoped);
   const { priorFindings, acceptedFindings } = findingLists(input.priorReview, input.suppressions, limits.findings);
+  const budget = passBudget(input.scoped === true, input.focus?.brief !== undefined);
   const priorApproaches = (input.priorReview?.patterns ?? []).slice(0, limits.approaches)
     .map((p) => `- id="${p.id}" title="${p.title}" status="${p.status}"`);
   return [
@@ -146,28 +204,28 @@ export function buildQualityReviewPrompt(input: {
     ...(input.inventory.docs.length > 0 ? [`Living Docs (context only, never cite them): ${input.inventory.docs.join(', ')}`] : []),
     ...(input.scoped ? ['This is an incremental review: report only problems in the changed files listed below or in the items listed here.'] : []),
     '',
-    'Candidates below were picked by simple counting. None is a problem until you have read the code: confirm it, reject it, or replace it with something worse you found while reading.',
-    ...input.candidates.map((c) => `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`),
+    ...candidateLines(input.candidates),
     ...patternReadingLines(input.inventory, input.scoped),
     '',
     ...focusLines(input.focus),
     ...(input.changedPaths.length > 0 ? ['', changedPathsLine(input.changedPaths, MAX_CHANGED_PATHS[input.scoped ? 'scoped' : 'full'])] : []),
-    ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again with the same kind, path and quote only if it still holds:', ...priorFindings] : []),
+    ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again in its list, with the same kind, path and quote (and support), only if it still holds:', ...priorFindings] : []),
     ...(acceptedFindings.length > 0 ? ['', 'Accepted by the owner (Keep as-is — do not re-report):', ...acceptedFindings] : []),
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
     '',
     'Look explicitly for these, and use no other kind:',
     ...Object.entries(CATEGORIES).map(([kind, c]) => `- ${kind}: ${c.meaning}`),
     '',
-    ...SYSTEMIC_CHECKLIST,
+    ...bugAndStructureLines(),
     '',
-    `Report 0-${limits.findings} findings. There is no minimum: an empty list is a good answer when nothing qualifies.`,
+    `Report 0-${limits.findings} findings. That total covers bugs and structure together, with no minimum: an empty list is a good answer when nothing qualifies.`,
+    `Aim for up to ${budget.bug} bugs and ${budget.structure} structure; either may use room the other leaves. List credible "trouble" bugs first.`,
     'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',
     'severity: reserve "trouble" for high-impact defects: security or auth bypasses, data loss or corruption, backups or rollbacks that fail silently, broken core workflows, and severe leaks or deadlocks.',
     'Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts, repeated work, and minor UX or heuristic drift. When unsure, use "watch".',
-    '"trouble" is rare: expect 0-3 in this reply. Structural and duplication problems (built_twice, over_complicated, poor_approach, competing_approaches, wrong_place) are "watch" unless they already cause one of those high-impact defects.',
+    '"trouble" is rare: expect 0-3 in this reply. Structural and duplication problems (built_twice, over_complicated, poor_approach, competing_approaches, wrong_place) are "watch" unless they already cause one of those high-impact defects, and then they belong in bugs.',
     `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
-    'costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
+    'Each support quote follows the same rules as quote. costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
     '',
     `Also catalog 0-${limits.approaches} software design patterns the code really implements (again, no minimum), then judge whether each idea is sound before whether it is followed.`,
     'Look for concrete patterns, for example:',
@@ -182,7 +240,7 @@ export function buildQualityReviewPrompt(input: {
     'interfaceFiles: the files that define the contract or entry point. implementations: the files that implement or plug into that contract. usedBy: up to 8 short names of the modules that rely on it. driftNote: 1 sentence on what the drifting places do instead (leave empty when good).',
     '',
     'Write every sentence in plain English for a product owner; pattern names stay exact. Return ONLY one JSON object (no prose, no Markdown):',
-    '{"findings":[{"kind":"built_twice","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"approaches":[{"id":"short-id","category":"Repository","patternKind":"Repository","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"],"interfaceFiles":["path"],"implementations":["path"],"usedBy":["name"],"driftNote":"1 sentence"}]}',
+    '{"bugs":[{"kind":"fragile","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"structure":[{"kind":"built_twice","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"support":[{"path":"path","symbol":"name","quote":"exact code","quoteLine":1}],"refactor":{"preserve":"1 sentence","firstStep":"1 sentence","check":"1 sentence"},"why":"what changes together, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"approaches":[{"id":"short-id","category":"Repository","patternKind":"Repository","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"],"interfaceFiles":["path"],"implementations":["path"],"usedBy":["name"],"driftNote":"1 sentence"}]}',
   ].join('\n');
 }
 
@@ -213,19 +271,70 @@ function accountOf(entry: Record<string, unknown>): Pick<ClaimedFinding, 'why' |
   return Object.values(account).every(Boolean) ? account : null;
 }
 
+const symbolOf = (raw: unknown): string => (typeof raw === 'string' && /^[\w$.#]{1,80}$/.test(raw) ? raw : '');
+
 function parseClaim(item: unknown, inventory: RepoInventory): ClaimedFinding | null {
   const entry = entryOf(item);
   const { kind } = entry;
   const path = filePath(entry.path, inventory);
   const evidence = evidenceOf(entry);
   const account = accountOf(entry);
-  if (!isKind(kind) || !path || !evidence || !account) return null;
+  if (!isKind(kind) || !path || !evidence || !account || MISSING_PATTERN.test(account.why)) return null;
   return {
     kind, path, ...evidence, ...account,
     severity: entry.severity === 'trouble' ? 'trouble' : 'watch',
-    symbol: typeof entry.symbol === 'string' && /^[\w$.#]{1,80}$/.test(entry.symbol) ? entry.symbol : '',
+    symbol: symbolOf(entry.symbol),
     linkedFiles: filePaths(entry.linkedFiles, inventory),
   };
+}
+
+function parseSite(item: unknown, inventory: RepoInventory): ArchitectureEvidenceSite | null {
+  const entry = entryOf(item);
+  const path = filePath(entry.path, inventory);
+  const evidence = evidenceOf(entry);
+  const symbol = symbolOf(entry.symbol);
+  return path && evidence ? { path, ...evidence, ...(symbol ? { symbol } : {}) } : null;
+}
+
+function refactorOf(raw: unknown): ClaimedFinding['refactor'] | null {
+  const entry = entryOf(raw);
+  const step = (value: unknown): string => sanitizePlainEnglish(value, MAX_REFACTOR_CHARS, 2);
+  const plan = { preserve: step(entry.preserve), firstStep: step(entry.firstStep), check: step(entry.check) };
+  return Object.values(plan).every(Boolean) ? plan : null;
+}
+
+/** A design issue is never "trouble": one that already causes a high-impact failure is a bug. */
+function parseStructureClaim(item: unknown, inventory: RepoInventory): ClaimedFinding | null {
+  const claim = parseClaim(item, inventory);
+  const { support, refactor } = entryOf(item);
+  if (!claim || claim.kind === 'fragile' || !Array.isArray(support) || support.length < 1 || support.length > MAX_SITE_FILES) return null;
+  const sites = support.map((site) => parseSite(site, inventory));
+  const plan = refactorOf(refactor);
+  if (!plan || !sites.every((site): site is ArchitectureEvidenceSite => site !== null)) return null;
+  return { ...claim, severity: 'watch', area: 'structure', support: sites, refactor: plan };
+}
+
+function parseBug(item: unknown, inventory: RepoInventory): ClaimedFinding | null {
+  const claim = parseClaim(item, inventory);
+  return claim && { ...claim, area: 'bug' };
+}
+
+function parseListedFinding(item: unknown, inventory: RepoInventory): ClaimedFinding | null {
+  const claim = parseClaim(item, inventory);
+  return claim && !PROOF_ONLY_KINDS.has(claim.kind) ? claim : null;
+}
+
+type ReplyJson = Record<string, unknown>;
+const hasBothLists = ({ bugs, structure }: ReplyJson): boolean => Array.isArray(bugs) && Array.isArray(structure);
+const isQualityReply = (json: ReplyJson): boolean => Array.isArray(json.approaches) && (hasBothLists(json) || Array.isArray(json.findings));
+
+/** `bugs` and `structure`, or the single `findings` list of an older reply. */
+function claimsOf(json: ReplyJson, inventory: RepoInventory): ClaimedFinding[] {
+  const parsed = (list: unknown, parse: typeof parseClaim): (ClaimedFinding | null)[] => (list as unknown[]).map((item) => parse(item, inventory));
+  const claims = hasBothLists(json)
+    ? [...parsed(json.bugs, parseBug), ...parsed(json.structure, parseStructureClaim)]
+    : parsed(json.findings, parseListedFinding);
+  return claims.filter((claim): claim is ClaimedFinding => claim !== null);
 }
 
 const slug = (raw: unknown): string =>
@@ -273,21 +382,18 @@ function parseApproach(item: unknown, inventory: RepoInventory): ArchitecturePat
   };
 }
 
-/** Null unless the reply is a JSON object carrying both lists; bad entries inside them are dropped one by one. */
+/** Null unless the reply is a JSON object carrying its lists; bad entries inside them are dropped one by one. */
 export function parseQualityReviewResponse(
   raw: string, inventory: RepoInventory, maxApproaches = MAX_APPROACHES,
 ): QualityReviewReply | null {
-  const json = extractJsonObject(raw, ({ findings, approaches }) => Array.isArray(findings) && Array.isArray(approaches));
-  if (!json || !Array.isArray(json.findings) || !Array.isArray(json.approaches)) return null;
+  const json = extractJsonObject(raw, isQualityReply);
+  if (!json || !Array.isArray(json.approaches)) return null;
   const approaches = new Map<string, ArchitecturePattern>();
   for (const item of json.approaches) {
     const approach = parseApproach(item, inventory);
     if (approach && !approaches.has(approach.id)) approaches.set(approach.id, approach);
   }
-  return {
-    findings: json.findings.map((item) => parseClaim(item, inventory)).filter((claim): claim is ClaimedFinding => claim !== null),
-    approaches: [...approaches.values()].slice(0, maxApproaches),
-  };
+  return { findings: claimsOf(json, inventory), approaches: [...approaches.values()].slice(0, maxApproaches) };
 }
 
 interface VerifiedClaim extends ClaimedFinding {
@@ -295,36 +401,82 @@ interface VerifiedClaim extends ClaimedFinding {
   /** Which of the quote's occurrences in the file this is, from 1. */
   readonly occurrence: number;
   readonly content: readonly string[];
+  /** The ID of a claim verified in every place it rests on. */
+  readonly structureKey?: string;
 }
 
-/** Drops every claim whose quote is not in its file, and corrects `quoteLine` to where the quote really starts. */
-async function verifyFindingQuotes(repoDir: string, claims: readonly ClaimedFinding[]): Promise<VerifiedClaim[]> {
-  const contents = new Map<string, string[] | null>();
-  const verified: VerifiedClaim[] = [];
-  for (const claim of claims) {
-    const quote = trimmedLines(claim.quote.trim());
-    if (quote.join('').length < MIN_QUOTE_CHARS) continue;
-    if (!contents.has(claim.path)) contents.set(claim.path, await readQuotableLines(join(repoDir, claim.path)));
-    const content = contents.get(claim.path);
-    const starts = content ? occurrencesOf(content, quote) : [];
-    if (!content || starts.length === 0) continue;
-    const start = starts.reduce((best, at) => (Math.abs(at - claim.quoteLine) < Math.abs(best - claim.quoteLine) ? at : best));
-    verified.push({
-      ...claim, content, quote: claim.quote.replace(/^\s*\n|\s+$/g, ''),
-      quoteLine: start, endLine: start + quote.length - 1, occurrence: starts.indexOf(start) + 1,
-    });
+type Contents = Map<string, string[] | null>;
+
+/** Null unless every quote a claim rests on is in its file; `quoteLine` is corrected to where the quote really starts. */
+async function verifyClaim(repoDir: string, claim: ClaimedFinding, contents: Contents): Promise<VerifiedClaim | null> {
+  let found = claim;
+  let structureKey: string | undefined;
+  if (claim.support) {
+    const files = new Set([claim.path, ...claim.support.map((site) => site.path)]);
+    const proof = await verifyStructureEvidence(repoDir, { ...claim, support: claim.support }, { files });
+    if (!proof) return null;
+    structureKey = proof.key;
+    found = { ...claim, quote: proof.quote, quoteLine: proof.quoteLine, support: proof.support };
   }
-  return verified;
+  const quote = trimmedLines(found.quote.trim());
+  if (quote.join('').length < MIN_QUOTE_CHARS) return null;
+  if (!contents.has(found.path)) contents.set(found.path, await readQuotableLines(join(repoDir, found.path)));
+  const content = contents.get(found.path);
+  const starts = content ? occurrencesOf(content, quote) : [];
+  if (!content || starts.length === 0) return null;
+  const start = starts.reduce((best, at) => (Math.abs(at - found.quoteLine) < Math.abs(best - found.quoteLine) ? at : best));
+  return {
+    ...found, content, quote: found.quote.replace(/^\s*\n|\s+$/g, ''), ...(structureKey ? { structureKey } : {}),
+    quoteLine: start, endLine: start + quote.length - 1, occurrence: starts.indexOf(start) + 1,
+  };
 }
 
-/** Keeps the most severe of any claims of one kind about overlapping lines. */
+/** Keeps the most severe of any claims of one kind about overlapping lines, or resting on the same places. */
 function mergeOverlaps(claims: readonly VerifiedClaim[]): VerifiedClaim[] {
   const kept: VerifiedClaim[] = [];
   for (const claim of [...claims].sort((a, b) => Number(b.severity === 'trouble') - Number(a.severity === 'trouble'))) {
-    const repeats = kept.some((k) => k.kind === claim.kind && k.path === claim.path && k.quoteLine <= claim.endLine && claim.quoteLine <= k.endLine);
+    const repeats = kept.some((k) => (claim.structureKey !== undefined && k.structureKey === claim.structureKey)
+      || (k.kind === claim.kind && k.path === claim.path && k.quoteLine <= claim.endLine && claim.quoteLine <= k.endLine));
     if (!repeats) kept.push(claim);
   }
   return kept;
+}
+
+const areaOf = (claim: ClaimedFinding): ArchitectureFindingArea => claim.area ?? findingAreaOf(claim) ?? 'bug';
+
+/** Fills the slots: every "trouble" bug, other "trouble", then each area's share, then whatever is left. */
+function selectWithin<C extends ClaimedFinding>(claims: readonly C[], budget: QualityBudget): C[] {
+  const slots = budget.bug + budget.structure;
+  const picked = new Set<C>();
+  const take = (from: readonly C[], limit = slots): void => {
+    let used = from.filter((claim) => picked.has(claim)).length;
+    for (const claim of from) {
+      if (used >= limit || picked.size >= slots) return;
+      if (!picked.has(claim)) { picked.add(claim); used += 1; }
+    }
+  };
+  const trouble = claims.filter((claim) => claim.severity === 'trouble');
+  take(trouble.filter((claim) => areaOf(claim) === 'bug'));
+  take(trouble);
+  for (const area of ['bug', 'structure'] as const) take(claims.filter((claim) => areaOf(claim) === area), budget[area]);
+  take(claims);
+  return claims.filter((claim) => picked.has(claim));
+}
+
+/** Verifies first and shares out the slots second, so a claim that fails its check never takes one. */
+async function verifiedWithin(repoDir: string, claims: readonly ClaimedFinding[], budget: QualityBudget): Promise<VerifiedClaim[]> {
+  const contents: Contents = new Map();
+  const verified: VerifiedClaim[] = [];
+  for (const claim of claims) {
+    const checked = await verifyClaim(repoDir, claim, contents);
+    if (checked) verified.push(checked);
+  }
+  return selectWithin(mergeOverlaps(verified), budget);
+}
+
+/** One pass's reply cut to its own share, ahead of being summarised or merged with other passes. */
+export async function trimToVerified(repoDir: string, reply: QualityReviewReply, budget: QualityBudget): Promise<QualityReviewReply> {
+  return { ...reply, findings: await verifiedWithin(repoDir, reply.findings, budget) };
 }
 
 const flatten = (code: string): string => trimmedLines(code).join('\n').trim();
@@ -352,22 +504,25 @@ function quotesSameCode(claim: VerifiedClaim, earlierQuote: string): boolean {
 
 /** An earlier finding about the same code keeps its ID, even when this review quoted more or less of it. */
 function priorKey(claim: VerifiedClaim, prior: readonly ArchitectureSemanticFinding[], taken: ReadonlySet<string>): string | null {
-  const match = prior.find((p) => p.kind === claim.kind && p.path === claim.path && (p.symbol ?? '') === claim.symbol
+  // A finding stored with every place proven is matched by those places alone.
+  const match = prior.find((p) => p.support === undefined && p.kind === claim.kind && p.path === claim.path && (p.symbol ?? '') === claim.symbol
     && p.quote !== undefined && !taken.has(p.key) && quotesSameCode(claim, p.quote));
   return match?.key ?? null;
 }
 
 /** Verifies, merges and identifies the claimed findings, most severe first. */
 export async function finishQualityReview(
-  repoDir: string, reply: QualityReviewReply, priorFindings: readonly ArchitectureSemanticFinding[] = [], maxFindings = MAX_FINDINGS,
+  repoDir: string, reply: QualityReviewReply, priorFindings: readonly ArchitectureSemanticFinding[] = [],
+  budget: QualityBudget = QUALITY_BUDGETS.part,
 ): Promise<{ semanticFindings: ArchitectureSemanticFinding[]; patterns: readonly ArchitecturePattern[] }> {
   const taken = new Set<string>();
-  const semanticFindings = mergeOverlaps(await verifyFindingQuotes(repoDir, reply.findings)).slice(0, maxFindings).map((claim) => {
-    const key = priorKey(claim, priorFindings, taken) ?? findingKey(claim, taken);
+  const semanticFindings = (await verifiedWithin(repoDir, reply.findings, budget)).map((claim) => {
+    const key = priorKey(claim, priorFindings, taken) ?? claim.structureKey ?? findingKey(claim, taken);
     taken.add(key);
-    const { kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles } = claim;
+    const { kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles, area, support, refactor } = claim;
     return {
       key, kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles,
+      ...(area ? { area } : {}), ...(support ? { support } : {}), ...(refactor ? { refactor } : {}),
       label: CATEGORIES[kind].label, subject: symbol || basename(path), status: 'open' as const,
     };
   });

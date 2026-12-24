@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from 'vitest';
 import { buildRepoInventory, computePatternSummary, resolveBlueprintView } from './blueprint';
 import { mergeDeepReplies, planDeepPasses, unjudgedResults, withPartResults } from './deep-review';
 import { mergeScopedQuality, scopeReview } from './freshness';
-import { buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse } from './quality-review';
+import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, QUALITY_BUDGETS, trimToVerified } from './quality-review';
 
 const FILE = 'src/run.ts';
 const CODE = [
@@ -184,9 +184,10 @@ test('deep replies merge into one: repeats join, and the ceiling is higher than 
     findings: lines.slice(from, from + 12).map((quote, i) => claim({ path: 'src/guards.ts', symbol: '', quote, quoteLine: from + i + 1 })),
     approaches: [{ id: 'guard', title: 'Guards', status, files: [from === 0 ? FILE : 'src/guards.ts'] }],
   }), inventory())!;
-  const merged = mergeDeepReplies([reply(0, 'good'), reply(0, 'good'), reply(8, 'rethink'), reply(16, 'good')]);
+  const passes = [reply(0, 'good'), reply(0, 'good'), reply(8, 'rethink'), reply(16, 'good')];
+  const merged = mergeDeepReplies(await Promise.all(passes.map((pass) => trimToVerified(repoDir, pass, QUALITY_BUDGETS.part))));
   expect(merged.approaches).toMatchObject([{ id: 'guard', status: 'rethink', files: [FILE, 'src/guards.ts'] }]);
-  const { semanticFindings } = await finishQualityReview(repoDir, merged, [], MAX_DEEP_FINDINGS);
+  const { semanticFindings } = await finishQualityReview(repoDir, merged, [], QUALITY_BUDGETS.deep);
   // Each pass offers 8; all 24 different ones survive.
   expect(semanticFindings).toHaveLength(24);
   expect(new Set(semanticFindings.map((finding) => finding.quote)).size).toBe(24);
@@ -306,4 +307,52 @@ test('accepted findings are listed apart with the owner\'s note and take no find
   expect(earlier).not.toContain('id="k0"');
   expect(earlier).toContain('id="k8"');
   expect(owned).toContain('id="k0" kind="fragile" path="p/f0.ts": why 0 (owner note: Deliberate: see ADR)');
+});
+
+test('slots are shared after quotes are checked: either area borrows the other\'s room, and serious bugs come first', async () => {
+  const lines = Array.from({ length: 24 }, (_, i) => `const item${i} = build(${i});`);
+  writeFileSync(join(repoDir, 'src/guards.ts'), lines.join('\n'));
+  const bug = (at: number, over: Record<string, unknown> = {}) => claim({ path: 'src/guards.ts', symbol: '', quote: lines[at], quoteLine: at + 1, ...over });
+  const design = (at: number, over: Record<string, unknown> = {}) => bug(at, {
+    kind: 'built_twice', severity: 'trouble', support: [{ path: FILE, quote: 'child.stdin.write(payload);', quoteLine: 4 }],
+    refactor: { preserve: 'Output.', firstStep: 'Share it.', check: 'Compare.' }, symbol: `item${at}`, ...over,
+  });
+  const shares = async (bugs: unknown[], structure: unknown[], budget: { bug: number; structure: number } = QUALITY_BUDGETS.part) => {
+    const reply = parseQualityReviewResponse(JSON.stringify({ bugs, structure, approaches: [] }), inventory())!;
+    const { semanticFindings } = await finishQualityReview(repoDir, reply, [], budget);
+    return [semanticFindings.filter((f) => f.area === 'bug').length, semanticFindings.filter((f) => f.area === 'structure').length];
+  };
+  const bugs = Array.from({ length: 10 }, (_, i) => bug(i));
+  // Each design claim rests on its own named place.
+  const designs = [10, 11, 12, 13, 14, 15, 16, 17].map((at) => design(at));
+  const invented = Array.from({ length: 8 }, (_, i) => bug(i, { quote: `const ghost${i} = missing();` }));
+
+  expect(await shares([...invented, ...bugs], designs)).toEqual([5, 3]);
+  expect(await shares(bugs, [])).toEqual([8, 0]);
+  expect(await shares([], designs)).toEqual([0, 8]);
+  expect(await shares(bugs, designs, QUALITY_BUDGETS.seams)).toEqual([2, 6]);
+  expect(await shares(bugs.map((_, i) => bug(i, { severity: 'trouble' })), designs)).toEqual([8, 0]);
+});
+
+test('a structure claim needs every site and a plan, is never "trouble", and no missing pattern is a defect', async () => {
+  const site = { path: 'src/guards.ts', quote: 'const item0 = build(0);', quoteLine: 1 };
+  writeFileSync(join(repoDir, 'src/guards.ts'), site.quote);
+  const design = (over: Record<string, unknown>) => claim({
+    kind: 'built_twice', severity: 'trouble', support: [site], refactor: { preserve: 'Order.', firstStep: 'Extract.', check: 'Test.' }, ...over,
+  });
+  const found = async (structure: unknown[], bugs: unknown[] = []) => {
+    const reply = parseQualityReviewResponse(JSON.stringify({ bugs, structure, approaches: [] }), inventory())!;
+    return (await finishQualityReview(repoDir, reply)).semanticFindings;
+  };
+  const [kept] = await found([design({})]);
+  expect(kept).toMatchObject({ area: 'structure', severity: 'watch', support: [{ path: 'src/guards.ts', quoteLine: 1 }], refactor: { check: 'Test.' } });
+  expect(kept!.key).toMatch(/^structure:v1:/);
+  expect(await found([
+    design({ support: undefined }), design({ support: [{ ...site, quote: 'const gone = nothing();' }] }), design({ refactor: { preserve: 'Order.' } }),
+    design({ support: [{ ...site, path: FILE, quote: 'const timer = setTimeout(() => child.kill(), 5_000);' }] }),
+  ], [claim({ why: 'There is a missing Strategy pattern here.' })])).toEqual([]);
+  // A design finding stored from a single quote keeps its ID once it is proven in two places.
+  const [single] = await review([claim({ kind: 'built_twice' })]);
+  const reply = parseQualityReviewResponse(JSON.stringify({ bugs: [], structure: [design({})], approaches: [] }), inventory())!;
+  expect((await finishQualityReview(repoDir, reply, [single!])).semanticFindings[0]!.key).toBe(single!.key);
 });

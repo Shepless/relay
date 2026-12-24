@@ -18,6 +18,8 @@ interface ReviewStats {
   readonly findings: number;
   readonly trouble: number;
   readonly watch: number;
+  readonly bugs: number;
+  readonly structure: number;
   readonly patterns: number;
   readonly filesRead: number | null;
   readonly healthPct: number;
@@ -58,7 +60,7 @@ function statsOf(view: ArchitectureView): ReviewStats {
   const open = view.findings.filter((finding) => !finding.keptAsIs && finding.status !== 'may_be_fixed');
   return {
     findings: open.length, trouble: open.filter((f) => f.severity === 'trouble').length, watch: open.filter((f) => f.severity === 'watch').length,
-    patterns: view.patterns?.length ?? 0, filesRead: view.review?.filesRead ?? null, healthPct: view.healthPct,
+    bugs: view.bugCount ?? 0, structure: view.structureCount ?? 0, patterns: view.patterns?.length ?? 0, filesRead: view.review?.filesRead ?? null, healthPct: view.healthPct,
   };
 }
 
@@ -80,10 +82,10 @@ function reportOf(card: ReviewCard): string {
   const name = `Architecture ${card.depth === 'deep' ? 'Deep audit' : 'Fast review'}`;
   if (card.state === 'cancelled') return `${name} was cancelled.`;
   if (card.state === 'failed') return `${name} failed: ${card.error}`;
-  const { findings, trouble, watch, patterns, filesRead, healthPct } = card.stats!;
+  const { findings, trouble, watch, bugs, structure, patterns, filesRead, healthPct } = card.stats!;
   return [
     `${name} finished.`,
-    `${findings} open findings (${trouble} trouble, ${watch} watch), ${patterns} approaches, ${healthPct}% healthy${filesRead === null ? '' : `, ${filesRead} files read`}.`,
+    `${findings} open findings (${trouble} trouble, ${watch} watch; ${bugs} bugs, ${structure} structure), ${patterns} approaches, ${healthPct}% healthy${filesRead === null ? '' : `, ${filesRead} files read`}.`,
     ...(card.error ? [card.error] : []),
     'Read the details with architecture_read.',
   ].join('\n');

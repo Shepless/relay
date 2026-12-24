@@ -1192,3 +1192,13 @@ test('a Relay-sized architecture summary keeps roles, flows, patterns and findin
   expect(summary.checking).not.toHaveProperty('files');
   expect(summary.checking).not.toHaveProperty('steps');
 });
+
+test('a cut summary keeps both areas and counts each over the whole project', async () => {
+  const finding = (i: number, kind: string) => ({ key: `k${i}`, kind, label: kind, severity: 'watch', path: `src/f${i}.ts`, why: 'why', stats: '', keptAsIs: false });
+  const summary = await architectureSummaryOf({
+    checking: { active: false }, parts: [], links: [], history: [], bugCount: 30, structureCount: 2,
+    findings: [...Array.from({ length: 30 }, (_, i) => finding(i, 'fragile')), finding(30, 'built_twice'), finding(31, 'wrong_place')],
+  });
+  expect(summary).toMatchObject({ bugCount: 30, structureCount: 2 });
+  expect((summary.findings as { area: string }[]).filter(({ area }) => area === 'structure')).toHaveLength(2);
+});

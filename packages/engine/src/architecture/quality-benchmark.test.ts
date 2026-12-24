@@ -83,11 +83,38 @@ const BAD: Readonly<Record<string, string>> = {
   'web/src/b.ts': lines("import { a } from './a';", 'export const b = () => a();'),
 };
 
+/** Sound on purpose: the scan must not nominate them as design problems. */
+const SOUND_DESIGN: Readonly<Record<string, string>> = {
+  'ui/src/theme.ts': lines('export const THEME = {', ...rows(500, (i) => `  token${i}: '${i}px',`), '};'),
+  ...Object.fromEntries(['menu', 'toolbar'].map((name) => [`ui/src/${name}.ts`, lines(
+    `export function ${name}(mode: string) {`, "  switch (mode) {", "    case 'compact': return 1;", "    case 'relaxed': return 2;", '    default: return 0;', '  }', '}',
+  )])),
+  'ui/src/clock.ts': lines('export interface Clock { now(): number }', 'export class SystemClock implements Clock {', '  now(): number { return Date.now(); }', '}'),
+};
+
+const DECIDERS = ['bill', 'notify', 'render', 'export'];
+const BRANCH = (name: string): string => `export function ${name}Plan(plan: { kind: string }) {`;
+
+/** A large file doing two unrelated jobs, each with its own collaborators. */
+const job = (name: string, helper: string): string[] => rows(8, (i) => lines(
+  `export function ${name}${i}(input) {`, ...rows(30, (line) => `  if (input.flag${line}) ${helper}(input, ${line});`), `  return ${helper}(input, ${i});`, '}',
+));
+
+const DESIGN_PROBLEMS: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(DECIDERS.map((name) => [`billing/src/${name}.ts`, lines(
+    BRANCH(name), '  switch (plan.kind) {', ...['trial', 'monthly', 'yearly', 'lifetime'].map((kind) => `    case '${kind}': return '${name} ${kind}';`),
+    "    default: return '';", '  }', '}',
+  )])),
+  'billing/src/god.ts': lines(
+    "import { charge } from './charge';", "import { paint } from './paint';", ...job('invoice', 'charge'), ...job('screen', 'paint'),
+  ),
+};
+
 let repoDir: string;
 let snapshot: Awaited<ReturnType<typeof scanProjectArchitecture>>;
 beforeAll(async () => {
   repoDir = mkdtempSync(join(tmpdir(), 'relay-arch-benchmark-'));
-  for (const [path, content] of Object.entries({ ...GOOD, ...BAD })) {
+  for (const [path, content] of Object.entries({ ...GOOD, ...BAD, ...SOUND_DESIGN, ...DESIGN_PROBLEMS })) {
     mkdirSync(join(repoDir, dirname(path)), { recursive: true });
     writeFileSync(join(repoDir, path), content);
   }
@@ -139,4 +166,32 @@ test('only quotes found in maintained files survive, and every one ranks above t
   ]);
   expect(ranked.filter((f) => f.keptAsIs).map((f) => f.key)).toEqual([kept!.key]);
   expect(ranked[0]!.quoteLine).toBe(5);
+});
+
+const STRUCTURAL = ['large_mixed_file', 'repeated_decision', 'boundary_reach'];
+
+test('tables, two-site switches and one-implementation interfaces are no design lead; repeated branching and a god file are', () => {
+  const structural = snapshot.candidates.filter((c) => STRUCTURAL.includes(c.kind));
+  const nominated = structural.flatMap((c) => [c.path, ...c.linkedFiles]);
+  expect(nominated.filter((path) => path in SOUND_DESIGN || path in GOOD)).toEqual([]);
+  expect(structural.map((c) => [c.kind, c.path]).sort()).toEqual([
+    ['large_mixed_file', 'billing/src/god.ts'], ['repeated_decision', 'billing/src/bill.ts'],
+  ]);
+});
+
+test('a design finding over several files, or two jobs in one file, survives only with every place quoted', async () => {
+  const site = (path: string, quote: string) => ({ path, quote, quoteLine: 1 });
+  const design = (kind: string, primary: ReturnType<typeof site>, support: ReturnType<typeof site>[]) => ({
+    ...claim(kind, primary.path, primary.quote), support, refactor: { preserve: 'Output.', firstStep: 'Move it.', check: 'Compare.' },
+  });
+  const decides = (name: string) => site(`billing/src/${name}.ts`, BRANCH(name));
+  const reply = parseQualityReviewResponse(JSON.stringify({ bugs: [], approaches: [], structure: [
+    design('built_twice', decides('bill'), [decides('notify'), decides('render')]),
+    design('mixed_responsibilities', site('billing/src/god.ts', 'export function invoice0(input) {'), [site('billing/src/god.ts', 'export function screen0(input) {')]),
+    design('built_twice', decides('export'), [site('billing/src/notify.ts', 'export function invented(plan) {')]),
+  ] }), buildRepoInventory(repoDir, snapshot.files, []));
+  const { semanticFindings } = await finishQualityReview(repoDir, reply!);
+  expect(semanticFindings.map((f) => [f.kind, f.path, f.support?.length])).toEqual([
+    ['built_twice', 'billing/src/bill.ts', 2], ['mixed_responsibilities', 'billing/src/god.ts', 1],
+  ]);
 });

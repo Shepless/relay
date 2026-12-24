@@ -458,6 +458,12 @@ const supFlags = (sup: { readonly keptAsIs: boolean; readonly note: string | nul
 const bySeverity = (a: { readonly severity: ViewFinding['severity'] }, b: { readonly severity: ViewFinding['severity'] }): number =>
   SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
 
+/** Which issue group a finding was judged as, and what a design one rests on and proposes. */
+const designOf = ({ area, support, refactor }: ArchitectureSemanticFinding): Pick<ViewFinding, 'area' | 'support' | 'refactor'> => ({
+  ...(area === undefined ? {} : { area }), ...(refactor === undefined ? {} : { refactor }),
+  ...(support === undefined ? {} : { support: support.map(({ path, quote, quoteLine }) => ({ path, quote, quoteLine })) }),
+});
+
 const semanticToView = (s: ArchitectureSemanticFinding, file: FileInput | undefined, suppressions: SuppressionMap): ViewFinding => ({
   key: s.key, kind: s.kind, label: s.label, severity: s.severity, subject: s.subject, path: s.path,
   partId: file?.partId ?? null, why: s.why, stats: file?.subtitle || 'Architect finding',
@@ -466,6 +472,7 @@ const semanticToView = (s: ArchitectureSemanticFinding, file: FileInput | undefi
   ...(s.costToOwner === undefined ? {} : { costToOwner: s.costToOwner }),
   ...(s.simplerAlternative === undefined ? {} : { simplerAlternative: s.simplerAlternative }),
   ...(s.status === undefined ? {} : { status: s.status }),
+  ...designOf(s),
 });
 
 /** Lists every Architect finding ahead of every static one, each under its own key, so neither hides or re-grades the other. */

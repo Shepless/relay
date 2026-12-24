@@ -26,7 +26,7 @@ import {
   stillQuoted,
 } from './freshness';
 import {
-  buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, qualityLimits, splitAccepted,
+  buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, passBudget, QUALITY_BUDGETS, qualityLimits, splitAccepted, trimToVerified,
   type QualityReviewReply,
 } from './quality-review';
 import { readPaths, stillAudited, toolCallReads } from './read-coverage';
@@ -805,7 +805,8 @@ export class ArchitectureService {
       const slot = passSlot(mapPasses + index, mapPasses + passes.length, params.depth, focus?.label ?? 'Code quality');
       try {
         const answer = await this.askQuality(params, pass, scoped, slot);
-        replies.push(answer.reply);
+        // Before the seams pass is told about it, and before it is merged with the others.
+        replies.push(await trimToVerified(params.cwd, answer.reply, passBudget(scoped, planned.seams === true)));
         model = answer.model;
       } catch (error) {
         params.signal.throwIfAborted();
@@ -840,8 +841,8 @@ export class ArchitectureService {
     const { stored, priorReview, signal, depth, cwd } = params;
     const { replies, model, ran, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null, done.length > 0, mapPasses);
     const quality = depth === 'deep'
-      ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
-      : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings, qualityLimits(scope !== null).findings);
+      ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, QUALITY_BUDGETS.deep)
+      : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings, passBudget(scope !== null, false));
     signal.throwIfAborted();
     // Accepted findings are carried over below, so here they neither fill the ceiling nor get dropped for not being repeated.
     const open = priorReview && {

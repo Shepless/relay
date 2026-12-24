@@ -234,7 +234,8 @@ export function mergeDeepReplies(replies: readonly QualityReviewReply[]): Qualit
     approaches.set(approach.id, known ? joinPatterns(known, approach) : approach);
   }
   return {
-    findings: interleave(replies.map((reply) => reply.findings.slice(0, MAX_FINDINGS))),
+    // Each reply is already cut to its pass's share of verified findings.
+    findings: interleave(replies.map((reply) => reply.findings)),
     approaches: [...approaches.values()].slice(0, MAX_DEEP_APPROACHES),
   };
 }

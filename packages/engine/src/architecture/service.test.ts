@@ -1480,7 +1480,11 @@ test('startAnalyzeAsync returns at once, keeps one live card in the calling chat
     analyzeRunner: async ({ pass }) => {
       entered();
       await gate;
-      return { model: 'claude/sonnet', text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Web shows pages.', roles: webRoles, parts: {}, findings: {} }) };
+      const quality = JSON.stringify({ approaches: [], bugs: [homeClaim], structure: [{
+        ...homeClaim, kind: 'built_twice', support: [{ path: LOGIN, quote: 'export const login = (x: number) => (x > 0 ? x : 0);', quoteLine: 1 }],
+        refactor: { preserve: 'Pages.', firstStep: 'Share it.', check: 'Compare.' },
+      }] });
+      return { model: 'claude/sonnet', text: pass === 'quality' ? quality : JSON.stringify({ systemSummary: 'Web shows pages.', roles: webRoles, parts: {}, findings: {} }) };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -1498,7 +1502,9 @@ test('startAnalyzeAsync returns at once, keeps one live card in the calling chat
   await woken;
   expect(service.railState()).toBeNull();
   expect(chat.cards()).toEqual([expect.objectContaining({ state: 'completed', progressPct: 100, stats: expect.objectContaining({ findings: expect.any(Number) }) })]);
-  expect(chat.reports()).toEqual([{ kind: 'report', body: expect.stringContaining('Architecture Fast review finished.') }]);
+  expect(chat.reports()).toEqual([{ kind: 'report', body: expect.stringContaining('1 bugs, 1 structure') }]);
+  const view = await service.get(undefined, 'structure');
+  expect(view).toMatchObject({ bugCount: 1, structureCount: 1, findings: [{ area: 'structure', support: [{ path: LOGIN, quoteLine: 1 }], refactor: { check: 'Compare.' } }] });
 });
 
 test('a background review that fails or is cancelled says so in the card and the report; one nobody asked for mails nobody', async () => {

@@ -2,7 +2,7 @@
 // put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { computeSliceWaves, isId, LIFECYCLE_STATES, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { computeSliceWaves, findingAreaOf, isId, LIFECYCLE_STATES, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -285,6 +285,14 @@ function findingCountsOf(findings: ArchitectureView['findings']) {
   };
 }
 
+/** "Trouble" first, then the two areas and the unclassified in turn, so a cut never drops a whole group. */
+function balancedFindings(findings: ArchitectureView['findings']): ArchitectureView['findings'] {
+  const rest = findings.filter((f) => f.severity !== 'trouble');
+  const groups = ['bug', 'structure', null].map((area) => rest.filter((f) => findingAreaOf(f) === area));
+  const turns = Array.from({ length: Math.max(0, ...groups.map((group) => group.length)) }, (_, at) => groups.flatMap((group) => group.slice(at, at + 1)));
+  return [...findings.filter((f) => f.severity === 'trouble'), ...turns.flat()];
+}
+
 function baseArchitectureSummary(view: ArchitectureView) {
   const { active, done, total, progressPct, depth, runner, model, effort, error } = view.checking;
   return {
@@ -295,6 +303,7 @@ function baseArchitectureSummary(view: ArchitectureView) {
     troubleCount: view.troubleCount, watchCount: view.watchCount, cycleCount: view.cycleCount,
     outdatedDocCount: view.outdatedDocCount, changedFiles: view.changedFiles, changedFilesSinceReview: view.changedFilesSinceReview,
     systemSummary: view.systemSummary, review: view.review, patternSummary: view.patternSummary, findingCounts: findingCountsOf(view.findings),
+    bugCount: view.bugCount, structureCount: view.structureCount,
     checking: { active, done, total, progressPct, depth, runner, model, effort, error: error && clip(error, 512) },
     parts: view.parts.map(({ id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }) => (
       { id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }
@@ -308,10 +317,11 @@ function baseArchitectureSummary(view: ArchitectureView) {
     patterns: (view.patterns ?? []).slice(0, 16).map((p) => ({
       id: p.id, category: p.category, patternKind: p.patternKind, title: p.title, status: p.status, driftCount: p.driftCount, driftingFiles: p.driftingFiles.slice(0, 3),
     })),
-    findings: view.findings.filter((f) => !f.keptAsIs && Buffer.byteLength(f.key) < MAX_ARCH_SUMMARY_BYTES).slice(0, 20)
-      .map(({ key, kind, label, severity, path, partId, why, stats, source }) => (
-        { key, kind, label, severity, path, partId, why, stats, source }
-      )),
+    findings: balancedFindings(view.findings.filter((f) => !f.keptAsIs && Buffer.byteLength(f.key) < MAX_ARCH_SUMMARY_BYTES)).slice(0, 20)
+      .map((f) => {
+        const { key, kind, label, severity, path, partId, why, stats, source } = f;
+        return { key, kind, area: findingAreaOf(f) ?? undefined, label, severity, path, partId, why, stats, source };
+      }),
     history: view.history.slice(-5),
   };
 }
@@ -326,7 +336,7 @@ function leanArchitectureSummary(base: ReturnType<typeof baseArchitectureSummary
     )),
     flows: base.flows.map(({ fromRoleId, toRoleId, label }) => ({ fromRoleId, toRoleId, label: clip(label, 60) })),
     patterns: base.patterns.map(({ id, patternKind, title, status, driftCount }) => ({ id, patternKind, title, status, driftCount })),
-    findings: base.findings.map(({ key, kind, severity, path, why }) => ({ key, kind, severity, path, why: clip(why, 100) })),
+    findings: base.findings.map(({ key, kind, area, severity, path, why }) => ({ key, kind, area, severity, path, why: clip(why, 100) })),
   };
 }
 
@@ -345,6 +355,7 @@ function compactArchitectureSummary(view: ArchitectureView) {
   return {
     enabled: view.enabled, hasSnapshot: view.hasSnapshot, truncated: view.truncated, summaryTruncated: true, windowDays: view.windowDays,
     fileCount: view.fileCount, troubleCount: view.troubleCount, watchCount: view.watchCount, findingCounts: base.findingCounts,
+    bugCount: view.bugCount, structureCount: view.structureCount,
     cycleCount: view.cycleCount, outdatedDocCount: view.outdatedDocCount, checking: { active: view.checking.active },
     parts: [], roles: [], links: [], flows: [], patterns: [], findings: [],
   };
