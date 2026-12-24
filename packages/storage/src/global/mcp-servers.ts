@@ -36,6 +36,8 @@ interface McpServerInput {
   readonly args: readonly string[];
   readonly defaultScope: McpRoleScope;
   readonly entries: readonly EntryInput[];
+  /** Forgets the sign-in (its state and OAuth values) as part of the same write. */
+  readonly clearOauth?: boolean;
 }
 
 /** What a probe of the server found; `httpKind` null keeps the stored flavour. */
@@ -180,6 +182,7 @@ export class McpServersStore {
    */
   save(input: McpServerInput): void {
     this.conn.transaction(() => {
+      if (input.clearOauth) this.dropOauth(input.id);
       const stored = this.conn.prepare('SELECT url, command, args_json AS argsJson, auth_mode AS authMode FROM mcp_servers WHERE id = ?').get(input.id) as unknown as
         | { url: string | null; command: string | null; argsJson: string; authMode: string }
         | undefined;
@@ -318,13 +321,16 @@ export class McpServersStore {
 
   /** Forgets the sign-in: its state and every OAuth value; false when there was none. */
   clearOauth(id: string): boolean {
-    return this.conn.transaction(() => {
-      const state = Number(this.conn.prepare('DELETE FROM mcp_oauth WHERE server_id = ?').run(id).changes) > 0;
-      const values = Number(this.conn.prepare("DELETE FROM mcp_server_secrets WHERE server_id = ? AND kind = 'oauth'").run(id).changes) > 0;
-      if (state) this.conn.changed(OAUTH, id);
-      if (values) this.conn.changed(SECRETS, id);
-      return state || values;
-    });
+    return this.conn.transaction(() => this.dropOauth(id));
+  }
+
+  /** `clearOauth`'s writes, for a caller already inside a transaction (they do not nest). */
+  private dropOauth(id: string): boolean {
+    const state = Number(this.conn.prepare('DELETE FROM mcp_oauth WHERE server_id = ?').run(id).changes) > 0;
+    const values = Number(this.conn.prepare("DELETE FROM mcp_server_secrets WHERE server_id = ? AND kind = 'oauth'").run(id).changes) > 0;
+    if (state) this.conn.changed(OAUTH, id);
+    if (values) this.conn.changed(SECRETS, id);
+    return state || values;
   }
 
   /** The servers the project has switched on, with their scope there. */

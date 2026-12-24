@@ -187,6 +187,33 @@ test('logging a session out cuts its preview sockets and leaves another session\
   expect([gone.destroyed, kept.destroyed]).toEqual([true, false]);
 });
 
+test('disconnecting remote sockets cuts remote preview sockets, one still signing in too, and leaves direct local ones', async () => {
+  let signedIn = (): void => undefined;
+  const auth: AuthProvider = {
+    authenticate: async (request) => {
+      if (request.headers.cookie === 'slow') await new Promise<void>((resolve) => (signedIn = resolve));
+      return { subject: 'token' };
+    },
+  };
+  let proxied = 0;
+  const upgrade = guardedUpgrade(auth, () => undefined, { match: () => true, handle: async () => void proxied++ });
+  const open = (remoteAddress: string, headers: Record<string, string> = {}) => {
+    const socket = new PassThrough();
+    const done = upgrade({ url: '/', headers, socket: { remoteAddress } } as unknown as IncomingMessage, socket, Buffer.alloc(0));
+    return { socket, done };
+  };
+  const remote = open('203.0.113.9');
+  const forwarded = open('127.0.0.1', { 'x-forwarded-for': '203.0.113.9' });
+  const local = open('127.0.0.1');
+  await Promise.all([remote.done, forwarded.done, local.done]);
+  const slow = open('203.0.113.9', { cookie: 'slow' });
+  upgrade.disconnectRemote();
+  signedIn();
+  await slow.done;
+  expect([remote, forwarded, local, slow].map(({ socket }) => socket.destroyed)).toEqual([true, true, false, true]);
+  expect(proxied).toBe(3);
+});
+
 test('guardedHandler serves exact public PWA manifest and icon paths unauthenticated from Relay\'s own files, never on a preview host', async () => {
   const PREVIEW = 'preview-app.relay.example.com';
   const reached: string[] = [];

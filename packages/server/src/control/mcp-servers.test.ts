@@ -167,3 +167,24 @@ test('enabling needs an attachable server, disabling is always allowed, and the 
   expect(refusal(() => mcp.setBinding('nope', 's1', false))).toBe('notFound');
   expect(refusal(() => mcp.remove('missing'))).toBe('notFound');
 });
+
+test('an edit that fails part-way keeps the server, its values and its sign-in as they were', () => {
+  const { store, mcp } = setup();
+  mcp.add({ name: 'Docs', config: { ...HTTP, authMode: 'oauth', headers: [] } });
+  store.mcpServers.saveOauth(
+    's1',
+    { status: 'connected', issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: 'c', clientRegistration: 'manual', redirectUri: null, scope: null, grantedAt: 1, obtainedAt: 1, expiresAt: null, lastError: null },
+    [{ key: 'access_token', secret: { blob: new Uint8Array([1]), keyVersion: 1, hint: '••••' } }],
+  );
+  const before = mcp.list();
+  // the move forgets the sign-in first; the value without a stored or new secret then fails the write
+  const input = { id: 's1', name: 'Docs', slug: 'docs', transport: 'http' as const, url: 'https://other.example.com/mcp', authMode: 'oauth' as const, command: null, args: [], defaultScope: 'lead_and_playbooks' as const };
+  expect(() => store.mcpServers.save({ ...input, clearOauth: true, entries: [{ kind: 'header', key: 'X-Missing', sealed: true }] })).toThrow('no stored value');
+  expect(mcp.list()).toEqual(before);
+  expect(store.mcpServers.secretRows('s1')).toHaveLength(1);
+
+  const cleared = vi.spyOn(store.mcpServers, 'clearOauth');
+  expect(mcp.edit({ id: 's1', config: { ...HTTP, url: input.url, authMode: 'oauth', headers: [] } }).oauth).toBeNull();
+  // forgotten inside the save's transaction, never in one of its own ahead of it
+  expect(cleared).not.toHaveBeenCalled();
+});

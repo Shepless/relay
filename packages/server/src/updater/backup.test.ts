@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
@@ -65,4 +65,21 @@ test('a home or backup without global.db is refused, leaving earlier backups alo
 
   rmSync(join(backup.path, 'global.db'));
   await expect(drillBackup(backup.path, scratch())).rejects.toThrow('No global.db');
+});
+
+test('a projects folder or project database that cannot be read fails the backup instead of leaving projects out', async () => {
+  const home = relayHome();
+  const backupDir = scratch();
+  // a link to itself: stat fails with ELOOP whoever runs the test, where a chmod would not stop root
+  rmSync(join(home, 'projects', 'p-b', 'project.db'));
+  symlinkSync('project.db', join(home, 'projects', 'p-b', 'project.db'));
+  await expect(backupRelay(home, backupDir, 10)).rejects.toThrow('ELOOP');
+
+  rmSync(join(home, 'projects'), { recursive: true });
+  writeFileSync(join(home, 'projects'), 'not a folder');
+  await expect(backupRelay(home, backupDir, 10)).rejects.toThrow('ENOTDIR');
+  expect(readdirSync(backupDir)).toEqual([]);
+
+  rmSync(join(home, 'projects'));
+  expect((await backupRelay(home, backupDir, 10)).projects).toBe(0);
 });

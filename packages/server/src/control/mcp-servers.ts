@@ -213,7 +213,7 @@ export class McpServersService {
     this.assertSlugFree(servers, slug);
     assertKeepable(undefined, draft);
     const id = this.deps.newId();
-    this.store.mcpServers.save({ ...this.input(id, input.name, slug, input.defaultScope ?? 'lead_and_playbooks', draft) });
+    this.store.mcpServers.save(this.input(id, input.name, slug, input.defaultScope ?? 'lead_and_playbooks', draft));
     return this.reveal(this.server(id));
   }
 
@@ -225,8 +225,8 @@ export class McpServersService {
     const draft = input.config === undefined ? storedDraft(stored) : draftOf(input.config);
     assertKeepable(stored, draft);
     // tokens are bound to the resource they were issued for
-    if (stored.url !== draft.url || (stored.authMode === 'oauth' && draft.authMode !== 'oauth')) this.store.mcpServers.clearOauth(input.id);
-    this.store.mcpServers.save(this.input(input.id, name, slug, input.defaultScope ?? stored.defaultScope, draft));
+    const clearOauth = stored.url !== draft.url || (stored.authMode === 'oauth' && draft.authMode !== 'oauth');
+    this.store.mcpServers.save({ ...this.input(input.id, name, slug, input.defaultScope ?? stored.defaultScope, draft), clearOauth });
     return this.reveal(this.server(input.id));
   }
 

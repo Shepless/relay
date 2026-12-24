@@ -154,6 +154,8 @@ interface HostAccessDeps {
   readonly live: Pick<LiveHttpServer, 'listen' | 'rebind' | 'address'>;
   readonly previews: Pick<PreviewManager, 'setNetwork' | 'vacatePort'>;
   readonly mux: Pick<Multiplexer, 'disconnectRemote'>;
+  /** The open preview sockets, which the multiplexer does not hold. */
+  readonly previewSockets: { disconnectRemote(): void };
   readonly testCerts?: typeof testCloudflareCerts;
   readonly routeProber: Pick<PreviewRouteProber, 'test'>;
 }
@@ -248,8 +250,14 @@ export class HostAccessService {
       restoreAuth();
       throw error;
     }
-    this.deps.mux.disconnectRemote(SIGNED_OUT, 'Access token rotated');
+    this.signOutRemote('Access token rotated');
     return this.get();
+  }
+
+  /** Cuts every remote socket, the app's and the previews', that the sign-in rules just replaced had admitted. */
+  private signOutRemote(reason: string): void {
+    this.deps.mux.disconnectRemote(SIGNED_OUT, reason);
+    this.deps.previewSockets.disconnectRemote();
   }
 
   private serialized<T>(work: () => Promise<T>): Promise<T> {
@@ -344,7 +352,7 @@ export class HostAccessService {
     if (vacated || reaches(before) !== reaches(after)) await this.deps.previews.setNetwork(this.networkOf(after));
     // any change to who is let in (mode, team domain, audience, allowed emails) drops tabs the old rules admitted
     if (!sameAuth(before, after, patch) || (before.listenMode === 'network' && after.listenMode === 'local')) {
-      this.deps.mux.disconnectRemote(SIGNED_OUT, after.listenMode === 'local' ? 'Server switched to local-only mode' : 'Sign-in method changed');
+      this.signOutRemote(after.listenMode === 'local' ? 'Server switched to local-only mode' : 'Sign-in method changed');
     }
   }
 

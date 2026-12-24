@@ -27,11 +27,12 @@ function setup(env: EnvOverrides = NO_ENV) {
   };
   const previews = { setNetwork: vi.fn(async () => undefined), vacatePort: vi.fn(async () => false) };
   const mux = { disconnectRemote: vi.fn() };
+  const previewSockets = { disconnectRemote: vi.fn() };
   const testCerts = vi.fn(async (url: string) => ({ ok: true as const, url, keyCount: 2 }));
   const routeProber = { test: vi.fn(async (domain: string) => ({ ok: true, url: `https://preview-relay-check.${domain}/__relay_preview_ping`, status: 200 })) };
   const sessions = { revocations: store.revokedSessions, onLogout: vi.fn() };
-  const service = new HostAccessService({ store: store.hostAccess, box, env, auth, sessions, live, previews, mux, testCerts, routeProber });
-  return { service, store: store.hostAccess, auth, live, previews, mux, testCerts, routeProber };
+  const service = new HostAccessService({ store: store.hostAccess, box, env, auth, sessions, live, previews, mux, previewSockets, testCerts, routeProber });
+  return { service, store: store.hostAccess, auth, live, previews, mux, previewSockets, testCerts, routeProber };
 }
 
 /** Signs in with `token` the way the unlock page does and returns the cookie the server set. */
@@ -98,8 +99,9 @@ test('going to the network fails closed without auth; token mode seals a token a
 });
 
 test('rotating the token invalidates earlier cookies and disconnects remote sockets', async () => {
-  const { service, store, auth, mux } = setup();
+  const { service, store, auth, mux, previewSockets } = setup();
   await service.set({ authMode: 'token' });
+  previewSockets.disconnectRemote.mockClear();
   const oldToken = service.revealToken();
   const oldCookie = await unlock(auth, oldToken);
   expect(await auth.authenticate({ headers: { cookie: oldCookie }, remoteAddress: '203.0.113.9' })).not.toBeNull();
@@ -109,6 +111,7 @@ test('rotating the token invalidates earlier cookies and disconnects remote sock
   expect(store.get().tokenGeneration).toBe(2);
   expect(await auth.authenticate({ headers: { cookie: oldCookie }, remoteAddress: '203.0.113.9' })).toBeNull();
   expect(mux.disconnectRemote).toHaveBeenCalledWith(4401, 'Access token rotated');
+  expect(previewSockets.disconnectRemote).toHaveBeenCalledTimes(1);
   await expect(setup().service.rotateToken()).rejects.toThrow('not on');
 });
 
@@ -217,7 +220,7 @@ test.each(['10.0.0.5', '[::1]', 'printer.local', 'db.internal', 'localhost', 'ht
 });
 
 test('editing who Cloudflare admits (allowed emails, audience) signs remote tabs out; a save that changes nothing there does not', async () => {
-  const { service, mux } = setup();
+  const { service, mux, previewSockets } = setup();
   await service.set({ listenMode: 'network', authMode: 'cloudflare', cfTeamDomain: 'team.example.com', cfAudience: ['aud-1'] });
   mux.disconnectRemote.mockClear();
 
@@ -230,4 +233,6 @@ test('editing who Cloudflare admits (allowed emails, audience) signs remote tabs
 
   await service.set({ cfAudience: ['aud-1', 'aud-2'] });
   expect(mux.disconnectRemote).toHaveBeenCalledTimes(2);
+  // the first change (local to Cloudflare) cut preview sockets too
+  expect(previewSockets.disconnectRemote).toHaveBeenCalledTimes(3);
 });

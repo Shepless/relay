@@ -2,7 +2,7 @@
 // `records/` and `uploads/`, written under a partial name and renamed into place whole; restored into a fresh folder and proved by
 // SQLite's own integrity and foreign-key checks. Nothing here blocks the sidecar's one thread: files are copied with
 // `fs/promises` and SQLite runs on a worker thread. Only `node:*` modules may be imported here.
-import { constants, existsSync } from 'node:fs';
+import { constants, existsSync, type Stats } from 'node:fs';
 import { access, copyFile, cp, link, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -74,22 +74,36 @@ function onWorker(jobs: readonly SqliteJob[]): Promise<(string | null)[]> {
 
 const stampOf = (at: Date): string => at.toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
 
+/** Null only when nothing is there: a permission or I/O failure throws, so data that cannot be read is never taken as absent. */
+async function statOf(path: string): Promise<Stats | null> {
+  return stat(path).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  });
+}
+
 async function isDir(path: string): Promise<boolean> {
-  return (await stat(path).catch(() => null))?.isDirectory() ?? false;
+  return (await statOf(path))?.isDirectory() ?? false;
 }
 
 /** The ids of the projects under `home` that have a database. */
 async function projectIds(home: string): Promise<string[]> {
   const root = join(home, PROJECTS);
-  if (!(await isDir(root))) return [];
-  const entries = await readdir(root, { withFileTypes: true });
-  return entries.filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, PROJECT_DB))).map((entry) => entry.name).sort();
+  const entries = await readdir(root, { withFileTypes: true }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  });
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (entry.isDirectory() && (await statOf(join(root, entry.name, PROJECT_DB))) !== null) ids.push(entry.name);
+  }
+  return ids.sort();
 }
 
 /** Every database in a Relay home or backup, relative to it. */
 async function databasesIn(dir: string): Promise<string[]> {
-  const files = [GLOBAL_DB, ...(await projectIds(dir)).map((id) => join(PROJECTS, id, PROJECT_DB))];
-  return files.filter((file) => existsSync(join(dir, file)));
+  const projects = (await projectIds(dir)).map((id) => join(PROJECTS, id, PROJECT_DB));
+  return existsSync(join(dir, GLOBAL_DB)) ? [GLOBAL_DB, ...projects] : projects;
 }
 
 /** A home or backup without `global.db` is the wrong folder or a broken one: never back it up or pass it as checked. */

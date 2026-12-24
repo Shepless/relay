@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { isLoopback, type AuthProvider } from './auth/provider';
+import { isDirectLocal, isLoopback, type AuthProvider } from './auth/provider';
 import type { TokenGate } from './auth/token';
 import { unlockPage } from './auth/unlock-page';
 import { MONOGRAM_PATH } from './http/monogram-icon';
@@ -143,17 +143,16 @@ function sameOrigin(req: IncomingMessage): boolean {
 /**
  * An upgrade is let through behind the same sign-in as every request, and only from this server's own pages. One for a
  * preview (`previews`) is proxied to it; any other is the `/ws` socket, and any other path is refused. `accept` is told
- * the cookie session that let the socket in; `endSession` cuts that session's preview sockets when it is logged out.
+ * the cookie session that let the socket in; `endSession` cuts that session's preview sockets when it is logged out, and
+ * `disconnectRemote` every preview socket that is not a direct local one, when who is let in changes.
  */
 export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage, socket: Duplex, head: Buffer, sessionId?: string) => void, previews?: PreviewUpgrade) {
-  const previewSockets = new Map<string, Set<Duplex>>();
-  const track = (sessionId: string, socket: Duplex): void => {
-    const held = previewSockets.get(sessionId) ?? new Set<Duplex>();
-    previewSockets.set(sessionId, held.add(socket));
-    socket.once('close', () => {
-      held.delete(socket);
-      if (held.size === 0 && previewSockets.get(sessionId) === held) previewSockets.delete(sessionId);
-    });
+  const previewSockets = new Map<Duplex, { readonly remote: boolean; sessionId?: string | undefined }>();
+  const track = (req: IncomingMessage, socket: Duplex) => {
+    const held: { readonly remote: boolean; sessionId?: string | undefined } = { remote: !isDirectLocal({ headers: req.headers, remoteAddress: req.socket.remoteAddress }) };
+    previewSockets.set(socket, held);
+    socket.once('close', () => previewSockets.delete(socket));
+    return held;
   };
   const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
     // Node has removed its own listeners by now: a reset while this is refused or signed in must not end the server
@@ -168,16 +167,21 @@ export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage
     const preview = previews?.match(req) === true;
     if (!preview && path !== '/ws') return refuse(404);
     if (!sameOrigin(req)) return refuse(403);
+    // tracked before the sign-in check, so one admitted by rules that change while it is being checked is cut too
+    const tracked = preview ? track(req, socket) : undefined;
     const admitted = await admit(auth, req);
     if (socket.destroyed) return;
     if (!admitted.ok) return refuse(admitted.status);
-    if (!preview) return accept(req, socket, head, admitted.sessionId);
-    if (admitted.sessionId !== undefined) track(admitted.sessionId, socket);
+    if (!tracked) return accept(req, socket, head, admitted.sessionId);
+    tracked.sessionId = admitted.sessionId;
     await previews?.handle(req, socket, head).catch(() => refuse(502));
   };
   return Object.assign(upgrade, {
     endSession: (sessionId: string): void => {
-      for (const socket of previewSockets.get(sessionId) ?? []) socket.destroy();
+      for (const [socket, held] of previewSockets) if (held.sessionId === sessionId) socket.destroy();
+    },
+    disconnectRemote: (): void => {
+      for (const [socket, held] of previewSockets) if (held.remote) socket.destroy();
     },
   });
 }

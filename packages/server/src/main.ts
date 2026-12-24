@@ -651,7 +651,7 @@ const access: HostAccessService = new HostAccessService({ store: store.hostAcces
     mux.disconnectSession(sessionId, SIGNED_OUT, 'Signed out');
     upgrade.endSession(sessionId);
   },
-}, live: server, previews, mux, routeProber });
+}, live: server, previews, mux, previewSockets: upgrade, routeProber });
 try {
   await access.listen();
 } catch (error) {
