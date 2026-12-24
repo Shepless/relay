@@ -1,4 +1,4 @@
-import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
+import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer } from '../schema';
 import { count, procedure, timestamp } from './common';
 
 export const ARCHITECTURE_WINDOW_DAYS = [7, 30, 90] as const;
@@ -27,6 +27,8 @@ const findingSeverity = oneOf(['trouble', 'watch', 'info']);
 const findingSource = oneOf(['static', 'architect']);
 const roleKind = oneOf(['internal', 'external', 'shared']);
 const patternStatus = oneOf(['good', 'rethink', 'mixed']);
+const findingArea = oneOf(['bug', 'structure']);
+export type ArchitectureFindingArea = Infer<typeof findingArea>;
 
 const architectureFileMetric = object({
   path: string(1),
@@ -115,7 +117,27 @@ const architectureFinding = object({
   costToOwner: optional(string()),
   simplerAlternative: optional(string()),
   status: optional(oneOf(['open', 'may_be_fixed'])),
+  /** Which of the two issue groups this is; absent ones are classified by `findingAreaOf`. */
+  area: optional(findingArea),
+  /** Further code sites, each quoted from its file, that the finding rests on. */
+  support: optional(refine(
+    array(object({ path: string(1), quote: string(1), quoteLine: count })),
+    (sites) => (sites.length >= 1 && sites.length <= 2 ? null : 'expected 1 or 2 sites'),
+  )),
+  refactor: optional(object({ preserve: string(1), firstStep: string(1), check: string(1) })),
 });
+
+const STRUCTURE_KINDS: ReadonlySet<Infer<typeof findingKind>> = new Set([
+  'built_twice', 'over_complicated', 'competing_approaches', 'wrong_place', 'mixed_responsibilities', 'boundary_leak',
+]);
+
+/** Whether a finding is a reliability defect or a design issue. Null when neither is clear, such as for scan facts
+ *  or the `poor_approach` of an older review. */
+export function findingAreaOf(finding: Pick<Infer<typeof architectureFinding>, 'kind' | 'area'>): ArchitectureFindingArea | null {
+  if (finding.area) return finding.area;
+  if (finding.kind === 'fragile') return 'bug';
+  return STRUCTURE_KINDS.has(finding.kind) ? 'structure' : null;
+}
 
 const architectureTier = object({
   id: string(1),
@@ -294,6 +316,9 @@ const architectureView = object({
   patternSummary: optional(architecturePatternSummary),
   coChangeGroups: array(architectureCoChangeGroup),
   findings: array(architectureFinding),
+  /** Open findings of each area across the whole project, whatever `area` filtered `findings` to. */
+  bugCount: optional(count),
+  structureCount: optional(count),
   history: array(architectureHistoryPoint),
   checking: architectureCheckingProgress,
 });
@@ -301,7 +326,7 @@ const architectureView = object({
 /** Codebase architecture health map: cached zero-token snapshots, incremental AI plain-English review, and "Keep as-is" toggles. */
 export const ARCHITECTURE_PROCEDURES = {
   'architecture.get': procedure(
-    object({ windowDays: optional(windowDays) }),
+    object({ windowDays: optional(windowDays), area: optional(findingArea) }),
     architectureView,
   ),
   'architecture.act': procedure(

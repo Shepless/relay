@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import type { RpcOutput } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import {
-  buildBlueprintPrompt, buildCheckingSteps, buildFallbackBlueprint, buildRepoInventory,
-  extractToolCallTarget, fuseFindings, mergeBlueprintData, normalizeRepoPath,
+  buildBlueprintPrompt, buildCheckingSteps, buildFallbackBlueprint, buildRepoInventory, countOpenAreas,
+  extractToolCallTarget, foldAiFindings, fuseFindings, mergeBlueprintData, normalizeRepoPath,
   parseBlueprintResponse, resolveBlueprintView,
 } from './blueprint';
 import { boundViewSize, compactPartsView } from './review';
@@ -106,6 +106,19 @@ test('the map carries counted sub-modules, linked patterns, typed flows and the 
     // Outside the repo is a runtime boundary; within one part no link is ever scanned, so its absence proves nothing.
     ['runtime', true], ['import', true],
   ]);
+});
+
+test('design findings are counted apart and never lower health or a part tone, while bugs do', () => {
+  const stored = { files: SAMPLE_FILES, troubleCount: 0, watchCount: 0, healthPct: 100, watchPct: 0, troublePct: 0 };
+  const parts = SAMPLE_PARTS.map((part) => ({ ...part, troubleCount: 0, watchCount: 0, tone: 'calm' as const, statusLabel: 'Clean' }));
+  const bug = { key: 'b', kind: 'fragile', label: 'Fragile', severity: 'trouble', subject: 'main.ts', path: 'packages/server/src/main.ts', partId: 'server', why: '', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, source: 'architect' } as const;
+  const design = { ...bug, key: 's', kind: 'built_twice', path: 'packages/web/src/App.tsx', partId: 'web' } as const;
+  const judged = { ...design, key: 'j', kind: 'poor_approach', severity: 'watch', area: 'structure' } as const;
+  expect(foldAiFindings(stored, parts, [design, judged])).toEqual({ troubleCount: 0, watchCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, parts });
+  expect(foldAiFindings(stored, parts, [bug, design, judged])).toEqual(foldAiFindings(stored, parts, [bug]));
+  expect(foldAiFindings(stored, parts, [bug]).healthPct).toBe(67);
+  expect(resolveBlueprintView({ parts, links: SAMPLE_LINKS }, null, [design]).roles.find((r) => r.id === 'web')?.tone).toBe('calm');
+  expect(countOpenAreas([bug, design, judged, { ...design, key: 'kept', keptAsIs: true }])).toEqual({ bugCount: 1, structureCount: 2 });
 });
 
 test('a part leaves the patterns and findings of a part nested inside it to that part', () => {

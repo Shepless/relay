@@ -2,7 +2,7 @@
 // grounded read-only ACP prompt construction, strict JSON parsing with jargon stripping and repo-path verification,
 // atomic full-replacement blueprint merges with flow verification against scanned links, and finding ranking.
 // This pass only draws the map; code quality and approaches are judged by `quality-review.ts`.
-import type { RpcOutput } from '@relay-v3/contract';
+import { findingAreaOf, type RpcOutput } from '@relay-v3/contract';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -491,8 +491,16 @@ function roleCovers(role: StoredBlueprintRole, part: PartInput | undefined, part
   ));
 }
 
-/** A finding that still counts against health: not kept as-is, not possibly fixed, and more than a note. */
-const countsAgainstHealth = (f: ViewFinding): boolean => !f.keptAsIs && f.status !== 'may_be_fixed' && f.severity !== 'info';
+const isOpen = (f: ViewFinding): boolean => !f.keptAsIs && f.status !== 'may_be_fixed';
+
+/** A finding that still counts against health: open, more than a note, and not a design issue, which never lowers it. */
+const countsAgainstHealth = (f: ViewFinding): boolean => isOpen(f) && f.severity !== 'info' && findingAreaOf(f) !== 'structure';
+
+/** How many findings of each area are open. */
+export function countOpenAreas(findings: readonly ViewFinding[]): { bugCount: number; structureCount: number } {
+  const areas = findings.filter(isOpen).map(findingAreaOf);
+  return { bugCount: areas.filter((a) => a === 'bug').length, structureCount: areas.filter((a) => a === 'structure').length };
+}
 
 type HealthTotals = Pick<ArchitectureScanSnapshot, 'troubleCount' | 'watchCount' | 'healthPct' | 'watchPct' | 'troublePct'>;
 

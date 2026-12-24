@@ -1,7 +1,7 @@
 // ArchitectureService: cached zero-token snapshots, sparkline history, "Keep as-is" suppressions,
 // debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under one `agent` lease,
 // live multi-stage checking progress, cancel support, and compact RPC views.
-import type { ArchitectureWindowDays, RpcHandlerMap, RpcOutput, ViewPatch } from '@relay-v3/contract';
+import { findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type ViewPatch } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
@@ -16,7 +16,7 @@ import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallTarget,
-  foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
+  countOpenAreas, foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import {
   joinSavedResults, mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, withPartResults, type QualityPass,
@@ -167,7 +167,7 @@ function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgres
     cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
     changedPathsSinceReview: [], systemSummary: null, review: null, parts: [], links: [], tiers: [], roles: [], flows: [],
     patterns: [], patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 },
-    coChangeGroups: [], findings: [], history: [], checking,
+    coChangeGroups: [], findings: [], bugCount: 0, structureCount: 0, history: [], checking,
   });
 }
 
@@ -345,7 +345,7 @@ function qualityCheckOf(
 function buildView(
   stored: StoredSnapshot, windowDays: ArchitectureWindowDays, suppressions: ReadonlyMap<string, SuppressionEntry>,
   changed: { readonly sinceReview: readonly string[]; readonly sinceAudited: readonly string[] },
-  history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings,
+  history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings, area?: ArchitectureFindingArea,
 ): ArchitectureView {
   const review = stored.review ?? null;
   const findings = fuseFindings(stored.findings, review?.semanticFindings ?? [], stored.files, suppressions, review?.findings ?? {});
@@ -359,7 +359,9 @@ function buildView(
     changedFilesSinceReview: changed.sinceReview.length, changedPathsSinceReview: [...changed.sinceReview],
     systemSummary: review?.systemSummary || null,
     review: qualityCheckOf(review, stored.files, changed.sinceAudited),
-    parts, links: stored.links, ...blueprint, coChangeGroups: stored.coChangeGroups, findings, history, checking,
+    parts, links: stored.links, ...blueprint, coChangeGroups: stored.coChangeGroups,
+    // Filtered after health and the map are worked out, and before the size limit, so the chosen group keeps its room.
+    findings: area ? findings.filter((f) => findingAreaOf(f) === area) : findings, ...countOpenAreas(findings), history, checking,
   });
 }
 
@@ -391,7 +393,7 @@ export class ArchitectureService {
     this.debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
   }
 
-  async get(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
+  async get(requestedWindow?: ArchitectureWindowDays, area?: ArchitectureFindingArea): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     const enabled = isArchitectureEnabled(this.options.conn);
     const settings = (): Settings => ({ enabled, ...readAutoRefresh(this.options.conn) });
@@ -405,7 +407,7 @@ export class ArchitectureService {
     const { repoDir } = this.options;
     const sinceReview = await computeChangedSinceReview(repoDir, stored, stored.review?.reviewCommitId ?? null, suppressions, this.abort.signal);
     const sinceAudited = await computeChangedSinceAudited(repoDir, stored, sinceReview, suppressions, this.abort.signal);
-    return buildView(stored, windowDays, suppressions, { sinceReview, sinceAudited }, readHistory(this.options.conn, row.windowDays), this.snapshotChecking(), settings());
+    return buildView(stored, windowDays, suppressions, { sinceReview, sinceAudited }, readHistory(this.options.conn, row.windowDays), this.snapshotChecking(), settings(), area);
   }
 
   async setEnabled(enabled: boolean, requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
@@ -1119,7 +1121,7 @@ type ArchitectureHandlers = Pick<RpcHandlerMap, 'architecture.get' | 'architectu
 /** Registers `architecture.get` and `architecture.act` on `EngineSession`. */
 export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh'>): ArchitectureHandlers {
   return {
-    'architecture.get': ({ windowDays }) => service.get(windowDays),
+    'architecture.get': ({ windowDays, area }) => service.get(windowDays, area),
     'architecture.act': (input) => {
       if (input.op === 'setEnabled') return service.setEnabled(input.enabled, input.windowDays);
       if (input.op === 'setAutoRefresh') return service.setAutoRefresh(input.enabled, input.windowDays);

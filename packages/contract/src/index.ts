@@ -20,7 +20,7 @@ export { SchemaError } from './schema';
 export { AI_DOC_FILES, type LegacyRelay, type LegacyRelayMode } from './rpc/project';
 export type { ProjectSetupInput } from './rpc/global';
 export { ANNOTATE_LIMITS } from './rpc/preview';
-export type { ArchitectureWindowDays } from './rpc/architecture';
+export { findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays } from './rpc/architecture';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 export { CARD_BINDING_KINDS, type CardBinding } from './rpc/chat';
 export type { DispatchHandoffKind } from './rpc/pipeline';

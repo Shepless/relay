@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -441,6 +441,28 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     badPath: '$.findingKey',
   },
 ];
+
+test('architecture findings take optional area, support and plan fields, and older ones without them still parse', () => {
+  const { input, output } = RPC_CATALOG['architecture.get'];
+  const view = ROUND_TRIPS.find((c) => c.name === 'architecture.get')!.output as RpcOutput<'architecture.get'>;
+  const site = { path: 'src/b.ts', quote: 'retry();', quoteLine: 4 };
+  const finding = { ...view.findings[0]!, area: 'structure' as const, support: [site], refactor: { preserve: 'Order', firstStep: 'Extract', check: 'Test' } };
+  const extended = { ...view, bugCount: 0, structureCount: 1, findings: [finding] };
+  expect(output.parse(extended)).toEqual(extended);
+  expect(() => output.parse({ ...view, findings: [{ ...finding, support: [site, site, site] }] })).toThrow(SchemaError);
+  expect(input.parse({ area: 'bug' })).toEqual({ area: 'bug' });
+  expect(() => input.parse({ area: 'all' })).toThrow(SchemaError);
+});
+
+test('findingAreaOf prefers the recorded area and otherwise goes by kind', () => {
+  expect(findingAreaOf({ kind: 'fragile', area: 'structure' })).toBe('structure');
+  expect(findingAreaOf({ kind: 'poor_approach', area: 'bug' })).toBe('bug');
+  expect(findingAreaOf({ kind: 'fragile' })).toBe('bug');
+  for (const kind of ['built_twice', 'over_complicated', 'competing_approaches', 'wrong_place', 'mixed_responsibilities', 'boundary_leak'] as const) {
+    expect(findingAreaOf({ kind })).toBe('structure');
+  }
+  for (const kind of ['circular_imports', 'outdated_doc', 'poor_approach'] as const) expect(findingAreaOf({ kind })).toBeNull();
+});
 
 test('git.diff accepts a milestone target and lists milestone worktrees, and the source view names one', () => {
   const { input, output } = RPC_CATALOG['git.diff'];

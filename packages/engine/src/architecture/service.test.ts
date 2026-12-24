@@ -597,7 +597,7 @@ test('history counts fused findings after review and rescan, using each windowâ€
     conn, repoDir, now: () => ++tick,
     analyzeRunner: async ({ pass }) => ({ model: null, text: JSON.stringify(pass === 'quality' ? {
       approaches: [], findings: [{
-        kind: 'wrong_place', path: 'packages/web/src/screens/Home.ts', quote: 'export const home = () => "ok";', quoteLine: 1,
+        kind: 'fragile', path: 'packages/web/src/screens/Home.ts', quote: 'export const home = () => "ok";', quoteLine: 1,
         why: 'Page owns navigation rules.', costToOwner: 'Rules change in two places.', simplerAlternative: 'Move the rule to the router.',
       }],
     } : { systemSummary: 'Shows pages.', roles: webRoles }) }),
@@ -610,8 +610,11 @@ test('history counts fused findings after review and rescan, using each windowâ€
   expect((await service.scan(7)).findings).toHaveLength(1);
 
   const reviewed = await service.analyze(30);
-  expect(reviewed.findings).toMatchObject([{ kind: 'wrong_place', quoteLine: 1, costToOwner: 'Rules change in two places.', status: 'open' }]);
+  expect(reviewed.findings).toMatchObject([{ kind: 'fragile', quoteLine: 1, costToOwner: 'Rules change in two places.', status: 'open' }]);
   expect(reviewed.history.at(-1)?.findingCount).toBe(1);
+  // The area filter narrows the list only: health and the counts stay whole-project.
+  const { healthPct } = reviewed;
+  expect(await service.get(30, 'structure')).toMatchObject({ findings: [], bugCount: 1, structureCount: 0, healthPct });
   // The open AI finding shows on its part and in the totals, until it is kept as-is.
   const web = (view: typeof reviewed) => view.parts.find((part) => part.id === 'packages/web');
   expect(web(reviewed)).toMatchObject({ troubleCount: 0, watchCount: 1, tone: 'watch', statusLabel: '1 worth a look' });
