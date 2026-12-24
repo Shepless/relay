@@ -192,7 +192,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
         />
       </div>
       <PublisherFields draft={draft} onChange={setDraft} connections={connections} missing={missing} target={target} />
-      {(draft.kind === 'tag' || draft.kind === 'docker') && <GitHubReleaseRow draft={draft} onChange={setDraft} />}
+      <GitHubReleaseRow draft={draft} onChange={setDraft} />
       {draft.kind === 'docker' && <CompanionStage draft={draft} onChange={setDraft} suggested={deployment.suggestedCompanions ?? NONE} connected={draft.registry !== LOCAL && !missing} />}
       <PolicyRow external={draft.kind === 'external'} policy={policy} target={target} disabled={busy || !ready} set={set} />
       <StageRow className="justify-end">
@@ -204,9 +204,10 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
   );
 }
 
-/** Whether each release also gets a GitHub Release; switching it on needs a working `gh`, switching it off never does. */
+/** Whether each release also gets a GitHub Release; switching it on needs a working `gh`, switching it off never does. Only publishers that push a git tag offer it. */
 function GitHubReleaseRow({ draft, onChange }: { readonly draft: Draft; readonly onChange: (draft: Draft) => void }) {
   const hint = ghHint(useHostTools().gh, 'create GitHub Releases');
+  if (draft.kind !== 'tag' && draft.kind !== 'docker') return null;
   return (
     <StageSettingRow
       label="Create GitHub Release"
