@@ -1,4 +1,5 @@
 import type { SqlConnection } from '@relay-v3/storage';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { addSlice, testProject } from '../pipeline/fixture';
@@ -89,6 +90,23 @@ test('landing directly rebases onto a moved target and tests again; a failing te
   const passing = { ...moved.deps, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) };
   expect(await landMilestoneBranch(passing, 'm1', 'direct', never)).toMatchObject({ ok: true, mode: 'direct' });
   expect(sh(repo.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nsomeone else');
+});
+
+test('a rebased landing sets the milestone worktree up before testing it again, without nesting an existing node_modules', async () => {
+  commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}' });
+  mkdirSync(join(repo.repo, 'node_modules/dep'), { recursive: true });
+  writeFileSync(join(repo.repo, 'node_modules/dep/index.js'), 'dep');
+  const moved = await milestone(fakeGitHub(() => undefined).run);
+  commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
+  // A worktree made before it was set up, or whose dependencies went stale.
+  rmSync(join(moved.preview, 'node_modules/dep'), { recursive: true });
+  let seen: unknown[] = [];
+  const retest = () => {
+    seen = [read(moved.preview, 'node_modules/dep/index.js'), existsSync(join(moved.preview, 'node_modules/node_modules'))];
+    return Promise.resolve({ passed: true, summary: 'passed' });
+  };
+  expect(await landMilestoneBranch({ ...moved.deps, retest }, 'm1', 'direct', never)).toMatchObject({ ok: true });
+  expect(seen).toEqual(['dep', false]);
 });
 
 test('landing refuses, keeping what landed on the branch meanwhile, when the branch moved during the retest', async () => {

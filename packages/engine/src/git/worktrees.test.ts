@@ -329,6 +329,20 @@ test('a milestone worktree is made on its branch, survives recover, is revived w
   expect((await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base)).state).toBe('ready');
 });
 
+test('a new milestone worktree has its dependencies set up; a failed setup drops the folder but keeps the branch', async () => {
+  npmProject();
+  const { conn, worktrees } = setup();
+  const base = sh(repo.repo, 'rev-parse', 'main');
+  const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', base);
+  expect(read(made.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
+
+  conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)").run(JSON.stringify({ install: ['exit 3'] }));
+  await expect(worktrees.ensureMilestoneWorktree('m2', 'relay/milestone-m2', base)).rejects.toThrow(WorktreeSetupError);
+  expect(existsSync(join(repo.root, 'worktrees/build/milestone-m2'))).toBe(false);
+  expect(sh(repo.repo, 'rev-parse', 'relay/milestone-m2')).toBe(base);
+  expect(conn.prepare("SELECT state FROM worktrees WHERE id = 'milestone-m2'").get()).toEqual({ state: 'removed' });
+});
+
 test('recover drops a milestone worktree a crash left in creating, but keeps its branch and commits', async () => {
   const { conn, worktrees } = setup();
   const made = await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', sh(repo.repo, 'rev-parse', 'main'));

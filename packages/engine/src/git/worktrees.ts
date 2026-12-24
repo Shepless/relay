@@ -112,7 +112,8 @@ export class Worktrees {
   /**
    * The managed preview worktree of a milestone, on its `branch` (made from `baseCommit` when the branch is new), under
    * the id `milestone-<id>` and tied to no run, so `recover` keeps it. One already there is returned as it is; one whose
-   * folder was lost is checked out again on the same branch, its commits intact.
+   * folder was lost is checked out again on the same branch, its commits intact. A new or restored one has its
+   * dependencies set up; a setup that fails removes the folder, keeps the branch, and throws `WorktreeSetupError`.
    */
   ensureMilestoneWorktree(milestoneId: string, branch: string, baseCommit: string): Promise<Worktree> {
     const running = this.milestoneBuilds.get(milestoneId);
@@ -136,12 +137,18 @@ export class Worktrees {
       await this.dropFolder(worktree);
       const exists = await gitTest(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
       await this.worktreeGit.run(() => runGit(repo, ['worktree', 'add', ...(exists ? [worktree.path, branch] : ['-b', branch, worktree.path, baseCommit])]));
+      await this.prepareMilestoneWorktree(worktree);
     } catch (error) {
       await this.discardKeepingBranch(worktree);
       throw error;
     }
     this.setState(worktree, 'ready');
     return { ...worktree, state: 'ready' };
+  }
+
+  /** Sets a milestone worktree's dependencies up by the saved build recipe; safe to run again on one already set up. */
+  prepareMilestoneWorktree({ path }: Worktree): Promise<void> {
+    return prepareWorktree(this.project.repoDir, path, readBuildRecipe(this.conn), this.install);
   }
 
   /** Removes the milestone's preview worktree and, as `remove` does, its branch once nothing else has it checked out. Safe to run again. */

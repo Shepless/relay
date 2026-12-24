@@ -252,6 +252,8 @@ async function sameFile(a: string, b: string): Promise<boolean> {
  */
 async function hardlinkCopy(source: string, target: string): Promise<boolean> {
   await mkdir(dirname(target), { recursive: true });
+  // A worktree set up again already has the folder, and `cp -a` would nest the copy inside it.
+  await rm(target, { recursive: true, force: true });
   if (await canReflink(source, dirname(target))) {
     if ((await run('cp', ['-a', '--reflink=always', source, target], dirname(target), process.env)).code === 0) return true;
     await rm(target, { recursive: true, force: true });
