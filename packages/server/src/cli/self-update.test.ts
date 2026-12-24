@@ -83,11 +83,11 @@ test('with a token, GitHub is asked with a bearer header and the asset API URLs 
 });
 
 /** A real release tarball and the checksum file that lists it. */
-function releaseFiles(version: string, sumFor?: string) {
+function releaseFiles(version: string, sumFor?: string, omit?: string) {
   const src = mkdtempSync(join(tmpdir(), 'relay-pack-'));
-  mkdirSync(join(src, 'dist'));
-  writeFileSync(join(src, 'dist', 'relay-server.mjs'), 'server');
-  writeFileSync(join(src, 'dist', 'relay-cli.mjs'), 'cli');
+  mkdirSync(join(src, 'dist', 'web'), { recursive: true });
+  const files = { 'relay-server.mjs': 'server', 'relay-cli.mjs': 'cli', 'relay-engine.mjs': 'engine', 'relay-mcp.mjs': 'mcp', 'web/index.html': 'web' };
+  for (const [name, body] of Object.entries(files)) if (name !== omit) writeFileSync(join(src, 'dist', name), body);
   const tarball = join(src, 'out.tar.gz');
   execFileSync('tar', ['-czf', tarball, '-C', src, 'dist']);
   const bytes = readFileSync(tarball);
@@ -114,6 +114,15 @@ test('a download that outgrows its byte cap is cut off, and the version being ru
   await expect(stageRelease({ fetchFn: chunked, run, layout, maxTarballBytes: 16 }, release)).rejects.toThrow(/exceeded the 16-byte limit/);
   expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
   await expect(stageRelease({ fetchFn, run, layout }, { ...release, version: '3.32.0' })).rejects.toThrow(/running version/);
+  expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+});
+
+test('a release missing any runtime file is refused and leaves nothing behind', async () => {
+  const layout = installDir(['3.32.0'], '3.32.0');
+  for (const file of ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html']) {
+    const { release, fetchFn } = releaseFiles('3.33.0', undefined, file);
+    await expect(stageRelease({ fetchFn, run, layout }, release)).rejects.toThrow(`The release is missing dist/${file}`);
+  }
   expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
 });
 

@@ -12,6 +12,7 @@ import { MCP_ROLE_SCOPES } from './mcp';
 import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
+import { ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { LEGACY_RELAY_MODES } from './rpc/project';
 import { TEST_IMAGES_MAX } from './rpc/integrations';
@@ -29,7 +30,7 @@ type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean'
 export interface JsonSchema {
   readonly type: JsonType | readonly JsonType[];
   readonly description?: string;
-  readonly enum?: readonly string[];
+  readonly enum?: readonly (string | number)[];
   readonly properties?: Readonly<Record<string, JsonSchema>>;
   readonly required?: readonly string[];
   readonly additionalProperties?: false;
@@ -61,6 +62,7 @@ const text = (description: string): JsonSchema => ({ type: 'string', description
 const strOrNull = (description: string): JsonSchema => ({ type: ['string', 'null'], description });
 const int = (description: string, minimum?: number, maximum?: number): JsonSchema =>
   ({ type: 'integer', description, ...(minimum === undefined ? {} : { minimum }), ...(maximum === undefined ? {} : { maximum }) });
+const windowDays: JsonSchema = { type: 'integer', enum: ARCHITECTURE_WINDOW_DAYS, description: 'Time window in days: 7, 30 (default), or 90.' };
 const num = (description: string): JsonSchema => ({ type: 'number', description });
 const bool = (description: string): JsonSchema => ({ type: 'boolean', description });
 const choice = (values: readonly string[], description: string): JsonSchema => ({ type: 'string', enum: values, description });
@@ -666,7 +668,7 @@ const ACTION_SETS = {
   architecture: {
     fields: {
       enabled: bool('Whether to turn on (true) or off (false) the Architecture map ("set_enabled") or its AI refresh after merges ("set_auto_refresh").'),
-      windowDays: int('Time window in days: 7, 30 (default), or 90.', 7, 90),
+      windowDays,
       depth: choice(['fast', 'deep'], 'How far "analyze" reads: "fast" (default) is a quick pass; "deep" audits each major part in turn.'),
       findingKey: text('The finding key to mark or unmark as "Keep as-is" ("keep_as_is").'),
       keptAsIs: bool('Whether to keep this finding as-is (true) or restore it to Worth fixing (false).'),
@@ -771,7 +773,7 @@ export const TOOL_SCHEMAS = {
     limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
   architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map. Returns a compact summary (< 16 KB) by default; pass detail: "full" or includeFiles: true for per-part keyFiles and folderSummaries.', {}, {
-    windowDays: int('Time window in days: 7, 30 (default), or 90.', 7, 90),
+    windowDays,
     detail: choice(['summary', 'full'], 'Default "summary" returns a compact overview (< 16 KB). "full" includes per-part keyFiles and folderSummaries.'),
     includeFiles: bool('Include per-part keyFiles and folderSummaries (equivalent to detail: "full").'),
   }),
@@ -911,8 +913,8 @@ function issuesOf(schema: JsonSchema, value: unknown, path: string): string[] {
   const field = path === '' ? 'arguments' : path;
   const types = typesOf(schema);
   if (!types.some((type) => matchesType(type, value))) return [`${field}: expected ${types.join(' or ')}, got ${kindOf(value)}`];
-  if (schema.enum && !schema.enum.includes(value as string)) {
-    return [`${field}: expected one of ${schema.enum.join(', ')}, got ${JSON.stringify(value)}${typeof value === 'string' ? didYouMean(value, schema.enum) : ''}`];
+  if (schema.enum && !schema.enum.includes(value as string | number)) {
+    return [`${field}: expected one of ${schema.enum.join(', ')}, got ${JSON.stringify(value)}${typeof value === 'string' ? didYouMean(value, schema.enum.filter((option) => typeof option === 'string')) : ''}`];
   }
   const own = Array.isArray(value)
     ? [...countIssues(schema, value.length, field), ...(schema.items ? value.flatMap((item, index) => issuesOf(schema.items as JsonSchema, item, `${path}[${index}]`)) : [])]

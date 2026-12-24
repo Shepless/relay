@@ -77,8 +77,15 @@ if ! take_lock; then
 fi
 LOCKED=1
 
+# Everything a release needs to boot and serve its UI; cli/self-update.ts checks the same list.
+complete_release() {
+  for f in relay-cli.mjs relay-server.mjs relay-engine.mjs relay-mcp.mjs web/index.html; do
+    [ -f "$1/dist/$f" ] || return 1
+  done
+}
+
 # A running Relay executes from the active version's directory, so a complete one is kept rather than replaced under it.
-if [ "$HOME_DIR/current" -ef "$TARGET" ] && [ -f "$TARGET/dist/relay-cli.mjs" ] && [ -f "$TARGET/dist/relay-server.mjs" ]; then
+if [ "$HOME_DIR/current" -ef "$TARGET" ] && complete_release "$TARGET"; then
   echo "Relay v$VERSION is already the active version; keeping its files."
 else
   STAGING="$(mktemp -d "$HOME_DIR/versions/.staging-$VERSION-XXXXXX")"
@@ -93,7 +100,7 @@ else
 
   mkdir "$STAGING/unpacked"
   tar -xzf "$STAGING/$TARBALL" -C "$STAGING/unpacked"
-  [ -f "$STAGING/unpacked/dist/relay-cli.mjs" ] && [ -f "$STAGING/unpacked/dist/relay-server.mjs" ] || die "the release is missing its dist files."
+  complete_release "$STAGING/unpacked" || die "the release is missing its dist files."
 
   chmod +x "$STAGING/unpacked/dist/relay-cli.mjs"
   rm -rf "$TARGET"

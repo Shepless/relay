@@ -46,14 +46,16 @@ function fakeNode(dir: string, version: string): void {
 }
 
 /** Runs install.sh end to end against a local release (fake curl copies it) whose `relay` logs the arguments it is run with. */
-function install(nodeVersion: string, args: readonly string[], dir = mkdtempSync(join(tmpdir(), 'relay-install-')), serviceExit = 0) {
+function install(nodeVersion: string, args: readonly string[], dir = mkdtempSync(join(tmpdir(), 'relay-install-')), serviceExit = 0, omit = '') {
   fakeNode(dir, nodeVersion);
   const release = join(dir, 'release');
   const relayLog = join(dir, 'relay.log');
   rmSync(relayLog, { force: true });
-  mkdirSync(join(release, 'pkg', 'dist'), { recursive: true });
+  rmSync(join(release, 'pkg'), { recursive: true, force: true });
+  mkdirSync(join(release, 'pkg', 'dist', 'web'), { recursive: true });
   writeFileSync(join(release, 'pkg', 'dist', 'relay-cli.mjs'), `#!/bin/sh\necho "$*" >> "${relayLog}"\nexit ${serviceExit}\n`);
-  writeFileSync(join(release, 'pkg', 'dist', 'relay-server.mjs'), '');
+  for (const file of ['relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html']) writeFileSync(join(release, 'pkg', 'dist', file), '');
+  if (omit) rmSync(join(release, 'pkg', 'dist', omit));
   spawnSync('tar', ['-czf', join(release, 'relay-v1.2.3.tar.gz'), '-C', join(release, 'pkg'), 'dist']);
   const sum = createHash('sha256').update(readFileSync(join(release, 'relay-v1.2.3.tar.gz'))).digest('hex');
   writeFileSync(join(release, 'SHA256SUMS.txt'), `${sum}  relay-v1.2.3.tar.gz\n`);
@@ -87,6 +89,20 @@ test('install.sh keeps the active version directory in place when re-run for tha
   expect(again.stdout).toContain('already the active version');
   expect(existsSync(marker)).toBe(true);
   expect(again.relayCalls).toBe('service install\n');
+});
+
+test('install.sh refuses a release missing a runtime file, and replaces an active version that is missing one', () => {
+  for (const file of ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html']) {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+    const refused = install('22.20.0', [], dir, 0, file);
+    expect(refused.stderr).toContain('the release is missing its dist files');
+    expect(existsSync(join(dir, 'home', 'versions', '1.2.3'))).toBe(false);
+    install('22.20.0', [], dir);
+    const installed = join(dir, 'home', 'versions', '1.2.3', 'dist', file);
+    rmSync(installed);
+    expect(install('22.20.0', [], dir).status).toBe(0);
+    expect(existsSync(installed)).toBe(true);
+  }
 });
 
 test('install.sh takes the self-updater\'s update.lock: a live holder blocks it, a dead one does not, and it is released', () => {

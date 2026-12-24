@@ -137,6 +137,9 @@ async function download(fetchFn: typeof fetch, url: string, file: string, maxByt
   return hash.digest('hex');
 }
 
+/** Everything a release needs to boot and serve its UI; `install.sh` checks the same list. */
+const RELEASE_FILES = ['dist/relay-cli.mjs', 'dist/relay-server.mjs', 'dist/relay-engine.mjs', 'dist/relay-mcp.mjs', 'dist/web/index.html'];
+
 const exists = (path: string): Promise<boolean> => readFile(path).then(() => true, () => false);
 
 /** Downloads, verifies the SHA-256, extracts and renames into `versions/<ver>`; any failure leaves no staging folder behind. */
@@ -162,7 +165,7 @@ export async function stageRelease(deps: StageDeps, release: ReleaseInfo): Promi
     await mkdir(unpacked);
     const tar = await deps.run('tar', ['-xzf', archive, '-C', unpacked]);
     if (tar.code !== 0) throw new Error(`tar failed with exit code ${tar.code}`);
-    for (const file of ['dist/relay-server.mjs', 'dist/relay-cli.mjs']) {
+    for (const file of RELEASE_FILES) {
       if (!(await exists(join(unpacked, file)))) throw new Error(`The release is missing ${file}`);
     }
     await rm(final, { recursive: true, force: true });

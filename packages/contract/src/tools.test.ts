@@ -280,6 +280,13 @@ const fieldsOf = (schema: JsonSchema, path = ''): [string, JsonSchema][] =>
     return [[at, field], ...fieldsOf(field, `${at}.`), ...(field.items ? fieldsOf(field.items, `${at}[].`) : [])] as [string, JsonSchema][];
   });
 
+test('both Architecture tools take only the 7, 30 and 90 day windows', () => {
+  for (const [name, args] of [['architecture_read', {}], ['architecture', { action: 'scan' }]] as const) {
+    for (const windowDays of [7, 30, 90]) expect(validateToolArgs(name, { ...args, windowDays })).toBeNull();
+    for (const windowDays of [14, 45]) expect(validateToolArgs(name, { ...args, windowDays })).toContain(`windowDays: expected one of 7, 30, 90, got ${windowDays}`);
+  }
+});
+
 test('every tool has a title and complete MCP hints, every parameter a description, and only tools reaching past Relay\'s records are open-world', () => {
   for (const [name, tool] of tools) {
     expect(tool.title.trim(), name).not.toBe('');

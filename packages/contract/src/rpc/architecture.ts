@@ -1,7 +1,8 @@
 import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
 import { count, procedure, timestamp } from './common';
 
-export type ArchitectureWindowDays = 7 | 30 | 90;
+export const ARCHITECTURE_WINDOW_DAYS = [7, 30, 90] as const;
+export type ArchitectureWindowDays = (typeof ARCHITECTURE_WINDOW_DAYS)[number];
 
 const windowDays = anyOf(literal(7), literal(30), literal(90));
 const tone = oneOf(['calm', 'watch', 'trouble']);
