@@ -50,6 +50,16 @@ test('counts a function without the branches of the closures and callbacks insid
   const counts = Object.fromEntries(digest('a.ts', code).functions.map((f) => [f.name, f.decisions]));
   expect(counts).toMatchObject({ actions: 1, pick: 6 });
 
+  const wrapped = [
+    'export const Row = memo(function Row({', '  x,', '}: {', '  x: number;', '}) {',
+    '  if (!x) return null;',
+    '  const pick = () => {', branches('    '), '  };',
+    '  return pick();',
+    '});',
+  ].join('\n');
+  expect(digest('a.tsx', wrapped).functions).toEqual([{ name: 'Row', decisions: 1 }, { name: 'pick', decisions: 6 }]);
+  expect(digest('a.tsx', wrapped.replace('memo(function Row({', 'forwardRef<Ref, Props>(function Row({')).functions[0]).toEqual({ name: 'Row', decisions: 1 });
+
   const python = 'def outer(x):\n    if x:\n        pass\n    def inner(y):\n        if y:\n            pass\n    return inner\n';
   expect(digestSource('a.py', python, analysableCode(python, '.py')).functions).toEqual([{ name: 'outer', decisions: 1 }, { name: 'inner', decisions: 1 }]);
 });

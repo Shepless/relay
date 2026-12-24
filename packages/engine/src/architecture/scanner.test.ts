@@ -104,7 +104,7 @@ test('discovers monorepo parts, resolves cross-part imports, and ignores keyword
 
   const snap = await scanProjectArchitecture({ repoDir: repo, nowMs: Date.parse('2026-12-21T12:00:00Z') });
 
-  expect(snap.scannerVersion).toBe(7);
+  expect(snap.scannerVersion).toBe(8);
   expect(snap.parts.map((p) => p.id)).toEqual(['packages/contract', 'packages/engine', 'packages/web', 'scripts']);
   expect(snap.parts[0]).toMatchObject({ fileCount: 1, totalLines: 1, summary: '1 file' });
   expect(snap.files.find((f) => f.path === 'scripts/x.mjs')).toMatchObject({ partId: 'scripts', folder: '.' });
@@ -879,4 +879,20 @@ test('adds structural groups beside the per-file candidates', async () => {
     path: 'src/one.ts', linkedFiles: ['src/three.ts', 'src/two.ts'],
   })]);
   expect(snap.candidates.some((c) => c.kind === 'dead_file')).toBe(true);
+});
+
+test('counts a runtime import past an entrypoint as a boundary reach, never a type-only one', async () => {
+  const repo = makeTemp('relay-arch-boundary-');
+  write(repo, 'packages/core/package.json', '{"name":"@demo/core"}');
+  write(repo, 'packages/core/src/index.ts', "export { inner } from './inner';\n");
+  write(repo, 'packages/core/src/inner.ts', 'export const inner = 1;\nexport type Inner = number;\n');
+  write(repo, 'packages/app/package.json', '{"name":"@demo/app"}');
+  write(repo, 'packages/app/src/a-types.ts', "import type { Inner } from '../../core/src/inner';\nexport const zero: Inner = 0;\n");
+  write(repo, 'packages/app/src/b-runtime.ts', "import { inner } from '../../core/src/inner';\nexport const one = inner;\n");
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.files.find((f) => f.path === 'packages/app/src/a-types.ts')?.imports).toEqual(['packages/core/src/inner.ts']);
+  expect(snap.candidates.filter((c) => c.kind === 'boundary_reach')).toEqual([expect.objectContaining({
+    path: 'packages/app/src/b-runtime.ts', linkedFiles: ['packages/core/src/inner.ts', 'packages/core/src/index.ts'],
+    detail: expect.stringMatching(/^1 file imports/),
+  })]);
 });

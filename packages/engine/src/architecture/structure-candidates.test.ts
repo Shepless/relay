@@ -43,6 +43,8 @@ test('nominates one variant set decided in three files, ignoring comments, type 
     detail: '3 files each decide between active, queued, released',
   })]);
   expect(nominate({ 'app/a.ts': chain, 'app/b.ts': chain })).toEqual([]);
+  const component = `<template><p>Don't</p></template>\n<script>\n// ${chain}\n</script>`;
+  expect(digestStructure('app/a.vue', component, '').decisions).toEqual([]);
 });
 
 test('nominates runtime imports that go past another part\'s entrypoint', () => {

@@ -2,7 +2,7 @@
 // entrypoint. Like every candidate, a group is somewhere to look and never a verdict.
 import { extname } from 'node:path';
 import type { ArchitectureCandidate } from './candidates';
-import { JS_EXTENSIONS, stripCommentsOnly } from './code-strip';
+import { extractScriptContent, JS_EXTENSIONS, stripCommentsOnly } from './code-strip';
 import { bodyFrom, closingBrace, functionName, indentOf } from './function-shapes';
 import { SFC_EXTENSIONS } from './polyglot';
 
@@ -152,7 +152,8 @@ function decisionsOf(code: string, ext: string): string[][] {
 export function digestStructure(path: string, content: string, cleaned: string): StructureDigest {
   const ext = extname(path);
   if (GENERATED.test(content.slice(0, 500))) return { clusters: [], decisions: [] };
-  const code = stripCommentsOnly(content, ext);
+  // A template is prose: an apostrophe in it would open a string and hide the comments after it.
+  const code = SFC_EXTENSIONS.has(ext) ? stripCommentsOnly(extractScriptContent(content, ext), '.ts') : stripCommentsOnly(content, ext);
   const large = content.split('\n').length >= LARGE_MIXED_LINES;
   return { clusters: large ? clustersOf(code, cleaned, ext) : [], decisions: decisionsOf(code, ext) };
 }

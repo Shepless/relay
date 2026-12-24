@@ -20,13 +20,16 @@ export function functionName(line: string): string | null {
 
 export const indentOf = (line: string): number => line.length - line.trimStart().length;
 
+/** A line at the header's own indent that still belongs to it: `)`, `{`, or the end of an object parameter (`}: {`, `}) {`). */
+const CONTINUES_HEADER = /^\s*(?:[){]|\}\s*[):].*(?:\{|=>)\s*$)/;
+
 /** A body runs while lines stay indented past its header; a wrapped signature or opening brace does not end it. */
 function bodyEnd(lines: readonly string[], start: number): number {
   const indent = indentOf(lines[start] ?? '');
   let end = start + 1;
   for (; end < lines.length; end += 1) {
     const line = lines[end] ?? '';
-    if (line.trim() && indentOf(line) <= indent && !/^\s*[){]/.test(line)) break;
+    if (line.trim() && indentOf(line) <= indent && !CONTINUES_HEADER.test(line)) break;
   }
   return end;
 }
@@ -86,8 +89,11 @@ function* topLevel(code: string, from: number): Generator<{ readonly at: number;
 
 /** Where the named function's own body begins, past its parameters and return type; null without one. */
 function bodyStart(code: string, name: string): number | null {
-  const from = code.indexOf(name) + name.length;
-  const arrow = isAssigned(code.slice(from, from + 200));
+  // In `const Row = memo(function Row() {`, the function is the second `Row`, not the variable.
+  const header = code.slice(0, (code.indexOf('\n') + 1) || code.length);
+  const declared = new RegExp(`\\bfunction\\b\\s*\\*?\\s*${name}\\b`).exec(header);
+  const from = declared ? declared.index + declared[0].length : code.indexOf(name) + name.length;
+  const arrow = !declared && isAssigned(code.slice(from, from + 200));
   for (const { at, closed } of topLevel(code, from)) {
     if (arrow && code.startsWith('=>', at)) return at + 2;
     if (!arrow && closed && code[at] === '{' && !isTypeBrace(code, closingBrace(code, at))) return at + 1;

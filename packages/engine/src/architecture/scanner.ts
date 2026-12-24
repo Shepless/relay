@@ -59,7 +59,7 @@ export interface ArchitectureScanSnapshot {
   readonly findings: readonly ArchitectureFinding[]; readonly changedFiles: number;
 }
 
-export const SCANNER_VERSION = 7;
+export const SCANNER_VERSION = 8;
 
 const DEFAULT_WINDOW_DAYS = 30;
 const DEFAULT_MAX_FILES = 25_000;
