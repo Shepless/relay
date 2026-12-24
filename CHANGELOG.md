@@ -378,5 +378,3 @@ First Relay release.
   final message, changed files and status.
 - Agent picker lists your agents; model picker with a Provider → Model → Version chooser.
 - Works without Copilot (Relay provides its own chat model); no telemetry.
-
-Earlier history (from the extensions Relay grew from) is in the git log.
