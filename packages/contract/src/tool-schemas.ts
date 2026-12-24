@@ -247,7 +247,7 @@ const SLICE_DESCRIPTION = [
 const BATCH_SLICE = obj({ title: text('The slice\'s title.'), plan: text('The plan, in Markdown.') }, {
   key: text('A name unique in the batch, for other slices\' deps to refer to this one.'), kind: choice(SLICE_KINDS, 'What kind of change the slice is.'),
   workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
-  deps: texts('Keys of other slices in the batch, or ids of existing slices, that must be merged before this one is built.'),
+  deps: texts('Keys of other slices in the batch, or ids of existing slices, that must be merged before this one is built: only where this one needs their merged code or edits the same files.'),
 });
 
 const ACTION_SETS = {
@@ -316,7 +316,8 @@ const ACTION_SETS = {
     actions: {
       save: { does: 'Add a slice, or change a planned one.', needs: ['title', 'plan'], takes: ['sliceId', 'kind', 'milestoneId', 'workflowSlug', 'deps'] },
       remove: { does: 'Ask the owner to remove a planned slice never run.', needs: ['sliceId'] },
-      save_batch: { does: 'Add 1 to 25 planned slices to a milestone in one atomic write: all are saved or none. A slice\'s deps may name another slice of the batch by its key, or an existing slice id.', needs: ['milestoneId', 'slices'] },
+      save_batch: { does: 'Add 1 to 25 planned slices to a milestone in one atomic write: all are saved or none. A slice\'s deps may name another slice of the batch by its key, or an existing slice id. '
+        + 'Plan a contract-first diamond (A → {B, C} → D) so slices build in parallel: name the files each edits, and never chain them by list order. Answers each slice\'s wave and the batch\'s parallelism.', needs: ['milestoneId', 'slices'] },
       move: { does: 'Move a planned slice to another milestone.', needs: ['sliceId', 'milestoneId'], takes: ['afterSliceId'] },
       attach: { does: `Attach to a slice ${ATTACHED}; its own note wins over its milestone's.`, needs: ['sliceId', 'path'], takes: ['note'] },
       detach: { ...DETACH, needs: ['sliceId', 'path'] },
@@ -332,7 +333,7 @@ const ACTION_SETS = {
       note: str('The note sent with a gate\'s answer ("approve", or "request_changes", which needs it: it goes to the slice\'s repair step as feedback), or with "switch" on one slice held for a decision: it goes to its repair step as feedback.'),
     },
     actions: {
-      build: { does: 'Start building a slice (sliceId) or a milestone\'s ready slices (milestoneId); with neither, whenReady: true queues every ready slice.', takes: ['sliceId', 'milestoneId', 'whenReady'] },
+      build: { does: 'Start building a slice (sliceId), or a milestone (milestoneId: queues all its unheld planned slices, each starting once its deps are merged); with neither, whenReady: true queues only the project\'s ready slices.', takes: ['sliceId', 'milestoneId', 'whenReady'] },
       retry: { does: 'Try a failed slice or milestone again: exactly one of sliceId or milestoneId.', takes: ['sliceId', 'milestoneId'] },
       put_back: { does: 'Put a slice being built back to Planned.', needs: ['sliceId', 'reason'] },
       stop: { does: 'Stop a slice being built, or take a queued one out of the queue.', needs: ['sliceId'] },

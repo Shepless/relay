@@ -412,7 +412,7 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   const shownOf = async (args: Record<string, unknown>) => (await asLead(engine, 'roadmap', { action: 'status', ...args })).milestones as Shown[];
   const none = { planned: 0, queued: 0, active: 0, completed: 0, released: 0 };
   const [compact, empty] = await shownOf({});
-  expect(compact).toEqual({ milestoneId: views.milestoneId, code: 'M8', title: 'Views', status: 'scoped', counts: { ...none, planned: 3 }, attachmentCount: 0, slices: [
+  expect(compact).toEqual({ milestoneId: views.milestoneId, code: 'M8', title: 'Views', status: 'scoped', counts: { ...none, planned: 3 }, attachmentCount: 0, parallelism: { waves: 2, maxParallel: 2, isSerialChain: false }, slices: [
     { sliceId: a, title: 'A', state: 'planned', currentStep: null, hold: null, deps: [] },
     { sliceId: b, title: 'B', state: 'planned', currentStep: null, hold: null, deps: [a] },
     { sliceId: c, title: 'C', state: 'planned', currentStep: null, hold: null, deps: [a] },
@@ -538,6 +538,28 @@ test('slice save_batch plans 1 to 25 slices atomically: keys name batch slices b
   expect(deps).toHaveLength(3);
   expect(rows()).toEqual([4, 3, 3, 3]);
   expect(engine.conn.prepare('SELECT title FROM slices WHERE milestone_id = ? ORDER BY position').all(OLD).map((row) => (row as { title: string }).title)).toEqual(['Existing', 'b', 'a', 'c']);
+});
+
+test('slice save_batch answers each wave and warns only on a serial chain of 5 or more; roadmap reads cover the milestone across batches', async () => {
+  const engine = await leadEngine(async () => undefined);
+  new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  type Saved = { slices: { sliceId: string; wave: number }[]; parallelism: Record<string, unknown> };
+  const chain = async (length: number, after: string[] = []) => await asLead(engine, 'slice', { action: 'save_batch', milestoneId: OLD,
+    slices: Array.from({ length }, (_, at) => ({ key: `k${at}`, title: `S${at}`, plan: PLAN, deps: at === 0 ? after : [`k${at - 1}`] })) }) as Saved;
+
+  const four = await chain(4);
+  expect(four.slices.map((slice) => slice.wave)).toEqual([1, 2, 3, 4]);
+  expect(four.parallelism).toEqual({ scope: 'batch', sliceCount: 4, waves: 4, maxParallel: 1, isSerialChain: true });
+  // A dep on an earlier batch's slice does not shift this batch's waves, but does extend the milestone's.
+  const five = await chain(5, [four.slices[3]!.sliceId]);
+  expect(five.slices.map((slice) => slice.wave)).toEqual([1, 2, 3, 4, 5]);
+  expect(five.parallelism).toEqual({ scope: 'batch', sliceCount: 5, waves: 5, maxParallel: 1, isSerialChain: true, warning: expect.stringContaining('side by side') });
+
+  const whole = { waves: 9, maxParallel: 1, isSerialChain: true };
+  expect(await asLead(engine, 'roadmap', { action: 'milestone', milestoneId: OLD })).toMatchObject({ parallelism: whole });
+  for (const verbose of [false, true]) {
+    expect(await asLead(engine, 'roadmap', { action: 'status', verbose })).toMatchObject({ milestones: [{ parallelism: whole }] });
+  }
 });
 
 test('slice save_batch in a Lead turn posts every created slice on the turn\'s roadmap card, and a refused batch posts none', async () => {

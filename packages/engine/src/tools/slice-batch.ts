@@ -1,6 +1,6 @@
 // The slice writes `slice` `save` and `save_batch` share: one set of statements, the parts of a slice written from them, and the batch's
 // validation (unique keys, valid plans, deps that name a slice of the batch or the project, no cycle) before one atomic write.
-import { isId, readPlan, SLICE_BATCH_MAX, SLICE_KINDS, validatePlan } from '@relay-v3/contract';
+import { computeSliceWaves, isId, readPlan, SLICE_BATCH_MAX, SLICE_KINDS, validatePlan } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { workflowSlugOf, type Args } from './pipeline-tools';
@@ -50,7 +50,10 @@ interface BatchItem {
 /** What a saved batch wrote: each slice in the order given. */
 interface BatchSaved {
   readonly milestoneId: string;
-  readonly slices: readonly { readonly key?: string; readonly sliceId: string; readonly title: string; readonly slug: string; readonly checks: number; readonly tasks: number }[];
+  readonly slices: readonly { readonly key?: string; readonly sliceId: string; readonly title: string; readonly slug: string; readonly checks: number; readonly tasks: number; readonly wave: number }[];
+  readonly parallelism: {
+    readonly scope: 'batch'; readonly sliceCount: number; readonly waves: number; readonly maxParallel: number; readonly isSerialChain: boolean; readonly warning?: string;
+  };
 }
 
 /** A batch entry's `kind`: absent (null) or one of SLICE_KINDS. */
@@ -86,20 +89,23 @@ function itemOf(raw: unknown, at: number, sent: Parameters<typeof workflowSlugOf
   return { key, title, plan, kind, workflow: workflowSlugOf(args, sent), deps, checks: valid.checks, tasks: valid.tasks };
 }
 
-/** Throws when the batch's local deps (`edges`: slice index to the indexes it waits on) hold a cycle, by Kahn's topological sort. */
-function assertAcyclic(edges: readonly (readonly number[])[], items: readonly BatchItem[]): void {
-  const waiting = edges.map((on) => on.length);
-  const dependents = edges.map(() => [] as number[]);
-  edges.forEach((on, slice) => on.forEach((target) => dependents[target]?.push(slice)));
-  const ready = waiting.flatMap((n, slice) => (n === 0 ? [slice] : []));
-  let ordered = 0;
-  for (let next = ready.pop(); next !== undefined; next = ready.pop()) {
-    ordered += 1;
-    for (const slice of dependents[next] ?? []) if ((waiting[slice] = (waiting[slice] ?? 0) - 1) === 0) ready.push(slice);
-  }
-  if (ordered === items.length) return;
-  const stuck = items.flatMap((item, slice) => ((waiting[slice] ?? 0) > 0 ? [item.key ?? `#${slice + 1}`] : []));
+/** Shorter batch chains are ordinary planning and are not warned about. */
+const SERIAL_WARNING_MIN = 5;
+const SERIAL_WARNING = 'Every slice of this batch waits on the one before it, so none can be built side by side. Keep only the deps that need merged code '
+  + 'or touch the same files; a shared contract first lets the rest run in parallel.';
+
+/** The waves of the batch's local deps (`edges`: slice index to the indexes it waits on); throws when they hold a cycle. */
+function batchWaves(edges: readonly (readonly number[])[], items: readonly BatchItem[]) {
+  const found = computeSliceWaves(edges.map((deps, id) => ({ id, deps })));
+  if (found.unresolvedIds.length === 0) return found;
+  const stuck = found.unresolvedIds.map((at) => items[at]?.key ?? `#${at + 1}`);
   throw new Error(`The batch is not saved: its deps make a cycle among ${stuck.join(', ')}`);
+}
+
+/** How much of the batch can be built side by side: advice only, never a reason to refuse it. Deps on slices outside the batch do not count. */
+function parallelismOf({ sliceCount, waves, maxParallel, isSerialChain }: ReturnType<typeof batchWaves>): BatchSaved['parallelism'] {
+  const warned = sliceCount >= SERIAL_WARNING_MIN && waves === sliceCount;
+  return { scope: 'batch', sliceCount, waves, maxParallel, isSerialChain, ...(warned ? { warning: SERIAL_WARNING } : {}) };
 }
 
 /**
@@ -122,7 +128,7 @@ export function saveSliceBatch(conn: SqlConnection, args: Args, sent: Parameters
   const badId = external.filter((dep) => !isId('slice', dep));
   if (badId.length > 0) throw new Error(`The batch is not saved: deps name no key of the batch and are no slice id: ${badId.join(', ')}`);
   const edges = items.map(({ deps }) => deps.flatMap((dep) => index.get(dep) ?? []));
-  assertAcyclic(edges, items);
+  const found = batchWaves(edges, items);
 
   return conn.transaction(() => {
     if (!conn.prepare(MILESTONE_EXISTS).get(milestoneId)) throw new Error(`No milestone ${milestoneId}`);
@@ -136,7 +142,7 @@ export function saveSliceBatch(conn: SqlConnection, args: Args, sent: Parameters
       saveSliceParts(conn, 'acceptance_checks', sliceId, checkItems, SLICE_WRITE_SQL.dropChecks, SLICE_WRITE_SQL.keepChecks);
       saveSliceParts(conn, 'slice_checklist', sliceId, tasks, SLICE_WRITE_SQL.dropTasks, SLICE_WRITE_SQL.addTasks);
       conn.changed('slices', sliceId);
-      return { ...(item.key === undefined ? {} : { key: item.key }), sliceId, title: item.title, slug, checks: item.checks, tasks: item.tasks };
+      return { ...(item.key === undefined ? {} : { key: item.key }), sliceId, title: item.title, slug, checks: item.checks, tasks: item.tasks, wave: found.wavesById.get(at) as number };
     });
     // Second pass: every slice of the batch exists, so a dep may point forward or back.
     items.forEach(({ deps }, at) => {
@@ -145,6 +151,6 @@ export function saveSliceBatch(conn: SqlConnection, args: Args, sent: Parameters
       saveSliceParts(conn, 'slice_dependencies', ids[at] as string, resolved, SLICE_WRITE_SQL.addDeps);
     });
     conn.changed('milestones', milestoneId);
-    return { milestoneId, slices: saved };
+    return { milestoneId, slices: saved, parallelism: parallelismOf(found) };
   });
 }

@@ -2,7 +2,7 @@
 // put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { isId, LIFECYCLE_STATES, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { computeSliceWaves, isId, LIFECYCLE_STATES, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -399,6 +399,12 @@ function stepStarts(conn: SqlConnection): Map<string, number> {
 type MilestoneView = RpcOutput<'roadmap.get'>['milestones'][number];
 type SliceView = MilestoneView['slices'][number];
 
+/** How much of a milestone's whole slice graph can be built side by side, whatever a read then filters out. */
+function milestoneParallelism({ slices }: MilestoneView) {
+  const { waves, maxParallel, isSerialChain } = computeSliceWaves(slices.map(({ sliceId, deps }) => ({ id: sliceId, deps })));
+  return { waves, maxParallel, isSerialChain };
+}
+
 /** The compact plan: each milestone's slice counts over all its slices, and its slices kept by `kept` (unless the read was `narrowed`, only unfinished or held
  * ones) without outcome or plan; an active slice with an open step carries how long that step has run. */
 function compactMilestones(shown: readonly MilestoneView[], kept: (slice: SliceView) => boolean, narrowed: boolean, conn: SqlConnection, at: number) {
@@ -414,7 +420,7 @@ function compactMilestones(shown: readonly MilestoneView[], kept: (slice: SliceV
         return { sliceId, title, state, currentStep, hold, deps, ...(began === undefined ? {} : { stepElapsedMs: Math.max(0, at - began) }) };
       });
     return {
-      milestoneId: each.milestoneId, code: each.code, title: each.title, status: each.status, counts, attachmentCount: each.attachments?.length ?? 0,
+      milestoneId: each.milestoneId, code: each.code, title: each.title, status: each.status, counts, attachmentCount: each.attachments?.length ?? 0, parallelism: milestoneParallelism(each),
       ...(each.archivedAt === undefined ? {} : { archivedAt: each.archivedAt }),
       ...(narrowed || slices.length > 0 ? { slices } : {}),
     };
@@ -471,7 +477,8 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         const shown = found.filter((each) => only !== undefined || args.includeShipped === true || each.archivedAt != null || each.status !== 'shipped');
         const kept = (slice: SliceView): boolean => state === undefined || slice.state === state;
         if (args.verbose === true) {
-          return { milestones: shown.map((each) => (state === undefined ? each : { ...each, slices: each.slices.filter(kept) })).filter((each) => state === undefined || each.slices.length > 0) };
+          const full = shown.map((each) => ({ ...each, parallelism: milestoneParallelism(each), ...(state === undefined ? {} : { slices: each.slices.filter(kept) }) }));
+          return { milestones: full.filter((each) => state === undefined || each.slices.length > 0) };
         }
         return { milestones: compactMilestones(shown.filter((each) => state === undefined || each.slices.some(kept)), kept, state !== undefined || only !== undefined, conn, now()) };
       },
@@ -487,7 +494,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         const { milestoneId } = input('roadmap.item', { target: 'milestone', milestoneId: args.milestoneId }) as { milestoneId: string };
         const found = roadmapMilestone(conn, milestoneId);
         if (!found) throw new Error(`No milestone ${milestoneId}`);
-        return { ...found, decisions: conn.prepare(DECISIONS).all(milestoneId) };
+        return { ...found, parallelism: milestoneParallelism(found), decisions: conn.prepare(DECISIONS).all(milestoneId) };
       },
     },
     milestone: {
@@ -550,7 +557,8 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         for (const { sliceId, title, slug } of saved.slices) {
           changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId: saved.milestoneId, title, op: 'created', workflowSlug: slug });
         }
-        return { milestoneId: saved.milestoneId, slices: saved.slices.map(({ key, sliceId, checks, tasks }) => ({ ...(key === undefined ? {} : { key }), sliceId, checks, tasks })) };
+        const slices = saved.slices.map(({ key, sliceId, checks, tasks, wave }) => ({ ...(key === undefined ? {} : { key }), sliceId, checks, tasks, wave }));
+        return { milestoneId: saved.milestoneId, slices, parallelism: saved.parallelism };
       },
     },
   };

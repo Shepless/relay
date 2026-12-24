@@ -236,7 +236,8 @@ const RELAY_WORDS = 'In Relay, "roadmap", "slices", "workflows" and "subscriptio
 
 const CHAT_DETAIL = [
   'Planning: `milestone` frames a milestone and records what is decided; `slice` writes a slice\'s plan (outcome, acceptance checks, tasks, '
-    + 'dependencies). Building: `slice_run` builds a planned slice, retries a failed one or puts one back. Run the project check with `tests_run`; '
+    + 'dependencies); larger work is one `slice` save_batch with contract-first diamond deps (A → {B, C} → D), never chained by list order. '
+    + 'Building: `slice_run` builds a planned slice, retries a failed one or puts one back. Run the project check with `tests_run`; '
     + 'look at the running product with `preview_read`, and start, stop or restart it with `preview`.',
   'Show the owner a file, or keep longer findings as a report or a design, with `artifact`. '
     + '`files_read` lists the project\'s files and reads Living Docs (plain Markdown house knowledge), which `files` writes; '
@@ -252,7 +253,7 @@ const CHAT_DETAIL = [
 const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   lead: [
     `Relay tools for Lead. ${RELAY_WORDS} Read the roadmap with \`roadmap\`; subscriptions and workflows with \`ai_tools\`. `
-      + 'Ask the owner with `ask_user`. Never edit project files yourself: a change is a slice (`slice` save, then `slice_run` build).',
+      + 'Ask the owner with `ask_user`. Never edit project files yourself: for one small change, save a slice (`slice`), then build it (`slice_run`).',
     'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Have the owner run any other '
       + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects the steps of slices, playbooks, A/B tests and releases.',
     ...CHAT_DETAIL,
@@ -261,7 +262,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   ].join('\n\n'),
   chat: [
     `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `
-      + 'Never edit project files yourself: a change is a slice (`slice` save, then `slice_run` build).',
+      + 'Never edit project files yourself: for one small change, save a slice (`slice`), then build it (`slice_run`).',
     ...CHAT_DETAIL,
   ].join('\n\n'),
   worker: [

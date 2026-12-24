@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, engineToServer, mcpInstructions, LEAD_PARITY_EXCEPTIONS, roleSchema, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type JsonSchema, type ToolSession } from './index';
-import { actionSchema, actionsOf } from './tool-schemas';
+import { actionSchema, actionsOf, TOOL_SCHEMAS } from './tool-schemas';
 
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
@@ -335,4 +335,11 @@ test('each role\'s MCP instructions fit 4,096 chars, open with a standalone firs
   expect(mcpInstructions({ role: 'lead' }).slice(0, 512)).toMatch(/`roadmap`[^]*`ai_tools`[^]*`ask_user`[^]*`slice`[^]*`slice_run`/);
   expect(mcpInstructions({ role: 'worker' }).slice(0, 512)).toMatch(/`task_done`[^]*`verdict`[^]*`ask_user`[^]*`artifact`/);
   expect(ALWAYS_LOAD_META).toEqual({ 'antigravity/alwaysLoad': true, 'anthropic/alwaysLoad': true });
+});
+
+test('the planning guidance asks for parallel diamond deps and says what a milestone build queues', () => {
+  for (const role of ['lead', 'chat'] as const) expect(mcpInstructions({ role }), role).toMatch(/for one small change[^]*save_batch[^]*A → \{B, C\} → D/);
+  const described = (name: 'slice' | 'slice_run') => JSON.stringify(TOOL_SCHEMAS[name]);
+  expect(described('slice')).toMatch(/A → \{B, C\} → D[^"]*never chain them by list order/);
+  expect(described('slice_run')).toMatch(/queues all its unheld planned slices[^"]*only the project's ready slices/);
 });
