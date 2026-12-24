@@ -1,5 +1,8 @@
 // The scheduling and reporting rules of `npm run check` (see check.mjs), kept free of processes so they are testable.
 import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { checkScope, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
@@ -9,8 +12,6 @@ const TEST_FILE = /\.test\.tsx?$/;
  * ~16 s against ~13 s at 8 or 14, so 4 leaves the slots to the gates beside it (measurements in the slice's leaf-parity report).
  */
 const LEAF_WORKERS = 4;
-// `vitest related` exits 0 when nothing relates to the files, which would be a green run that tested nothing.
-const NO_TESTS = /No test files found/;
 const GUARD = /^packages\/[a-z]+\/src\/[\w./-]+\.test\.tsx?$/;
 
 /**
@@ -102,11 +103,37 @@ export function checkPhases(argv, workers, nodeTestWidth) {
   return [fast, slow];
 }
 
-/** `run` that reruns a gate's `widen` gate when it selected no tests at all, so a leaf run is never green on nothing. */
+/** True unless Vitest's JSON report at `file` counts some tests: a missing or unreadable report proves nothing ran. */
+function ranNoTests(file) {
+  try {
+    const { numTotalTestSuites, numTotalTests } = JSON.parse(readFileSync(file, 'utf8'));
+    return !(numTotalTestSuites > 0 && numTotalTests > 0);
+  } catch {
+    return true;
+  }
+}
+
+/** Runs a Vitest gate with a JSON report beside its printed one, and says whether it selected no tests. */
+async function runCounted(run, gate) {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-related-'));
+  const report = join(dir, 'report.json');
+  try {
+    const result = await run({ ...gate, args: [...gate.args, '--reporter=default', '--reporter=json', `--outputFile=${report}`] });
+    return { result, empty: ranNoTests(report) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * `run` that reruns a gate's `widen` gate when it selected no tests at all, so a leaf run is never green on nothing:
+ * `vitest related` exits 0 when nothing relates to the files.
+ */
 export function widenOnEmpty(run) {
   return async (gate) => {
-    const result = await run(gate);
-    if (!gate.widen || !NO_TESTS.test(result.output)) return result;
+    if (!gate.widen) return run(gate);
+    const { result, empty } = await runCounted(run, gate);
+    if (!empty) return result;
     const wide = await run(gate.widen);
     return { ...wide, detail: `(no related tests, widened to the package) ${wide.detail ?? ''}` };
   };

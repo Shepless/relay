@@ -1,5 +1,7 @@
 // node --test relay-v3/scripts/: `npm run check` skips the slow phase after a failed fast gate, and prints failures last.
 import assert from 'node:assert/strict';
+import { existsSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { test } from 'node:test';
 import { cacheIsStale, checkPhases, finalReport, gateLine, importGraphKey, parseScope, runPhases, scopeLine, toolchainKey, widenOnEmpty, withChangedScope } from './check-run.mjs';
 
@@ -144,31 +146,38 @@ test('a bad leaf list never narrows: it falls back to the package gates', () => 
   assert.deepEqual(checkPhases([scope({ packages: ['web', 'server'], guards: [], leaf: [WEB('a.ts')] })], 3, 2)[1].map((item) => item.script), ['test', 'check:fitness']);
 });
 
-// Verbatim tail of `vitest related --run packages/web/src/main.tsx` (Vitest 3.2.7), which no test imports: exit 0.
-const VITEST_NO_RELATED = `
- RUN  v3.2.7 /repo
+// Counts of the `--reporter=json` reports of `vitest related` (Vitest 3.2.7) for a file no test imports (exit 0).
+const NO_RELATED_REPORT = '{"numTotalTestSuites":0,"numPassedTestSuites":0,"numFailedTestSuites":0,"numPendingTestSuites":0,"numTotalTests":0,"success":true,"testResults":[]}';
+const SOME_REPORT = '{"numTotalTestSuites":2,"numTotalTests":4,"success":true}';
 
-No test files found, exiting with code 0
-
-include: packages/*/src/**/*.test.{ts,tsx}
-`;
-
-test('related tests that select no test file widen to the package, even when vitest exits 0', async () => {
+test('related tests that select no tests by the JSON report widen to the package; a missing or unreadable one widens too', async () => {
   const gate = checkPhases([leafScope([WEB('main.tsx')])], 3, 2)[0].find((item) => item.script === 'test:related');
-  assert.deepEqual(gate.args, ['--maxWorkers=3', '--minWorkers=1', WEB('main.tsx')]);
-  const ran = [];
-  const run = async (item) => {
-    ran.push(item.script);
-    return item.script === 'test:related'
-      ? { script: item.script, ok: true, seconds: '4.7', output: VITEST_NO_RELATED }
-      : { script: item.script, ok: true, seconds: '9.0', output: 'ran the package\n' };
+  const related = async (report, ok = true) => {
+    const ran = [];
+    let file;
+    const run = async (item) => {
+      ran.push(item.script);
+      if (item.script !== 'test:related') return { script: item.script, ok: true, seconds: '9.0', output: 'ran the package\n' };
+      assert.deepEqual(item.args.slice(0, -1), [...gate.args, '--reporter=default', '--reporter=json']);
+      file = item.args.at(-1).replace('--outputFile=', '');
+      if (report !== null) writeFileSync(file, report);
+      // the wording never decides: it says the opposite of the counts
+      return { script: item.script, ok, seconds: '4.7', output: report === SOME_REPORT ? 'No test files found' : 'nothing matched' };
+    };
+    const result = await widenOnEmpty(run)(gate);
+    assert.ok(!existsSync(dirname(file)), 'the report folder is removed');
+    return { ran, result };
   };
-  const result = await widenOnEmpty(run)(gate);
-  assert.deepEqual(ran, ['test:related', 'test']);
-  assert.ok(result.detail.includes('widened') && result.output.includes('ran the package'));
+  for (const report of [NO_RELATED_REPORT, '{"numTotalTestSuites":1,"numTotalTests":0}', null, 'not json', '{}']) {
+    const { ran, result } = await related(report);
+    assert.deepEqual(ran, ['test:related', 'test'], String(report));
+    assert.ok(result.detail.includes('widened') && result.output.includes('ran the package'));
+  }
+  for (const ok of [true, false]) {
+    const { ran, result } = await related(SOME_REPORT, ok);
+    assert.deepEqual([ran, result.ok], [['test:related'], ok]);
+  }
   assert.deepEqual(gate.widen.args, ['--maxWorkers=3', '--minWorkers=1', 'packages/web']);
-  const found = await widenOnEmpty(async (item) => ({ script: item.script, ok: true, seconds: '1', output: '4 passed' }))(gate);
-  assert.equal(found.output, '4 passed');
 });
 
 const NUL = (...paths) => paths.join('\0');

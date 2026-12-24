@@ -49,12 +49,39 @@ BASE="https://github.com/$REPO/releases/download/v$VERSION"
 mkdir -p "$HOME_DIR/versions" "$HOME_DIR/bin"
 TARGET="$HOME_DIR/versions/$VERSION"
 
+# `update.lock` is the self-updater's lock (cli/self-update.ts): created exclusively (noclobber is O_EXCL, as its `wx`), holding
+# the owner's pid, and stale once that pid is gone. flock or a lock directory would not exclude it.
+LOCK="$HOME_DIR/update.lock"
+STAGING=""
+LOCKED=0
+cleanup() {
+  [ -z "$STAGING" ] || rm -rf "$STAGING"
+  [ "$LOCKED" = 0 ] || rm -f "$LOCK"
+  LOCKED=0
+}
+# A signal must end the run, not just clean up: carrying on would mutate versions/ without the lock.
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+take_lock() { (set -C; printf '%s' "$$" > "$LOCK") 2>/dev/null; }
+if ! take_lock; then
+  HOLDER="$(cat "$LOCK" 2>/dev/null)" || HOLDER=""
+  case "$HOLDER" in
+    ''|*[!0-9]*) ;;
+    *) if kill -0 "$HOLDER" 2>/dev/null; then die "another Relay install or update is already running (pid $HOLDER)."; fi ;;
+  esac
+  rm -f "$LOCK" # its owner is gone: a stale lock
+  take_lock || die "could not take the update lock at $LOCK."
+fi
+LOCKED=1
+
 # A running Relay executes from the active version's directory, so a complete one is kept rather than replaced under it.
 if [ "$HOME_DIR/current" -ef "$TARGET" ] && [ -f "$TARGET/dist/relay-cli.mjs" ] && [ -f "$TARGET/dist/relay-server.mjs" ]; then
   echo "Relay v$VERSION is already the active version; keeping its files."
 else
   STAGING="$(mktemp -d "$HOME_DIR/versions/.staging-$VERSION-XXXXXX")"
-  trap 'rm -rf "$STAGING"' EXIT INT TERM
 
   echo "Downloading Relay v$VERSION..."
   curl -fsSL -o "$STAGING/$TARBALL" "$BASE/$TARBALL" || die "download of $TARBALL failed."
@@ -77,6 +104,8 @@ fi
 ln -sfn "$TARGET" "$HOME_DIR/current.next"
 node -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])' "$HOME_DIR/current.next" "$HOME_DIR/current"
 ln -sfn "$HOME_DIR/current/dist/relay-cli.mjs" "$HOME_DIR/bin/relay"
+# Released here, not at exit: the service install starts Relay, which would see the lock as an update still running.
+cleanup
 
 echo "Installed Relay v$VERSION to $HOME_DIR. Add $HOME_DIR/bin to your PATH to run \`relay\`."
 if [ "$INSTALL_SERVICE" = 1 ]; then

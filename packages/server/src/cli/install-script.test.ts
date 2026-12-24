@@ -89,6 +89,26 @@ test('install.sh keeps the active version directory in place when re-run for tha
   expect(again.relayCalls).toBe('service install\n');
 });
 
+test('install.sh takes the self-updater\'s update.lock: a live holder blocks it, a dead one does not, and it is released', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const lock = join(dir, 'home', 'update.lock');
+  mkdirSync(join(dir, 'home'));
+  writeFileSync(lock, String(process.pid));
+  const blocked = install('22.20.0', [], dir);
+  expect(blocked.status).toBe(1);
+  expect(blocked.stderr).toContain(`already running (pid ${process.pid})`);
+  expect(existsSync(join(dir, 'home', 'versions', '1.2.3'))).toBe(false);
+  expect(readFileSync(lock, 'utf8')).toBe(String(process.pid));
+  writeFileSync(lock, String(spawnSync('true').pid));
+  expect(install('22.20.0', [], dir).status).toBe(0);
+  expect(existsSync(lock)).toBe(false);
+  // a run that fails while holding the lock releases it too
+  writeFileSync(join(dir, 'curl'), '#!/bin/sh\nexit 22\n');
+  const failed = spawnSync('sh', [INSTALL_SH], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '2.0.0' } });
+  expect(failed.stderr).toContain('download of relay-v2.0.0.tar.gz failed');
+  expect(existsSync(lock)).toBe(false);
+});
+
 test('install.sh exits non-zero when the service install fails', () => {
   const run = install('22.20.0', [], undefined, 3);
   expect(run.status).toBe(1);
