@@ -27,7 +27,7 @@ export interface CoordinatorOptions {
   readonly conn: SqlConnection;
   readonly steps: StepAdapters;
   readonly mergeQueue: Pick<MergeQueue, 'on' | 'resume'>;
-  readonly worktrees: Pick<Worktrees, 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf'>;
+  readonly worktrees: Pick<Worktrees, 'project' | 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf'>;
   readonly release: ReleaseAdapters;
   /** What landing a milestone's own branch needs (its worktrees, git and a retest); without it `release.landMilestone` is refused. */
   readonly milestoneLanding?: Parameters<typeof landMilestoneBranch>[0];
@@ -69,7 +69,7 @@ function restartMove(from: string | null, plan: RestartPlan | null): { event: st
     : { event: 'owner_feedback', step, data: { restartAt: step, from, reason, note } };
 }
 type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve'
-  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.landMilestone'>;
+  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.setVersion' | 'release.landMilestone'>;
 
 /** The `release.decide` decisions that carry the owner's choice of companion images. */
 const OVERRIDES_IMAGES: ReadonlySet<string> = new Set(['go', 'set_images']);
@@ -216,7 +216,7 @@ export class PipelineCoordinator {
     // Read at each failure, so a replan runs on the host's workflows as last pushed (they arrive after the engine starts).
     this.runner = new WorkflowRunner({ conn, adapters: options.steps, now: this.now, get replanStep() { return replanStepOf(options.snapshots()); } });
     this.releases = new Releases({
-      conn, adapters: options.release, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
+      conn, adapters: options.release, repoDir: () => options.worktrees.project.repoDir, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
       ...(options.blobs ? { blobs: options.blobs } : {}), ...(options.onMail ? { onMail: options.onMail } : {}),
       ...(options.onReleased ? { onReleased: options.onReleased } : {}),
       onStateChange: (release, state, at) => options.onNotify?.(releaseStateEvent(release, state === 'held', at)),
@@ -264,13 +264,16 @@ export class PipelineCoordinator {
         return DONE;
       },
       'release.decide': async (input) => (await this.decideRelease(input), DONE),
-      'release.cut': ({ title }) => {
-        const releaseId = this.releases.cutTrain(title ?? 'Release');
+      'release.cut': async ({ title, version }) => {
+        // Checked before cutting, so a refused version leaves no release behind.
+        const chosen = version === undefined ? undefined : await this.releases.freeVersion(version);
+        const releaseId = this.releases.cutTrain(title ?? 'Release', chosen);
         if (releaseId === null) throw new Error('No completed slice is ready to release, or a release is already open');
         this.prepareRelease(releaseId);
-        return Promise.resolve({ releaseId });
+        return { releaseId };
       },
       'release.editNotes': ({ releaseId, notes }) => (this.releases.editNotes(releaseId, notes), Promise.resolve(DONE)),
+      'release.setVersion': async ({ releaseId, version }) => (await this.releases.setVersion(releaseId, version), DONE),
       'release.landMilestone': ({ milestoneId, mode }) => {
         if (!options.milestoneLanding) return Promise.reject(new Error('This engine cannot land milestone branches'));
         // close() has already awaited `landings`; a landing started now would run past shutdown.

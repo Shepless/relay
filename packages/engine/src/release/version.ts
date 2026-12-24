@@ -20,16 +20,22 @@ export interface VersionInputs {
   readonly feature: boolean;
 }
 
+/** The highest semver among the tags and shipped releases, or null with none. */
+function highestVersion({ tags, released }: Pick<VersionInputs, 'tags' | 'released'>): Semver | null {
+  let highest: Semver | null = null;
+  for (const version of [...tags, ...released]) {
+    const parsed = version === null ? null : parseSemver(version);
+    if (parsed && (highest === null || compareSemver(parsed, highest) > 0)) highest = parsed;
+  }
+  return highest;
+}
+
 /**
  * The next version: `package.json`'s when it is strictly higher than every tag and shipped release (a stale, lower one
  * is ignored); else the highest of those raised by one (minor for a feature, patch otherwise); with none at all, v0.1.0.
  */
 export function computeNextVersion(inputs: VersionInputs): string {
-  let highest: Semver | null = null;
-  for (const version of [...inputs.tags, ...inputs.released]) {
-    const parsed = version === null ? null : parseSemver(version);
-    if (parsed && (highest === null || compareSemver(parsed, highest) > 0)) highest = parsed;
-  }
+  const highest = highestVersion(inputs);
   const declared = inputs.packageVersion ? parseSemver(inputs.packageVersion) : null;
   if (declared && compareSemver(declared, highest ?? [0, 0, 0]) > 0) return formatSemver(declared);
   if (highest === null) return 'v0.1.0';
@@ -73,15 +79,20 @@ const TRAIN_SHIPS_FEATURE = `SELECT EXISTS (SELECT 1 FROM slices AS s JOIN miles
   WHERE s.state = 'completed' AND s.slice_kind = 'feature' AND coalesce(m.code, '') <> 'side-requests' AND m.id <> 'side-requests'
     AND ((?1 IS NULL AND s.release_id IS NULL AND ${readySlice('s')}) OR s.release_id = ?1)) AS feature`;
 
-async function versionInputs(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, signal?: AbortSignal): Promise<Omit<VersionInputs, 'feature'>> {
+/** What the repository and the shipped releases say of versions so far: read once and shared by the functions below. */
+export async function versionInputs(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, signal?: AbortSignal): Promise<Omit<VersionInputs, 'feature'>> {
   const released = (conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version);
   return { tags: await tagNames(repoDir, signal), released, packageVersion: packageVersion(repoDir) };
 }
 
+/** The latest tagged or shipped version, `v0.0.0` with none: what the owner's patch, minor or major choice raises. */
+export const latestVersion = (inputs: Pick<VersionInputs, 'tags' | 'released'>): string => formatSemver(highestVersion(inputs) ?? [0, 0, 0]);
+
 /** The version the milestone's next release ships as. */
-export async function nextReleaseVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, milestoneId: string, signal?: AbortSignal): Promise<string> {
+export async function nextReleaseVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, milestoneId: string, signal?: AbortSignal,
+  known?: Omit<VersionInputs, 'feature'>): Promise<string> {
   const feature = (conn.prepare(SHIPS_FEATURE).get(milestoneId) as { feature: number } | undefined)?.feature === 1;
-  return computeNextVersion({ ...await versionInputs(conn, repoDir, signal), feature });
+  return computeNextVersion({ ...known ?? await versionInputs(conn, repoDir, signal), feature });
 }
 
 /** The versions a train can ship as: a patch or a minor bump, and which one its slices call for. */
@@ -92,8 +103,9 @@ interface TrainVersions {
 }
 
 /** The version choices for train `releaseId`, or for the slices ready now when null: minor when they ship a feature. */
-export async function suggestedTrainVersions(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string | null, signal?: AbortSignal): Promise<TrainVersions> {
-  const inputs = await versionInputs(conn, repoDir, signal);
+export async function suggestedTrainVersions(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string | null, signal?: AbortSignal,
+  known?: Omit<VersionInputs, 'feature'>): Promise<TrainVersions> {
+  const inputs = known ?? await versionInputs(conn, repoDir, signal);
   const feature = (conn.prepare(TRAIN_SHIPS_FEATURE).get(releaseId) as { feature: number }).feature === 1;
   return { patch: computeNextVersion({ ...inputs, feature: false }), minor: computeNextVersion({ ...inputs, feature: true }), suggested: feature ? 'minor' : 'patch' };
 }
@@ -140,4 +152,16 @@ export async function ensureVersionFree(conn: Pick<SqlConnection, 'prepare'>, re
     candidate = [candidate[0], candidate[1], candidate[2] + 1];
   }
   throw new Error(`No free version within ${MAX_BUMPS} patches of ${version}`);
+}
+
+/**
+ * The owner's choice of version as `vX.Y.Z`, for release `claim` (both fields empty before it is cut); throws when it is
+ * not semver, or a release or git tag already has it.
+ */
+export async function ownerVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, version: string, claim: VersionClaim): Promise<string> {
+  const parsed = parseSemver(version);
+  if (!parsed) throw new Error(`${version} is not a semver version (use X.Y.Z, e.g. 1.0.0)`);
+  const wanted = formatSemver(parsed);
+  if (await ensureVersionFree(conn, repoDir, wanted, claim) !== wanted) throw new Error(`Version ${wanted} is already taken by a release or git tag`);
+  return wanted;
 }

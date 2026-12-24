@@ -99,9 +99,11 @@ export const RELEASE_PROCEDURES = {
     done,
   ),
   /** Cuts a train: a release of every slice ready now, whichever its milestone. */
-  'release.cut': procedure(object({ title: optional(name) }), object({ releaseId: name })),
+  'release.cut': procedure(object({ title: optional(name), version: optional(name) }), object({ releaseId: name })),
   /** The owner's own release notes, kept over what later steps write. */
   'release.editNotes': procedure(object({ releaseId: name, notes: string() }), done),
+  /** The owner's choice of version (`1.0.0` or `v1.0.0`) for an open release not yet publishing; later steps keep it. Refused when another release or tag has it. */
+  'release.setVersion': procedure(object({ releaseId: name, version: name }), done),
   /** Lands a milestone's own branch on the target branch (directly, or as one combined pull request); `mode` defaults to the project's setting. */
   'release.landMilestone': procedure(
     object({ milestoneId, mode: optional(milestoneMergeMode) }),
@@ -121,6 +123,8 @@ export const RELEASE_PROCEDURES = {
           milestoneCode: nullable(name),
           milestoneTitle: string(),
           version: nullable(name),
+          /** The latest tagged or shipped version when the release was prepared (`v0.0.0` with none): what a patch, minor or major bump raises. */
+          baseVersion: optional(nullable(name)),
           state: releaseState,
           notes: string(),
           notYet: boolean(),

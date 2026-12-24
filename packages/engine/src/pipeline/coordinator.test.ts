@@ -295,7 +295,9 @@ describe('Work mutations run live through relay-engine', () => {
   });
 
   test('a train is cut by the owner, its notes edited, then aborted so its slice rides the next train', async () => {
-    const e = await engine(project({ s1: 'docs' }));
+    const dir = project({ s1: 'docs' });
+    sh(dir, 'init', '--quiet'); // a chosen version is checked against the repository's tags
+    const e = await engine(dir);
     e.conn.prepare("UPDATE project_settings SET release_policy = 'manual' WHERE id = 1").run();
     await e.connect();
     await expect(rpc(e, 'release.cut', {})).rejects.toThrow('No completed slice is ready');
@@ -304,9 +306,15 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => state(e, 's1') === 'completed', true);
     expect(releaseState(e)).toBeUndefined();
 
-    const { releaseId } = await rpc(e, 'release.cut', { title: 'Train' });
+    await expect(rpc(e, 'release.cut', { version: 'next' })).rejects.toThrow('not a semver version');
+    expect(releaseState(e)).toBeUndefined();
+    const { releaseId } = await rpc(e, 'release.cut', { title: 'Train', version: '1.0.0' });
     await expect(rpc(e, 'release.cut', {})).rejects.toThrow('No completed slice is ready');
     await until(() => releaseState(e) === 'awaiting_gate', true);
+    const version = (): unknown => e.conn.prepare('SELECT version FROM releases WHERE id = ?').get(releaseId);
+    expect(version()).toEqual({ version: 'v1.0.0' });
+    await rpc(e, 'release.setVersion', { releaseId, version: '2.0.0' });
+    expect(version()).toEqual({ version: 'v2.0.0' });
     e.conn.prepare(`UPDATE releases SET data_json = json_set(coalesce(data_json, '{}'), '$.notesSource', 'agent', '$.notesModel', 'opus') WHERE id = ?`).run(releaseId);
     await rpc(e, 'release.editNotes', { releaseId, notes: 'Mine' });
     // the owner's notes are theirs: no model is left credited with them

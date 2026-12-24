@@ -12,8 +12,9 @@ import { Skeleton } from './relay/Extras';
 import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
+import { ReleaseVersionPicker } from './ReleaseVersionPicker';
 import { WorkTypeLabel } from './relay/Status';
-import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, type Release } from './release-parts';
+import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, editableBeforePublish, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, type Release } from './release-parts';
 
 /**
  * A milestone's release in Lead Chat. Given the project's release actions it follows the `releases` view itself, so it
@@ -26,6 +27,7 @@ export interface ReleaseActions {
   readonly projectId: string;
   readonly decide: (milestoneId: MilestoneId, decision: 'go' | 'notYet' | 'dismiss', note?: string) => Promise<unknown>;
   readonly retry: (milestoneId: MilestoneId) => Promise<unknown>;
+  readonly setVersion: (releaseId: string, version: string) => Promise<unknown>;
   readonly openReleases: () => void;
 }
 
@@ -88,11 +90,11 @@ function shownOf(releases: readonly Release[] | null, match: Match, sawOpen: boo
 
 function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer, releases, draftStore }: Omit<ChatReleaseCardProps, 'releases'> & { readonly releases: ReleaseActions }) {
   const entry = useView({ name: 'releases', projectId: releases.projectId });
-  const value = useLastReady(entry);
+  const listed = useLastReady(entry)?.releases;
   // an open release seen and then gone without shipping was dismissed; remembered, as the view keeps no dismissed rows
   const [sawOpen, setSawOpen] = useState(false);
   const lastReleaseId = useRef<string | null>(null);
-  const shown = value === null && entry.status === 'error' ? { kind: 'error' as const, message: entry.message } : shownOf(value?.releases ?? null, { milestoneId, cardAt, settledAnswer }, sawOpen);
+  const shown = listed === undefined && entry.status === 'error' ? { kind: 'error' as const, message: entry.message } : shownOf(listed ?? null, { milestoneId, cardAt, settledAnswer }, sawOpen);
   if (shown.kind === 'open' && !sawOpen) setSawOpen(true);
   if (shown.kind === 'open') lastReleaseId.current = shown.release.releaseId;
   useEffect(() => {
@@ -102,7 +104,7 @@ function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer
   }, [shown.kind, draftStore, releases.projectId]);
   switch (shown.kind) {
     case 'open':
-      return <OpenRelease release={shown.release} actions={releases} draftStore={draftStore} />;
+      return <OpenRelease release={shown.release} latest={latestShipped(listed)} actions={releases} draftStore={draftStore} />;
     case 'shipped':
       return <ShippedRelease projectId={releases.projectId} release={shown.release} openReleases={releases.openReleases} />;
     default:
@@ -129,7 +131,7 @@ function currentStage(release: Release): Stage {
 
 const LIVE_WORD = { Verify: 'Verifying', Draft: 'Drafting', Approval: 'Preparing approval', Publish: 'Publishing' };
 
-function OpenRelease({ release, actions, draftStore }: { readonly release: Release; readonly actions: ReleaseActions; readonly draftStore?: CardDraftStore | undefined }) {
+function OpenRelease({ release, latest, actions, draftStore }: { readonly release: Release; readonly latest: string | null; readonly actions: ReleaseActions; readonly draftStore?: CardDraftStore | undefined }) {
   const status = releaseStatusOf(release);
   const stage = currentStage(release);
   const releasing = release.state === 'pending' || release.state === 'running';
@@ -152,6 +154,7 @@ function OpenRelease({ release, actions, draftStore }: { readonly release: Relea
       <ReleaseCaption release={release} stage={stage} />
       <Notes key={`notes-${release.state}`} notes={release.notes} preview={release.state === 'awaiting_gate' && !release.notYet} />
       <ReleasePublishPlan projectId={actions.projectId} release={release} />
+      {editableBeforePublish(release) && <VersionEditor release={release} latest={latest} actions={actions} />}
       {!releasing && <GateActions key={release.state} release={release} actions={actions} draftStore={draftStore} />}
     </InlineCard>
   );
@@ -217,6 +220,11 @@ function stageSteps(release: Release, current: Stage): ComponentProps<typeof S1S
     if (steps.length === 0) return [];
     return [{ label, state: steps.every(({ status }) => status === 'succeeded') ? 'done' : 'pending' }];
   });
+}
+
+function VersionEditor({ release, latest, actions }: { readonly release: Release; readonly latest: string | null; readonly actions: ReleaseActions }) {
+  const { busy, error, run } = useReleaseAction();
+  return <ReleaseVersionPicker key={release.version} release={release} latest={latest} busy={busy} saving={busy} error={error} onSet={(version) => void run(() => actions.setVersion(release.releaseId, version))} />;
 }
 
 function GateActions({ release, actions, draftStore }: { readonly release: Release; readonly actions: ReleaseActions; readonly draftStore?: CardDraftStore | undefined }) {

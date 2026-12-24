@@ -20,6 +20,7 @@ import { shownMilestoneCode } from './MilestoneParts';
 import { NextTrainBody, NextTrainCutButton, NextTrainHeader, milestoneLabel, slicesWord, trainTitle, useTrainCut, type Train } from './release-train';
 import { NoteForm, milestoneName, pastPublishPoint, publishPhaseText, releaseStatusOf, runReleaseAction, type ReleaseActionState, type Release } from './release-parts';
 import { useImageDecisions } from './ReleasePublishPlan';
+import type { VersionController } from './ReleaseVersionPicker';
 import { ReleaseDetailBody, ReleaseDetailHeader, ReleaseDetailTabs, releaseShortTitle, type PlanSlice, type Pulls } from './ReleaseDetail';
 
 const NO_PULLS: Pulls = { open: [], error: null };
@@ -75,6 +76,11 @@ function usePlanSlices(projectId: string) {
   }, [plan]);
   return { index, error: entry.status === 'error' ? entry.message : null };
 }
+
+/** The version picker's state over the release's one action at a time: its refusal shows beside it. */
+const versionOf = (calls: Calls, latest: string | null): VersionController => ({
+  latest, busy: calls.busy, saving: calls.pending === 'version', error: calls.action === 'version' ? calls.error : null, onSet: calls.setVersion,
+});
 
 function releaseContents(release: Release, plan: PlanSlices | null) {
   if (plan === null) return { slices: null, count: release.sliceCount };
@@ -332,6 +338,7 @@ function DesktopReleases(props: ReleasesViewProps) {
         pulls={release.releaseId === firstActiveId ? pulls : NO_PULLS}
         planError={planError}
         gate={gatesStore.get(gateKey(release))!}
+        latest={latest}
         onPin={() => navigate(projectHref(projectId, 'releases', { release: release.releaseId }), { replace: true })}
       />
     );
@@ -339,7 +346,7 @@ function DesktopReleases(props: ReleasesViewProps) {
   return <MasterDetail rail={rail}>{null}</MasterDetail>;
 }
 
-function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, planError, gate, onPin }: {
+function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, planError, gate, latest, onPin }: {
   readonly projectId: string;
   readonly rail: ReactNode;
   readonly release: Release;
@@ -348,6 +355,7 @@ function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, 
   readonly pulls: Pulls;
   readonly planError: string | null;
   readonly gate: Store<Gate>;
+  readonly latest: string | null;
   readonly onPin: () => void;
 }) {
   const [tab, setTab] = useState('overview');
@@ -392,6 +400,7 @@ function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, 
         phone={false}
         busy={calls.busy}
         notes={notes}
+        version={versionOf(calls, latest)}
         images={images}
         planError={planError}
         embedded
@@ -432,6 +441,7 @@ function MobileReleases(props: ReleasesViewProps) {
         pulls={release.releaseId === firstActiveId ? pulls : NO_PULLS}
         planError={planError}
         gate={gatesStore.get(gateKey(release))!}
+        latest={latest}
       />
     );
   }
@@ -464,7 +474,7 @@ function MobileReleaseFooter({ release, calls }: { readonly release: Release; re
   );
 }
 
-function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls, planError, gate }: {
+function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls, planError, gate, latest }: {
   readonly projectId: string;
   readonly backTo: string;
   readonly release: Release;
@@ -473,6 +483,7 @@ function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls,
   readonly pulls: Pulls;
   readonly planError: string | null;
   readonly gate: Store<Gate>;
+  readonly latest: string | null;
 }) {
   const [tab, setTab] = useState('overview');
   const calls = useReleaseCalls(projectId, release, gate);
@@ -480,7 +491,7 @@ function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls,
     busy: calls.busy, error: calls.image ? calls.error : null, reprobing: calls.pending === 'reprobe', run: calls.run,
   });
   const notes = { save: calls.saveNotes, saving: calls.pending === 'notes', draft: calls.notesDraft, setDraft: calls.setNotesDraft };
-  const showFeedback = calls.draft !== null || (calls.error !== null && !calls.image);
+  const showFeedback = calls.draft !== null || (calls.error !== null && !calls.image && calls.action !== 'version');
   return (
     <DrillPage
       flush
@@ -506,6 +517,7 @@ function MobileReleaseDetail({ projectId, backTo, release, slices, count, pulls,
         phone
         busy={calls.busy}
         notes={notes}
+        version={versionOf(calls, latest)}
         images={images}
         planError={planError}
       />
@@ -673,7 +685,7 @@ function ReleaseFlatGroup({ name, tone, items, plan, onSelect, shipped = false }
 }
 
 type GateDecision = 'go' | 'notYet' | 'dismiss' | 'abort';
-type GateAction = GateDecision | 'retry' | 'notes' | 'set_images' | 'reprobe';
+type GateAction = GateDecision | 'retry' | 'notes' | 'version' | 'set_images' | 'reprobe';
 
 const isImageAction = (action: GateAction | null) => action === 'set_images' || action === 'reprobe';
 
@@ -703,7 +715,7 @@ function useReleaseCalls(projectId: string, release: Release, gate: Store<Gate>)
   const run = (action: GateAction, call: () => Promise<unknown>) => {
     if (gate.get().busy) return;
     void runReleaseAction(call, (result) => {
-      const keepDraft = isImageAction(action) || action === 'notes' || (action === 'notYet' && (result.busy || result.error !== null));
+      const keepDraft = isImageAction(action) || action === 'notes' || action === 'version' || (action === 'notYet' && (result.busy || result.error !== null));
       gate.update((current) => ({ ...result, action, draft: keepDraft ? current.draft : null, notesDraft: current.notesDraft }));
     });
   };
@@ -716,7 +728,8 @@ function useReleaseCalls(projectId: string, release: Release, gate: Store<Gate>)
     ? socket.call('release.decide', { releaseId: release.releaseId, decision: 'retry' }, projectId)
     : socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId)));
   const saveNotes = (notes: string) => run('notes', () => socket.call('release.editNotes', { releaseId: release.releaseId, notes }, projectId));
-  return { ...state, pending: state.busy ? state.action : null, image: isImageAction(state.action), setDraft, setNotesDraft, decide, retry, saveNotes, run };
+  const setVersion = (version: string) => run('version', () => socket.call('release.setVersion', { releaseId: release.releaseId, version }, projectId));
+  return { ...state, pending: state.busy ? state.action : null, image: isImageAction(state.action), setDraft, setNotesDraft, decide, retry, saveNotes, setVersion, run };
 }
 
 type Calls = ReturnType<typeof useReleaseCalls>;
@@ -764,7 +777,7 @@ function Feedback({ calls }: { readonly calls: Calls }) {
           draft={{ value: calls.draft, onChange: calls.setDraft }} onCancel={() => calls.setDraft(null)}
           onSend={(note) => calls.decide('notYet', note)} />
       )}
-      {calls.error !== null && !calls.image && <Failure message={calls.error} />}
+      {calls.error !== null && !calls.image && calls.action !== 'version' && <Failure message={calls.error} />}
     </>
   );
 }

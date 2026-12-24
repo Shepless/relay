@@ -19,7 +19,8 @@ import { SliceSlideOver } from './SliceSlideOver';
 import { ago } from './work-index';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
 import { slicesWord } from './release-train';
-import { ReleaseNotices, ReleaseStatus, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, type Release } from './release-parts';
+import { ReleaseVersionPicker, type VersionController } from './ReleaseVersionPicker';
+import { ReleaseNotices, ReleaseStatus, editableBeforePublish, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, type Release } from './release-parts';
 
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
 export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number] & {
@@ -89,6 +90,7 @@ interface ReleaseDetailBodyProps {
   readonly phone: boolean;
   readonly busy: boolean;
   readonly notes: ReleaseNotesController;
+  readonly version: VersionController;
   readonly images: ReturnType<typeof useImageDecisions>;
   readonly planError: string | null;
   readonly embedded?: boolean;
@@ -173,6 +175,7 @@ function Overview(props: ReleaseDetailBodyProps) {
     <>
       {track && <DetailSection title="Steps"><S1StepTrack steps={stepTrackOf(release.steps)} /></DetailSection>}
       {notices && <FlightNotices release={release} phone={phone} />}
+      {editableBeforePublish(release) && <ReleaseVersionPicker key={release.version} release={release} {...props.version} />}
       <ReleaseNotesEditor {...props} />
       <ContributingMilestones milestones={release.milestones ?? []} />
       {images && <PublishImages release={release} actions={actions} />}
@@ -288,15 +291,10 @@ const sourceNote = (release: Release): string => {
   return release.notesModel == null ? 'drafted by Relay' : `drafted by ${release.notesModel}`;
 };
 
-/** Notes stay the owner's to change while the release is safe to refresh (not running, released, or at git/push). */
-const notesEditable = (release: Release): boolean =>
-  (release.state === 'pending' || release.state === 'awaiting_gate' || release.state === 'held')
-  && !pastPublishPoint(release);
-
 function ReleaseNotesEditor({ release, phone, busy, notes }: ReleaseDetailBodyProps) {
   const segmentSize = phone ? 'touch' : 'sm';
   const { save, saving, draft, setDraft } = notes;
-  const editable = notesEditable(release);
+  const editable = editableBeforePublish(release);
   const preview = !editable || draft === null;
   return (
     <section aria-label="Release notes" className="flex min-w-0 flex-col gap-3 rounded-lg border border-hairline bg-card p-4">

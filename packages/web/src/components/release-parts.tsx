@@ -18,6 +18,14 @@ export type Release = RpcOutput<'release.list'>['releases'][number];
 /** Once git tagging or the push has started, the cut can no longer be aborted or dismissed. */
 export const pastPublishPoint = (release: Release): boolean => release.publishPhase === 'git' || release.publishPhase === 'push';
 
+/** Notes and version stay the owner's to change while the release is safe to refresh (not running, released, or at git/push). */
+export const editableBeforePublish = (release: Release): boolean =>
+  (release.state === 'pending' || release.state === 'awaiting_gate' || release.state === 'held') && !pastPublishPoint(release);
+
+/** The newest shipped version in the list (newest first), null before any. */
+export const latestShipped = (releases: readonly Release[] | undefined): string | null =>
+  releases?.find((release) => release.releasedAt !== null)?.version ?? null;
+
 /** What a registry release is doing while it publishes, by its `publishPhase`. */
 const PUBLISH_PHASE_LABEL: Readonly<Record<NonNullable<Release['publishPhase']>, string>> = {
   build: 'Building image…', verify: 'Verifying images…', git: 'Tagging & pushing git…', push: 'Pushing image…',

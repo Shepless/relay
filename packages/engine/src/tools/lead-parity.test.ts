@@ -392,7 +392,8 @@ const PLAN: readonly Plan[] = [
     calls: (p) => {
       p.conn.db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('rel-train', NULL, 'train:1', 'Train', 'none', 'awaiting_gate', 1, 1)");
       return [
-        { action: 'cut', title: 'Train' }, { action: 'edit_notes', releaseId: 'rel-train', notes: 'What shipped' },
+        { action: 'cut', title: 'Train', version: '1.0.0' }, { action: 'edit_notes', releaseId: 'rel-train', notes: 'What shipped' },
+        { action: 'set_version', releaseId: 'rel-train', version: '1.0.0' },
         { action: 'decide', releaseId: 'rel-train', decision: 'go' }, { action: 'land_milestone', milestoneId: M1, mode: 'direct' },
         { action: 'decide', releaseId: 'rel-train', decision: 'set_images', imageOverrides: { updater: false } },
         { action: 'decide', releaseId: 'rel-train', decision: 'reprobe' },
@@ -400,6 +401,8 @@ const PLAN: readonly Plan[] = [
       ];
     },
     proves: async (_, p) => {
+      expect(reached.filter(({ name }) => name === 'release.cut' || name === 'release.setVersion').map(({ input }) => input))
+        .toEqual([{ title: 'Train', version: '1.0.0' }, { releaseId: 'rel-train', version: '1.0.0' }]);
       const decided = reached.filter(({ name }) => name === 'release.decide').map(({ input }) => input);
       expect(decided).toContainEqual({ releaseId: 'rel-train', decision: 'go' });
       expect(decided).toContainEqual({ releaseId: 'rel-train', decision: 'set_images', imageOverrides: { updater: false } });

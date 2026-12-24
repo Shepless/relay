@@ -18,7 +18,7 @@ import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
-import { ensureVersionFree, nextReleaseVersion, suggestedTrainVersions } from '../release/version';
+import { ensureVersionFree, latestVersion, nextReleaseVersion, suggestedTrainVersions, versionInputs } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishPhase, PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
@@ -150,6 +150,7 @@ const UNRULED_NON_TEST = `SELECT id, text, proof FROM acceptance_checks WHERE sl
 const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL WHERE id = ?';
 /** A release's milestone and the slices it ships (completed, not yet released by an earlier release), in plan order, in one statement. */
 const RELEASE_SOURCE = `SELECT r.milestone_id AS milestoneId, r.title, r.idempotency_key AS releaseKey,
+    CASE WHEN json_valid(r.data_json) AND r.data_json ->> '$.versionSource' = 'owner' THEN r.version END AS chosen,
     (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s WHERE s.state = 'completed'
       AND (s.release_id = r.id OR (s.release_id IS NULL AND s.milestone_id = r.milestone_id))) AS shipped
   FROM releases AS r WHERE r.id = ?`;
@@ -899,7 +900,7 @@ function releaseAdapters(deps: LiveDeps): Required<ReleaseAdapters> {
       const draft = await releaseNotes(conn, worktrees.project.repoDir, releaseId, signal);
       const written = await agentNotes(deps, context, draft);
       recordNotesModel(conn, releaseId, written?.model ?? null);
-      return { version: draft.version, notes: written?.notes ?? draft.notes };
+      return { version: draft.version, baseVersion: draft.baseVersion, notes: written?.notes ?? draft.notes };
     },
     async check({ releaseId, runId, signal, heartbeat }) {
       const row = conn.prepare('SELECT commit_id AS commitId FROM releases WHERE id = ?').get(releaseId) as { commitId: string | null } | undefined;
@@ -1072,15 +1073,20 @@ function pinnedDeployment(conn: SqlConnection, idempotencyKey: string): Deployme
 
 /** The release's notes, listing the completed slices it ships, and its semver version (`nextReleaseVersion`), moved past one
  * something else already took; a tag this release itself made before a crash keeps its version. */
-export async function releaseNotes(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string, signal: AbortSignal): Promise<{ notes: string; version: string }> {
+export async function releaseNotes(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string, signal: AbortSignal): Promise<{ notes: string; version: string; baseVersion: string }> {
   const row = conn.prepare(RELEASE_SOURCE).get(releaseId) as
-    { milestoneId: string | null; title: string; releaseKey: string; shipped: string | null } | undefined;
+    { milestoneId: string | null; title: string; releaseKey: string; chosen: string | null; shipped: string | null } | undefined;
   if (!row) throw new Error(`No release ${releaseId}`);
+  const notes = `${row.title}\n\n${row.shipped ?? ''}`.trim();
+  // The owner's choice stands: the notes are written for it, and nothing is suggested in its place.
+  const inputs = await versionInputs(conn, repoDir, signal);
+  const baseVersion = latestVersion(inputs);
+  if (row.chosen !== null) return { version: row.chosen, baseVersion, notes };
   let next: string;
   if (row.milestoneId === null) {
-    const train = await suggestedTrainVersions(conn, repoDir, releaseId, signal);
+    const train = await suggestedTrainVersions(conn, repoDir, releaseId, signal, inputs);
     next = train[train.suggested];
-  } else next = await nextReleaseVersion(conn, repoDir, row.milestoneId, signal);
+  } else next = await nextReleaseVersion(conn, repoDir, row.milestoneId, signal, inputs);
   const version = await ensureVersionFree(conn, repoDir, next, { releaseId, idempotencyKey: row.releaseKey }, signal);
-  return { version, notes: `${row.title}\n\n${row.shipped ?? ''}`.trim() };
+  return { version, baseVersion, notes };
 }

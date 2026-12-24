@@ -7,6 +7,7 @@ import { ProjectIntegrationsStore } from '../integrations/registry';
 import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
 import { hasOverwriteWarnings, hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
+import { ownerVersion } from '../release/version';
 import { mailReleaseHold } from './release-mail';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
@@ -19,6 +20,8 @@ const NOT_YET = `SELECT json_extract(CASE WHEN json_valid(data_json) THEN data_j
 interface ReleasesOptions {
   readonly conn: SqlConnection;
   readonly adapters: ReleaseAdapters;
+  /** The repository whose tags an owner's chosen version must not collide with; without it no version can be chosen. */
+  readonly repoDir?: () => string;
   /** The host's workflows, as it last sent them: the release runs on the one of kind `release`. */
   readonly workflows: () => readonly Workflow[] | undefined;
   readonly now: () => number;
@@ -61,9 +64,28 @@ export class Releases {
     return this.conn.transaction(() => this.store.sync(sliceId, this.target(), this.options.now()));
   }
 
-  /** The owner cuts a train of the slices ready now; its id, or null when none is ready. */
-  cutTrain(title: string): string | null {
-    return this.conn.transaction(() => this.store.cutTrain(this.target(), title, this.options.now()));
+  /** The owner cuts a train of the slices ready now, at `version` when they chose one (`freeVersion`); its id, or null when none is ready. */
+  cutTrain(title: string, version?: string): string | null {
+    return this.conn.transaction(() => {
+      const releaseId = this.store.cutTrain(this.target(), title, this.options.now());
+      if (releaseId !== null && version !== undefined) this.store.setVersion(releaseId, version, this.options.now());
+      return releaseId;
+    });
+  }
+
+  /** `version` as `vX.Y.Z` once checked free for the open release `ref` (or for a train not yet cut). */
+  async freeVersion(version: string, ref?: string): Promise<string> {
+    if (!this.options.repoDir) throw new Error('This engine cannot choose release versions');
+    const releaseId = ref === undefined ? null : this.store.openFor(ref);
+    const release = releaseId === null ? undefined : this.store.load(releaseId);
+    if (ref !== undefined && !release) throw new Error(`${ref} has no open release to version`);
+    const claim = { releaseId: release?.id ?? '', idempotencyKey: release?.idempotencyKey ?? '' };
+    return ownerVersion(this.conn, this.options.repoDir(), version, claim);
+  }
+
+  /** The owner's choice of the open release's version. */
+  async setVersion(ref: string, version: string): Promise<void> {
+    this.runner.setVersion(ref, await this.freeVersion(version, ref));
   }
 
   /** The owner's edit of an open release's notes. */

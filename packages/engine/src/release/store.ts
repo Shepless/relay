@@ -44,6 +44,7 @@ export interface StepAttempt {
 export interface ReleasePatch {
   readonly notes?: string;
   readonly version?: string;
+  readonly baseVersion?: string;
   readonly commitId?: string | null;
 }
 
@@ -150,6 +151,13 @@ const SAFE_TO_REFRESH = `released_at IS NULL AND state IN ('pending', 'awaiting_
 
 /** The owner's own notes: only while the release is safe to refresh, and they then stay theirs. */
 const EDIT_NOTES = `UPDATE releases SET notes = ?1, data_json = json_remove(json_set(${DATA}, '$.notesSource', 'owner'), '$.notesModel'), updated_at = ?2
+  WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+
+const SAVE_BASE_VERSION = `UPDATE releases SET data_json = json_set(${DATA}, '$.baseVersion', ?1) WHERE id = ?2`;
+
+/** The owner's chosen version, kept over what later steps name; a different one drops the image plan, whose tags named the old. */
+const SET_VERSION = `UPDATE releases SET version = ?1, updated_at = ?2,
+    data_json = json_set(CASE WHEN version IS ?1 THEN ${DATA} ELSE json_remove(${DATA}, '$.publishPlan') END, '$.versionSource', 'owner')
   WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
 
 /** The target a release carries until the publish pins the project's recipe (`pinRecipe`): anything but a JSON object. */
@@ -334,9 +342,11 @@ export class ReleaseStore {
   }
 
   setState(releaseId: string, state: ReleaseState, at: number, patch: ReleasePatch = {}): void {
-    this.conn.prepare(`UPDATE releases SET state = ?, notes = CASE WHEN (${DATA}) ->> '$.notesSource' = 'owner' THEN notes ELSE coalesce(?, notes) END, version = coalesce(?, version),
+    this.conn.prepare(`UPDATE releases SET state = ?, notes = CASE WHEN (${DATA}) ->> '$.notesSource' = 'owner' THEN notes ELSE coalesce(?, notes) END,
+      version = CASE WHEN (${DATA}) ->> '$.versionSource' = 'owner' THEN version ELSE coalesce(?, version) END,
       commit_id = coalesce(?, commit_id), updated_at = ? WHERE id = ?`)
       .run(state, patch.notes ?? null, patch.version ?? null, patch.commitId ?? null, at, releaseId);
+    if (patch.baseVersion !== undefined) this.conn.prepare(SAVE_BASE_VERSION).run(patch.baseVersion, releaseId);
     this.conn.changed('releases', releaseId);
   }
 
@@ -501,6 +511,13 @@ export class ReleaseStore {
   editNotes(ref: string, notes: string, at: number): void {
     const releaseId = this.openFor(ref);
     if (releaseId === null || !this.conn.prepare(EDIT_NOTES).get(notes, at, releaseId)) throw new Error(`Release ${ref} cannot have its notes edited now`);
+    this.conn.changed('releases', releaseId);
+  }
+
+  /** The owner chooses the open release's version (already normalised and free); refused once it is publishing or out. Inside a transaction. */
+  setVersion(ref: string, version: string, at: number): void {
+    const releaseId = this.openFor(ref);
+    if (releaseId === null || !this.conn.prepare(SET_VERSION).get(version, at, releaseId)) throw new Error(`Release ${ref} cannot have its version changed now`);
     this.conn.changed('releases', releaseId);
   }
 

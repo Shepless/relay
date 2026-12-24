@@ -542,13 +542,14 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
   }, [socket, projectId, sessionId, upload, setRoute]);
 }
 
-/** What the feed's release cards do: decide and retry as the Releases screen does, and go to it; the same object while the project is the same. */
+/** What the feed's release cards do: decide, retry and set the version as the Releases screen does, and go to it; the same object while the project is the same. */
 function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActions {
   return useMemo<ReleaseActions>(
     () => ({
       projectId,
       decide: (milestoneId, decision, note) => socket.call('release.decide', { milestoneId, decision, ...(note === undefined || note === '' ? {} : { note }) }, projectId),
       retry: (milestoneId) => socket.call('pipeline.retry', { target: 'milestone', milestoneId }, projectId),
+      setVersion: (releaseId, version) => socket.call('release.setVersion', { releaseId, version }, projectId),
       openReleases: () => navigate(projectHref(projectId, 'releases')),
     }),
     [socket, projectId],

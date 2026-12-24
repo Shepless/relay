@@ -13,7 +13,7 @@ const MILESTONE = '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b' as MilestoneId;
 const OTHER = '11111111-0000-4000-8000-000000000001' as MilestoneId;
 const CARD_AT = 5_000;
 const release = (over: Partial<Release> = {}): Release => ({
-  releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Web shell', version: 'v1.2.0', state: 'awaiting_gate',
+  releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Web shell', version: 'v1.2.0', baseVersion: 'v1.1.0', state: 'awaiting_gate',
   notes: '', notYet: false, notYetNote: null, steps: [], lastError: null, publishPhase: null, commitId: null, releasedAt: null, updatedAt: CARD_AT, ...over,
 });
 const roots: Root[] = [];
@@ -22,7 +22,7 @@ afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); 
 /** The card mounted on a fake wire: `show` pushes the `releases` view it subscribed to. */
 function mount(props: { readonly cardAt?: number; readonly settledAnswer?: string | null } = {}) {
   const { sent, events, socket } = openWire<Sent>();
-  const actions = { projectId: 'p1', decide: vi.fn(() => Promise.resolve()), retry: vi.fn(() => Promise.resolve()), openReleases: vi.fn() } satisfies ReleaseActions;
+  const actions = { projectId: 'p1', decide: vi.fn(() => Promise.resolve()), retry: vi.fn(() => Promise.resolve()), setVersion: vi.fn(() => Promise.resolve()), openReleases: vi.fn() } satisfies ReleaseActions;
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   act(() => root.render(
@@ -58,7 +58,9 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   expect(current()).toBe('Draft, active');
   await show([release({ notes: '## Changes\n\n- Cards update live' }), release({ releaseId: 'rel-0', milestoneId: OTHER, state: 'held' })]);
   expect(current()).toBe('Approval, active');
-  expect(buttons()).toEqual(['Release notes', 'Publish', 'Not yet', 'Abort']);
+  expect(buttons()).toEqual(['Release notes', 'Patch', 'Minor', 'Major', 'Custom', 'Publish', 'Not yet', 'Abort']);
+  await click('Major');
+  expect(actions.setVersion).toHaveBeenLastCalledWith('rel-1', 'v2.0.0');
   await click('Release notes');
   await click('Publish');
   expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'go', undefined);
@@ -71,7 +73,7 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   await click('Hold it back');
   expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'notYet', 'after the demo');
   await show([release({ notYet: true, notYetNote: 'after the demo' })]);
-  expect(buttons()).toEqual(['Publish', 'Abort']); // already held back: no second Not yet
+  expect(buttons()).toEqual(['Patch', 'Minor', 'Major', 'Custom', 'Publish', 'Abort']); // already held back: no second Not yet
   // Publishing shows the current phase separately from the recorded workflow.
   const steps = [{ name: 'build', type: 'build', status: 'succeeded' }, { name: 'publish', type: 'publish', status: 'running' }] as const;
   await show([release({ state: 'running', publishPhase: 'git', steps: [...steps] })]);
@@ -80,7 +82,7 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   await act(async () => document.querySelector<HTMLElement>('details > summary')?.click());
   await show([release({ state: 'held', lastError: 'Check failed', steps: [{ name: 'verify', type: 'command', status: 'failed' }] })]);
   expect(text()).toContain('Verify, failed');
-  expect(buttons()).toEqual(['Retry', 'Abort']);
+  expect(buttons()).toEqual(['Patch', 'Minor', 'Major', 'Custom', 'Retry', 'Abort']);
   // held: why, and Retry or Abort
   await show([release({ state: 'held', lastError: 'docker push refused', publishPhase: 'push' })]);
   expect(document.querySelector('[role=alert]')?.textContent).toContain('Release failed: docker push refused');

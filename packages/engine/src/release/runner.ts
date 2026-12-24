@@ -27,7 +27,7 @@ export interface ReleaseStepContext {
 /** One adapter per kind of release step; a step that fails rejects with why. */
 export interface ReleaseAdapters {
   /** The `agent` step (`release_notes`): the notes, and the version they release. */
-  notes(context: ReleaseStepContext): Promise<{ readonly notes: string; readonly version: string }>;
+  notes(context: ReleaseStepContext): Promise<{ readonly notes: string; readonly version: string; readonly baseVersion?: string }>;
   /** A `command` step other than the publish (`verify`, `post_release_verify`): resolves when its check passes. */
   check(context: ReleaseStepContext): Promise<void>;
   /** The one `release-publish` step, through the project's chosen target. */
@@ -257,6 +257,11 @@ export class ReleaseRunner {
     this.conn.transaction(() => this.store.editNotes(ref, notes, this.now()));
   }
 
+  /** The owner's choice of the open release's version (`ReleaseStore.setVersion`). */
+  setVersion(ref: string, version: string): void {
+    this.conn.transaction(() => this.store.setVersion(ref, version, this.now()));
+  }
+
   /**
    * The owner aborts the open release `ref` before its publish reaches git or the registry (`ReleaseStore.abort`): its
    * slices are unpinned and any step in flight is cancelled. Answers the aborted release's id.
@@ -289,9 +294,9 @@ export class ReleaseRunner {
     return release;
   }
 
-  /** What a plan is only good for: the recipe the release pins and the owner's image choices, as they stood when it was computed. */
+  /** What a plan is only good for: the version it tags, the recipe the release pins and the owner's image choices, as they stood when it was computed. */
   private planBasis(releaseId: string): string {
-    return JSON.stringify([this.store.pinnedTarget(releaseId), this.store.publishOverrides(releaseId)]);
+    return JSON.stringify([this.store.load(releaseId)?.version, this.store.pinnedTarget(releaseId), this.store.publishOverrides(releaseId)]);
   }
 
   /**
@@ -305,12 +310,14 @@ export class ReleaseRunner {
     if (!prepareGate || release.version === null) return none();
     const baseCommitId = this.store.lastShippedCommit();
     const facts = await prepareGate(release, baseCommitId);
+    // Read again with the basis: the owner may have chosen another version while the gate was asked.
+    const version = this.store.load(release.id)?.version ?? release.version;
     const basis = this.planBasis(release.id);
     if (facts === null) return { plan: null, basis };
     const companions = 'registry' in facts.target ? facts.target.companions ?? [] : [];
     const baseCommitByCompanion = this.store.lastPushedCommits(companions.map(({ id }) => id));
     const plan = await computePublishPlan({
-      ...facts, version: release.version, baseCommitId, baseCommitByCompanion, overrides: this.store.publishOverrides(release.id), now: this.now(),
+      ...facts, version, baseCommitId, baseCommitByCompanion, overrides: this.store.publishOverrides(release.id), now: this.now(),
     });
     return { plan, basis };
   }

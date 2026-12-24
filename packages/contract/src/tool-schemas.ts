@@ -267,15 +267,17 @@ const ACTION_SETS = {
   },
   release: {
     fields: {
-      releaseId: text('The release ("edit_notes", "decide"); "decide" may name its milestoneId instead.'), milestoneId: text('The milestone: the one whose release is decided on, or whose branch is landed ("land_milestone").'),
+      releaseId: text('The release ("edit_notes", "set_version", "decide"); "decide" may name its milestoneId instead.'), milestoneId: text('The milestone: the one whose release is decided on, or whose branch is landed ("land_milestone").'),
       title: text('What the train is called ("cut"; default "Release").'), notes: str('The release notes, in Markdown ("edit_notes"): they stay the owner\'s over what later steps write.'),
+      version: text('The semver version, e.g. "1.0.0" or "v1.0.0" ("set_version"; optional on "cut", else Relay picks one).'),
       decision: choice(['go', 'notYet', 'dismiss', 'abort', 'retry', 'set_images', 'reprobe'], 'What to do with the release: "go" asks the owner and "retry" runs a held release again; "notYet", "dismiss" and "abort" (before it reaches git), "set_images" and "reprobe" run at once.'),
       note: str('Why the release is put off ("decide" with "notYet" only).'),
       imageOverrides: { type: 'object', description: 'Companion image toggles by companion id (true to include, false to skip; the primary image cannot be excluded), for "decide" with "set_images" or "go".' },
       mode: choice(['direct', 'pull_request'], 'How the milestone branch lands ("land_milestone"): straight onto the target branch, or as one pull request (default: the project\'s setting).'),
     },
     actions: {
-      cut: { does: 'Cut a train: a release of every slice ready now, whichever its milestone; only while no release is open.', takes: ['title'] },
+      cut: { does: 'Cut a train: a release of every slice ready now, whichever its milestone; only while no release is open.', takes: ['title', 'version'] },
+      set_version: { does: 'Choose the open release\'s version, before it is published.', needs: ['releaseId', 'version'] },
       edit_notes: { does: 'Write the open release\'s notes, before it is published.', needs: ['releaseId', 'notes'] },
       decide: { does: 'Answer a release: ask the owner to release it ("go", with any imageOverrides), put it off, dismiss it, abort it before git, retry a held one, choose which companion images it pushes ("set_images"), or ask the registry again what it holds ("reprobe").', takes: ['releaseId', 'milestoneId', 'decision', 'note', 'imageOverrides'] },
       land_milestone: { does: 'Land a milestone\'s own branch on the target branch, directly or as one combined pull request.', needs: ['milestoneId'], takes: ['mode'] },

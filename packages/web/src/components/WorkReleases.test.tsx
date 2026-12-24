@@ -226,6 +226,23 @@ test('Overview hosts the notes editor, contributing milestones and icon-only SHA
   expect(screen.calls('release.decide')).toEqual([{ releaseId: 'rel-6', decision: 'notYet' }, { releaseId: 'rel-6', decision: 'go' }]);
 });
 
+test('the version is bumped from the latest, or typed, with a bad or refused one shown beside it', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release({ milestoneId: null, version: 'v3.5.1', baseVersion: 'v3.5.0' }), SHIPPED] });
+  await click(button('Minor'));
+  expect(screen.calls('release.setVersion')).toEqual([{ releaseId: 'rel-6', version: 'v3.6.0' }]);
+  await screen.fail('release.setVersion', 'Version v3.6.0 is already taken');
+  expect(Array.from(document.querySelectorAll('[role="alert"]'), (each) => each.textContent)).toEqual(['Version v3.6.0 is already taken']);
+  await click(button('Custom'));
+  const field = () => document.querySelector('input[aria-label="Custom version"]') as HTMLInputElement;
+  change(field(), '4');
+  await click(button('Set version'));
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Use a version like 1.0.0 or v1.0.0.');
+  change(field(), '4.0.0');
+  await click(button('Set version'));
+  expect(screen.calls('release.setVersion').at(-1)).toEqual({ releaseId: 'rel-6', version: 'v4.0.0' });
+});
+
 test('Slices distinguishes a pending or failed plan from a successful lookup', async () => {
   const screen = render();
   await screen.show('releases', { releases: [RUNNING({ sliceCount: 1 })] });

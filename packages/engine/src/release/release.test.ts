@@ -645,3 +645,37 @@ test('a release with companion images ships through its gate: a failed verify ho
     ['docs', 'skipped', null, false], ['primary', 'pushed', 'sha256:primary', false], ['updater', 'pushed', 'sha256:updater', true], ['signer', 'pushed', 'sha256:signer', false],
   ]);
 });
+
+test('the owner\'s version is normalised, refused when unusable, kept over the notes step, and drops the image plan made for the old one', async () => {
+  const repo = tempRepo();
+  repos.push(repo);
+  sh(repo.repo, 'tag', 'v0.9.0');
+  const conn = trains();
+  const releases = new Releases({
+    conn, now: testClock().now, repoDir: () => repo.repo, workflows: () => [workflow('release')], adapters: {
+      notes: () => Promise.resolve({ notes: 'Notes', version: 'v0.9.1', baseVersion: 'v0.9.0' }),
+      check: () => Promise.resolve(),
+      publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
+    },
+  });
+  await expect(releases.freeVersion('1.0')).rejects.toThrow('not a semver version');
+  await expect(releases.freeVersion('0.9.0')).rejects.toThrow('already taken');
+  const releaseId = releases.cutTrain('Train', await releases.freeVersion('1.0.0')) as string;
+  const row = (): unknown => conn.prepare("SELECT version, data_json ->> '$.baseVersion' AS base, data_json ->> '$.publishPlan' AS plan FROM releases").get();
+  releases.prepare(releaseId);
+  await expect(releases.setVersion(releaseId, 'v2.0.0')).rejects.toThrow('cannot have its version changed'); // running
+  await releases.advance(releaseId, () => true);
+  expect(row()).toEqual({ version: 'v1.0.0', base: 'v0.9.0', plan: null });
+
+  conn.prepare("UPDATE releases SET data_json = json_set(data_json, '$.publishPlan', json('{}'))").run();
+  await releases.setVersion(releaseId, 'v1.0.0');
+  expect(row()).toMatchObject({ version: 'v1.0.0', plan: '{}' });
+  await releases.setVersion(releaseId, '2.0.0');
+  expect(row()).toMatchObject({ version: 'v2.0.0', plan: null });
+
+  const store = new ReleaseStore(conn);
+  for (const phase of ['git', 'push']) {
+    conn.transaction(() => store.setPhase(releaseId, phase, 9));
+    await expect(releases.setVersion(releaseId, '3.0.0')).rejects.toThrow('cannot have its version changed');
+  }
+});
