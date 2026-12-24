@@ -78,7 +78,7 @@ describe('resolveForProject', () => {
       { type: 'http', name: 'o', url: 'https://m.example.com/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
       { type: 'http', name: 'p', url: 'https://m.example.com/mcp', headers: [{ name: 'X-Key', value: 'k' }] },
     ]);
-    expect(asked).toEqual([['o', 30 * MIN]]);
+    expect(asked).toEqual([['o', 15 * MIN]]);
 
     // Re-reads expiresAt after ensureFresh rotates the token while preserving grantedAt, and handles sse + null grantedAt.
     store.mcpServers.recordTest('o', { status: 'connected', toolCount: 1, toolNames: ['t'], httpKind: 'sse', error: null });
@@ -104,10 +104,9 @@ describe('resolveForProject', () => {
 
 describe('sessionMinTtlMs', () => {
   it.each([
-    [{ obtainedAt: 0, expiresAt: 60 * MIN }, 30 * MIN],
-    [{ obtainedAt: 0, expiresAt: 8 * MIN }, 4 * MIN],
-    [{ obtainedAt: 0, expiresAt: 2 * MIN }, 1 * MIN],
-    [{ obtainedAt: 0, expiresAt: 20 * MIN }, 10 * MIN],
+    [{ obtainedAt: 0, expiresAt: 60 * MIN }, 15 * MIN],
+    [{ obtainedAt: 0, expiresAt: 9 * MIN }, 3 * MIN],
+    [{ obtainedAt: 0, expiresAt: 30 * MIN }, 10 * MIN],
     [{ obtainedAt: 0, expiresAt: null }, 5 * MIN],
   ])('%j → %d', (meta, expected) => {
     expect(sessionMinTtlMs(meta)).toBe(expected);

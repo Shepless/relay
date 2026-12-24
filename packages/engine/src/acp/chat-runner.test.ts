@@ -905,7 +905,7 @@ test('updating snapshot.secrets retires and respawns a live chat runner without 
   expect(JSON.stringify(out)).not.toContain('sk-secret-v2');
 });
 
-test('warm Lead runner survives routine OAuth bearer refreshes until its bearer nears expiry, re-auth, static header edit, or server removal', async () => {
+test('warm Lead runner is reused while its OAuth bearer is unchanged and resumed on rotation, expiry margin, re-auth, header edit or server removal', async () => {
   const MIN = 60_000;
   const oauth = (bearer: string, grantedAt: number, expiresAt: number | null, tenant = 't1'): ResolvedMcpServer => ({
     transport: 'http', id: 'ext', slug: 'ext', url: 'https://ext.test/mcp',
@@ -930,61 +930,67 @@ test('warm Lead runner survives routine OAuth bearer refreshes until its bearer 
   const routeKey = (): string | undefined =>
     (engine.runner as unknown as { live: Map<string, { route: string }> }).live.get(engine.lead)?.route;
 
-  // 1. Three turns across a rotated OAuth bearer (same grantedAt, ample TTL) reuse one warm runner.
+  // 1. An unchanged bearer reuses one warm runner.
   await send('Turn 1');
   expect(routeKey()).not.toContain('tok-1');
   clock = 30 * MIN;
-  current = [oauth('Bearer tok-2', 100, 90 * MIN)];
   await send('Turn 2');
-  clock = 50 * MIN - 1; // 10 min + 1 ms left on the runner's original 60-min bearer (just outside margin)
-  current = [oauth('Bearer tok-3', 100, 110 * MIN)];
-  await send('Turn 3');
   expect(live.calls).toHaveLength(1);
   expect(live.ended.size).toBe(0);
 
-  // 2. Entering the 10-min safety margin retires and respawns with session/load and the refreshed bearer.
-  clock = 50 * MIN;
-  await send('Turn 4');
+  // 2. A refresh retires the runner on the very next turn, well outside the margin, and resumes with the new bearer.
+  clock = 45 * MIN;
+  current = [oauth('Bearer tok-2', 100, 105 * MIN)];
+  await send('Turn 3');
   expect(live.ended).toEqual(new Set([1]));
   expect(live.calls[1]).toContain('session/load');
-  expect(JSON.stringify(live.mcpServers[1])).toContain('tok-3');
+  expect(JSON.stringify(live.mcpServers[1])).toContain('tok-2');
   expect(JSON.stringify(live.mcpServers[1])).not.toContain('grantedAt');
+  expect(routeKey()).not.toContain('tok-2');
 
-  // 3. Re-authentication (changed grantedAt) retires and respawns with session/load.
-  current = [oauth('Bearer tok-4', 200, 110 * MIN)];
+  // 3. With no rotation, the runner is still retired on entering the 10-min safety margin.
+  clock = 95 * MIN - 1;
+  await send('Turn 4');
+  expect(live.calls).toHaveLength(2);
+  clock = 95 * MIN;
   await send('Turn 5');
   expect(live.ended).toEqual(new Set([1, 2]));
   expect(live.calls[2]).toContain('session/load');
-  expect(JSON.stringify(live.mcpServers[2])).toContain('tok-4');
 
-  // 4. Static header edit retires and respawns with session/load.
-  current = [oauth('Bearer tok-4', 200, 110 * MIN, 't2')];
+  // 4. Re-authentication (changed grantedAt) retires and respawns with session/load.
+  current = [oauth('Bearer tok-4', 200, 110 * MIN)];
   await send('Turn 6');
   expect(live.ended).toEqual(new Set([1, 2, 3]));
   expect(live.calls[3]).toContain('session/load');
-  expect(JSON.stringify(live.mcpServers[3])).toContain('t2');
+  expect(JSON.stringify(live.mcpServers[3])).toContain('tok-4');
 
-  // 5. Server removal retires and respawns with session/load and no external server.
-  current = [];
+  // 5. Static header edit retires and respawns with session/load.
+  current = [oauth('Bearer tok-4', 200, 110 * MIN, 't2')];
   await send('Turn 7');
   expect(live.ended).toEqual(new Set([1, 2, 3, 4]));
   expect(live.calls[4]).toContain('session/load');
-  expect(JSON.stringify(live.mcpServers[4])).not.toContain('ext');
+  expect(JSON.stringify(live.mcpServers[4])).toContain('t2');
 
-  // 6. Short-lived bearer (10-min lifetime -> 5-min margin = lifetime / 2) respects the half-life margin.
+  // 6. Server removal retires and respawns with session/load and no external server.
+  current = [];
+  await send('Turn 8');
+  expect(live.ended).toEqual(new Set([1, 2, 3, 4, 5]));
+  expect(live.calls[5]).toContain('session/load');
+  expect(JSON.stringify(live.mcpServers[5])).not.toContain('ext');
+
+  // 7. Short-lived bearer (10-min lifetime -> 5-min margin = lifetime / 2) respects the half-life margin.
   clock = 100 * MIN;
   current = [oauth('Bearer short-1', 300, 110 * MIN)];
-  await send('Turn 8');
-  expect(live.calls).toHaveLength(6);
-  clock = 105 * MIN - 1;
-  current = [oauth('Bearer short-2', 300, 120 * MIN)];
   await send('Turn 9');
-  expect(live.calls).toHaveLength(6);
-  clock = 105 * MIN;
+  expect(live.calls).toHaveLength(7);
+  clock = 105 * MIN - 1;
   await send('Turn 10');
-  expect(live.ended).toEqual(new Set([1, 2, 3, 4, 5, 6]));
-  expect(live.calls[6]).toContain('session/load');
-  expect(JSON.stringify(live.mcpServers[6])).toContain('short-2');
+  expect(live.calls).toHaveLength(7);
+  clock = 105 * MIN;
+  await send('Turn 11');
+  expect(live.ended).toEqual(new Set([1, 2, 3, 4, 5, 6, 7]));
+  expect(live.calls[7]).toContain('session/load');
+  expect(JSON.stringify(live.mcpServers[7])).toContain('short-1');
   expect(kinds.every((kind) => kind === 'lead')).toBe(true);
 });
 

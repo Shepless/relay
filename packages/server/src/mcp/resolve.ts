@@ -7,14 +7,14 @@ import { UNREADABLE } from '../control/mcp-servers';
 
 /** Headroom asked for a token whose lifetime is unknown. */
 const DEFAULT_HEADROOM_MS = 5 * 60_000;
-const MAX_HEADROOM_MS = 30 * 60_000;
+const MAX_HEADROOM_MS = 15 * 60_000;
 
 type Resolvable = ReturnType<GlobalStore['mcpServers']['resolvable']>[number];
 
-/** A session lasts long, so it asks for half the token's lifetime as headroom, at most 30 minutes: more than half would make a short-lived token look stale the moment it is issued. */
+/** A session lasts long, so it asks for a third of the token's lifetime as headroom, at most 15 minutes: enough for a worker that is not restarted, without refreshing (and so restarting live chats) more often than needed. */
 export function sessionMinTtlMs(meta: { obtainedAt: number | null; expiresAt: number | null }): number {
   if (meta.expiresAt === null || meta.obtainedAt === null) return DEFAULT_HEADROOM_MS;
-  return Math.max(0, Math.min(MAX_HEADROOM_MS, (meta.expiresAt - meta.obtainedAt) / 2));
+  return Math.max(0, Math.min(MAX_HEADROOM_MS, (meta.expiresAt - meta.obtainedAt) / 3));
 }
 
 export type EnsureFresh = (serverId: string, minTtlMs: number) => Promise<string | null>;

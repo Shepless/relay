@@ -72,38 +72,22 @@ test('the fingerprint changes with a header value and is stable across entry ord
   expect((await answer([http('a', 'rotated'), http('b')])).fingerprint).not.toBe(base.fingerprint);
 });
 
-test('OAuth entries hash grantedAt instead of the rotating bearer and report the earliest non-null expiresAt', async () => {
+test('an OAuth bearer rotation, re-auth or header edit changes the fingerprint; validUntil is the earliest non-null expiresAt', async () => {
   const enabled = [descriptor('a', 'all_agents'), descriptor('b', 'all_agents'), descriptor('c', 'all_agents')];
   const answer = (servers: ResolvedMcpServer[]) => externalMcp({ enabled: () => enabled, resolve: async () => servers }).for('lead');
-  const base = await answer([
-    oauthHttp('a', 'Bearer secret-v1', 1000, 5000, [{ name: 'X-Tenant', value: 't1' }]),
+  const set = ({ bearer = 'Bearer secret-v1', grantedAt = 1000, expiresAt = 5000, tenant = 't1' } = {}) => [
+    oauthHttp('a', bearer, grantedAt, expiresAt, [{ name: 'X-Tenant', value: tenant }]),
     oauthHttp('b', 'Bearer secret-b1', 2000, 3000, [], 'authorization'),
     oauthHttp('c', 'Bearer secret-c1', 3000, null),
-  ]);
+  ];
+  const base = await answer(set());
   expect(base.validUntil).toBe(3000);
-  expect(base.fingerprint).not.toContain('secret-v1');
-
-  // Routine refresh rotates bearer values and extends expiresAt with the same grantedAt: fingerprint stays identical.
-  const refreshed = await answer([
-    oauthHttp('a', 'Bearer secret-v2', 1000, 9000, [{ name: 'X-Tenant', value: 't1' }]),
-    oauthHttp('b', 'Bearer secret-b2', 2000, 8000, [], 'authorization'),
-    oauthHttp('c', 'Bearer secret-c2', 3000, null),
-  ]);
-  expect(refreshed.fingerprint).toBe(base.fingerprint);
-  expect(refreshed.validUntil).toBe(8000);
-
-  // Re-authentication (changed grantedAt) or a static header edit changes the fingerprint.
-  expect((await answer([
-    oauthHttp('a', 'Bearer secret-v2', 1500, 9000, [{ name: 'X-Tenant', value: 't1' }]),
-    oauthHttp('b', 'Bearer secret-b2', 2000, 8000, [], 'authorization'),
-    oauthHttp('c', 'Bearer secret-c2', 3000, null),
-  ])).fingerprint).not.toBe(base.fingerprint);
-  expect((await answer([
-    oauthHttp('a', 'Bearer secret-v2', 1000, 9000, [{ name: 'X-Tenant', value: 't2' }]),
-    oauthHttp('b', 'Bearer secret-b2', 2000, 8000, [], 'authorization'),
-    oauthHttp('c', 'Bearer secret-c2', 3000, null),
-  ])).fingerprint).not.toBe(base.fingerprint);
+  expect(base.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+  expect((await answer(set({ expiresAt: 9000 }))).fingerprint).toBe(base.fingerprint);
+  for (const change of [{ bearer: 'Bearer secret-v2' }, { grantedAt: 1500 }, { tenant: 't2' }]) {
+    expect((await answer(set(change))).fingerprint).not.toBe(base.fingerprint);
+  }
 
   // All null expiresAt yields validUntil: null.
-  expect((await answer([oauthHttp('c', 'Bearer secret-c2', 3000, null)])).validUntil).toBeNull();
+  expect((await answer([oauthHttp('c', 'Bearer secret-c1', 3000, null)])).validUntil).toBeNull();
 });

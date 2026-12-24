@@ -12,14 +12,10 @@ export interface ExternalMcp {
 const RESOLVE_TIMEOUT_MS = 15_000;
 const NONE = { servers: [], fingerprint: '', validUntil: null } as const;
 
-/** OAuth entries hash `grantedAt` in place of the rotating `Authorization` bearer and omit `expiresAt`, so routine refreshes keep the key stable. */
+/** Omits OAuth `expiresAt` (not part of what a session is started with); the bearer stays in, since a provider may revoke the old one on refresh. */
 function fingerprintEntry(server: ResolvedMcpServer): unknown {
   if (server.transport === 'stdio' || !server.oauth) return server;
-  const grantedAt = server.oauth.grantedAt;
-  const headers = server.headers.map((header) =>
-    header.name.toLowerCase() === 'authorization' ? { name: header.name, value: grantedAt } : header,
-  );
-  return { ...server, headers, oauth: { grantedAt } };
+  return { ...server, oauth: { grantedAt: server.oauth.grantedAt } };
 }
 
 /** SHA-256 over the resolved entries in id order, so rotation or re-auth is detected without the route key holding plaintext. */
