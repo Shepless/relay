@@ -553,6 +553,12 @@ export class ReleaseJobs {
     }
   }
 
+  /** The local image's ID, or null when there is no such image. */
+  private async idOf(image: string): Promise<string | null> {
+    const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{.Id}}', image], QUERY_MS);
+    return code === 0 ? output.trim() || null : null;
+  }
+
   private matches(labels: Record<string, string> | null, request: ReleaseRequest): boolean {
     return labels?.[KEY_LABEL] === request.idempotencyKey && labels[COMMIT_LABEL] === request.commitId && labels[RECIPE_LABEL] === recipeDigest(request.dockerfile, request.context, request);
   }
@@ -611,6 +617,11 @@ export class ReleaseJobs {
     const base = baseOf(request);
     const image = primaryRefOf(request);
     if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
+    // Another build may have moved a shared tag (`latest`) since: every tag must still name the verified image before any is pushed.
+    const id = await this.idOf(image);
+    for (const tag of request.tags.slice(1)) {
+      if (id === null || (await this.idOf(`${base}:${tag}`)) !== id) throw new Error(`${base}:${tag} is not the image built for this release; build it first`);
+    }
     for (const tag of request.tags) await this.step(job, this.docker(['push', `${base}:${tag}`], PUSH_MS, env));
     const digest = await this.digestOf(image, request);
     if (request.pruneOldTags) await this.cleanUp(base, request);

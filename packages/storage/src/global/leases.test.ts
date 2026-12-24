@@ -39,4 +39,6 @@ test('leases cap a scope, renew only while live, free on release, and lapse when
   });
 
   expect(db.prepare("SELECT holder FROM concurrency_leases WHERE scope = 'agents' ORDER BY holder").all()).toEqual([{ holder: 'e' }]);
+  storeAt(db, clock).leases.purgeAll();
+  expect(db.prepare('SELECT count(*) AS n FROM concurrency_leases').get()).toEqual({ n: 0 });
 });

@@ -44,8 +44,8 @@ function checkout(): string {
 }
 
 /**
- * A Docker whose images have the labels in `labels` (by `repo:tag`), whose repo digests are the pushed ones, and
- * whose `image ls` lists `tags`.
+ * A Docker whose images have the labels in `labels` (by `repo:tag`; tags with equal labels are one image), whose repo
+ * digests are the pushed ones, and whose `image ls` lists `tags`.
  */
 function docker(state: { labels?: Record<string, Record<string, string>>; tags?: string[] } = {}) {
   return scriptedDocker((args) => {
@@ -54,6 +54,7 @@ function docker(state: { labels?: Record<string, Record<string, string>>; tags?:
       const labels = state.labels?.[image];
       if (!labels) return { code: 1, output: `Error: No such image: ${image}` };
       if (args[3]?.includes('RepoDigests')) return JSON.stringify([`${image.split(':').slice(0, -1).join(':')}@sha256:${'d'.repeat(64)}`, 'other/repo@sha256:0']);
+      if (args[3] === '{{.Id}}') return `sha256:${JSON.stringify(labels)}\n`;
       return JSON.stringify(labels);
     }
     if (args[0] === 'image' && args[1] === 'ls') return (state.tags ?? []).join('\n');
@@ -351,7 +352,8 @@ describe('clean source', () => {
 });
 
 describe('push', () => {
-  const built = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } };
+  const release = { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() };
+  const built = { 'localhost:5000/relay/app:1.4.0': release, 'localhost:5000/relay/app:latest': release };
 
   test('pushes :version and :latest, answers the pushed digest, and keeps only the newest 3 semver tags', async () => {
     const run = docker({ labels: built, tags: ['latest', '1.0.0', '1.4.0', '1.3.9', '1.10.0-rc.1', '1.2.0', '<none>', 'dev'] });
@@ -386,7 +388,7 @@ describe('push', () => {
   test('a Docker Hub push answers its bare RepoDigest, which Docker records without the registry host', async () => {
     const hub = { ...REQUEST, registry: 'docker.io', image: 'shepless/relay', phase: 'push' } as const;
     const digest = `shepless/relay@sha256:${'e'.repeat(64)}`;
-    const base = docker({ labels: { 'docker.io/shepless/relay:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } } });
+    const base = docker({ labels: { 'docker.io/shepless/relay:1.4.0': release, 'docker.io/shepless/relay:latest': release } });
     const run: typeof base.run = (cmd, args, ms) => (args[3]?.includes('RepoDigests') ? Promise.resolve({ code: 0, output: JSON.stringify(['other/repo@sha256:0', digest]) }) : base.run(cmd, args, ms));
     const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: '' })));
     const { job } = await releases.start('p-a', hub);
@@ -422,6 +424,15 @@ describe('push', () => {
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('build it first') });
   });
 
+  test('a shared tag another build has moved since fails the push before any tag is pushed', async () => {
+    const moved = { ...release, 'relay.release.key': 'release-1.5.0' };
+    const { releases, spawn } = jobs(checkout(), docker({ labels: { ...built, 'localhost:5000/relay/app:latest': moved } }).run);
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await ended(releases, 'p-a', job.id);
+    expect(spawn.processes).toEqual([]);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('relay/app:latest is not the image') });
+  });
+
   test('tagsToRemove keeps the current version and the newest others, in semver order, ignoring non-semver tags', () => {
     expect(tagsToRemove(['1.0.0', '2.0.0', '10.0.0', '9.0.0', '3.0.0', 'latest'], '10.0.0')).toEqual(['2.0.0', '1.0.0']);
     expect(tagsToRemove(['v1.0.0', 'v2.0.0', 'v10.0.0', 'v9.0.0', 'latest'], 'v10.0.0')).toEqual(['v1.0.0']);
@@ -436,7 +447,8 @@ describe('registry credentials', () => {
   const AUTH = { username: 'robot', password: 'sentinel-s3cret' };
   const BASIC = Buffer.from('robot:sentinel-s3cret').toString('base64');
   const LEAKY = `denied for sentinel-s3cret (Basic ${BASIC})\n`;
-  const built = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() } };
+  const release = { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def', 'relay.release.recipe': recipeDigest() };
+  const built = { 'localhost:5000/relay/app:1.4.0': release, 'localhost:5000/relay/app:latest': release };
 
   /** The private DOCKER_CONFIG folder a started command was given, read while the command is still running. */
   const configOf = (extraEnv: Readonly<Record<string, string>> | undefined): string => extraEnv?.['DOCKER_CONFIG'] ?? '';
@@ -649,7 +661,7 @@ describe('multi-image builds', () => {
   test('pruneOldTags false keeps the older semver tags of a version-tagged image, and the default removes them', async () => {
     const tags = ['1.4.0', '1.3.0', '1.2.0', '1.1.0'];
     for (const [pruneOldTags, removed] of [[false, false], [undefined, true]] as const) {
-      const scripted = docker({ labels: builtLabels('localhost:5000/relay/app:1.4.0'), tags });
+      const scripted = docker({ labels: { ...builtLabels('localhost:5000/relay/app:1.4.0'), ...builtLabels('localhost:5000/relay/app:latest') }, tags });
       const { releases } = jobs(checkout(), scripted.run, scriptedSpawn(() => ({ code: 0, output: '' })));
       const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push', ...(pruneOldTags === undefined ? {} : { pruneOldTags }) });
       await ended(releases, 'p-a', job.id);

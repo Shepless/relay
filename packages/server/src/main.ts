@@ -1,7 +1,7 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
 import { normalizeRegistry, type RpcOutput, type ServerLifecycle } from '@relay-v3/contract';
-import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
+import { openGlobalStore, type GlobalStore } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
@@ -105,14 +105,10 @@ export function createSweepRunner(
  * whose last synced summary shows active, queued, or release-ready work. Returns the woken project ids.
  */
 export function bootRecover(
-  conn: Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>,
-  store: Pick<GlobalStore, 'projects'>,
+  store: Pick<GlobalStore, 'leases' | 'projects'>,
   supervisor: Pick<EngineSupervisor, 'wake'>,
 ): string[] {
-  conn.transaction(() => {
-    const stale = conn.prepare('DELETE FROM concurrency_leases RETURNING id').all() as { id: number }[];
-    for (const { id } of stale) conn.changed('concurrency_leases', id);
-  });
+  store.leases.purgeAll();
   const woken: string[] = [];
   for (const project of store.projects.list()) {
     const { active, queued, releaseReady } = project.summary;
@@ -659,7 +655,7 @@ try {
   process.exit(1);
 }
 process.stdout.write(`relay-server listening on ${server.address()?.host}:${server.address()?.port}\n`);
-bootRecover(conn, store, supervisor);
+bootRecover(store, supervisor);
 
 let stopping = false;
 const stop = async (exitCode = 0): Promise<void> => {

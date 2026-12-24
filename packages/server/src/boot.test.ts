@@ -28,7 +28,7 @@ test('bootRecover purges stale concurrency_leases and wakes only projects with a
     expect(conn.prepare('SELECT count(*) AS n FROM concurrency_leases').get()).toEqual({ n: 2 });
 
     const wake = vi.fn<(id: string) => Promise<void>>(() => Promise.resolve());
-    const woken = bootRecover(conn, store, { wake });
+    const woken = bootRecover(store, { wake });
 
     expect(conn.prepare('SELECT count(*) AS n FROM concurrency_leases').get()).toEqual({ n: 0 });
     expect(woken).toEqual(['p-active', 'p-queued', 'p-release']);

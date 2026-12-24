@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, sym
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
-import { backupRelay, drillBackup } from './backup';
+import { backupRelay, drillBackup, restoreDatabases } from './backup';
 import { relayHome, scratch } from './fixture';
 
 test('a backup holds global.db, project icons and each project database, blobs, records and uploads, and its drill restores and checks clean', async () => {
@@ -65,6 +65,11 @@ test('a home or backup without global.db is refused, leaving earlier backups alo
 
   rmSync(join(backup.path, 'global.db'));
   await expect(drillBackup(backup.path, scratch())).rejects.toThrow('No global.db');
+  // the backup still holds project databases, none of which may reach the live home
+  const live = join(home, 'projects', 'p-a', 'project.db');
+  writeFileSync(live, 'live');
+  await expect(restoreDatabases(backup.path, home)).rejects.toThrow('No global.db');
+  expect(readFileSync(live, 'utf8')).toBe('live');
 });
 
 test('a projects folder or project database that cannot be read fails the backup instead of leaving projects out', async () => {

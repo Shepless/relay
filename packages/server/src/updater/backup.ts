@@ -106,7 +106,7 @@ async function databasesIn(dir: string): Promise<string[]> {
   return existsSync(join(dir, GLOBAL_DB)) ? [GLOBAL_DB, ...projects] : projects;
 }
 
-/** A home or backup without `global.db` is the wrong folder or a broken one: never back it up or pass it as checked. */
+/** A home or backup without `global.db` is the wrong folder or a broken one: never back it up, restore it or pass it as checked. */
 function requireGlobalDb(dir: string): void {
   if (!existsSync(join(dir, GLOBAL_DB))) throw new Error(`No ${GLOBAL_DB} in ${dir}`);
 }
@@ -219,6 +219,7 @@ async function prune(backupDir: string, keep: number): Promise<void> {
  * ones are kept.
  */
 export async function restoreDatabases(backup: string, home: string): Promise<number> {
+  requireGlobalDb(backup);
   const files = await databasesIn(backup);
   for (const file of files) {
     const live = join(home, file);

@@ -75,6 +75,14 @@ export class Leases {
     });
   }
 
+  /** Drops every lease, live or not: at server boot, all of them belong to an instance that is gone. */
+  purgeAll(): void {
+    this.conn.transaction(() => {
+      const purged = this.conn.prepare('DELETE FROM concurrency_leases RETURNING id').all() as IdRow[];
+      for (const { id } of purged) this.conn.changed('concurrency_leases', id);
+    });
+  }
+
   /** How many live leases of `scope` each project holds now; a project holding none is absent. */
   liveByProject(scope: string): Map<string, number> {
     const rows = this.conn
