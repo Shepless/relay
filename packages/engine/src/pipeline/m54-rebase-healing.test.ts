@@ -7,7 +7,8 @@ import { afterEach, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { addPlannedSlice, assembleEngine, seedProject, twoFamilyFlow, waitUntil, writeIn } from './assembled.fixture';
 import { addSlice, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
-import { pendingResolution, prepareRebase } from './resolve-conflict';
+import { liveAdapters, type LiveDeps } from './adapters';
+import { pendingResolution, prepareRebase, prepareResolution } from './resolve-conflict';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -110,4 +111,54 @@ test('prepareRebase recovers from a crash before commit via rollback, while pres
   expect(next.conflicted).toEqual([]);
   expect([read(next.build.path, 'shared.txt'), read(next.build.path, 'slice.txt'), read(next.build.path, 'other.txt')])
     .toEqual(['one\nMERGED\nthree\n', 'v2\n', 'from main\n']);
+});
+
+/** Slice `s1`'s run, its build worktree committed on \`relay/s1\`. */
+async function builtRun() {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const conn = testProject();
+  cleanups.push(() => conn.db.close());
+  addSlice(conn, 's1');
+  testRunner(conn, scriptedAdapters().adapters, testClock()).start('s1', workflow('feature'));
+  const runId = String(runtimeRow(conn, 's1').run_id);
+  const worktrees = testWorktrees(conn, root, repo);
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+  commit(build.path, { 'slice.txt': 'v1\n' }, 'slice build');
+  return { conn, repo, worktrees, build, runId };
+}
+
+test('a recovery whose rollback fails says the build was not restored', async () => {
+  const { conn, worktrees, runId } = await builtRun();
+  // Both the replay and the rollback re-record the worktree's base.
+  worktrees.setBase = () => { throw new Error('disk full'); };
+  const { steps } = liveAdapters({ conn, worktrees } as unknown as LiveDeps);
+  const template = workflow('feature').steps[0]!;
+  for (const name of ['resolve_conflict', 'rebase_repair']) {
+    const result = await steps.agent.run({
+      sliceId: 's1', runId, dispatchId: 'd1', step: { ...template, step_name: name }, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+      decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+    } as unknown as Parameters<typeof steps.agent.run>[0]);
+    expect(result.summary).toContain('rollback failed, the build was not restored: disk full');
+    expect(result.summary).not.toContain('rolled back');
+  }
+});
+
+test('a resolution never discards uncommitted tracked changes to switch back to the build\'s branch', async () => {
+  const { repo, worktrees, build } = await builtRun();
+  const signal = new AbortController().signal;
+  sh(build.path, 'checkout', '--quiet', '--detach', 'HEAD~1');
+  // Git cannot carry an edit of `slice.txt` onto a branch that has its own: the replay is refused and the edit stays.
+  writeIn(build.path, 'slice.txt', 'uncommitted\n');
+  sh(build.path, 'add', 'slice.txt');
+  await expect(prepareResolution(worktrees, build, 'slice build', signal)).rejects.toThrow('left untouched');
+  expect(read(build.path, 'slice.txt')).toBe('uncommitted\n');
+
+  // On the branch itself, an uncommitted edit is committed into the build and replayed with it.
+  sh(build.path, 'reset', '--quiet', '--hard');
+  sh(build.path, 'checkout', '--quiet', 'relay/s1');
+  writeIn(build.path, 'slice.txt', 'edited\n');
+  commit(repo, { 'other.txt': 'from main\n' }, 'main moves');
+  const prepared = await prepareResolution(worktrees, build, 'slice build', signal);
+  expect(read(prepared.build.path, 'slice.txt')).toBe('edited\n');
 });

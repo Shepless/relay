@@ -28,6 +28,7 @@ function runners() {
   const mcpServers: unknown[] = [];
   const prompts: string[] = [];
   const answers: ((text: string) => void)[] = [];
+  const permit: (() => Promise<unknown>)[] = [];
   let killed = 0;
   const spawn = (): RunnerProcess => {
     const runner = mockRunner(7000 + prompts.length, {
@@ -37,6 +38,10 @@ function runners() {
         if (method === 'session/new') return (mcpServers.push(body.mcpServers), { sessionId: 'btw-thread', configOptions: [{ id: 'model', category: 'model' }] });
         if (method !== 'session/prompt') return {};
         prompts.push(body.prompt?.[0]?.text ?? '');
+        permit.push(() => runner.peer.request('session/request_permission', {
+          sessionId: 'btw-thread', toolCall: { toolCallId: 'w', kind: 'edit' },
+          options: [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
+        }));
         return new Promise((resolve) => answers.push((text) => {
           runner.peer.notify('session/update', { sessionId: 'btw-thread', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
           resolve({ stopReason: 'end_turn' });
@@ -45,7 +50,7 @@ function runners() {
     });
     return { ...runner.child, kill: () => (killed += 1, runner.child.kill()) };
   };
-  return { spawn, mcpServers, prompts, answer: (n: number, text: string) => answers[n]?.(text), killed: () => killed };
+  return { spawn, mcpServers, prompts, answer: (n: number, text: string) => answers[n]?.(text), killed: () => killed, edit: (n: number) => permit[n]?.() };
 }
 
 /** A project whose primary Lead chat is mid-turn on its own runner thread, and a `/btw` runner beside it, reached through the chat procedures. */
@@ -81,6 +86,8 @@ test('a /btw side question answers beside a running Lead turn in a hidden child 
   const listed = reads.list({});
   expect(listed.chats.map((chat) => chat.sessionId)).toEqual([lead]);
   expect(listed.running ?? []).toEqual([]);
+  // It runs in the live repository, so a write it asks for is refused.
+  await expect(live.edit(0)).resolves.toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
   live.answer(0, 'It says: build the needs view.');
   await until(() => closed(btwSessionId));
   const items = reads.transcriptPage(btwSessionId, {}).items ?? [];

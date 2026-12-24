@@ -559,16 +559,16 @@ export class ArchitectureService {
     });
   }
 
-  /** A review on the model routed for `depth`; `checking` reads as under way from here. */
+  /** A review on the model routed for `depth`, with the `checking` it begins on. */
   private newRun(depth: ReviewDepth): ReviewRun {
     const route = this.options.snapshots ? architectureRoute(this.options.snapshots(), depth) : null;
     const startedAt = this.now();
-    this.checking = {
+    const checking: CheckingProgress = {
       ...idleChecking(), active: true, startedAt, depth,
       ...(route ? { runner: route.runner, model: route.model, effort: route.effort ?? null } : {}),
     };
     return {
-      runId: randomUUID(), depth, startedAt, checking: this.checking, watchers: new Set(),
+      runId: randomUUID(), depth, startedAt, checking, watchers: new Set(),
       runner: route?.runner ?? null, model: route?.model ?? null, effort: route?.effort ?? null,
     };
   }
@@ -583,6 +583,8 @@ export class ArchitectureService {
     const controller = new AbortController();
     const run = this.newRun(depth);
     if (this.analyses.size === 0) this.current = run;
+    // A review of another window still under way owns `checking` until it settles.
+    if ([...this.analyses.values()].every((pass) => pass.controller.signal.aborted)) this.checking = run.checking;
     const work = Promise.allSettled(this.pendingAnalyses()).then(() => {
       this.abort.signal.throwIfAborted();
       this.current = run;

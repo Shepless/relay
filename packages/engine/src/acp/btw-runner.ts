@@ -1,6 +1,6 @@
 // Answers the owner's `/btw` side questions to Lead without touching Lead's own conversation: each runs as a hidden
 // one-shot child session (`parent_session_id` the Lead chat, so `chat.list`, the Agents rail and `reconcileAfterRestart`
-// treat it as a consult) on the chat's own route, given no relay-mcp (no Relay tool can run, so nothing is changed) and
+// treat it as a consult) on the chat's own route, read-only (it runs in the live repository) and given no relay-mcp, and
 // told only the chat's latest messages (`handoffSummary`) and what a turn Lead is running has called (`activeTurnSummary`), both bounded. It streams through the `chat` stream of its own id
 // under a `chat` lease, beside any turn the Lead chat is running, and is ended by the owner's stop, a timeout or the drain.
 import { randomUUID } from 'node:crypto';
@@ -122,7 +122,7 @@ export class BtwRunner {
         if (typeof runner === 'string') throw new Error(runner);
         const { conn, blobs, spawn, cwd } = this.options;
         const acp = await AcpSession.start({
-          conn, blobs, spawn, cwd, route, now: this.now, resume: null, deferThreadSave: true, env: runner.launch.env,
+          conn, blobs, spawn, cwd, route, now: this.now, resume: null, deferThreadSave: true, env: runner.launch.env, permissions: 'read-only',
           dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
           caller: { role: 'chat', sessionId: id, dispatchId: null },
           ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),

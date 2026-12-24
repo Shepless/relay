@@ -15,6 +15,9 @@ export interface Prepared {
 
 const MARKER = /leftover conflict marker/;
 
+/** Git would not switch to the build's branch without losing uncommitted work: nothing has moved, so nothing is to be rolled back. */
+export class CheckoutRefusedError extends Error {}
+
 const unmerged = async (cwd: string): Promise<string[]> =>
   [...new Set((await runGit(cwd, ['diff', '--name-only', '-z', '--diff-filter=U'])).split('\0').filter(Boolean))];
 
@@ -78,7 +81,9 @@ export async function prepareRebase(worktrees: Worktrees, build: Worktree, messa
 async function replay(worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal): Promise<Prepared> {
   if (!build.branch || !build.runId) throw new Error(`Worktree ${build.id} has no branch to resolve`);
   const { path, runId } = build;
-  await runGit(path, ['checkout', '--force', '--quiet', build.branch], signal);
+  // Never forced: uncommitted work comes along (and is committed below), or git refuses and nothing moves.
+  const switched = await gitStatus(path, ['checkout', '--quiet', build.branch], signal);
+  if (switched.code !== 0) throw new CheckoutRefusedError(`Uncommitted changes in ${path} were left untouched: ${switched.output.trim()}`);
   await worktrees.commitPending(build, message);
   const tip = await revParse(path, 'HEAD');
   if (!(await pendingResolution(worktrees, runId))) {

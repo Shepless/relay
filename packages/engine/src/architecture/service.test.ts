@@ -552,6 +552,29 @@ test('a Deep audit asked for during a Fast review is refused, not answered with 
   expect((await fast).review).toMatchObject({ depth: 'fast' });
 });
 
+test('a review asked for another window leaves the running review\'s checking progress as it is', async () => {
+  const { repoDir, conn } = makeFixture();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let asked = 0;
+  const service = new ArchitectureService({
+    conn, repoDir, analyzeRunner: async ({ pass }) => {
+      asked += 1;
+      await held;
+      return { model: null, text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  const first = service.analyze(30);
+  await vi.waitFor(() => expect(asked).toBeGreaterThan(0));
+  const running = (await service.get(30)).checking;
+  expect(running.total).toBeGreaterThan(0);
+  const second = service.analyze(90);
+  expect((await service.get(30)).checking).toEqual(running);
+  release();
+  await Promise.all([first, second]);
+});
+
 test('concurrent scans and reviews return only snapshots for their requested windows', async () => {
   const { repoDir, conn } = makeFixture();
   const service = new ArchitectureService({

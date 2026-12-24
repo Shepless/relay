@@ -37,7 +37,7 @@ import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } 
 import { excerptFailures } from './log-excerpt';
 import { insertCheckRun, rollupOf, runChecks, type RanCheck } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
-import { clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
+import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
 import { checkRepairScope, pathsIn, type ScopeInput } from './scope-guard';
 import { stepIdentity } from './step-prompts';
@@ -435,8 +435,8 @@ async function resolveConflict(deps: LiveDeps, context: StepContext): Promise<St
   try {
     return await recover(deps, context, build, prepareResolution);
   } catch (error) {
-    await rollbackResolution(deps.worktrees, deps.worktrees.buildFor(context.runId) ?? build).catch(() => null);
-    return failed(`Could not resolve the merge conflict (rolled back): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined, 'merge_conflict');
+    const undone = await undoRecovery(deps, context.runId, build, error);
+    return failed(`Could not resolve the merge conflict (${undone}): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined, 'merge_conflict');
   }
 }
 
@@ -452,8 +452,20 @@ async function rebaseRepair(deps: LiveDeps, context: StepContext): Promise<StepR
   try {
     return await recover(deps, context, build, prepareRebase);
   } catch (error) {
-    await rollbackResolution(deps.worktrees, deps.worktrees.buildFor(context.runId) ?? build).catch(() => null);
-    return failed(`Could not repair the rebased build (rolled back): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined);
+    const undone = await undoRecovery(deps, context.runId, build, error);
+    return failed(`Could not repair the rebased build (${undone}): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined);
+  }
+}
+
+/** Rolls the build back after a failed recovery and says what became of it: a rollback that fails is reported, never claimed. */
+async function undoRecovery(deps: LiveDeps, runId: string, build: Worktree, error: unknown): Promise<string> {
+  // Rolling back would force the very checkout that was refused to protect the uncommitted work.
+  if (error instanceof CheckoutRefusedError) return 'not rolled back';
+  try {
+    await rollbackResolution(deps.worktrees, deps.worktrees.buildFor(runId) ?? build);
+    return 'rolled back';
+  } catch (rollbackError) {
+    return `rollback failed, the build was not restored: ${reasonOf(rollbackError)}`;
   }
 }
 
