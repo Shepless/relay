@@ -36,6 +36,8 @@ interface ComposerProps {
   readonly meter: ReactNode;
   /** The open chat (null for a new one): leaving it empties the box and its files, unless the message being sent opened it. */
   readonly chat: SessionId | null;
+  /** The chat the last send from a new chat opened, null until it has: any other chat shown meanwhile was picked by the owner. */
+  readonly openedBySend?: SessionId | null;
   /** The open chat's saved draft, null until read: put back in the box once, if nothing is typed there yet. */
   readonly savedDraft: string | null;
   /** What the owner typed, each time they change it, to be kept as the chat's draft. */
@@ -87,7 +89,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, openedBySend, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
@@ -101,13 +103,13 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
   const [hiddenChipIds, setHiddenChipIds] = useState<ReadonlySet<string>>(EMPTY_IDS);
   const latestChips = useRef(diffChips.chips);
   latestChips.current = diffChips.chips;
-  const sendChat = useSendChat(chat, attachmentScope, sendingRef);
+  const sendChat = useSendChat(chat, openedBySend, attachmentScope, sendingRef);
   // why the command typed cannot run, until the text changes
   const [commandError, setCommandError] = useState<string | null>(null);
   const caret = useCaret(text);
   const mentions = useMentions(text, mentionSource, caret);
   const commands = useSlashMenu(slash, text, caret.at, running);
-  useKeptDraft(chat, savedDraft, sending, setText, () => {
+  useKeptDraft(chat, savedDraft, sending, openedBySend, setText, () => {
     if (attachmentScope === undefined) attachments.clear();
     recall.reset();
     mentions.clear();
@@ -301,11 +303,11 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
 }
 
 /**
- * The chat a send belongs to: the chat open as it was sent, or the new chat opened (from none) while it is in flight,
- * as `sessionFor` does for a new chat's first message. `stayed` is false once that chat's box was left, even if it is
+ * The chat a send belongs to: the chat open as it was sent, or, sent from a new chat, the one it opened
+ * (`openedBySend`), never one the owner picked meanwhile. `stayed` is false once that chat's box was left, even if it is
  * open again: the box was emptied, so a failed send is handed back to the chat instead.
  */
-function useSendChat(chat: SessionId | null, scope: AttachmentScope | undefined, sending: { readonly current: boolean }) {
+function useSendChat(chat: SessionId | null, openedBySend: SessionId | null | undefined, scope: AttachmentScope | undefined, sending: { readonly current: boolean }) {
   const key = scope?.key ?? null;
   const open = useRef(chat);
   const sent = useRef({ chat, key, left: false });
@@ -313,10 +315,10 @@ function useSendChat(chat: SessionId | null, scope: AttachmentScope | undefined,
   keyNow.current = key;
   useEffect(() => {
     if (open.current === chat) return;
-    if (sending.current && sent.current.chat === null && open.current === null) sent.current = { chat, key: keyNow.current, left: sent.current.left };
+    if (sending.current && sent.current.chat === null && chat !== null && chat === openedBySend) sent.current = { chat, key: keyNow.current, left: sent.current.left };
     else sent.current.left = true;
     open.current = chat;
-  }, [chat, sending]);
+  }, [chat, openedBySend, sending]);
   return {
     begin: () => void (sent.current = { chat: open.current, key: keyNow.current, left: false }),
     stayed: () => !sent.current.left,
@@ -614,21 +616,19 @@ const NO_MESSAGES: readonly string[] = [];
 /**
  * Puts chat `chat`'s saved draft in the box once it is read, unless something is typed there already. Changing chat
  * empties the box (its draft is already being saved) and calls `onLeave`, except when a new chat opens on the message
- * being sent (`sending`): that keeps the box until the send clears it, and puts no draft back.
+ * being sent (`openedBySend`): that keeps the box until the send clears it, and puts no draft back.
  */
-function useKeptDraft(chat: SessionId | null, savedDraft: string | null, sending: boolean, setText: (change: (now: string) => string) => void, onLeave: () => void) {
+function useKeptDraft(chat: SessionId | null, savedDraft: string | null, sending: boolean, openedBySend: SessionId | null | undefined, setText: (change: (now: string) => string) => void, onLeave: () => void) {
   const shown = useRef<{ chat: SessionId | null; restored: boolean }>({ chat, restored: false });
-  const sendingNow = useRef(sending);
-  sendingNow.current = sending;
   useEffect(() => {
     if (shown.current.chat === chat) return;
-    const openedBySend = shown.current.chat === null && sendingNow.current;
-    if (!openedBySend) {
+    const keepsBox = shown.current.chat === null && sending && chat !== null && chat === openedBySend;
+    if (!keepsBox) {
       setText(() => '');
       onLeave();
     }
-    shown.current = { chat, restored: openedBySend };
-    // only the chat changing empties the box; `onLeave` is read as it is then
+    shown.current = { chat, restored: keepsBox };
+    // only the chat changing empties the box; the rest is read as it is then
   }, [chat]);
   useEffect(() => {
     if (shown.current.restored || savedDraft === null) return;

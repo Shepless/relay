@@ -434,7 +434,7 @@ test('while Lead replies, a sent message keeps a disabled Queue in its place unt
   expect(host.querySelector('[aria-label="Stop"]')).not.toBeNull();
 });
 
-test("a send that fails after the owner moved to another chat leaves that chat's box alone; one that opened a new chat restores there", async () => {
+test("a send that fails after the owner moved to another chat leaves that chat's box alone; one from a new chat restores only in the chat it opened", async () => {
   const [a, b, opened] = ['chat-a', 'chat-b', 'chat-new'] as SessionId[];
   const flight = deferred();
   const onDraft = vi.fn();
@@ -450,13 +450,23 @@ test("a send that fails after the owner moved to another chat leaves that chat's
   expect(box().value).toBe('');
   expect(onDraft).not.toHaveBeenCalled();
   const second = deferred();
-  const reshow = (chat: SessionId | null) => act(() => mounted.at(-1)!.root.render(<TooltipProvider><Composer {...BARE} chat={chat} onDraft={onDraft} onSend={() => second.promise} /></TooltipProvider>));
+  const onUnsent = vi.fn();
+  let sendNow = second;
+  const reshow = (chat: SessionId | null, openedBySend: SessionId | null = null) => act(() => mounted.at(-1)!.root.render(<TooltipProvider><Composer {...BARE} chat={chat} openedBySend={openedBySend} onDraft={onDraft} onUnsent={onUnsent} onSend={() => sendNow.promise} /></TooltipProvider>));
   reshow(null);
   type(box(), 'first message');
   press(box(), 'Enter');
-  reshow(opened!); // the send opened its chat
+  reshow(opened!, opened); // the send opened its chat
   await act(async () => { second.reject(new Error('offline')); });
   expect(box().value).toBe('first message');
+  sendNow = deferred();
+  reshow(null);
+  type(box(), 'for a new chat');
+  press(box(), 'Enter');
+  reshow(b!); // picked by the owner before the send opened any chat
+  await act(async () => { sendNow.reject(new Error('offline')); });
+  expect(box().value).toBe('');
+  expect(onUnsent).toHaveBeenCalledExactlyOnceWith(null, { text: 'for a new chat', unsent: true, mentions: [] });
 });
 test('a send that fails after a chat switch hands its text and files back to the chat it was sent from', async () => {
   const [a, b] = ['chat-a', 'chat-b'] as SessionId[];

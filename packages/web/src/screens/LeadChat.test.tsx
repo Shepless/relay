@@ -1601,7 +1601,7 @@ test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, 
   act(() => root.unmount());
 });
 
-test("a handoff brief waits for the chat's saved draft, and a message rewound or unsent after a switch is kept as that chat's draft", async ({ onTestFinished }) => {
+test("a handoff brief waits for the chat's saved draft, and a message rewound after a switch is kept as that chat's draft", async ({ onTestFinished }) => {
   const screen = renderLeadChat();
   onTestFinished(() => { setPendingLeadDraft('p-a', null); act(() => screen.root.unmount()); });
   const box = () => document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement;
@@ -1624,4 +1624,103 @@ test("a handoff brief waits for the chat's saved draft, and a message rewound or
   expect(box().value).toBe('');
   await screen.answer('chat.item', { chat: summary('idle'), options, draftText: 'older' });
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'draft', sessionId: CHAT, text: 'older\nQueued' });
+});
+
+/** Chat `CHAT` open with `queued` rows and saved draft `draftText`, beside another chat, `FRESH`, to switch to. */
+async function twoChats(draftText: string, queued: readonly { turnId: number; text: string }[] = []) {
+  const screen = renderLeadChat();
+  const options = { runner: 'claude', model: 'opus', effort: 'medium' };
+  const chat = summary(queued.length > 0 ? 'running' : 'idle');
+  const other = { ...summary('idle'), sessionId: FRESH };
+  screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [chat, other], folders: [], more: false } } });
+  await screen.answer('chat.item', { chat, options, draftText });
+  const rows = queued.map((row) => ({ ...row, attachments: [], at: 0, steer: false }));
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 1, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it')], more: false, queued: rows } } });
+  screen.flush();
+  const callsTo = (name: string, sessionId: SessionId) => screen.sent.filter(({ call }) => call?.name === name && (call.input as { sessionId?: string }).sessionId === sessionId);
+  const drafts = () => callsTo('chat.update', CHAT).map(({ call }) => call?.input).filter((input) => (input as { set: string }).set === 'draft');
+  return {
+    ...screen, callsTo, drafts,
+    box: () => document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement,
+    /** Answers the latest read of `sessionId`. */
+    read: (sessionId: SessionId, saved: string) => screen.answerCall(callsTo('chat.item', sessionId).at(-1), { chat: sessionId === CHAT ? chat : other, options, draftText: saved }),
+    refuse: (call: Sent | undefined) => act(async () => void screen.say({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message: 'Not now' } })),
+  };
+}
+
+test('a message unsent after a switch reaches its own chat though the connection drops, again while its draft is saved', async ({ onTestFinished }) => {
+  const screen = await twoChats('');
+  onTestFinished(() => act(() => screen.root.unmount()));
+  await press(type('For the first chat'));
+  followChat(FRESH);
+  await screen.read(FRESH, '');
+  const before = screen.callsTo('chat.item', CHAT).length;
+  await act(async () => screen.lose()); // fails chat.send
+  expect(screen.callsTo('chat.item', CHAT)).toHaveLength(before);
+  await act(async () => screen.reopen());
+  expect(screen.callsTo('chat.item', CHAT)).toHaveLength(before + 1);
+  await act(async () => screen.lose()); // fails the read
+  await act(async () => screen.reopen());
+  await screen.read(CHAT, 'older');
+  await act(async () => screen.lose()); // fails the save
+  await act(async () => screen.reopen());
+  await screen.read(CHAT, 'older');
+  const saved = { set: 'draft', sessionId: CHAT, text: 'For the first chat\nolder' };
+  expect(screen.drafts()).toEqual([saved, saved]);
+  await screen.answer('chat.update', { ok: true });
+  expect(screen.box().value).toBe('');
+  followChat(CHAT);
+  await screen.read(CHAT, saved.text);
+  expect(screen.box().value).toBe(saved.text);
+});
+
+test('messages rewound after a switch go to their chat\'s box, not its draft, when it is reopened before the save', async ({ onTestFinished }) => {
+  const screen = await twoChats('older', [{ turnId: 7, text: 'first' }, { turnId: 8, text: 'second' }]);
+  onTestFinished(() => act(() => screen.root.unmount()));
+  const returns = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Return to composer"]'));
+  for (const each of returns) act(() => each.click());
+  const [first, second] = screen.callsTo('chat.rewind', CHAT);
+  followChat(FRESH);
+  await screen.read(FRESH, '');
+  const before = screen.callsTo('chat.item', CHAT).length;
+  await screen.answerCall(first, { text: 'first' });
+  await screen.answerCall(second, { text: 'second' });
+  expect(screen.callsTo('chat.item', CHAT)).toHaveLength(before + 1);
+  const [stale] = screen.callsTo('chat.item', CHAT).slice(-1);
+  followChat(CHAT); // while the draft is read for the save
+  await screen.answerCall(stale, { chat: summary('idle'), options: {}, draftText: 'older' });
+  expect(screen.drafts()).toEqual([]);
+  await screen.read(CHAT, 'older');
+  expect(screen.box().value).toBe('older\nfirst\nsecond');
+});
+
+test('messages rewound after a switch are saved to the closed chat together, and a refused save puts them in its box once opened', async ({ onTestFinished }) => {
+  const screen = await twoChats('older', [{ turnId: 7, text: 'first' }, { turnId: 8, text: 'second' }]);
+  onTestFinished(() => act(() => screen.root.unmount()));
+  const returns = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label="Return to composer"]'));
+  for (const each of returns) act(() => each.click());
+  const [first, second] = screen.callsTo('chat.rewind', CHAT);
+  followChat(FRESH);
+  await screen.read(FRESH, '');
+  await screen.answerCall(first, { text: 'first' });
+  await screen.answerCall(second, { text: 'second' });
+  await screen.read(CHAT, 'older');
+  expect(screen.drafts()).toEqual([{ set: 'draft', sessionId: CHAT, text: 'older\nfirst\nsecond' }]);
+  const reads = screen.callsTo('chat.item', CHAT).length;
+  await screen.refuse(screen.callOf('chat.update'));
+  expect(screen.callsTo('chat.item', CHAT)).toHaveLength(reads); // no retry loop
+  followChat(CHAT);
+  await screen.read(CHAT, 'older');
+  expect(screen.box().value).toBe('older\nfirst\nsecond');
+});
+
+test('a message rewound after the screen was left is in its box when the screen opens again', async ({ onTestFinished }) => {
+  const screen = await twoChats('', [{ turnId: 7, text: 'Queued' }]);
+  act(() => button('Return to composer').click());
+  act(() => screen.root.unmount());
+  await screen.answer('chat.rewind', { text: 'Queued' });
+  const again = screen.mount();
+  onTestFinished(() => act(() => again.unmount()));
+  await screen.read(CHAT, '');
+  expect(screen.box().value).toBe('Queued');
 });

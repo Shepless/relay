@@ -62,7 +62,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   // before it did) a pick waits for Switch, never applied by itself to a chat that may have history.
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
-  const sessionFor = useNewChat(socket, projectId, thread, picked);
+  const { sessionFor, openedBySend } = useNewChat(socket, projectId, thread, picked);
   const { draft, savedDraft, hydrated, history, context, statusContext, activeCompact, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
@@ -181,6 +181,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
               queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
               meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
               chat={opened}
+              openedBySend={openedBySend}
               savedDraft={savedDraft}
               onDraft={draft.change}
               history={history.messages}
@@ -482,25 +483,28 @@ function useNeedJump(
  * message sent while it opens waits for the same one). The project's first Lead chat is its primary one; once one
  * exists, a new chat is a fresh Lead session (`{ kind: 'lead' }` would return the primary chat, under way). Nothing is
  * opened before the chat list is read, so a message never starts a new chat just because the list had not arrived. The
- * new chat is opened in the screen even if saving its route fails.
+ * new chat is opened in the screen even if saving its route fails, and is `openedBySend` until the next one is.
  */
 function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<typeof useLeadThread>, picked: ReturnType<typeof useLeadRoute>) {
   const opening = useRef<Promise<SessionId> | null>(null);
+  const [openedBySend, setOpenedBySend] = useState<SessionId | null>(null);
   const { opened, known, select, leadChats } = thread;
   const { route } = picked;
-  return async (): Promise<SessionId> => {
+  const sessionFor = async (): Promise<SessionId> => {
     if (opened !== null) {
       await picked.settle(opened);
       return opened;
     }
     if (!known) throw new Error('The chat list has not loaded yet: send again in a moment');
     const open = async () => {
+      setOpenedBySend(null);
       const fresh = leadChats.length === 0 ? ({ kind: 'lead' } as const) : ({ kind: 'agent', agent: 'Lead' } as const);
       const { sessionId } = await socket.call('chat.open', fresh, projectId);
       try {
         await saveRoute(socket, projectId, sessionId, DEFAULT_ROUTE, route);
       } finally {
         picked.adopt(sessionId, route);
+        setOpenedBySend(sessionId);
         select(sessionId);
       }
       return sessionId;
@@ -510,6 +514,7 @@ function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<t
     });
     return opening.current;
   };
+  return { sessionFor, openedBySend };
 }
 
 function ChatAlert({ message, onReconnect }: { readonly message: string | null; readonly onReconnect: (() => void) | null }) {

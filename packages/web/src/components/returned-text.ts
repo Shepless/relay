@@ -1,5 +1,6 @@
 import type { SessionId } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
+import { Store, useStore } from '../transport/store';
 import type { RelaySocket } from '../transport/ws';
 import type { Mention } from './composer-trigger';
 
@@ -33,9 +34,78 @@ interface Returned {
 }
 
 /**
+ * A project's returned texts, each kept until it is in its chat's box or saved draft. It outlives the screen, so one
+ * that comes back (or fails to save) after the owner left Lead Chat is not lost.
+ */
+class ReturnedTexts {
+  readonly waiting = new Store<readonly Returned[]>([]);
+  /** Chats whose draft could not be saved: tried again on the next connection, not in a loop. */
+  readonly failed = new Set<SessionId>();
+  /** The one draft being read and rewritten; `reopened` once its box was shown meanwhile, which makes that read stale. */
+  private saving: { readonly chat: SessionId; reopened: boolean } | null = null;
+
+  add(chat: SessionId | null, message: RewoundMessage): void {
+    this.waiting.update((now) => [...now, { chat, message }]);
+  }
+
+  remove(done: readonly Returned[]): void {
+    this.waiting.update((now) => now.filter((each) => !done.includes(each)));
+  }
+
+  /** Chat `chat`'s box is shown, and may change the draft from here on. */
+  opened(chat: SessionId | null): void {
+    if (this.saving?.chat === chat) this.saving.reopened = true;
+  }
+
+  isSaving(chat: SessionId | null): boolean {
+    return this.saving !== null && this.saving.chat === chat;
+  }
+
+  /** The next closed chat to save to: none while another is being saved, so no two saves read the same draft. */
+  nextToSave(opened: SessionId | null): SessionId | undefined {
+    if (this.saving !== null) return undefined;
+    for (const { chat } of this.waiting.get()) if (chat !== null && chat !== opened && !this.failed.has(chat)) return chat;
+    return undefined;
+  }
+
+  /** Adds everything waiting for closed chat `chat` to its saved draft, forgetting it only once that is saved. */
+  async save(socket: RelaySocket, projectId: string, chat: SessionId): Promise<void> {
+    const saving = { chat, reopened: false };
+    this.saving = saving;
+    let saved: readonly Returned[] = [];
+    try {
+      const { draftText = '' } = await socket.call('chat.item', { sessionId: chat }, projectId);
+      if (saving.reopened) return; // its box takes the text, or the draft is read afresh once it is closed again
+      const batch = this.waiting.get().filter((each) => each.chat === chat);
+      const text = batch.reduce((draft, { message }) => withReturned(draft, message), draftText);
+      await socket.call('chat.update', { set: 'draft', sessionId: chat, text }, projectId);
+      saved = batch;
+    } catch (failure) {
+      this.failed.add(chat);
+      throw failure;
+    } finally {
+      this.saving = null;
+      this.remove(saved); // also when none were saved: a new list tells the screen the next may go
+    }
+  }
+}
+
+/** Each connection's returned texts per project. */
+const kept = new WeakMap<RelaySocket, Map<string, ReturnedTexts>>();
+function returnedTexts(socket: RelaySocket, projectId: string): ReturnedTexts {
+  let projects = kept.get(socket);
+  if (projects === undefined) kept.set(socket, (projects = new Map()));
+  let texts = projects.get(projectId);
+  if (texts === undefined) projects.set(projectId, (texts = new ReturnedTexts()));
+  return texts;
+}
+
+const isOnline = (status: string): boolean => status === 'open';
+
+/**
  * Gives text that came back after an RPC (a rewound or unsent message) to the chat it belongs to, whichever is open by
- * then: `deliver`ed to the box once that chat is open and its draft read (`hydrated`), else added to its saved draft.
- * A new chat not opened yet keeps no draft, so its text waits for it.
+ * then: `deliver`ed to the box once that chat is open and its draft read (`hydrated`), else added to its saved draft
+ * while online. A new chat not opened yet keeps no draft, so its text waits for it.
  */
 export function useReturnedText(
   socket: RelaySocket,
@@ -45,22 +115,28 @@ export function useReturnedText(
   deliver: (message: RewoundMessage) => void,
   fail: (failure: unknown) => void,
 ) {
-  const [waiting, setWaiting] = useState<readonly Returned[]>([]);
+  const texts = returnedTexts(socket, projectId);
+  const online = useStore(socket.connection, isOnline);
+  // mirrored in state, not read by `useStore`, so a text's removal and its delivery render together: the box takes one
+  // text per render, and a removal drawn first would let the next text replace it
+  const [waiting, setWaiting] = useState(texts.waiting.get);
   useEffect(() => {
-    const next = waiting.find(({ chat }) => (chat === opened ? hydrated : chat !== null));
-    if (next === undefined) return;
-    setWaiting((now) => now.filter((each) => each !== next));
-    const { chat, message } = next;
-    if (chat === opened || chat === null) {
-      deliver(message);
+    const sync = () => setWaiting(texts.waiting.get());
+    sync();
+    return texts.waiting.subscribe(sync);
+  }, [texts]);
+  useEffect(() => texts.opened(opened), [texts, opened]);
+  useEffect(() => texts.failed.clear(), [texts, online]);
+  useEffect(() => {
+    const here = hydrated && !texts.isSaving(opened) ? waiting.find(({ chat }) => chat === opened) : undefined;
+    if (here !== undefined) {
+      if (!texts.waiting.get().includes(here)) return; // already taken: the render without it is on its way
+      texts.remove([here]);
+      deliver(here.message);
       return;
     }
-    socket
-      .call('chat.item', { sessionId: chat }, projectId)
-      .then(({ draftText = '' }) => {
-        return socket.call('chat.update', { set: 'draft', sessionId: chat, text: withReturned(draftText, message) }, projectId);
-      })
-      .catch(fail);
-  }, [waiting, opened, hydrated, socket, projectId, deliver, fail]);
-  return useCallback((chat: SessionId | null, message: RewoundMessage) => setWaiting((now) => [...now, { chat, message }]), []);
+    const chat = online ? texts.nextToSave(opened) : undefined;
+    if (chat !== undefined) texts.save(socket, projectId, chat).catch(fail);
+  }, [texts, waiting, opened, hydrated, online, socket, projectId, deliver, fail]);
+  return useCallback((chat: SessionId | null, message: RewoundMessage) => texts.add(chat, message), [texts]);
 }
