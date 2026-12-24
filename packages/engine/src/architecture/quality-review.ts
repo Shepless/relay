@@ -39,8 +39,13 @@ const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonl
 };
 /** Kinds that only mean something with every place shown, so the older single list cannot claim them. */
 const PROOF_ONLY_KINDS: ReadonlySet<QualityKind> = new Set(['mixed_responsibilities', 'boundary_leak']);
-/** A pattern the code does not use is never a defect in itself. */
-const MISSING_PATTERN = /\b(?:missing|lacks?|without)\s+(?:an?\s+|the\s+)?(?:\w+\s+)?(?:factory|strategy|builder|adapter|facade|observer|decorator|registry|repository|state machine|design pattern)\b/i;
+/**
+ * A pattern the code does not use is never a defect in itself. The word "pattern" is required because the names are also
+ * everyday words here: "lacks a repository ownership check" is a real bug.
+ */
+const MISSING_PATTERN = /\b(?:missing|lacks?|lacking|without|no|needs?|(?:should|could) (?:use|be|have))\s+(?:(?:an?|the)\s+)?(?:\w+\s+)?(?:factory|strategy|builder|adapter|facade|observer|decorator|registry|repository|state machine|design)\s+pattern\b/i;
+/** The same said by a capitalised name alone, where it ends the phrase. Too loose for a bug, so only structure is held to it. */
+const MISSING_NAMED_PATTERN = /\b(?:[Mm]issing|[Ll]acks?|[Ll]acking|[Ww]ithout|[Nn]o)\s+(?:(?:an?|the)\s+)?(?:Factory|Strategy|Builder|Adapter|Facade|Observer|Decorator|Registry|Repository|State Machine)(?=[.,;:!?]|$|\s+(?:here|for|to|and|or|so|in)\b)/;
 
 export const MAX_FINDINGS = 8;
 export const MAX_APPROACHES = 10;
@@ -223,7 +228,7 @@ export function buildQualityReviewPrompt(input: {
     'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',
     'severity: reserve "trouble" for high-impact defects: security or auth bypasses, data loss or corruption, backups or rollbacks that fail silently, broken core workflows, and severe leaks or deadlocks.',
     'Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts, repeated work, and minor UX or heuristic drift. When unsure, use "watch".',
-    '"trouble" is rare: expect 0-3 in this reply. Structural and duplication problems (built_twice, over_complicated, poor_approach, competing_approaches, wrong_place) are "watch" unless they already cause one of those high-impact defects, and then they belong in bugs.',
+    '"trouble" is rare: expect 0-3 in this reply. Structural and duplication problems (built_twice, over_complicated, poor_approach, competing_approaches, wrong_place, mixed_responsibilities, boundary_leak) are "watch" unless they already cause one of those high-impact defects, and then they belong in bugs.',
     `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
     'Each support quote follows the same rules as quote. costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
     '',
@@ -307,16 +312,19 @@ function refactorOf(raw: unknown): ClaimedFinding['refactor'] | null {
 function parseStructureClaim(item: unknown, inventory: RepoInventory): ClaimedFinding | null {
   const claim = parseClaim(item, inventory);
   const { support, refactor } = entryOf(item);
-  if (!claim || claim.kind === 'fragile' || !Array.isArray(support) || support.length < 1 || support.length > MAX_SITE_FILES) return null;
+  if (!claim || claim.kind === 'fragile' || MISSING_NAMED_PATTERN.test(claim.why)) return null;
+  if (!Array.isArray(support) || support.length < 1 || support.length > MAX_SITE_FILES) return null;
   const sites = support.map((site) => parseSite(site, inventory));
   const plan = refactorOf(refactor);
   if (!plan || !sites.every((site): site is ArchitectureEvidenceSite => site !== null)) return null;
   return { ...claim, severity: 'watch', area: 'structure', support: sites, refactor: plan };
 }
 
+/** A proof-only kind is a bug only when it already causes a high-impact failure; otherwise it must prove itself as structure. */
 function parseBug(item: unknown, inventory: RepoInventory): ClaimedFinding | null {
   const claim = parseClaim(item, inventory);
-  return claim && { ...claim, area: 'bug' };
+  if (!claim || (PROOF_ONLY_KINDS.has(claim.kind) && claim.severity !== 'trouble')) return null;
+  return { ...claim, area: 'bug' };
 }
 
 function parseListedFinding(item: unknown, inventory: RepoInventory): ClaimedFinding | null {

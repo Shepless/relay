@@ -334,6 +334,35 @@ test('slots are shared after quotes are checked: either area borrows the other\'
   expect(await shares(bugs.map((_, i) => bug(i, { severity: 'trouble' })), designs)).toEqual([8, 0]);
 });
 
+test('only an absent design pattern is dropped, never a bug that mentions a repository, registry or adapter', () => {
+  const parsed = (bugs: unknown[], structure: unknown[] = []) =>
+    parseQualityReviewResponse(JSON.stringify({ bugs, structure, approaches: [] }), inventory())!.findings;
+  const real = [
+    'The delete route lacks a repository ownership check, so any user can delete another project.',
+    'Two merges can run git reset without the repository lock and lose commits.',
+    'A crash leaves the worktree without a registry entry, so it is never cleaned up.',
+    'The restore continues without the backup repository, so data is lost silently.',
+  ];
+  expect(parsed(real.map((why) => claim({ why, severity: 'trouble' }))).map((f) => f.why)).toEqual(real);
+  const legacy = parseQualityReviewResponse(JSON.stringify({ findings: real.map((why) => claim({ why })), approaches: [] }), inventory())!;
+  expect(legacy.findings.map((f) => f.why)).toEqual(real);
+
+  const spam = ['There is a missing Strategy pattern here.', 'There is no Strategy pattern here.', 'This should use a Factory pattern.'];
+  expect(parsed(spam.map((why) => claim({ why })))).toEqual([]);
+  const design = (why: string) => claim({
+    why, kind: 'built_twice', support: [{ path: FILE, quote: 'child.stdin.write(payload);', quoteLine: 4 }],
+    refactor: { preserve: 'Order.', firstStep: 'Extract.', check: 'Test.' },
+  });
+  expect(parsed([], [...spam, 'The senders are missing a Factory.', ...real].map(design)).map((f) => f.why)).toEqual(real);
+});
+
+test('a kind that needs every place shown is a bug only when it already causes serious harm', () => {
+  const kinds = ['mixed_responsibilities', 'boundary_leak'];
+  const bugs = kinds.flatMap((kind) => ['watch', 'trouble'].map((severity) => claim({ kind, severity })));
+  const { findings } = parseQualityReviewResponse(JSON.stringify({ bugs, structure: [], approaches: [] }), inventory())!;
+  expect(findings.map((f) => [f.kind, f.severity, f.area])).toEqual(kinds.map((kind) => [kind, 'trouble', 'bug']));
+});
+
 test('a structure claim needs every site and a plan, is never "trouble", and no missing pattern is a defect', async () => {
   const site = { path: 'src/guards.ts', quote: 'const item0 = build(0);', quoteLine: 1 };
   writeFileSync(join(repoDir, 'src/guards.ts'), site.quote);
