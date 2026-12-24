@@ -2,10 +2,13 @@
 import { extname } from 'node:path';
 import { countDecisions } from './complexity';
 import { JS_EXTENSIONS } from './code-strip';
+import { bodyFrom, functionName, ownCode } from './function-shapes';
 
 type CandidateKind =
   | 'tangled_function' | 'duplicate_logic' | 'dead_file' | 'thin_wrapper' | 'untested_hub'
-  | 'widely_used' | 'recently_changed' | 'spot_check';
+  | 'widely_used' | 'recently_changed' | 'spot_check'
+  // Nominated as groups by `structure-candidates.ts`, outside the per-file quotas below.
+  | 'large_mixed_file' | 'repeated_decision' | 'boundary_reach';
 
 export interface ArchitectureCandidate {
   readonly kind: CandidateKind;
@@ -34,9 +37,9 @@ export interface SourceDigest {
 }
 
 const MAX_CANDIDATES = 40;
-const QUOTAS: Readonly<Record<Exclude<CandidateKind, 'spot_check'>, number>> = {
+const QUOTAS = {
   tangled_function: 8, duplicate_logic: 8, dead_file: 3, thin_wrapper: 2, untested_hub: 3, widely_used: 4, recently_changed: 4,
-};
+} as const satisfies Partial<Record<CandidateKind, number>>;
 /** The sample grows past this when more parts are still unread. */
 const MIN_SPOT_CHECKS = 8;
 const MIN_TANGLED_DECISIONS = 10;
@@ -66,39 +69,10 @@ const COMMON_NAMES = new Set([
   'constructor', 'render', 'main', 'init', 'setup', 'index', 'default', 'handle', 'handler', 'toString', 'equals',
   'close', 'start', 'update', 'create', 'delete', 'value', 'execute', '__init__',
 ]);
-const NOT_NAMES = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'else', 'foreach', 'when', 'match']);
-
-const FUNCTION_HEADERS: readonly RegExp[] = [
-  /\b(?:function\*?|def|fn|fun|func(?:\s*\([^)]*\))?)\s+([A-Za-z_]\w*)/,
-  /\b(?:const|let)\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)?|[A-Za-z_]\w*)\s*(?::[^=]+)?(?:=>|$)/,
-  /^\s*(?:[\w<>[\],]+\s+)*([A-Za-z_]\w*)\s*\([^;]*(?:\)\s*(?::[^;={]+)?\{|\(\s*$)/,
-];
-
 function hashOf(text: string): number {
   let hash = 2_166_136_261;
   for (let i = 0; i < text.length; i += 1) hash = Math.imul(hash ^ text.charCodeAt(i), 16_777_619);
   return hash >>> 0;
-}
-
-const indentOf = (line: string): number => line.length - line.trimStart().length;
-
-/** A body runs while lines stay indented past its header; a wrapped signature or opening brace does not end it. */
-function bodyFrom(lines: readonly string[], start: number): string {
-  const indent = indentOf(lines[start] ?? '');
-  let end = start + 1;
-  for (; end < lines.length; end += 1) {
-    const line = lines[end] ?? '';
-    if (line.trim() && indentOf(line) <= indent && !/^\s*[){]/.test(line)) break;
-  }
-  return lines.slice(start, end).join('\n');
-}
-
-function functionName(line: string): string | null {
-  for (const header of FUNCTION_HEADERS) {
-    const name = header.exec(line)?.[1];
-    if (name && !NOT_NAMES.has(name)) return name;
-  }
-  return null;
 }
 
 function blockHashes(content: string): number[] {
@@ -119,7 +93,7 @@ export function digestSource(path: string, content: string, cleaned: string): So
   const lines = cleaned.split('\n');
   const functions = lines.flatMap((line, i) => {
     const name = functionName(line);
-    return name ? [{ name, decisions: countDecisions(bodyFrom(lines, i), ext) }] : [];
+    return name ? [{ name, decisions: countDecisions(ownCode(bodyFrom(lines, i), name, ext), ext) }] : [];
   });
   return { functions, blocks: blockHashes(content), inlineTests: ext === '.rs' && content.includes('#[cfg(test)]') };
 }

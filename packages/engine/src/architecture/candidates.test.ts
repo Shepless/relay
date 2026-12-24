@@ -36,6 +36,24 @@ test('nominates the tangled function by name, copies and same-named helpers, hub
   expect(byPath.size).toBe(found.length);
 });
 
+test('counts a function without the branches of the closures and callbacks inside it', () => {
+  const branches = (pad: string) => Array.from({ length: 6 }, (_, i) => `${pad}if (x === ${i}) return ${i};`).join('\n');
+  const code = [
+    'export function actions(items: Item[]): { run: () => void } {',
+    '  if (!items.length) return none;',
+    '  const pick = (x: number) => {', branches('    '), '  };',
+    '  const kept = items.filter((item) => item.a && item.b || item.c);',
+    '  items.forEach(function (x) {', branches('    '), '  });',
+    '  return {', '    run(x: number) {', branches('      '), '    },', '  };',
+    '}',
+  ].join('\n');
+  const counts = Object.fromEntries(digest('a.ts', code).functions.map((f) => [f.name, f.decisions]));
+  expect(counts).toMatchObject({ actions: 1, pick: 6 });
+
+  const python = 'def outer(x):\n    if x:\n        pass\n    def inner(y):\n        if y:\n            pass\n    return inner\n';
+  expect(digestSource('a.py', python, analysableCode(python, '.py')).functions).toEqual([{ name: 'outer', decisions: 1 }, { name: 'inner', decisions: 1 }]);
+});
+
 test('stays within 40 and reaches every part even when one busy part fills all four signal quotas', () => {
   const busy = Array.from({ length: 60 }, (_, i) => file(`big/f${i}.ts`, 'big', { importedByCount: 10 + i, edits: 5 }));
   const digests = new Map(busy.map(({ path }, i): [string, SourceDigest] =>

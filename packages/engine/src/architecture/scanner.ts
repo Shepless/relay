@@ -15,6 +15,7 @@ import {
   buildResolverContext, collectDeferredRefs, discoverParts, extractImports,
   IGNORED_DIRS, isProductSource, isSourceExtension, isSupportedSource, resolveDeferredRefs, testMatcher, type DiscoveredPart,
 } from './polyglot';
+import { digestStructure, nominateStructure, type StructureDigest } from './structure-candidates';
 
 type ArchView = RpcOutput<'architecture.get'>;
 type ArchitectureTone = ArchView['parts'][number]['tone'];
@@ -401,6 +402,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const runtimeGraph = new Map<string, string[]>();
   const importedByCounts = new Map<string, number>();
   const digests = new Map<string, SourceDigest>();
+  const structures = new Map<string, StructureDigest>();
 
   const deferredRefs: { filePath: string; refs: string[] }[] = [];
   const recordImports = (filePath: string, imports: string[], runtimeImports: string[]): void => {
@@ -415,7 +417,10 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     lineCounts.set(filePath, countLines(content));
     const cleaned = analysableCode(content, extname(filePath));
     complexities.set(filePath, 1 + countDecisions(cleaned, extname(filePath)));
-    if (isProductSource(filePath, content)) digests.set(filePath, digestSource(filePath, content, cleaned));
+    if (isProductSource(filePath, content)) {
+      digests.set(filePath, digestSource(filePath, content, cleaned));
+      structures.set(filePath, digestStructure(filePath, content, cleaned));
+    }
     const deferred = collectDeferredRefs(filePath, content, resolver);
     if (deferred) deferredRefs.push({ filePath, refs: deferred });
     else recordImports(filePath, extractImports(filePath, content, resolver), extractImports(filePath, content, resolver, { runtimeOnly: true }));
@@ -453,6 +458,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
   const counted = found.filter((path) => !deepSet.has(path) || readFileSet.has(path));
   const folders = countFolders(counted, byFile);
   const watchCount = files.filter((f) => f.tone === 'watch').length;
+  const product = candidateFiles(files, digests, all);
   return {
     scannerVersion: SCANNER_VERSION, commitSha: git.commitSha, historyUnavailable: git.historyUnavailable, hasBuildHistory,
     truncated: skippedFolders.length > 0, skippedFolders, windowDays, scannedAt: nowMs, fileCount: counted.length,
@@ -460,7 +466,10 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     cycleCount: cycles.length, cycles, outdatedDocCount: outdatedDocs.length, outdatedDocs,
     parts: buildParts(discoveredParts, files, folders), links: buildLinks(files, byFile), files, folders,
     coChangeGroups: git.coChangeGroups,
-    candidates: nominateCandidates(candidateFiles(files, digests, all), digests, { truncated: skippedFolders.length > 0 }),
+    candidates: [
+      ...nominateCandidates(product, digests, { truncated: skippedFolders.length > 0 }),
+      ...nominateStructure({ files: product, parts: discoveredParts, digests: structures, runtimeImports: runtimeGraph }),
+    ],
     findings: buildFindings(files, cycles, outdatedDocs),
     changedFiles: git.changedFiles,
   };

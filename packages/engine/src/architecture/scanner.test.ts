@@ -869,3 +869,14 @@ test('tells nominations which files have a test and how many local files each im
   expect(snap.candidates.find((c) => c.path === 'src/pass.ts')?.kind).toBe('thin_wrapper');
   expect(snap.files.map((f) => f.path)).not.toContain('src/tested.test.ts');
 });
+
+test('adds structural groups beside the per-file candidates', async () => {
+  const repo = makeTemp('relay-arch-structure-');
+  const decide = (name: string) => `export const ${name} = (s: string) => s === 'queued' || s === 'active' || s === 'released';\n`;
+  for (const name of ['one', 'two', 'three']) write(repo, `src/${name}.ts`, decide(name));
+  const snap = await scanProjectArchitecture({ repoDir: repo });
+  expect(snap.candidates.filter((c) => c.kind === 'repeated_decision')).toEqual([expect.objectContaining({
+    path: 'src/one.ts', linkedFiles: ['src/three.ts', 'src/two.ts'],
+  })]);
+  expect(snap.candidates.some((c) => c.kind === 'dead_file')).toBe(true);
+});
