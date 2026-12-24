@@ -462,7 +462,7 @@ describe('Work mutations run live through relay-engine', () => {
   });
 
   test('retrying a merge held after its rebase repairs ran out repairs the rebased build again at once; a rebase repair is never accepted', async () => {
-    const testsFailed = { outcome: 'failed', summary: 'Tests failed after rebasing onto the new main', failureKind: 'tests_failed' } as const;
+    const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
     const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], rebase_repair: ['fail', 'fail', 'hang'] });
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });

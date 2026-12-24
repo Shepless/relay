@@ -257,9 +257,21 @@ export async function refOf(cwd: string, ref: string): Promise<string | null> {
 export const TIP_REF = (runId: string): string => `refs/relay/pre-resolve/${runId}`;
 export const BASE_REF = (runId: string): string => `refs/relay/pre-resolve-base/${runId}`;
 
+/** Set while run `runId`'s branch holds a commit no check has passed on, so a restart or retry of its merge still tests it. */
+export const UNTESTED_REF = (runId: string): string => `refs/relay/untested/${runId}`;
+
+async function deleteRefs(repoDir: string, refs: readonly string[]): Promise<void> {
+  for (const ref of refs) if (await refOf(repoDir, ref)) await runGit(repoDir, ['update-ref', '-d', ref]);
+}
+
 /** Deletes the rollback refs of `runId`'s resolution, whichever are present. */
-export async function clearResolutionRefs(repoDir: string, runId: string): Promise<void> {
-  for (const ref of [TIP_REF(runId), BASE_REF(runId)]) if (await refOf(repoDir, ref)) await runGit(repoDir, ['update-ref', '-d', ref]);
+export function clearResolutionRefs(repoDir: string, runId: string): Promise<void> {
+  return deleteRefs(repoDir, [TIP_REF(runId), BASE_REF(runId)]);
+}
+
+/** Deletes every ref Relay keeps for `runId`, whichever are present: for a run that is not worked in again. */
+export function clearRunRefs(repoDir: string, runId: string): Promise<void> {
+  return deleteRefs(repoDir, [TIP_REF(runId), BASE_REF(runId), UNTESTED_REF(runId)]);
 }
 
 /** Whether `ancestor` is reachable from `descendant` (true when they are the same commit). */

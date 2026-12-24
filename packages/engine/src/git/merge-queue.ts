@@ -9,7 +9,7 @@ import type { FailureKind } from '../pipeline/policy';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import type { LandedRange } from '../pipeline/revert';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
-import { changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit } from './git';
+import { changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { ensureMilestoneBranch, fastForwardBranch, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
@@ -67,9 +67,6 @@ const SLICE_ROW = `SELECT s.title AS title, m.id AS id, m.code AS code, m.branch
 const SETTINGS = 'SELECT delivery_mode AS mode, pr_merge_mode AS prMergeMode FROM project_settings WHERE id = 1';
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
 const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
-
-/** Set while run `runId`'s branch holds a commit no check has passed on, so a restart or retry still tests it. */
-const untestedRef = (runId: string): string => `refs/relay/untested/${runId}`;
 
 /** Commit message for a slice's work: its title as the subject line and its id in the body. */
 export function sliceCommitMessage(title: string | null | undefined, sliceId: string): string {
@@ -168,7 +165,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   private async landsAsTested(runId: string, main: string, tip: string): Promise<boolean> {
     const { worktrees } = this.options;
     const repo = worktrees.project.repoDir;
-    return (await isAncestor(repo, main, tip)) && !(await pendingResolution(worktrees, runId)) && (await refOf(repo, untestedRef(runId))) === null;
+    return (await isAncestor(repo, main, tip)) && !(await pendingResolution(worktrees, runId)) && (await refOf(repo, UNTESTED_REF(runId))) === null;
   }
 
   /** Rebases the build onto `main`, tests it again and lands it if it passes; gives way on a conflict. */
@@ -180,7 +177,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const retest = await this.options.retest({ ...build, baseCommit: main }, context);
     if (!retest.passed) {
       await this.backToBranch(build, branch, signal);
-      return failed(`Tests failed after rebasing onto the new main: ${retest.summary}`, retest.failureKind ?? 'tests_failed');
+      return failed(`Tests failed when re-tested before merging: ${retest.summary}`, retest.failureKind ?? 'tests_failed');
     }
     // The rebased tree passed: drop what the test run left (keeping ignored installs) and move the branch onto it, so a
     // crash from here on finds the branch already tested (and, once main moves, already on main).
@@ -188,12 +185,12 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     await runGit(build.path, ['clean', '-fd', '--quiet'], signal);
     await runGit(build.path, ['checkout', '--quiet', '-B', branch], signal);
     this.options.worktrees.events.emit({ type: 'branch.moved', branch });
-    await runGit(build.path, ['update-ref', '-d', untestedRef(context.runId)], signal);
+    await runGit(build.path, ['update-ref', '-d', UNTESTED_REF(context.runId)], signal);
     return this.finish(context, build, lane, await revParse(build.path, 'HEAD'), true);
   }
 
   /**
-   * The build's branch tip, with anything left uncommitted committed first and marked untested (`untestedRef`), since it
+   * The build's branch tip, with anything left uncommitted committed first and marked untested (`UNTESTED_REF`), since it
    * was written after the checks passed. A worktree off its branch (a re-test the engine died in or that failed) goes
    * back to it, dropping what that run left.
    */
@@ -201,7 +198,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     if ((await currentBranch(build.path, context.signal)) === `refs/heads/${branch}`) {
       // Marked before committing, so a crash in between cannot leave an unmarked, untested commit.
       if ((await runGit(build.path, ['status', '--porcelain'], context.signal)).trim() !== '') {
-        await runGit(build.path, ['update-ref', untestedRef(context.runId), 'HEAD'], context.signal);
+        await runGit(build.path, ['update-ref', UNTESTED_REF(context.runId), 'HEAD'], context.signal);
       }
       await this.options.worktrees.commitPending(build, sliceCommitMessage(this.sliceRow(context.sliceId).title, context.sliceId));
     } else {
@@ -241,7 +238,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     context.signal.throwIfAborted();
     const { conn, worktrees } = this.options;
     const from = lane.base;
-    let summary = retested ? 'Rebased, tested again and merged' : 'Merged as tested';
+    let summary = retested ? 'Tested again and merged' : 'Merged as tested';
     let landed: LandedRange | null = null;
     // Commits the lane already holds need no pull request: the slice is landed on the target as it stands.
     if (lane.mode === 'pull_request' && tip !== from) {

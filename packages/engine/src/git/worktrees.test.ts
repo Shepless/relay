@@ -207,10 +207,10 @@ test('createReplay makes a detached worktree at the commit with no branch, refus
   expect(sh(repo.repo, 'for-each-ref', 'refs/heads')).toBe(branches);
 });
 
-test('removeForRun deletes the run\'s pre-resolve refs, succeeds when absent, and leaves other runs\' refs', async () => {
+test('removeForRun deletes the run\'s pre-resolve and untested refs, succeeds when absent, and leaves other runs\' refs', async () => {
   const { worktrees, runId } = setup();
   const head = sh(repo.repo, 'rev-parse', 'HEAD');
-  const refs = (id: string) => [`refs/relay/pre-resolve/${id}`, `refs/relay/pre-resolve-base/${id}`];
+  const refs = (id: string) => [`refs/relay/pre-resolve/${id}`, `refs/relay/pre-resolve-base/${id}`, `refs/relay/untested/${id}`];
   const listed = () => sh(repo.repo, 'for-each-ref', '--format=%(refname)', 'refs/relay');
 
   await worktrees.removeForRun(runId);

@@ -43,7 +43,7 @@ export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHan
   relay: {
     pinsCommit: (target) => target.mode === 'tag',
     publisher: ({ worktrees }, target) => {
-      if (target.mode === 'none') return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
+      if (target.mode === 'none') return { publish: async ({ version, commitId }) => ({ version, commitId: commitId ?? await worktrees.mainHead() }) };
       if (target.mode === 'tag') return gitTagPublisher(worktrees.project, target.githubRelease);
       // The command runs in a clean checkout of the release's commit (with its dependencies installed), not the repository folder.
       return commandPublisher(async (command, env, signal, { commitId, runId }) =>

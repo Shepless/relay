@@ -934,6 +934,10 @@ test('the verify check runs in a clean detached worktree of the release\'s commi
   commit(repo, { 'later.txt': 'unverified' });
   await adapters.release.check(noteContext());
   expect(conn.prepare("SELECT commit_id AS commitId FROM releases WHERE id = 'r1'").get()).toEqual({ commitId: verified });
+  conn.prepare("UPDATE releases SET target = ? WHERE id = 'r1'").run(JSON.stringify({ integrationKey: 'relay', mode: 'none' }));
+  expect(await adapters.release.publish.publish({
+    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1',
+  })).toEqual({ version: 'v1.0.0', commitId: verified });
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test ! -e shared.txt')").run();
   await expect(adapters.release.check(noteContext())).rejects.toThrow('The project check');
   expect(sh(repo, 'worktree', 'list').split('\n')).toHaveLength(1);

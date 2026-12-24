@@ -129,7 +129,7 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   expect(await runner.run('s2')).toEqual({ status: 'done' });
   expect(conn.prepare("SELECT outcome, last_error AS error FROM step_dispatches WHERE step_name = 'merge' AND run_id = ? ORDER BY rowid")
     .all(String(runtimeRow(conn, 's2').run_id))).toEqual([
-    { outcome: 'failed', error: 'Tests failed after rebasing onto the new main: 1 test failed' }, { outcome: 'succeeded', error: null },
+    { outcome: 'failed', error: 'Tests failed when re-tested before merging: 1 test failed' }, { outcome: 'succeeded', error: null },
   ]);
   const rebased = { branch: 'relay/s2', files: ['.gitignore', 'a.txt', 'b.txt', 'shared.txt'], installed: true };
   expect(retested).toEqual([rebased, rebased]);
