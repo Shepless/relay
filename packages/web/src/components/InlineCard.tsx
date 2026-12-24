@@ -87,7 +87,7 @@ function SettledStrip({ label, summary, children, success }: StripProps) {
 
 /** The buttons a card offers: side by side on a wide screen, stacked full-width below `md`. */
 export function CardActions({ children }: { readonly children: ReactNode }) {
-  return <div className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:rounded-full [&>button]:max-w-full [&>button]:whitespace-normal max-md:flex-col max-md:items-stretch max-md:[&>button]:h-auto max-md:[&>button]:w-full">{children}</div>;
+  return <div className="flex min-w-0 flex-wrap items-center gap-2 [&>button]:rounded-full [&>button]:max-w-full [&>button]:whitespace-normal max-md:flex-col max-md:items-stretch max-md:[&>button]:h-auto max-md:[&>button]:min-h-9 max-md:[&>button]:w-full max-md:[&>button]:py-2">{children}</div>;
 }
 
 /** A settled outcome told quietly: a card offered earlier, or a choice that needs no success mark. */

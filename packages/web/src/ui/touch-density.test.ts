@@ -76,3 +76,8 @@ test('the Input is drawn 36px on touch and hit 44px through its transparent bord
 test('field text stays at least 16px on touch', () => {
   expect(read('ui/input.tsx')).toMatch(/fieldClasses = '[^']*max-md:text-\[16px\][^']*pointer-coarse:text-\[16px\]/);
 });
+
+test('a stacked chat card button grows with a wrapped label but never below its 36px drawn height', () => {
+  const stacked = literalsOf('components/InlineCard.tsx').find((literal) => literal.includes('max-md:[&>button]:h-auto'))?.split(' ');
+  expect(stacked).toEqual(expect.arrayContaining(['max-md:[&>button]:min-h-9', 'max-md:[&>button]:py-2']));
+});
