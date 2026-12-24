@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Leased } from '../pipeline/containment';
-import { addSlice, testProject } from '../pipeline/fixture';
+import { addSlice, runtimeRow, scriptedAdapters, testProject, testRunner, workflow } from '../pipeline/fixture';
 import { addOrigin, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
+import { MergeQueue } from './merge-queue';
 import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, milestoneBranchName, syncOpenPrStates } from './milestone-branch';
 import type { Worktrees } from './worktrees';
 
@@ -88,9 +89,15 @@ test('landing directly rebases onto a moved target and tests again; a failing te
   sh(repo.repo, 'reset', '--quiet', '--hard', 'HEAD~1');
   expect(sh(repo.repo, 'rev-parse', BRANCH)).toBe(tip);
 
+  // The target moves during the retest: refused, but the branch was rebased, so its slice names the commits now on it.
+  const outrun = { ...moved.deps, retest: () => (commit(repo.repo, { 'race.txt': 'r' }, 'raced'), Promise.resolve({ passed: true, summary: 'passed' })) };
+  expect(await landMilestoneBranch(outrun, 'm1', 'direct', never)).toMatchObject({ ok: false, reason: expect.stringContaining('main moved to') });
+  expect(moved.conn.prepare("SELECT landed_branch AS landed, landed_to AS t FROM slices WHERE id = 's1'").get()).toEqual({ landed: BRANCH, t: sh(repo.repo, 'rev-parse', BRANCH) });
+  expect(sh(repo.repo, 'rev-parse', BRANCH)).not.toBe(tip);
+
   const passing = { ...moved.deps, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) };
   expect(await landMilestoneBranch(passing, 'm1', 'direct', never)).toMatchObject({ ok: true, mode: 'direct' });
-  expect(sh(repo.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nsomeone else');
+  expect(sh(repo.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nraced');
 });
 
 test('a rebased landing sets the milestone worktree up before testing it again, without nesting an existing node_modules', async () => {
@@ -239,22 +246,37 @@ test('a slice landed on the milestone branch after its pull request was opened s
     if (args.startsWith('pr list')) return { ok: true, stdout: '[]' };
     return args.startsWith('pr create') ? { ok: true, stdout: 'https://github.com/o/r/pull/5\n' } : undefined;
   });
-  const { conn, worktrees, deps, preview } = await milestone(github.run);
-  head = sh(repo.repo, 'rev-parse', BRANCH);
-  conn.prepare("UPDATE slices SET landed_to = ? WHERE id = 's1'").run(head);
+  const conn = testProject();
+  conn.db.exec("UPDATE project_settings SET delivery_mode = 'milestone_branch' WHERE id = 1");
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const retest = () => Promise.resolve({ passed: true, summary: 'passed' });
+  const deps = { conn, worktrees, run: github.run, now, retest };
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: new MergeQueue({ conn, worktrees, retest }) });
+  /** Builds a slice from main in two commits and lands it on the milestone branch through the merge queue; returns the branch's tip. */
+  const land = async (sliceId: string): Promise<string> => {
+    addSlice(conn, sliceId);
+    runner.start(sliceId, workflow('feature'));
+    const build = await worktrees.createBuild(String(runtimeRow(conn, sliceId).run_id), `relay/${sliceId}`);
+    commit(build.path, { [`${sliceId}.txt`]: 'draft' }, `${sliceId} draft`);
+    commit(build.path, { [`${sliceId}.txt`]: sliceId }, sliceId);
+    expect(await runner.run(sliceId)).toEqual({ status: 'done' });
+    return sh(repo.repo, 'rev-parse', BRANCH);
+  };
+  head = await land('s1');
   expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
-  const later = commit(preview, { 'later.txt': 'later' }, 'landed after the pull request');
-  addSlice(conn, 's2', 'completed');
-  conn.prepare("UPDATE slices SET landed_branch = ?, landed_to = ? WHERE id = 's2'").run(BRANCH, later);
+  const later = await land('s2');
+  const { path: preview } = await worktrees.ensureMilestoneWorktree('m1', BRANCH, head);
   sh(origin, 'update-ref', 'refs/heads/main', head);
 
   expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({ ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: ['m1'] } });
 
-  expect([sh(repo.repo, 'rev-parse', BRANCH), read(preview, 'later.txt'), branchName(conn)]).toEqual([later, 'later', { branch: BRANCH }]);
-  expect(conn.prepare("SELECT id, landed_branch AS landed FROM slices ORDER BY id").all()).toEqual([{ id: 's1', landed: 'main' }, { id: 's2', landed: BRANCH }]);
+  expect([sh(repo.repo, 'rev-parse', BRANCH), read(preview, 's2.txt'), branchName(conn)]).toEqual([later, 's2', { branch: BRANCH }]);
+  expect(conn.prepare('SELECT id, landed_branch AS landed, landed_from AS f, landed_to AS t FROM slices ORDER BY id').all()).toEqual([
+    { id: 's1', landed: 'main', f: sh(repo.repo, 'rev-parse', `${head}^`), t: head }, { id: 's2', landed: BRANCH, f: head, t: later },
+  ]);
   expect(conn.prepare("SELECT pr_state AS state FROM milestones WHERE id = 'm1'").get()).toEqual({ state: 'merged' });
   // What is left still lands.
-  expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject({ ok: true, paths: ['later.txt'] });
+  expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject({ ok: true, paths: ['s2.txt'] });
 });
 
 test('a sync asked to always fast-forward brings a target left behind up to origin with no pull request open', async () => {

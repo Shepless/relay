@@ -1,7 +1,7 @@
 // The merge step's adapter: lands slices on `main` one at a time, in `pipeline_runtime.merge_queue_seq` order. The
 // runner hands out queue positions and dispatches only the head; this lands it and, whatever happens, frees the
 // position and wakes the next head by event. A position is in `project.db`, so a crash keeps the order; nothing polls.
-import type { LandedRange, SqlConnection } from '@relay-v3/storage';
+import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -65,6 +65,7 @@ const SLICE_ROW = `SELECT s.title AS title, m.id AS id, m.code AS code, m.branch
   FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
 const SETTINGS = 'SELECT delivery_mode AS mode, pr_merge_mode AS prMergeMode FROM project_settings WHERE id = 1';
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
+const SET_LANDED_TIP = 'UPDATE slices SET landed_to = ? WHERE id = ?';
 const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
 
 /** Commit message for a slice's work: its title as the subject line and its id in the body. */
@@ -235,7 +236,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    */
   private async finish(context: StepContext, build: Worktree, lane: Lane, tip: string, retested: boolean): Promise<StepResult> {
     context.signal.throwIfAborted();
-    const { conn, worktrees } = this.options;
+    const { worktrees } = this.options;
     const from = lane.base;
     let summary = retested ? 'Tested again and merged' : 'Merged as tested';
     let landed: LandedRange | null = null;
@@ -251,13 +252,31 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
         if (refused) return failed(refused);
         worktrees.events.emit({ type: 'branch.moved', branch: lane.branch });
       }
-      conn.transaction(() => (conn.prepare(SET_LANDED).run(lane.branch ?? lane.target, context.sliceId), conn.changed('slices', context.sliceId)));
-      if (lane.mode === 'direct') landed = { sliceId: context.sliceId, from, to: tip, paths: tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip) };
+      const range = { sliceId: context.sliceId, from, to: tip, paths: tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip) };
+      this.recordLanding(lane, range);
+      if (lane.mode === 'direct') landed = range;
     }
     worktrees.setState(build, 'merged');
     await worktrees.remove(build, 'merged');
     if (landed) this.emit('landed', { ...landed, retested });
     return { outcome: 'succeeded', summary };
+  }
+
+  /**
+   * Records the branch a slice landed on. On a milestone's branch its commits are written with it, not announced (the target
+   * has not moved): settling the milestone's pull request reads them to tell which slices that pull request held.
+   */
+  private recordLanding(lane: Lane, range: LandedRange): void {
+    const { conn } = this.options;
+    conn.transaction(() => {
+      conn.prepare(SET_LANDED).run(lane.branch ?? lane.target, range.sliceId);
+      if (lane.mode === 'milestone_branch') {
+        // Found already on the branch after a restart: where its commits began is no longer known, only that the tip holds them.
+        if (range.from === range.to) conn.prepare(SET_LANDED_TIP).run(range.to, range.sliceId);
+        else writeLanded(conn, Date.now(), range);
+      }
+      conn.changed('slices', range.sliceId);
+    });
   }
 
   /**

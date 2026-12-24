@@ -129,6 +129,9 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
     const rebased = await rebaseAndRetest(deps, worktree, branch, main, signal);
     if (!rebased.ok) return rebased;
     tip = rebased.tip;
+    // The rebase rewrote the slices' commits: record the new ones now, as the target may yet refuse them and a pull request land them instead.
+    const landing = { from: main, to: tip, paths: await changedPaths(repo, main, tip) };
+    conn.transaction(() => retargetSlices(conn, milestone.id, branch, branch, landing, deps.now()));
   }
   signal.throwIfAborted();
   const stuck = await fastForwardBranch(repo, target, main, tip);
