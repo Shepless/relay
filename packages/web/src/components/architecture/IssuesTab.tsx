@@ -1,6 +1,6 @@
 // The Issues triage list: each finding as one expandable row with its checked code quotes, impact, simpler fix and cleanup plan.
 import { findingAreaOf } from '@relay-v3/contract';
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { ago } from '../work-index';
@@ -36,6 +36,7 @@ const AREAS = [
   { value: 'bug', label: 'Bugs' },
   { value: 'structure', label: 'Structure' },
 ] as const;
+type Area = (typeof AREAS)[number]['value'];
 
 const SEMANTIC_GUIDANCE: Readonly<Partial<Record<Kind, string>>> = {
   pattern_drift: 'Bring this back in line with the project convention it drifted from.',
@@ -226,13 +227,16 @@ function FindingRow(props: RowProps) {
   );
 }
 
-/** The listed and kept findings of the chosen group; a group whose last listed finding was just kept falls back to `All`. */
-function byArea(findings: readonly ArchitectureFinding[], area: string) {
+/** The chosen group's findings and open total; a group whose last finding was just kept falls back to `All`. */
+function byArea(view: ArchitectureView, area: string) {
+  const { findings } = view;
+  const counts = openAreaCounts(view);
   const ranked = rankFindings(findings.filter((finding) => !finding.keptAsIs));
-  const hasArea = (value: string) => value === 'all' || ranked.some((finding) => findingAreaOf(finding) === value);
-  const activeArea = hasArea(area) ? area : 'all';
+  // A large map can leave out every row of a group that still has open issues.
+  const hasArea = (value: Area) => value === 'all' || counts[value] > 0 || ranked.some((finding) => findingAreaOf(finding) === value);
+  const activeArea = AREAS.find((each) => each.value === area && hasArea(each.value))?.value ?? 'all';
   const inArea = (finding: ArchitectureFinding) => activeArea === 'all' || findingAreaOf(finding) === activeArea;
-  return { activeArea, hasArea, listed: ranked.filter(inArea), kept: findings.filter((finding) => finding.keptAsIs && inArea(finding)) };
+  return { activeArea, hasArea, counts, total: counts[activeArea], listed: ranked.filter(inArea), kept: findings.filter((finding) => finding.keptAsIs && inArea(finding)) };
 }
 
 function Summary({ open }: { readonly open: readonly ArchitectureFinding[] }) {
@@ -254,6 +258,58 @@ function Summary({ open }: { readonly open: readonly ArchitectureFinding[] }) {
   );
 }
 
+/** The categories the listed findings fall in, each with its open count. */
+const presentCategories = (listed: readonly ArchitectureFinding[]) => CATEGORIES.map((each) => {
+  const members = listed.filter((finding) => each.kinds.includes(finding.kind));
+  return { ...each, listed: members.length, count: members.filter(isOpenFinding).length };
+}).filter((each) => each.listed > 0);
+
+function CategoryFilter({ present, total, value, phone, onChange }: {
+  readonly present: ReturnType<typeof presentCategories>; readonly total: number; readonly value: string;
+  readonly phone: boolean; readonly onChange: (value: string) => void;
+}) {
+  const items = [{ value: 'all', label: 'All', short: undefined, count: total }, ...present];
+  return (
+    // Scrolls sideways when the pills don't fit; the padding keeps their tap area unclipped.
+    <div className="-my-1.5 max-w-full overflow-x-auto py-1.5">
+      <SegmentedControl
+        aria-label="Filter by category" size="sm" value={value} onValueChange={onChange}
+        items={items.map((each) => ({
+          value: each.value,
+          label: phone ? each.short ?? each.label : each.label,
+          ...(phone ? {} : { count: each.count }),
+        }))}
+      />
+    </div>
+  );
+}
+
+/** The severity summary beside the filters, and a note when a large map left some open issues out of its list. */
+function Toolbar({ listed, total, children }: { readonly listed: readonly ArchitectureFinding[]; readonly total: number; readonly children: ReactNode }) {
+  const open = listed.filter(isOpenFinding);
+  return (
+    <>
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
+        {listed.length > 0 && <Summary open={open} />}
+        <div className="flex min-w-0 flex-col items-start gap-2.5 md:flex-row md:items-center">{children}</div>
+      </div>
+      {open.length < total && (
+        <p className="m-0 text-xs text-muted-foreground">Showing {open.length} of {total} open issues. This map is too large to list them all.</p>
+      )}
+    </>
+  );
+}
+
+function NoIssues({ view: { fileCount, scannedAt }, action }: { readonly view: ArchitectureView; readonly action: ReactNode }) {
+  return (
+    <EmptyState
+      icon="check" title="No open issues"
+      description={`Relay checked ${fileCount} ${fileCount === 1 ? 'file' : 'files'}${scannedAt === null ? '' : ` ${ago(scannedAt)}`}.`}
+      action={action}
+    />
+  );
+}
+
 interface IssuesTabProps {
   readonly projectId: string;
   readonly view: ArchitectureView;
@@ -265,16 +321,12 @@ interface IssuesTabProps {
 
 export function IssuesTab({ projectId, view, busyAction, onKeepAsIs, initialExpandedKey = null }: IssuesTabProps) {
   const phone = useMediaQuery(BELOW_MD);
-  const [area, setArea] = useState<string>('all');
+  const [area, setArea] = useState('all');
   const [category, setCategory] = useState('all');
   const [showKept, setShowKept] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(initialExpandedKey ? [initialExpandedKey] : []));
-  const { activeArea, hasArea, listed, kept } = byArea(view.findings, area);
-  const areaCounts = openAreaCounts(view.findings);
-  const present = CATEGORIES.map((each) => {
-    const members = listed.filter((finding) => each.kinds.includes(finding.kind));
-    return { ...each, listed: members.length, count: members.filter(isOpenFinding).length };
-  }).filter((each) => each.listed > 0);
+  const { activeArea, hasArea, counts, total, listed, kept } = byArea(view, area);
+  const present = presentCategories(listed);
   const active = present.find((each) => each.value === category);
   const inCategory = (finding: ArchitectureFinding) => !active || active.kinds.includes(finding.kind);
   // Categories belong to a group, so a new group starts at its `All`.
@@ -303,38 +355,21 @@ export function IssuesTab({ projectId, view, busyAction, onKeepAsIs, initialExpa
   const keptShown = showKept ? kept.filter(inCategory) : [];
   return (
     <section aria-label="Issues" className="flex flex-col gap-3 tabular-nums">
-      {listed.length === 0 ? (
-        <EmptyState
-          icon="check" title="No open issues"
-          description={`Relay checked ${view.fileCount} ${view.fileCount === 1 ? 'file' : 'files'}${view.scannedAt === null ? '' : ` ${ago(view.scannedAt)}`}.`}
-          action={keptToggle || undefined}
-        />
+      {listed.length + total === 0 ? (
+        <NoIssues view={view} action={keptToggle || undefined} />
       ) : (
         <>
           <div className="-my-1.5 max-w-full self-start overflow-x-auto py-1.5">
             <SegmentedControl
               aria-label="Filter by group" size="sm" value={activeArea} onValueChange={chooseArea}
-              items={AREAS.map((each) => ({ ...each, count: areaCounts[each.value], disabled: !hasArea(each.value) }))}
+              items={AREAS.map((each) => ({ ...each, count: counts[each.value], disabled: !hasArea(each.value) }))}
             />
           </div>
-          <div className="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between">
-            <Summary open={listed.filter(isOpenFinding)} />
-            <div className="flex min-w-0 flex-col items-start gap-2.5 md:flex-row md:items-center">
-              {/* Scrolls sideways when the pills don't fit; the padding keeps their tap area unclipped. */}
-              <div className="-my-1.5 max-w-full overflow-x-auto py-1.5">
-                <SegmentedControl
-                  aria-label="Filter by category" size="sm" value={active?.value ?? 'all'} onValueChange={setCategory}
-                  items={[{ value: 'all', label: 'All', count: listed.filter(isOpenFinding).length }, ...present].map((each) => ({
-                    value: each.value,
-                    label: phone && 'short' in each && each.short ? each.short : each.label,
-                    ...(phone ? {} : { count: each.count }),
-                  }))}
-                />
-              </div>
-              {keptToggle}
-            </div>
-          </div>
-          {rows(listed.filter(inCategory), 'Open issues')}
+          <Toolbar listed={listed} total={total}>
+            {listed.length > 0 && <CategoryFilter present={present} total={total} value={active?.value ?? 'all'} phone={phone} onChange={setCategory} />}
+            {keptToggle}
+          </Toolbar>
+          {listed.length > 0 && rows(listed.filter(inCategory), 'Open issues')}
         </>
       )}
       {keptShown.length > 0 && (

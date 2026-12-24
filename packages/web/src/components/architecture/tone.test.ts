@@ -16,5 +16,7 @@ test('open counts per group leave out kept and may-be-fixed findings', () => {
     of({}), of({ kind: 'built_twice' }), of({ kind: 'poor_approach', area: 'structure' }), of({ kind: 'outdated_doc' }),
     of({ kind: 'built_twice', keptAsIs: true }), of({ status: 'may_be_fixed' }),
   ];
-  expect(openAreaCounts(findings)).toEqual({ all: 4, bug: 1, structure: 2 });
+  expect(openAreaCounts({ findings })).toEqual({ all: 4, bug: 1, structure: 2 });
+  // The engine's totals include findings a large map left out; the outdated doc is in neither group.
+  expect(openAreaCounts({ findings, bugCount: 3, structureCount: 6 })).toEqual({ all: 10, bug: 3, structure: 6 });
 });

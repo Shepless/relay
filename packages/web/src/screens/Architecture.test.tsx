@@ -825,7 +825,8 @@ test.each([false, true])('an idle header names the last review model on desktop 
   const screen = renderPage(phone);
   const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'codex/gpt-6.3-astra', systemSummary: '', depth: 'deep' as const, filesRead: 94 };
   await screen.answer('architecture.get', sampleView({ review }));
-  expect(text()).toContain('Deep audit · 94/515 files read');
+  expect(text()).toContain('94% healthy');
+  expect(text().includes('Deep audit · 94/515 files read')).toBe(!phone);
   expect(text().includes('GPT-6.3 Astra')).toBe(!phone);
 });
 
@@ -858,6 +859,7 @@ test('the group toggle narrows the list and falls back to All; a Structure row s
   expect(listed()).toEqual(['bug']);
   expect(group('All')?.getAttribute('aria-checked')).toBe('true');
   expect(text()).not.toContain('structure issue');
+  expect(text()).toContain('94% healthy');
 
   click(btn('Show kept (1)'));
   click(btn('Undo'));
@@ -868,4 +870,20 @@ test('the group toggle narrows the list and falls back to All; a Structure row s
     expect(draft).toContain(fact);
   }
   expect(screen.calls('chat.send')).toEqual([]);
+});
+
+test('a capped map counts the issues it left out and says so instead of calling a group empty', async () => {
+  const screen = renderPage(false, '?tab=issues');
+  const bug = { ...finding('bug', 'trouble', 'runner.ts'), kind: 'fragile' as const };
+  await screen.answer('architecture.get', sampleView({ truncated: true, findings: [bug], bugCount: 1, structureCount: 6 }));
+  const group = (label: string) => body('[aria-label="Filter by group"] button').find((el) => el.textContent?.startsWith(label));
+  expect(text()).toContain('94% healthy · 6 structure issues');
+  expect(tabLabels()).toContain('Issues7');
+  expect(['All', 'Bugs', 'Structure'].map((label) => group(label)?.textContent)).toEqual(['All7', 'Bugs1', 'Structure6']);
+  expect(text()).toContain('Showing 1 of 7 open issues');
+
+  click(group('Structure'));
+  expect(group('Structure')?.getAttribute('aria-checked')).toBe('true');
+  expect(text()).toContain('Showing 0 of 6 open issues');
+  expect(text()).not.toContain('No open issues');
 });

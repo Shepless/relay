@@ -6,7 +6,7 @@ import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import { PatternsTab } from '../components/architecture/PatternsTab';
 import { resolveMapData } from '../components/architecture/system-map-layout';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
-import { hasStaleFlags, isOpenFinding, openAreaCounts, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
+import { hasStaleFlags, openAreaCounts, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { Icon, Spinner } from '../components/relay/Icon';
@@ -84,9 +84,10 @@ function freshnessOf(view: ArchitectureView, scannedAt: number): string {
 }
 
 /** Design issues leave Health % alone, so their open count stands beside it. */
-function healthOf({ healthPct, findings }: ArchitectureView): string | null {
-  const { structure } = openAreaCounts(findings);
-  return structure === 0 ? null : `${healthPct}% healthy · ${structure} structure ${structure === 1 ? 'issue' : 'issues'}`;
+function healthOf(view: ArchitectureView): string {
+  const { structure } = openAreaCounts(view);
+  const health = `${view.healthPct}% healthy`;
+  return structure === 0 ? health : `${health} · ${structure} structure ${structure === 1 ? 'issue' : 'issues'}`;
 }
 
 const mappedOf = (view: ArchitectureView | null): ArchitectureView | null => (view?.enabled && view.hasSnapshot ? view : null);
@@ -115,10 +116,9 @@ function activeMeta(checking: ArchitectureView['checking'], phone: boolean): Rea
 function headerMeta(mapped: ArchitectureView | null, active: boolean, phone: boolean): ReactNode {
   if (active && mapped) return activeMeta(mapped.checking, phone);
   if (!mapped || mapped.scannedAt === null) return undefined;
-  const coverage = coverageOf(mapped);
-  // A phone header has room for one fact, and the coverage is the one the owner cannot see elsewhere.
-  const latest = phone && coverage ? [coverage] : [coverage, freshnessOf(mapped, mapped.scannedAt)];
-  const facts = [healthOf(mapped), ...latest].filter(Boolean).join(' · ');
+  // A phone header has room for the health alone; the review's coverage and age would only be cut off after it.
+  const rest = phone ? [] : [coverageOf(mapped), freshnessOf(mapped, mapped.scannedAt)];
+  const facts = [healthOf(mapped), ...rest].filter(Boolean).join(' · ');
   const model = phone ? null : mapped.review?.model;
   return (
     <>
@@ -515,7 +515,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const location = useWorkspaceLocation(projectId);
   const data = useArchitectureData(projectId);
   const mapped = mappedOf(data.activeView);
-  const tabs = mapped && <Tabs items={tabItems(phone, mapped.findings.filter(isOpenFinding).length)} value={location.tab} onValueChange={(tab) => location.openTab(tab)} variant={phone ? 'touch' : 'bar'} />;
+  const tabs = mapped && <Tabs items={tabItems(phone, openAreaCounts(mapped).all)} value={location.tab} onValueChange={(tab) => location.openTab(tab)} variant={phone ? 'touch' : 'bar'} />;
   const notices = noticesOf(projectId, data, mapped !== null);
   return (
     <>

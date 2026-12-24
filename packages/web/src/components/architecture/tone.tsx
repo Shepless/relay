@@ -27,15 +27,16 @@ export const FINDING_LABELS: Readonly<Partial<Record<ArchitectureFinding['kind']
 /** Open means still to do: not kept, and its quoted code has not gone. */
 export const isOpenFinding = (finding: ArchitectureFinding): boolean => !finding.keptAsIs && finding.status !== 'may_be_fixed';
 
-/** Open findings per issue group; `all` also counts those in neither. */
-export function openAreaCounts(findings: readonly ArchitectureFinding[]): Readonly<Record<'all' | ArchitectureFindingArea, number>> {
-  const counts = { all: 0, bug: 0, structure: 0 };
-  for (const finding of findings.filter(isOpenFinding)) {
-    counts.all += 1;
-    const area = findingAreaOf(finding);
-    if (area) counts[area] += 1;
-  }
-  return counts;
+/** Open findings per issue group; `all` also counts those in neither. A large map lists only some of its findings, so
+ *  the engine's own totals win over what is listed. */
+export function openAreaCounts(
+  { findings, bugCount, structureCount }: Pick<ArchitectureView, 'findings' | 'bugCount' | 'structureCount'>,
+): Readonly<Record<'all' | ArchitectureFindingArea, number>> {
+  const areas = findings.filter(isOpenFinding).map(findingAreaOf);
+  const listed = (area: ArchitectureFindingArea | null) => areas.filter((each) => each === area).length;
+  const bug = bugCount ?? listed('bug');
+  const structure = structureCount ?? listed('structure');
+  return { all: bug + structure + listed(null), bug, structure };
 }
 
 const touches = (paths: readonly string[], changed: ReadonlySet<string>): boolean => paths.some((path) => changed.has(path));
