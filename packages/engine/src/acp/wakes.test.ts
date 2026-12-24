@@ -531,7 +531,7 @@ test('a slice the pipeline completes wakes the Lead that queued it, though its r
   const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: (_session, prompt) => (woken.push(prompt), Promise.resolve('delivered')) }, { read: () => '' });
   const pipeline = new PipelineCoordinator({
     conn, steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never,
-    worktrees: { recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null } as never,
+    worktrees: { recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null, stopMilestoneSetups: () => undefined } as never,
     release: { notes: () => Promise.resolve({ notes: '', version: '1.0.0' }), check: () => Promise.resolve(), publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) } },
     settled: () => Promise.resolve(), onMail: (sessionId) => scheduler.notify(sessionId),
     snapshots: () => ({
