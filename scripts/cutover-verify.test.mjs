@@ -142,7 +142,7 @@ test('--staging fails a stack that falls over in the soak, has no updater, lacks
   assert.deepEqual(v2.sent, []);
 });
 
-test('the real transport never follows a redirect, so the updater token reaches no other server', async (t) => {
+test('the real transport never follows a redirect: the updater token reaches no other server and a redirecting preview fails', async (t) => {
   const listen = async (handler) => {
     const server = http.createServer(handler);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -156,7 +156,9 @@ test('the real transport never follows a redirect, so the updater token reaches 
   });
   const redirector = await listen((req, res) => res.writeHead(302, { location: `${sink}${req.url}` }).end());
 
-  const { problems } = await verifyStaging({ url: redirector, updaterUrl: redirector, dockerToken: 't0ken', soakMs: 0 });
+  const { problems } = await verifyStaging({ url: redirector, updaterUrl: redirector, dockerToken: 't0ken',
+    previewUrl: `${redirector}/`, soakMs: 0 });
   assert.ok(problems.includes('updater status: /status answered 302'), problems.join('\n'));
+  assert.ok(problems.includes(`preview: ${redirector}/ answered 302`), problems.join('\n'));
   assert.deepEqual(leaked, []);
 });

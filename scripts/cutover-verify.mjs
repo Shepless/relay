@@ -185,7 +185,8 @@ export async function verifyStaging({ url, updaterUrl, dockerToken, previewUrl, 
     ...(previewUrl
       ? [await probe('preview', async () => {
           const answer = await transport.get(previewUrl);
-          return answer.status >= 200 && answer.status < 400 ? undefined : `${previewUrl} answered ${answer.status}`;
+          // A redirect is not followed, so the page it points to is unchecked: only a direct answer passes.
+          return answer.status >= 200 && answer.status < 300 ? undefined : `${previewUrl} answered ${answer.status}`;
         })]
       : []),
   ];

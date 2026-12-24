@@ -74,7 +74,10 @@ test('the installer leaves the access-control directory and env file owned by ro
   const end = source.indexOf('echo "==> Installing and starting systemd services..."');
   assert.ok(start >= 0 && end > start, 'the config install step is missing');
   // Only that step runs, with every command that changes the host replaced by a logger.
-  const stubs = 'for c in install chown chmod; do eval "$c() { echo $c \\"\\$*\\"; }"; done';
+  // `install` also drains a piped stdin as the real one does; otherwise `printf` can die of SIGPIPE under pipefail.
+  const stubs = `install() { echo install "$*"; case "$*" in *" /dev/stdin "*) cat >/dev/null ;; esac; }
+    chown() { echo chown "$*"; }
+    chmod() { echo chmod "$*"; }`;
   const run = spawnSync('bash', ['-c', `set -euo pipefail\n${stubs}\n${source.slice(start, end)}`], {
     encoding: 'utf8', env: { ...process.env, TERM_USER: 'shell-user', ENV_CONTENT: 'A=1', PROXY_SRC: '/nowhere' },
   });
