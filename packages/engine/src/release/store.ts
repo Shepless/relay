@@ -224,11 +224,11 @@ const SAVED_DEPLOYMENT = "SELECT config_json AS config FROM project_integrations
 const LEGACY_DEPLOYMENT = 'SELECT release_target AS value FROM project_settings WHERE id = 1';
 /** Unpinning takes the plan with it: it was made for the recipe and head commit being let go, and is planned again before the release publishes. */
 const UNPIN = `UPDATE releases SET target = ?1, commit_id = NULL, data_json = json_remove(${DATA}, '$.publishPlan'), updated_at = ?2
-  WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+  WHERE id = ?3 AND ${SAFE_TO_REFRESH} AND ${NOT_PUBLISHED} RETURNING id`;
 /** A check passed on the commit an unpin lets go, so it runs again; interrupted, so it is not charged to the step's retries. */
 const SUPERSEDE_CHECKS = `UPDATE step_dispatches SET outcome = 'interrupted', last_error = 'Superseded: the retry takes the main branch afresh', updated_at = ?1
   WHERE outcome = 'succeeded' AND step_type = 'command' AND run_id IN (SELECT id FROM runs WHERE ended_at IS NULL
-    AND release_id = (SELECT id FROM releases WHERE id = ?2 AND ${NOT_PUBLISHED})) RETURNING id`;
+    AND release_id = ?2) RETURNING id`;
 /** Every open release not yet publishing lets go of its pinned recipe (and the plan made for it), keeping its commit and the owner's image choices. */
 const UNPIN_OPEN = `UPDATE releases SET target = ?1, data_json = json_remove(${DATA}, '$.publishPlan'), updated_at = ?2
   WHERE ${SAFE_TO_REFRESH} AND target <> ?1 RETURNING id`;
@@ -516,8 +516,8 @@ export class ReleaseStore {
 
   /**
    * Lets a retried release pin the project's recipe and the main branch's head afresh, dropping the plan made for the old
-   * ones, when it is still safe to refresh; one already at `git` or `push` keeps all three. A check that passed on the old
-   * head runs again, unless the publish already succeeded. Inside a transaction.
+   * ones, when it is still safe to refresh; one already at `git` or `push`, or whose publish step succeeded, keeps all
+   * three. A check that passed on the old head runs again. Inside a transaction.
    */
   unpinForRetry(releaseId: string, at: number): void {
     if (!this.conn.prepare(UNPIN).get(UNPINNED_TARGET, at, releaseId)) return;

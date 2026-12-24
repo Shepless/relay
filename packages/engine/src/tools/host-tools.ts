@@ -4,6 +4,7 @@
 import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type LegacyRelayMode, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { validateRecipePaths } from '../git/worktree-setup';
+import { RecipeStore } from '../recipes/store';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
 import { onboardingHandlers } from '../views/onboarding-handlers';
 import { settingsHandlers } from '../views/settings-handlers';
@@ -40,12 +41,6 @@ interface HostToolPlaces {
   readonly recordsDir: string;
   readonly now?: () => number;
 }
-
-/** Recipes kept whole in `standing_consents`, beside the one field the host or the pipeline runs on. */
-const RECIPE = { run: 'recipe:run', build: 'recipe:build' } as const;
-const READ_CONSENT = 'SELECT value FROM standing_consents WHERE key = ?';
-const WRITE_CONSENT = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?)
-  ON CONFLICT (key) DO UPDATE SET label = excluded.label, value = excluded.value`;
 
 /** The project's own settings held in `project_settings` as they are; how each value is read from its text. */
 const PROJECT_COLUMNS: Readonly<Record<string, (value: string) => string | number | null>> = {
@@ -147,16 +142,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
   const settings = settingsHandlers(conn, places.repoDir);
   const onboarding = onboardingHandlers(conn, places.repoDir, places.recordsDir, now);
   const status = async (): Promise<PreviewStatus> => (await bridge.preview('status', {})) as PreviewStatus;
-  const recipe = (key: string): Record<string, unknown> => {
-    const row = conn.prepare(READ_CONSENT).get(key) as { value: string } | undefined;
-    return row ? (JSON.parse(row.value) as Record<string, unknown>) : {};
-  };
-  const keepRecipe = (key: string, label: string, value: Record<string, unknown>): void => {
-    conn.transaction(() => {
-      conn.prepare(WRITE_CONSENT).run(key, label, JSON.stringify(value), now());
-      conn.changed('standing_consents', key);
-    });
-  };
+  const recipes = new RecipeStore(conn);
   const setProject = (setting: string, value: string): Promise<unknown> | unknown => {
     if (setting === 'check_command') return settings['pipeline.tests']({ op: 'set', command: orNone(value) });
     if (setting === 'release_by_itself') return settings['release.settings']({ op: 'set', changes: { byItself: onOff(value) } });
@@ -247,10 +233,10 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       run: async (args) => {
         const { prove, ...given } = args as { prove?: boolean } & Record<string, unknown>;
         if (Object.keys(given).length === 0) throw new Error('say what changes: start, stop, url, content, backup or restore');
-        const next = { ...recipe(RECIPE.run), ...given };
+        const next: Record<string, unknown> = { ...recipes.read('run'), ...given };
         if (typeof next.start !== 'string' || next.start.trim() === '') throw new Error('Relay does not know how to run this project yet, so give its start command');
         await bridge.host('preview.configure', { config: legacyRecipeToConfig(next.start), startNew: prove === true });
-        keepRecipe(RECIPE.run, 'Run recipe', next);
+        recipes.save('run', next, now());
         return { saved: Object.keys(given), started: prove === true };
       },
       /** Keeps the whole build recipe in the project's records; its test command becomes the project check. */
@@ -258,7 +244,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         if (Object.keys(args).length === 0) throw new Error('say what changes: install, test, link, copy, ports or data');
         for (const kind of ['copy', 'link'] as const) if (args[kind] !== undefined) validateRecipePaths(kind, args[kind]);
         if (args.test !== undefined) await settings['pipeline.tests']({ op: 'set', command: text(args, 'test') });
-        keepRecipe(RECIPE.build, 'Build recipe', { ...recipe(RECIPE.build), ...args });
+        recipes.save('build', { ...recipes.read('build'), ...args }, now());
         return { saved: Object.keys(args) };
       },
     },

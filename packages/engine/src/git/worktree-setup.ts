@@ -11,6 +11,7 @@ import { cp, lstat, mkdir, readFile, realpath, rm, symlink } from 'node:fs/promi
 import { dirname, isAbsolute, join, normalize, posix, relative, sep } from 'node:path';
 import type { Leased, ResourceBudget } from '../pipeline/containment';
 import { runCommand } from '../pipeline/run-command';
+import { RecipeStore } from '../recipes/store';
 import { runGit } from './git';
 
 /** The parts of the saved build recipe (`recipe:build`) that set a worktree up. */
@@ -42,7 +43,6 @@ export class WorktreeSetupError extends Error {
 
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 const LOCKFILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
-const READ_RECIPE = "SELECT value FROM standing_consents WHERE key = 'recipe:build'";
 const TAIL_CHARS = 4000;
 /** One shell argument: a double- or single-quoted string (which may hold spaces) or a bare word. */
 const WORD = String.raw`(?:"[^"\n]+"|'[^'\n]+'|[^\s;&|()]+)`;
@@ -57,15 +57,13 @@ const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter
 
 /** The saved build recipe, or an empty one when none is saved; a recipe that does not read throws. */
 export function readBuildRecipe(conn: SqlConnection): BuildRecipe {
-  const row = conn.prepare(READ_RECIPE).get() as { value: string } | undefined;
-  if (!row) return { install: [], link: [], copy: [] };
-  let saved: unknown;
+  let saved: Record<string, unknown> | null;
   try {
-    saved = JSON.parse(row.value);
+    saved = new RecipeStore(conn).read('build');
   } catch (error) {
     throw new WorktreeSetupError('read recipe:build', error instanceof Error ? error.message : String(error));
   }
-  const fields = (saved !== null && typeof saved === 'object' ? saved : {}) as Record<string, unknown>;
+  const fields = saved ?? {};
   return { install: texts(fields.install), link: texts(fields.link), copy: texts(fields.copy) };
 }
 
