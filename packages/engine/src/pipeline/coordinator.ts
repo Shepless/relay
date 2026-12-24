@@ -2,7 +2,7 @@
 import type { ReviewVerdict, RpcHandlerMap, RpcInput, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
-import { landMilestoneBranch, type MergedPullRequests } from '../git/milestone-branch';
+import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
@@ -12,7 +12,7 @@ import { availabilityOf, routeHold } from './adapters';
 import { approves } from './dual-review';
 import { writeMove, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
-import type { PlaybookRunner } from './playbook-runner';
+import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
 import { laneOf, REBASE_REPAIR, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
@@ -48,6 +48,7 @@ export interface CoordinatorOptions {
   readonly onMerged?: () => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
+  readonly prSyncIntervalMs?: number;
 }
 
 type StopActor = 'owner' | 'lead' | 'relay';
@@ -75,11 +76,18 @@ type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' |
 const OVERRIDES_IMAGES: ReadonlySet<string> = new Set(['go', 'set_images']);
 
 type Landed = Awaited<ReturnType<PipelineHandlers['release.landMilestone']>>;
+/** A finished landing: what its caller is answered, and the target branch's move when it landed directly. */
+type Landing = { readonly answer: Landed; readonly range: string | null };
+type MergeMode = Landed['mode'];
+/** A milestone whose combined pull request merged and left no branch to land. */
+const MERGED_MILESTONE_PR = "SELECT pr_number AS prNumber, pr_url AS prUrl FROM milestones WHERE id = ? AND pr_state = 'merged' AND branch_name IS NULL";
+const MILESTONE_NAME = 'SELECT code, title FROM milestones WHERE id = ?';
 const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_settings WHERE id = 1';
 /** A completed slice of a just-landed milestone still on no release: syncing it gives `auto_on_milestone` its milestone release. */
 const LANDED_UNPINNED = "SELECT id FROM slices WHERE milestone_id = ? AND state = 'completed' AND release_id IS NULL LIMIT 1";
 
 const WATCHDOG_INTERVAL_MS = 15_000;
+const PR_SYNC_INTERVAL_MS = 45_000;
 
 const UNMET_DEPENDENCIES = `SELECT d.depends_on_id AS id FROM slice_dependencies AS d JOIN slices AS o ON o.id = d.depends_on_id
   WHERE d.slice_id = ? AND o.state NOT IN ('completed', 'released')`;
@@ -206,7 +214,13 @@ export class PipelineCoordinator {
   /** Aborted on close, so a milestone landing in flight stops with the engine. */
   private readonly landing = new AbortController();
   /** One landing per milestone at a time: a second call shares it, and `close` awaits them so none leaves a worktree detached. */
-  private readonly landings = new Map<string, Promise<Landed>>();
+  private readonly landings = new Map<string, Promise<Landing>>();
+  /** The background landings already due to report, by milestone and chat, so a repeated call mails once. */
+  private readonly reporting = new Set<string>();
+  private prSync: NodeJS.Timeout | null = null;
+  /** Pull request syncs in flight, awaited by `close` so none writes to a closed database. */
+  private readonly syncs = new Set<Promise<void>>();
+  private syncFailure: string | null = null;
 
   constructor(private readonly options: CoordinatorOptions) {
     const { conn } = options;
@@ -264,6 +278,8 @@ export class PipelineCoordinator {
       },
       'release.decide': async (input) => (await this.decideRelease(input), DONE),
       'release.cut': async ({ title, version }) => {
+        // A pull request GitHub has merged meanwhile rides this train.
+        await this.syncPullRequests();
         // Checked before cutting, so a refused version leaves no release behind.
         const chosen = version === undefined ? undefined : await this.releases.freeVersion(version);
         const releaseId = this.releases.cutTrain(title ?? 'Release', chosen);
@@ -273,28 +289,79 @@ export class PipelineCoordinator {
       },
       'release.editNotes': ({ releaseId, notes }) => (this.releases.editNotes(releaseId, notes), Promise.resolve(DONE)),
       'release.setVersion': async ({ releaseId, version }) => (await this.releases.setVersion(releaseId, version), DONE),
-      'release.landMilestone': ({ milestoneId, mode }) => {
-        if (!options.milestoneLanding) return Promise.reject(new Error('This engine cannot land milestone branches'));
-        // close() has already awaited `landings`; a landing started now would run past shutdown.
-        if (this.closed) return Promise.reject(new Error('Engine is closing'));
-        const running = this.landings.get(milestoneId);
-        if (running) return running;
-        const landing = this.landMilestone(options.milestoneLanding, milestoneId, mode).finally(() => this.landings.delete(milestoneId));
-        this.landings.set(milestoneId, landing);
-        return landing;
-      },
+      'release.landMilestone': (input) => this.requestLanding(input),
     };
   }
 
-  private async landMilestone(
-    landing: NonNullable<CoordinatorOptions['milestoneLanding']>, milestoneId: string, mode: 'direct' | 'pull_request' | undefined,
-  ): Promise<Landed> {
-    const how = mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: 'direct' | 'pull_request' }).mode;
+  /** Lands a milestone's branch; with `async`, a direct landing answers at once and mails its outcome to the Lead chat. */
+  private async requestLanding({ milestoneId, mode, async: detached, leadSessionId }: RpcInput<'release.landMilestone'>): Promise<Landed> {
+    const deps = this.options.milestoneLanding;
+    if (!deps) throw new Error('This engine cannot land milestone branches');
+    this.refuseClosing();
+    if (!this.landings.has(milestoneId)) {
+      await this.syncPullRequests();
+      const merged = this.conn.prepare(MERGED_MILESTONE_PR).get(milestoneId) as { prNumber: number | null; prUrl: string | null } | undefined;
+      if (merged) return { mode: 'pull_request', prUrl: merged.prUrl, prNumber: merged.prNumber, alreadyMerged: true };
+      this.refuseClosing();
+    }
+    const how = mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: MergeMode }).mode;
+    // Nothing is awaited between this look-up and the set, so one milestone never has two landings.
+    let landing = this.landings.get(milestoneId);
+    if (!landing) {
+      landing = this.landMilestone(deps, milestoneId, how).finally(() => this.landings.delete(milestoneId));
+      this.landings.set(milestoneId, landing);
+    }
+    if (!detached || how !== 'direct') return (await landing).answer;
+    this.reportLanding(milestoneId, landing, leadSessionId);
+    return { mode: how, started: true, prUrl: null, prNumber: null };
+  }
+
+  /** close() has already awaited `landings`; a landing started after that would run past shutdown. */
+  private refuseClosing(): void {
+    if (this.closed) throw new Error('Engine is closing');
+  }
+
+  private async landMilestone(landing: NonNullable<CoordinatorOptions['milestoneLanding']>, milestoneId: string, how: MergeMode): Promise<Landing> {
     const landed = await landMilestoneBranch(landing, milestoneId, how, this.landing.signal);
     if (!landed.ok) throw new Error(landed.reason);
-    if (landed.mode === 'direct') this.milestoneLanded(milestoneId);
-    const pr = landed.mode === 'pull_request' ? landed.pullRequest : null;
-    return { mode: how, prUrl: pr?.url ?? null, prNumber: pr?.number ?? null };
+    if (landed.mode === 'direct') {
+      this.milestoneLanded(milestoneId);
+      return { answer: { mode: how, prUrl: null, prNumber: null }, range: `${landed.from.slice(0, 12)}..${landed.to.slice(0, 12)}` };
+    }
+    return { answer: { mode: how, prUrl: landed.pullRequest.url, prNumber: landed.pullRequest.number }, range: null };
+  }
+
+  /** Mails the chat that asked (else the owner's current Lead chat) how a background landing ended, and wakes it. */
+  private reportLanding(milestoneId: string, landing: Promise<Landing>, leadSessionId: string | undefined): void {
+    const to = leadSessionId ?? (this.conn.prepare(LEAD_CHAT).get() as { id: string } | undefined)?.id;
+    const key = `${milestoneId} ${to}`;
+    if (to === undefined || this.reporting.has(key)) return;
+    this.reporting.add(key);
+    const row = this.conn.prepare(MILESTONE_NAME).get(milestoneId) as { code: string | null; title: string } | undefined;
+    const name = row ? `"${row.code ? `${row.code}: ` : ''}${row.title}"` : milestoneId;
+    const mail = (body: string): void => {
+      this.reporting.delete(key);
+      this.conn.transaction(() => keepMail(this.conn, { runId: null, from: null, to, kind: 'report', body, at: this.now() }, this.options.blobs));
+      this.options.onMail?.(to);
+    };
+    void landing.then(
+      ({ range }) => mail(`Milestone ${name} landed on the target branch${range ? ` (commits ${range})` : ''}.`),
+      (error: unknown) => mail(`Landing milestone ${name} failed: ${error instanceof Error ? error.message : String(error)}`),
+    ).catch(fail(`reporting the landing of milestone ${milestoneId}`));
+  }
+
+  /** Settles the pull requests GitHub has merged or closed and tells the releases; it never calls GitHub with none open, and never throws. */
+  private syncPullRequests(): Promise<void> {
+    const deps = this.options.milestoneLanding;
+    if (!deps || this.closed) return Promise.resolve();
+    const sync: Promise<void> = syncOpenPrStates(deps).then((synced) => {
+      // Said once per reason: the timer would otherwise repeat it for as long as GitHub is unreachable.
+      if (!synced.ok && synced.reason !== this.syncFailure) console.error('relay-engine: syncing pull requests:', synced.reason);
+      this.syncFailure = synced.ok ? null : synced.reason;
+      if (synced.ok) this.pullRequestsMerged(synced.merged);
+    }).catch(fail('syncing pull requests')).finally(() => this.syncs.delete(sync));
+    this.syncs.add(sync);
+    return sync;
   }
 
   /** Once, when the engine starts and before anything is driven: surviving runner groups are reaped, interrupted dispatches/turns reconciled, legacy coordinated runs closed, and worktrees tidied. */
@@ -356,7 +423,7 @@ export class PipelineCoordinator {
     this.options.worktrees.stopMilestoneSetups();
     await Promise.all(this.sideRuns.map((side) => side.close()));
     // Aborted above, so each landing puts its worktree back on its branch and ends; waiting here is what guarantees that.
-    await Promise.allSettled([...this.landings.values()]);
+    await Promise.allSettled([...this.landings.values(), ...this.syncs]);
     while (this.driving.size > 0) await Promise.allSettled([...this.driving.values()]);
     await this.options.settled();
   }
@@ -364,9 +431,15 @@ export class PipelineCoordinator {
   private startWatchdog(): void {
     if (this.closed || this.watchdog !== null) return;
     (this.watchdog = setInterval(() => this.sweep(), this.options.watchdogIntervalMs ?? WATCHDOG_INTERVAL_MS)).unref();
+    // A landing under way moves the target and its worktree, so the sync waits for a tick without one.
+    (this.prSync = setInterval(() => { if (this.landings.size === 0) void this.syncPullRequests(); }, this.options.prSyncIntervalMs ?? PR_SYNC_INTERVAL_MS)).unref();
   }
 
-  private stopWatchdog(): void { clearInterval(this.watchdog ?? undefined); this.watchdog = null; }
+  private stopWatchdog(): void {
+    clearInterval(this.watchdog ?? undefined);
+    clearInterval(this.prSync ?? undefined);
+    this.watchdog = null;
+  }
 
   private sweep(): void {
     if (this.closed || !this.conn.db.isOpen) return this.stopWatchdog();

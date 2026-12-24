@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string } from '../schema';
-import { count, done, milestoneId, name, none, procedure, sliceId, timestamp } from './common';
+import { count, done, milestoneId, name, none, procedure, sessionId, sliceId, timestamp } from './common';
 
 const deliveryMode = oneOf(['direct', 'pull_request', 'milestone_branch']);
 const prMergeMode = oneOf(['manual', 'auto']);
@@ -106,7 +106,7 @@ export const RELEASE_PROCEDURES = {
   'release.setVersion': procedure(object({ releaseId: name, version: name }), done),
   /** Lands a milestone's own branch on the target branch (directly, or as one combined pull request); `mode` defaults to the project's setting. */
   'release.landMilestone': procedure(
-    object({ milestoneId, mode: optional(milestoneMergeMode), async: optional(boolean()) }),
+    object({ milestoneId, mode: optional(milestoneMergeMode), async: optional(boolean()), leadSessionId: optional(sessionId) }),
     object({ mode: milestoneMergeMode, prUrl: nullable(name), prNumber: nullable(count), started: optional(boolean()), alreadyMerged: optional(boolean()) }),
   ),
   /** The prepared and shipped releases, newest first; `releaseId` is not a UUID, as migrated v2 ids are like `rel-1`. */

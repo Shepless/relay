@@ -107,7 +107,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // The roadmap as a plan, and slices in execution
   roadmap: look(ANY, ['roadmap.get', 'release.list', 'roadmap.item', 'pipeline.slice', 'pipeline.runs']),
   milestone: destroy(CHAT, ['roadmap.remove', 'roadmap.archiveMilestone', 'release.decide', 'roadmap.attach', 'roadmap.detach'], OUTSIDE, { remove: OWNER, release: LEAD_CARD }),
-  release: destroy(LEAD, ['release.cut', 'release.editNotes', 'release.setVersion', 'release.decide', 'release.landMilestone'], OUTSIDE, { decide: LEAD_CARD }),
+  release: destroy(LEAD, ['release.cut', 'release.editNotes', 'release.setVersion', 'release.decide', 'release.landMilestone', 'release.pullRequests'], OUTSIDE, { decide: LEAD_CARD }),
   slice: destroy(CHAT, ['roadmap.remove', 'roadmap.attach', 'roadmap.detach'], {}, { remove: OWNER, move: LEAD_ONLY }),
   slice_run: destroy(CHAT, ['pipeline.build', 'pipeline.retry', 'pipeline.putBack', 'pipeline.stop', 'pipeline.revert', 'pipeline.resolve'], {}, {
     stop: LEAD_ONLY, revert: LEAD_ONLY, settle: LEAD_CARD,

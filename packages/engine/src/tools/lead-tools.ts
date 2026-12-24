@@ -34,7 +34,7 @@ import { TestsJobs } from './tests-jobs';
 import { workerReadTool } from './worker-read';
 
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
-const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide', 'release.cut', 'release.editNotes', 'release.setVersion', 'release.landMilestone',
+const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide', 'release.cut', 'release.editNotes', 'release.setVersion', 'release.landMilestone', 'release.pullRequests',
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
   'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff',
@@ -373,13 +373,18 @@ function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'ar
 }
 
 /** The `release` tool's actions that need no owner card (`decide` is `approvalTools`'): cutting a train, its notes, and landing a milestone branch, as the Releases screen does. */
-function releaseTools(procedures: Pick<Procedures, 'release.cut' | 'release.editNotes' | 'release.setVersion' | 'release.landMilestone'>): ToolParts {
+function releaseTools(procedures: Pick<Procedures, 'release.cut' | 'release.editNotes' | 'release.setVersion' | 'release.landMilestone' | 'release.pullRequests'>): ToolParts {
   return {
     release: {
       cut: (args) => procedures['release.cut'](input('release.cut', args)),
       edit_notes: (args) => procedures['release.editNotes'](input('release.editNotes', args)),
       set_version: (args) => procedures['release.setVersion'](input('release.setVersion', args)),
-      land_milestone: (args) => procedures['release.landMilestone'](input('release.landMilestone', args)),
+      // In the background when it lands directly (its retest would hold the turn): the outcome is mailed to this chat.
+      land_milestone: (args, caller) => {
+        const lead = isId('session', caller.sessionId) ? { leadSessionId: caller.sessionId } : {};
+        return procedures['release.landMilestone'](input('release.landMilestone', { ...args, async: true, ...lead }));
+      },
+      sync_prs: () => procedures['release.pullRequests'](input('release.pullRequests', {})),
     },
   };
 }

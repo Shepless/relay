@@ -290,7 +290,8 @@ const ACTION_SETS = {
       set_version: { does: 'Choose the open release\'s version, before it is published.', needs: ['releaseId', 'version'] },
       edit_notes: { does: 'Write the open release\'s notes, before it is published.', needs: ['releaseId', 'notes'] },
       decide: { does: 'Answer a release: ask the owner to release it ("go", with any imageOverrides), put it off, dismiss it, abort it before git, retry a held one, choose which companion images it pushes ("set_images"), or ask the registry again what it holds ("reprobe").', takes: ['releaseId', 'milestoneId', 'decision', 'note', 'imageOverrides'] },
-      land_milestone: { does: 'Land a milestone\'s own branch on the target branch, directly or as one combined pull request.', needs: ['milestoneId'], takes: ['mode'] },
+      land_milestone: { does: 'Land a milestone\'s own branch on the target branch, directly or as one combined pull request. A direct landing answers "started" at once and mails you its outcome.', needs: ['milestoneId'], takes: ['mode'] },
+      sync_prs: { does: 'Settle the pull requests GitHub has merged or closed and fast-forward the local target branch (no "git pull" needed).' },
     },
   },
   milestone: {

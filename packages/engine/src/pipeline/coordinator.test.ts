@@ -3,9 +3,10 @@ import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
-import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from '../git/fixture';
+import type { RunCommand } from '../git/github';
 import { ensureMilestoneBranch } from '../git/milestone-branch';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
@@ -176,7 +177,7 @@ function live(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, di
  * memory (or, given `deployment`, on the live adapters): an `EngineSession` given the coordinator's procedures, its
  * snapshots, carry-ons and drain.
  */
-async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0] = {}, deployment?: DeploymentTarget, events?: string[], steps: Partial<StepAdapters> = {}) {
+async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0] = {}, deployment?: DeploymentTarget, events?: string[], steps: Partial<StepAdapters> = {}, github?: RunCommand) {
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const blobs = new BlobStore(join(dir, 'blobs'));
   const { adapters, calls } = scriptedAdapters(script);
@@ -194,7 +195,11 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
   };
   const mailed: string[] = [];
   const notified: NotifyEvent[] = [];
-  const pipeline = new PipelineCoordinator({ conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => notified.push(event), ...wired });
+  const pipeline = new PipelineCoordinator({
+    conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => notified.push(event), ...wired,
+    // Only GitHub is stood in for: the live landing adapters' git work is real.
+    ...(github && 'milestoneLanding' in wired ? { milestoneLanding: { ...wired.milestoneLanding, run: github } } : {}),
+  });
   await pipeline.recover();
   const sent: EngineToServer[] = [];
   const session: EngineSession = new EngineSession({
@@ -931,6 +936,78 @@ describe('liveAdapters', () => {
     const both = await Promise.all([1, 2].map(() => rpc(e, 'release.landMilestone', { milestoneId: M1 as never })));
     expect(both).toEqual([{ mode: 'direct', prUrl: null, prNumber: null }, { mode: 'direct', prUrl: null, prNumber: null }]);
     expect(sh(e.repo, 'log', '--format=%s', '-2', 'main')).toBe('milestone work\nmain moved');
+  });
+
+  /** A milestone branch with one commit and a moved main, checked by `check`. */
+  async function milestoneToLand(check: string, github?: RunCommand, slices: Parameters<typeof project>[0] = { s1: 'docs' }) {
+    const dir = project(slices);
+    const e = await engine(dir, {}, NO_DEPLOYMENT, undefined, {}, github);
+    e.conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(check);
+    await e.connect();
+    const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
+    const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
+    commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    commit(e.repo, { 'other.txt': 'o' }, 'main moved');
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+    e.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 'open', 1, 1)").run();
+    return { e, branch };
+  }
+
+  test.each([
+    ['test -f m.txt -a -f other.txt', /^Milestone "M1.*" landed on the target branch \(commits [0-9a-f]{12}\.\.[0-9a-f]{12}\)\.$/],
+    ['false', /^Landing milestone "M1.*" failed: Tests failed after rebasing/],
+  ])('an async direct landing answers at once and mails Lead how it ended (check `%s`)', async (check, outcome) => {
+    const { e } = await milestoneToLand(check);
+
+    const started = { mode: 'direct', started: true, prUrl: null, prNumber: null };
+    expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).toEqual(started);
+    expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).toEqual(started);
+    expect(e.mailed).toEqual([]);
+    await until(() => e.mailed.length > 0, true);
+
+    expect(e.mailed).toEqual(['lead']);
+    expect(e.conn.prepare('SELECT recipient_session_id AS recipient, kind, body FROM agent_mail').all())
+      .toEqual([{ recipient: 'lead', kind: 'report', body: expect.stringMatching(outcome) as string }]);
+  });
+
+  /** GitHub reporting pull request 5 merged. */
+  const merged5 = () => fakeGitHub((args) => (args.startsWith('pr list --state all')
+    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main' }]) } : undefined));
+  const openPr = (e: Engine): void => void e.conn.prepare("UPDATE milestones SET pr_number = 5, pr_url = 'u5', pr_state = 'open' WHERE id = ?").run(M1);
+
+  test('landing a milestone whose pull request GitHub already merged settles it without testing again', async () => {
+    const { e, branch } = await milestoneToLand('false', merged5().run);
+    openPr(e);
+
+    expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true }))
+      .toEqual({ mode: 'pull_request', prUrl: 'u5', prNumber: 5, alreadyMerged: true });
+    expect(sh(e.repo, 'branch', '--list', branch)).toBe('');
+    expect(e.conn.prepare('SELECT count(*) AS n FROM check_runs').get()).toEqual({ n: 0 });
+  });
+
+  test('cutting a train first settles the pull requests GitHub has merged', async () => {
+    // A second slice still to build keeps the sync from completing the milestone, which would prepare its release itself.
+    const { e } = await milestoneToLand('false', merged5().run, { s1: 'docs', s2: 'docs' });
+    e.conn.prepare("UPDATE slices SET pr_number = 5, pr_state = 'open' WHERE id = ?").run(ids.s1);
+
+    await rpc(e, 'release.cut', {});
+
+    expect(e.conn.prepare('SELECT pr_state AS state, landed_branch AS landed FROM slices WHERE id = ?').get(ids.s1)).toEqual({ state: 'merged', landed: 'main' });
+  });
+
+  test('open pull requests are settled on a timer, which asks GitHub nothing while none are open', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const github = merged5();
+      const { e } = await milestoneToLand('false', github.run);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(github.calls).toEqual([]);
+
+      openPr(e);
+      await vi.advanceTimersByTimeAsync(45_000);
+      await until(() => (e.conn.prepare('SELECT pr_state AS state FROM milestones WHERE id = ?').get(M1) as { state: string }).state === 'merged', true);
+      await e.pipeline.close();
+    } finally { vi.useRealTimers(); }
   });
 
   test('close waits for a milestone landing in flight to abort and put its worktree back on its branch, then refuses new landings', async () => {

@@ -228,14 +228,26 @@ export interface MergedPullRequests {
   readonly milestoneIds: readonly string[];
 }
 
+type PrSyncDeps = Pick<MilestoneLandingDeps, 'conn' | 'worktrees' | 'run' | 'now'>;
+
+/** The newest sync of each database: the next one waits for it, so two never settle the same pull request (and tell the releases of it) twice. */
+const syncing = new WeakMap<SqlConnection, Promise<unknown>>();
+
+export function syncOpenPrStates(deps: PrSyncDeps): ReturnType<typeof settleOpenPrs> {
+  const settle = () => settleOpenPrs(deps);
+  const next = (syncing.get(deps.conn) ?? Promise.resolve()).then(settle, settle);
+  syncing.set(deps.conn, next);
+  return next;
+}
+
 /**
  * Settles Relay's open slice and milestone pull requests against GitHub: a merged one lands its slices on the target
  * branch (the local target is fast-forwarded to origin's, and each slice keeps the commits its pull request landed; a
  * merged milestone's branch is tidied away), a closed one is only marked. Returns how many it settled and which merged,
  * for the caller to tell the releases; with no open pull request it never calls GitHub.
  */
-export async function syncOpenPrStates(
-  deps: Pick<MilestoneLandingDeps, 'conn' | 'worktrees' | 'run' | 'now'>,
+async function settleOpenPrs(
+  deps: PrSyncDeps,
 ): Promise<{ readonly ok: true; readonly settled: number; readonly merged: MergedPullRequests } | { readonly ok: false; readonly reason: string }> {
   const { conn, worktrees, run } = deps;
   const none = { ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] } } as const;
