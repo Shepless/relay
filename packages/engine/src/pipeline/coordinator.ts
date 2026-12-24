@@ -1,6 +1,6 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
 import type { ReviewVerdict, RpcHandlerMap, RpcInput, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
 import { landMilestoneBranch, type MergedPullRequests } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
@@ -19,7 +19,7 @@ import { Releases } from './releases';
 import { keepMail } from './mail';
 import type { NotifyEvent } from '../views/chat-writes';
 import { releaseStateEvent, sliceCompletedEvent, sliceHeldEvent, type SliceOutcome } from './notify-events';
-import { addRevertSlice, recordLanded } from './revert';
+import { addRevertSlice } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
 import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
 
@@ -223,7 +223,7 @@ export class PipelineCoordinator {
     this.runtime = new RuntimeStore(conn);
     this.sideRuns = [options.playbooks, options.abTests].filter((side) => side !== undefined);
     options.mergeQueue.on('wake', (sliceId) => this.drive(sliceId));
-    options.mergeQueue.on('landed', (landed) => recordLanded(conn, this.now, landed));
+    options.mergeQueue.on('landed', (landed) => new RoadmapStore(conn, this.now).recordLanded(landed));
     this.handlers = {
       'pipeline.build': (input) => Promise.resolve(
         input.target === 'slice' ? this.build(input.sliceId, input.whenReady === true, input.leadSessionId) : this.buildReady(input.milestoneId, input.leadSessionId),

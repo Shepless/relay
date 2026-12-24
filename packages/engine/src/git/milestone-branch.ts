@@ -1,8 +1,7 @@
 // A milestone's own branch (`delivery_mode = milestone_branch`): slices land on it one by one, its preview worktree follows,
 // and the milestone then lands on the target branch whole, directly or as one combined pull request. Also settles the
 // open pull requests Relay raised once GitHub reports them merged or closed.
-import type { SqlConnection } from '@relay-v3/storage';
-import { writeLanded, type LandedRange } from '../pipeline/revert';
+import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { backToBranch, changedPaths, currentBranch, gitStatus, gitTest, isAncestor, refOf, revParse, runGit } from './git';
 import { listPullRequestsForSync, probeGitHub, pushBranch, upsertPullRequest, type PullRequestRef, type RunCommand } from './github';
 import type { Worktree, Worktrees } from './worktrees';

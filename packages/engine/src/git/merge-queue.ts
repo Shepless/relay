@@ -1,13 +1,12 @@
 // The merge step's adapter: lands slices on `main` one at a time, in `pipeline_runtime.merge_queue_seq` order. The
 // runner hands out queue positions and dispatches only the head; this lands it and, whatever happens, frees the
 // position and wakes the next head by event. A position is in `project.db`, so a crash keeps the order; nothing polls.
-import type { SqlConnection } from '@relay-v3/storage';
+import type { LandedRange, SqlConnection } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { FailureKind } from '../pipeline/policy';
 import { pendingResolution } from '../pipeline/resolve-conflict';
-import type { LandedRange } from '../pipeline/revert';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, runCommand, upsertPullRequest, type RunCommand } from './github';

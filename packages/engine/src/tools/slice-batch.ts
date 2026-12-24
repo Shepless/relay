@@ -1,28 +1,9 @@
-// The slice writes `slice` `save` and `save_batch` share: one set of statements, the parts of a slice written from them, and the batch's
-// validation (unique keys, valid plans, deps that name a slice of the batch or the project, no cycle) before one atomic write.
-import { computeSliceWaves, isId, readPlan, SLICE_BATCH_MAX, SLICE_KINDS, validatePlan } from '@relay-v3/contract';
-import { bumpMilestones, type SqlConnection } from '@relay-v3/storage';
+// `slice` `save_batch`: the batch's validation (unique keys, valid plans, deps that name a slice of the batch or the project,
+// no cycle) before `RoadmapStore`'s one atomic write.
+import { computeSliceWaves, isId, SLICE_BATCH_MAX, SLICE_KINDS, validatePlan } from '@relay-v3/contract';
+import { RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { workflowSlugOf, type Args } from './pipeline-tools';
-
-/** A slice's plan with its workflow (`?7`: null keeps it, '' clears it), acceptance checks (kept by `check_key`, so their runs stay theirs), tasks (one whose
- * text changed starts undone) and dependencies, written in one transaction: `?1` the slice, `?2` its parts as JSON. Each part statement returns the rows it wrote. */
-export const SLICE_WRITE_SQL = {
-  add: `INSERT INTO slices (id, milestone_id, title, position, slice_kind, spec_markdown, workflow_slug, created_at, updated_at)
-    VALUES (?1, ?2, ?3, (SELECT coalesce(max(position), 0) + 1 FROM slices WHERE milestone_id = ?2), coalesce(?4, 'feature'), ?5, nullif(?7, ''), ?6, ?6)
-    RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
-  edit: `UPDATE slices SET title = ?3, slice_kind = coalesce(?4, slice_kind), spec_markdown = ?5, workflow_slug = iif(?7 IS NULL, workflow_slug, nullif(?7, '')),
-    revision = revision + 1, updated_at = ?6 WHERE id = ?1 RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
-  dropChecks: "DELETE FROM acceptance_checks WHERE slice_id = ?1 AND check_key NOT IN (SELECT value ->> 'id' FROM json_each(?2)) RETURNING id",
-  keepChecks: `INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof)
-    SELECT ?1, value ->> 'id', key + 1, value ->> 'text', value ->> 'proof' FROM json_each(?2) WHERE true
-    ON CONFLICT (slice_id, check_key) DO UPDATE SET position = excluded.position, text = excluded.text, proof = excluded.proof RETURNING id`,
-  dropTasks: "DELETE FROM slice_checklist WHERE slice_id = ?1 AND text IS NOT (?2 ->> ('$[' || (position - 1) || ']')) RETURNING id",
-  addTasks: `INSERT INTO slice_checklist (slice_id, position, text) SELECT ?1, key + 1, value FROM json_each(?2)
-    WHERE key + 1 NOT IN (SELECT position FROM slice_checklist WHERE slice_id = ?1) RETURNING id`,
-  dropDeps: 'DELETE FROM slice_dependencies WHERE slice_id = ?1 AND depends_on_id NOT IN (SELECT value FROM json_each(?2))',
-  addDeps: 'INSERT OR IGNORE INTO slice_dependencies (slice_id, depends_on_id) SELECT ?1, value FROM json_each(?2)',
-} as const;
 
 const MISSING_SLICES = 'SELECT value AS id FROM json_each(?) WHERE value NOT IN (SELECT id FROM slices)';
 const MILESTONE_EXISTS = 'SELECT 1 AS yes FROM milestones WHERE id = ?';
@@ -30,11 +11,6 @@ const MILESTONE_EXISTS = 'SELECT 1 AS yes FROM milestones WHERE id = ?';
 /** The slices among `ids` that do not exist in the project. */
 export const missingSlices = (conn: SqlConnection, ids: readonly string[]): string[] =>
   (conn.prepare(MISSING_SLICES).all(JSON.stringify(ids)) as { id: string }[]).map((row) => row.id);
-
-/** Runs a slice save's part statements on `sliceId` with `parts`, announcing each `table` row they wrote. */
-export function saveSliceParts(conn: SqlConnection, table: string, sliceId: string, parts: unknown, ...statements: string[]): void {
-  for (const sql of statements) for (const { id } of conn.prepare(sql).all(sliceId, JSON.stringify(parts)) as { id: number }[]) conn.changed(table, id);
-}
 
 interface BatchItem {
   readonly key: string | undefined;
@@ -130,28 +106,19 @@ export function saveSliceBatch(conn: SqlConnection, args: Args, sent: Parameters
   const edges = items.map(({ deps }) => deps.flatMap((dep) => index.get(dep) ?? []));
   const found = batchWaves(edges, items);
 
-  return conn.transaction(() => {
+  const ids = items.map(() => randomUUID());
+  const planned = items.map((item, at) => ({
+    id: ids[at] as string, title: item.title, plan: item.plan, kind: item.kind, workflow: item.workflow ?? null,
+    deps: item.deps.map((dep) => (index.has(dep) ? ids[index.get(dep) as number] as string : dep)),
+  }));
+  const slugs = new RoadmapStore(conn, () => now).addPlannedSlices(milestoneId, planned, () => {
     if (!conn.prepare(MILESTONE_EXISTS).get(milestoneId)) throw new Error(`No milestone ${milestoneId}`);
     const missing = missingSlices(conn, external);
     if (missing.length > 0) throw new Error(`The batch is not saved: deps name no slice of this project: ${missing.join(', ')}`);
-    const ids = items.map(() => randomUUID());
-    const saved = items.map((item, at) => {
-      const sliceId = ids[at] as string;
-      const { slug } = conn.prepare(SLICE_WRITE_SQL.add).get(sliceId, milestoneId, item.title, item.kind, item.plan, now, item.workflow ?? null) as { slug: string };
-      const { checkItems, tasks } = readPlan(item.plan);
-      saveSliceParts(conn, 'acceptance_checks', sliceId, checkItems, SLICE_WRITE_SQL.dropChecks, SLICE_WRITE_SQL.keepChecks);
-      saveSliceParts(conn, 'slice_checklist', sliceId, tasks, SLICE_WRITE_SQL.dropTasks, SLICE_WRITE_SQL.addTasks);
-      conn.changed('slices', sliceId);
-      return { ...(item.key === undefined ? {} : { key: item.key }), sliceId, title: item.title, slug, checks: item.checks, tasks: item.tasks, wave: found.wavesById.get(at) as number };
-    });
-    // Second pass: every slice of the batch exists, so a dep may point forward or back.
-    items.forEach(({ deps }, at) => {
-      if (deps.length === 0) return;
-      const resolved = deps.map((dep) => (index.has(dep) ? ids[index.get(dep) as number] : dep));
-      saveSliceParts(conn, 'slice_dependencies', ids[at] as string, resolved, SLICE_WRITE_SQL.addDeps);
-    });
-    bumpMilestones(conn, now, milestoneId);
-    conn.changed('milestones', milestoneId);
-    return { milestoneId, slices: saved, parallelism: parallelismOf(found) };
   });
+  const saved = items.map((item, at) => ({
+    ...(item.key === undefined ? {} : { key: item.key }), sliceId: ids[at] as string, title: item.title, slug: slugs[at] as string,
+    checks: item.checks, tasks: item.tasks, wave: found.wavesById.get(at) as number,
+  }));
+  return { milestoneId, slices: saved, parallelism: parallelismOf(found) };
 }

@@ -246,3 +246,23 @@ test('a Living Doc and an upload attach, inherit and detach like any record, whi
   expect(store.detachRecord('milestones', 'm01', 3, 'uploads/Brief 1.pdf')).toBe(4);
   expect(readEffectiveAttachments(plainConnection(db), 's001').map(({ path }) => path)).toEqual(['docs/house-rules.md']);
 });
+
+test('a planned slice is added, replanned and moved with its revisions, its milestones\' revisions and their notifications', () => {
+  const db = roadmapDb();
+  const announced: Announced[] = [];
+  const store = new RoadmapStore(plainConnection(db, announced), () => 7);
+  const revisions = (): unknown[] => db.prepare(`SELECT revision FROM slices WHERE id = 'x1'
+    UNION ALL SELECT revision FROM milestones WHERE id IN ('m01', 'm02')`).all().map((row) => row.revision);
+  const planned = { id: 'x1', title: 'One', plan: '## Tasks\n\n- [ ] Do it\n', kind: null, workflow: null, deps: ['s001'] };
+
+  store.addPlannedSlices('m01', [planned]);
+  store.replan({ ...planned, title: 'Two', deps: [] }, () => 'm01');
+  expect(revisions()).toEqual([2, 2, 1]);
+  announced.length = 0;
+  expect(store.moveSlice('x1', 'm02', 's002', () => 'm01')).toBe(3); // s002 is at position 2
+
+  expect(revisions()).toEqual([3, 3, 2]);
+  expect(announced.filter(([table]) => table === 'milestones')).toEqual([['milestones', 'm01'], ['milestones', 'm02']]);
+  expect(() => store.addPlannedSlices('m01', [{ ...planned, id: 'x2' }], () => { throw new Error('refused'); })).toThrow('refused');
+  expect(count(db, 'slices')).toBe(301);
+});

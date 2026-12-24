@@ -3,7 +3,7 @@
 // slice's copy or the repository, house rules, set-up items, and chats and their needs (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
 import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
-import { bumpMilestones, readProjectChecks, type SqlConnection } from '@relay-v3/storage';
+import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
 import { checkRepository, insertCheckRun, runChecks, type CheckBlobs, type RanCheck } from '../pipeline/project-check';
@@ -119,11 +119,6 @@ function checkPlaces(conn: SqlConnection, repoDir: string, args: Args): CheckPla
   return copies.length > 0 ? copies : [{ sliceId: 'sliceId' in target ? target.sliceId : null, dir: repoDir }];
 }
 
-const SLICE_PLACE = 'SELECT milestone_id AS milestoneId, position, revision FROM slices WHERE id = ?';
-const LAST_POSITION = 'SELECT coalesce(max(position), 0) AS n FROM slices WHERE milestone_id = ?';
-/** Makes room after `position` in a milestone: one statement, whatever its size. */
-const SHIFT = 'UPDATE slices SET position = position + 1, updated_at = ? WHERE milestone_id = ? AND position > ? AND id <> ? RETURNING id';
-const MOVE = 'UPDATE slices SET milestone_id = ?, position = ?, revision = revision + 1, updated_at = ? WHERE id = ?';
 const SLICE_STATE = 'SELECT state FROM slices WHERE id = ?';
 /** Whether milestone row `m` is shipped (released). Nothing is moved into or out of it. */
 const SHIPPED = RELEASED('m');
@@ -143,6 +138,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   const { conn, repoDir, blobs, pipeline, chats, host, post = () => false } = places;
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, repoDir);
+  const roadmap = new RoadmapStore(conn, now);
 
   const jobs = places.jobs ?? new TestsJobs();
   const checkAborted = (signal?: AbortSignal): void => {
@@ -198,24 +194,12 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     return slice;
   };
 
-  /** Moves a slice into milestone `milestoneId`, after slice `afterSliceId` or last, making room in one statement. */
+  /** Moves a slice into milestone `milestoneId`, after slice `afterSliceId` or last. */
   const sliceMove: ToolHandler = (args) => {
     const sliceId = idOf(args, 'sliceId', 'slice');
     const to = idOf(args, 'milestoneId', 'milestone');
-    const after = optionalId(args, 'afterSliceId', 'slice');
-    return conn.transaction(() => {
-      const slice = movable(sliceId, to);
-      const anchor = after === undefined ? undefined : conn.prepare(SLICE_PLACE).get(after) as { milestoneId: string; position: number } | undefined;
-      if (after !== undefined && anchor?.milestoneId !== to) throw new Error(`Slice ${after} is not in milestone ${to}`);
-      const position = anchor === undefined ? (conn.prepare(LAST_POSITION).get(to) as { n: number }).n + 1 : anchor.position + 1;
-      const at = now();
-      if (anchor !== undefined) for (const { id } of conn.prepare(SHIFT).all(at, to, anchor.position, sliceId) as { id: string }[]) conn.changed('slices', id);
-      conn.prepare(MOVE).run(to, position, at, sliceId);
-      if (slice.milestoneId !== to) bumpMilestones(conn, at, to, slice.milestoneId);
-      conn.changed('slices', sliceId);
-      for (const milestoneId of new Set([slice.milestoneId, to])) conn.changed('milestones', milestoneId);
-      return { sliceId, milestoneId: to, position };
-    });
+    const position = roadmap.moveSlice(sliceId, to, optionalId(args, 'afterSliceId', 'slice'), () => movable(sliceId, to).milestoneId);
+    return { sliceId, milestoneId: to, position };
   };
 
   const houseRules: ToolHandler = async (args) => {

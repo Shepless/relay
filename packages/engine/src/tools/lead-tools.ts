@@ -2,8 +2,8 @@
 // put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { computeSliceWaves, isId, LIFECYCLE_STATES, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
-import { bumpMilestones, ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { computeSliceWaves, isId, LIFECYCLE_STATES, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
@@ -28,7 +28,7 @@ import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
-import { missingSlices, saveSliceBatch, saveSliceParts, SLICE_WRITE_SQL } from './slice-batch';
+import { missingSlices, saveSliceBatch } from './slice-batch';
 import { taskDoneTool } from './task-done';
 import { TestsJobs } from './tests-jobs';
 import { workerReadTool } from './worker-read';
@@ -531,24 +531,27 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         if (kind !== null && !(SLICE_KINDS as readonly string[]).includes(kind)) throw new Error(`kind must be one of ${SLICE_KINDS.join(', ')}`);
         const valid = validatePlan(plan);
         if (!valid.ok) throw new Error(`The plan is not saved: ${valid.errors.join(' ')}`);
-        const [{ checkItems, tasks }, deps, workflow] = [readPlan(plan), depsOf(args), workflowSlugOf(args, workflows())];
+        const [deps, workflow] = [depsOf(args), workflowSlugOf(args, workflows()) ?? null];
         const existing = optionalId(args, 'sliceId', 'slice');
         const sliceId = existing ?? randomUUID();
-        const { milestoneId, slug } = conn.transaction(() => {
-          const was = existing === undefined ? undefined : current('slice', existing);
-          if (was && was.state !== 'planned') throw new Error(`Slice ${sliceId} is ${was.state}: only a planned slice can be changed; add a new slice that follows it`);
-          const owner = was?.milestoneId ?? optionalId(args, 'milestoneId', 'milestone');
-          if (owner === undefined) throw new Error('a new slice needs the milestoneId it belongs to');
+        const planned = { id: sliceId, title, plan, kind, workflow, deps };
+        const acyclic = (): void => {
           if (deps !== undefined) checkDeps(sliceId, deps);
-          const saved = conn.prepare(was ? SLICE_WRITE_SQL.edit : SLICE_WRITE_SQL.add).get(sliceId, owner, title, kind, plan, now(), workflow ?? null) as { slug: string };
-          saveSliceParts(conn, 'acceptance_checks', sliceId, checkItems, SLICE_WRITE_SQL.dropChecks, SLICE_WRITE_SQL.keepChecks);
-          saveSliceParts(conn, 'slice_checklist', sliceId, tasks, SLICE_WRITE_SQL.dropTasks, SLICE_WRITE_SQL.addTasks);
-          if (deps !== undefined) saveSliceParts(conn, 'slice_dependencies', sliceId, deps, SLICE_WRITE_SQL.dropDeps, SLICE_WRITE_SQL.addDeps);
-          if (!was) bumpMilestones(conn, now(), owner);
-          conn.changed('slices', sliceId);
-          conn.changed('milestones', owner);
-          return { milestoneId: owner, slug: saved.slug };
-        });
+        };
+        /** The milestone of the stored slice, once it may change; read inside the write's transaction. */
+        const ownerOfStored = (): string => {
+          const was = current('slice', sliceId);
+          if (was.state !== 'planned') throw new Error(`Slice ${sliceId} is ${was.state}: only a planned slice can be changed; add a new slice that follows it`);
+          acyclic();
+          return was.milestoneId;
+        };
+        const add = (): { milestoneId: string; slug: string } => {
+          const owner = optionalId(args, 'milestoneId', 'milestone');
+          if (owner === undefined) throw new Error('a new slice needs the milestoneId it belongs to');
+          const [slug] = roadmap.addPlannedSlices(owner, [planned], acyclic);
+          return { milestoneId: owner, slug: slug as string };
+        };
+        const { milestoneId, slug } = existing === undefined ? add() : roadmap.replan(planned, ownerOfStored);
         changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId, title, op: existing === undefined ? 'created' : 'edited', workflowSlug: slug });
         return { sliceId, checks: valid.checks, tasks: valid.tasks };
       },

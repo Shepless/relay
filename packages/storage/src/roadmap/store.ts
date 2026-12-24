@@ -1,6 +1,7 @@
 import type { SQLInputValue } from 'node:sqlite';
 import { ATTACHMENT_NOTE_MAX_CHARS, recordKindOf } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
+import { insertPlanned, rewritePlanned, writeDeps, type PlannedSlice } from './plan-write';
 
 /** The roadmap tables that carry a revision: a milestone, and a slice with every part it owns. */
 type Revised = 'milestones' | 'slices';
@@ -65,6 +66,14 @@ interface CheckPatch {
   readonly met?: boolean;
 }
 
+/** Where a slice landed: the commits the target branch moved between and the paths that changed. */
+export interface LandedRange {
+  readonly sliceId: string;
+  readonly from: string;
+  readonly to: string;
+  readonly paths: readonly string[];
+}
+
 type Assignment = readonly [column: string, value: SQLInputValue];
 
 const MILESTONE_COLUMNS: Record<keyof MilestonePatch, string> = { title: 'title', goal: 'goal', position: 'position' };
@@ -112,11 +121,23 @@ const BUMP_OUTSIDE_DEPENDENTS = bumpDependents(`SELECT d.slice_id FROM slices AS
 /** Advances the revision of milestones `?2` and `?3` (the same id twice for one). */
 const BUMP_MEMBERSHIP = 'UPDATE milestones SET revision = revision + 1, updated_at = ?1 WHERE id IN (?2, ?3)';
 
+const SET_LANDED = 'UPDATE slices SET landed_from = ?, landed_to = ?, landed_paths_json = ?, updated_at = ? WHERE id = ?';
+const SLICE_PLACE = 'SELECT milestone_id AS milestoneId, position FROM slices WHERE id = ?';
+const LAST_POSITION = 'SELECT coalesce(max(position), 0) AS n FROM slices WHERE milestone_id = ?';
+/** Makes room after `position` in a milestone: one statement, whatever its size. */
+const SHIFT = 'UPDATE slices SET position = position + 1, updated_at = ? WHERE milestone_id = ? AND position > ? AND id <> ? RETURNING id';
+const MOVE = 'UPDATE slices SET milestone_id = ?, position = ?, revision = revision + 1, updated_at = ? WHERE id = ?';
+
+/** Writes where a slice landed, inside the caller's transaction (which also announces the slice's change). */
+export function writeLanded(conn: Pick<SqlConnection, 'prepare'>, at: number, { sliceId, from, to, paths }: LandedRange): void {
+  conn.prepare(SET_LANDED).run(from, to, JSON.stringify(paths), at, sliceId);
+}
+
 /**
  * Advances the revision of each milestone a slice joined or left, so an edit made against its earlier slices conflicts.
  * Every write of a slice's membership calls it inside its own transaction, and announces the milestone itself.
  */
-export function bumpMilestones(conn: Pick<SqlConnection, 'prepare'>, at: number, joined: string, left: string = joined): void {
+function bumpMilestones(conn: Pick<SqlConnection, 'prepare'>, at: number, joined: string, left: string = joined): void {
   conn.prepare(BUMP_MEMBERSHIP).run(at, joined, left);
 }
 
@@ -234,6 +255,72 @@ export class RoadmapStore {
       bumpMilestones(this.conn, now, milestoneId);
       this.conn.changed('slices', id);
       this.conn.changed('milestones', milestoneId);
+    });
+  }
+
+  /**
+   * Adds planned slices to milestone `milestoneId`, last and in the order given, all or none; returns each one's workflow
+   * slug. `guard` runs first, inside the transaction. Deps are written once every slice exists, so they may point forward.
+   */
+  addPlannedSlices(milestoneId: string, slices: readonly (PlannedSlice & { readonly lanes?: readonly string[] })[], guard?: () => void): string[] {
+    return this.conn.transaction(() => {
+      guard?.();
+      const now = this.now();
+      const slugs = slices.map((slice) => {
+        const slug = insertPlanned(this.conn, now, milestoneId, slice);
+        this.conn.changed('slices', slice.id);
+        return slug;
+      });
+      for (const slice of slices) writeDeps(this.conn, slice);
+      bumpMilestones(this.conn, now, milestoneId);
+      this.conn.changed('milestones', milestoneId);
+      return slugs;
+    });
+  }
+
+  /**
+   * Saves a stored slice's plan, with its checks, tasks and deps. `guard` runs first, inside the transaction: it throws
+   * when the slice may not change, and returns the milestone it belongs to.
+   */
+  replan(slice: PlannedSlice, guard: () => string): { milestoneId: string; slug: string } {
+    return this.conn.transaction(() => {
+      const milestoneId = guard();
+      const slug = rewritePlanned(this.conn, this.now(), slice);
+      writeDeps(this.conn, slice);
+      this.conn.changed('slices', slice.id);
+      this.conn.changed('milestones', milestoneId);
+      return { milestoneId, slug };
+    });
+  }
+
+  /**
+   * Moves a slice into milestone `to`, after slice `afterId` or last; returns its new position. `guard` runs first,
+   * inside the transaction: it throws when the slice may not move, and returns the milestone it leaves.
+   */
+  moveSlice(id: string, to: string, afterId: string | undefined, guard: () => string): number {
+    return this.conn.transaction(() => {
+      const left = guard();
+      const anchor = afterId === undefined ? undefined : this.conn.prepare(SLICE_PLACE).get(afterId) as { milestoneId: string; position: number } | undefined;
+      if (afterId !== undefined && anchor?.milestoneId !== to) throw new Error(`Slice ${afterId} is not in milestone ${to}`);
+      const position = anchor === undefined ? (this.conn.prepare(LAST_POSITION).get(to) as { n: number }).n + 1 : anchor.position + 1;
+      const at = this.now();
+      if (anchor !== undefined) {
+        for (const shifted of this.conn.prepare(SHIFT).all(at, to, anchor.position, id) as { id: string }[]) this.conn.changed('slices', shifted.id);
+      }
+      this.conn.prepare(MOVE).run(to, position, at, id);
+      if (left !== to) bumpMilestones(this.conn, at, to, left);
+      this.conn.changed('slices', id);
+      for (const milestoneId of new Set([left, to])) this.conn.changed('milestones', milestoneId);
+      return position;
+    });
+  }
+
+  /** Keeps where a slice landed on main (a landing a restart found already done moved nothing, and keeps the first). */
+  recordLanded(landed: LandedRange): void {
+    if (landed.from === landed.to) return;
+    this.conn.transaction(() => {
+      writeLanded(this.conn, this.now(), landed);
+      this.conn.changed('slices', landed.sliceId);
     });
   }
 
