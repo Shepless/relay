@@ -2,6 +2,7 @@
 // after a crash mid-publish, it finds its own earlier publish and answers with it instead of publishing twice.
 import type { CompanionImage, ReleaseJobOutput } from '@relay-v3/contract';
 import { gitTest, revParse, runGit, type GitProject } from '../git/git';
+import { runCommand, type RunCommand } from '../git/github';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import { withCleanTree } from './clean-tree';
 import { tagsOf, type PublishedImage, type PublishPlan } from './publish-plan';
@@ -119,16 +120,27 @@ export async function gitTagAndPush(project: TagProject, request: TagRequest): P
   return tagged;
 }
 
+/**
+ * Creates the GitHub Release of the already pushed tag `version`, unless it has one: a retried publish finds its own.
+ * `--verify-tag` stops `gh` from making a tag of its own when the repository it picked never received ours.
+ */
+async function ensureGitHubRelease(repoDir: string, run: RunCommand, version: string, notes: string): Promise<void> {
+  if ((await run('gh', ['release', 'view', version], repoDir)).ok) return;
+  const created = await run('gh', ['release', 'create', version, '--verify-tag', '--title', version, '--notes-file', '-'], repoDir, notes.trim() || version);
+  if (!created.ok) throw new Error(`Tag ${version} is pushed, but its GitHub Release could not be created: ${created.reason}`);
+}
+
 /** The commit a publish is pinned to: the one the release pinned, else the main branch's head now. */
 const pinned = async (project: TagProject, commitId: string | null | undefined): Promise<string> =>
   commitId ?? revParse(project.repoDir, `refs/heads/${project.mainBranch}`);
 
-/** Tags (and pushes) the release's pinned commit, through `gitTagAndPush`. */
-export function gitTagPublisher(project: TagProject): PublishAdapter {
+/** Tags (and pushes) the release's pinned commit, through `gitTagAndPush`, then makes its GitHub Release when asked to. */
+export function gitTagPublisher(project: TagProject, githubRelease = false, run: RunCommand = runCommand): PublishAdapter {
   return {
     async publish({ idempotencyKey, version, notes, signal, commitId, onPhase }) {
       onPhase?.('git');
       const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: await pinned(project, commitId), signal });
+      if (githubRelease) await ensureGitHubRelease(project.repoDir, run, version, notes);
       return { version, commitId: tagged };
     },
   };
@@ -147,6 +159,8 @@ export interface RegistryTarget {
   readonly connectionId?: string;
   /** The companion images the recipe pushes beside the primary one; the release's publish plan says which of them it pushes. */
   readonly companions?: readonly CompanionImage[];
+  /** Also create a GitHub Release once the tag is pushed. */
+  readonly githubRelease?: boolean;
 }
 
 /** How often a sidecar job is polled (and the dispatch's heartbeat beaten). */
@@ -324,13 +338,15 @@ async function pushImages(run: RunImage, pending: readonly ImageSpec[], skipped:
 /**
  * Publishes to a registry in four phases, the engine itself never running Docker: (1) `build`, every selected image built
  * by the sidecar from one clean checkout of the pinned commit; (2) `verify`, each image's own verify command run against
- * its build in that same checkout; (3) `git`, the annotated tag made and pushed with the main branch (`gitTagAndPush`);
+ * its build in that same checkout; (3) `git`, the annotated tag made and pushed with the main branch (`gitTagAndPush`),
+ * with its GitHub Release when the target asks for one;
  * (4) `push`, each image pushed in turn. A failure before `git` leaves git and the registry untouched. Each phase is
  * idempotent by the release's key and commit, and images the release already recorded as pushed are not pushed again, so a
  * resume after a crash in any phase repeats nothing already done.
  */
 export function registryPublisher(
   jobs: ReleaseJobs, project: TagProject & { readonly worktrees?: Pick<Worktrees, 'createReplay' | 'remove'> }, target: RegistryTarget, pollMs = RELEASE_POLL_MS,
+  run: RunCommand = runCommand,
 ): PublishAdapter {
   return {
     async publish({ idempotencyKey, version, notes, signal, commitId, heartbeat, onPhase, runId, publishPlan, publishedImages, onImagePublished }) {
@@ -340,7 +356,7 @@ export function registryPublisher(
       const { selected, skipped } = selectImages(target, version, publishPlan);
       const pushed = new Set((publishedImages ?? []).filter(({ status }) => status === 'pushed').map(({ id }) => id));
       const pending = selected.filter(({ id }) => !pushed.has(id));
-      const run: RunImage = (spec, phase, worktreePath) => runJob(
+      const runImage: RunImage = (spec, phase, worktreePath) => runJob(
         jobs, startOf({ idempotencyKey, version, commitId: commit }, target, spec, phase, worktreePath), signal, beat, pollMs,
         publishPlan ? `The image "${spec.label}" (${spec.image})` : 'The image',
       );
@@ -348,14 +364,15 @@ export function registryPublisher(
       // The images are built from a clean checkout of the pinned commit, never from the repository folder's working tree;
       // without worktrees to make one, the sidecar builds from a `git archive` of the commit, which is as clean.
       await (project.worktrees
-        ? withCleanTree(project.worktrees, runId ?? null, commit, false, (tree) => buildAndVerify(run, pending, onPhase, tree))
-        : buildAndVerify(run, pending, onPhase));
+        ? withCleanTree(project.worktrees, runId ?? null, commit, false, (tree) => buildAndVerify(runImage, pending, onPhase, tree))
+        : buildAndVerify(runImage, pending, onPhase));
       signal.throwIfAborted();
       onPhase?.('git');
       const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: commit, signal });
+      if (target.githubRelease) await ensureGitHubRelease(project.repoDir, run, version, notes);
       signal.throwIfAborted();
       onPhase?.('push');
-      await pushImages(run, pending, skipped, onImagePublished);
+      await pushImages(runImage, pending, skipped, onImagePublished);
       return { version, commitId: tagged };
     },
   };

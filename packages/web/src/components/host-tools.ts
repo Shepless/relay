@@ -9,11 +9,11 @@ export function useHostTools(): Partial<Capabilities> {
 }
 
 /** The owner's next step for `gh`, or undefined when it is ready or unknown. */
-export function ghHint(gh: Capabilities['gh'] | undefined): string | undefined {
+export function ghHint(gh: Capabilities['gh'] | undefined, purpose = 'use pull requests'): string | undefined {
   if (gh === undefined || gh.state === 'ready') return undefined;
   return gh.state === 'missing'
     ? 'Install GitHub CLI (gh) and run gh auth login on this machine, then reopen this page.'
-    : 'Run gh auth login on this machine to use pull requests.';
+    : `Run gh auth login on this machine to ${purpose}.`;
 }
 
 /**

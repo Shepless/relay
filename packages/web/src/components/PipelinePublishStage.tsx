@@ -12,10 +12,10 @@ import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
 import { ChoiceCards } from './relay/ChoiceCards';
 import { Skeleton } from './relay/Extras';
-import { Field, Input } from './relay/Form';
+import { Field, Input, Switch } from './relay/Form';
 import { Icon } from './relay/Icon';
 import { EmptyState } from './relay/Panel';
-import { dockerHint, useHostTools } from './host-tools';
+import { dockerHint, ghHint, useHostTools } from './host-tools';
 import { filled, useDraft, useRemote, type Remote } from './SettingsPanel';
 
 type Bindings = RpcOutput<'integrations.bindings'>;
@@ -41,6 +41,7 @@ interface Draft {
   readonly dockerfile: string;
   readonly context: string;
   readonly companions: readonly CompanionImage[];
+  readonly githubRelease: boolean;
 }
 
 function kindOf(target: Target): Kind {
@@ -53,10 +54,12 @@ const draftOf = (target: Target, localRegistry: string): Draft => ({
   kind: kindOf(target), command: target.command ?? '',
   registry: target.connectionId ?? LOCAL,
   localRegistry: target.connectionId === undefined && filled(target.registry ?? '') ? (target.registry ?? '') : localRegistry,
-  image: target.image ?? '', dockerfile: target.dockerfile ?? '', context: target.context ?? '', companions: target.companions ?? [],
+  image: target.image ?? '', dockerfile: target.dockerfile ?? '', context: target.context ?? '', companions: target.companions ?? [], githubRelease: target.githubRelease ?? false,
 });
 
 const optional = (key: 'dockerfile' | 'context', text: string) => (filled(text) ? { [key]: text.trim() } : {});
+
+const githubReleaseOf = (draft: Draft) => (draft.githubRelease ? { githubRelease: true } : {});
 
 const TRIMMED_TEXT = ['dockerfile', 'context', 'target', 'fixedTag', 'verifyCommand'] as const;
 
@@ -75,6 +78,7 @@ function dockerBindingOf(draft: Draft, registries: ReadonlyMap<string, string>):
   const image = {
     registry, image: draft.image.trim(), ...optional('dockerfile', draft.dockerfile), ...optional('context', draft.context),
     ...(companions.companions.length > 0 ? { companions: companions.companions } : {}),
+    ...githubReleaseOf(draft),
   };
   return local ? { area: 'deployment', integrationKey: 'local-docker', ...image } : { area: 'deployment', integrationKey: 'docker-registry', connectionId: draft.registry, ...image };
 }
@@ -82,12 +86,12 @@ function dockerBindingOf(draft: Draft, registries: ReadonlyMap<string, string>):
 /** The binding the draft saves as; null while what its publisher needs is not filled in. */
 function bindingOf(draft: Draft, registries: ReadonlyMap<string, string>): Binding | null {
   if (draft.kind === 'external') return { area: 'deployment', integrationKey: 'relay', mode: 'none' };
-  if (draft.kind === 'tag') return { area: 'deployment', integrationKey: 'relay', mode: 'tag' };
+  if (draft.kind === 'tag') return { area: 'deployment', integrationKey: 'relay', mode: 'tag', ...githubReleaseOf(draft) };
   if (draft.kind === 'command') return filled(draft.command) ? { area: 'deployment', integrationKey: 'relay', mode: 'command', command: draft.command.trim() } : null;
   return dockerBindingOf(draft, registries);
 }
 
-const FIELDS = ['integrationKey', 'mode', 'command', 'connectionId', 'registry', 'image', 'dockerfile', 'context'] as const;
+const FIELDS = ['integrationKey', 'mode', 'command', 'connectionId', 'registry', 'image', 'dockerfile', 'context', 'githubRelease'] as const;
 /** A companion list in one comparable form: key order and unset fields do not matter. */
 const canonical = (companions: readonly CompanionImage[] = []) =>
   JSON.stringify(companions.map((each) => Object.entries(each).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b))));
@@ -182,12 +186,13 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
           options={[
             { value: 'external', label: 'Handled externally', icon: 'send', description: 'TeamCity, GitHub Actions… Relay stops after code lands.' },
             { value: 'tag', label: 'Git tag', icon: 'tag', description: `Relay tags each release vX.Y.Z on ${target} and pushes it.` },
-            { value: 'docker', label: 'Docker registry', icon: 'package', description: 'Relay builds an image and pushes it to a registry.', ...dockerCardOf(saved, docker) },
+            { value: 'docker', label: 'Docker registry', icon: 'package', description: `Relay builds an image, pushes it to a registry, and tags vX.Y.Z on ${target} in git.`, ...dockerCardOf(saved, docker) },
             { value: 'command', label: 'Shell command', icon: 'terminal', description: 'Relay runs your release script in a clean worktree.' },
           ]}
         />
       </div>
       <PublisherFields draft={draft} onChange={setDraft} connections={connections} missing={missing} target={target} />
+      {(draft.kind === 'tag' || draft.kind === 'docker') && <GitHubReleaseRow draft={draft} onChange={setDraft} />}
       {draft.kind === 'docker' && <CompanionStage draft={draft} onChange={setDraft} suggested={deployment.suggestedCompanions ?? NONE} connected={draft.registry !== LOCAL && !missing} />}
       <PolicyRow external={draft.kind === 'external'} policy={policy} target={target} disabled={busy || !ready} set={set} />
       <StageRow className="justify-end">
@@ -196,6 +201,18 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
       </StageRow>
       <Problems problem={problem} edited={dirty} error={bindings.error} />
     </PipelineStage>
+  );
+}
+
+/** Whether each release also gets a GitHub Release; switching it on needs a working `gh`, switching it off never does. */
+function GitHubReleaseRow({ draft, onChange }: { readonly draft: Draft; readonly onChange: (draft: Draft) => void }) {
+  const hint = ghHint(useHostTools().gh, 'create GitHub Releases');
+  return (
+    <StageSettingRow
+      label="Create GitHub Release"
+      description={hint ?? 'Publishes the release notes on GitHub for each tag.'}
+      control={<Switch aria-label="Create GitHub Release" disabled={hint !== undefined && !draft.githubRelease} checked={draft.githubRelease} onCheckedChange={(githubRelease) => onChange({ ...draft, githubRelease })} />}
+    />
   );
 }
 
@@ -298,7 +315,7 @@ function PublisherFields({ draft, onChange, connections, missing, target }: {
         {draft.registry === LOCAL && text('localRegistry', 'Local registry', DEFAULT_LOCAL_REGISTRY)}
         <div className="grid gap-2 md:grid-cols-3">{[text('image', 'Image', 'owner/app'), text('dockerfile', 'Dockerfile', 'Dockerfile'), text('context', 'Build context', '.')]}</div>
         {filled(host) && filled(draft.image) && (
-          <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">Pushes <span className="font-mono text-foreground">{host}/{draft.image.trim()}:&lt;version&gt;</span> and <span className="font-mono">:latest</span>.</p>
+          <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">Tags <span className="font-mono">vX.Y.Z</span> on <span className="font-mono">{target}</span> and pushes the tag, then pushes <span className="font-mono text-foreground">{host}/{draft.image.trim()}:&lt;version&gt;</span> and <span className="font-mono">:latest</span>.</p>
         )}
       </div>
     </StageRow>

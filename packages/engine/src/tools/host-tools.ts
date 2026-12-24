@@ -579,7 +579,7 @@ function bindingActions(bindings: RpcHandlerMap['integrations.bindings']): Recor
       op: 'save',
       binding: defined({
         area: args.area, integrationKey: args.integrationKey, connectionId: args.connectionId, mode: args.mode, command: args.command,
-        registry: args.registry, image: args.image, dockerfile: args.dockerfile, context: args.context,
+        registry: args.registry, image: args.image, dockerfile: args.dockerfile, context: args.context, githubRelease: args.githubRelease,
         companions: Array.isArray(args.companions) ? withOwnerVerifyCommands(args.companions, await savedCompanions()) : args.companions,
       }),
     })),

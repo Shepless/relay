@@ -5,7 +5,8 @@ import type { Worktrees } from '../git/worktrees';
 import { testProject } from '../pipeline/fixture';
 import type { HostInput } from '../tools/preview';
 import { COMPANION_TARGET, companionPlan } from './images.fixture';
-import { registryPublisher, type PublishPhase, type ReleaseJobs } from './publish';
+import { gitTagPublisher, registryPublisher, type PublishPhase, type ReleaseJobs } from './publish';
+import type { RunCommand } from '../git/github';
 
 type Start = Extract<HostInput<'host.release.job'>, { op: 'start' }>;
 
@@ -189,6 +190,44 @@ test.each([
     expect(started.some((job) => job.phase === 'push')).toBe(false);
     expect(recorded).toEqual([]);
     expect(sh(repo.repo, 'tag', '--list')).toBe('');
+  } finally {
+    repo.cleanup();
+  }
+});
+
+/** A `gh` with no releases until one is created, failing its first create; keeps every call. */
+function fakeGh(): { run: RunCommand; calls: string[] } {
+  const calls: string[] = [];
+  let creates = 0;
+  let released = false;
+  const run: RunCommand = (command, args, _cwd, input) => {
+    calls.push([command, ...args, ...(input === undefined ? [] : [`<${input}`])].join(' '));
+    if (args[1] === 'view') return Promise.resolve(released ? { ok: true, stdout: '' } : { ok: false, reason: 'release not found' });
+    released = ++creates > 1;
+    return Promise.resolve(released ? { ok: true, stdout: '' } : { ok: false, reason: 'HTTP 502' });
+  };
+  return { run, calls };
+}
+
+test.each(['tag', 'registry'] as const)('a %s publish asking for a GitHub Release makes it after the tag, fails when gh does, and a retry creates it only once', async (kind) => {
+  const repo = tempRepo();
+  try {
+    const project = { repoDir: repo.repo, mainBranch: 'main' };
+    const { run, calls } = fakeGh();
+    const { jobs, started } = sidecar();
+    const publisher = kind === 'tag' ? gitTagPublisher(project, true, run)
+      : registryPublisher(jobs, project, { registry: 'ghcr.io', image: 'team/app', githubRelease: true }, 1, run);
+    const publish = () => publisher.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: 'Fixes', signal });
+
+    await expect(publish()).rejects.toThrow('GitHub Release could not be created: HTTP 502');
+    expect(sh(repo.repo, 'tag', '--list')).toBe('v1.0.0');
+    expect(started.some((job) => job.phase === 'push')).toBe(false);
+    await publish();
+    await publish();
+
+    const view = 'gh release view v1.0.0';
+    const create = 'gh release create v1.0.0 --verify-tag --title v1.0.0 --notes-file - <Fixes';
+    expect(calls).toEqual([view, create, view, create, view]);
   } finally {
     repo.cleanup();
   }

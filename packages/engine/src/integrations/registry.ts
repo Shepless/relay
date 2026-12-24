@@ -33,10 +33,10 @@ export interface DeploymentHandler<K extends DeploymentKey = DeploymentKey> {
 /** Both registry integrations publish the same way, companion images included; only a stored connection's id differs, and it travels as an id alone. */
 function ociPublisher({ worktrees, bridge, releasePollMs }: DeploymentDeps, target: Extract<DeploymentTarget, { registry: string }>): PublishAdapter {
   if (!bridge) return { publish: () => Promise.reject(new Error('A registry release is built by relay-docker, which this engine cannot reach')) };
-  const { registry, image, dockerfile, context, companions } = target;
+  const { registry, image, dockerfile, context, companions, githubRelease } = target;
   const connectionId = target.integrationKey === 'docker-registry' ? target.connectionId : undefined;
   return registryPublisher((input) => bridge.host('host.release.job', input), { ...worktrees.project, worktrees },
-    { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(connectionId ? { connectionId } : {}), ...(companions ? { companions } : {}) }, releasePollMs);
+    { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(connectionId ? { connectionId } : {}), ...(companions ? { companions } : {}), ...(githubRelease ? { githubRelease } : {}) }, releasePollMs);
 }
 
 export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHandler<K> } = {
@@ -44,7 +44,7 @@ export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHan
     pinsCommit: (target) => target.mode === 'tag',
     publisher: ({ worktrees }, target) => {
       if (target.mode === 'none') return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
-      if (target.mode === 'tag') return gitTagPublisher(worktrees.project);
+      if (target.mode === 'tag') return gitTagPublisher(worktrees.project, target.githubRelease);
       // The command runs in a clean checkout of the release's commit (with its dependencies installed), not the repository folder.
       return commandPublisher(async (command, env, signal, { commitId, runId }) =>
         withCleanTree(worktrees, runId ?? null, commitId ?? await worktrees.mainHead(), true, async (tree) => {
@@ -81,10 +81,14 @@ type Fields = Readonly<Record<string, unknown>>;
 
 function relayTarget(fields: Fields): DeploymentTarget | undefined {
   const { mode } = fields;
-  if (mode === 'none' || mode === 'tag') return { integrationKey: 'relay', mode };
+  if (mode === 'none') return { integrationKey: 'relay', mode };
+  if (mode === 'tag') return { integrationKey: 'relay', mode, ...githubReleaseOf(fields) };
   const command = text(fields['command']);
   return mode === 'command' && command !== undefined ? { integrationKey: 'relay', mode, command } : undefined;
 }
+
+/** The GitHub Release flag as a target carries it: present only when it is on. */
+const githubReleaseOf = (fields: Fields): { readonly githubRelease?: true } => (fields['githubRelease'] === true ? { githubRelease: true } : {});
 
 /**
  * The companions a stored or pinned target carries, or none: a row an older build wrote has no `companions`, and one that
@@ -103,7 +107,7 @@ function registryTarget(key: 'local-docker' | 'docker-registry', fields: Fields)
   const dockerfile = text(fields['dockerfile']);
   const context = text(fields['context']);
   const companions = companionsOf(fields['companions']);
-  const build = { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(companions.length > 0 ? { companions } : {}) };
+  const build = { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}), ...(companions.length > 0 ? { companions } : {}), ...githubReleaseOf(fields) };
   if (key === 'local-docker') return { integrationKey: key, ...build };
   const connectionId = text(fields['connectionId']);
   return connectionId === undefined ? undefined : { integrationKey: key, connectionId, ...build };

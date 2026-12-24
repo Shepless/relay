@@ -216,3 +216,15 @@ test('a save refuses companions that collide with the primary image or each othe
     .run(JSON.stringify({ registry: 'localhost:5000', image: 'team/app', companions: [{ ...UPDATER, id: 'primary' }] }));
   expect(store.saved()).toEqual(target);
 });
+
+test.each<DeploymentTarget>([
+  { integrationKey: 'relay', mode: 'tag', githubRelease: true },
+  { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'team/app', githubRelease: true },
+  { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app', githubRelease: true },
+])('the GitHub Release flag of a $integrationKey target is saved and survives a release pinning it', (target) => {
+  const conn = testProject();
+  const store = new ProjectIntegrationsStore(conn);
+  conn.transaction(() => store.saveDeployment(target, 1));
+  expect(store.saved()).toEqual(target);
+  expect(parsePinnedDeployment(JSON.stringify(target))).toEqual(target);
+});

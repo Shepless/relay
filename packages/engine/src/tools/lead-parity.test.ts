@@ -539,7 +539,7 @@ const PLAN: readonly Plan[] = [
         { action: 'remove', connectionId: 'c1' },
         { action: 'bindings' },
         { action: 'bind', area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' },
-        { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' },
+        { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.', githubRelease: true },
         { action: 'bind', area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', companions: [COMPANION] },
         { action: 'bind', area: 'preview', integrationKey: 'local-docker' },
         { action: 'unbind', area: 'deployment' },
@@ -570,7 +570,7 @@ const PLAN: readonly Plan[] = [
       expect(sent('integrations.bindings').slice(-7)).toEqual([
         { op: 'get' },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'command', command: 'make release' } },
-        { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.' } },
+        { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', dockerfile: 'Dockerfile', context: '.', githubRelease: true } },
         // a bind with companions first reads the verifyCommands the owner saved, which it keeps and never lets Lead set
         { op: 'get' },
         { op: 'save', binding: { area: 'deployment', integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app', companions: [COMPANION] } },

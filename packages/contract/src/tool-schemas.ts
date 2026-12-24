@@ -579,6 +579,7 @@ const ACTION_SETS = {
       dockerfile: text('The Dockerfile, a file inside the repository (deployment through a registry).'),
       context: text('The docker build context, a folder inside the repository (deployment through a registry).'),
       companions: list(companionItem, `The companion images one release pushes beside the primary one ("bind" through a registry; [] clears them, at most ${MAX_COMPANION_IMAGES}); "bind" replaces the whole binding, so left out means none.`, MAX_COMPANION_IMAGES),
+      githubRelease: bool('Also create a GitHub Release with gh ("bind" of a "relay" mode "tag" or registry deployment); "bind" replaces the whole binding, so left out means off.'),
       serverId: text('The external MCP server, as mcp_list answers it.'),
       name: text('The MCP server\'s display name.'),
       url: text('The MCP server\'s https:// (or local http://) endpoint.'),
@@ -598,7 +599,7 @@ const ACTION_SETS = {
       bindings: { does: 'Read which integration serves each Area (deployment, preview, events) of this project, how the deployment publishes, and the companion images the repository suggests (suggestedCompanions).' },
       bind: {
         does: 'Bind an Area of this project to an integration. A deployment through "docker-registry" needs its connectionId; through a registry it needs registry and image.',
-        needs: ['area', 'integrationKey'], takes: ['connectionId', 'mode', 'command', 'registry', 'image', 'dockerfile', 'context', 'companions'],
+        needs: ['area', 'integrationKey'], takes: ['connectionId', 'mode', 'command', 'registry', 'image', 'dockerfile', 'context', 'companions', 'githubRelease'],
       },
       unbind: { does: 'Drop an Area\'s saved binding: it goes back to the default, and a deployment to what the repository suggests.', needs: ['area'] },
       mcp_list: { does: 'List the host\'s external MCP servers: endpoint, status, tools and how many projects use each (never a secret).' },

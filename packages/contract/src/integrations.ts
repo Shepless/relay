@@ -21,6 +21,8 @@ interface RegistryImage {
   readonly dockerfile?: string;
   readonly context?: string;
   readonly companions?: readonly CompanionImage[];
+  /** Also create a GitHub Release for the tag each release pushes. */
+  readonly githubRelease?: boolean;
 }
 
 /**
@@ -29,7 +31,7 @@ interface RegistryImage {
  */
 export type DeploymentTarget =
   | { readonly integrationKey: 'relay'; readonly mode: 'none' }
-  | { readonly integrationKey: 'relay'; readonly mode: 'tag' }
+  | { readonly integrationKey: 'relay'; readonly mode: 'tag'; readonly githubRelease?: boolean }
   | { readonly integrationKey: 'relay'; readonly mode: 'command'; readonly command: string }
   | ({ readonly integrationKey: 'local-docker' } & RegistryImage)
   | ({ readonly integrationKey: 'docker-registry'; readonly connectionId: string } & RegistryImage);
