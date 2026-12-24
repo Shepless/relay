@@ -153,12 +153,25 @@ const SAFE_TO_REFRESH = `released_at IS NULL AND state IN ('pending', 'awaiting_
 const EDIT_NOTES = `UPDATE releases SET notes = ?1, data_json = json_remove(json_set(${DATA}, '$.notesSource', 'owner'), '$.notesModel'), updated_at = ?2
   WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
 
+/** The version the notes were drafted for, which they may name. */
+const SAVE_NOTES_VERSION = `UPDATE releases SET data_json = json_set(${DATA}, '$.notesVersion', ?1) WHERE id = ?2`;
 const SAVE_BASE_VERSION = `UPDATE releases SET data_json = json_set(${DATA}, '$.baseVersion', ?1) WHERE id = ?2`;
+
+/** The adapter of the one step that publishes, whatever the workflow names that step. */
+export const PUBLISH_ADAPTER = 'release-publish';
+
+/** The open run's publish step has not succeeded. A command or `none` deployment records no `publishPhase`, so only this says its version is out. */
+const NOT_PUBLISHED = `NOT EXISTS (SELECT 1 FROM runs AS u JOIN step_dispatches AS d ON d.run_id = u.id JOIN json_each(u.pipeline_json, '$.steps') AS s
+    ON s.value ->> '$.step_name' = d.step_name
+  WHERE u.release_id = releases.id AND u.ended_at IS NULL AND d.outcome = 'succeeded' AND s.value ->> '$.adapter' = '${PUBLISH_ADAPTER}')`;
 
 /** The owner's chosen version, kept over what later steps name; a different one drops the image plan, whose tags named the old. */
 const SET_VERSION = `UPDATE releases SET version = ?1, updated_at = ?2,
     data_json = json_set(CASE WHEN version IS ?1 THEN ${DATA} ELSE json_remove(${DATA}, '$.publishPlan') END, '$.versionSource', 'owner')
-  WHERE id = ?3 AND ${SAFE_TO_REFRESH} RETURNING id`;
+  WHERE id = ?3 AND ${SAFE_TO_REFRESH} AND ${NOT_PUBLISHED} RETURNING id`;
+
+/** Versions of the releases still open (through `releases_open`), other than this one: a version one of them holds is taken. */
+export const OPEN_VERSIONS = 'SELECT version FROM releases WHERE released_at IS NULL AND id <> ? AND version IS NOT NULL';
 
 /** The target a release carries until the publish pins the project's recipe (`pinRecipe`): anything but a JSON object. */
 const UNPINNED_TARGET = 'none';
@@ -347,6 +360,7 @@ export class ReleaseStore {
       commit_id = coalesce(?, commit_id), updated_at = ? WHERE id = ?`)
       .run(state, patch.notes ?? null, patch.version ?? null, patch.commitId ?? null, at, releaseId);
     if (patch.baseVersion !== undefined) this.conn.prepare(SAVE_BASE_VERSION).run(patch.baseVersion, releaseId);
+    if (patch.notes !== undefined && patch.version !== undefined) this.conn.prepare(SAVE_NOTES_VERSION).run(patch.version, releaseId);
     this.conn.changed('releases', releaseId);
   }
 
@@ -514,9 +528,14 @@ export class ReleaseStore {
     this.conn.changed('releases', releaseId);
   }
 
-  /** The owner chooses the open release's version (already normalised and free); refused once it is publishing or out. Inside a transaction. */
+  /**
+   * The owner chooses the open release's version (already normalised, and free of tags); refused once it is publishing,
+   * published or out, or when another open release took the version since it was checked. Inside a transaction.
+   */
   setVersion(ref: string, version: string, at: number): void {
     const releaseId = this.openFor(ref);
+    const held = this.conn.prepare(OPEN_VERSIONS).all(releaseId ?? '') as { version: string }[];
+    if (held.some((other) => other.version === version || `v${other.version}` === version)) throw new Error(`Version ${version} is already taken by a release or git tag`);
     if (releaseId === null || !this.conn.prepare(SET_VERSION).get(version, at, releaseId)) throw new Error(`Release ${ref} cannot have its version changed now`);
     this.conn.changed('releases', releaseId);
   }

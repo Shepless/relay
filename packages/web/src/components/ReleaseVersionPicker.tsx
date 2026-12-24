@@ -50,6 +50,10 @@ function CustomVersion({ current, value, onChange, busy, saving, error, onSet }:
 
 const Refusal = ({ message }: { readonly message: string | null }) => (message === null ? null : <p role="alert" className="small text-destructive">{message}</p>);
 
+/** The notes were drafted (not by the owner) for another version, which they may still name. */
+const staleNotesVersion = ({ notes, notesSource, notesVersion, version }: Release): string | null =>
+  notes.trim() !== '' && notesSource !== 'owner' && notesVersion !== undefined && notesVersion !== version ? notesVersion : null;
+
 /** Chooses an open release's version before it is published: a patch, minor or major raise of the latest one, or any `X.Y.Z`. */
 export function ReleaseVersionPicker({ release, latest, busy, saving, error, onSet }: VersionController & { readonly release: Release }) {
   const phone = useMediaQuery(BELOW_MD);
@@ -58,6 +62,7 @@ export function ReleaseVersionPicker({ release, latest, busy, saving, error, onS
   const bumps = BUMPS.map((bump) => ({ ...bump, version: formatSemver(bump.raise(base)) }));
   const matched = bumps.find((bump) => bump.version === release.version)?.value;
   const selected = draft === null && matched !== undefined ? matched : 'custom';
+  const notesFor = staleNotesVersion(release);
   const choose = (next: string) => {
     const bump = bumps.find(({ value }) => value === next);
     if (bump === undefined) return setDraft(release.version ?? '');
@@ -71,6 +76,7 @@ export function ReleaseVersionPicker({ release, latest, busy, saving, error, onS
       {selected === 'custom'
         ? <CustomVersion current={release.version} value={draft ?? release.version ?? ''} onChange={setDraft} busy={busy} saving={saving} error={error} onSet={onSet} />
         : <Refusal message={error} />}
+      {notesFor !== null && <p className="small text-muted-foreground">{`The notes were drafted for ${notesFor}. Check them before you publish.`}</p>}
     </div>
   );
 }

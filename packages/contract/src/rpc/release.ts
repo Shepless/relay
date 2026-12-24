@@ -125,6 +125,8 @@ export const RELEASE_PROCEDURES = {
           version: nullable(name),
           /** The latest tagged or shipped version when the release was prepared (`v0.0.0` with none): what a patch, minor or major bump raises. */
           baseVersion: optional(nullable(name)),
+          /** The version the notes were drafted for, which they may name; absent on older releases. */
+          notesVersion: optional(name),
           state: releaseState,
           notes: string(),
           notYet: boolean(),

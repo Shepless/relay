@@ -14,7 +14,7 @@ import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { ReleaseVersionPicker } from './ReleaseVersionPicker';
 import { WorkTypeLabel } from './relay/Status';
-import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, editableBeforePublish, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, type Release } from './release-parts';
+import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, isPublishStep, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, versionEditable, type Release } from './release-parts';
 
 /**
  * A milestone's release in Lead Chat. Given the project's release actions it follows the `releases` view itself, so it
@@ -117,7 +117,7 @@ type Stage = typeof STAGES[number];
 
 function stageOf(step: Release['steps'][number]): Stage {
   if (step.type === 'gate') return 'Approval';
-  if (step.name === 'publish' || step.type === 'publish') return 'Publish';
+  if (isPublishStep(step)) return 'Publish';
   return step.type === 'agent' ? 'Draft' : 'Verify';
 }
 
@@ -154,7 +154,7 @@ function OpenRelease({ release, latest, actions, draftStore }: { readonly releas
       <ReleaseCaption release={release} stage={stage} />
       <Notes key={`notes-${release.state}`} notes={release.notes} preview={release.state === 'awaiting_gate' && !release.notYet} />
       <ReleasePublishPlan projectId={actions.projectId} release={release} />
-      {editableBeforePublish(release) && <VersionEditor release={release} latest={latest} actions={actions} />}
+      {versionEditable(release) && <VersionEditor release={release} latest={latest} actions={actions} />}
       {!releasing && <GateActions key={release.state} release={release} actions={actions} draftStore={draftStore} />}
     </InlineCard>
   );

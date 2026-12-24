@@ -18,7 +18,7 @@ import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
-import { ensureVersionFree, latestVersion, nextReleaseVersion, suggestedTrainVersions, versionInputs } from '../release/version';
+import { ensureVersionFree, latestVersion, nextReleaseVersion, ownerVersion, suggestedTrainVersions, versionInputs } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishPhase, PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
@@ -1018,17 +1018,39 @@ function publishCommit(pinned: string | null, plan: PublishPlan | null): string 
   return plan.headCommitId;
 }
 
-const RELEASE_OF_KEY = 'SELECT id, version, commit_id AS commitId FROM releases WHERE idempotency_key = ?';
+const RELEASE_OF_KEY = `SELECT id, commit_id AS commitId,
+    CASE WHEN json_valid(data_json) THEN data_json ->> '$.versionSource' END AS versionSource,
+    CASE WHEN json_valid(data_json) THEN data_json ->> '$.publishPhase' END AS phase
+  FROM releases WHERE idempotency_key = ?`;
+
+type PublishedRow = { readonly id: string; readonly commitId: string | null; readonly versionSource: string | null; readonly phase: string | null };
 
 /**
- * Publishes the release through the target it pinned: its version checked free once more (`ensureVersionFree`) and its
+ * The version a publish ships: one Relay chose moves past a version taken meanwhile, but the owner's is refused, so the
+ * release is held for them to choose again. A refusal at `git` also clears that phase: the tag is not this release's and
+ * images are pushed only after it, so nothing is out and the version must not stay frozen on a name it can never have.
+ */
+async function publishVersion({ conn, worktrees, now }: LiveDeps, store: ReleaseStore, row: PublishedRow, request: PublishRequest): Promise<string> {
+  const claim = { releaseId: row.id, idempotencyKey: request.idempotencyKey };
+  const { repoDir } = worktrees.project;
+  if (row.versionSource !== 'owner') return ensureVersionFree(conn, repoDir, request.version, claim, request.signal);
+  try {
+    return await ownerVersion(conn, repoDir, request.version, claim, request.signal);
+  } catch (error) {
+    if (row.phase === 'git' && !request.signal.aborted) conn.transaction(() => store.setPhase(row.id, null, now()));
+    throw error;
+  }
+}
+
+/**
+ * Publishes the release through the target it pinned: its version checked free once more (`publishVersion`) and its
  * commit pinned (the commit its image plan was made at, else the main branch's head, the first time), each kept on the release before anything is published, so a
  * resume publishes the same version from the same commit. Each phase it enters is recorded (`publishPhase`) and cleared
  * only when the release is released.
  */
 async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<{ version: string; commitId: string | null }> {
   const { conn, worktrees, now } = deps;
-  const row = conn.prepare(RELEASE_OF_KEY).get(request.idempotencyKey) as { id: string; version: string | null; commitId: string | null } | undefined;
+  const row = conn.prepare(RELEASE_OF_KEY).get(request.idempotencyKey) as PublishedRow | undefined;
   if (!row) throw new Error(`No release ${request.idempotencyKey}`);
   const store = new ReleaseStore(conn);
   await pinDeployment(deps, row.id);
@@ -1036,7 +1058,7 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
   const handler = handlerFor(target);
   // Resolved before the version check or any publish work, so a pin that disagrees with the plan fails with nothing started.
   const commitId = handler.pinsCommit(target) ? publishCommit(row.commitId, store.publishPlan(row.id)) ?? await worktrees.mainHead() : row.commitId;
-  const version = await ensureVersionFree(conn, worktrees.project.repoDir, request.version, { releaseId: row.id, idempotencyKey: request.idempotencyKey }, request.signal);
+  const version = await publishVersion(deps, store, row, request);
   conn.transaction(() => store.pin(row.id, { version, ...(commitId ? { commitId } : {}) }, now()));
   const onPhase = (phase: PublishPhase): void => conn.transaction(() => store.setPhase(row.id, phase, now()));
   // A release with companion images keeps each image's digest as it is pushed, so a retry after a partial push resumes from the failed one.

@@ -327,6 +327,18 @@ test('a live registry publish holds a test lease, beats on every poll, records e
   expect(sh(join(root, 'remote.git'), 'rev-parse', 'v1.0.1^{commit}')).toBe(pinned);
 });
 
+test('a publish refuses the owner\'s version once something else took it, and frees a release stopped at git to take another', async () => {
+  const { conn, repo, root } = registryRelease();
+  conn.prepare("UPDATE releases SET data_json = json_object('versionSource', 'owner', 'publishPhase', 'git')").run();
+  sh(repo, 'tag', 'v1.0.0'); // tagged after the owner chose it
+  const adapters = releaseLive(conn, root, repo, () => { throw new Error('nothing may be built'); }, []);
+  await expect(adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' }))
+    .rejects.toThrow('Version v1.0.0 is already taken');
+  expect(conn.prepare('SELECT version, commit_id AS commitId FROM releases').get()).toEqual({ version: 'v1.0.0', commitId: null });
+  expect(phaseOf(conn)).toBeNull();
+  expect(sh(repo, 'tag', '--list')).toBe('v1.0.0');
+});
+
 test('the live gate plans companion images by the files changed since the last release and the host\'s registry probe, and a publish records each image it pushes', async () => {
   const { conn, repo, root } = registryRelease();
   const base = sh(repo, 'rev-parse', 'main');

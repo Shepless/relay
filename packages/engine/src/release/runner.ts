@@ -9,7 +9,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { PublishAdapter } from './publish';
 import { applyImageOverrides, computePublishPlan, type GateFacts, type ImageOverrides, type PublishPlan } from './publish-plan';
-import { ReleaseStore, type ReleasePatch, type ReleaseRow, type StepAttempt } from './store';
+import { PUBLISH_ADAPTER, ReleaseStore, type ReleasePatch, type ReleaseRow, type StepAttempt } from './store';
 
 /** What a release step adapter is given for one dispatch. */
 export interface ReleaseStepContext {
@@ -58,8 +58,6 @@ export interface ReleaseRunnerOptions {
 
 /** Where a release stands after one `advance`. `waiting`: at its gate, for the owner's go. */
 export type ReleaseAdvance = { readonly status: 'progressed' | 'waiting' | 'held' | 'done' };
-
-const PUBLISH_ADAPTER = 'release-publish';
 
 /** A plan of a release's images, with the basis it was computed on (`ReleaseRunner.planBasis`). */
 interface PlannedImages {

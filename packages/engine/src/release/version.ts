@@ -6,7 +6,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTest, runGit } from '../git/git';
-import { readySlice } from './store';
+import { OPEN_VERSIONS, readySlice } from './store';
 
 /** What the next version is computed from. */
 export interface VersionInputs {
@@ -47,8 +47,6 @@ export function computeNextVersion(inputs: VersionInputs): string {
 const TAG_ARGS = ['for-each-ref', '--count=50', '--sort=-v:refname', '--format=%(refname:short)', 'refs/tags'] as const;
 /** The 10 newest shipped releases, through `releases_recent`. */
 const RECENT_RELEASED = 'SELECT version FROM releases WHERE released_at IS NOT NULL ORDER BY released_at DESC, id DESC LIMIT 10';
-/** Releases still open (through `releases_open`), other than this one: a version one of them holds is taken. */
-const OPEN_VERSIONS = 'SELECT version FROM releases WHERE released_at IS NULL AND id <> ? AND version IS NOT NULL';
 /**
  * Whether the milestone ships a feature: it is not the side-requests milestone and one of its completed, not yet
  * released slices is a `feature` slice. Decided by the slice's kind, not its workflow slug, so a custom or overridden feature workflow still counts. Through the milestone's own slices index.
@@ -123,45 +121,50 @@ interface VersionClaim {
   readonly idempotencyKey: string;
 }
 
+/** The versions other releases hold: those recently shipped, and those still open. */
+const heldVersions = (conn: Pick<SqlConnection, 'prepare'>, releaseId: string): ReadonlySet<string | null> => new Set([
+  ...(conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version),
+  ...(conn.prepare(OPEN_VERSIONS).all(releaseId) as { version: string }[]).map((row) => row.version),
+]);
+
 /**
- * `version`, or the first patch above it nothing else has: a tag of that name is taken unless it carries this release's
- * own `Relay-Release` trailer (a crash-resumed publish keeps its tag), and a version another open or recently shipped
- * release holds is taken.
+ * Whether something else has version `name` (`vX.Y.Z`): a release in `held`, or a tag of that name, unless it carries this
+ * release's own `Relay-Release` trailer (a crash-resumed publish keeps its tag). A bare `X.Y.Z` tag (a repository that
+ * tags without the `v`) takes the version too, as `computeNextVersion` reads it.
  */
+async function isTaken(repoDir: string, name: string, held: ReadonlySet<string | null>, claim: VersionClaim, signal?: AbortSignal): Promise<boolean> {
+  const bare = name.slice(1);
+  if (held.has(name) || held.has(bare)) return true;
+  for (const tag of [name, bare]) {
+    if (!(await gitTest(repoDir, ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`], signal))) continue;
+    const message = await runGit(repoDir, ['for-each-ref', '--format=%(contents)', `refs/tags/${tag}`], signal);
+    if (!ownsTag(message, claim.idempotencyKey)) return true;
+    if (tag === name) return false;
+  }
+  return false;
+}
+
+/** `version`, or the first patch above it nothing else has (`isTaken`). */
 export async function ensureVersionFree(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, version: string, claim: VersionClaim, signal?: AbortSignal): Promise<string> {
-  const held = new Set([
-    ...(conn.prepare(RECENT_RELEASED).all() as { version: string | null }[]).map((row) => row.version),
-    ...(conn.prepare(OPEN_VERSIONS).all(claim.releaseId) as { version: string }[]).map((row) => row.version),
-  ]);
+  const held = heldVersions(conn, claim.releaseId);
   const parsed = parseSemver(version);
   if (!parsed) throw new Error(`${version} is not a semver version`);
-  let candidate: Semver = parsed;
+  const [major, minor, patch] = parsed;
   for (let tries = 0; tries < MAX_BUMPS; tries += 1) {
-    const name = formatSemver(candidate);
-    if (!held.has(name) && !held.has(name.slice(1))) {
-      // A bare `X.Y.Z` tag (a repository that tags without the `v`) takes the version too, as `computeNextVersion` reads it.
-      let taken = false;
-      for (const tag of [name, name.slice(1)]) {
-        if (!(await gitTest(repoDir, ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`], signal))) continue;
-        const message = await runGit(repoDir, ['for-each-ref', '--format=%(contents)', `refs/tags/${tag}`], signal);
-        if (!ownsTag(message, claim.idempotencyKey)) taken = true;
-        else if (tag === name) return name;
-      }
-      if (!taken) return name;
-    }
-    candidate = [candidate[0], candidate[1], candidate[2] + 1];
+    const name = formatSemver([major, minor, patch + tries]);
+    if (!(await isTaken(repoDir, name, held, claim, signal))) return name;
   }
   throw new Error(`No free version within ${MAX_BUMPS} patches of ${version}`);
 }
 
 /**
  * The owner's choice of version as `vX.Y.Z`, for release `claim` (both fields empty before it is cut); throws when it is
- * not semver, or a release or git tag already has it.
+ * not semver, or a release or git tag already has it: an owner's version is refused, never moved to another.
  */
-export async function ownerVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, version: string, claim: VersionClaim): Promise<string> {
+export async function ownerVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, version: string, claim: VersionClaim, signal?: AbortSignal): Promise<string> {
   const parsed = parseSemver(version);
   if (!parsed) throw new Error(`${version} is not a semver version (use X.Y.Z, e.g. 1.0.0)`);
   const wanted = formatSemver(parsed);
-  if (await ensureVersionFree(conn, repoDir, wanted, claim) !== wanted) throw new Error(`Version ${wanted} is already taken by a release or git tag`);
+  if (await isTaken(repoDir, wanted, heldVersions(conn, claim.releaseId), claim, signal)) throw new Error(`Version ${wanted} is already taken by a release or git tag`);
   return wanted;
 }

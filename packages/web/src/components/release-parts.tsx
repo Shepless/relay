@@ -18,9 +18,16 @@ export type Release = RpcOutput<'release.list'>['releases'][number];
 /** Once git tagging or the push has started, the cut can no longer be aborted or dismissed. */
 export const pastPublishPoint = (release: Release): boolean => release.publishPhase === 'git' || release.publishPhase === 'push';
 
-/** Notes and version stay the owner's to change while the release is safe to refresh (not running, released, or at git/push). */
+/** Whether a step is the one that publishes. */
+export const isPublishStep = (step: Release['steps'][number]): boolean => step.name === 'publish' || step.type === 'publish';
+
+/** Notes stay the owner's to change while the release is safe to refresh (not running, released, or at git/push). */
 export const editableBeforePublish = (release: Release): boolean =>
   (release.state === 'pending' || release.state === 'awaiting_gate' || release.state === 'held') && !pastPublishPoint(release);
+
+/** The version may still change: as the notes, and not once the publish step succeeded (a command publish records no phase), when that version is out. */
+export const versionEditable = (release: Release): boolean =>
+  editableBeforePublish(release) && !release.steps.some((step) => isPublishStep(step) && step.status === 'succeeded');
 
 /** The newest shipped version in the list (newest first), null before any. */
 export const latestShipped = (releases: readonly Release[] | undefined): string | null =>

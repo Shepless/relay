@@ -20,7 +20,7 @@ import { ago } from './work-index';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
 import { slicesWord } from './release-train';
 import { ReleaseVersionPicker, type VersionController } from './ReleaseVersionPicker';
-import { ReleaseNotices, ReleaseStatus, editableBeforePublish, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, type Release } from './release-parts';
+import { ReleaseNotices, ReleaseStatus, editableBeforePublish, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, versionEditable, type Release } from './release-parts';
 
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
 export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number] & {
@@ -175,7 +175,7 @@ function Overview(props: ReleaseDetailBodyProps) {
     <>
       {track && <DetailSection title="Steps"><S1StepTrack steps={stepTrackOf(release.steps)} /></DetailSection>}
       {notices && <FlightNotices release={release} phone={phone} />}
-      {editableBeforePublish(release) && <ReleaseVersionPicker key={release.version} release={release} {...props.version} />}
+      {versionEditable(release) && <ReleaseVersionPicker key={release.version} release={release} {...props.version} />}
       <ReleaseNotesEditor {...props} />
       <ContributingMilestones milestones={release.milestones ?? []} />
       {images && <PublishImages release={release} actions={actions} />}

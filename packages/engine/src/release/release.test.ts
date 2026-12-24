@@ -679,3 +679,33 @@ test('the owner\'s version is normalised, refused when unusable, kept over the n
     await expect(releases.setVersion(releaseId, '3.0.0')).rejects.toThrow('cannot have its version changed');
   }
 });
+
+test('a version already published by a command, or taken by another open release since it was checked, cannot be set', async () => {
+  const repo = tempRepo();
+  repos.push(repo);
+  const conn = trains();
+  const shipped: string[] = [];
+  const release = workflow('release', {}, { publish: { step_name: 'ship' } }); // the step is known by its adapter, not its name
+  const verify = release.steps.find((step) => step.step_name === 'verify')!;
+  const steps = [...release.steps, { ...verify, step_name: 'post_release_verify' }];
+  const releases = new Releases({
+    conn, now: testClock().now, repoDir: () => repo.repo, workflows: () => [{ ...release, steps }], adapters: {
+      notes: () => Promise.resolve({ notes: 'Notes', version: 'v0.1.0' }),
+      check: ({ step }) => (step.step_name === 'post_release_verify' ? Promise.reject(new Error('smoke test failed')) : Promise.resolve()),
+      publish: commandPublisher((_command, env) => (shipped.push(env.RELAY_RELEASE_VERSION as string), Promise.resolve({ exitCode: 0, output: '' })), 'ship'),
+    },
+  });
+  const releaseId = releases.cutTrain('Train', 'v1.0.0') as string;
+  releases.prepare(releaseId);
+  await releases.advance(releaseId, () => true);
+
+  conn.prepare("INSERT INTO releases (id, idempotency_key, title, target, state, version, created_at, updated_at) VALUES ('other', 'o:1', 'Other', 'none', 'held', '3.0.0', 1, 1)").run();
+  expect(() => conn.transaction(() => new ReleaseStore(conn).setVersion(releaseId, 'v3.0.0', 9))).toThrow('v3.0.0 is already taken');
+
+  releases.decide(releaseId, 'go');
+  await releases.advance(releaseId, () => true);
+  const row = (): unknown => conn.prepare("SELECT state, version, data_json ->> '$.publishPhase' AS phase FROM releases WHERE id = ?").get(releaseId);
+  expect([shipped, row()]).toEqual([['v1.0.0'], { state: 'held', version: 'v1.0.0', phase: null }]);
+  await expect(releases.setVersion(releaseId, '2.0.0')).rejects.toThrow('cannot have its version changed');
+  expect(row()).toMatchObject({ version: 'v1.0.0' });
+});

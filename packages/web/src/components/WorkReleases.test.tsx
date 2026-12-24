@@ -241,6 +241,17 @@ test('the version is bumped from the latest, or typed, with a bad or refused one
   change(field(), '4.0.0');
   await click(button('Set version'));
   expect(screen.calls('release.setVersion').at(-1)).toEqual({ releaseId: 'rel-6', version: 'v4.0.0' });
+
+  // Notes drafted for the earlier version are pointed out, unless they are the owner's own.
+  const drafted = { milestoneId: null, version: 'v4.0.0', notesVersion: 'v3.5.1' };
+  await screen.show('releases', { releases: [release(drafted), SHIPPED] });
+  expect(document.body.textContent).toContain('The notes were drafted for v3.5.1.');
+  await screen.show('releases', { releases: [release({ ...drafted, notesSource: 'owner' }), SHIPPED] });
+  expect(document.body.textContent).not.toContain('The notes were drafted for');
+
+  // Published by a command (no phase recorded), then held on a later step: the version is out.
+  await screen.show('releases', { releases: [release({ ...drafted, state: 'held', steps: [{ name: 'publish', type: 'command', status: 'succeeded' }, { name: 'post_release_verify', type: 'command', status: 'failed' }] }), SHIPPED] });
+  expect(document.querySelector('[aria-label="Release version"]')).toBeNull();
 });
 
 test('Slices distinguishes a pending or failed plan from a successful lookup', async () => {
