@@ -371,7 +371,7 @@ test('a rejected Send restores unsent text, mentions, attachments, and diff chip
         onSend={onSend}
         onDraft={onDraft}
         diffChips={{ chips, onRemove: vi.fn(), onClear }}
-        editing={{ text: 'Look at @M36/01', attachments: [], mentions: [slice] }}
+        rewound={{ text: 'Look at @M36/01', mentions: [slice] }}
       />,
     );
     const box = host.querySelector('textarea')!;
@@ -487,4 +487,53 @@ test('a send that fails after a chat switch hands its text and files back to the
   expect(onUnsent).toHaveBeenCalledWith(a, { text: 'for a', unsent: true, mentions: [] });
   expect(store.get(a!).map((file) => file.name)).toEqual(['build.log']);
   expect(store.get(b!)).toEqual([]);
+});
+
+test('editing the last message leaves the unsent draft alone: nothing typed in the edit is saved, and Cancel or a sent edit brings the draft back', async () => {
+  const onDraft = vi.fn();
+  const onSend = vi.fn(async () => undefined);
+  const host = render(null);
+  const show = (editing: { text: string; attachments: string[]; mentions: [] } | null) => act(() => mounted.at(-1)!.root.render(
+    <TooltipProvider><Composer {...BARE} onSend={onSend} onDraft={onDraft} editing={editing} onCancelEdit={() => show(null)} /></TooltipProvider>,
+  ));
+  const box = () => host.querySelector('textarea')!;
+  const edit = () => show({ text: 'Plan it', attachments: [], mentions: [] });
+  show(null);
+  type(box(), 'half a thought');
+  onDraft.mockClear();
+  edit();
+  expect(box().value).toBe('Plan it');
+  type(box(), 'Plan it in two parts');
+  act(() => Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Cancel')!.click());
+  expect(box().value).toBe('half a thought');
+  edit();
+  await act(async () => { press(box(), 'Enter'); });
+  expect(onSend).toHaveBeenCalledWith('Plan it', [], false, []);
+  show(null); // the screen leaves the edit once it is sent
+  expect(box().value).toBe('half a thought');
+  expect(onDraft).not.toHaveBeenCalled();
+});
+
+test('pending files stay with the project and chat they were picked in, and none are taken before the chat is known', async () => {
+  const store = new AttachmentStore();
+  const host = render(null);
+  const show = (key: string | null) => act(() => mounted.at(-1)!.root.render(
+    <TooltipProvider><Composer {...BARE} attachmentScope={{ store, key }} onSend={async () => undefined} /></TooltipProvider>,
+  ));
+  const drop = async (name: string) => {
+    drag(host.querySelector('textarea')!, 'drop', [new File(['x'], name)]);
+    await act(async () => {});
+  };
+  const chips = () => Array.from(host.querySelectorAll('[aria-label^="Remove "]'), (chip) => chip.getAttribute('aria-label'));
+  show(null);
+  await drop('early.md');
+  show('p-a:c1');
+  expect(chips()).toEqual([]);
+  await drop('a.md');
+  show('p-b:c1'); // same session id, another project
+  expect(chips()).toEqual([]);
+  show('p-a:c2');
+  expect(chips()).toEqual([]);
+  show('p-a:c1');
+  expect(chips()).toEqual(['Remove a.md']);
 });

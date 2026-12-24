@@ -44,7 +44,10 @@ interface ComposerProps {
   readonly onDraft: (text: string) => void;
   /** This chat's earlier messages, newest first, which Up and Down step through in an empty box. */
   readonly history: readonly string[];
-  /** The owner's last message, being edited: its text is put in the box once, and a banner offers Cancel. */
+  /**
+   * The owner's last message, being edited: its text is put in the box once, and a banner offers Cancel. The unsent
+   * draft is set aside meanwhile, never saved over, and comes back once this is null again.
+   */
   readonly editing?: EditingMessage | null;
   readonly onCancelEdit?: () => void;
   /** Text come back to this chat (a queued message taken back, or a send that failed): put in the box once, a new object for each. */
@@ -104,24 +107,49 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
   const latestChips = useRef(diffChips.chips);
   latestChips.current = diffChips.chips;
   const sendChat = useSendChat(chat, openedBySend, attachmentScope, sendingRef);
+  // the chat's unsent draft, set aside while the last message is edited; `sent` once the edit has left the box
+  const held = useRef<HeldDraft | null>(null);
+  // an edit is always a message, so `/` is plain text in it
+  const commandSource = editing === null ? slash : undefined;
   // why the command typed cannot run, until the text changes
   const [commandError, setCommandError] = useState<string | null>(null);
   const caret = useCaret(text);
   const mentions = useMentions(text, mentionSource, caret);
-  const commands = useSlashMenu(slash, text, caret.at, running);
-  useKeptDraft(chat, savedDraft, sending, openedBySend, setText, () => {
+  const commands = useSlashMenu(commandSource, text, caret.at, running);
+  const putSaved = (saved: string) => {
+    if (held.current === null) setText((now) => (now === '' ? saved : now));
+    else if (held.current.text === '') held.current.text = saved;
+  };
+  useKeptDraft(chat, savedDraft, sending, openedBySend, putSaved, () => {
+    setText('');
+    held.current = null;
     if (attachmentScope === undefined) attachments.clear();
     recall.reset();
     mentions.clear();
   });
-  // Edit puts its message in the box (as typed, so it is kept as the draft too)
-  const change = (next: string, at = next.length) => {
+  const show = (next: string, at = next.length) => {
     typed.current = next;
     setText(next);
     setCommandError(null);
     caret.move(at);
     recall.reset();
-    onDraft(next);
+  };
+  // what the owner does to the box is kept as the draft, except while it holds an edited message
+  const change = (next: string, at = next.length) => {
+    show(next, at);
+    if (held.current === null) onDraft(next);
+  };
+  /** Puts the set-aside draft back, followed by anything typed since the edit was sent. */
+  const unhold = () => {
+    const draft = held.current;
+    if (draft === null) return;
+    held.current = null;
+    const since = draft.sent ? typed.current : '';
+    if (draft.sent) mentions.merge(draft.mentions);
+    else mentions.restore(draft.mentions);
+    const next = withReturned(draft.text, { text: since });
+    if (since === '') show(next);
+    else change(next);
   };
   const pickCommand = (option: SlashOption) => {
     const { trigger } = commands;
@@ -136,16 +164,27 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
     change(next, 1);
   };
   useEffect(() => {
-    if (editing === null) return;
+    if (editing === null) {
+      unhold();
+      return;
+    }
+    held.current = { ...(held.current ?? { text: typed.current, mentions: mentions.picked }), sent: false };
     // caret 0 so a message ending in `@M36` doesn't reopen the picker unprompted
     change(editing.text, 0);
     mentions.restore(editing.mentions);
-    // only a new Edit puts its message in the box
+    // only a new Edit (or its end) swaps what is in the box
   }, [editing]);
   useEffect(() => {
     if (rewound === null) return;
-    change(withReturned(typed.current, rewound));
-    mentions.merge(rewound.mentions ?? []);
+    const aside = held.current;
+    if (aside === null) {
+      change(withReturned(typed.current, rewound));
+      mentions.merge(rewound.mentions ?? []);
+      return;
+    }
+    // returned text belongs to the draft, not the message being edited
+    held.current = { ...aside, text: withReturned(aside.text, rewound), mentions: mergeMentions(aside.mentions, rewound.mentions ?? []) };
+    onDraft(held.current.text);
     // only a new object puts its text in the box
   }, [rewound]);
   const files = useFilePicker(attachments.add);
@@ -167,7 +206,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
     if (restored !== typed.current) {
       typed.current = restored;
       setText(restored);
-      onDraft(restored);
+      if (held.current === null) onDraft(restored);
     }
     mentions.merge(unsentMentions);
   };
@@ -203,6 +242,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
     const chipIds = snapshotChips.map((chip) => chip.id);
     const takenFiles = attachments.take();
     if (chipIds.length > 0) setHiddenChipIds((now) => addIds(now, chipIds));
+    if (held.current !== null) held.current.sent = true;
     clearDraft();
     const outgoing = snapshotChips.length > 0 ? [message, formatDrafts(snapshotChips)].filter((part) => part !== '').join('\n\n') : message;
     onSend(outgoing, snapshotPaths, steer, mentionsIn(message, snapshotMentions)).then(
@@ -218,6 +258,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
         finishSend();
         if (chipIds.length > 0) setHiddenChipIds((now) => removeIds(now, chipIds));
         if (sendChat.stayed()) {
+          if (held.current !== null) held.current.sent = false;
           attachments.restore(takenFiles);
           restoreDraft(snapshotText, snapshotMentions);
           return;
@@ -230,7 +271,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
     if (!canSend || sendingRef.current) return;
     const snapshotText = text;
     const message = snapshotText.trim();
-    const command = slash === undefined || hasChips ? null : readSlash(message, running);
+    const command = commandSource === undefined || hasChips ? null : readSlash(message, running);
     if (command !== null && !command.ok) {
       setCommandError(command.error);
       return;
@@ -252,16 +293,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
           drop.highlight,
         )}
       >
-        {editing !== null && (
-          <EditingBanner
-            files={editing.attachments.length}
-            onCancel={() => {
-              change('');
-              mentions.clear();
-              onCancelEdit?.();
-            }}
-          />
-        )}
+        <EditingBanner editing={editing} busy={sending} onCancel={() => onCancelEdit?.()} />
         <AttachmentChips attachments={attachments} className="w-full px-2 pt-3" />
         <DiffChipRow diff={{ ...diffChips, chips: visibleChips }} />
         <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
@@ -290,14 +322,14 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
           </div>
         </MentionPicker>
         {files.element}
-        <IconButton icon="paperclip" label="Attach files" size="md" onClick={files.open} />
+        <IconButton icon="paperclip" label="Attach files" size="md" disabled={!attachments.ready} onClick={files.open} />
         <div className="@container/composer flex min-w-0 flex-1 justify-end [&>button]:rounded-full [&>button]:border-raised-edge [&>button]:bg-edge [&>button:hover]:bg-foreground/12">{picker}</div>
         <div className="flex shrink-0 items-center gap-1">
           {meter}
           <SendControls touch={touch} running={running} hasMessage={hasMessage || sending} canSend={canSend} onSubmit={submit} onStop={onStop} />
         </div>
       </div>
-      <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
+      <ComposerFooter error={commandError} text={text} commands={commandSource !== undefined} running={running} provider={provider} canSteer={canSteer} />
     </div>
   );
 }
@@ -354,6 +386,19 @@ function clearSentChips(diffChips: DiffChips, chipIds: readonly string[], curren
 
 function mentionKey(mention: Mention): string {
   return `${mention.kind}:${mention.kind === 'milestone' ? mention.milestoneId : mention.sliceId}`;
+}
+
+/** `saved` mentions ahead of `now`'s, each item named once. */
+function mergeMentions(now: readonly Mention[], saved: readonly Mention[]): readonly Mention[] {
+  const seen = new Set(now.map(mentionKey));
+  return [...saved.filter((mention) => !seen.has(mentionKey(mention))), ...now];
+}
+
+/** The unsent draft while the last message is edited. */
+interface HeldDraft {
+  text: string;
+  mentions: readonly Mention[];
+  sent: boolean;
 }
 
 /** The handed-over diff comments as removable `file:L84–85` chips, the comment on hover. */
@@ -481,10 +526,7 @@ function useMentions(text: string, source: MentionSource | undefined, caret: Car
     restore: setPicked,
     merge: (saved: readonly Mention[]) => {
       if (saved.length === 0) return;
-      setPicked((now) => {
-        const seen = new Set(now.map(mentionKey));
-        return [...saved.filter((mention) => !seen.has(mentionKey(mention))), ...now];
-      });
+      setPicked((now) => mergeMentions(now, saved));
     },
     clear: () => setPicked([]),
     onKey: (event: KeyboardEvent, change: (text: string, caret: number) => void) => picker.onKey(event, (mention) => pick(mention, change), dismiss),
@@ -527,14 +569,16 @@ function ComposerHint({ running, provider = 'Lead', canSteer, commands }: { read
 }
 
 /** Above the box while the last message is edited: what Send will do, and Cancel to leave the message as it was. */
-function EditingBanner({ files, onCancel }: { readonly files: number; readonly onCancel: () => void }) {
+function EditingBanner({ editing, busy, onCancel }: { readonly editing: EditingMessage | null; readonly busy: boolean; readonly onCancel: () => void }) {
+  if (editing === null) return null;
+  const files = editing.attachments.length;
   return (
     <div role="status" className="caption flex w-full items-center gap-2 border-b border-border px-3.5 py-1.5 text-muted-foreground">
       <Icon name="pen-line" size={12} />
       <span className="min-w-0 flex-1 truncate">
         Editing last message{files > 0 && ` · keeps ${files} ${files === 1 ? 'file' : 'files'}`}
       </span>
-      <Button size="sm" variant="ghost" onClick={onCancel}>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>
         Cancel
       </Button>
     </div>
@@ -618,23 +662,20 @@ const NO_MESSAGES: readonly string[] = [];
  * empties the box (its draft is already being saved) and calls `onLeave`, except when a new chat opens on the message
  * being sent (`openedBySend`): that keeps the box until the send clears it, and puts no draft back.
  */
-function useKeptDraft(chat: SessionId | null, savedDraft: string | null, sending: boolean, openedBySend: SessionId | null | undefined, setText: (change: (now: string) => string) => void, onLeave: () => void) {
+function useKeptDraft(chat: SessionId | null, savedDraft: string | null, sending: boolean, openedBySend: SessionId | null | undefined, putSaved: (saved: string) => void, onLeave: () => void) {
   const shown = useRef<{ chat: SessionId | null; restored: boolean }>({ chat, restored: false });
   useEffect(() => {
     if (shown.current.chat === chat) return;
     const keepsBox = shown.current.chat === null && sending && chat !== null && chat === openedBySend;
-    if (!keepsBox) {
-      setText(() => '');
-      onLeave();
-    }
+    if (!keepsBox) onLeave();
     shown.current = { chat, restored: keepsBox };
     // only the chat changing empties the box; the rest is read as it is then
   }, [chat]);
   useEffect(() => {
     if (shown.current.restored || savedDraft === null) return;
     shown.current.restored = true;
-    setText((now) => (now === '' ? savedDraft : now));
-  }, [chat, savedDraft, setText]);
+    putSaved(savedDraft);
+  }, [chat, savedDraft]);
 }
 
 /**

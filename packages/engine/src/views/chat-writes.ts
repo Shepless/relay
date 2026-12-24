@@ -371,8 +371,8 @@ export class ChatWrites {
     this.conn.changed('turns', turnId);
     this.append(sessionId, stored, false);
     const { id } = this.conn.prepare(SUPERSEDE).get(kind === 'retried' ? 'retry' : 'owner', turnId, sessionId) as { id: number };
+    // an edit is not typed in the draft, so the unsent draft stays
     if (kind === 'retried') this.conn.prepare(HIDE_MESSAGES).run(id);
-    else this.conn.prepare(CLEAR_DRAFT).run(sessionId);
     return { turnId: Number(id) };
   }
 

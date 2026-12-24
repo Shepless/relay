@@ -1452,7 +1452,7 @@ test('a new unsent chat keeps its selection and attached files across navigation
   expect(document.querySelector('[aria-label="Remove draft.png"]')).toBeNull();
 });
 
-test('attachments stay isolated per chat across switches and files picked before the chat list resolves migrate into the first resolved chat', async ({ onTestFinished }) => {
+test('attachments stay isolated per chat across switches and none can be attached before the chat list resolves', async ({ onTestFinished }) => {
   const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
   let seq = 0;
   vi.stubGlobal('fetch', (url: string) =>
@@ -1461,15 +1461,16 @@ test('attachments stay isolated per chat across switches and files picked before
   const screen = renderLeadChat();
   onTestFinished(() => { act(() => screen.root.unmount()); });
 
-  // attach while chats view has not resolved yet (scope key is null)
-  await pickFiles([new File(['p'], 'pending.md')]);
-  expect(document.querySelector('[aria-label="Remove pending.md"]')).not.toBeNull();
+  // no chat to belong to until the chats view resolves
+  expect(document.querySelector<HTMLButtonElement>('[aria-label="Attach files"]')!.disabled).toBe(true);
+  await pickFiles([new File(['e'], 'early.md')]);
 
   const otherSummary = { sessionId: FRESH, title: 'Other chat', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0 };
   screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [summary('idle'), otherSummary], folders: [], more: false } } });
   await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
 
-  // migrated into the first resolved chat (CHAT)
+  expect(document.querySelector('[aria-label="Remove early.md"]')).toBeNull();
+  await pickFiles([new File(['p'], 'pending.md')]);
   expect(document.querySelector('[aria-label="Remove pending.md"]')).not.toBeNull();
 
   // switch to FRESH: CHAT's file does not leak

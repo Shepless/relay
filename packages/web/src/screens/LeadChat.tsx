@@ -74,8 +74,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     setError(null);
     const withFiles = attachments.length > 0 ? { attachments: [...attachments] } : {};
     const withMentions = mentions.length > 0 ? { mentions: [...mentions] } : {};
-    // sending clears the chat's draft on the server, so one still waiting to be saved is dropped first
-    draft.drop();
+    // sending clears the chat's draft on the server, so one still waiting to be saved is dropped first; an edit leaves it
+    if (editing.shown === null) draft.drop();
     try {
       const sessionId = await sessionFor();
       const edit = editing.shown;

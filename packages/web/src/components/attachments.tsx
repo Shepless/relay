@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import { cn } from '../ui/cn';
 import { fileKindOf, type FileKind } from './FileViewerModal';
 import { IconButton } from './relay/Button';
@@ -40,7 +40,6 @@ export class AttachmentStore {
   private readonly entries = new Map<string, readonly Attachment[]>();
   private readonly listeners = new Set<() => void>();
   private readonly detached = new Set<Attachment>();
-  private pending: readonly Attachment[] = EMPTY;
   private nextKey = 1;
 
   allocateKey(): number {
@@ -54,31 +53,18 @@ export class AttachmentStore {
     };
   };
 
+  /** A null key (no chat yet) holds nothing: every file belongs to the chat it was picked in. */
   get(key: string | null): readonly Attachment[] {
-    return key === null ? this.pending : (this.entries.get(key) ?? EMPTY);
+    return key === null ? EMPTY : (this.entries.get(key) ?? EMPTY);
   }
 
-  add(key: string | null, file: Attachment): void {
+  add(key: string, file: Attachment): void {
     this.set(key, [...this.get(key), file]);
-    this.emit();
-  }
-
-  /** Moves any files picked while the scope key was still null into the first resolved `key`. */
-  migratePending(key: string): void {
-    if (this.pending.length === 0) return;
-    this.entries.set(key, [...(this.entries.get(key) ?? EMPTY), ...this.pending]);
-    this.pending = EMPTY;
     this.emit();
   }
 
   /** Updates one attachment wherever it currently lives, ignoring ones already removed or cleared. */
   update(attachmentKey: number, patch: Partial<Attachment>): void {
-    const nextPending = patchList(this.pending, attachmentKey, patch);
-    if (nextPending !== null) {
-      this.pending = nextPending;
-      this.emit();
-      return;
-    }
     for (const [scopeKey, list] of this.entries) {
       const next = patchList(list, attachmentKey, patch);
       if (next !== null) {
@@ -130,8 +116,6 @@ export class AttachmentStore {
 
   /** Revokes and drops every tracked attachment (used when an unscoped composer unmounts). */
   disposeAll(): void {
-    revoke(this.pending);
-    this.pending = EMPTY;
     for (const list of this.entries.values()) revoke(list);
     this.entries.clear();
     revoke([...this.detached]);
@@ -139,8 +123,8 @@ export class AttachmentStore {
   }
 
   private set(key: string | null, files: readonly Attachment[]): void {
-    if (key === null) this.pending = files;
-    else if (files.length === 0) this.entries.delete(key);
+    if (key === null) return;
+    if (files.length === 0) this.entries.delete(key);
     else this.entries.set(key, files);
   }
 
@@ -149,7 +133,7 @@ export class AttachmentStore {
   }
 }
 
-/** Ties `useAttachments` to a persistent `AttachmentStore` under `key` (`null` until the scope resolves). */
+/** Ties `useAttachments` to a persistent `AttachmentStore` under `key` (`null` until the chat is known). */
 export interface AttachmentScope {
   readonly store: AttachmentStore;
   readonly key: string | null;
@@ -170,14 +154,12 @@ export function useAttachments(upload: Upload, scope?: AttachmentScope) {
   activeKey.current = scopeKey;
   const getSnapshot = useCallback(() => store.get(scopeKey), [store, scopeKey]);
   const files = useSyncExternalStore(store.subscribe, getSnapshot);
-  useLayoutEffect(() => {
-    if (scoped && scopeKey !== null) store.migratePending(scopeKey);
-  }, [scoped, store, scopeKey]);
   useEffect(() => () => {
     if (!scoped) store.disposeAll();
   }, [scoped, store]);
   const add = (picked: Iterable<File>) => {
     const target = activeKey.current;
+    if (target === null) return;
     for (const file of picked) {
       const key = store.allocateKey();
       const typed = fileKindOf(file.type);
@@ -195,6 +177,8 @@ export function useAttachments(upload: Upload, scope?: AttachmentScope) {
     files,
     paths,
     uploading: files.some(isUploading),
+    /** False until the chat is known: files picked before then would belong to no chat, so none are taken. */
+    ready: scopeKey !== null,
     add,
     remove: (key: number) => store.remove(activeKey.current, key),
     clear: () => store.clear(activeKey.current),

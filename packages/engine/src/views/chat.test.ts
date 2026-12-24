@@ -455,13 +455,13 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   expect(said).toEqual(['First', 'Plan it']);
   await expect(rpc(engine, 'chat.edit', { sessionId, turnId: 2, text: 'Again', attachments: [] })).rejects.toThrow('Only the latest');
 
-  // Edit runs the new text as a visible message; the retried turn stays, marked edited, and the unsent draft goes.
+  // Edit runs the new text as a visible message; the retried turn stays, marked edited, and the unsent draft stays.
   conn.prepare("UPDATE sessions SET draft_text = 'half-typed', external_thread_id = 'live-thread' WHERE id = ?").run(sessionId);
   const edited = await rpc(engine, 'chat.edit', { sessionId, turnId: retried.turnId, text: 'Plan it better', attachments: [] });
   expect(turn(retried.turnId)).toMatchObject({ replaced: 'edited' });
   expect(turn(edited.turnId)).toEqual({ source: 'owner', state: 'queued', replaced: null, supersedes: retried.turnId, messages: '[{"text":"Plan it better","hidden":0}]' });
   expect(conn.prepare('SELECT draft_text AS draft, (SELECT count(*) FROM turns WHERE session_id = s.id) AS turns FROM sessions AS s WHERE id = ?').get(sessionId))
-    .toEqual({ draft: '', turns: 4 });
+    .toEqual({ draft: 'half-typed', turns: 4 });
   // A live runner thread would append the edit after the old reply, so the edit starts a fresh one.
   expect(conn.prepare('SELECT external_thread_id AS thread FROM sessions WHERE id = ?').get(sessionId)).toEqual({ thread: null });
 
