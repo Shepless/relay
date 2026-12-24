@@ -178,6 +178,39 @@ test('a call the server makes itself is rejected and released when it cannot be 
   }
 });
 
+test('a tab’s call that cannot be sent is answered with an error and released', async () => {
+  const { holds, link, sent, tab, engine, settle } = host();
+  const a = tab();
+  link.up = false;
+  a.say({ type: 'rpc.call', callId: 7, projectId: 'p-a', call: { name: 'roadmap.get', input: {} } });
+  await settle();
+
+  const error = { code: 'failed', message: 'roadmap.get could not be sent to the project engine' };
+  expect(a.got).toEqual([{ type: 'rpc.error', callId: 7, error }]);
+  expect(holds.held).toBe(0);
+  // nothing is left pending: a late answer under the server's call id reaches nobody
+  const relayed = sent[0]?.[1] as Extract<ServerToEngine, { type: 'rpc.call' }>;
+  engine('p-a', { type: 'rpc.error', callId: relayed.callId, error: { code: 'notFound', message: 'late' } });
+  expect(a.got).toHaveLength(1);
+});
+
+test('a subscription that cannot be sent to the engine ends with sub.error and leaves nothing behind', async () => {
+  const { mux, holds, link, sent, tab, engine, settle } = host();
+  const a = tab();
+  link.up = false;
+  a.say({ type: 'stream.sub', subId: 'chat', stream: { name: 'chat', projectId: 'p-a', sessionId: SESSION } });
+  await settle();
+
+  const error = { code: 'failed', message: 'stream.sub could not be sent to the project engine' };
+  expect(a.got).toEqual([{ type: 'sub.error', subId: 'chat', error }]);
+  expect(holds.held).toBe(0);
+  engine('p-a', chatDelta((sent[0]?.[1] as { subId: string }).subId, 1));
+  mux.engineStopped('p-a');
+  a.close();
+  expect(a.got).toHaveLength(1);
+  expect(sent).toHaveLength(1);
+});
+
 test('when an engine stops, its pending call is answered, its subscription ended, its holds released, and /all re-read', async () => {
   const { mux, sent, holds, projects, tab, engine, settle } = host();
   const a = tab();

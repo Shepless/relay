@@ -230,7 +230,10 @@ export class Multiplexer {
     this.pending.set(engineCallId, { conn, projectId, release, reply: (message) => this.send(conn, { ...message, callId }) });
     conn.calls.add(engineCallId);
     this.owedBy(projectId).calls.add(engineCallId);
-    this.options.engines.send(projectId, { type: 'rpc.call', callId: engineCallId, call });
+    const failure = this.sendFailure(projectId, { type: 'rpc.call', callId: engineCallId, call }, call.name);
+    if (failure === undefined) return;
+    this.settle(engineCallId)?.release();
+    this.send(conn, { type: 'rpc.error', callId, error: { code: 'failed', message: failure } });
   }
 
   /**
@@ -258,13 +261,19 @@ export class Multiplexer {
         },
       });
       this.owedBy(projectId).calls.add(engineCallId);
-      const unsent = `${name} could not be sent to the project engine`;
-      try {
-        if (!this.options.engines.send(projectId, { type: 'rpc.call', callId: engineCallId, call: { name, input } as RpcCall })) fail(unsent);
-      } catch (error) {
-        fail(`${unsent}: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      const failure = this.sendFailure(projectId, { type: 'rpc.call', callId: engineCallId, call: { name, input } as RpcCall }, name);
+      if (failure !== undefined) fail(failure);
     });
+  }
+
+  /** Hands a message to the project's engine; why it could not be, when its channel refuses it or throws. */
+  private sendFailure(projectId: string, message: ServerToEngine, what: string): string | undefined {
+    const unsent = `${what} could not be sent to the project engine`;
+    try {
+      return this.options.engines.send(projectId, message) ? undefined : unsent;
+    } catch (error) {
+      return `${unsent}: ${error instanceof Error ? error.message : String(error)}`;
+    }
   }
 
   /** Answers a call the server serves itself; the handler is the one held for `name`, so its output is that procedure's. */
@@ -367,7 +376,11 @@ export class Multiplexer {
         if (conn.subs.get(subId) !== sub) return release();
         sub.release = release;
         this.owedBy(projectId).subs.add(engineSubId);
-        this.options.engines.send(projectId, { ...message, subId: engineSubId });
+        const failure = this.sendFailure(projectId, { ...message, subId: engineSubId }, message.type);
+        if (failure === undefined) return;
+        this.forget(conn, subId);
+        release();
+        this.send(conn, { type: 'sub.error', subId, error: { code: 'failed', message: failure } });
       },
       (error: unknown) => {
         if (conn.subs.get(subId) !== sub) return;
