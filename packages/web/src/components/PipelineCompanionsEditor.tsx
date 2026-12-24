@@ -54,9 +54,16 @@ const withTagMode = (companion: CompanionImage, tagMode: CompanionImage['tagMode
 
 const withAlsoLatest = (companion: CompanionImage, alsoLatest: boolean): CompanionImage => (alsoLatest ? omit(companion, 'alsoLatest') : { ...companion, alsoLatest: false });
 
-/** Watch paths only mean something on change. */
+/** The engine reads watch paths as change detection for on change and if missing alike; the other policies ignore them. */
+const watches = (policy: Policy): policy is keyof typeof WATCH_HINT => policy === 'on_change' || policy === 'if_missing';
+
+const WATCH_HINT = {
+  on_change: 'Comma-separated folders or globs; it ships when one changed since the last release.',
+  if_missing: 'Optional comma-separated folders or globs; it also ships when one changed since the last release. Blank watches its Dockerfile and the files it copies.',
+} as const;
+
 const withPolicy = (companion: CompanionImage, publishPolicy: Policy): CompanionImage =>
-  ({ ...(publishPolicy === 'on_change' ? companion : omit(companion, 'watchPaths')), publishPolicy });
+  ({ ...(watches(publishPolicy) ? companion : omit(companion, 'watchPaths')), publishPolicy });
 
 const parseList = (text: string): string[] => text.split(/[,\n]/).map((each) => each.trim()).filter((each) => each !== '');
 
@@ -114,8 +121,8 @@ function PolicyFields({ companion, n, onChange }: RowProps) {
       <Field label="Publish">
         <Select aria-label={`Companion ${n} publish policy`} value={companion.publishPolicy} options={POLICIES} onValueChange={(policy) => onChange(withPolicy(companion, POLICIES.find((each) => each.value === policy)?.value ?? 'always'))} />
       </Field>
-      {companion.publishPolicy === 'on_change' && (
-        <Field label="Watch paths" hint="Comma-separated folders or globs; it ships when one changed since the last release.">
+      {watches(companion.publishPolicy) && (
+        <Field label="Watch paths" hint={WATCH_HINT[companion.publishPolicy]}>
           <ListInput aria-label={`Companion ${n} Watch paths`} placeholder="updater/**, shared/" value={companion.watchPaths ?? []} onChange={(list) => onChange(withList(companion, 'watchPaths', list))} />
         </Field>
       )}
