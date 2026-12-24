@@ -144,8 +144,13 @@ test('a release runs on the main checkout and publishes exactly once, after its 
 
 test('a release needs an enabled notes step before its gate and its publish', () => {
   const [notes, verify, gate, publish] = release.steps as WorkflowStep[];
-  const missing = ['a release workflow needs an enabled release_notes agent step before the release-gate and publish steps'];
-  for (const steps of [[verify!, gate!, publish!], [{ ...notes!, enabled: false }, gate!, publish!], [gate!, publish!, notes!], [gate!, notes!, publish!]]) {
+  const missing = ['a release workflow needs an enabled release_notes agent step before the release-gate and publish steps, and no agent step after them'];
+  const late = { ...notes!, step_name: 'late_notes' };
+  for (const steps of [
+    [verify!, gate!, publish!], [{ ...notes!, enabled: false }, gate!, publish!], [gate!, publish!, notes!], [gate!, notes!, publish!],
+    // an earlier notes step does not excuse a later one
+    [notes!, gate!, late, publish!], [notes!, gate!, publish!, late],
+  ]) {
     expect(workflowProblems({ ...release, steps })).toEqual(missing);
   }
 });

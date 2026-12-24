@@ -22,10 +22,17 @@ const chartShape = object({ type: oneOf(CHART_TYPES), title: string(1), unit: op
 });
 export type ChartSpec = Infer<typeof chartShape>;
 
+/** A donut draws one series only; every other type takes up to one per series colour. */
+function seriesCountIssue({ type, series }: ChartSpec): string | null {
+  if (series.length === 0 || series.length > MAX_SERIES) return `expected 1 to ${MAX_SERIES} series`;
+  return type === 'donut' && series.length > 1 ? 'expected exactly 1 series in a donut chart' : null;
+}
+
 /** What the shape alone cannot say: how many labels and series, matching lengths, and signs. Null when it is sound. */
 function crossFieldIssue(spec: ChartSpec, at: string): { readonly path: string; readonly message: string } | null {
   if (spec.x.length === 0) return { path: `${at}.x`, message: 'expected at least 1 label' };
-  if (spec.series.length === 0 || spec.series.length > MAX_SERIES) return { path: `${at}.series`, message: `expected 1 to ${MAX_SERIES} series` };
+  const seriesIssue = seriesCountIssue(spec);
+  if (seriesIssue !== null) return { path: `${at}.series`, message: seriesIssue };
   for (const key of STAT_COLUMNS) {
     const column = spec[key];
     if (column === undefined) continue;

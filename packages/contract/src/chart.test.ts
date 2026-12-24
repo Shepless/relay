@@ -5,9 +5,9 @@ const valid: ChartSpec = { type: 'bar', title: 'Slices merged', x: ['Mon', 'Tue'
 const spec = (overrides: Record<string, unknown> = {}) => ({ ...valid, ...overrides });
 const eightSeries = Array.from({ length: 8 }, (_, index) => ({ name: `s${index + 1}`, values: [1, 2] }));
 
-test('every chart type accepts a well-formed spec, with an optional unit and up to 8 series', () => {
+test('every chart type accepts a well-formed spec, with an optional unit and up to 8 series (a donut only 1)', () => {
   for (const type of CHART_TYPES) {
-    const raw = JSON.stringify(spec({ type, unit: 'slices', series: eightSeries }));
+    const raw = JSON.stringify(spec({ type, unit: 'slices', series: type === 'donut' ? valid.series : eightSeries }));
     expect(parseChartSpec(raw), type).toEqual({ ok: true, spec: JSON.parse(raw) });
   }
   expect(parseChartSpec(JSON.stringify(spec({ type: 'line', series: [{ name: 'Delta', values: [-2, 4.5] }] }))).ok).toBe(true);
@@ -26,6 +26,7 @@ test('a spec that breaks the contract is refused with the field and the reason',
     [spec({ series: [{ name: 'Merged', values: [1, '2'] }] }), '$.series[0].values[1]: expected finite number'],
     [spec({ type: 'donut', series: [{ name: 'Share', values: [1, -1] }] }), '$.series[0].values: expected no negative values in a donut chart'],
     [spec({ type: 'stacked-bar', series: [{ name: 'Share', values: [-1, 1] }] }), 'expected no negative values in a stacked-bar chart'],
+    [spec({ type: 'donut', series: eightSeries.slice(0, 2) }), '$.series: expected exactly 1 series in a donut chart'],
     [spec({ colour: 'red' }), '$.colour: unknown key'],
   ];
   for (const [input, reason] of cases) {

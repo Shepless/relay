@@ -414,12 +414,13 @@ function releaseOrderProblems(steps: readonly WorkflowStep[]): WorkflowProblem[]
   const problems: WorkflowProblem[] = [];
   const publishes = steps.flatMap((step, index) => (step.enabled && step.step_type === 'command' && isAdapter(step, 'release-publish') ? [index] : []));
   const publishAt = publishes[0];
-  // The agent step is what writes the notes and names the version, which the publish cannot do without.
-  const notesAt = steps.findIndex((step) => step.enabled && step.step_type === 'agent');
+  // An agent step is what writes the notes and names the version, which the publish cannot do without.
+  const agents = steps.flatMap((step, index) => (step.enabled && step.step_type === 'agent' ? [index] : []));
   const gateAt = steps.findIndex((step) => step.enabled && step.step_type === 'gate' && isAdapter(step, 'release-gate'));
-  // The owner approves the release with its notes and version in front of them, so the notes come before the gate too.
-  if (notesAt === -1 || (publishAt !== undefined && notesAt > publishAt) || (gateAt !== -1 && notesAt > gateAt)) {
-    problems.push(problem('release_notes_step', 'a release workflow needs an enabled release_notes agent step before the release-gate and publish steps'));
+  // The owner approves the notes and version at the gate, so no agent step may run (and rewrite them) after it or the publish.
+  const approvedAt = Math.min(publishAt ?? steps.length, gateAt === -1 ? steps.length : gateAt);
+  if (agents.length === 0 || agents.some((index) => index > approvedAt)) {
+    problems.push(problem('release_notes_step', 'a release workflow needs an enabled release_notes agent step before the release-gate and publish steps, and no agent step after them'));
   }
   if (publishes.length !== 1 || publishAt === undefined) return [...problems, problem('release_publish_count', 'a release workflow needs exactly one enabled release-publish command step')];
   if (gateAt === -1 || gateAt > publishAt) problems.push(problem('release_gate_order', 'an enabled release-gate step must come before the publish step'));

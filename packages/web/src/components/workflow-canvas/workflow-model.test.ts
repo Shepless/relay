@@ -122,7 +122,9 @@ test('the Release gate fix enables or moves the workflow\'s own gate before the 
 test('a notes step behind the Release gate is moved before it, and a gate ahead of the notes is moved behind them', () => {
   const release = DEFAULT_WORKFLOW_TEMPLATES.release;
   const [notes, , gate, publish] = release.steps as WorkflowStep[];
+  const late = { ...notes!, step_name: 'late_notes' };
   const cases: readonly [WorkflowStep[], string, string, string[]][] = [
+    [[notes!, gate!, late, publish!], 'release_notes_step', 'Move Late notes before Release gate', ['release_notes', 'late_notes', 'release_gate', 'publish']],
     [[gate!, notes!, publish!], 'release_notes_step', 'Move Release notes before Release gate', ['release_notes', 'release_gate', 'publish']],
     [[{ ...gate!, enabled: false }, notes!, publish!], 'release_gate_order', 'Move Release gate before Publish', ['release_notes', 'release_gate', 'publish']],
   ];

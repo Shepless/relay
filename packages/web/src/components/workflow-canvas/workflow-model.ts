@@ -221,14 +221,19 @@ function uniqueName(base: string, steps: readonly WorkflowStep[]): string {
   return name;
 }
 
-/** Where a one-click add lands: before a trailing Merge or Publish, else at the end. */
-const defaultInsertAt = (steps: readonly WorkflowStep[]): number => {
+/**
+ * Where a one-click add lands: before a trailing Merge or Publish, else at the end; an agent step also before the
+ * Release gate, which no agent step may follow.
+ */
+const defaultInsertAt = (steps: readonly WorkflowStep[], id: PaletteId): number => {
+  const barrier = PALETTE[id].step_type === 'agent' ? steps.findIndex((step) => isReleaseGate(step) || isPublish(step)) : -1;
+  if (barrier !== -1) return barrier;
   const last = steps.at(-1);
   return last !== undefined && (last.step_type === 'merge' || isPublish(last)) ? steps.length - 1 : steps.length;
 };
 
 /** `workflow` with a new `id` step at `at` (else where a one-click add lands), named uniquely. */
-export function insertWorkflowStep(workflow: WorkflowDefinition, id: PaletteId, at = defaultInsertAt(workflow.steps)): WorkflowDefinition {
+export function insertWorkflowStep(workflow: WorkflowDefinition, id: PaletteId, at = defaultInsertAt(workflow.steps, id)): WorkflowDefinition {
   const template = PALETTE[id];
   const step = { ...template, step_name: uniqueName(template.step_name, workflow.steps) };
   return { ...workflow, steps: [...workflow.steps.slice(0, at), step, ...workflow.steps.slice(at)] };
@@ -337,7 +342,7 @@ const POLICY_TITLE: Readonly<Record<FailurePolicy, string>> = { repair_then_repl
 const addTitle = (id: PaletteId): string => (PALETTE_TITLE[id].endsWith(' step') ? PALETTE_TITLE[id] : `${PALETTE_TITLE[id]} step`);
 
 /** Enable the first disabled step that passes `test`, else add `id` at `at` (else where a one-click add lands). */
-function enableOrAdd(workflow: WorkflowDefinition, test: (step: WorkflowStep) => boolean, id: PaletteId, at = defaultInsertAt(workflow.steps)): QuickFix {
+function enableOrAdd(workflow: WorkflowDefinition, test: (step: WorkflowStep) => boolean, id: PaletteId, at = defaultInsertAt(workflow.steps, id)): QuickFix {
   const off = workflow.steps.find((step) => !step.enabled && test(step));
   if (off !== undefined) return { label: `Enable ${stepTitle(off.step_name)}`, edit: { type: 'enable', step: off.step_name } };
   return { label: `+ Add ${addTitle(id)}`, edit: { type: 'add', id, at } };
@@ -362,12 +367,13 @@ function releaseGateFix(workflow: WorkflowDefinition): QuickFix {
 }
 
 /**
- * What puts an enabled notes (agent) step before the Release gate and Publish: the workflow's own enabled or moved
- * there, else a new one first.
+ * What puts the enabled notes (agent) steps before the Release gate and Publish: one running after them moved ahead,
+ * else the workflow's own enabled or moved there, else a new one first.
  */
 function releaseNotesFix(workflow: WorkflowDefinition): QuickFix {
   const target = workflow.steps.find((step) => step.enabled && (isReleaseGate(step) || isPublish(step)));
-  const notes = workflow.steps.find((step) => step.step_type === 'agent');
+  const late = target === undefined ? undefined : workflow.steps.slice(workflow.steps.indexOf(target) + 1).find((step) => step.enabled && step.step_type === 'agent');
+  const notes = late ?? workflow.steps.find((step) => step.step_type === 'agent');
   if (notes === undefined) return { label: `+ Add ${addTitle('agent')}`, edit: { type: 'add', id: 'agent', at: 0 } };
   if (target !== undefined && workflow.steps.indexOf(notes) > workflow.steps.indexOf(target)) {
     const to = isPublish(target) ? 'Publish' : stepTitle(target.step_name);
@@ -444,7 +450,7 @@ const WHOLE_NOTICES: { readonly [C in FixedWholeCode]: (workflow: WorkflowDefini
   thinking_release_gate: (workflow) => ({ text: 'Thinking workflows can’t use a Release gate.', fixes: removeFixes(workflow, isReleaseGate) }),
   release_review_step: (workflow) => ({ text: 'Release workflows can’t run a Review step.', fixes: removeFixes(workflow, ofType('review')) }),
   release_human_gate: (workflow) => ({ text: 'Release workflows use a Release gate, not a Human gate.', fixes: removeFixes(workflow, isOwnerGate) }),
-  release_notes_step: (workflow) => ({ text: 'An enabled release notes step must come before the Release gate and Publish.', fixes: [releaseNotesFix(workflow)] }),
+  release_notes_step: (workflow) => ({ text: 'An enabled release notes step must come before the Release gate and Publish, with no agent step after them.', fixes: [releaseNotesFix(workflow)] }),
   release_publish_count: (workflow) => {
     const published = workflow.steps.some((step) => step.enabled && isPublish(step));
     return { text: 'Release workflows need exactly one enabled Publish step.', fixes: published ? [] : [enableOrAdd(workflow, isPublish, 'publish', workflow.steps.length)] };
