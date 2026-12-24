@@ -74,13 +74,14 @@ export function KpiCell({ label, value, sub }: { readonly label: string; readonl
 /** Frameless editorial KPI grid (`2×2` on `<768px`, `4-col` on desktop) with subtle vertical edge dividers. */
 const EDITORIAL_GRID = 'grid shrink-0 grid-cols-2 gap-y-6 py-4 tabular-nums md:grid-cols-4 md:py-6';
 
-function EditorialKpi({ index, label, value, tail, sub, bar }: {
+export function EditorialKpi({ index, label, value, tail, sub, bar, className }: {
   readonly index: number;
   readonly label: string;
   readonly value: ReactNode;
   readonly tail?: ReactNode;
   readonly sub: ReactNode;
   readonly bar?: readonly BarSegment[];
+  readonly className?: string;
 }) {
   return (
     <div
@@ -88,6 +89,7 @@ function EditorialKpi({ index, label, value, tail, sub, bar }: {
         'flex min-w-0 flex-col justify-between px-4 first:pl-0 md:px-6 md:first:pl-0',
         index % 2 === 0 ? 'border-l-0 pl-0' : 'border-l border-edge',
         index >= 2 && 'md:border-l md:border-edge md:pl-6',
+        className,
       )}
     >
       <div>

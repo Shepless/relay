@@ -201,6 +201,35 @@ test('BreakdownSection fuses phases with Time/Cost switcher and CheckTelemetry c
   }
 });
 
+test('Parallelism & queue wait diagnoses the wait, never rounds a real wait away, and shows its empty state', async () => {
+  const screen = renderPage();
+  const figures = { avgConcurrency: 1.3, peakConcurrency: 4, singleSlicePct: 80, depWaitMs: 4_320 * MIN, readyWaitMs: 2 * MIN, slicesBuilt: 177 };
+  const answer = async (parallelism: object) => {
+    click(body('button[aria-label="Refresh"]')[0]);
+    await screen.answer('efficiency.report', reportOf({ timeSplit: { ...TIME, parallelism } }), screen.calls('efficiency.report').length - 1);
+    return section('Parallelism & queue wait');
+  };
+
+  await screen.answer('efficiency.report', reportOf());
+  expect(section('Parallelism & queue wait')).toBeUndefined();
+
+  const blocked = await answer(figures);
+  expect(blocked?.textContent).toContain('177 slices built');
+  expect(blocked?.textContent).toContain('more slots would not');
+  expect(blocked?.textContent).toContain('1.3×');
+  expect(blocked?.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(
+    'Queue wait: 99.9% blocked by dependencies, 0.1% waiting for a build or test slot',
+  );
+  expect(blocked?.querySelector('a')).toBeNull();
+
+  const slotBound = await answer({ ...figures, avgConcurrency: 2.8, depWaitMs: 65 * MIN, readyWaitMs: 35 * MIN });
+  expect(slotBound?.textContent).toContain('About 35% of the wait is for a free slot');
+  expect(slotBound?.querySelector('a')?.getAttribute('href')).toContain('settings=server.resources');
+
+  const idle = await answer({ ...figures, avgConcurrency: null, singleSlicePct: null, peakConcurrency: 0, slicesBuilt: 0 });
+  expect(idle?.textContent).toContain('No slices were built in this window.');
+});
+
 test('desktop Release efficiency drills into URL-backed 2-pane costliest-first slice rail and embedded waterfall without re-fetching report', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf());

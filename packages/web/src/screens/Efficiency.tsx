@@ -2,7 +2,7 @@ import { isId, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
-import { BreakdownSection } from '../components/efficiency/BreakdownSection';
+import { BreakdownSection, ParallelismSkeleton } from '../components/efficiency/BreakdownSection';
 import { CheckTelemetry } from '../components/efficiency/CheckTelemetry';
 import { KpiStrip, KpiStripSkeleton } from '../components/efficiency/KpiStrip';
 import { ModelFrontierSection } from '../components/efficiency/ModelFrontierSection';
@@ -310,12 +310,14 @@ function Loading() {
           </div>
         ))}
       </div>
+      <ParallelismSkeleton />
     </div>
   );
 }
 
 const isEmpty = (report: Report): boolean => {
   const { spend } = report;
+  const { parallelism, ...times } = report.timeSplit;
   return [
     report.rows.length,
     report.checkStats.length,
@@ -328,7 +330,8 @@ const isEmpty = (report: Report): boolean => {
     spend.uncostedTurns,
     spend.categories.length,
     spend.phases.length,
-    ...Object.values(report.timeSplit),
+    ...Object.values(times),
+    parallelism?.slicesBuilt ?? 0,
   ].every((value) => value === 0);
 };
 

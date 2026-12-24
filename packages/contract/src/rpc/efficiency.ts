@@ -188,6 +188,21 @@ const timeSplit = object({
   checkLeaseWaitMs: count,
   queueWaitMs: count,
   holdWaitMs: count,
+  /**
+   * How many slices built at once (active and not held), and why they queued: `depWaitMs + readyWaitMs` is
+   * `queueWaitMs`, the first while a prerequisite was still unmerged, the rest ready but not yet admitted. Absent when
+   * the history is too large or inconsistent to estimate from.
+   */
+  parallelism: optional(object({
+    /** Null, like `singleSlicePct`, when nothing built. */
+    avgConcurrency: nullable(number({ min: 0 })),
+    peakConcurrency: count,
+    /** 0..100: the share of build time with exactly one slice building. */
+    singleSlicePct: nullable(number({ min: 0, max: 100 })),
+    depWaitMs: count,
+    readyWaitMs: count,
+    slicesBuilt: count,
+  })),
 });
 
 /** `failureKind` is a free name, not today's kinds, so a retired kind in old rows still parses. */

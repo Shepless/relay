@@ -102,13 +102,79 @@ test('readTimeSplit() splits checks by phase, drops docs-scoped-check, and finds
     queueWaitMs: 1_050,
     // s1 held 1500 → 1800 (300) and again from 1900, still held at now (50). Every dispatch's `held_ms` is 0.
     holdWaitMs: 350,
+    // s2 built until it was queued at 1200, then s1 from 1400 → 1500 and 1800 → 1900: one at a time, 400 ms in all.
+    parallelism: { avgConcurrency: 1, peakConcurrency: 1, singleSlicePct: 100, depWaitMs: 0, readyWaitMs: 1_050, slicesBuilt: 2 },
   });
   // A wait still running stops at the window's end when that is earlier than now.
   expect(readTimeSplit(plainConnection(db), WINDOW, 9_999)).toMatchObject({ queueWaitMs: 300 + 800, holdWaitMs: 300 + 100 });
   expect(readTimeSplit(plainConnection(db), { since: 0, until: 1 }, 1)).toEqual({
     llmActiveMs: 0, llmWaitMs: 0, initialCheckMs: 0, mergeRetestMs: 0, baselineCheckMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0,
+    parallelism: { avgConcurrency: null, peakConcurrency: 0, singleSlicePct: null, depWaitMs: 0, readyWaitMs: 0, slicesBuilt: 0 },
   });
   db.close();
+});
+
+/** Slices `ids` of one milestone, all `planned`, with `events` as `[slice, kind, to_state, at]` in the order they happened. */
+function history(ids: readonly string[], events: readonly (readonly [string, string, string, number])[]): DatabaseSync {
+  const db = migratedProjectDb();
+  db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m', 'M', 1, 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, created_at, updated_at) VALUES ${ids.map((id, i) => `('${id}', 'm', '${id}', ${i}, 1, 1)`).join(', ')};
+    INSERT INTO pipeline_events (slice_id, kind, to_state, at) VALUES ${events.map(([s, kind, to, at]) => `('${s}', '${kind}', '${to}', ${at})`).join(', ')};`);
+  return db;
+}
+const set = (db: DatabaseSync, id: string, state: string): void => void db.prepare('UPDATE slices SET state = ? WHERE id = ?').run(state, id);
+const read = (db: DatabaseSync) => readTimeSplit(plainConnection(db), WINDOW, 9_999);
+
+test('readTimeSplit() splits queue waits at the last prerequisite and measures overlap, carry-in and ties', () => {
+  // \`a\` carries in from before the window and completes at 1400 as \`b\` starts (a tie, never two at once from it); \`c\`
+  // waits on \`a\` and on \`b\` (done at 1600), starts at 1700, is held 1800 → 1900 and is still building at the window's end.
+  const db = history(['a', 'b', 'c', 'still'], [
+    ['a', 'start', 'active', 500],
+    ['b', 'queued', 'queued', 1_000], ['c', 'queued', 'queued', 1_100],
+    ['a', 'complete', 'completed', 1_400], ['b', 'start', 'active', 1_400],
+    ['b', 'complete', 'completed', 1_600], ['c', 'start', 'active', 1_700],
+    ['c', 'hold', 'active', 1_800], ['c', 'carry_on', 'active', 1_900],
+  ]);
+  for (const id of ['a', 'b']) set(db, id, 'completed');
+  set(db, 'c', 'active');
+  set(db, 'still', 'active'); // admitted before any recorded event: builds the whole window
+  db.exec("INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('c', 'a'), ('c', 'b')");
+
+  const split = read(db);
+  expect(split.holdWaitMs).toBe(100);
+  expect(split.queueWaitMs).toBe(400 + 600);
+  // \`still\` + one other over 1000 → 1600, 1700 → 1800 and 1900 → 2000 (800 ms); alone over the other 200 ms.
+  expect(split.parallelism).toEqual({
+    avgConcurrency: 1.8, peakConcurrency: 2, singleSlicePct: 20, depWaitMs: 500, readyWaitMs: split.queueWaitMs - 500, slicesBuilt: 4,
+  });
+  db.close();
+});
+
+test('readTimeSplit() counts an unmet or later-met prerequisite as blocking the whole wait, over a requeue too', () => {
+  const db = history(['dep', 'a'], [
+    ['a', 'queued', 'queued', 1_100], ['a', 'unqueued', 'planned', 1_200], ['a', 'queued', 'queued', 1_500], ['a', 'start', 'active', 1_600],
+    ['dep', 'complete', 'completed', 5_000],
+  ]);
+  set(db, 'a', 'active');
+  set(db, 'dep', 'completed');
+  db.exec("INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('a', 'dep')");
+  expect(read(db).parallelism).toMatchObject({ depWaitMs: 200, readyWaitMs: 0, slicesBuilt: 1 });
+  db.close();
+});
+
+test('readTimeSplit() keeps the wait totals and drops the estimate when the history is inconsistent or too long', () => {
+  const inconsistent = history(['a'], [['a', 'queued', 'queued', 1_100], ['a', 'start', 'active', 1_300]]);
+  // The row says \`planned\`, yet its latest event left it building.
+  expect(read(inconsistent)).toMatchObject({ queueWaitMs: 200 });
+  expect(read(inconsistent)).not.toHaveProperty('parallelism');
+  inconsistent.close();
+
+  const long = history(['a'], [['a', 'queued', 'queued', 1_100]]);
+  long.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+    INSERT INTO pipeline_events (slice_id, kind, to_state, at) SELECT 'a', 'retry', 'queued', 1100 + (i > 1) * 100 FROM n;`);
+  expect(read(long)).toMatchObject({ queueWaitMs: 900 });
+  expect(read(long)).not.toHaveProperty('parallelism');
+  long.close();
 });
 
 test('readFailureVerdictStats() counts a retired failure kind as stored, and each verdict', () => {
@@ -198,7 +264,7 @@ function plansOf(db: DatabaseSync, read: Reader): string[] {
 
 const READERS: readonly { name: string; read: Reader; maxQueries: number; indexes: readonly string[] }[] = [
   { name: 'readSpendBreakdown', read: (conn) => readSpendBreakdown(conn, WINDOW), maxQueries: 2, indexes: ['step_dispatches_step_time', 'turns_chat_created', 'turns_dispatch'] },
-  { name: 'readTimeSplit', read: (conn) => readTimeSplit(conn, WINDOW, 5_000), maxQueries: 3, indexes: ['step_dispatches_step_time', 'check_runs_created', 'pipeline_events_at', 'pipeline_events_slice'] },
+  { name: 'readTimeSplit', read: (conn) => readTimeSplit(conn, WINDOW, 5_000), maxQueries: 3, indexes: ['step_dispatches_step_time', 'check_runs_created', 'pipeline_events_at', 'pipeline_events_slice', 'slices_active'] },
   { name: 'readFailureVerdictStats', read: (conn) => readFailureVerdictStats(conn, WINDOW), maxQueries: 2, indexes: ['step_dispatches_step_time'] },
   { name: 'readModelCacheStats', read: (conn) => readModelCacheStats(conn, WINDOW), maxQueries: 1, indexes: ['step_dispatches_step_time'] },
 ];

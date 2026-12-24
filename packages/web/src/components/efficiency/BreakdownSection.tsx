@@ -1,9 +1,12 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
+import { followLink, settingsOverlayHref, useLocation } from '../../layouts/nav';
+import { Skeleton } from '../relay/Extras';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { costText } from './CostSourceBadge';
-import { EditorialBarHeader, EditorialBarRow, hatchStyle, niceAxisMax, type BarSegment } from './EditorialBarRow';
+import { EditorialBar, EditorialBarHeader, EditorialBarRow, hatchStyle, niceAxisMax, type BarSegment } from './EditorialBarRow';
 import { clockSpan, DASH, dollars } from './format';
+import { EditorialKpi } from './KpiStrip';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Spend = Report['spend'];
@@ -187,6 +190,145 @@ function barLabelOf(item: FusedPhaseItem, measure: Measure): string {
   return parts.length > 0 ? parts.join(', ') : 'No time recorded';
 }
 
+type Parallelism = NonNullable<TimeSplit['parallelism']>;
+
+/** Below this share of queue wait spent ready, slices are held back by each other rather than by the slot limit. */
+const SLOT_BOUND_SHARE = 20;
+const KPI_LABELS = ['Average at once', 'Peak at once', 'Queue wait'] as const;
+const PARALLEL_GRID = 'grid grid-cols-2 gap-y-6 py-6 md:grid-cols-3';
+/** The third figure takes its own row on phones. */
+const kpiSpan = (index: number): string => (index === 2 ? 'col-span-2 md:col-span-1' : '');
+const SLOT_FILL = 'color-mix(in srgb, var(--foreground) 24%, transparent)';
+
+/**
+ * The two waits as percentages summing to 100. A wait that happened never reads as 0%, nor the other as 100%: near the
+ * ends the figure keeps one decimal, bounded to 0.1–99.9.
+ */
+function waitShares(depMs: number, readyMs: number): { readonly dep: number; readonly ready: number } {
+  const total = depMs + readyMs;
+  if (total <= 0) return { dep: 0, ready: 0 };
+  const exact = (100 * depMs) / total;
+  let dep = Math.round(exact);
+  if (depMs > 0 && readyMs > 0 && (exact < 1 || exact > 99)) dep = Math.min(99.9, Math.max(0.1, Math.round(exact * 10) / 10));
+  return { dep, ready: Math.round((100 - dep) * 10) / 10 };
+}
+
+function Diagnosis({ figures, readyShare }: { readonly figures: Parallelism; readonly readyShare: number }) {
+  const location = useLocation();
+  if (figures.depWaitMs + figures.readyWaitMs <= 0) return <>Slices never waited in the queue.</>;
+  if (readyShare < SLOT_BOUND_SHARE) {
+    return (
+      <>
+        Slices wait on each other, not on this host.{' '}
+        <strong className="font-medium text-foreground">Wider milestones would help; more slots would not.</strong>
+      </>
+    );
+  }
+  return (
+    <>
+      {(figures.avgConcurrency ?? 0) >= 2 ? 'Slices often build side by side.' : 'Slices are often ready before a slot is.'}{' '}
+      <strong className="font-medium text-foreground">{`About ${Math.round(readyShare)}% of the wait is for a free slot`}</strong>, which you can raise in{' '}
+      <a className="text-foreground underline underline-offset-4" href={settingsOverlayHref(location, 'server', 'resources')} onClick={followLink}>Resources</a>.
+    </>
+  );
+}
+
+function WaitSplit({ figures, shares }: { readonly figures: Parallelism; readonly shares: ReturnType<typeof waitShares> }) {
+  const both = figures.depWaitMs > 0 && figures.readyWaitMs > 0;
+  // A sliver stays wide enough to see beside the other segment.
+  const depWidth = both ? Math.min(98, Math.max(2, shares.dep)) : shares.dep;
+  const rows = [
+    { key: 'dep', title: 'Blocked by dependencies', note: 'Another slice had to merge first', ms: figures.depWaitMs, share: shares.dep, fill: undefined },
+    { key: 'ready', title: 'Waiting for a build or test slot', note: 'Ready to go, but every slot was taken', ms: figures.readyWaitMs, share: shares.ready, fill: SLOT_FILL },
+  ];
+  return (
+    <>
+      <EditorialBar
+        label={`Queue wait: ${shares.dep}% blocked by dependencies, ${shares.ready}% waiting for a build or test slot`}
+        segments={[{ pct: depWidth }, { pct: 100 - depWidth, color: SLOT_FILL }]}
+      />
+      <ul className="m-0 mt-2 list-none p-0">
+        {rows.map((row) => (
+          <li key={row.key} className="grid grid-cols-[auto_minmax(0,1fr)_auto_auto] items-center gap-x-3 border-b border-edge py-2.5">
+            <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={{ backgroundColor: row.fill ?? 'color-mix(in srgb, var(--foreground) 58%, transparent)' }} />
+            <span className="min-w-0">
+              <span className="block text-[13px] leading-[18px] font-medium text-foreground">{row.title}</span>
+              <span className="block text-xs leading-4 text-muted-foreground">{row.note}</span>
+            </span>
+            <span className="text-[13.5px] text-muted-foreground">{clockSpan(row.ms)}</span>
+            <strong className="min-w-12 text-right text-[13.5px] font-semibold text-foreground">{`${row.share}%`}</strong>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function ParallelismFigures({ figures }: { readonly figures: Parallelism }) {
+  const shares = waitShares(figures.depWaitMs, figures.readyWaitMs);
+  const solo = Math.round(figures.singleSlicePct ?? 0);
+  const queueMs = figures.depWaitMs + figures.readyWaitMs;
+  const kpis = [
+    {
+      value: `${(figures.avgConcurrency ?? 0).toFixed(1)}×`,
+      sub: <span><strong className="font-medium text-foreground">{solo}%</strong> of build time had a single slice</span>,
+      bar: [{ pct: solo, hatched: true }, { pct: 100 - solo }],
+    },
+    { value: figures.peakConcurrency, sub: 'Most slices building together' },
+    { value: clockSpan(queueMs), sub: 'Added up over every slice' },
+  ];
+  return (
+    <>
+      <p className="mt-1 mb-0 text-[13.5px] text-muted-foreground"><Diagnosis figures={figures} readyShare={shares.ready} /></p>
+      <div className={PARALLEL_GRID}>
+        {kpis.map((kpi, index) => (
+          <EditorialKpi key={KPI_LABELS[index]} index={index} label={KPI_LABELS[index]!} className={kpiSpan(index)} {...kpi} />
+        ))}
+      </div>
+      {queueMs > 0 && <WaitSplit figures={figures} shares={shares} />}
+    </>
+  );
+}
+
+/** How many slices built at once in the window, and whether their queue wait was for each other or for a slot. */
+function ParallelismSection({ figures }: { readonly figures: Parallelism }) {
+  const built = figures.slicesBuilt;
+  return (
+    <section aria-label="Parallelism & queue wait" className="mt-7 border-t border-edge pt-7 tabular-nums">
+      <div className="flex flex-wrap items-end justify-between gap-x-5 gap-y-1">
+        <h2 className="m-0 text-[19px] leading-tight font-semibold tracking-[-0.01em] text-foreground">Parallelism &amp; queue wait</h2>
+        {built > 0 && <span className="text-[12.5px] text-muted-foreground">{`${built} ${built === 1 ? 'slice' : 'slices'} built`}</span>}
+      </div>
+      {built > 0 ? <ParallelismFigures figures={figures} /> : (
+        <p role="status" className="caption m-0 py-3 text-muted-foreground">No slices were built in this window.</p>
+      )}
+    </section>
+  );
+}
+
+/** The parallelism section's outline while the report is read. */
+export function ParallelismSkeleton() {
+  return (
+    <div aria-hidden="true" className="border-t border-edge pt-7">
+      <Skeleton className="h-5 w-52" />
+      <Skeleton className="mt-2 h-3.5 w-3/5" />
+      <div className={PARALLEL_GRID}>
+        {KPI_LABELS.map((label, index) => (
+          <EditorialKpi
+            key={label}
+            index={index}
+            label={label}
+            className={kpiSpan(index)}
+            value={<Skeleton className="h-7 w-20" />}
+            sub={<Skeleton className="h-4 w-36 max-w-full" />}
+          />
+        ))}
+      </div>
+      <Skeleton className="h-3.5 w-full rounded-[3px]" />
+    </div>
+  );
+}
+
 /**
  * Efficiency v2 **Where time & money go** section: fused solid (forward work) + `////` hatched
  * (repair, merge retest & wait tax) editorial bar-table with a `Time | Cost` switcher.
@@ -206,65 +348,68 @@ export function BreakdownSection({ spend, timeSplit }: { readonly spend: Spend; 
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => formatTick(axisMax * f, measure));
 
   return (
-    <section aria-label="Where time & money go" className="border-t border-edge pt-7 tabular-nums">
-      <div className="mb-1.5 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
-        <h2 className="m-0 text-[19px] leading-tight font-semibold tracking-[-0.01em] text-foreground">Where time &amp; money go</h2>
-        <SegmentedControl
-          size="slim"
-          pressedButtons
-          aria-label="Measure"
-          items={MEASURE_ITEMS}
-          value={measure}
-          onValueChange={(next) => chooseMeasure(next, setMeasure)}
-        />
-      </div>
-      <p className="mt-0.5 mb-5 text-[13.5px] text-muted-foreground">
-        Solid is work that moved a slice forward. <strong className="font-medium text-foreground">Hatched is the tax</strong>: repairs, merge retests and time spent waiting.
-      </p>
-
-      {rows.length === 0 ? (
-        <p role="status" className="caption m-0 py-3 text-muted-foreground">No spend or delivery time recorded in this window yet.</p>
-      ) : (
-        <div role="table" aria-label="Work by phase">
-          <EditorialBarHeader gridClass={PHASES_GRID} subjectLabel="Phase" ticks={ticks} columns={['Time', 'Cost', 'Share']} />
-          {rows.map((item) => {
-            const costDisplay = formatCost(item);
-            const shareDisplay = formatShare(item.costUsd, spend.totalCostUsd);
-            return (
-              <EditorialBarRow
-                key={item.key}
-                gridClass={PHASES_GRID}
-                title={item.label}
-                subtitle={item.subtitle}
-                barSegments={segmentsOf(item, axisMax, measure)}
-                barLabel={barLabelOf(item, measure)}
-                cells={[
-                  { value: item.totalMs > 0 ? clockSpan(item.totalMs) : DASH, emphasized: measure === 'time', lead: measure === 'time', dim: item.totalMs <= 0, mobileLabel: 'Time' },
-                  { value: costDisplay, emphasized: measure === 'cost', lead: measure === 'cost', dim: item.costUsd === null, mobileLabel: 'Cost' },
-                  { value: shareDisplay, dim: true, mobileLabel: 'Share' },
-                ]}
-              />
-            );
-          })}
+    <>
+      <section aria-label="Where time & money go" className="border-t border-edge pt-7 tabular-nums">
+        <div className="mb-1.5 flex flex-wrap items-end justify-between gap-x-5 gap-y-3">
+          <h2 className="m-0 text-[19px] leading-tight font-semibold tracking-[-0.01em] text-foreground">Where time &amp; money go</h2>
+          <SegmentedControl
+            size="slim"
+            pressedButtons
+            aria-label="Measure"
+            items={MEASURE_ITEMS}
+            value={measure}
+            onValueChange={(next) => chooseMeasure(next, setMeasure)}
+          />
         </div>
-      )}
+        <p className="mt-0.5 mb-5 text-[13.5px] text-muted-foreground">
+          Solid is work that moved a slice forward. <strong className="font-medium text-foreground">Hatched is the tax</strong>: repairs, merge retests and time spent waiting.
+        </p>
 
-      <div className="mt-3 flex flex-wrap justify-between gap-x-6 gap-y-1.5 text-xs text-muted-foreground">
-        <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={{ backgroundColor: 'color-mix(in srgb, var(--foreground) 58%, transparent)' }} />
-            Forward work
+        {rows.length === 0 ? (
+          <p role="status" className="caption m-0 py-3 text-muted-foreground">No spend or delivery time recorded in this window yet.</p>
+        ) : (
+          <div role="table" aria-label="Work by phase">
+            <EditorialBarHeader gridClass={PHASES_GRID} subjectLabel="Phase" ticks={ticks} columns={['Time', 'Cost', 'Share']} />
+            {rows.map((item) => {
+              const costDisplay = formatCost(item);
+              const shareDisplay = formatShare(item.costUsd, spend.totalCostUsd);
+              return (
+                <EditorialBarRow
+                  key={item.key}
+                  gridClass={PHASES_GRID}
+                  title={item.label}
+                  subtitle={item.subtitle}
+                  barSegments={segmentsOf(item, axisMax, measure)}
+                  barLabel={barLabelOf(item, measure)}
+                  cells={[
+                    { value: item.totalMs > 0 ? clockSpan(item.totalMs) : DASH, emphasized: measure === 'time', lead: measure === 'time', dim: item.totalMs <= 0, mobileLabel: 'Time' },
+                    { value: costDisplay, emphasized: measure === 'cost', lead: measure === 'cost', dim: item.costUsd === null, mobileLabel: 'Cost' },
+                    { value: shareDisplay, dim: true, mobileLabel: 'Share' },
+                  ]}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        <div className="mt-3 flex flex-wrap justify-between gap-x-6 gap-y-1.5 text-xs text-muted-foreground">
+          <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={{ backgroundColor: 'color-mix(in srgb, var(--foreground) 58%, transparent)' }} />
+              Forward work
+            </span>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={hatchStyle()} />
+              Repair, retest &amp; wait tax
+            </span>
           </span>
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-            <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={hatchStyle()} />
-            Repair, retest &amp; wait tax
+          <span className="tabular-nums">
+            {`Total ${costText(spend.totalCostUsd, spend.costSource)}`}
+            {spend.uncostedTurns > 0 ? ` · ${spend.uncostedTurns} uncosted turns` : ''}
           </span>
-        </span>
-        <span className="tabular-nums">
-          {`Total ${costText(spend.totalCostUsd, spend.costSource)}`}
-          {spend.uncostedTurns > 0 ? ` · ${spend.uncostedTurns} uncosted turns` : ''}
-        </span>
-      </div>
-    </section>
+        </div>
+      </section>
+      {timeSplit.parallelism !== undefined && <ParallelismSection figures={timeSplit.parallelism} />}
+    </>
   );
 }
