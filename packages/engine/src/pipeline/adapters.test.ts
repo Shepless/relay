@@ -927,8 +927,13 @@ test('the verify check runs in a clean detached worktree of the release\'s commi
   writeFileSync(join(repo, 'dirty.txt'), 'uncommitted');
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test ! -e dirty.txt && test -e shared.txt')").run();
   const adapters = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
+  const verified = sh(repo, 'rev-parse', 'main');
   await adapters.release.check(noteContext());
   expect(sh(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+  // The commit that passed stays the release's, however far main moves after.
+  commit(repo, { 'later.txt': 'unverified' });
+  await adapters.release.check(noteContext());
+  expect(conn.prepare("SELECT commit_id AS commitId FROM releases WHERE id = 'r1'").get()).toEqual({ commitId: verified });
   conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test ! -e shared.txt')").run();
   await expect(adapters.release.check(noteContext())).rejects.toThrow('The project check');
   expect(sh(repo, 'worktree', 'list').split('\n')).toHaveLength(1);

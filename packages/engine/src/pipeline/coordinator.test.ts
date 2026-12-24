@@ -883,7 +883,8 @@ describe('liveAdapters', () => {
 
     expect(read(e.repo, 'feature.txt')).toBe(`built by ${ids.s1}\n`);
     expect(e.conn.prepare("SELECT c.command, c.outcome, d.step_name AS step FROM check_runs AS c JOIN step_dispatches AS d ON d.id = c.dispatch_id").all())
-      .toEqual([{ command: 'test -f feature.txt', outcome: 'passed', step: 'test' }]);
+      // This build leaves its work uncommitted, so the merge commits it and tests again before landing.
+      .toEqual(['test', 'merge'].map((step) => ({ command: 'test -f feature.txt', outcome: 'passed', step })));
     // ACP permission requests auto-approve, and the reviewer still records its verdict via relay-mcp; the release_notes
     // agent then runs on the same runner, whose worker session is refused the reviewer-only `verdict` tool.
     const approved = { outcome: { outcome: 'selected', optionId: 'yes' } };

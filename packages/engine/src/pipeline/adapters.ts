@@ -915,10 +915,16 @@ function releaseAdapters(deps: LiveDeps): Required<ReleaseAdapters> {
       return { version: draft.version, baseVersion: draft.baseVersion, notes: written?.notes ?? draft.notes };
     },
     async check({ releaseId, runId, signal, heartbeat }) {
+      const store = new ReleaseStore(conn);
       const row = conn.prepare('SELECT commit_id AS commitId FROM releases WHERE id = ?').get(releaseId) as { commitId: string | null } | undefined;
+      // A retried release's images are already planned at a head; otherwise the main branch's head as it stands now.
+      const commitId = row?.commitId ?? store.publishPlan(releaseId)?.headCommitId ?? await worktrees.mainHead();
       // The check runs on a clean checkout of the release's commit (its dependencies installed), never the repository folder's working tree.
-      const ran = await withCleanTree(worktrees, runId, row?.commitId ?? await worktrees.mainHead(), true, (tree) => runCheck(deps, tree.path, signal, heartbeat));
+      const ran = await withCleanTree(worktrees, runId, commitId, true, (tree) => runCheck(deps, tree.path, signal, heartbeat));
       if (!ran.passed) throw new Error(ran.summary);
+      // What passed is what the gate plans and the publish ships, however far main moves meanwhile.
+      signal.throwIfAborted();
+      conn.transaction(() => store.pin(releaseId, { commitId }, deps.now()));
     },
     publish: { publish: (request) => publishRelease(deps, request) },
     prepareGate: (release, baseCommitId) => gateFacts(deps, release.id, baseCommitId),

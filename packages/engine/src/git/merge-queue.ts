@@ -68,6 +68,9 @@ const SETTINGS = 'SELECT delivery_mode AS mode, pr_merge_mode AS prMergeMode FRO
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
 const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
 
+/** Set while run `runId`'s branch holds a commit no check has passed on, so a restart or retry still tests it. */
+const untestedRef = (runId: string): string => `refs/relay/untested/${runId}`;
+
 /** Commit message for a slice's work: its title as the subject line and its id in the body. */
 export function sliceCommitMessage(title: string | null | undefined, sliceId: string): string {
   const subject = title?.trim().replace(/\s+/g, ' ') || `Relay: ${sliceId}`;
@@ -159,11 +162,13 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
 
   /**
    * Main has not moved since the build was tested, so the tested tree lands as it is, with no second test run. A merge
-   * recovery still pending (rebased onto main but not yet confirmed by its check) was never tested: it is re-tested.
+   * recovery still pending (rebased onto main but not yet confirmed by its check), or edits committed after the checks
+   * passed, were never tested: they are re-tested.
    */
   private async landsAsTested(runId: string, main: string, tip: string): Promise<boolean> {
     const { worktrees } = this.options;
-    return (await isAncestor(worktrees.project.repoDir, main, tip)) && !(await pendingResolution(worktrees, runId));
+    const repo = worktrees.project.repoDir;
+    return (await isAncestor(repo, main, tip)) && !(await pendingResolution(worktrees, runId)) && (await refOf(repo, untestedRef(runId))) === null;
   }
 
   /** Rebases the build onto `main`, tests it again and lands it if it passes; gives way on a conflict. */
@@ -183,16 +188,21 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     await runGit(build.path, ['clean', '-fd', '--quiet'], signal);
     await runGit(build.path, ['checkout', '--quiet', '-B', branch], signal);
     this.options.worktrees.events.emit({ type: 'branch.moved', branch });
+    await runGit(build.path, ['update-ref', '-d', untestedRef(context.runId)], signal);
     return this.finish(context, build, lane, await revParse(build.path, 'HEAD'), true);
   }
 
   /**
-   * The commit the build's tests passed on: its branch tip, with anything left uncommitted committed first. A worktree
-   * off its branch (a re-test the engine died in or that failed) goes back to it, dropping what that run left, since
-   * the branch only ever holds tested work.
+   * The build's branch tip, with anything left uncommitted committed first and marked untested (`untestedRef`), since it
+   * was written after the checks passed. A worktree off its branch (a re-test the engine died in or that failed) goes
+   * back to it, dropping what that run left.
    */
   private async testedTip(build: Worktree, branch: string, context: StepContext): Promise<string> {
     if ((await currentBranch(build.path, context.signal)) === `refs/heads/${branch}`) {
+      // Marked before committing, so a crash in between cannot leave an unmarked, untested commit.
+      if ((await runGit(build.path, ['status', '--porcelain'], context.signal)).trim() !== '') {
+        await runGit(build.path, ['update-ref', untestedRef(context.runId), 'HEAD'], context.signal);
+      }
       await this.options.worktrees.commitPending(build, sliceCommitMessage(this.sliceRow(context.sliceId).title, context.sliceId));
     } else {
       await this.backToBranch(build, branch, context.signal);

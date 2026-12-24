@@ -434,6 +434,18 @@ test('milestone release puts a release off or dismisses it at once, with no card
   ]);
 });
 
+test('a slice_run settle card answers only the hold it was put up for, never a later gate', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  const gateAt = (since: number) => p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting', hold_since = ${since} WHERE id = '${SLICE}'`);
+  gateAt(1);
+  const { card } = (await p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD)) as { card: string };
+  gateAt(2);
+  p.answer({ [card]: 'Approve & continue' });
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('has moved on since this card was put up');
+  expect(p.pipelineCalls).toEqual([]);
+});
+
 test('only the exact approve answer runs, once: Cancel, an unanswered card or other words run nothing, and settling again runs nothing', async () => {
   const p = project();
   seed(p.conn, p.dir);
