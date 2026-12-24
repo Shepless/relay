@@ -271,6 +271,12 @@ export class McpServersStore {
     return (this.conn.prepare(`${SECRET_FULL_SELECT} WHERE server_id = ? ORDER BY kind, key`).all(id) as unknown as SecretFullRow[]).map(secretOf);
   }
 
+  /** The unlocked rows of every server, by server id, in one query however many there are. */
+  unlockedRows(): Map<string, SecretRow[]> {
+    const rows = this.conn.prepare(`${SECRET_FULL_SELECT} WHERE sealed = 0 ORDER BY server_id, kind, key`).all() as unknown as SecretFullRow[];
+    return new Map([...groupBy(rows, (row) => row.serverId)].map(([serverId, mine]) => [serverId, mine.map(secretOf)]));
+  }
+
   /** Stores the OAuth state and the given sealed tokens together: all of it or none. Other stored tokens stay unless listed in `drop`. */
   saveOauth(id: string, meta: OauthMeta, tokens: readonly OauthToken[], drop: readonly OauthTokenKey[] = []): void {
     this.conn.transaction(() => {

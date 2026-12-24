@@ -29,7 +29,8 @@ function setup(env: EnvOverrides = NO_ENV) {
   const mux = { disconnectRemote: vi.fn() };
   const testCerts = vi.fn(async (url: string) => ({ ok: true as const, url, keyCount: 2 }));
   const routeProber = { test: vi.fn(async (domain: string) => ({ ok: true, url: `https://preview-relay-check.${domain}/__relay_preview_ping`, status: 200 })) };
-  const service = new HostAccessService({ store: store.hostAccess, box, env, auth, live, previews, mux, testCerts, routeProber });
+  const sessions = { revocations: store.revokedSessions, onLogout: vi.fn() };
+  const service = new HostAccessService({ store: store.hostAccess, box, env, auth, sessions, live, previews, mux, testCerts, routeProber });
   return { service, store: store.hostAccess, auth, live, previews, mux, testCerts, routeProber };
 }
 
@@ -89,7 +90,7 @@ test('going to the network fails closed without auth; token mode seals a token a
   expect(await auth.authenticate(LOCAL)).toEqual({ subject: 'local' });
   expect(await auth.authenticate(REMOTE)).toBeNull();
   const cookie = await unlock(auth, service.revealToken());
-  expect(await auth.authenticate({ headers: { cookie }, remoteAddress: '203.0.113.9' })).toEqual({ subject: 'token' });
+  expect(await auth.authenticate({ headers: { cookie }, remoteAddress: '203.0.113.9' })).toMatchObject({ subject: 'token' });
 
   // back to this machine only: remote tabs are signed out
   await service.set({ listenMode: 'local', authMode: 'local' });

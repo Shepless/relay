@@ -5,7 +5,7 @@ import type { GlobalStore, HostAccess, HostAccessPatch } from '@relay-v3/storage
 import { randomBytes } from 'node:crypto';
 import { cloudflareAccessProvider, normalizeHost, testCloudflareCerts } from '../auth/cloudflare';
 import { localProvider, type AuthProvider, type AuthRequest, type Identity } from '../auth/provider';
-import { tokenProvider, type TokenGate } from '../auth/token';
+import { tokenProvider, type TokenGate, type TokenOptions } from '../auth/token';
 import type { LiveHttpServer } from '../http/live-server';
 import type { PreviewManager } from '../previews/manager';
 import type { PreviewRouteProber } from '../previews/route-probe';
@@ -59,7 +59,7 @@ const LOOPBACK_BIND = '127.0.0.1';
 const NETWORK_BIND = '0.0.0.0';
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 /** WebSocket close code that tells a tab its sign-in is gone, so it reloads into the unlock gate. */
-const SIGNED_OUT = 4401;
+export const SIGNED_OUT = 4401;
 
 const csv = (value: string | null): string[] => (value ?? '').split(',').map((item) => item.trim()).filter((item) => item !== '');
 const joinCsv = (items: readonly string[]): string | null => (items.length === 0 ? null : items.join(','));
@@ -149,6 +149,8 @@ interface HostAccessDeps {
   readonly box: SecretBox;
   readonly env: EnvOverrides;
   readonly auth: MutableAuthProvider;
+  /** Where token sign-in keeps logouts, and what ends a logged-out session's open sockets. */
+  readonly sessions: Required<Pick<TokenOptions, 'revocations' | 'onLogout'>>;
   readonly live: Pick<LiveHttpServer, 'listen' | 'rebind' | 'address'>;
   readonly previews: Pick<PreviewManager, 'setNetwork' | 'vacatePort'>;
   readonly mux: Pick<Multiplexer, 'disconnectRemote'>;
@@ -353,7 +355,7 @@ export class HostAccessService {
     const secrets = now.authMode === 'token' ? this.secretsOf(row) : null;
     if (now.authMode === 'token' && !secrets) console.error('relay-server: the access token could not be opened with this host\'s key; only this machine is let in');
     if (!secrets) return auth.set(localProvider());
-    const gate = tokenProvider({ token: secrets.token, cookieSecret: secrets.cookieSecret, generation: row.tokenGeneration });
+    const gate = tokenProvider({ token: secrets.token, cookieSecret: secrets.cookieSecret, generation: row.tokenGeneration, ...this.deps.sessions });
     auth.set(gate, gate);
   }
 

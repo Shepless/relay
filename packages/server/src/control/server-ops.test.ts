@@ -262,6 +262,7 @@ test('a restore puts the snapshot back inside the swap barrier, after a safety s
   clock.now += 1_000;
   const swapped: string[] = [];
   const after = await store.restore('p-a', taken!.id, async (install) => {
+    db.exec('INSERT INTO parent (id) VALUES (3)'); // a write the engine makes on its way down
     db.close(); // the engine stops inside the barrier
     swapped.push('stopped');
     await install();
@@ -272,9 +273,9 @@ test('a restore puts the snapshot back inside the swap barrier, after a safety s
   expect(parents()).toEqual([1]);
   expect(existsSync(`${live}-wal`)).toBe(false);
   expect(after.map((backup) => backup.id)).toEqual(['20261207-093001-000', taken!.id]);
-  // the safety snapshot holds the row the restore replaced
+  // the safety snapshot holds the rows the restore replaced, up to the engine's last write
   await store.restore('p-a', '20261207-093001-000', (install) => install());
-  expect(parents()).toEqual([1, 2]);
+  expect(parents()).toEqual([1, 2, 3]);
 });
 
 test('only the newest 20 snapshots are kept', async () => {

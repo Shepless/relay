@@ -31,6 +31,8 @@ const LIFECYCLE_REPLAY_MS = 45_000;
 interface Connection {
   readonly id: number;
   readonly peer: Peer;
+  /** The cookie session that let the socket in; undefined for any other sign-in. */
+  readonly sessionId: string | undefined;
   /** Its subscriptions by the client's own `subId`. */
   readonly subs: Map<string, Subscription>;
   /** Its calls an engine has not answered yet, by engine call id. */
@@ -102,8 +104,8 @@ export class Multiplexer {
   }
 
   /** Starts serving one socket; returns what the socket calls with each text message and when it closes. */
-  connect(peer: Peer): { message(text: string): void; closed(): void } {
-    const conn: Connection = { id: this.nextConnection++, peer, subs: new Map(), calls: new Set(), open: true };
+  connect(peer: Peer, sessionId?: string): { message(text: string): void; closed(): void } {
+    const conn: Connection = { id: this.nextConnection++, peer, sessionId, subs: new Map(), calls: new Set(), open: true };
     this.connections.add(conn);
     const announced = this.lifecycle;
     if (announced && this.now() - announced.at <= LIFECYCLE_REPLAY_MS) this.send(conn, announced.event);
@@ -113,6 +115,11 @@ export class Multiplexer {
   /** Closes every socket that is not a direct local one with `code` and `reason`, so a tab that lost its access reloads into the sign-in gate. */
   disconnectRemote(code: number, reason: string): void {
     for (const conn of [...this.connections]) if (!conn.peer.isLocal) conn.peer.close(code, reason);
+  }
+
+  /** Closes the sockets the cookie session `sessionId` let in, once it is logged out. */
+  disconnectSession(sessionId: string, code: number, reason: string): void {
+    for (const conn of [...this.connections]) if (conn.sessionId === sessionId) conn.peer.close(code, reason);
   }
 
   /** Tells every open tab the server is about to update or restart; a tab that connects within 45 s is told too. */

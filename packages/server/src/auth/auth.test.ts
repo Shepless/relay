@@ -3,8 +3,8 @@ import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { expect, test, vi } from 'vitest';
 import { openDatabase } from '@relay-v3/storage';
-import { Readable } from 'node:stream';
-import { bearerProvider, cloudflareAccessProvider, guardedHandler, localProvider, tokenProvider, type AuthProvider } from '../index';
+import { PassThrough, Readable } from 'node:stream';
+import { bearerProvider, cloudflareAccessProvider, guardedHandler, guardedUpgrade, localProvider, tokenProvider, type AuthProvider } from '../index';
 
 const TEAM = 'team.cloudflareaccess.com';
 const AUD = 'relay-app-aud';
@@ -172,6 +172,19 @@ test('in token mode a browser without a session gets the sign-in page, an API ca
   expect((await run('GET', '/', { accept: 'text/html', cookie })).status).toBe(200);
   expect((await run('POST', '/api/auth/logout', { ...json, origin: 'https://evil.example' })).status).toBe(403);
   expect((await run('POST', '/api/auth/logout', { ...json, origin: 'https://relay.example.com', cookie })).headers['set-cookie']).toContain('Max-Age=0');
+});
+
+test('logging a session out cuts its preview sockets and leaves another session\'s open', async () => {
+  const auth: AuthProvider = { authenticate: async (request) => ({ subject: 'token', sessionId: String(request.headers.cookie) }) };
+  const upgrade = guardedUpgrade(auth, () => undefined, { match: () => true, handle: async () => undefined });
+  const open = async (cookie: string) => {
+    const socket = new PassThrough();
+    await upgrade({ url: '/', headers: { cookie }, socket: {} } as unknown as IncomingMessage, socket, Buffer.alloc(0));
+    return socket;
+  };
+  const [gone, kept] = [await open('a'), await open('b')];
+  upgrade.endSession('a');
+  expect([gone.destroyed, kept.destroyed]).toEqual([true, false]);
 });
 
 test('guardedHandler serves exact public PWA manifest and icon paths unauthenticated from Relay\'s own files, never on a preview host', async () => {

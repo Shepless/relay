@@ -200,7 +200,9 @@ export class McpServersService {
 
   /** Every server by name; unlocked rows carry their readable value, sealed ones never do. */
   list(): McpServer[] {
-    return this.store.mcpServers.list().map((server) => this.reveal(server));
+    const servers = this.store.mcpServers.list();
+    const unlocked = this.store.mcpServers.unlockedRows();
+    return servers.map((server) => this.reveal(server, unlocked.get(server.id) ?? []));
   }
 
   add(input: { readonly name: string; readonly defaultScope?: McpRoleScope; readonly config: McpConfig }): McpServer {
@@ -321,11 +323,12 @@ export class McpServersService {
     return null;
   }
 
-  private reveal(server: McpServer): McpServer {
+  /** `rows` are the server's stored values, when the caller has already read them. */
+  private reveal(server: McpServer, rows?: ReturnType<GlobalStore['mcpServers']['secretRows']>): McpServer {
     if (server.entries.every((entry) => entry.sealed)) return server;
-    const rows = this.store.mcpServers.secretRows(server.id);
+    const stored = rows ?? this.store.mcpServers.secretRows(server.id);
     const entries = server.entries.map((entry) => {
-      const row = entry.sealed ? undefined : rows.find((candidate) => candidate.kind === entry.kind && candidate.key === entry.key);
+      const row = entry.sealed ? undefined : stored.find((candidate) => candidate.kind === entry.kind && candidate.key === entry.key);
       return row === undefined ? entry : { ...entry, value: this.open(server.id, row) };
     });
     return { ...server, entries };

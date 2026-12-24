@@ -1,16 +1,21 @@
 // Token sign-in: a host-wide access token is traded once for a signed `relay_session` cookie. This machine's own
 // browser (no proxy headers) is always let in, so a lost token never locks the owner out.
+import type { GlobalStore } from '@relay-v3/storage';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 import { isDirectLocal, type AuthProvider } from './provider';
 
-interface TokenOptions {
+export interface TokenOptions {
   /** The plaintext access token the owner types into the unlock page. */
   readonly token: string;
   /** Signs session cookies; rotating it signs every browser out. */
   readonly cookieSecret: Buffer;
   /** Bumped on rotation; a cookie from an older generation is refused. */
   readonly generation: number;
+  /** Where logouts are kept, so a logged-out cookie stays refused after a restart. */
+  readonly revocations?: Pick<GlobalStore['revokedSessions'], 'load' | 'save'>;
+  /** Told the session that was just logged out, to end what it still holds open. */
+  readonly onLogout?: (sessionId: string) => void;
   /** Epoch milliseconds. */
   readonly now?: () => number;
 }
@@ -38,8 +43,10 @@ export function tokenProvider(options: TokenOptions): TokenGate {
   const now = options.now ?? Date.now;
   const expected = digest(options.token);
   const sessions = new Map<string, number>(); // sessionId -> expiry (epoch seconds), oldest first
-  const revoked = new Map<string, number>(); // logged-out sessionId -> expiry (epoch seconds)
-  let refusedThrough = 0; // cookies expiring at or before this are refused: their revocations may have been dropped
+  const stored = options.revocations?.load(now() / 1000);
+  // logged-out sessionId -> expiry (epoch seconds)
+  const revoked = new Map<string, number>(stored?.revoked.map(({ sessionId, expiresAt }) => [sessionId, expiresAt]));
+  let refusedThrough = stored?.refusedThrough ?? 0; // cookies expiring at or before this are refused: their revocations may have been dropped
   const attempts = new Map<string, number[]>(); // ip -> attempt times, least recently used first
   const sign = (payload: string): string => createHmac('sha256', options.cookieSecret).update(payload).digest('base64url');
 
@@ -64,11 +71,11 @@ export function tokenProvider(options: TokenOptions): TokenGate {
     return { sessionId, exp: Number(exp) };
   };
 
-  const verify = (cookie: string): boolean => {
+  const verify = (cookie: string): string | null => {
     const session = parse(cookie);
-    if (!session || session.exp <= refusedThrough || revoked.has(session.sessionId)) return false;
+    if (!session || session.exp <= refusedThrough || revoked.has(session.sessionId)) return null;
     if (!sessions.has(session.sessionId)) remember(session.sessionId, session.exp);
-    return true;
+    return session.sessionId;
   };
 
   /** Keeps a logged-out cookie refused until it expires. Over the cap it fails closed: the soonest-expiring go, with every cookie as old. */
@@ -76,10 +83,14 @@ export function tokenProvider(options: TokenOptions): TokenGate {
     sessions.delete(sessionId);
     prune(revoked);
     revoked.set(sessionId, exp);
-    if (revoked.size <= MAX_REVOKED) return;
-    const [oldestId, oldestExp] = [...revoked].reduce((oldest, entry) => (entry[1] < oldest[1] ? entry : oldest));
-    revoked.delete(oldestId);
-    refusedThrough = Math.max(refusedThrough, oldestExp);
+    let evicted: { sessionId: string; expiresAt: number } | undefined;
+    if (revoked.size > MAX_REVOKED) {
+      const [oldestId, oldestExp] = [...revoked].reduce((oldest, entry) => (entry[1] < oldest[1] ? entry : oldest));
+      revoked.delete(oldestId);
+      refusedThrough = Math.max(refusedThrough, oldestExp);
+      evicted = { sessionId: oldestId, expiresAt: oldestExp };
+    }
+    options.revocations?.save({ sessionId, expiresAt: exp }, now() / 1000, evicted);
   };
 
   function remember(sessionId: string, exp: number): void {
@@ -113,7 +124,8 @@ export function tokenProvider(options: TokenOptions): TokenGate {
     async authenticate(request) {
       if (isDirectLocal(request)) return { subject: 'local' };
       const cookie = cookieOf(request.headers);
-      return cookie !== undefined && verify(cookie) ? { subject: 'token' } : null;
+      const sessionId = cookie === undefined ? null : verify(cookie);
+      return sessionId === null ? null : { subject: 'token', sessionId };
     },
     activeSessionCount: liveSessions,
     async unlock(req, res) {
@@ -134,8 +146,18 @@ export function tokenProvider(options: TokenOptions): TokenGate {
       if (!isJson(req)) return reply(res, 415, { error: 'The body must be sent as application/json' });
       const cookie = cookieOf(req.headers);
       const session = cookie === undefined ? null : parse(cookie); // only a cookie signed here may take up room
-      if (session) revoke(session);
-      reply(res, 200, { ok: true }, { 'set-cookie': `${SESSION_COOKIE}=${attrs(req, 0)}` });
+      const cleared = { 'set-cookie': `${SESSION_COOKIE}=${attrs(req, 0)}` };
+      if (session) {
+        try {
+          revoke(session);
+        } catch (error) {
+          console.error('relay-server: a logout could not be saved:', error);
+          return reply(res, 500, { error: 'Signed out, but it could not be saved: a restart would accept the old cookie again. Rotate the token to be sure.' }, cleared);
+        } finally {
+          options.onLogout?.(session.sessionId);
+        }
+      }
+      reply(res, 200, { ok: true }, cleared);
     },
   };
 }

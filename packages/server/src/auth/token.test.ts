@@ -1,8 +1,9 @@
+import { openGlobalStore } from '@relay-v3/storage';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { tokenProvider } from './token';
 
 const TOKEN = 'rly_secret-token';
@@ -46,7 +47,7 @@ test('the right token earns a signed session cookie; a wrong, expired, rotated o
   expect(ok.status).toBe(200);
   expect(ok.headers['set-cookie']).toMatch(/HttpOnly; SameSite=Lax; Path=\/; Max-Age=2592000/);
   const cookie = cookieFrom(ok);
-  expect(await ask(gate, '203.0.113.9', { cookie })).toEqual({ subject: 'token' });
+  expect(await ask(gate, '203.0.113.9', { cookie })).toMatchObject({ subject: 'token' });
   expect(gate.activeSessionCount()).toBe(1);
 
   const forged = `${cookie.slice(0, -2)}AA`;
@@ -56,6 +57,31 @@ test('the right token earns a signed session cookie; a wrong, expired, rotated o
   clock += 31 * 24 * 3600 * 1000;
   expect(await ask(gate, '203.0.113.9', { cookie })).toBeNull();
   expect(gate.activeSessionCount()).toBe(0);
+});
+
+test('a logout outlives a restart, is reported once, and is forgotten when the cookie would have expired', async () => {
+  const { store } = openGlobalStore(':memory:');
+  const onLogout = vi.fn();
+  const boot = () => tokenProvider({ token: TOKEN, cookieSecret: Buffer.alloc(32, 7), generation: 1, now: () => clock, revocations: store.revokedSessions, onLogout });
+  const gate = boot();
+  const cookie = cookieFrom(await unlock(gate, TOKEN));
+  const kept = cookieFrom(await unlock(gate, TOKEN));
+  gate.logout(req('203.0.113.9', { cookie }), res({ status: 0, headers: {}, body: '' }));
+  const sessionId = cookie.split('.')[2]!;
+  expect(onLogout.mock.calls).toEqual([[sessionId]]);
+
+  const restarted = boot();
+  expect(await ask(restarted, '203.0.113.9', { cookie })).toBeNull();
+  expect(await ask(restarted, '203.0.113.9', { cookie: kept })).toMatchObject({ subject: 'token' });
+  expect(store.revokedSessions.load(clock / 1000 + 31 * 24 * 3600).revoked).toEqual([]);
+});
+
+test('a dropped revocation raises a stored floor in place of its row', () => {
+  const { store } = openGlobalStore(':memory:');
+  const first = { sessionId: 'a', expiresAt: 100 };
+  store.revokedSessions.save(first, 0);
+  store.revokedSessions.save({ sessionId: 'b', expiresAt: 200 }, 0, first);
+  expect(store.revokedSessions.load(0)).toEqual({ revoked: [{ sessionId: 'b', expiresAt: 200 }], refusedThrough: 100 });
 });
 
 test('logout clears the cookie and the same signed cookie is never re-admitted', async () => {

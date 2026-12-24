@@ -43,6 +43,16 @@ test('sealed values never leave; an unlocked row answers its value; the stored b
   expect(Buffer.from(store.mcpServers.secretRows('s1')[0]!.blob).toString('latin1')).not.toContain('SENTINEL');
 });
 
+test('a list reads every unlocked value in one query, not one per server', () => {
+  const { store, mcp } = setup();
+  for (const name of ['One', 'Two']) mcp.add({ name, config: { ...HTTP, headers: [{ key: 'X-Team', value: name, sealed: false }] } });
+  const perServer = vi.spyOn(store.mcpServers, 'secretRows');
+  const bulk = vi.spyOn(store.mcpServers, 'unlockedRows');
+  expect(mcp.list().map((server) => server.entries[0]!.value)).toEqual(['One', 'Two']);
+  expect(bulk).toHaveBeenCalledTimes(1);
+  expect(perServer).not.toHaveBeenCalled();
+});
+
 test('an edit to another origin must enter header values again; the same origin keeps them', () => {
   const { mcp } = setup();
   mcp.add({ name: 'Docs', config: HTTP });

@@ -40,10 +40,10 @@ function health(db: DatabaseSync): Health {
 }
 
 /** Whether the request's sign-in lets it in: the identity, or the status and error to refuse it with. */
-async function admit(auth: AuthProvider, req: IncomingMessage): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+async function admit(auth: AuthProvider, req: IncomingMessage): Promise<{ ok: true; sessionId?: string | undefined } | { ok: false; status: number; error: string }> {
   try {
     const identity = await auth.authenticate({ headers: req.headers, remoteAddress: req.socket.remoteAddress });
-    return identity ? { ok: true } : { ok: false, status: 401, error: 'Not signed in' };
+    return identity ? { ok: true, sessionId: identity.sessionId } : { ok: false, status: 401, error: 'Not signed in' };
   } catch (error) {
     return { ok: false, status: 503, error: `Sign-in could not be checked: ${error instanceof Error ? error.message : String(error)}` };
   }
@@ -142,10 +142,20 @@ function sameOrigin(req: IncomingMessage): boolean {
 
 /**
  * An upgrade is let through behind the same sign-in as every request, and only from this server's own pages. One for a
- * preview (`previews`) is proxied to it; any other is the `/ws` socket, and any other path is refused.
+ * preview (`previews`) is proxied to it; any other is the `/ws` socket, and any other path is refused. `accept` is told
+ * the cookie session that let the socket in; `endSession` cuts that session's preview sockets when it is logged out.
  */
-export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage, socket: Duplex, head: Buffer) => void, previews?: PreviewUpgrade) {
-  return async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
+export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage, socket: Duplex, head: Buffer, sessionId?: string) => void, previews?: PreviewUpgrade) {
+  const previewSockets = new Map<string, Set<Duplex>>();
+  const track = (sessionId: string, socket: Duplex): void => {
+    const held = previewSockets.get(sessionId) ?? new Set<Duplex>();
+    previewSockets.set(sessionId, held.add(socket));
+    socket.once('close', () => {
+      held.delete(socket);
+      if (held.size === 0 && previewSockets.get(sessionId) === held) previewSockets.delete(sessionId);
+    });
+  };
+  const upgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
     // Node has removed its own listeners by now: a reset while this is refused or signed in must not end the server
     socket.on('error', () => socket.destroy());
     const refuse = (status: number): void => refuseUpgrade(socket, status);
@@ -161,7 +171,13 @@ export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage
     const admitted = await admit(auth, req);
     if (socket.destroyed) return;
     if (!admitted.ok) return refuse(admitted.status);
-    if (!preview) return accept(req, socket, head);
+    if (!preview) return accept(req, socket, head, admitted.sessionId);
+    if (admitted.sessionId !== undefined) track(admitted.sessionId, socket);
     await previews?.handle(req, socket, head).catch(() => refuse(502));
   };
+  return Object.assign(upgrade, {
+    endSession: (sessionId: string): void => {
+      for (const socket of previewSockets.get(sessionId) ?? []) socket.destroy();
+    },
+  });
 }

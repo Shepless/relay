@@ -399,6 +399,17 @@ test('disconnectRemote closes only the sockets that are not direct local ones, t
   expect(closed).toEqual([['there', 4401, 'Access token rotated']]);
 });
 
+test('disconnectSession closes only the sockets the logged-out session let in', () => {
+  const { mux } = host();
+  const closed: string[] = [];
+  const peer = (name: string, sessionId?: string) => mux.connect({ isLocal: false, send: () => undefined, close: () => void closed.push(name) }, sessionId);
+  peer('out', 'a');
+  peer('other', 'b');
+  peer('bearer');
+  mux.disconnectSession('a', 4401, 'Signed out');
+  expect(closed).toEqual(['out']);
+});
+
 test('terminal controls and output share the selected project engine', async () => {
   const { tab, sent, settle, engine } = host();
   const client = tab();

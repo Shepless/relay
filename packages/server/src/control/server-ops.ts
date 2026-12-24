@@ -370,7 +370,8 @@ export class ProjectBackups {
 
   /**
    * Puts snapshot `backupId` back as the project's database. A snapshot that fails its checks is refused before the
-   * engine is touched; the database as it was is snapshotted first, so a restore can itself be undone.
+   * engine is touched; the database as it was is snapshotted once
+   * the engine has stopped, so a restore can itself be undone.
    */
   async restore(projectId: string, backupId: string, swap: SwapBarrier): Promise<ProjectBackup[]> {
     const dir = this.dirOf(projectId);
@@ -380,10 +381,11 @@ export class ProjectBackups {
       if (!(await stat(source).catch(() => null))?.isFile()) throw new CodedError('notFound', `Backup ${backupId} was not found.`);
       const problem = await onWorker({ op: 'check', path: source });
       if (problem !== null) throw new CodedError('invalid', `Backup ${backupId} is damaged (${problem}); nothing was restored.`);
-      await this.snapshot(projectId, dir);
       const live = this.dbOf(projectId);
       const staged = `${live}.restore.tmp`;
       await swap(async () => {
+        // taken with the engine stopped, so nothing it wrote on the way down is lost
+        await this.snapshot(projectId, dir);
         try {
           await copyFile(source, staged);
           // the live WAL goes only once the replacement is fully copied, so a failed copy loses nothing

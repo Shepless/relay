@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { AuthFlowManager } from './control/auth-flows';
 import { engineArgs, pushMcp } from './control/engines';
 import { coreOverridesOf, ResourceGovernor } from './control/governor';
-import { effectiveAccess, HostAccessService, MutableAuthProvider, type EnvOverrides } from './control/host-access';
+import { effectiveAccess, HostAccessService, MutableAuthProvider, SIGNED_OUT, type EnvOverrides } from './control/host-access';
 import { HostProbe, probeEnvOf, serviceStateOf } from './control/host-probe';
 import { cliInstallerOf } from './control/cli-installer';
 import { IntegrationsService } from './control/integrations';
@@ -643,9 +643,15 @@ const handle = guardedHandler({
     isProjectIcon: (path) => publicProjectIcon(store.projects, path) !== null,
   },
 });
-const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)), previews.upgrades);
+const upgrade = guardedUpgrade(auth, (req, socket, head, sessionId) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer, sessionId)), previews.upgrades);
 const server = new LiveHttpServer((req, res) => void handle(req, res), (req, socket, head) => void upgrade(req, socket, head));
-const access: HostAccessService = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, live: server, previews, mux, routeProber });
+const access: HostAccessService = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, sessions: {
+  revocations: store.revokedSessions,
+  onLogout: (sessionId) => {
+    mux.disconnectSession(sessionId, SIGNED_OUT, 'Signed out');
+    upgrade.endSession(sessionId);
+  },
+}, live: server, previews, mux, routeProber });
 try {
   await access.listen();
 } catch (error) {

@@ -4,6 +4,8 @@ import type { IncomingHttpHeaders } from 'node:http';
 export interface Identity {
   readonly subject: string;
   readonly email?: string;
+  /** The cookie session that signed the request in, when one did. */
+  readonly sessionId?: string;
 }
 
 /** What a provider may look at: the request's headers and the address it came from. */

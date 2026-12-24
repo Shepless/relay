@@ -8,6 +8,7 @@ import { McpServersStore } from './mcp-servers';
 import { Previews } from './previews';
 import { Projects } from './projects';
 import { PushSubscriptions } from './push-subscriptions';
+import { RevokedSessions } from './revoked-sessions';
 import { SettingsStore } from './settings';
 import { SubscriptionsStore } from './subscriptions';
 import { TokenUsageStore } from './token-usage';
@@ -23,6 +24,7 @@ export class GlobalStore {
   readonly integrations: IntegrationsStore;
   readonly mcpServers: McpServersStore;
   readonly pushSubscriptions: PushSubscriptions;
+  readonly revokedSessions: RevokedSessions;
   readonly settings: SettingsStore;
   readonly leases: Leases;
   readonly triggerHints: TriggerHints;
@@ -38,6 +40,7 @@ export class GlobalStore {
     this.integrations = new IntegrationsStore(conn, now);
     this.mcpServers = new McpServersStore(conn, now);
     this.pushSubscriptions = new PushSubscriptions(conn, now);
+    this.revokedSessions = new RevokedSessions(conn);
     this.settings = new SettingsStore(conn);
     this.leases = new Leases(conn, now);
     this.triggerHints = new TriggerHints(conn);
