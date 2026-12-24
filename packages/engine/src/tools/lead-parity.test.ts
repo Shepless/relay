@@ -403,6 +403,7 @@ const PLAN: readonly Plan[] = [
     proves: async (_, p) => {
       expect(reached.filter(({ name }) => name === 'release.cut' || name === 'release.setVersion').map(({ input }) => input))
         .toEqual([{ title: 'Train', version: '1.0.0' }, { releaseId: 'rel-train', version: '1.0.0' }]);
+      expect(reached).toContainEqual({ name: 'release.landMilestone', input: { milestoneId: M1, mode: 'direct', async: true, leadSessionId: LEAD } });
       const decided = reached.filter(({ name }) => name === 'release.decide').map(({ input }) => input);
       expect(decided).toContainEqual({ releaseId: 'rel-train', decision: 'go' });
       expect(decided).toContainEqual({ releaseId: 'rel-train', decision: 'set_images', imageOverrides: { updater: false } });

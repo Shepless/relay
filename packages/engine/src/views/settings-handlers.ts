@@ -57,7 +57,7 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * its GitHub remote are; without it, none of those can be found. `check`: where a run of the project check keeps its
  * output, what stops it (the session's drain), the clock its outcome is kept by, and the `test` lease it runs under
  * (contained by the lease's budget); without it, the check cannot run. `worktrees`: with them, reading the pull requests
- * also settles the open ones GitHub has merged or closed, telling `onMerged` which merged.
+ * also settles the open ones GitHub has merged or closed (telling `onMerged` which merged) and fast-forwards the local target.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
   check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased },
@@ -69,7 +69,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (repoDir === undefined) return refused('This engine was not told where the repository is');
     const standing = await probeGitHub(repoDir, run);
     if (!standing.canOpen || worktrees === undefined) return standing;
-    const synced = await syncOpenPrStates({ conn, worktrees, run, now: check?.now ?? Date.now });
+    const synced = await syncOpenPrStates({ conn, worktrees, run, now: check?.now ?? Date.now }, true);
     if (synced.ok) onMerged?.(synced.merged);
     return synced.ok ? standing : { ...standing, reason: synced.reason };
   };

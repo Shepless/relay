@@ -48,7 +48,6 @@ export interface CoordinatorOptions {
   readonly onMerged?: () => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
-  readonly prSyncIntervalMs?: number;
 }
 
 type StopActor = 'owner' | 'lead' | 'relay';
@@ -79,6 +78,8 @@ type Landed = Awaited<ReturnType<PipelineHandlers['release.landMilestone']>>;
 /** A finished landing: what its caller is answered, and the target branch's move when it landed directly. */
 type Landing = { readonly answer: Landed; readonly range: string | null };
 type MergeMode = Landed['mode'];
+/** A landing under way: how it lands, and the Lead chats already due its outcome, so a repeated call mails each once. */
+type RunningLanding = { readonly how: MergeMode; readonly done: Promise<Landing>; readonly mailTo: Set<string> };
 /** A milestone whose combined pull request merged and left no branch to land. */
 const MERGED_MILESTONE_PR = "SELECT pr_number AS prNumber, pr_url AS prUrl FROM milestones WHERE id = ? AND pr_state = 'merged' AND branch_name IS NULL";
 const MILESTONE_NAME = 'SELECT code, title FROM milestones WHERE id = ?';
@@ -214,9 +215,7 @@ export class PipelineCoordinator {
   /** Aborted on close, so a milestone landing in flight stops with the engine. */
   private readonly landing = new AbortController();
   /** One landing per milestone at a time: a second call shares it, and `close` awaits them so none leaves a worktree detached. */
-  private readonly landings = new Map<string, Promise<Landing>>();
-  /** The background landings already due to report, by milestone and chat, so a repeated call mails once. */
-  private readonly reporting = new Set<string>();
+  private readonly landings = new Map<string, RunningLanding>();
   private prSync: NodeJS.Timeout | null = null;
   /** Pull request syncs in flight, awaited by `close` so none writes to a closed database. */
   private readonly syncs = new Set<Promise<void>>();
@@ -293,7 +292,7 @@ export class PipelineCoordinator {
     };
   }
 
-  /** Lands a milestone's branch; with `async`, a direct landing answers at once and mails its outcome to the Lead chat. */
+  /** Lands a milestone's branch; with `async`, a direct landing answers at once and mails its outcome to the chat that asked (else the owner's current Lead chat). */
   private async requestLanding({ milestoneId, mode, async: detached, leadSessionId }: RpcInput<'release.landMilestone'>): Promise<Landed> {
     const deps = this.options.milestoneLanding;
     if (!deps) throw new Error('This engine cannot land milestone branches');
@@ -304,16 +303,18 @@ export class PipelineCoordinator {
       if (merged) return { mode: 'pull_request', prUrl: merged.prUrl, prNumber: merged.prNumber, alreadyMerged: true };
       this.refuseClosing();
     }
-    const how = mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: MergeMode }).mode;
     // Nothing is awaited between this look-up and the set, so one milestone never has two landings.
     let landing = this.landings.get(milestoneId);
     if (!landing) {
-      landing = this.landMilestone(deps, milestoneId, how).finally(() => this.landings.delete(milestoneId));
+      const how = mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: MergeMode }).mode;
+      landing = { how, done: this.landMilestone(deps, milestoneId, how).finally(() => this.landings.delete(milestoneId)), mailTo: new Set() };
       this.landings.set(milestoneId, landing);
     }
-    if (!detached || how !== 'direct') return (await landing).answer;
-    this.reportLanding(milestoneId, landing, leadSessionId);
-    return { mode: how, started: true, prUrl: null, prNumber: null };
+    // The running landing's own mode decides, whichever this call asked for; with no chat to mail, only waiting can tell the outcome.
+    const to = leadSessionId ?? (this.conn.prepare(LEAD_CHAT).get() as { id: string } | undefined)?.id;
+    if (!detached || landing.how !== 'direct' || to === undefined) return (await landing.done).answer;
+    this.reportLanding(milestoneId, landing, to);
+    return { mode: landing.how, started: true, prUrl: null, prNumber: null };
   }
 
   /** close() has already awaited `landings`; a landing started after that would run past shutdown. */
@@ -331,20 +332,17 @@ export class PipelineCoordinator {
     return { answer: { mode: how, prUrl: landed.pullRequest.url, prNumber: landed.pullRequest.number }, range: null };
   }
 
-  /** Mails the chat that asked (else the owner's current Lead chat) how a background landing ended, and wakes it. */
-  private reportLanding(milestoneId: string, landing: Promise<Landing>, leadSessionId: string | undefined): void {
-    const to = leadSessionId ?? (this.conn.prepare(LEAD_CHAT).get() as { id: string } | undefined)?.id;
-    const key = `${milestoneId} ${to}`;
-    if (to === undefined || this.reporting.has(key)) return;
-    this.reporting.add(key);
+  /** Mails chat `to` how a background direct landing ended, and wakes it. */
+  private reportLanding(milestoneId: string, { done, mailTo }: RunningLanding, to: string): void {
+    if (mailTo.has(to)) return;
+    mailTo.add(to);
     const row = this.conn.prepare(MILESTONE_NAME).get(milestoneId) as { code: string | null; title: string } | undefined;
     const name = row ? `"${row.code ? `${row.code}: ` : ''}${row.title}"` : milestoneId;
     const mail = (body: string): void => {
-      this.reporting.delete(key);
       this.conn.transaction(() => keepMail(this.conn, { runId: null, from: null, to, kind: 'report', body, at: this.now() }, this.options.blobs));
       this.options.onMail?.(to);
     };
-    void landing.then(
+    void done.then(
       ({ range }) => mail(`Milestone ${name} landed on the target branch${range ? ` (commits ${range})` : ''}.`),
       (error: unknown) => mail(`Landing milestone ${name} failed: ${error instanceof Error ? error.message : String(error)}`),
     ).catch(fail(`reporting the landing of milestone ${milestoneId}`));
@@ -423,7 +421,7 @@ export class PipelineCoordinator {
     this.options.worktrees.stopMilestoneSetups();
     await Promise.all(this.sideRuns.map((side) => side.close()));
     // Aborted above, so each landing puts its worktree back on its branch and ends; waiting here is what guarantees that.
-    await Promise.allSettled([...this.landings.values(), ...this.syncs]);
+    await Promise.allSettled([...[...this.landings.values()].map(({ done }) => done), ...this.syncs]);
     while (this.driving.size > 0) await Promise.allSettled([...this.driving.values()]);
     await this.options.settled();
   }
@@ -432,7 +430,7 @@ export class PipelineCoordinator {
     if (this.closed || this.watchdog !== null) return;
     (this.watchdog = setInterval(() => this.sweep(), this.options.watchdogIntervalMs ?? WATCHDOG_INTERVAL_MS)).unref();
     // A landing under way moves the target and its worktree, so the sync waits for a tick without one.
-    (this.prSync = setInterval(() => { if (this.landings.size === 0) void this.syncPullRequests(); }, this.options.prSyncIntervalMs ?? PR_SYNC_INTERVAL_MS)).unref();
+    (this.prSync = setInterval(() => { if (this.landings.size === 0) void this.syncPullRequests(); }, PR_SYNC_INTERVAL_MS)).unref();
   }
 
   private stopWatchdog(): void {

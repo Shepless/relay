@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
-import { commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { addOrigin, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { RunCommand } from '../git/github';
 import { ensureMilestoneBranch } from '../git/milestone-branch';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
@@ -970,13 +970,34 @@ describe('liveAdapters', () => {
       .toEqual([{ recipient: 'lead', kind: 'report', body: expect.stringMatching(outcome) as string }]);
   });
 
-  /** GitHub reporting pull request 5 merged. */
-  const merged5 = () => fakeGitHub((args) => (args.startsWith('pr list --state all')
-    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main' }]) } : undefined));
+  test('an async direct landing with no Lead chat to mail answers its outcome itself', async () => {
+    const { e } = await milestoneToLand('false');
+    e.conn.prepare('DELETE FROM sessions').run();
+
+    await expect(rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true })).rejects.toThrow('Tests failed after rebasing');
+  });
+
+  test('an async landing as a pull request answers its URL at once, also to a call that asked for a direct one meanwhile', async () => {
+    const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' } : args.startsWith('pr list') ? { ok: true, stdout: '[]' }
+      : args.startsWith('pr create') ? { ok: true, stdout: 'https://github.com/o/r/pull/5\n' } : undefined));
+    const { e } = await milestoneToLand('false', github.run);
+    addOrigin(join(e.repo, '..'), e.repo);
+
+    const land = (mode: 'direct' | 'pull_request') => rpc(e, 'release.landMilestone', { milestoneId: M1 as never, mode, async: true });
+    const opened = { mode: 'pull_request', prUrl: 'https://github.com/o/r/pull/5', prNumber: 5 };
+    expect(await Promise.all([land('pull_request'), land('direct')])).toEqual([opened, opened]);
+    expect(e.mailed).toEqual([]);
+  });
+
+  /** GitHub reporting pull request 5 merged, with the milestone branch as it stands in `at.repo`. */
+  const merged5 = (at: { repo?: string } = {}) => fakeGitHub((args) => (args.startsWith('pr list --state all')
+    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main', ...(at.repo ? { headRefOid: sh(at.repo, 'rev-parse', 'relay/milestone-M1') } : {}) }]) } : undefined));
   const openPr = (e: Engine): void => void e.conn.prepare("UPDATE milestones SET pr_number = 5, pr_url = 'u5', pr_state = 'open' WHERE id = ?").run(M1);
 
   test('landing a milestone whose pull request GitHub already merged settles it without testing again', async () => {
-    const { e, branch } = await milestoneToLand('false', merged5().run);
+    const at: { repo?: string } = {};
+    const { e, branch } = await milestoneToLand('false', merged5(at).run);
+    at.repo = e.repo;
     openPr(e);
 
     expect(await rpc(e, 'release.landMilestone', { milestoneId: M1 as never, async: true }))
@@ -998,8 +1019,10 @@ describe('liveAdapters', () => {
   test('open pull requests are settled on a timer, which asks GitHub nothing while none are open', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
-      const github = merged5();
+      const at: { repo?: string } = {};
+      const github = merged5(at);
       const { e } = await milestoneToLand('false', github.run);
+      at.repo = e.repo;
       await vi.advanceTimersByTimeAsync(45_000);
       expect(github.calls).toEqual([]);
 

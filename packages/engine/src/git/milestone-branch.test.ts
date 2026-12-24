@@ -217,12 +217,58 @@ test('a sync settles merged and closed pull requests, tidies a merged milestone,
   ]);
   expect(branchName(conn)).toEqual({ branch: BRANCH });
 
-  const merged = fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify([row(13, 'MERGED')]) } : undefined));
+  // A merged head that is neither here nor on origin may lack slices of the branch: nothing is settled until it can be read.
+  const mergedAt = (headRefOid: string) => fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify([{ ...row(13, 'MERGED'), headRefOid }]) } : undefined));
+  expect(await syncOpenPrStates({ conn, worktrees, run: mergedAt('f'.repeat(40)).run, now })).toEqual({ ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] } });
+  expect([branchName(conn), landedOf(conn)]).toEqual([{ branch: BRANCH }, { landed: BRANCH }]);
+
+  const merged = mergedAt(sh(repo.repo, 'rev-parse', BRANCH));
   expect(await syncOpenPrStates({ conn, worktrees, run: merged.run, now })).toEqual({ ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: ['m1'] } });
   expect([branchName(conn), landedOf(conn), sh(repo.repo, 'branch', '--list', BRANCH)]).toEqual([{ branch: null }, { landed: 'main' }, '']);
 
   conn.db.exec("UPDATE slices SET pr_state = 'open' WHERE id = 's3'");
   expect(await syncOpenPrStates({ conn, worktrees, run: fakeGitHub(() => ({ ok: false, reason: 'offline' })).run, now })).toEqual({ ok: false, reason: 'offline' });
+});
+
+test('a slice landed on the milestone branch after its pull request was opened stays there when the pull request merges', async () => {
+  const origin = addOrigin(repo.root, repo.repo);
+  let head = '';
+  const github = fakeGitHub((args) => {
+    if (args === 'auth status') return { ok: true, stdout: '' };
+    if (args.startsWith('pr list --state all')) return { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: BRANCH, headRefOid: head, baseRefName: 'main', mergeCommit: { oid: head } }]) };
+    if (args.startsWith('pr list')) return { ok: true, stdout: '[]' };
+    return args.startsWith('pr create') ? { ok: true, stdout: 'https://github.com/o/r/pull/5\n' } : undefined;
+  });
+  const { conn, worktrees, deps, preview } = await milestone(github.run);
+  head = sh(repo.repo, 'rev-parse', BRANCH);
+  conn.prepare("UPDATE slices SET landed_to = ? WHERE id = 's1'").run(head);
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
+  const later = commit(preview, { 'later.txt': 'later' }, 'landed after the pull request');
+  addSlice(conn, 's2', 'completed');
+  conn.prepare("UPDATE slices SET landed_branch = ?, landed_to = ? WHERE id = 's2'").run(BRANCH, later);
+  sh(origin, 'update-ref', 'refs/heads/main', head);
+
+  expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({ ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: ['m1'] } });
+
+  expect([sh(repo.repo, 'rev-parse', BRANCH), read(preview, 'later.txt'), branchName(conn)]).toEqual([later, 'later', { branch: BRANCH }]);
+  expect(conn.prepare("SELECT id, landed_branch AS landed FROM slices ORDER BY id").all()).toEqual([{ id: 's1', landed: 'main' }, { id: 's2', landed: BRANCH }]);
+  expect(conn.prepare("SELECT pr_state AS state FROM milestones WHERE id = 'm1'").get()).toEqual({ state: 'merged' });
+  // What is left still lands.
+  expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject({ ok: true, paths: ['later.txt'] });
+});
+
+test('a sync asked to always fast-forward brings a target left behind up to origin with no pull request open', async () => {
+  const origin = addOrigin(repo.root, repo.repo);
+  const { deps } = await milestone(fakeGitHub(() => undefined).run);
+  const remote = commit(repo.repo, { 'a.txt': 'a' }, 'merged on GitHub');
+  sh(repo.repo, 'push', '--quiet', 'origin', 'main');
+  sh(repo.repo, 'reset', '--hard', '--quiet', 'HEAD^');
+  expect(sh(origin, 'rev-parse', 'main')).toBe(remote);
+
+  await syncOpenPrStates(deps);
+  expect(sh(repo.repo, 'rev-parse', 'main')).not.toBe(remote);
+  await syncOpenPrStates(deps, true);
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(remote);
 });
 
 test('a merged pull request fast-forwards the local target (checked out or not), is recorded as where its slice landed, and names what merged', async () => {

@@ -19,7 +19,10 @@ const CLEAR_BRANCH = 'UPDATE milestones SET branch_name = NULL WHERE id = ?';
 const SET_PR = 'UPDATE milestones SET pr_number = ?, pr_url = ?, pr_state = ? WHERE id = ?';
 const UNFINISHED = "SELECT count(*) AS n FROM slices WHERE milestone_id = ? AND state IN ('queued', 'active')";
 const LANDED_SLICES = "SELECT id, title FROM slices WHERE milestone_id = ? AND landed_branch = ? AND state IN ('completed', 'released') ORDER BY position, id";
-const RETARGET_SLICES = 'UPDATE slices SET landed_branch = ? WHERE milestone_id = ? AND landed_branch = ? RETURNING id';
+const SLICES_ON_BRANCH = 'SELECT id, landed_to AS landedTo FROM slices WHERE milestone_id = ? AND landed_branch = ?';
+/** `?4`: the ids to move, as a JSON array; null moves every slice on the branch. */
+const RETARGET_SLICES = `UPDATE slices SET landed_branch = ?1 WHERE milestone_id = ?2 AND landed_branch = ?3
+  AND (?4 IS NULL OR id IN (SELECT value FROM json_each(?4))) RETURNING id`;
 const OPEN_SLICE_PRS = "SELECT id, pr_number AS number FROM slices WHERE pr_state = 'open'";
 const OPEN_MILESTONE_PRS = "SELECT id, pr_number AS number FROM milestones WHERE pr_state = 'open'";
 const SET_SLICE_PR_STATE = 'UPDATE slices SET pr_state = ?, landed_branch = ? WHERE id = ?';
@@ -185,9 +188,12 @@ type LandingRange = Omit<LandedRange, 'sliceId'>;
 /**
  * Moves the milestone's slices recorded as landed on `branch` to `target`, telling each slice's views. Its commits are
  * rewritten as they land (rebased, or squashed on GitHub), so each slice keeps the range the milestone landed as, when known.
+ * `only`: the slices that landed, when some stay on the branch.
  */
-function retargetSlices(conn: SqlConnection, milestoneId: string, branch: string, target: string, landing: LandingRange | null, at: number): void {
-  const rows = conn.prepare(RETARGET_SLICES).all(target, milestoneId, branch) as { id: string }[];
+function retargetSlices(
+  conn: SqlConnection, milestoneId: string, branch: string, target: string, landing: LandingRange | null, at: number, only: readonly string[] | null = null,
+): void {
+  const rows = conn.prepare(RETARGET_SLICES).all(target, milestoneId, branch, only && JSON.stringify(only)) as { id: string }[];
   for (const row of rows) {
     if (landing) writeLanded(conn, at, { sliceId: row.id, ...landing });
     conn.changed('slices', row.id);
@@ -233,8 +239,17 @@ type PrSyncDeps = Pick<MilestoneLandingDeps, 'conn' | 'worktrees' | 'run' | 'now
 /** The newest sync of each database: the next one waits for it, so two never settle the same pull request (and tell the releases of it) twice. */
 const syncing = new WeakMap<SqlConnection, Promise<unknown>>();
 
-export function syncOpenPrStates(deps: PrSyncDeps): ReturnType<typeof settleOpenPrs> {
-  const settle = () => settleOpenPrs(deps);
+/**
+ * Settles the open pull requests (see `settleOpenPrs`), one sync at a time. `alwaysFastForward`: also brings the local
+ * target up to origin's when nothing merged just now, so an earlier fast-forward that was blocked or offline is retried.
+ */
+export function syncOpenPrStates(deps: PrSyncDeps, alwaysFastForward = false): ReturnType<typeof settleOpenPrs> {
+  const settle = async (): ReturnType<typeof settleOpenPrs> => {
+    const synced = await settleOpenPrs(deps);
+    const justMerged = synced.ok && synced.merged.sliceIds.length + synced.merged.milestoneIds.length > 0;
+    if (alwaysFastForward && !justMerged) await syncTargetBranch(deps.worktrees.project.repoDir, deps.run, deps.worktrees.project.mainBranch);
+    return synced;
+  };
   const next = (syncing.get(deps.conn) ?? Promise.resolve()).then(settle, settle);
   syncing.set(deps.conn, next);
   return next;
@@ -243,7 +258,8 @@ export function syncOpenPrStates(deps: PrSyncDeps): ReturnType<typeof settleOpen
 /**
  * Settles Relay's open slice and milestone pull requests against GitHub: a merged one lands its slices on the target
  * branch (the local target is fast-forwarded to origin's, and each slice keeps the commits its pull request landed; a
- * merged milestone's branch is tidied away), a closed one is only marked. Returns how many it settled and which merged,
+ * merged milestone's branch is tidied away, unless slices landed on it that the pull request did not hold), a closed one
+ * is only marked. Returns how many it settled and which merged,
  * for the caller to tell the releases; with no open pull request it never calls GitHub.
  */
 async function settleOpenPrs(
@@ -260,22 +276,20 @@ async function settleOpenPrs(
   if (!listed.ok) return listed;
   const settle = (rows: readonly { id: string; number: number }[]) => rows.flatMap(({ id, number }) => {
     const pull = listed.value.find((each) => each.number === number);
-    return pull && pull.state !== 'open' ? [{ id, state: pull.state, mergeCommit: pull.mergeCommit }] : [];
+    return pull && pull.state !== 'open' ? [{ id, number, state: pull.state, mergeCommit: pull.mergeCommit, headCommit: pull.headCommit }] : [];
   });
   const settledSlices = settle(slices);
-  const settledMilestones = settle(milestones);
-  if (settledSlices.length + settledMilestones.length === 0) return none;
-  const merged = [...settledSlices, ...settledMilestones].filter((row) => row.state === 'merged');
+  const closedOrMerged = settle(milestones);
+  if (settledSlices.length + closedOrMerged.length === 0) return none;
+  const merged = [...settledSlices, ...closedOrMerged].filter((row) => row.state === 'merged');
   // Best effort: a failed fetch leaves the local target behind, which the next sync or release corrects.
   if (merged.length > 0) await syncTargetBranch(repo, run, target);
   const landings = new Map<string, LandingRange | null>();
   for (const row of merged) landings.set(row.id, await mergedRange(repo, target, row.mergeCommit));
-  // Worktree and branch go first and idempotently: a crash after them leaves `pr_state = 'open'`, so the next sync redoes it.
-  const mergedBranches = new Map<string, string>();
-  for (const row of settledMilestones.filter((m) => m.state === 'merged')) {
-    const branch = await removeMilestoneBranch(deps.worktrees, conn, row.id);
-    if (branch) mergedBranches.set(row.id, branch);
-  }
+  // Branch and worktree go first and idempotently: a crash after them leaves `pr_state = 'open'`, so the next sync redoes it.
+  const tidied = new Map<string, TidiedBranch>();
+  for (const row of closedOrMerged) if (row.state === 'merged') tidied.set(row.id, await tidyMergedBranch(deps, row));
+  const settledMilestones = closedOrMerged.filter((row) => tidied.get(row.id)?.kind !== 'unknown');
   const at = deps.now();
   conn.transaction(() => {
     for (const row of settledSlices) {
@@ -286,11 +300,8 @@ async function settleOpenPrs(
     }
     for (const row of settledMilestones) {
       conn.prepare(SET_MILESTONE_PR_STATE).run(row.state, row.id);
-      const branch = mergedBranches.get(row.id);
-      if (branch) {
-        conn.prepare(CLEAR_BRANCH).run(row.id);
-        retargetSlices(conn, row.id, branch, target, landings.get(row.id) ?? null, at);
-      }
+      const branch = tidied.get(row.id);
+      if (branch) landMergedSlices(conn, row.id, branch, target, landings.get(row.id) ?? null, at);
       conn.changed('milestones', row.id);
     }
   });
@@ -301,14 +312,53 @@ async function settleOpenPrs(
 }
 
 /**
- * A milestone whose combined pull request merged: its slices are on the target, so its worktree and local branch go.
- * Safe to repeat. Returns the branch it recorded, for the caller to clear and retarget in its transaction.
+ * What became of the branch of a milestone whose combined pull request merged: `gone` with all its slices on the target,
+ * `kept` because it holds commits the pull request did not (`landed`: the slices that did merge), `none` recorded, or
+ * `unknown` when the merged commits cannot be read here, which leaves the pull request for the next sync.
  */
-async function removeMilestoneBranch(worktrees: Worktrees, conn: SqlConnection, milestoneId: string): Promise<string | null> {
-  const milestone = conn.prepare(MILESTONE).get(milestoneId) as unknown as MilestoneRow;
-  if (!milestone.branchName) return null;
-  await worktrees.removeMilestoneWorktree(milestoneId);
-  // Squash-merged on GitHub, so the branch is not an ancestor of the target and needs the forced delete.
-  await gitTest(worktrees.project.repoDir, ['branch', '-D', milestone.branchName]);
-  return milestone.branchName;
+type TidiedBranch = { readonly kind: 'gone'; readonly name: string } | { readonly kind: 'kept'; readonly name: string; readonly landed: readonly string[] }
+  | { readonly kind: 'none' | 'unknown' };
+
+/** Deletes a merged milestone's worktree and local branch, unless a slice landed on it after the pull request's last push. Safe to repeat. */
+async function tidyMergedBranch({ conn, worktrees, run }: PrSyncDeps, pull: { readonly id: string; readonly number: number; readonly headCommit: string | null }): Promise<TidiedBranch> {
+  const { branchName: name } = conn.prepare(MILESTONE).get(pull.id) as unknown as MilestoneRow;
+  if (!name) return { kind: 'none' };
+  const repo = worktrees.project.repoDir;
+  const tip = await refOf(repo, `refs/heads/${name}`);
+  // No tip: an earlier sync deleted the branch and was stopped before recording it.
+  if (tip !== null) {
+    const head = pull.headCommit;
+    if (head === null || !(await holdsPullHead(repo, run, pull.number, head))) return { kind: 'unknown' };
+    // Compared with the merged head, not the target: a squash merge leaves the branch off the target's history.
+    // Deleted only while still at `tip`, so a slice landing meanwhile keeps it.
+    const deleted = (await isAncestor(repo, tip, head)) && (await gitStatus(repo, ['update-ref', '-d', `refs/heads/${name}`, tip])).code === 0;
+    if (!deleted) return { kind: 'kept', name, landed: await slicesIn(conn, repo, pull.id, name, head) };
+  }
+  await worktrees.removeMilestoneWorktree(pull.id);
+  return { kind: 'gone', name };
+}
+
+/** Records a merged milestone's slices as landed on `target`: all of them once its branch is gone, only those the pull request held while it is kept. */
+function landMergedSlices(conn: SqlConnection, milestoneId: string, branch: TidiedBranch, target: string, landing: LandingRange | null, at: number): void {
+  if (branch.kind === 'gone') {
+    conn.prepare(CLEAR_BRANCH).run(milestoneId);
+    retargetSlices(conn, milestoneId, branch.name, target, landing, at);
+  } else if (branch.kind === 'kept') retargetSlices(conn, milestoneId, branch.name, target, landing, at, branch.landed);
+}
+
+/** Whether `head`, a pull request's last commit, is in the repository, fetched from GitHub if it was pushed from elsewhere. */
+async function holdsPullHead(repo: string, run: RunCommand, number: number, head: string): Promise<boolean> {
+  const held = async (): Promise<boolean> => (await gitStatus(repo, ['cat-file', '-e', `${head}^{commit}`])).code === 0;
+  if (await held()) return true;
+  return (await run('git', ['fetch', 'origin', `refs/pull/${number}/head`], repo)).ok && held();
+}
+
+/** The slices on milestone branch `branch` whose commits `head` holds; one whose commits are unknown is left out, so it is never taken for landed. */
+async function slicesIn(conn: SqlConnection, repo: string, milestoneId: string, branch: string, head: string): Promise<string[]> {
+  const inside: string[] = [];
+  for (const { id, landedTo } of conn.prepare(SLICES_ON_BRANCH).all(milestoneId, branch) as { id: string; landedTo: string | null }[]) {
+    // By exit status: a commit since rewritten and pruned is 128, not a failure here.
+    if (landedTo !== null && (await gitStatus(repo, ['merge-base', '--is-ancestor', landedTo, head])).code === 0) inside.push(id);
+  }
+  return inside;
 }
