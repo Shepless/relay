@@ -70,7 +70,8 @@ function setup(): { v2: string; v3: string; records: string } {
 const projectDb = (v3: string): DatabaseSync => new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'), { readOnly: true });
 /** The project check is the root row of `project_checks`, read beside the settings it was once a column of. */
 const CHECK = '(SELECT command FROM project_checks WHERE position = 0 AND cwd = \'.\') AS check_';
-const SETUP_ROW = `SELECT house_rules, ${CHECK}, release_target, release_by_itself, merge_pull_requests FROM project_settings`;
+const SETUP_ROW = `SELECT house_rules, ${CHECK}, release_target, release_by_itself, release_policy,
+  merge_pull_requests, delivery_mode FROM project_settings`;
 const consentsOf = (db: DatabaseSync): Record<string, unknown> =>
   Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']]));
 
@@ -150,7 +151,7 @@ test('the full migration carries the whole v2 set-up: house rules, check, releas
   expect(readFileSync(join(v3, 'rules.md'), 'utf8')).toBe('# House rules\n\n- Be plain.\n');
   const db = projectDb(v3);
   expect(db.prepare(SETUP_ROW).get()).toEqual({ house_rules: RULES, check_: RECIPE.test, release_target: '{"kind":"tag"}',
-    release_by_itself: 0, merge_pull_requests: 1 });
+    release_by_itself: 0, release_policy: 'manual', merge_pull_requests: 1, delivery_mode: 'pull_request' });
   expect(consentsOf(db)).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': JSON.stringify(RUN) });
   db.close();
   // The set-up's own v2 tables are read, not reported as left behind; settings v3 does not carry are named.
@@ -166,7 +167,7 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
   writeFileSync(join(v3, 'rules.md'), '# Edited in v3\n');
   const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
   edit.exec(`UPDATE project_settings SET house_rules = NULL, release_target = NULL, release_by_itself = 0,
-    merge_pull_requests = 0; INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'npm test');
+    release_policy = 'manual', merge_pull_requests = 0, delivery_mode = 'direct'; INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'npm test');
     DELETE FROM standing_consents WHERE key IN ('import:v2', 'recipe:build') OR key LIKE 'import:v2:%';
     UPDATE standing_consents SET value = '{"start":"edited"}' WHERE key = 'recipe:run';`);
   edit.close();
@@ -188,22 +189,23 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
     }
   };
   const filled = read();
-  expect(filled.settings).toEqual({ house_rules: RULES, check_: 'npm test', release_target: '{"kind":"tag"}', release_by_itself: 0, merge_pull_requests: 1 });
+  expect(filled.settings).toEqual({ house_rules: RULES, check_: 'npm test', release_target: '{"kind":"tag"}', release_by_itself: 0, release_policy: 'manual',
+    merge_pull_requests: 1, delivery_mode: 'pull_request' });
   expect(filled.consents).toEqual({ 'import:v2': '7000', 'import:v2:merge_pull_requests': '7000', 'import:v2:release_by_itself': '7000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': '{"start":"edited"}' });
 
   // Once imported, a flag turned off in v3 stays off; every field is held, so a second run changes nothing but the stamp.
   const off = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
-  off.exec('UPDATE project_settings SET merge_pull_requests = 0');
+  off.exec("UPDATE project_settings SET merge_pull_requests = 0, delivery_mode = 'direct'");
   off.close();
   backfillV2Setup(v2, v3, () => 9000);
-  expect(read()).toEqual({ settings: { ...filled.settings as object, merge_pull_requests: 0 }, consents: { ...filled.consents, 'import:v2': '9000' } });
+  expect(read()).toEqual({ settings: { ...filled.settings as object, merge_pull_requests: 0, delivery_mode: 'direct' }, consents: { ...filled.consents, 'import:v2': '9000' } });
 });
 
 test('--setup-only backfills merge pull requests into a home an older import already stamped (import:v2 kept)', async () => {
   const { v2, v3 } = setup();
   await migrateV2ToV3(v2, v3, () => 5000);
   const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
-  edit.exec(`UPDATE project_settings SET merge_pull_requests = 0; DELETE FROM standing_consents WHERE key LIKE 'import:v2:%';`);
+  edit.exec(`UPDATE project_settings SET merge_pull_requests = 0, delivery_mode = 'direct'; DELETE FROM standing_consents WHERE key LIKE 'import:v2:%';`);
   edit.close();
 
   const report = backfillV2Setup(v2, v3, () => 7000);
@@ -211,7 +213,8 @@ test('--setup-only backfills merge pull requests into a home an older import alr
   expect(report.projects['p1']?.copied).toContain('merge pull requests');
   const db = projectDb(v3);
   try {
-    expect(db.prepare('SELECT merge_pull_requests FROM project_settings').get()).toEqual({ merge_pull_requests: 1 });
+    expect(db.prepare('SELECT merge_pull_requests, delivery_mode FROM project_settings').get())
+      .toEqual({ merge_pull_requests: 1, delivery_mode: 'pull_request' });
   } finally {
     db.close();
   }

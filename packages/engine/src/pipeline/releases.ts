@@ -11,7 +11,7 @@ import { ownerVersion } from '../release/version';
 import { mailReleaseHold } from './release-mail';
 
 const OPEN_RELEASES = 'SELECT id, state FROM releases WHERE released_at IS NULL';
-const BY_ITSELF = 'SELECT release_by_itself AS byItself FROM project_settings WHERE id = 1';
+const BY_ITSELF = "SELECT release_policy = 'auto_on_milestone' AS byItself FROM project_settings WHERE id = 1";
 /** What a release carries until its publish pins the project's deployment afresh (anything but a JSON object). */
 const UNPINNED_TARGET = 'none';
 const NOT_YET = `SELECT json_extract(CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END, '$.notYet') AS notYet

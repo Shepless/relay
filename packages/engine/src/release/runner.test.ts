@@ -120,7 +120,7 @@ test('set_images leaves companions out over their policy and the go that follows
 
 test('a release that goes by itself waits at its gate while a registry could not be asked, and goes once a reprobe answers', async () => {
   const { conn, releases, releaseId, registry, published, store } = planned();
-  conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   registry.signer = 'error';
   await releases.advance(releaseId, () => true);
   expect(conn.prepare('SELECT state FROM releases').get()).toEqual({ state: 'awaiting_gate' });
@@ -157,7 +157,7 @@ test.each([
   const { conn, releases, releaseId, published, store } = planned();
   await releases.advance(releaseId, () => true);
   conn.transaction(() => change(conn));
-  conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   expect(store.publishPlan(releaseId)).toBeNull();
   expect(releasesSource(conn).load().releases[0]).toMatchObject({ releaseId, imagesUnchecked: true });
 
@@ -282,7 +282,7 @@ test('lastPushedCommits walks past skipped releases to the prior pushed or pre-c
   const signer = { id: 'signer', label: 'Signer', image: 'acme/signer', tagMode: 'fixed' as const, fixedTag: '46.2.3', publishPolicy: 'if_missing' as const, watchPaths: ['signer/**'] };
   const target: DeploymentTarget = { integrationKey: 'local-docker', registry: 'localhost:5000', image: 'acme/app', companions: [UPDATER, signer] };
   conn.transaction(() => new ProjectIntegrationsStore(conn).saveDeployment(target, 1));
-  conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   // v0.16.0: pre-companion (no publishedImages). v0.17.0: updater pushed, signer skipped.
   conn.prepare(`INSERT INTO releases (id, idempotency_key, title, target, state, version, commit_id, data_json, released_at, created_at, updated_at) VALUES
     ('r16', 't:16', 'v0.16.0', 'none', 'released', 'v0.16.0', 'c16', '{}', 100, 100, 100),

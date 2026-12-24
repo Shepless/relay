@@ -155,7 +155,7 @@ test('a healthy update swaps the symlink, records success, prunes to the newest 
   const { deps, calls } = applyHarness(layout, '3.33.0');
   expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('succeeded');
   expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.33.0'));
-  expect(calls).toEqual(['backup', 'stop', 'start -> 3.33.0']);
+  expect(calls).toEqual(['stop', 'backup', 'start -> 3.33.0']);
   expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.31.0', '3.32.0', '3.33.0']);
   expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'succeeded', from: '3.32.0', to: '3.33.0' });
   expect(existsSync(layout.lockFile)).toBe(false);
@@ -166,7 +166,7 @@ test('a new version that never reports healthy is stopped before the databases a
   const { deps, calls } = applyHarness(layout, '3.32.0'); // the new release keeps answering as the old version: its soak fails
   expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('rolled_back');
   expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.32.0'));
-  expect(calls).toEqual(['backup', 'stop', 'start -> 3.32.0', 'stop', 'restore /backups/b1', 'start -> 3.32.0']);
+  expect(calls).toEqual(['stop', 'backup', 'start -> 3.32.0', 'stop', 'restore /backups/b1', 'start -> 3.32.0']);
   expect(JSON.parse(readFileSync(layout.stateFile, 'utf8'))).toMatchObject({ status: 'rolled_back', error: expect.stringContaining('health soak') });
   expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.33.0']);
 });
@@ -191,13 +191,14 @@ test('a rollback that itself fails is recorded as failed with both errors and fr
   expect(existsSync(layout.lockFile)).toBe(false);
 });
 
-test('a failed backup changes nothing, and a live lock refuses a second update while a stale one is taken over', async () => {
+test('a failed backup changes nothing and restarts Relay, and a live lock refuses a second update while a stale one is taken over', async () => {
   const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
-  const { deps } = applyHarness(layout, '3.33.0');
+  const { deps, calls } = applyHarness(layout, '3.33.0');
   const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
   expect(await applyUpdate({ ...deps, backup: async () => Promise.reject(new Error('disk full')) }, plan)).toBe('failed');
   expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.32.0'));
   expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/disk full/);
+  expect(calls).toEqual(['stop', 'start -> 3.32.0']);
 
   writeFileSync(layout.lockFile, '4242');
   await expect(applyUpdate({ ...deps, pidAlive: () => true }, plan)).rejects.toThrow(/already running/);

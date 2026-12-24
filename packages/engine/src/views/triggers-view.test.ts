@@ -195,6 +195,8 @@ test('a milestone release completing fires an enabled release_shipped trigger wi
 
   const releaseId = releases.sliceDone('s1');
   if (releaseId === null) throw new Error('the milestone should be ready to release');
+  // opened by the policy, then turned back so the gate waits for the owner's go
+  conn.prepare("UPDATE project_settings SET release_policy = 'manual' WHERE id = 1").run();
   expect(releases.prepare(releaseId)).toBe(true);
   await releases.advance(releaseId, () => true);
   expect(conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all()).toEqual([]);

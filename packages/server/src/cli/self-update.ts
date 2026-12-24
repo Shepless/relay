@@ -1,6 +1,6 @@
 // Relay's native self-updater. `stageRelease` downloads a GitHub Release and proves its SHA-256 before a byte is
-// extracted; `applyUpdate` (run detached as `relay _apply-update`, so it outlives the server it restarts) backs up,
-// swaps the `current` symlink atomically, restarts, soaks `/api/health`, and rolls symlink and databases back on failure.
+// extracted; `applyUpdate` (run detached as `relay _apply-update`, so it outlives the server it restarts) stops Relay, backs
+// up its cold databases, swaps the `current` symlink atomically, starts, soaks `/api/health`, and rolls symlink and databases back on failure.
 import { compareSemver, isNewerVersion, parseSemver } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -272,8 +272,9 @@ async function rollback(deps: ApplyDeps, plan: ApplyPlan, prevTarget: string, ba
 }
 
 /**
- * Runs one update under the exclusive lock. The pre-update backup is the rollback's source; a failure at any step after
- * the swap (restart, soak, a throw) puts `current`, the databases and the process back on the previous version.
+ * Runs one update under the exclusive lock. The pre-update backup, taken with Relay stopped so no write lands between it
+ * and the swap, is the rollback's source; a backup that fails starts Relay again, and a failure at any step after the
+ * swap (start, soak, a throw) puts `current`, the databases and the process back on the previous version.
  */
 export async function applyUpdate(deps: ApplyDeps, plan: ApplyPlan): Promise<UpdateStatus> {
   const { layout } = deps;
@@ -286,15 +287,26 @@ export async function applyUpdate(deps: ApplyDeps, plan: ApplyPlan): Promise<Upd
   try {
     const prevTarget = await readlink(layout.currentLink);
     const before = await deps.health(plan.port);
+    // a server that would not stop is still running: starting another beside it would only lose its pid
+    try {
+      await deps.server.stop();
+    } catch (error) {
+      return await finish('failed', `Relay did not stop, nothing was changed: ${errorText(error)}`);
+    }
     let backupPath: string;
     try {
       backupPath = (await deps.backup(layout.dataHome, layout.backupsDir, BACKUPS_KEPT)).path;
     } catch (error) {
-      return await finish('failed', `Backup failed, nothing was changed: ${errorText(error)}`);
+      const failure = `Backup failed, nothing was changed: ${errorText(error)}`;
+      try {
+        await deps.server.start();
+      } catch (startError) {
+        return await finish('failed', `${failure}; restarting Relay failed: ${errorText(startError)}`);
+      }
+      return await finish('failed', failure);
     }
     try {
       await swapCurrent(layout, join(layout.versionsDir, plan.to));
-      await deps.server.stop();
       await deps.server.start();
       const healthy = await soakHealthy(async () => {
         const seen = await deps.health(plan.port);

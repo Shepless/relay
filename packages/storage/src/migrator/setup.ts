@@ -45,7 +45,8 @@ const UPSERT_CONSENT = `INSERT INTO standing_consents (key, label, value, create
 const INSERT_CONSENT = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) DO NOTHING`;
 const FORGET_CONSENT = 'DELETE FROM standing_consents WHERE key = ?';
 const HAS_CONSENT = 'SELECT EXISTS (SELECT 1 FROM standing_consents WHERE key = ?) AS held';
-const SETTINGS_ROW = `SELECT house_rules, release_target, release_by_itself, merge_pull_requests FROM project_settings WHERE id = 1`;
+const SETTINGS_ROW = `SELECT house_rules, release_target, release_by_itself, merge_pull_requests, release_policy, delivery_mode
+  FROM project_settings WHERE id = 1`;
 /** v2 keeps one release recipe per project root (`release.recipe:<root>`); the newest saved is the project's. */
 const V2_RECIPE = "SELECT json FROM v2.project_state WHERE key >= 'release.recipe:' AND key < 'release.recipe;' ORDER BY at DESC LIMIT 1";
 /** v2's proven baseline (`baselines`, one row per project root): its recipe is the project's check and build recipe. */
@@ -58,6 +59,11 @@ const SECRET = /token|secret|password|apikey|api_key|credential/i;
 /** The v2 project settings (`records/settings.json`) the set-up carries. */
 const BY_ITSELF = 'release.byItself';
 const PULL_REQUESTS = 'merge.pullRequests';
+/** The column the engine reads for each v2 flag, written with it: the value for the flag on, and for off (the default). */
+const READ_AS = {
+  release_by_itself: { column: 'release_policy', on: 'auto_on_milestone', off: 'manual' },
+  merge_pull_requests: { column: 'delivery_mode', on: 'pull_request', off: 'direct' },
+} as const;
 
 /** What v2's store holds for the set-up: its release recipe and its baseline's recipe (when one is proven). */
 interface V2Store {
@@ -71,6 +77,8 @@ interface SettingsRow {
   release_target: string | null;
   release_by_itself: number;
   merge_pull_requests: number;
+  release_policy: string;
+  delivery_mode: string;
 }
 
 /**
@@ -118,10 +126,15 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
   // An import before per-flag consents carried release.byItself but never merge.pullRequests, so `import:v2` alone
   // closes only the former; each flag written is recorded under its own `import:v2:<flag>` key.
   const flagImported = (column: string): boolean => held(`${PROVENANCE}:${column}`) || (column === 'release_by_itself' && held(PROVENANCE));
+  /** A column is open while v3 holds NULL; a flag only before its import, while it and the column it is read as are default. */
+  const unset = (column: keyof SettingsRow): boolean => {
+    if (column !== 'release_by_itself' && column !== 'merge_pull_requests') return current[column] === null;
+    const read = READ_AS[column];
+    return !flagImported(column) && current[column] === 0 && current[read.column] === read.off;
+  };
   /**
    * One setting: `value` undefined when v2 lacks it (replace then clears a `clearable` one), else written when the
-   * mode lets it be. On fill a column is open while v3 holds NULL; a 0/1 flag has no "unset", so it is open only before
-   * an import of that flag, while still the default 0.
+   * mode lets it be. A 0/1 flag has no "unset", hence `unset`; the column it is read as is written with it.
    */
   const apply = (column: keyof SettingsRow, value: string | number | null | undefined, clearable: boolean, copied: string, missing: string): void => {
     const set = (to: string | number | null): void => void conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(to);
@@ -129,11 +142,13 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
       if (!fill && clearable) set(null);
       return void lines.skipped.push(missing);
     }
-    const flag = column === 'release_by_itself' || column === 'merge_pull_requests';
-    const open = !fill || (flag ? !flagImported(column) && current[column] === 0 : current[column] === null);
-    if (!open) return void lines.skipped.push(`${copied} (v3 already has it)`);
+    if (fill && !unset(column)) return void lines.skipped.push(`${copied} (v3 already has it)`);
     set(value);
-    if (flag) conn.prepare(UPSERT_CONSENT).run(`${PROVENANCE}:${column}`, `Imported ${column} from v2`, String(at), at);
+    if (column === 'release_by_itself' || column === 'merge_pull_requests') {
+      const read = READ_AS[column];
+      conn.prepare(`UPDATE project_settings SET ${read.column} = ? WHERE id = 1`).run(value === 1 ? read.on : read.off);
+      conn.prepare(UPSERT_CONSENT).run(`${PROVENANCE}:${column}`, `Imported ${column} from v2`, String(at), at);
+    }
     lines.copied.push(copied);
   };
   const flag = (value: boolean | null): number | undefined => (value === null ? undefined : Number(value));

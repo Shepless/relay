@@ -537,7 +537,7 @@ test('aborting before git unpins the slices; at git or push abort and dismiss ar
 
 test('aborting a running release while a step is in flight settles Releases.advance cleanly without crashing or leaking rejections', async () => {
   const conn = trains();
-  conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
   let stepStarted = (): void => undefined;
   const started = new Promise<void>((resolve) => (stepStarted = resolve));
   let rejectStep = (error: Error): void => void error;

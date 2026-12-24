@@ -71,6 +71,8 @@ function project(slices: Partial<Record<Name, string>>, dependsOn: [Name, Name][
   dirs.push(dir);
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   conn.db.exec("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1");
+  // The milestone's release opens by itself, then the policy is turned back so its gate waits for the owner.
+  conn.db.exec(`CREATE TRIGGER gate_waits AFTER INSERT ON releases BEGIN UPDATE project_settings SET release_policy = 'manual'; END`);
   conn.db.exec(`INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('${M1}', 'M1', 'Engine', 1, 1, 1)`);
   for (const [name, slug] of Object.entries(slices)) {
     conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at)
@@ -267,7 +269,7 @@ describe('Work mutations run live through relay-engine', () => {
 
   test('a project that releases by itself passes the release gate without the owner', async () => {
     const e = await engine(project({ s1: 'docs' }));
-    e.conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+    e.conn.prepare('DROP TRIGGER gate_waits').run();
     await e.connect();
 
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
