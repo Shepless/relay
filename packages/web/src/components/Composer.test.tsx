@@ -6,6 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
 import { ApprovalCard } from './ApprovalCard';
+import { AttachmentStore } from './attachments';
 import type { ModelSwitchItem, TurnMeta } from './chat-exchanges';
 import { Composer, QueuedBar, useDraftSaver } from './Composer';
 import { ContextMeter, latestContext, type ContextUse } from './ContextMeter';
@@ -456,4 +457,24 @@ test("a send that fails after the owner moved to another chat leaves that chat's
   reshow(opened!); // the send opened its chat
   await act(async () => { second.reject(new Error('offline')); });
   expect(box().value).toBe('first message');
+});
+test('a send that fails after a chat switch hands its text and files back to the chat it was sent from', async () => {
+  const [a, b] = ['chat-a', 'chat-b'] as SessionId[];
+  const flight = deferred();
+  const store = new AttachmentStore();
+  const onUnsent = vi.fn();
+  const host = render(null);
+  const show = (chat: SessionId) => act(() => mounted.at(-1)!.root.render(
+    <TooltipProvider><Composer {...BARE} chat={chat} attachmentScope={{ store, key: chat }} onUnsent={onUnsent} onSend={() => flight.promise} /></TooltipProvider>,
+  ));
+  show(a!);
+  drag(host.querySelector('textarea')!, 'drop', [new File(['log'], 'build.log')]);
+  await act(async () => {});
+  type(host.querySelector('textarea')!, 'for a');
+  press(host.querySelector('textarea')!, 'Enter');
+  show(b!);
+  await act(async () => { flight.reject(new Error('offline')); });
+  expect(onUnsent).toHaveBeenCalledWith(a, { text: 'for a', unsent: true, mentions: [] });
+  expect(store.get(a!).map((file) => file.name)).toEqual(['build.log']);
+  expect(store.get(b!)).toEqual([]);
 });

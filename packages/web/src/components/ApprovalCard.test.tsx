@@ -180,3 +180,39 @@ test('multi-step ApprovalCard shows warning header, clickable Question pills wit
     vi.unstubAllGlobals();
   }
 });
+
+test('the last file removed from a revisited step stays removed, even when the step is left with Back', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const answer = vi.fn(() => Promise.resolve());
+  const questions = ['first', 'second'].map((key) => ({ key, title: key, options: [] }));
+  const button = (label: string) => Array.from(host.querySelectorAll('button')).find((each) => each.textContent?.trim() === label || each.getAttribute('aria-label') === label)!;
+  const click = (label: string) => act(() => button(label).click());
+  const type = (value: string) => {
+    const area = host.querySelector('textarea')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(area, value);
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  try {
+    act(() => root.render(<ApprovalCard questions={questions} open resolved={undefined} onResolved={vi.fn()} answer={answer} upload={async (file) => `uploads/${file.name}`} />));
+    type('one');
+    click('Next');
+    type('two');
+    const picker = host.querySelector('input[type="file"]')!;
+    Object.defineProperty(picker, 'files', { value: [new File(['x'], 'x.md')] });
+    await act(async () => void picker.dispatchEvent(new Event('change', { bubbles: true })));
+    click('Back');
+    click('Next');
+    click('Remove x.md');
+    click('Back');
+    click('Next');
+    await act(async () => button('Answer').click());
+    expect(answer).toHaveBeenCalledWith({ first: 'one', second: 'two' });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

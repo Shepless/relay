@@ -259,13 +259,11 @@ function withStepAnswer(
   picks: Readonly<Record<string, string>>,
   key: string,
   live: string,
-  writing: boolean,
   files: readonly string[],
   ready: boolean,
 ): Readonly<Record<string, string>> {
   if (!ready) return without(picks, key);
-  const kept = writing && files.length === 0 && live === picks[key] ? (picks[`${key}.files`]?.split('\n') ?? []) : files;
-  return { ...without(picks, key), [key]: live, ...filesOf(key, kept) };
+  return { ...without(picks, key), [key]: live, ...filesOf(key, files) };
 }
 
 const withoutSkipped = (skipped: readonly string[], keys: readonly string[]) => skipped.filter((each) => !keys.includes(each));
@@ -333,10 +331,10 @@ function useWizard(
     }
   };
   const tick = (label: string) => question !== undefined && !blocked && edit({ ticks: toggled(draft.ticks, label) });
-  /** Sends what the step shows; an answer left as it was keeps the files sent with it before Back. */
+  /** Sends what the step shows. */
   const next = () => {
     if (question === undefined || blocked || !ready) return;
-    advance(withStepAnswer(picks, key, live, writing, files, true), drafts, withoutSkipped(skipped, [key]));
+    advance(withStepAnswer(picks, key, live, files, true), drafts, withoutSkipped(skipped, [key]));
   };
   /** Closing Other lets go of the files dropped beside it, so nothing hidden is sent. */
   const toggleOther = () => {
@@ -351,7 +349,7 @@ function useWizard(
   const jumpTo = (target: number) => {
     if (blocked || target === step || target < 0 || target >= questions.length) return;
     const targetKey = questions[target]?.key ?? '';
-    const nextPicks = kind === 'approval' ? picks : withStepAnswer(picks, key, live, writing, files, ready);
+    const nextPicks = kind === 'approval' ? picks : withStepAnswer(picks, key, live, files, ready);
     const drop = kind !== 'approval' && ready ? [key, targetKey] : [targetKey];
     writeState({ ...state, step: target, picks: nextPicks, skipped: withoutSkipped(skipped, drop) });
   };
@@ -362,11 +360,8 @@ function useWizard(
     if (kind === 'multi') tick(option);
     else choose(option);
   };
-  const back = () => {
-    if (blocked || step === 0) return;
-    const prevKey = questions[step - 1]?.key ?? '';
-    writeState({ ...state, step: step - 1, skipped: withoutSkipped(skipped, [prevKey]) });
-  };
+  /** Back commits the step it leaves, as a jump does, so a file removed there is not sent from an earlier visit. */
+  const back = () => jumpTo(step - 1);
   const skippable = !last || Object.keys(picks).some((field) => field !== key && field !== `${key}.files`);
   return { action, attachments, skippable, step, question, kind, draft, writing, picks, skipped, last, blocked, ready, edit, choose, tick, next, toggleOther, skip, onKeyDown, back, jumpTo };
 }

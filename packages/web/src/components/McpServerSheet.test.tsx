@@ -149,3 +149,10 @@ test('a preset pre-fills every field, shows the callout and back arrow, and stay
   expect(sheet.calls()).toEqual([{ op: 'add', name: 'Jira Work', defaultScope: 'lead_and_playbooks', config: { transport: 'http', url: 'https://mcp.atlassian.com/v2/mcp', authMode: 'oauth', headers: [] } }]);
   await sheet.answer({ servers: [] });
 });
+
+test('editing an OAuth server keeps its custom headers and leaves out an Authorization header', () => {
+  const sheet = render(stored({ authMode: 'oauth', entries: [{ kind: 'header', key: 'X-Team', hint: '', sealed: false, value: 'core' }, { kind: 'header', key: 'Authorization', hint: '••••9f2a', sealed: true, value: null }] }));
+  expect(inputByAria('Headers name')?.value).toBe('X-Team');
+  click('Save');
+  expect(sheet.calls().at(-1)).toMatchObject({ config: { authMode: 'oauth', headers: [{ key: 'X-Team', value: 'core', sealed: false }] } });
+});

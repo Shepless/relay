@@ -91,9 +91,17 @@ const draftOf = (server: McpServer | null, preset?: McpPreset): Draft => server 
   scope: server.defaultScope,
 };
 
+const isAuthorization = (row: EntryRow) => row.key.trim().toLowerCase() === 'authorization';
+
+/** The custom headers sent: OAuth keeps all but `Authorization`, which its sign-in supplies; no auth sends none. */
+function headersOf({ authMode, headers }: Draft) {
+  if (authMode === 'none') return [];
+  return [...entriesOf(authMode === 'oauth' ? headers.filter((row) => !isAuthorization(row)) : headers)];
+}
+
 function configOf(draft: Draft): McpConfig {
   if (draft.transport === 'http') {
-    return { transport: 'http', url: draft.url.trim(), authMode: draft.authMode, headers: draft.authMode === 'headers' ? [...entriesOf(draft.headers)] : [] };
+    return { transport: 'http', url: draft.url.trim(), authMode: draft.authMode, headers: headersOf(draft) };
   }
   return { transport: 'stdio', command: draft.command.trim(), args: splitArgs(draft.args), env: [...entriesOf(draft.env)] };
 }
@@ -288,13 +296,14 @@ function HttpFields({ draft, problem, server, phone, authHint, set }: FieldsProp
         <Text variant="small" muted>Authentication</Text>
         <SegmentedControl block size={phone ? 'touch' : 'md'} aria-label="Authentication" items={AUTH_MODES} value={draft.authMode} onValueChange={(next) => set({ authMode: next as AuthMode })} />
       </Column>
-      {draft.authMode === 'headers' && (
+      {draft.authMode === 'oauth' && <OAuthStatus server={server} />}
+      {draft.authMode !== 'none' && (
         <>
-          {authHint !== undefined && <Text variant="small" muted as="p">{authHint}</Text>}
-          <EntryRows label="Headers" addLabel="Add header" keyPlaceholder="Authorization" rows={draft.headers} onChange={(headers) => set({ headers })} />
+          {draft.authMode === 'headers' && authHint !== undefined && <Text variant="small" muted as="p">{authHint}</Text>}
+          <EntryRows label="Headers" addLabel="Add header" keyPlaceholder={draft.authMode === 'oauth' ? 'X-Header-Name' : 'Authorization'} rows={draft.headers} onChange={(headers) => set({ headers })} />
+          {draft.authMode === 'oauth' && draft.headers.some(isAuthorization) && <Text variant="small" muted as="p">The Authorization header is not saved: OAuth sign-in supplies it.</Text>}
         </>
       )}
-      {draft.authMode === 'oauth' && <OAuthStatus server={server} />}
     </>
   );
 }

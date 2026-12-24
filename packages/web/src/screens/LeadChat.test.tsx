@@ -3,6 +3,7 @@ import { DEFAULT_VERSION, DEFAULT_WORKFLOW_TEMPLATES, EMPTY_CAPABILITIES, type S
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
+import { setPendingLeadDraft } from '../components/architecture/lead-draft-handoff';
 import { AppShell } from '../layouts/AppShell';
 import { navigate, parseHash, projectHref } from '../layouts/nav';
 import type { FrameScheduler } from '../transport/raf-batcher';
@@ -1598,4 +1599,29 @@ test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, 
   expect(maybeButton('Start onboarding with Lead')).toBeUndefined();
   expect(sent.filter((message) => message.call?.name === 'chat.send')).toHaveLength(1);
   act(() => root.unmount());
+});
+
+test("a handoff brief waits for the chat's saved draft, and a message rewound or unsent after a switch is kept as that chat's draft", async ({ onTestFinished }) => {
+  const screen = renderLeadChat();
+  onTestFinished(() => { setPendingLeadDraft('p-a', null); act(() => screen.root.unmount()); });
+  const box = () => document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement;
+  const options = { runner: 'claude', model: 'opus', effort: 'medium' };
+  const other = { ...summary('idle'), sessionId: FRESH };
+  act(() => setPendingLeadDraft('p-a', 'Brief'));
+  screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [summary('running'), other], folders: [], more: false } } });
+  expect(box().value).toBe('');
+  await screen.answer('chat.item', { chat: summary('running'), options, draftText: 'half a thought' });
+  expect(box().value).toBe('half a thought\nBrief');
+
+  const row = { turnId: 7, text: 'Queued', attachments: [], at: 0, steer: false };
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 1, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it')], more: false, queued: [row] } } });
+  screen.flush();
+  act(() => button('Return to composer').click());
+  const rewind = screen.callOf('chat.rewind');
+  followChat(FRESH);
+  await screen.answer('chat.item', { chat: other, options, draftText: '' });
+  await screen.answerCall(rewind, { text: 'Queued' });
+  expect(box().value).toBe('');
+  await screen.answer('chat.item', { chat: summary('idle'), options, draftText: 'older' });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'draft', sessionId: CHAT, text: 'older\nQueued' });
 });

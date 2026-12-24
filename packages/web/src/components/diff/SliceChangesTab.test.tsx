@@ -291,3 +291,12 @@ test('release mode loads the release diff, opens SourceDiffSheet, comments on li
   expect(pendingDiffComments('p1').map((chip) => [chip.path, chip.from, chip.text])).toEqual([['src/a.ts', 84, 'Why here?']]);
   expect(sessionStorage.getItem('relay:diff-drafts:release:rel-1')).toBeNull();
 });
+
+test('a failed refresh keeps the changes shown, with the error and a retry above them', () => {
+  const retry = vi.fn();
+  mount({ error: 'Worktree gone', retry });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Worktree gone');
+  expect(text()).toContain('second();');
+  click('Try again');
+  expect(retry).toHaveBeenCalledOnce();
+});

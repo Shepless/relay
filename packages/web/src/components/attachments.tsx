@@ -200,8 +200,8 @@ export function useAttachments(upload: Upload, scope?: AttachmentScope) {
     clear: () => store.clear(activeKey.current),
     /** Removes the current files without revoking their previews yet, so a failed optimistic send can restore them. */
     take: (): readonly Attachment[] => store.take(activeKey.current),
-    /** Restores previously taken files before any added afterward, keeping their previews alive until removed or sent. */
-    restore: (saved: readonly Attachment[]) => store.restore(activeKey.current, saved),
+    /** Restores previously taken files before any added afterward, keeping their previews alive until removed or sent; `to` is another chat's scope. */
+    restore: (saved: readonly Attachment[], to = activeKey.current) => store.restore(to, saved),
     /** Revokes previews for files taken by an optimistic send that succeeded. */
     dispose: (saved: readonly Attachment[]) => store.dispose(saved),
   };

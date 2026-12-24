@@ -9,7 +9,7 @@ import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import type { ReleaseActions } from '../components/ChatReleaseCard';
 import { ChatSearchBar } from '../components/ChatSearchBar';
-import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage, type RewoundMessage } from '../components/Composer';
+import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
 import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
@@ -39,6 +39,7 @@ import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
 import type { RelaySocket } from '../transport/ws';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
+import { useReturnedText, type RewoundMessage } from '../components/returned-text';
 import { messageOf } from '../transport/error';
 
 /** The Lead chat of `projectId`; remounted per project so no thread state crosses over. */
@@ -62,7 +63,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked);
-  const { draft, savedDraft, history, context, statusContext, activeCompact, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError);
+  const { draft, savedDraft, hydrated, history, context, statusContext, activeCompact, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   const needJump = useNeedJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
@@ -113,7 +114,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const releases = useReleaseActions(socket, projectId);
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
   const [rewound, setRewound] = useState<RewoundMessage | null>(null);
-  const queue = useQueueActions(socket, projectId, opened, fail, clearError, setRewound);
+  const giveBack = useReturnedText(socket, projectId, opened, hydrated, setRewound, fail);
+  const queue = useQueueActions(socket, projectId, opened, fail, clearError, giveBack);
   const slice = useSliceOpener(projectId);
   const pendingDiff = usePendingDiffComments(projectId);
   const pendingDraft = usePendingLeadDraft(projectId);
@@ -121,14 +123,14 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   useEffect(() => {
     if (pendingDiff.chips.length > 0) slice.close();
   }, [pendingDiff.chips, slice.close]);
-  // wait until the Lead thread settles so useKeptDraft does not wipe a pre-filled handoff brief
+  // wait until the Lead thread settles and its saved draft is read, so a handoff brief neither is wiped nor replaces it
   useEffect(() => {
-    if (!thread.known || pendingDraft.draft === null) return;
+    if (!thread.known || !hydrated || pendingDraft.draft === null) return;
     const text = pendingDraft.consume();
     if (text === null) return;
     slice.close();
     setRewound({ text });
-  }, [thread.known, pendingDraft.draft, pendingDraft.consume, slice.close]);
+  }, [thread.known, hydrated, pendingDraft.draft, pendingDraft.consume, slice.close]);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
   const shownRun = useShownRun();
@@ -185,6 +187,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
               editing={editing.shown}
               onCancelEdit={editing.cancel}
               rewound={rewound}
+              onUnsent={giveBack}
               {...steeringOf(providers, picked.route.runner)}
               mentionSource={mentionSource}
               slash={slash}
@@ -282,7 +285,9 @@ function useComposerChat(
     clearError();
     await startCompact(opened).catch(fail);
   };
-  return { draft, savedDraft: item === null ? null : item.draftText, history, context, statusContext: typeof context === 'string' ? null : context, activeCompact, feed, threadUsage, compact, startCompact };
+  const savedDraft = item === null ? null : item.draftText;
+  // until the open chat's saved draft is read, text put in the box would replace it
+  return { draft, savedDraft, hydrated: opened === null || savedDraft !== null, history, context, statusContext: typeof context === 'string' ? null : context, activeCompact, feed, threadUsage, compact, startCompact };
 }
 
 /** Whether the server's compaction past ordinal `since` is in: it may already have settled (or failed) by the time it is drawn. */
@@ -891,7 +896,7 @@ function SearchBar({ search }: { readonly search: ReturnType<typeof useChatSearc
  * What the Queued bar's rows do in this chat. Each change is answered by the `chat` stream carrying the new queue, so
  * the bar is drawn from the stream alone; a failure is shown, and an edit's failure keeps its editor open.
  */
-function useQueueActions(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void, clear: () => void, restore: (message: RewoundMessage) => void) {
+function useQueueActions(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void, clear: () => void, restore: (chat: SessionId, message: RewoundMessage) => void) {
   return useMemo(
     () => ({
       edit: async (turnId: number, text: string) => {
@@ -912,7 +917,7 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
       rewind: (turnId: number) => {
         if (sessionId === null) return;
         clear();
-        socket.call('chat.rewind', { sessionId, turnId }, projectId).then(({ text }) => restore({ text }), fail);
+        socket.call('chat.rewind', { sessionId, turnId }, projectId).then(({ text }) => restore(sessionId, { text }), fail);
       },
       steerNow: (turnId: number) => {
         if (sessionId === null) return;

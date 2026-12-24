@@ -7,6 +7,7 @@ import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attac
 import { insertMention, mentionSpans, mentionsIn, mentionTrigger, type Mention, type MentionSpan } from './composer-trigger';
 import { chipLabel, formatDrafts, type Draft } from './diff/diff-state';
 import type { QueuedMessage } from './lead-chat-state';
+import { mergeUnsent, withReturned, type RewoundMessage } from './returned-text';
 import { Badge } from './relay/Badge';
 import { Button, IconButton } from './relay/Button';
 import { Textarea } from './relay/Form';
@@ -44,7 +45,7 @@ interface ComposerProps {
   /** The owner's last message, being edited: its text is put in the box once, and a banner offers Cancel. */
   readonly editing?: EditingMessage | null;
   readonly onCancelEdit?: () => void;
-  /** A queued message taken back: its text is put in the box once (after what is typed there), a new object for each. */
+  /** Text come back to this chat (a queued message taken back, or a send that failed): put in the box once, a new object for each. */
   readonly rewound?: RewoundMessage | null;
   /** The chosen model's subscription, as the owner knows it; undefined until the subscriptions are read. */
   readonly provider?: string;
@@ -58,6 +59,8 @@ interface ComposerProps {
   readonly cards?: ReactNode;
   /** Escape in the box with no menu open: closes what `cards` shows. */
   readonly onEscape?: () => void;
+  /** A send from `chat` failed after the owner left that chat's box: its text is kept for that chat, not this one. */
+  readonly onUnsent?: (chat: SessionId | null, message: RewoundMessage) => void;
   /** Diff comments handed over from a review: shown as chips, and sent after what is typed (never on their own). */
   readonly diffChips?: DiffChips;
 }
@@ -70,11 +73,6 @@ interface DiffChips {
 }
 
 const NO_CHIPS: DiffChips = { chips: [], onRemove: () => undefined, onClear: () => undefined };
-
-/** A queued message taken back out of the queue to the box. */
-export interface RewoundMessage {
-  readonly text: string;
-}
 
 /** The owner's last message put back in the box to be sent edited; a new object for each Edit. */
 export interface EditingMessage {
@@ -89,7 +87,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, diffChips = NO_CHIPS }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
@@ -103,7 +101,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
   const [hiddenChipIds, setHiddenChipIds] = useState<ReadonlySet<string>>(EMPTY_IDS);
   const latestChips = useRef(diffChips.chips);
   latestChips.current = diffChips.chips;
-  const sendChat = useSendChat(chat, sendingRef);
+  const sendChat = useSendChat(chat, attachmentScope, sendingRef);
   // why the command typed cannot run, until the text changes
   const [commandError, setCommandError] = useState<string | null>(null);
   const caret = useCaret(text);
@@ -144,8 +142,9 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
   }, [editing]);
   useEffect(() => {
     if (rewound === null) return;
-    change(typed.current.trim() === '' ? rewound.text : `${typed.current}\n${rewound.text}`);
-    // only a new rewind puts its message in the box
+    change(withReturned(typed.current, rewound));
+    mentions.merge(rewound.mentions ?? []);
+    // only a new object puts its text in the box
   }, [rewound]);
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
@@ -162,7 +161,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
     mentions.clear();
   };
   const restoreDraft = (unsentText: string, unsentMentions: readonly Mention[]) => {
-    const restored = restoreText(unsentText, typed.current);
+    const restored = mergeUnsent(unsentText, typed.current);
     if (restored !== typed.current) {
       typed.current = restored;
       setText(restored);
@@ -183,9 +182,18 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
       },
       () => {
         finishSend();
-        if (sendChat.stillOpen()) restoreDraft(snapshotText, snapshotMentions);
+        if (sendChat.stayed()) restoreDraft(snapshotText, snapshotMentions);
+        else handBack(snapshotText, snapshotMentions);
       },
     );
+  };
+  /** The owner left the chat the send came from: its text (and any files) go back to that chat, not the open one. */
+  const handBack = (unsentText: string, unsentMentions: readonly Mention[], files: ReturnType<typeof attachments.take> = []) => {
+    const { chat: from, key } = sendChat.origin();
+    // an unscoped store is shared by every chat, so there is nowhere of its own to keep them
+    if (key === null) attachments.dispose(files);
+    else attachments.restore(files, key);
+    onUnsent?.(from, { text: unsentText, unsent: true, mentions: unsentMentions });
   };
   const submitMessage = (steer: boolean, message: string, snapshotText: string, snapshotMentions: readonly Mention[]) => {
     const snapshotPaths = attachments.paths;
@@ -207,13 +215,12 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
       () => {
         finishSend();
         if (chipIds.length > 0) setHiddenChipIds((now) => removeIds(now, chipIds));
-        // another chat is open now: its box is not where this draft belongs, so the files are let go
-        if (!sendChat.stillOpen()) {
-          attachments.dispose(takenFiles);
+        if (sendChat.stayed()) {
+          attachments.restore(takenFiles);
+          restoreDraft(snapshotText, snapshotMentions);
           return;
         }
-        attachments.restore(takenFiles);
-        restoreDraft(snapshotText, snapshotMentions);
+        handBack(snapshotText, snapshotMentions, takenFiles);
       },
     );
   };
@@ -294,17 +301,27 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
 }
 
 /**
- * The chat a send belongs to, so a failed send restores its draft only into that chat's box: the chat open as it was
- * sent, or the new chat opened (from none) while it is in flight, as `sessionFor` does for a new chat's first message.
+ * The chat a send belongs to: the chat open as it was sent, or the new chat opened (from none) while it is in flight,
+ * as `sessionFor` does for a new chat's first message. `stayed` is false once that chat's box was left, even if it is
+ * open again: the box was emptied, so a failed send is handed back to the chat instead.
  */
-function useSendChat(chat: SessionId | null, sending: { readonly current: boolean }) {
+function useSendChat(chat: SessionId | null, scope: AttachmentScope | undefined, sending: { readonly current: boolean }) {
+  const key = scope?.key ?? null;
   const open = useRef(chat);
-  const sentFrom = useRef(chat);
+  const sent = useRef({ chat, key, left: false });
+  const keyNow = useRef(key);
+  keyNow.current = key;
   useEffect(() => {
-    if (sending.current && sentFrom.current === null && open.current === null) sentFrom.current = chat;
+    if (open.current === chat) return;
+    if (sending.current && sent.current.chat === null && open.current === null) sent.current = { chat, key: keyNow.current, left: sent.current.left };
+    else sent.current.left = true;
     open.current = chat;
   }, [chat, sending]);
-  return { begin: () => void (sentFrom.current = open.current), stillOpen: () => sentFrom.current === open.current };
+  return {
+    begin: () => void (sent.current = { chat: open.current, key: keyNow.current, left: false }),
+    stayed: () => !sent.current.left,
+    origin: () => sent.current,
+  };
 }
 
 /** Files or diff comments alone are a message too, so Stop gives way to Queue once one is attached. */
@@ -331,13 +348,6 @@ function clearSentChips(diffChips: DiffChips, chipIds: readonly string[], curren
   const sent = new Set(chipIds);
   if (current.every((chip) => sent.has(chip.id))) diffChips.onClear();
   else for (const id of chipIds) diffChips.onRemove(id);
-}
-
-/** Puts an unsent draft back ahead of anything typed while the send was in flight without adding stray blank lines. */
-function restoreText(unsent: string, current: string): string {
-  if (current.trim() === '') return unsent;
-  if (unsent.trim() === '') return current;
-  return `${unsent}\n${current}`;
 }
 
 function mentionKey(mention: Mention): string {

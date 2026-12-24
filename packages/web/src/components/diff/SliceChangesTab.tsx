@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
 import { Button } from '../relay/Button';
-import { Skeleton } from '../relay/Extras';
+import { Callout, Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { ChangedFilesList } from './ChangedFilesList';
 import { SourceDiffSheet, useLoadFullFile, type DiffRef } from './SourceDiffSheet';
@@ -37,7 +37,7 @@ function useTargetDiff(projectId: string, ref: ChangesRef, moved: string | null)
       .then((diff) => live && setState({ diff, error: null }), (error: unknown) => live && setState((now) => ({ ...now, error: messageOf(error) })));
     return () => void (live = false);
   }, [socket, projectId, ref, moved, attempt]);
-  const retry = useCallback(() => { setState({ diff: null, error: null }); setAttempt((n) => n + 1); }, []);
+  const retry = useCallback(() => { setState((now) => ({ ...now, error: null })); setAttempt((n) => n + 1); }, []);
   return { ...state, retry };
 }
 
@@ -85,13 +85,21 @@ function ChangesView({ changes, ...rest }: ChangesViewProps) {
       <div role="alert"><EmptyState size="panel" title="Couldn't read the diff" description={changes.error} action={<Button size="sm" onClick={changes.retry}>Try again</Button>} /></div>
     );
   }
-  if (changes.diff.files.length === 0) {
-    return rest.diffRef.target === 'release'
-      ? <EmptyState size="panel" title="No changes" description="This release has no file changes to show." />
-      : <EmptyState size="panel" title="No changes yet" description="The builder hasn't committed on this slice's branch. Changes show here after its first commit." />;
-  }
-  return <Changes {...rest} diff={changes.diff} />;
+  return (
+    <>
+      {changes.error !== null && (
+        <div role="alert">
+          <Callout tone="destructive" icon="octagon-x" title="Couldn't refresh the diff" description={changes.error} actions={<Button size="sm" onClick={changes.retry}>Try again</Button>} />
+        </div>
+      )}
+      {changes.diff.files.length === 0 ? <NoChanges target={rest.diffRef.target} /> : <Changes {...rest} diff={changes.diff} />}
+    </>
+  );
 }
+
+const NoChanges = ({ target }: { readonly target: ChangesRef['target'] }) => target === 'release'
+  ? <EmptyState size="panel" title="No changes" description="This release has no file changes to show." />
+  : <EmptyState size="panel" title="No changes yet" description="The builder hasn't committed on this slice's branch. Changes show here after its first commit." />;
 
 const Loading = () => (
   <div aria-busy="true" className="flex flex-col gap-2">
