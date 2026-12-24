@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { RelaySocket } from '../transport/ws';
 import type { ChatItem, TurnMeta } from './chat-exchanges';
 import { TAIL_ITEMS } from './chat-tail-cache';
-import { evictChatTail, useChatItems } from './lead-chat-state';
+import { useChatItems } from './lead-chat-state';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 /** A request that answers on the next microtask, as IndexedDB's do. */
@@ -100,23 +100,6 @@ test('where IndexedDB refuses to open (a private window), a chat still opens on 
   expect(shown!.items).toEqual(chat(1, 4));
   expect(page.subscribed.at(-1)).toEqual({ name: 'chat', projectId: 'p-a', sessionId: 'c1', after: 4 });
   await act(async () => again.unmount());
-});
-test('a deleted chat\'s kept tail is evicted from memory and IndexedDB, even while it is still shown, so neither the same connection nor a reload paints it', async () => {
-  vi.stubGlobal('indexedDB', memoryIndexedDb());
-  const page = fakeSocket();
-  const first = await visit(page.socket);
-  page.deliver({ items: chat(1, 4), more: false }); // settled: written to IndexedDB at once
-  // deleted while still open, as the rail does: leaving it afterwards must not write its tail back
-  await act(async () => evictChatTail(page.socket, 'p-a', 'c1' as SessionId));
-  await act(async () => first.unmount());
-  const again = await visit(page.socket);
-  expect(shown).toMatchObject({ caughtUp: false, items: [] });
-  expect(page.subscribed.at(-1)).toEqual({ name: 'chat', projectId: 'p-a', sessionId: 'c1', tail: 100 });
-  await act(async () => again.unmount());
-  const reload = fakeSocket();
-  const fresh = await visit(reload.socket);
-  expect(reload.subscribed).toEqual([{ name: 'chat', projectId: 'p-a', sessionId: 'c1', tail: 100 }]);
-  await act(async () => fresh.unmount());
 });
 test('a kept playbook card still running resumes the stream before it, so a settlement missed while away heals it on reopen', async () => {
   const page = fakeSocket();

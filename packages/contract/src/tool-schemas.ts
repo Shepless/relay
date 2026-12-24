@@ -169,7 +169,7 @@ const companionItem = obj(
   },
   {
     dockerfile: str('Its Dockerfile, a file inside the repository (default Dockerfile).'), context: str('Its build context, a folder inside the repository (default ".").'),
-    target: str('The Docker build stage to build.'), platforms: list({ type: 'string' }, 'The platforms to build, like linux/amd64 (at most 4).', 4),
+    target: str('The Docker build stage to build.'), platforms: list({ type: 'string' }, 'The one platform to build, like linux/amd64.', 1),
     fixedTag: str('The one tag a "fixed" companion pushes.'), alsoLatest: bool('Whether a "release" companion also pushes :latest (default true).'),
     watchPaths: list({ type: 'string' }, 'Repository paths or globs whose change publishes an "on_change" companion.', 32),
     verifyCommand: str('Owner-only, set in Project Settings: Lead cannot add or change it (a saved one is kept as it is). A shell command run on the built image before anything is pushed; {{image}} is the built image.'),

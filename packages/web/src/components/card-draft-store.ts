@@ -115,19 +115,6 @@ export class CardDraftStore {
     this.emit();
   }
 
-  /** Drops all resolved choices and approval wizard drafts belonging to a deleted chat. */
-  clearChat(chatKey: string): void {
-    let changed = this.resolvedByChat.delete(chatKey);
-    const prefix = `${chatKey}:`;
-    for (const key of this.approvals.keys()) {
-      if (key.startsWith(prefix)) {
-        this.approvals.delete(key);
-        changed = true;
-      }
-    }
-    if (changed) this.emit();
-  }
-
   private emit(): void {
     for (const listener of this.listeners) listener();
   }

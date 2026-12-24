@@ -1,8 +1,9 @@
 import { computeSliceWaves, isDone, isInFlight, needsOwner, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { Handle, Position, ReactFlow, type Edge, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
-import { createContext, useContext, useMemo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react';
+import { createContext, useContext, useMemo, type CSSProperties, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { SliceStatusBadge, SliceStatusIcon } from './relay/Status';
 import { EmptyState } from './relay/Panel';
 import { SliceWorkType, statusOf } from './work-index';
@@ -25,7 +26,6 @@ const NODE_W = 208;
 const NODE_H = 46;
 const GAP_ACROSS = 56;
 const GAP_ALONG = 14;
-const PHONE = '(max-width: 639px)';
 
 interface SliceNodeData extends Record<string, unknown> {
   readonly slice: PlanSlice;
@@ -121,16 +121,8 @@ const NODE_TYPES = { slice: SliceGraphNode };
 const THEME = { '--xy-background-color': 'var(--background)', '--xy-node-border-radius': '8px' } as CSSProperties;
 const PRO_OPTIONS = { hideAttribution: true } as const;
 
-function subscribePhone(listener: () => void): () => void {
-  if (typeof window.matchMedia !== 'function') return () => undefined;
-  const query = window.matchMedia(PHONE);
-  query.addEventListener('change', listener);
-  return () => query.removeEventListener('change', listener);
-}
-const isPhone = (): boolean => typeof window.matchMedia === 'function' && window.matchMedia(PHONE).matches;
-
 export function RoadmapGraph({ milestone, onOpen }: RoadmapGraphProps) {
-  const vertical = useSyncExternalStore(subscribePhone, isPhone, () => false);
+  const vertical = useMediaQuery(BELOW_MD);
   const graph = useMemo(() => layout(milestone, vertical), [milestone, vertical]);
   if (milestone.slices.length === 0) return <EmptyState size="panel" icon="square-kanban" description="This milestone has no slices yet." />;
   return (

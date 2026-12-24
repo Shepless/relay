@@ -447,7 +447,7 @@ function reconciled(selection: Selection, leadChats: readonly LeadChatSummary[])
  * The open Lead chat. It starts as the newest one, pinned the moment the chat list is first read: a dropped
  * connection, or another Lead chat becoming newest, never swaps the chat being read. `known` is false until then.
  * Once listed, a chat that leaves the list (archived or deleted, here or by Lead) falls back to the newest Lead chat;
- * one not listed yet (just opened, or opened from the archive) is kept until `leave` names it.
+ * one not listed yet (just opened, or opened from the archive) is kept.
  * `runningAgents` are the agent sessions live beside it, as the same view patch carries them.
  */
 export function useLeadThread(projectId: string) {
@@ -478,18 +478,7 @@ export function useLeadThread(projectId: string) {
   const summary = leadChats.find((chat) => chat.sessionId === opened);
   const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId, listed: false }), []);
   const startNew = useCallback(() => setSelection({ kind: 'new' }), []);
-  /** Falls back from chat `sessionId` if it is the open one: it was archived or deleted, though maybe never listed. */
-  const leave = useCallback(
-    (sessionId: SessionId) => setSelection((now) => (now.kind === 'chosen' && now.sessionId === sessionId ? fallbackOf(leadChats.filter((chat) => chat.sessionId !== sessionId)) : now)),
-    [leadChats],
-  );
-  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, select, startNew, leave };
-}
-
-/** Forgets deleted chat `sessionId`'s kept tail and card drafts, so they never paint again. */
-export function evictChatTail(socket: RelaySocket, projectId: string, sessionId: SessionId): void {
-  tailCache(socket).evict(projectId, sessionId);
-  cardDraftStore(socket).clearChat(`${projectId}:${sessionId}`);
+  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, select, startNew };
 }
 
 /** What still waits on the owner, from the `needs` view, and their ids (the decisions still open); null until it is first read. */

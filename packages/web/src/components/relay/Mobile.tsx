@@ -18,17 +18,6 @@ export function PickRow({ leading, children, trailing, selected, onClick }: { re
   );
 }
 
-/** A top-bar title that opens a picker Sheet (mobile Settings sections, the chat list). */
-export function PickerTitle({ children, leading, onClick }: { readonly children: ReactNode; readonly leading?: ReactNode; readonly onClick?: () => void }) {
-  return (
-    <button type="button" aria-haspopup="dialog" onClick={onClick} className="title flex h-11 min-w-0 items-center gap-1.5 rounded-md focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
-      {leading}
-      <span className="truncate">{children}</span>
-      <Icon name="chevrons-up-down" size={14} className="shrink-0 text-muted-foreground" />
-    </button>
-  );
-}
-
 function BodyPane({ children, flush, end, dir }: { readonly children: ReactNode; readonly flush?: boolean | undefined; readonly end?: boolean | undefined; readonly dir: 'push' | 'pop' | null }) {
   // `mt-auto` on the first child, not `justify-end` on the scroller: a justified overflow clips its start above the scroll top
   return (
