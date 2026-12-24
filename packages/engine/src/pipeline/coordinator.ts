@@ -27,7 +27,7 @@ export interface CoordinatorOptions {
   readonly conn: SqlConnection;
   readonly steps: StepAdapters;
   readonly mergeQueue: Pick<MergeQueue, 'on' | 'resume'>;
-  readonly worktrees: Pick<Worktrees, 'project' | 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf'>;
+  readonly worktrees: Pick<Worktrees, 'project' | 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf' | 'stopMilestoneSetups'>;
   readonly release: ReleaseAdapters;
   /** What landing a milestone's own branch needs (its worktrees, git and a retest); without it `release.landMilestone` is refused. */
   readonly milestoneLanding?: Parameters<typeof landMilestoneBranch>[0];
@@ -352,6 +352,8 @@ export class PipelineCoordinator {
       this.runner.interrupt(id, 'The engine stopped while this step ran');
       this.releases.interrupt(id, 'The engine stopped while this step ran');
     }
+    // After the interrupts, so a step waiting on a milestone worktree ends as interrupted, not failed.
+    this.options.worktrees.stopMilestoneSetups();
     await Promise.all(this.sideRuns.map((side) => side.close()));
     // Aborted above, so each landing puts its worktree back on its branch and ends; waiting here is what guarantees that.
     await Promise.allSettled([...this.landings.values()]);

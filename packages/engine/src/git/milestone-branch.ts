@@ -158,7 +158,7 @@ async function rebaseAndRetest(
       return { ok: false, reason: `${branch} conflicts with ${target} at ${main.slice(0, 12)}` };
     }
     // The worktree may predate its setup, or the rebase may have changed a lockfile.
-    await deps.worktrees.prepareMilestoneWorktree(worktree);
+    await deps.worktrees.prepareMilestoneWorktree(worktree, signal);
     const retest = await deps.retest({ ...worktree, baseCommit: main }, signal);
     if (!retest.passed) {
       await backToBranch(worktree.path, branch);

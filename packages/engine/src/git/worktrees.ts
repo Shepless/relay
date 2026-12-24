@@ -70,6 +70,9 @@ export class Worktrees {
   /** Milestone worktrees being made, by milestone: parallel slices of one milestone share the one in flight rather than each clearing the other's half-made folder. */
   private readonly milestoneBuilds = new Map<string, Promise<Worktree>>();
 
+  /** Aborted by `stopMilestoneSetups`; a milestone worktree being made is shared, so no one caller's signal may stop it. */
+  private readonly milestoneStop = new AbortController();
+
   /** Git races when worktrees are added or pruned in one repository at once, so those calls queue here, one at a time. */
   private readonly worktreeGit = new SerialQueue();
 
@@ -137,7 +140,7 @@ export class Worktrees {
       await this.dropFolder(worktree);
       const exists = await gitTest(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
       await this.worktreeGit.run(() => runGit(repo, ['worktree', 'add', ...(exists ? [worktree.path, branch] : ['-b', branch, worktree.path, baseCommit])]));
-      await this.prepareMilestoneWorktree(worktree);
+      await this.prepareMilestoneWorktree(worktree, this.milestoneStop.signal);
     } catch (error) {
       await this.discardKeepingBranch(worktree);
       throw error;
@@ -146,9 +149,14 @@ export class Worktrees {
     return { ...worktree, state: 'ready' };
   }
 
-  /** Sets a milestone worktree's dependencies up by the saved build recipe; safe to run again on one already set up. */
-  prepareMilestoneWorktree({ path }: Worktree): Promise<void> {
-    return prepareWorktree(this.project.repoDir, path, readBuildRecipe(this.conn), this.install);
+  /** Sets a milestone worktree's dependencies up by the saved build recipe; safe to run again on one already set up. `signal` stops it. */
+  prepareMilestoneWorktree({ path }: Worktree, signal: AbortSignal): Promise<void> {
+    return prepareWorktree(this.project.repoDir, path, readBuildRecipe(this.conn), { ...this.install, signal });
+  }
+
+  /** For the engine's close: ends the setup of every milestone worktree being made (each caller's promise rejects) and refuses later ones. */
+  stopMilestoneSetups(): void {
+    this.milestoneStop.abort();
   }
 
   /** Removes the milestone's preview worktree and, as `remove` does, its branch once nothing else has it checked out. Safe to run again. */

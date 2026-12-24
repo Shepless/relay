@@ -24,10 +24,11 @@ export interface BuildRecipe {
   readonly copy: readonly string[];
 }
 
-/** How the recipe's install commands run: under `lease` (a `test` lease), stopped after `timeoutMs`. */
+/** How the recipe's install commands run: under `lease` (a `test` lease), stopped after `timeoutMs` or once `signal` aborts. */
 export interface InstallOptions {
   readonly lease?: Leased | undefined;
   readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 /** How long one install command may run before it is stopped. */
@@ -67,12 +68,20 @@ export function readBuildRecipe(conn: SqlConnection): BuildRecipe {
   return { install: texts(fields.install), link: texts(fields.link), copy: texts(fields.copy) };
 }
 
-/** Sets the worktree up: the recipe's copies and links, then dependencies (hard-linked, else installed). */
+/** Sets the worktree up: the recipe's copies and links, then dependencies (hard-linked, else installed). Once `install.signal` aborts no further step starts and it throws the abort's reason. */
 export async function prepareWorktree(repoDir: string, worktreePath: string, recipe: BuildRecipe, install: InstallOptions = {}): Promise<void> {
-  for (const path of recipe.copy) await copyIn(repoDir, worktreePath, path);
-  for (const path of recipe.link) await linkIn(repoDir, worktreePath, path);
-  const allLinked = await hardlinkDependencies(repoDir, worktreePath);
+  const { signal } = install;
+  for (const path of recipe.copy) {
+    signal?.throwIfAborted();
+    await copyIn(repoDir, worktreePath, path);
+  }
+  for (const path of recipe.link) {
+    signal?.throwIfAborted();
+    await linkIn(repoDir, worktreePath, path);
+  }
+  const allLinked = await hardlinkDependencies(repoDir, worktreePath, signal);
   for (const command of recipe.install) {
+    signal?.throwIfAborted();
     if (allLinked && PACKAGE_INSTALL.test(command.trim())) continue;
     await runInstall(worktreePath, command, install);
   }
@@ -82,19 +91,15 @@ export async function prepareWorktree(repoDir: string, worktreePath: string, rec
  * Hard-links `node_modules` from the repository into every tracked package whose lockfile there matches the
  * worktree's; true when every lockfile's packages were linked (so a package-manager install is not needed).
  */
-async function hardlinkDependencies(repoDir: string, worktreePath: string): Promise<boolean> {
+async function hardlinkDependencies(repoDir: string, worktreePath: string, signal?: AbortSignal): Promise<boolean> {
   const tracked = (await runGit(worktreePath, ['ls-files', '-z', '--', '*package.json', ...[...LOCKFILES].map((name) => `*${name}`)]))
     .split('\0').filter(Boolean);
-  const lockDirs = new Map<string, boolean>();
-  for (const file of tracked.filter((each) => LOCKFILES.has(posix.basename(each)))) {
-    const dir = posix.dirname(file);
-    if (lockDirs.get(dir) === false) continue;
-    lockDirs.set(dir, (await sameFile(join(repoDir, file), join(worktreePath, file))) && (await installedMatchesLock(repoDir, dir, file)));
-  }
+  const lockDirs = await matchLockfiles(repoDir, worktreePath, tracked);
   const packageDirs = new Set([...lockDirs.keys(), ...tracked.filter((each) => posix.basename(each) === 'package.json').map(posix.dirname)]);
   let lockless = 0;
   let locklessFailed = false;
   for (const dir of packageDirs) {
+    signal?.throwIfAborted();
     const owner = owningLockDir(dir, lockDirs);
     if (owner !== undefined && !lockDirs.get(owner)) continue;
     const linked = await linkModules(repoDir, worktreePath, dir, owner === undefined);
@@ -104,6 +109,17 @@ async function hardlinkDependencies(repoDir: string, worktreePath: string): Prom
     else locklessFailed = true;
   }
   return !locklessFailed && lockDirs.size + lockless > 0 && [...lockDirs.values()].every(Boolean);
+}
+
+/** Each folder with a tracked lockfile, and whether every one there matches the repository's and what is installed there. */
+async function matchLockfiles(repoDir: string, worktreePath: string, tracked: readonly string[]): Promise<Map<string, boolean>> {
+  const lockDirs = new Map<string, boolean>();
+  for (const file of tracked.filter((each) => LOCKFILES.has(posix.basename(each)))) {
+    const dir = posix.dirname(file);
+    if (lockDirs.get(dir) === false) continue;
+    lockDirs.set(dir, (await sameFile(join(repoDir, file), join(worktreePath, file))) && (await installedMatchesLock(repoDir, dir, file)));
+  }
+  return lockDirs;
 }
 
 /**
@@ -297,15 +313,17 @@ async function linkIn(repoDir: string, worktreePath: string, path: string): Prom
   }
 }
 
-/** Runs one install command through the shared runner (its own process group, contained, timed out), under the lease when given. */
-export async function runInstall(worktreePath: string, command: string, { lease, timeoutMs = INSTALL_TIMEOUT_MS }: InstallOptions = {}): Promise<void> {
+/** Runs one install command through the shared runner (its own process group, contained, timed out), under the lease when given. An abort throws its reason, not a setup error. */
+export async function runInstall(worktreePath: string, command: string, { lease, timeoutMs = INSTALL_TIMEOUT_MS, signal }: InstallOptions = {}): Promise<void> {
   // `runCommand` drops the runtime's production `NODE_ENV`, which would leave out the dev dependencies a build needs.
   const once = (budget?: ResourceBudget, leaseWaitMs?: number): ReturnType<typeof runCommand> =>
-    runCommand({ command, cwd: worktreePath, timeoutMs, budget, leaseWaitMs });
-  const result = lease === undefined ? await once() : await lease(({ budget, waitMs }) => once(budget, waitMs)).catch((error: unknown) => {
+    runCommand({ command, cwd: worktreePath, timeoutMs, budget, leaseWaitMs, signal });
+  const result = lease === undefined ? await once() : await lease(({ budget, waitMs }) => once(budget, waitMs), signal).catch((error: unknown) => {
+    signal?.throwIfAborted();
     throw new WorktreeSetupError(command, error instanceof Error ? error.message : String(error)); // the lease was refused: nothing ran
   });
   if (result.passed) return;
+  signal?.throwIfAborted();
   // A command that was stopped or never started says why; one that failed is told by what it printed.
   const tail = result.exitCode === null ? `${result.summary}\n${result.outputTail}` : result.outputTail;
   throw new WorktreeSetupError(command, tail.slice(-TAIL_CHARS));

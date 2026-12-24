@@ -1,7 +1,8 @@
 import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { Leased } from '../pipeline/containment';
 import { addSlice, testProject } from '../pipeline/fixture';
 import { addOrigin, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
@@ -107,6 +108,38 @@ test('a rebased landing sets the milestone worktree up before testing it again, 
   };
   expect(await landMilestoneBranch({ ...moved.deps, retest }, 'm1', 'direct', never)).toMatchObject({ ok: true });
   expect(seen).toEqual(['dep', false]);
+});
+
+const saveRecipe = (conn: SqlConnection, install: string[]): unknown =>
+  conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)").run(JSON.stringify({ install }));
+
+test('an abort during the setup install ends the landing at once, starts no further install, and leaves the worktree on its branch', async () => {
+  const { conn, deps, preview } = await milestone(fakeGitHub(() => undefined).run);
+  commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
+  const tip = sh(repo.repo, 'rev-parse', BRANCH);
+  const started = join(repo.root, 'started');
+  saveRecipe(conn, [`touch '${started}'; sleep 30`, `touch '${join(repo.root, 'second')}'`]);
+  const stop = new AbortController();
+  const landing = landMilestoneBranch(deps, 'm1', 'direct', stop.signal).catch((error: unknown) => error);
+  await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 4_000, interval: 5 });
+  stop.abort(new Error('closing'));
+  expect(await landing).toEqual(new Error('closing'));
+  expect([sh(preview, 'symbolic-ref', 'HEAD'), sh(repo.repo, 'rev-parse', BRANCH), existsSync(join(repo.root, 'second'))]).toEqual([`refs/heads/${BRANCH}`, tip, false]);
+});
+
+test('a landing waiting on a test lease for the setup install ends when aborted', async () => {
+  const { conn, worktrees: { project }, deps, preview } = await milestone(fakeGitHub(() => undefined).run);
+  commit(repo.repo, { 'other.txt': 'o' }, 'someone else');
+  saveRecipe(conn, ['true']);
+  const stop = new AbortController();
+  // Never granted: it ends only through the signal it is handed, which is aborted once the lease is asked for.
+  const lease: Leased = (_work, signal) => new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(new Error('Could not acquire test lease (cancelled)')));
+    stop.abort(new Error('closing'));
+  });
+  const worktrees = testWorktrees(conn, repo.root, project.repoDir, { lease });
+  await expect(landMilestoneBranch({ ...deps, worktrees }, 'm1', 'direct', stop.signal)).rejects.toThrow('closing');
+  expect(sh(preview, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${BRANCH}`);
 });
 
 test('landing refuses, keeping what landed on the branch meanwhile, when the branch moved during the retest', async () => {

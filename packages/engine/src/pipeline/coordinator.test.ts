@@ -956,6 +956,26 @@ describe('liveAdapters', () => {
     await expect(e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never })).rejects.toThrow('Engine is closing');
   });
 
+  test('close stops the install of a lost milestone worktree a landing is restoring, keeping the branch', async () => {
+    const dir = project({ s1: 'docs' });
+    const e = await engine(dir, {}, NO_DEPLOYMENT);
+    await e.connect();
+    const worktrees = new Worktrees(e.conn, { repoDir: e.repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
+    const { branch, worktree } = await ensureMilestoneBranch(e.conn, worktrees, { id: M1, code: 'M1', branchName: null });
+    const tip = commit(worktree.path, { 'm.txt': 'm' }, 'milestone work');
+    e.conn.prepare("UPDATE slices SET state = 'completed', landed_branch = ? WHERE id = ?").run(branch, ids.s1);
+    rmSync(worktree.path, { recursive: true });
+    e.conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)")
+      .run(JSON.stringify({ install: [`touch '${join(dir, 'installing')}'; sleep 30`] }));
+
+    const landing = e.pipeline.handlers['release.landMilestone']({ milestoneId: M1 as never }).then(() => 'landed', () => 'aborted');
+    await until(() => read(dir, 'installing') !== null, true);
+    await e.pipeline.close();
+
+    expect(await landing).toBe('aborted');
+    expect([read(worktree.path, 'm.txt'), sh(e.repo, 'rev-parse', branch)]).toEqual([null, tip]);
+  });
+
   test('put back and drain end a live step\'s runner before its worktree is removed or the database closed', async () => {
     const events: string[] = [];
     const e = await engine(project({ s1: 'bugfix', s2: 'bugfix' }), {}, NO_DEPLOYMENT, events);
