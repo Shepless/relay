@@ -86,7 +86,7 @@ class Connection {
     } finally {
       this.pending = null;
     }
-    for (const change of changes) for (const listener of this.listeners) listener(change);
+    for (const change of changes) this.announce(change);
     return result;
   }
 
@@ -94,6 +94,17 @@ class Connection {
   maintain(): void {
     if (this.pending) throw new Error('maintain() runs between transactions only');
     this.db.exec(`PRAGMA incremental_vacuum(${VACUUM_PAGES_PER_PASS}); PRAGMA optimize;`);
+  }
+
+  /** The write is already committed, so a listener that throws is logged: it neither fails the write nor starves the rest. */
+  private announce(change: Change): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(change);
+      } catch (error) {
+        console.error(`relay-storage: a change listener failed on ${change.table} ${change.entityId}:`, error);
+      }
+    }
   }
 
   private rollback(): void {

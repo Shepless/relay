@@ -3,7 +3,7 @@
 // slice's copy or the repository, house rules, set-up items, and chats and their needs (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
 import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
-import { readProjectChecks, type SqlConnection } from '@relay-v3/storage';
+import { bumpMilestones, readProjectChecks, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
 import { checkRepository, insertCheckRun, runChecks, type CheckBlobs, type RanCheck } from '../pipeline/project-check';
@@ -211,6 +211,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       const at = now();
       if (anchor !== undefined) for (const { id } of conn.prepare(SHIFT).all(at, to, anchor.position, sliceId) as { id: string }[]) conn.changed('slices', id);
       conn.prepare(MOVE).run(to, position, at, sliceId);
+      if (slice.milestoneId !== to) bumpMilestones(conn, at, to, slice.milestoneId);
       conn.changed('slices', sliceId);
       for (const milestoneId of new Set([slice.milestoneId, to])) conn.changed('milestones', milestoneId);
       return { sliceId, milestoneId: to, position };

@@ -13,6 +13,7 @@ import { approvalTools, executeApproval } from './approval-tools';
 import { composeTools } from './actions';
 import { settleQuestions } from './lead-tools';
 import { HostBridge } from './preview';
+import { saveSliceBatch } from './slice-batch';
 import type { ToolCaller } from './server';
 
 const MILESTONE = '00000000-0000-4000-8000-0000000000a1';
@@ -23,6 +24,7 @@ const CHAT = '00000000-0000-4000-8000-0000000000c1';
 const LEAD: ToolCaller = { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null };
 const now = (): number => 42;
 /** A playbook with one human gate, as its run keeps it. */
+const PLAN = '## Outcome\nDone.\nSimpler because: reuses a path.\n## Acceptance\n- [ ] Done (proof: tests | id: done)';
 const PLAYBOOK = JSON.stringify({ title: 'Plan Feature', steps: [{ step_name: 'human_gate', step_type: 'gate', enabled: true }] });
 
 const dirs: string[] = [];
@@ -398,6 +400,17 @@ test('milestone remove takes a milestone with its planned slices and decisions o
     milestones: [{ ...removed, code: null, title: 'Views' }],
     slices: [{ ...removed, sliceId: SLICE, title: 'Board' }, { ...removed, sliceId: OTHER, title: 'Inbox' }],
   })]);
+});
+
+test('an approved milestone remove card removes nothing once a slice Lead planned since has joined the milestone', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  const { card } = (await p.tools.milestone?.({ action: 'remove', milestoneId: MILESTONE }, LEAD)) as { card: string };
+  saveSliceBatch(p.conn, { milestoneId: MILESTONE, slices: [{ title: 'Inbox', plan: PLAN }] }, null, now());
+  p.answer({ [card]: 'Remove milestone' });
+
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- milestone remove: failed: milestones ${MILESTONE} is at revision 3, not 2`);
+  expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 2 });
 });
 
 test('milestone release puts a release off or dismisses it at once, with no card; slice_run settle answers a gate only on the owner\'s approval', async () => {

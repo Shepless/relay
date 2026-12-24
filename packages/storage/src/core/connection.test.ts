@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { openConnection, openDatabase } from '../index';
 
 const dirs: string[] = [];
@@ -31,6 +31,27 @@ test('only committed transactions announce their changes, in the order they were
 
   expect(seen).toEqual(['slices:s2', 'slices:s3']);
   expect(conn.prepare('SELECT id FROM slices ORDER BY id').all()).toEqual([{ id: 's2' }, { id: 's3' }]);
+});
+
+test('a listener that throws is logged and neither fails the committed write nor starves later listeners', () => {
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const conn = openConnection(':memory:');
+  conn.db.exec('CREATE TABLE slices (id TEXT PRIMARY KEY) STRICT');
+  const seen: (string | number)[] = [];
+  conn.onChange(() => { throw new Error('observer broke'); });
+  conn.onChange(({ entityId }) => seen.push(entityId));
+
+  const written = conn.transaction(() => {
+    conn.prepare("INSERT INTO slices (id) VALUES ('s1'), ('s2')").run();
+    conn.changed('slices', 's1');
+    conn.changed('slices', 's2');
+    return 'done';
+  });
+
+  expect([written, seen]).toEqual(['done', ['s1', 's2']]);
+  expect(logged).toHaveBeenCalledTimes(2);
+  expect(conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 2 });
+  logged.mockRestore();
 });
 
 test('every opened handle carries the v3 pragmas and idle maintenance returns free pages', () => {

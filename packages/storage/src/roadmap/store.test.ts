@@ -12,8 +12,8 @@ test('row-level CRUD on the five roadmap tables writes only its own rows and ann
   // No statement may scan a table. 16 edits: BEGIN and COMMIT round each, one statement per row it writes (a part
   // edit also advances its slice), one read of the milestone a moving slice leaves, a removed slice's read and its
   // dependents' revision bump, and a removed milestone's five: its releases, its slices, their outside dependents, the records its
-  // delete cascades to, and the delete of its slices.
-  await withinBudget(db, { maxQueries: 61 }, (counted) => {
+  // delete cascades to, and the delete of its slices. Adding, moving and removing a slice each bump its milestones once.
+  await withinBudget(db, { maxQueries: 64 }, (counted) => {
     const store = new RoadmapStore(plainConnection(counted, announced), clock);
     store.addMilestone({ id: 'm11', code: 'M11', title: 'Export', position: 11, goal: 'Write records' });
     expect(store.updateMilestone('m11', 1, { title: 'Exports' })).toBe(2);
@@ -30,7 +30,7 @@ test('row-level CRUD on the five roadmap tables writes only its own rows and ann
     revision = store.removeAcceptanceCheck('x1', revision, check.id);
     revision = store.removeDependency('x1', revision, 's001');
     store.removeSlice('x1', revision);
-    store.removeMilestone('m11', 2);
+    store.removeMilestone('m11', 4); // renamed, then joined and left by x1
   });
 
   expect(announced).toEqual([
@@ -99,6 +99,24 @@ test('only a planned slice is removed, and each slice that loses a dependency to
   store.addDependency('s005', 1, 's004'); // another milestone's slice, removed with its milestone m04
   store.removeMilestone('m04', 1);
   expect(revisionOf('s005')).toBe(3);
+});
+
+test('a slice joining or leaving a milestone advances its revision, so a removal at the earlier one is refused whole', () => {
+  const db = roadmapDb();
+  const store = new RoadmapStore(plainConnection(db));
+  const revisions = () => db.prepare("SELECT revision FROM milestones WHERE id IN ('m01', 'm02') ORDER BY id").all().map((row) => row.revision);
+
+  store.addSlice({ id: 'new', milestoneId: 'm01', title: 'Late', position: 999 });
+  expect(revisions()).toEqual([2, 1]);
+  expect(() => store.removeMilestone('m01', 1)).toThrow(RevisionConflict);
+  expect(count(db, 'slices', "milestone_id = 'm01'")).toBe(31);
+
+  store.updateSlice('new', 1, { milestoneId: 'm02' });
+  expect(revisions()).toEqual([3, 2]);
+  store.updateSlice('new', 2, { milestoneId: 'm02', title: 'Renamed' }); // no change of membership
+  expect(revisions()).toEqual([3, 2]);
+  store.removeSlice('new', 3);
+  expect(revisions()).toEqual([3, 3]);
 });
 
 test('editing one slice of 300 is one indexed statement in its transaction and takes under 10 ms', async () => {

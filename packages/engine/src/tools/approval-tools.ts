@@ -58,6 +58,8 @@ interface PendingApproval {
   readonly bindings?: readonly CardBinding[];
   /** `milestone` `release`: the milestone's open release when the card went up, `null` when it had none yet. */
   readonly releaseId?: string | null;
+  /** `milestone` `remove`: the milestone's revision when the card went up; an approval removes only that revision. */
+  readonly revision?: number;
   /** `workflow` `remove`: the id of the exact workflow row (global or this project's override) the card was put up for. */
   readonly targetWorkflowId?: string;
   /** `workflow` `settle_gate`: the gate and revision the run was parked at when the card went up; the answer only applies there. */
@@ -67,7 +69,7 @@ interface PendingApproval {
 }
 
 /** Where a card's target stood when it went up. */
-type CardTarget = { readonly [K in 'gate' | 'hold']?: PendingApproval[K] | undefined };
+type CardTarget = { readonly [K in 'gate' | 'hold' | 'revision']?: PendingApproval[K] | undefined };
 
 /** Which run and hold a slice is at: a later gate, failure or run differs. */
 interface HoldToken {
@@ -77,7 +79,7 @@ interface HoldToken {
 }
 
 /** What an approval action words its card with, and the domain targets it binds the card to. */
-interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'targetWorkflowId' | 'gate' | 'hold'> {
+interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'revision' | 'targetWorkflowId' | 'gate' | 'hold'> {
   readonly title: string;
   readonly approveLabel: string;
 }
@@ -86,7 +88,7 @@ interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'tar
 interface ApprovalAction {
   /** Checks the target is there and words the card; throws to refuse before the owner is asked. */
   card(args: Args): Promise<CardSpec> | CardSpec;
-  /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. `at` is the gate or hold the card was put up at, when it has one. */
+  /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. `at` is where its target stood when the card went up, when kept. */
   run(args: Args, sessionId: string, at?: CardTarget): Promise<string>;
   /** Whether this call is one the owner need not approve, so it runs at once instead of putting a card up. */
   runsAtOnce?(args: Args): boolean;
@@ -131,6 +133,7 @@ const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const OPEN_RELEASE = 'SELECT title, milestone_id AS milestoneId FROM releases WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
+const MILESTONE_REVISION = 'SELECT title, revision FROM milestones WHERE id = ?';
 /** Chats `?`'s titles as the chat list shows them, by primary key. */
 /** How many milestone and slice attachments the files `?` (a JSON list of paths) hold, through `record_attachments_path`. */
 const ATTACHMENTS = 'SELECT count(*) AS n FROM record_attachments WHERE path IN (SELECT value FROM json_each(?))';
@@ -305,17 +308,19 @@ function failureCard(conn: SqlConnection, args: Args): CardSpec {
 }
 
 /**
- * Removes milestone `id` with its planned slices through the one roadmap procedure, then shows what went as a roadmap
- * card in the turn chat `sessionId` is taking: an approval runs before that turn's stream opens, so the card is written
- * as its own item. What it names is read before the removal, which takes it.
+ * Removes milestone `id` with its planned slices, only while it is still at `revision` (the one its card was put up at,
+ * so a slice added since is never taken unseen), then shows what went as a roadmap card in the turn chat `sessionId` is
+ * taking: an approval runs before that turn's stream opens, so the card is written as its own item. What it names is
+ * read before the removal, which takes it.
  */
-async function removeMilestone(places: ApprovalPlaces, project: Pick<RpcHandlerMap, 'roadmap.remove'>, id: MilestoneId, sessionId: string): Promise<string> {
+async function removeMilestone(places: ApprovalPlaces, project: ReturnType<typeof projectHandlers>, id: MilestoneId, revision: number | undefined, sessionId: string): Promise<string> {
   const { conn } = places;
   const now = places.now ?? Date.now;
   const milestone = conn.prepare(MILESTONE_CODE).get(id) as { code: string | null; title: string } | undefined;
   if (!milestone) throw new Error(`No milestone ${id}`);
+  if (revision === undefined) throw new Error('This card does not say what it was put up for: ask again to remove the milestone');
   const slices = new RoadmapStore(conn, now).removableSlices(id);
-  await project['roadmap.remove']({ target: 'milestone', milestoneId: id });
+  await project['roadmap.remove']({ target: 'milestone', milestoneId: id }, revision);
   const itemId = conn.transaction(() => {
     const turn = conn.prepare(TAKING).get(sessionId) as { id: number } | undefined;
     return (conn.prepare(ADD_ROADMAP_ITEM).get(sessionId, turn?.id ?? null, `roadmap_changes:approval:${id}`, now()) as { id: number }).id;
@@ -429,12 +434,14 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     'milestone.remove': {
       card: (args) => {
         const id = milestoneIdOf(args);
-        const title = titleOf(MILESTONE, 'milestone', id);
+        const milestone = conn.prepare(MILESTONE_REVISION).get(id) as { title: string; revision: number } | undefined;
+        if (!milestone) throw new Error(`No milestone ${id}`);
+        const { title, revision } = milestone;
         const planned = new RoadmapStore(conn).removableSlices(id).length;
         const slices = planned === 0 ? '' : ` and its ${planned} planned slice${planned === 1 ? '' : 's'}`;
-        return { title: `Remove milestone "${title}"${slices}?`, approveLabel: 'Remove milestone', bindings: [{ kind: 'milestone', id }] };
+        return { title: `Remove milestone "${title}"${slices}?`, approveLabel: 'Remove milestone', bindings: [{ kind: 'milestone', id }], revision };
       },
-      run: (args, sessionId) => removeMilestone(places, project, milestoneIdOf(args), sessionId),
+      run: (args, sessionId, at) => removeMilestone(places, project, milestoneIdOf(args), at?.revision, sessionId),
     },
     'slice.remove': {
       card: (args) => ({ title: `Remove slice "${removableSlice(sliceIdOf(args))}"?`, approveLabel: 'Remove slice', bindings: [{ kind: 'slice', id: sliceIdOf(args) }] }),
@@ -710,9 +717,9 @@ function claim(payloads: ItemPayloads, id: number, at: number, only?: ReadonlySe
 }
 
 /** What running an approved action did, or why it failed. */
-async function runApproved(action: ApprovalAction, { args, gate, hold }: PendingApproval, sessionId: string): Promise<string> {
+async function runApproved(action: ApprovalAction, { args, gate, hold, revision }: PendingApproval, sessionId: string): Promise<string> {
   try {
-    return await action.run(args, sessionId, { gate, hold });
+    return await action.run(args, sessionId, { gate, hold, revision });
   } catch (error) {
     return `failed: ${error instanceof Error ? error.message : String(error)}`;
   }

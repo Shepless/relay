@@ -80,7 +80,10 @@ function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): str
   return parts.length > 0 ? parts.join(' · ') : toState ?? '';
 }
 
-type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.search' | 'roadmap.item' | 'roadmap.remove' | 'roadmap.attach' | 'roadmap.detach' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs' | 'pipeline.dispatchHandoff'
+type ProjectProcedures = {
+  /** `revision` is the one the removal was decided on (an approval card's); the owner's own removal takes the current one. */
+  readonly 'roadmap.remove': (target: Target, revision?: number) => ReturnType<RpcHandlerMap['roadmap.remove']>;
+} & Pick<RpcHandlerMap, 'roadmap.search' | 'roadmap.item' | 'roadmap.attach' | 'roadmap.detach' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs' | 'pipeline.dispatchHandoff'
   | 'efficiency.stepRankings' | 'efficiency.runMeasures' | 'efficiency.report' | 'efficiency.releaseSlices' | 'efficiency.sliceWaterfall'>;
 
 /** `recordsDir`: the project's kept records, which `roadmap.attach` finds the record in; without it, attaching is refused. */
@@ -99,8 +102,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
   return {
     'roadmap.search': (input) => Promise.resolve(searchRoadmap(conn, input)),
     'roadmap.item': (target) => { const { title, plan } = item(target); return Promise.resolve({ title, plan }); },
-    'roadmap.remove': (target) => {
-      const { revision } = item(target);
+    'roadmap.remove': (target, revision = item(target).revision) => {
       if (target.target === 'slice') roadmap.removeSlice(target.sliceId, revision);
       else roadmap.removeMilestone(target.milestoneId, revision);
       return Promise.resolve(DONE);

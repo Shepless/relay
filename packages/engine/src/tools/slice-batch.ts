@@ -1,7 +1,7 @@
 // The slice writes `slice` `save` and `save_batch` share: one set of statements, the parts of a slice written from them, and the batch's
 // validation (unique keys, valid plans, deps that name a slice of the batch or the project, no cycle) before one atomic write.
 import { computeSliceWaves, isId, readPlan, SLICE_BATCH_MAX, SLICE_KINDS, validatePlan } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { bumpMilestones, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { workflowSlugOf, type Args } from './pipeline-tools';
 
@@ -150,6 +150,7 @@ export function saveSliceBatch(conn: SqlConnection, args: Args, sent: Parameters
       const resolved = deps.map((dep) => (index.has(dep) ? ids[index.get(dep) as number] : dep));
       saveSliceParts(conn, 'slice_dependencies', ids[at] as string, resolved, SLICE_WRITE_SQL.addDeps);
     });
+    bumpMilestones(conn, now, milestoneId);
     conn.changed('milestones', milestoneId);
     return { milestoneId, slices: saved, parallelism: parallelismOf(found) };
   });

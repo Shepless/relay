@@ -3,7 +3,7 @@
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
 import { computeSliceWaves, isId, LIFECYCLE_STATES, readPlan, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
-import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { bumpMilestones, ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
@@ -544,6 +544,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
           saveSliceParts(conn, 'acceptance_checks', sliceId, checkItems, SLICE_WRITE_SQL.dropChecks, SLICE_WRITE_SQL.keepChecks);
           saveSliceParts(conn, 'slice_checklist', sliceId, tasks, SLICE_WRITE_SQL.dropTasks, SLICE_WRITE_SQL.addTasks);
           if (deps !== undefined) saveSliceParts(conn, 'slice_dependencies', sliceId, deps, SLICE_WRITE_SQL.dropDeps, SLICE_WRITE_SQL.addDeps);
+          if (!was) bumpMilestones(conn, now(), owner);
           conn.changed('slices', sliceId);
           conn.changed('milestones', owner);
           return { milestoneId: owner, slug: saved.slug };

@@ -109,6 +109,17 @@ const BUMP_DEPENDENTS = bumpDependents('SELECT slice_id FROM slice_dependencies 
 /** Slices of other milestones depending on one of milestone `?2`'s. */
 const BUMP_OUTSIDE_DEPENDENTS = bumpDependents(`SELECT d.slice_id FROM slices AS s JOIN slice_dependencies AS d ON d.depends_on_id = s.id
   JOIN slices AS dependent ON dependent.id = d.slice_id WHERE s.milestone_id = ?2 AND dependent.milestone_id <> ?2`);
+/** Advances the revision of milestones `?2` and `?3` (the same id twice for one). */
+const BUMP_MEMBERSHIP = 'UPDATE milestones SET revision = revision + 1, updated_at = ?1 WHERE id IN (?2, ?3)';
+
+/**
+ * Advances the revision of each milestone a slice joined or left, so an edit made against its earlier slices conflicts.
+ * Every write of a slice's membership calls it inside its own transaction, and announces the milestone itself.
+ */
+export function bumpMilestones(conn: Pick<SqlConnection, 'prepare'>, at: number, joined: string, left: string = joined): void {
+  conn.prepare(BUMP_MEMBERSHIP).run(at, joined, left);
+}
+
 /** What makes a release open: it has not shipped, whatever its state (`pending` included). The partial index `releases_open` is on this. */
 export const OPEN_RELEASE = 'released_at IS NULL';
 /** What keeps milestone `?1` from being archived: its queued or active slices, and its releases not yet shipped (its own, or a train release that pinned its slices). */
@@ -128,7 +139,7 @@ const MILESTONE_RECORDS = `SELECT 'decisions' AS tableName, id FROM decisions WH
  * and never deletes and rewrites a table. Milestones and slices carry a revision: every edit names the revision it
  * was made against and fails with {@link RevisionConflict} if it is stale. A slice owns its dependencies, task list
  * and acceptance checks, and a milestone or slice its record attachments, so editing one of them advances its owner's
- * revision too.
+ * revision too. A slice joining or leaving a milestone advances that milestone's revision ({@link bumpMilestones}).
  *
  * Each commit announces `('slices', id)` for a slice it changed and `('milestones', id)` for a milestone whose row
  * or index (slice membership, titles, order) changed; part tables announce their own integer ids beside the slice.
@@ -220,6 +231,7 @@ export class RoadmapStore {
         .prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, spec_markdown, lanes_json, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, milestoneId, title, position, kind ?? 'feature', specMarkdown ?? '', JSON.stringify(lanes ?? []), now, now);
+      bumpMilestones(this.conn, now, milestoneId);
       this.conn.changed('slices', id);
       this.conn.changed('milestones', milestoneId);
     });
@@ -232,7 +244,10 @@ export class RoadmapStore {
       const { revision: next, milestoneId } = this.bump('slices', id, revision, assignments(patch, SLICE_COLUMNS));
       this.conn.changed('slices', id);
       if (INDEXED_SLICE_FIELDS.some((field) => patch[field] !== undefined)) this.conn.changed('milestones', milestoneId);
-      if (left !== undefined && left !== milestoneId) this.conn.changed('milestones', left);
+      if (left !== undefined && left !== milestoneId) {
+        bumpMilestones(this.conn, this.now(), milestoneId, left);
+        this.conn.changed('milestones', left);
+      }
       return next;
     });
   }
@@ -252,6 +267,7 @@ export class RoadmapStore {
       }
       const dependents = this.conn.prepare(BUMP_DEPENDENTS).all(this.now(), id) as { id: string }[];
       const { milestoneId } = this.remove('slices', id, revision);
+      bumpMilestones(this.conn, this.now(), milestoneId);
       this.conn.changed('slices', id);
       this.conn.changed('milestones', milestoneId);
       for (const dependent of dependents) this.conn.changed('slices', dependent.id);

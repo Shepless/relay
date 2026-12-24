@@ -15,7 +15,7 @@ export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readT
 export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/efficiency-releases';
 export { readSliceWaterfall } from './project/efficiency-waterfall';
 export { kindOfStored, readEffectiveAttachments } from './roadmap/attachments';
-export { OPEN_RELEASE, RevisionConflict, RoadmapStore } from './roadmap/store';
+export { bumpMilestones, OPEN_RELEASE, RevisionConflict, RoadmapStore } from './roadmap/store';
 export { BlobStore } from './blobs/store';
 export { backfillToolCallSummaries, ItemPayloads, toolCallOutput } from './blobs/payloads';
 export { backfillBlobSearch, searchChatItems, upsertItemSearch } from './blobs/search';

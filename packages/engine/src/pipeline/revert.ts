@@ -1,6 +1,6 @@
 // Landed provenance and reverts: where each slice landed on `main` is kept on its row, and a revert slice names it.
 import { isId, readPlan, validatePlan, type SliceId } from '@relay-v3/contract';
-import { RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { bumpMilestones, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
 /** Whether milestone row `milestone` has been released (derived from its slices, as a train release may ship it): it then takes no more slices. */
@@ -87,6 +87,7 @@ export function addRevertSlice(conn: SqlConnection, now: () => number, sliceId: 
   const id = newId() as SliceId;
   conn.transaction(() => {
     conn.prepare(ADD.slice).run(id, milestoneId, `Revert: ${slice.title}`, plan, JSON.stringify(paths), now());
+    bumpMilestones(conn, now(), milestoneId);
     for (const [table, sql, parts] of [['acceptance_checks', ADD.checks, checkItems], ['slice_checklist', ADD.tasks, tasks]] as const) {
       for (const row of conn.prepare(sql).all(id, JSON.stringify(parts)) as { id: number }[]) conn.changed(table, row.id);
     }
