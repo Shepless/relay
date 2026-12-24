@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import type { RpcOutput } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import {
-  buildBlueprintPrompt, buildFallbackBlueprint, buildRepoInventory,
-  extractToolCallLabel, fuseFindings, mergeBlueprintData, normalizeRepoPath,
+  buildBlueprintPrompt, buildCheckingSteps, buildFallbackBlueprint, buildRepoInventory,
+  extractToolCallTarget, fuseFindings, mergeBlueprintData, normalizeRepoPath,
   parseBlueprintResponse, resolveBlueprintView,
 } from './blueprint';
 import { boundViewSize, compactPartsView } from './review';
@@ -175,7 +175,7 @@ test('parseBlueprintResponse validates cited paths and strips jargon from the ma
   expect(parsed?.systemSummary).toBe('Web App talks to Host Server. High branching logic stays isolated.');
   expect(parsed?.roles[0]?.paths).toEqual(['packages/web']);
   expect(parsed?.roles[0]?.flowSteps[1]?.file).toBeNull();
-  expect(extractToolCallLabel({ title: `Read ${join(repoDir, 'packages/web/src/App.tsx')}` }, repoDir)).toBe('Reading packages/web/src/App.tsx…');
+  expect(extractToolCallTarget({ title: `Read ${join(repoDir, 'packages/web/src/App.tsx')}` }, repoDir)).toBe('packages/web/src/App.tsx');
 });
 
 test('mergeBlueprintData atomically replaces the map and quality lists, and keeps the map when it was not redrawn', () => {
@@ -316,4 +316,9 @@ test('the inventory surfaces abstraction-layer files by whole words, most import
   ]);
   const many = Array.from({ length: 30 }, (_, i) => file(`src/a${i}-factory.ts`));
   expect(buildRepoInventory('/nonexistent', many, []).patternFiles).toHaveLength(20);
+});
+
+test('checking progress spans 5-95% while reading and 96% while writing', () => {
+  const at = (stage: 'reading' | 'writing', readingPct: number) => buildCheckingSteps({ fileCount: 1, windowDays: 30, stage, readingPct }).progressPct;
+  expect([at('reading', 0), at('reading', 50), at('reading', 100), at('writing', 50)]).toEqual([5, 50, 95, 96]);
 });

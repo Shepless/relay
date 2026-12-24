@@ -15,7 +15,7 @@ import { architectureRoute } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
-  buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallLabel,
+  buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallTarget,
   foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import {
@@ -60,7 +60,8 @@ const JSON_REPAIR_PROMPT = 'Your last reply could not be read as the JSON asked 
 type AnalyzeSnapshots = Parameters<typeof architectureRoute>[0] & {
   readonly secrets?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 };
-interface AnalyzeProgressUpdate { readonly label?: string; readonly progressPct?: number; readonly stage?: 'reading' | 'writing' }
+/** One per tool call the model makes. */
+interface AnalyzeProgressUpdate { readonly file?: string }
 interface AnalyzePromptRequest {
   readonly pass: keyof typeof PASS_TIMEOUT_MS;
   readonly depth: ReviewDepth;
@@ -293,6 +294,26 @@ function planRun(params: AnalyzePassParams, scope: ReturnType<typeof scopeReview
 /** A resumed audit's finished passes answered in an earlier run, and only their saved results remain. */
 const savedResults = (review: ArchitectureReviewData | null, resumed: boolean) =>
   (resumed ? [{ findings: review?.semanticFindings ?? [], approaches: review?.patterns ?? [] }] : []);
+
+/** Where one AI pass sits in the progress bar. */
+interface PassSlot {
+  readonly start: number;
+  readonly end: number;
+  /** `Pass X/Y · <part>` on a multi-pass Deep audit, kept while files are read. */
+  readonly prefix: string | null;
+}
+
+/** Tool calls after which a pass shows half of its share: a pass's length is unknown, so it only ever nears the end. */
+const HALFWAY_CALLS = 8;
+
+/** The passes split 5-95% evenly. */
+function passSlot(index: number, total: number, depth: ReviewDepth, part: string): PassSlot {
+  const at = (pass: number): number => 5 + Math.round((90 * pass) / total);
+  return { start: at(index), end: at(index + 1), prefix: depth === 'deep' && total > 1 ? `Pass ${index + 1}/${total} · ${part}` : null };
+}
+
+const passPct = ({ start, end }: PassSlot, calls: number): number =>
+  start + Math.floor(((end - 1 - start) * calls) / (calls + HALFWAY_CALLS));
 
 const incompleteNote = (failed: number, ran: number, cause: unknown): string | null => (failed === 0 ? null
   : `${failed} of ${ran} audit passes failed, so their earlier results were kept: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -733,7 +754,7 @@ export class ArchitectureService {
     return targetRow && stored ? { rowId: targetRow.id, stored } : null;
   }
 
-  private async runMapPass(params: AnalyzePassParams) {
+  private async runMapPass(params: AnalyzePassParams, total: number) {
     const { stored, priorReview, targets, inventory, signal } = params;
     const readingLabel = targets.targetParts[0] ? `Reading ${targets.targetParts[0].path}…` : 'Reading codebase…';
     const prompt = buildBlueprintPrompt({
@@ -744,7 +765,7 @@ export class ArchitectureService {
     const parse = (text: string) => parseBlueprintResponse(
       text, new Set(stored.parts.map((part) => part.id)), new Set(stored.findings.map((finding) => finding.key)), inventory,
     );
-    const response = await this.runPass(params, 'map', prompt, readingLabel, (text) => {
+    const response = await this.runPass(params, 'map', prompt, readingLabel, passSlot(0, total, params.depth, 'System map'), (text) => {
       const reply = parse(text);
       return Boolean(reply?.systemSummary.trim()) && reply!.roles.length > 0;
     });
@@ -759,7 +780,9 @@ export class ArchitectureService {
 
   /** One pass's failure costs only its own part; the run fails when no pass succeeds or it is cancelled. The seams pass
    *  is left for a retry when a part pass failed, as it would judge an incomplete picture. */
-  private async runQualityPasses(params: AnalyzePassParams, passes: readonly QualityPass[], scoped: boolean, resumed: boolean) {
+  private async runQualityPasses(
+    params: AnalyzePassParams, passes: readonly QualityPass[], scoped: boolean, resumed: boolean, mapPasses: number,
+  ) {
     const replies: QualityReviewReply[] = [];
     const ran: QualityPass[] = [];
     const failed: QualityPass[] = [];
@@ -771,9 +794,9 @@ export class ArchitectureService {
       const pass = planned.seams ? withPartResults(planned, [...saved, ...replies]) : planned;
       ran.push(planned);
       const { focus } = pass;
-      const label = focus ? `Auditing ${focus.label} (${index + 1} of ${passes.length})…` : 'Checking code quality…';
+      const slot = passSlot(mapPasses + index, mapPasses + passes.length, params.depth, focus?.label ?? 'Code quality');
       try {
-        const answer = await this.askQuality(params, pass, scoped, label, focus && 50 + Math.floor((35 * index) / passes.length));
+        const answer = await this.askQuality(params, pass, scoped, slot);
         replies.push(answer.reply);
         model = answer.model;
       } catch (error) {
@@ -787,23 +810,27 @@ export class ArchitectureService {
     return { replies, model, ran, failed, incomplete: incompleteNote(failed.length, ran.length, cause) };
   }
 
-  private async askQuality(params: AnalyzePassParams, pass: QualityPass, scoped: boolean, label: string, pct: number | undefined) {
+  private async askQuality(params: AnalyzePassParams, pass: QualityPass, scoped: boolean, slot: PassSlot) {
     const { inventory } = params;
     const prompt = buildQualityReviewPrompt({
       inventory, changedPaths: pass.changedPaths, scoped, candidates: pass.candidates, priorReview: pass.priorReview,
       ...(pass.focus ? { focus: pass.focus } : {}),
     });
-    const response = await this.runPass(params, 'quality', prompt, label, (text) => parseQualityReviewResponse(text, inventory) !== null, pct);
+    const response = await this.runPass(params, 'quality', prompt, 'Checking code quality…', slot, (text) => parseQualityReviewResponse(text, inventory) !== null);
     const reply = parseQualityReviewResponse(response.text, inventory, qualityLimits(scoped).approaches);
     if (!reply) throw new Error('Quality review returned invalid JSON.');
     return { reply, model: response.model };
   }
 
-  private async runQualityPass(params: AnalyzePassParams) {
-    const { stored, priorReview, signal, depth, cwd } = params;
+  private planQuality(params: AnalyzePassParams) {
+    const { stored, priorReview } = params;
     const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths) : null;
-    const { pending, done } = planRun(params, scope);
-    const { replies, model, ran, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null, done.length > 0);
+    return { scope, ...planRun(params, scope) };
+  }
+
+  private async runQualityPass(params: AnalyzePassParams, { scope, pending, done }: ReturnType<ArchitectureService['planQuality']>, mapPasses: number) {
+    const { stored, priorReview, signal, depth, cwd } = params;
+    const { replies, model, ran, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null, done.length > 0, mapPasses);
     const quality = depth === 'deep'
       ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
       : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings, qualityLimits(scope !== null).findings);
@@ -821,15 +848,18 @@ export class ArchitectureService {
 
   private async runPass(
     { stored, files, windowDays, signal, depth, reads, cwd, isolated }: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string,
-    label: string, validate: (text: string) => boolean, pct?: number,
+    label: string, slot: PassSlot, validate: (text: string) => boolean,
   ): Promise<AnalyzePromptResult> {
     signal.throwIfAborted();
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', label, pct ?? 50);
+    let calls = 0;
+    let shown = slot.prefix ?? label;
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, slot.start);
     const response = await this.invokeAnalyze({
       pass, depth, prompt, files: files.map((file) => file.path), cwd, isolated, signal, validate,
-      onProgress: (update) => {
+      onProgress: ({ file }) => {
         if (!this.checking.active || signal.aborted) return;
-        this.updateCheckingSteps(stored.fileCount, windowDays, update.stage ?? 'reading', update.label ?? label, pct ?? update.progressPct ?? 58);
+        if (file) shown = slot.prefix ? `${slot.prefix} — ${file}` : `Reading ${file}…`;
+        this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, passPct(slot, ++calls));
       },
     });
     signal.throwIfAborted();
@@ -875,10 +905,12 @@ export class ArchitectureService {
   private async runAnalyzePasses(params: AnalyzePassParams, drawMap: boolean): Promise<ArchitectureView> {
     const { stored, windowDays, depth, scoped, priorReview } = params;
     this.setAllFileStatuses('checking');
-    const map = drawMap ? await this.runMapPass(params) : null;
+    const plan = this.planQuality(params);
+    const mapPasses = drawMap ? 1 : 0;
+    const map = drawMap ? await this.runMapPass(params, mapPasses + plan.pending.length) : null;
     if (map) await this.checkpointMap(params, map);
-    const { quality, model, incomplete, completedPasses, coverage } = await this.runQualityPass(params);
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'writing', undefined, 88);
+    const { quality, model, incomplete, completedPasses, coverage } = await this.runQualityPass(params, plan, mapPasses);
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'writing');
     await this.saveReview(params, {
       ...this.mergePasses(params, map, quality, model), depth, ...coverage, includesAudit: depth === 'deep' || scoped, completedPasses,
       // Parts still owed a verdict keep the review due, measured from the last commit that was judged in full.
@@ -935,7 +967,7 @@ export class ArchitectureService {
       };
       const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
-      this.checking = { ...this.checking, active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 30 }) };
+      this.checking = { ...this.checking, active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 5 }) };
       const execute = () => this.withAnalysisDir(stored.commitSha, (dir) => this.runAnalyzePasses(
         { rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, reads: [], ...dir }, due.map,
       ));
@@ -1008,16 +1040,14 @@ export class ArchitectureService {
       idleTimer.unref();
     };
     onActivity();
-    let seenCalls = 0;
     let lastCallId: number | null = null;
     const offItems = conn.onChange?.(({ table }) => {
       if (table !== 'items' || !request.onProgress) return;
       const callRow = conn.prepare(LAST_TOOL_CALL_ITEM).get(sessionId) as { id: number } | undefined;
       if (!callRow || callRow.id === lastCallId) return;
       lastCallId = callRow.id;
-      seenCalls = Math.min(seenCalls + 1, 8);
-      const label = extractToolCallLabel(payloadOf(new ItemPayloads(conn, blobs).read(callRow.id)), request.cwd);
-      if (label) request.onProgress({ label, progressPct: 35 + seenCalls * 6, stage: 'reading' });
+      const file = extractToolCallTarget(payloadOf(new ItemPayloads(conn, blobs).read(callRow.id)), request.cwd);
+      request.onProgress(file ? { file } : {});
     }) ?? (() => undefined);
     try {
       const acp = await AcpSession.start({

@@ -580,7 +580,7 @@ export function resolveBlueprintView(
   return { tiers: tiers.sort((a, b) => a.order - b.order), roles, flows, patterns, patternSummary: computePatternSummary(patterns) };
 }
 
-const PCT_FOR_STAGE = { done: 100, writing: 88 } as const;
+const PCT_FOR_STAGE = { done: 100, writing: 96 } as const;
 const READ_STEP_STATUS = { reading: 'running', failed: 'failed', writing: 'done', done: 'done' } as const;
 const WRITE_STEP_STATUS = { done: 'done', writing: 'running', failed: 'failed', reading: 'pending' } as const;
 
@@ -590,7 +590,7 @@ export function buildCheckingSteps(params: {
   readonly readingPct?: number; readonly stage: 'reading' | 'writing' | 'done' | 'failed';
 }): { steps: CheckingStep[]; progressPct: number } {
   const { fileCount, windowDays, readingLabel = 'Reading codebase…', readingPct = 50, stage } = params;
-  const pct = stage === 'reading' ? Math.max(15, Math.min(82, readingPct)) : stage === 'failed' ? readingPct : PCT_FOR_STAGE[stage];
+  const pct = stage === 'reading' ? Math.max(5, Math.min(95, readingPct)) : stage === 'failed' ? readingPct : PCT_FOR_STAGE[stage];
   const steps: CheckingStep[] = [
     { id: 'count', label: `Counted ${fileCount} ${fileCount === 1 ? 'file' : 'files'}`, status: 'done', detail: 'vital signs' },
     { id: 'history', label: `Read ${windowDays} days of git history`, status: 'done', detail: null },
@@ -600,11 +600,11 @@ export function buildCheckingSteps(params: {
   return { steps, progressPct: pct };
 }
 
-/** Turns an ACP `tool_call` update payload into a concise human-readable reading label for live progress. */
-export function extractToolCallLabel(payload: unknown, repoDir: string): string | null {
+/** The file an ACP `tool_call` update payload names, shortened for the live progress label. */
+export function extractToolCallTarget(payload: unknown, repoDir: string): string | null {
   const title = payload && typeof payload === 'object' ? (payload as { title?: unknown }).title : null;
   if (typeof title !== 'string' || !title.trim()) return null;
   const clean = title.replace(LEADING_VERB_RE, '').replace(repoDir, '').replace(/^[/\\]+/, '').trim();
   if (!clean) return null;
-  return `Reading ${clean.length > 42 ? `…${clean.slice(-41)}` : clean}…`;
+  return clean.length > 42 ? `…${clean.slice(-41)}` : clean;
 }

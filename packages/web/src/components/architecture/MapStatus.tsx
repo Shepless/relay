@@ -54,6 +54,8 @@ export function CheckingCard({ checking }: { readonly checking: ArchitectureView
   const steps = checking.steps ?? [];
   const hasSteps = steps.length > 0;
   const pct = checking.progressPct ?? (checking.total > 0 ? Math.min(100, Math.round((checking.done / checking.total) * 100)) : 0);
+  // A Fast review's percentage is a guess, so only its bar shows it.
+  const deep = checking.depth === 'deep';
   const heading = hasSteps ? 'Mapping parts, conventions & trouble spots…' : checking.total === 1 ? 'Checking 1 file…' : `Checking ${checking.total} files…`;
   return (
     <section aria-label="Mapping progress" aria-live="polite" className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-edge bg-card p-4 tabular-nums">
@@ -63,12 +65,12 @@ export function CheckingCard({ checking }: { readonly checking: ArchitectureView
           <h2 className="m-0 text-[14px] leading-5 font-semibold text-foreground">{heading}</h2>
           {checking.model && (
             <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <span className="shrink-0">{checking.depth === 'deep' ? 'Deep audit' : 'Fast'} ·</span>
+              <span className="shrink-0">{deep ? 'Deep audit' : 'Fast'} ·</span>
               <CheckingModel checking={checking} />
             </div>
           )}
         </div>
-        <span className="text-xs text-muted-foreground">{hasSteps ? `${pct}%` : `${checking.done}/${checking.total}`}</span>
+        {(deep || !hasSteps) && <span className="text-xs text-muted-foreground">{hasSteps ? `${pct}%` : `${checking.done}/${checking.total}`}</span>}
       </div>
       <div role="progressbar" aria-label="Mapping progress" aria-valuenow={hasSteps ? pct : checking.done} aria-valuemin={0} aria-valuemax={hasSteps ? 100 : Math.max(1, checking.total)} className="h-1.5 overflow-hidden rounded-full bg-track">
         <i className="block h-full rounded-full bg-primary transition-[width] duration-200" style={{ width: `${pct}%` }} />
@@ -79,7 +81,7 @@ export function CheckingCard({ checking }: { readonly checking: ArchitectureView
             <li key={step.id} className={cn('flex items-center gap-2', step.status === 'running' && 'text-foreground')}>
               <StepIcon status={step.status} />
               <span className="min-w-0 truncate">{step.label}</span>
-              {step.detail && <span className="ml-auto shrink-0 text-foreground/42">{step.detail}</span>}
+              {step.detail && (deep || step.id !== 'read') && <span className="ml-auto shrink-0 text-foreground/42">{step.detail}</span>}
             </li>
           ))
           : checking.files.slice(0, 6).map((file) => (

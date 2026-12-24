@@ -48,7 +48,11 @@ function RunningReview({ review, actions }: { readonly review: ArchitectureRevie
         <Model review={review} />
         <span className="ml-auto tabular-nums">{formatElapsed(now - review.startedAt)}</span>
       </div>
-      <p className="small break-words text-muted-foreground">{review.label}</p>
+      <div className="small flex items-baseline gap-2 text-muted-foreground">
+        <p className="min-w-0 flex-1 break-words">{review.label}</p>
+        {/* A single-pass Fast review's length is unknown, so only an audit's passes make a truthful figure. */}
+        {review.depth === 'deep' && <span className="shrink-0 tabular-nums">{review.progressPct}%</span>}
+      </div>
       <Progress value={review.progressPct} aria-label="Review progress" />
       {actions !== null && (
         <CardActions>

@@ -1292,7 +1292,7 @@ test('setEnabled(true) auto-starts initial blueprint, streams checking steps, su
     conn, repoDir, recordsDir,
     analyzeRunner: ({ signal, onProgress }) => {
       attempts += 1;
-      onProgress?.({ label: 'Reading packages/web…', progressPct: 58, stage: 'reading' });
+      onProgress?.({ file: 'packages/web' });
       if (attempts === 1) {
         return new Promise((_, reject) => {
           signal.addEventListener('abort', () => { aborted = true; reject(signal.reason); }, { once: true });
@@ -1399,6 +1399,32 @@ test('a file changed after a partly failed first audit is no longer counted as a
   git(repoDir, 'commit', '-m', 'change home');
   expect((await service.scan()).review).toMatchObject({ filesAudited: 0 });
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ filesRead: 1, filesAudited: 1 });
+});
+
+test('a Deep audit splits 5-95% across its passes and keeps the pass label while files are read', async () => {
+  const { repoDir, conn } = makeFixture();
+  const seen: (readonly [string | undefined, number | undefined])[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir,
+    analyzeRunner: async ({ pass, onProgress }) => {
+      const read = async () => {
+        const { steps, progressPct } = (await service.get()).checking;
+        seen.push([steps?.find((step) => step.id === 'read')?.label, progressPct]);
+      };
+      await read();
+      for (let call = 0; call < 200; call += 1) onProgress?.({ file: 'a.ts' });
+      await read();
+      return { model: null, text: pass === 'map' ? JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) : NO_QUALITY };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+
+  await service.analyze(undefined, 'deep');
+  expect(seen).toEqual([
+    ['Pass 1/3 · System map', 5], ['Pass 1/3 · System map — a.ts', 32],
+    [expect.stringMatching(/^Pass 2\/3 · [^—]+$/), 35], [expect.stringMatching(/^Pass 2\/3 · .+ — a\.ts$/), 62],
+    [expect.stringMatching(/^Pass 3\/3 · [^—]+$/), 65], [expect.stringMatching(/^Pass 3\/3 · .+ — a\.ts$/), 92],
+  ]);
 });
 
 /** A Lead chat that asks for background reviews, and the card and reports it is given. */

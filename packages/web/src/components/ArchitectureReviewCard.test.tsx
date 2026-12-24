@@ -44,3 +44,10 @@ test('a finished review settles with its results and no Cancel', () => {
   expect(document.body.textContent).toContain('3 open findings (1 trouble, 2 watch)');
   expect(button('Cancel')).toBeUndefined();
 });
+
+test('only a Deep audit reads its percentage', () => {
+  render(read(RUNNING));
+  expect(document.body.textContent).not.toContain('%');
+  render(read({ ...RUNNING, depth: 'deep', label: 'Pass 2/3 · web' }));
+  expect(document.body.textContent).toContain('Pass 2/3 · web60%');
+});

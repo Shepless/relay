@@ -248,7 +248,10 @@ function ArchitectureRow({ review, now, onOpenAgent, projectId }: ArchitectureRo
         <CardError error={action.error} />
       </div>}>
       {review.model !== undefined && <ModelBadge model={review.model} runner={review.runner} effort={review.effort ?? undefined} size={14} className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground" />}
-      <p className="caption truncate text-muted-foreground" title={review.label}>{review.label}</p>
+      <div className="caption flex items-baseline gap-2 text-muted-foreground">
+        <p className="min-w-0 flex-1 truncate" title={review.label}>{review.label}</p>
+        {review.depth === 'deep' && <span className="shrink-0 tabular-nums">{review.progressPct}%</span>}
+      </div>
       <Progress value={review.progressPct} aria-label="Review progress" />
     </ItemCard>
   );
