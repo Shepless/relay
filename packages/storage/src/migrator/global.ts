@@ -1,6 +1,6 @@
 // v2's host-wide configuration (`settings.json`, `projects.json`, `push-subscriptions.json` and
 // the `usage_limits` of every v2 store) written into a fresh v3 `global.db` through the GlobalStore's own parts.
-import { launchConfigProblems, RPC_CATALOG, type LaunchConfig } from '@relay-v3/contract';
+import { launchConfigProblems, RPC_CATALOG, subscriptionSecretKeyProblems, type LaunchConfig } from '@relay-v3/contract';
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -114,9 +114,27 @@ function launchOf(entry: unknown): LaunchConfig | undefined {
   return Object.values(env).every((value) => typeof value === 'string') ? { command, args, env: env as Record<string, string> } : undefined;
 }
 
-/** Why v3 would refuse to start `entry` (its shape, then its safety); `[]` when it is a safe launch. */
-const launchProblems = (entry: unknown, launch: LaunchConfig | undefined): string[] =>
-  launch === undefined ? [`${JSON.stringify(entry)} is not a command with string arguments and values`] : launchConfigProblems(launch);
+/** Which field keeps `entry` from having the shape of a launch. */
+function shapeProblems(entry: unknown): string[] {
+  if (!isRecord(entry)) return ['the entry is not an object'];
+  const { command, args = [], env = {} } = entry;
+  return [
+    ...(typeof command === 'string' ? [] : ['command is not a string']),
+    ...(isStrings(args) ? [] : ['args is not a list of strings']),
+    ...(isRecord(env) && Object.values(env).every((value) => typeof value === 'string') ? [] : ['env is not a map of string values']),
+  ];
+}
+
+/**
+ * Why v3 would refuse to start `entry` (its shape, then its safety); `[]` when it is a safe launch. The report is plain
+ * text and a launch holds credentials, so a problem names the field only: never a value, nor an env name (a hand-edited
+ * `NAME=value` key holds the secret itself).
+ */
+function launchProblems(entry: unknown, launch: LaunchConfig | undefined): string[] {
+  if (launch === undefined) return shapeProblems(entry);
+  const refusedEnv = Object.keys(launch.env).some((key) => subscriptionSecretKeyProblems(key).length > 0);
+  return [...launchConfigProblems({ ...launch, env: {} }), ...(refusedEnv ? ['env has a variable name that is invalid or may not be set'] : [])];
+}
 
 /** `slug`, or `slug-<n>` with the first `n` that makes it an id no tool (built-in or already carried) has. */
 function freeId(slug: string, taken: ReadonlyMap<string, unknown>): string {

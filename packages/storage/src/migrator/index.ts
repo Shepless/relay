@@ -1,5 +1,5 @@
 // The v2 → v3 migrator core: reads a v2 home (`~/.relay/`) strictly read-only and writes a fresh v3 home beside it.
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openProjectDatabase } from '../project/database';
 import { EMPTY_TABLES, SHADOW_TABLES } from './anomalies';
@@ -12,13 +12,13 @@ import { migrateAppRules, readV2ProjectSetup, writeV2ProjectSetup, type SetupLin
  * Migrates the v2 home `v2Home` into the empty (or absent) folder `v3Home`: `global.db` with all ten built-in
  * workflows, and per v2 project `projects/<id>/` with `project.db`, `blobs/`, `records/` and `knowledge/`. Nothing under `v2Home`
  * is written. Every store is checked whole (`integrity_check` ok, no foreign key violation) before it counts as
- * migrated; on any failure the half-written `v3Home` is removed and the error thrown. Deterministic: the same v2
+ * migrated; on any failure what was half-written is removed (`v3Home` itself only when this run created it) and the
+ * error thrown. Deterministic: the same v2
  * home migrates to the same rows and counts, given the same clock (only workflows' generated ids differ). Returns the migration report.
  */
 export async function migrateV2ToV3(v2Home: string, v3Home: string, now: () => number = Date.now): Promise<MigrationReport> {
   if (!statSync(v2Home, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${v2Home} is not a folder: give the v2 home (e.g. ~/.relay)`);
-  if (existsSync(v3Home) && readdirSync(v3Home).length > 0) throw new Error(`${v3Home} is not empty: the migrator writes a fresh v3 home`);
-  mkdirSync(v3Home, { recursive: true });
+  const destination = claimDestination(v3Home);
   const report = emptyReport();
   report.retiredTables.push(...EMPTY_TABLES, ...SHADOW_TABLES);
   try {
@@ -30,10 +30,41 @@ export async function migrateV2ToV3(v2Home: string, v3Home: string, now: () => n
       else report.projects.push(migrateProject(project.id, store, knowledgeSources(v2Home, project), join(v3Home, 'projects', project.id), now, report));
     }
   } catch (error) {
-    rmSync(v3Home, { recursive: true, force: true });
+    destination.rollback();
     throw error;
   }
+  destination.release();
   return report;
+}
+
+/** Held in the destination while a migration writes it. */
+const CLAIM_FILE = '.migrating';
+/** Everything a migration writes at the top of a v3 home. */
+const WRITTEN = ['rules.md', 'global.db', 'global.db-journal', 'global.db-wal', 'global.db-shm', 'projects'];
+
+/**
+ * Takes the empty (or absent) folder `dir` for this run alone, by creating its claim file exclusively. `rollback`
+ * removes only what this run made: the whole folder when it created it, else just its own entries, so a caller's
+ * folder is never deleted.
+ */
+function claimDestination(dir: string): { release: () => void; rollback: () => void } {
+  const created = mkdirSync(dir, { recursive: true }) !== undefined;
+  const claim = join(dir, CLAIM_FILE);
+  try {
+    writeFileSync(claim, '', { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    throw new Error(`${dir} is not empty: it holds ${CLAIM_FILE}, so a migration is writing it or was interrupted`, { cause: error });
+  }
+  const release = (): void => rmSync(claim, { force: true });
+  if (readdirSync(dir).some((name) => name !== CLAIM_FILE)) {
+    release();
+    throw new Error(`${dir} is not empty: the migrator writes a fresh v3 home`);
+  }
+  const rollback = (): void => {
+    for (const path of created ? [dir] : [...WRITTEN.map((name) => join(dir, name)), claim]) rmSync(path, { recursive: true, force: true });
+  };
+  return { release, rollback };
 }
 
 /** Where a v2 project keeps its knowledge, in the order v2 used them: its records folder, else the project's `.relay/`. */

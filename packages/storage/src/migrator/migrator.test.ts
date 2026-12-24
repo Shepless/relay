@@ -177,6 +177,46 @@ describe('v2 → v3 migrator core', () => {
     project.close();
   });
 
+  it('names the field of a refused tool launch in the report, never its values', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    writeFileSync(join(v2, 'settings.json'), JSON.stringify({ agents: {
+      Shape: { command: 'x', args: ['--key', 'sk-secret-arg', 1], env: { TOKEN: 'sk-secret-env' } },
+      Unsafe: { command: 'x;y', args: ['sk-secret-arg'], env: { 'TOKEN=sk-secret-key': '' } },
+      Scalar: 'sk-secret-entry',
+    } }));
+
+    const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    expect(JSON.stringify(report)).not.toContain('sk-secret');
+    expect(report.anomalies).toEqual(expect.arrayContaining([
+      'AI tool "Shape" skipped: args is not a list of strings',
+      'AI tool "Unsafe" skipped: command has a shell metacharacter; env has a variable name that is invalid or may not be set',
+      'AI tool "Scalar" skipped: the entry is not an object',
+    ]));
+  });
+
+  it('removes a destination it created on failure, but only its own files from one that already existed', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    // fails after rules.md and global.db are written
+    writeFileSync(join(v2, 'rules.md'), '# Rules\n');
+    writeFileSync(join(v2, 'projects', 'p1', 'relay.db'), 'not a database');
+    const existing = join(root, 'existing');
+    mkdirSync(existing);
+
+    await expect(migrateV2ToV3(v2, join(root, 'created'), NOW)).rejects.toThrow(/database/);
+    await expect(migrateV2ToV3(v2, existing, NOW)).rejects.toThrow(/database/);
+
+    expect(existsSync(join(root, 'created'))).toBe(false);
+    expect(readdirSync(existing)).toEqual([]);
+
+    // another run's claim is refused and left alone
+    writeFileSync(join(existing, '.migrating'), '');
+    await expect(migrateV2ToV3(v2, existing, NOW)).rejects.toThrow(/not empty/);
+    expect(readdirSync(existing)).toEqual(['.migrating']);
+  });
+
   it('keeps an inline summary for a v2 tool call moved to blobs/, with the times v2 gave it', async () => {
     const root = tempRoot();
     const v2 = writeV2Home(root);
