@@ -151,11 +151,19 @@ function terminalSession({ repoDir, sendTerminal, send }: EngineSessionOptions, 
   return { terminal, handlers };
 }
 
+/** Slices built at once when the host names no figure: its default agent lease cap. */
+const DEFAULT_PARALLEL_SLICES = 4;
+
+/** How many slices `snapshots` lets this project build at once. */
+export const parallelSlicesOf = (snapshots: Pick<Snapshots, 'maxParallelSlices'>): number => snapshots.maxParallelSlices ?? DEFAULT_PARALLEL_SLICES;
+
 /** The host's latest pushes: null until the server has sent each one. */
 export interface Snapshots {
   workflows: Snapshot<'snapshot.workflows'> | null;
   quota: Snapshot<'snapshot.quota'>['quota'] | null;
   config: Snapshot<'snapshot.config'>['config'] | null;
+  /** Slices this project may build at once, as the host sized it; unset until it says (see `parallelSlicesOf`). */
+  maxParallelSlices?: number | undefined;
   /** Decrypted per-subscription env secrets held in engine memory only; never persisted or exposed to views or tools. */
   secrets?: Snapshot<'snapshot.secrets'>['secrets'];
   /** The external MCP servers switched on for this project that can attach now: descriptors only, never a credential. */
@@ -345,7 +353,13 @@ export class EngineSession {
       this.options.pipeline?.resume();
       this.options.onQuota?.();
     },
-    'snapshot.config': ({ config }) => void (this.snapshots.config = config),
+    'snapshot.config': ({ config, maxParallelSlices }) => {
+      // only a live raise starts queued slices; a first push is followed by the quota's resume, a cut drains by itself
+      const raised = this.snapshots.config !== null && parallelSlicesOf({ maxParallelSlices }) > parallelSlicesOf(this.snapshots);
+      this.snapshots.config = config;
+      this.snapshots.maxParallelSlices = maxParallelSlices;
+      if (raised) this.options.pipeline?.resume();
+    },
     'snapshot.secrets': ({ secrets }) => void (this.snapshots.secrets = secrets),
     'snapshot.mcp': ({ servers }) => void (this.snapshots.mcp = servers),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),

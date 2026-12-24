@@ -255,7 +255,8 @@ export const serverToEngine = discriminated(
   }),
   object({ type: literal('lifecycle.drain'), reason: oneOf(['idle', 'restart', 'update']) }),
   object({ type: literal('lifecycle.shutdown') }),
-  object({ type: literal('snapshot.config'), config: RPC_CATALOG['global.settings.get'].output }),
+  /** `maxParallelSlices`: the slices one project may build at once, as the host's governor sized it (read-only). */
+  object({ type: literal('snapshot.config'), config: RPC_CATALOG['global.settings.get'].output, maxParallelSlices: optional(number({ integer: true, min: 1 })) }),
   /**
    * Decrypted per-subscription environment secrets pushed over private server→engine IPC.
    * Held ONLY in engine memory; never persisted to `project.db`, never exposed via views or Lead tools.

@@ -7,7 +7,7 @@ import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
 import { preflight } from '../routing/router';
-import type { Snapshots } from '../views/session';
+import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { approves } from './dual-review';
 import { writeMove, type UnifiedHold } from './fsm';
@@ -79,7 +79,6 @@ const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_s
 /** A completed slice of a just-landed milestone still on no release: syncing it gives `auto_on_milestone` its milestone release. */
 const LANDED_UNPINNED = "SELECT id FROM slices WHERE milestone_id = ? AND state = 'completed' AND release_id IS NULL LIMIT 1";
 
-const BUILDING_AT_ONCE = 4; // slices built at once, as the host's default agent lease cap; more wait queued
 const WATCHDOG_INTERVAL_MS = 15_000;
 
 const UNMET_DEPENDENCIES = `SELECT d.depends_on_id AS id FROM slice_dependencies AS d JOIN slices AS o ON o.id = d.depends_on_id
@@ -621,12 +620,12 @@ export class PipelineCoordinator {
     return row.sliceId;
   }
 
-  /** Starts queued slices whose dependencies are done, in queue order, while fewer than `BUILDING_AT_ONCE` are being built. */
+  /** Starts queued slices whose dependencies are done, in queue order, while fewer than the host's parallel limit are being built. */
   private pump(): void {
     const workflows = this.options.snapshots().workflows?.workflows;
     const availability = availabilityOf(this.options.snapshots(), this.now());
     if (this.closed || !workflows || !availability) return;
-    const room = BUILDING_AT_ONCE - (this.conn.prepare(BUILDING).get() as { n: number }).n;
+    const room = parallelSlicesOf(this.options.snapshots()) - (this.conn.prepare(BUILDING).get() as { n: number }).n;
     if (room <= 0) return;
     let held = false;
     for (const { id, slug } of this.conn.prepare(STARTABLE).all(room) as { id: string; slug: string }[]) {

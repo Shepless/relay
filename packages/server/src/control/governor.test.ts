@@ -95,3 +95,14 @@ test('the project window keeps one hour in a fixed ring per project and forgets 
   expect(window.totals('p-a', 120 * minute)).toEqual({ heldMs1h: 7, waitMs1h: 0, waitTimeouts1h: 0 });
   expect(window.projects(181 * minute)).toEqual([]);
 });
+
+test.each([[4, 2], [8, 3], [12, 4], [16, 4], [32, 6]])('a %i-core host builds %i slices of a project at once by itself', (count, slices) => {
+  expect(testGovernor(count, {}).governor.parallelSlices).toEqual({ auto: slices, effective: slices });
+});
+
+test('the owner\'s parallel limit is clamped to 1..the agent cap, live, and a reset returns to Auto', () => {
+  const { governor } = testGovernor(32, {});
+  const effective = (maxParallelSlices: number | null) => (governor.reconfigure({ maxParallelSlices }), governor.parallelSlices.effective);
+  expect([effective(8), effective(99), effective(0), effective(null)]).toEqual([8, 12, 1, 6]);
+  expect(testGovernor(32, { RELAY_AGENT_CAP: '3' }).governor.parallelSlices).toEqual({ auto: 3, effective: 3 });
+});

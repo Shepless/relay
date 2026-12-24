@@ -62,6 +62,11 @@ const governor = object({
   /** Cores pinned to each test slot, and in the shared agent pool. */
   coresPerTestSlot: optional(count),
   agentPoolCores: optional(count),
+  /** The host's unpressed `agent` cap: the most slices a project may be set to build at once. */
+  agentCap: optional(count),
+  /** Slices one project builds at once: what the host sizes by itself, and what applies with the owner's override. */
+  autoMaxParallelSlices: optional(count),
+  maxParallelSlices: optional(count),
   leases: array(object({ kind: oneOf(['agent', 'chat', 'test']), active: count, waiting: count, cap: count })),
   projects: array(object({
     projectId: name,
@@ -132,6 +137,8 @@ const settings = object({
   governorReservedCores: optional(nullable(number({ integer: true, min: 0, max: MAX_CORES }))),
   governorTestSlots: optional(nullable(number({ integer: true, min: 1, max: MAX_CORES }))),
   governorCoresPerTest: optional(nullable(number({ integer: true, min: 1, max: MAX_CORES }))),
+  /** Slices one project builds at once; null is the host's own figure, and the governor clamps any value to its agent cap. */
+  governorMaxParallelSlices: optional(nullable(number({ integer: true, min: 1, max: MAX_CORES }))),
   /** The registry connection Relay's own self-update reads and pulls its image with; null pulls anonymously. */
   updateConnectionId: optional(nullable(name)),
 });

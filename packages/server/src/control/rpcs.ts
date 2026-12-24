@@ -9,7 +9,7 @@ import { addProjectHandlers } from './add-project';
 import { projectIconHandlers, removeProjectIconFile } from './project-icon';
 import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
-import { pushTo, pushWorkflows, type ActiveEngines } from './engines';
+import { pushTo, pushWorkflows, type ActiveEngines, configSnapshot } from './engines';
 import type { InstallMode } from '../cli/runtime';
 import type { HostAccessService } from './host-access';
 import type { InstallableCli, InstallResult } from './cli-installer';
@@ -45,7 +45,7 @@ interface ControlPlane {
   readonly engines: ActiveEngines;
   readonly subscriptions: SubscriptionService;
   /** The live resource governor (the `LeaseArbiter`), re-partitioned the moment a governor setting is saved. */
-  readonly governor?: { reconfigure(overrides: CoreOverrides): void };
+  readonly governor?: { reconfigure(overrides: CoreOverrides): void; maxParallelSlices(): number };
   /** The folder `clone` puts repositories in; without it the host refuses to clone. */
   readonly projectsDir?: string | undefined;
   /** Relay's home: where a new project's setup is written and staged clones are listed. */
@@ -521,8 +521,8 @@ function settingsHandlers({ store, engines, governor }: ControlPlane) {
       const settings = store.settings.get();
       const overrides = coreOverridesOf(changes);
       if (Object.values(overrides).some((value) => value !== undefined)) governor?.reconfigure(coreOverridesOf(settings));
-      const config = { settings };
-      pushTo(engines, undefined, () => ({ type: 'snapshot.config', config }));
+      const config = configSnapshot(store, governor?.maxParallelSlices());
+      pushTo(engines, undefined, () => config);
       return DONE;
     },
   };

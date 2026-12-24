@@ -145,6 +145,11 @@ export class LeaseArbiter {
     for (const kind of KINDS) this.grantWaiting(kind);
   }
 
+  /** The slices one project may build at once, as `snapshot.config` carries it to the engines. */
+  maxParallelSlices(): number {
+    return this.options.governor.parallelSlices.effective;
+  }
+
   /** The governor's state for `global.server.status`: pressure, partition, each kind's load and the last hour by project. */
   status(): GovernorStatus {
     const now = this.options.now();
@@ -167,6 +172,9 @@ export class LeaseArbiter {
       testSlots: partition.testSlots.length,
       coresPerTestSlot: partition.testSlots[0]?.length ?? 0,
       agentPoolCores: partition.agentPool.length,
+      agentCap: governor.caps.agent,
+      autoMaxParallelSlices: governor.parallelSlices.auto,
+      maxParallelSlices: governor.parallelSlices.effective,
       leases: KINDS.map((kind) => ({
         kind,
         active: [...this.held.values()].filter((lease) => lease.kind === kind).length,

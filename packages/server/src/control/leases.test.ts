@@ -268,6 +268,9 @@ test('status shows pressure, the partition, each kind\'s load and a bounded last
     testSlots: 2,
     coresPerTestSlot: 1,
     agentPoolCores: 1,
+    agentCap: 4,
+    autoMaxParallelSlices: 2,
+    maxParallelSlices: 2,
     leases: [
       { kind: 'agent', active: 0, waiting: 0, cap: 4 },
       { kind: 'chat', active: 0, waiting: 0, cap: 4 },

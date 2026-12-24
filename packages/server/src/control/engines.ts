@@ -21,6 +21,11 @@ export function pushTo(engines: ActiveEngines, projectId: string | undefined, me
   for (const target of targets) engines.send(target, message(target));
 }
 
+/** The host's settings and, where a governor sizes it, how many slices a project builds at once. */
+export function configSnapshot(store: GlobalStore, maxParallelSlices: number | undefined): ServerToEngine {
+  return { type: 'snapshot.config', config: { settings: store.settings.get() }, ...(maxParallelSlices === undefined ? {} : { maxParallelSlices }) };
+}
+
 /** Pushes each targeted engine its project's effective workflows: one read per active engine, none for a cold one. */
 export function pushWorkflows(store: GlobalStore, engines: ActiveEngines, catalog: Catalog, projectId?: string): void {
   pushTo(engines, projectId, (target) => ({ type: 'snapshot.workflows', workflows: store.workflows.resolveEffective(target), catalog }));

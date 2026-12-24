@@ -594,6 +594,7 @@ test('server status answers without the sidecar, and each maintenance action rea
     // the governor's state comes from the server's memory alone, never a project's database
     governor: {
       pressure: 'normal', usableCores: 1, reservedCores: 0, testSlots: 1, coresPerTestSlot: 1, agentPoolCores: 1,
+      agentCap: 1, autoMaxParallelSlices: 1, maxParallelSlices: 1,
       leases: [{ kind: 'agent', active: 0, waiting: 0, cap: 1 }, { kind: 'chat', active: 0, waiting: 0, cap: 1 }, { kind: 'test', active: 0, waiting: 0, cap: 1 }],
       projects: [],
     },
@@ -1081,7 +1082,7 @@ test('a succeeded push job fires onReleasePushed once; build jobs and push jobs 
 });
 
 test('a saved governor setting persists and re-partitions the live governor at once; other settings leave it alone', async () => {
-  const { store, engines, subscriptions } = plane([]);
+  const { store, engines, subscriptions } = plane(['p-a']);
   const { governor } = testGovernor(20, {});
   const leases = new LeaseArbiter(store, { governor, ttlMs: 60_000, send: () => undefined, now: () => 1_000 });
   const reconfigure = vi.spyOn(leases, 'reconfigure');
@@ -1095,6 +1096,12 @@ test('a saved governor setting persists and re-partitions the live governor at o
   expect((await rpc['global.settings.get']({})).settings).toMatchObject({ governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null });
   // three 6-core slots take every work core: the agent pool falls back to sharing them
   expect(leases.status()).toMatchObject({ testSlots: 3, coresPerTestSlot: 6, agentPoolCores: 18 });
+
+  // the effective parallel limit rides each config push, clamped to the agent cap, and a reset returns to Auto
+  const send = vi.spyOn(engines, 'send');
+  await rpc['global.settings.set']({ changes: { governorMaxParallelSlices: 50 } });
+  await rpc['global.settings.set']({ changes: { governorMaxParallelSlices: null } });
+  expect(send.mock.calls.map(([, message]) => message.type === 'snapshot.config' && message.maxParallelSlices)).toEqual([10, 5]);
 });
 
 test('SubscriptionService injects opened SecretBox env into probes, auth, usage and updates while list and snapshot.quota expose only masked hints', async () => {

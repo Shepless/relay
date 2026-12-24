@@ -32,7 +32,7 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
     now: () => clock.now,
   });
   const route = vi.fn();
-  const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], subscriptions: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull });
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], subscriptions: () => [], ...(secrets ? { secrets } : {}), idleMs: IDLE_MS, checkInFull, maxParallelSlices: () => leases.maxParallelSlices() });
   /** The latest engine spawned for `projectId`. */
   const engine = (projectId: string) => children.get(projectId)!.at(-1)!;
   /** Holds `projectId` and lets its newest engine say it is ready. */
@@ -147,6 +147,7 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
   expect(spawn).toHaveBeenCalledTimes(1);
   const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
   expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.secrets', 'snapshot.mcp', 'lifecycle.wake', 'snapshot.quota']);
+  expect(engine('p-a').sent[0]).toMatchObject({ maxParallelSlices: 1 }); // the cold start carries the governor's limit
   expect(engine('p-a').sent[2]).toEqual({ type: 'snapshot.secrets', secrets: { claude: { ANTHROPIC_API_KEY: 'sk-ant-test' } } });
 
   const subscriptions = new SubscriptionService(store, supervisor, fakeTools());

@@ -155,7 +155,7 @@ export class EngineSupervisor implements ActiveEngines {
           if (this.running.get(projectId) !== run || this.state(projectId) !== 'starting') return;
           // pushed and made active in one step, so no mutation between them goes unsent
           try {
-            pushSnapshots(this.options.store, this.options.catalog(), this.options.subscriptions, this.options.secrets?.() ?? {}, projectId, (message) => void link.send(message));
+            pushSnapshots(this.options.store, this.options.catalog(), this.options.subscriptions, this.options.secrets?.() ?? {}, projectId, (message) => void link.send(message), this.options.maxParallelSlices?.());
           } catch (error) {
             this.stopped(projectId, run);
             child.kill();

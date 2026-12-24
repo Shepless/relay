@@ -768,12 +768,13 @@ function partitionLine(governor: Governor): string {
   return [`${governor.usableCores} usable cores`, `${governor.reservedCores} reserved`, slots, ...pool].join(' · ');
 }
 
-type GovernorField = 'governorReservedCores' | 'governorTestSlots' | 'governorCoresPerTest';
+type GovernorField = 'governorReservedCores' | 'governorTestSlots' | 'governorCoresPerTest' | 'governorMaxParallelSlices';
 /** Each partition override's row; `least` is the smallest value the server takes. */
 const GOVERNOR_FIELDS: readonly { readonly field: GovernorField; readonly label: string; readonly hint: string; readonly least: number }[] = [
   { field: 'governorReservedCores', label: 'Reserved cores', hint: 'Kept back for Relay itself, never given to a job', least: 0 },
   { field: 'governorTestSlots', label: 'Test slots', hint: 'Test runs at once, each on its own cores', least: 1 },
   { field: 'governorCoresPerTest', label: 'Cores per test', hint: 'Cores pinned to each test slot', least: 1 },
+  { field: 'governorMaxParallelSlices', label: 'Max parallel slices (per project)', hint: 'Slices built at once in one project; higher values speed up wide milestones but increase rebase checks on shared files.', least: 1 },
 ];
 /** The most cores a setting may name, as the contract bounds it. */
 const MAX_CORES = 1024;
@@ -818,7 +819,9 @@ function GovernorPanel({ governor, settings: state }: { readonly governor: Gover
               key={field}
               label={label}
               description={described(hint, errorFor(state, field))}
-              control={state.settings === null ? <Pending /> : <CoreCount label={label} least={least} saved={state.settings[field] ?? null} onCommit={(value) => void state.save({ [field]: value })} />}
+              control={state.settings === null ? <Pending /> : (
+                <CoreCount label={label} least={least} {...(field === 'governorMaxParallelSlices' ? parallelBounds(governor) : {})} saved={state.settings[field] ?? null} onCommit={(value) => void state.save({ [field]: value })} />
+              )}
             />
           ))}
         </div>
@@ -827,8 +830,18 @@ function GovernorPanel({ governor, settings: state }: { readonly governor: Gover
   );
 }
 
+/** The parallel limit's field is bounded by the host's agent cap, and names the host's own figure while empty. */
+function parallelBounds({ agentCap, autoMaxParallelSlices }: Governor): { readonly most?: number; readonly placeholder?: string } {
+  return {
+    ...(agentCap === undefined ? {} : { most: agentCap }),
+    ...(autoMaxParallelSlices === undefined ? {} : { placeholder: `Auto (${autoMaxParallelSlices})` }),
+  };
+}
+
 /** A whole-number field (empty is Auto) saved when the owner leaves it or presses Enter, and a ghost reset to clear it. */
-function CoreCount({ label, least, saved, onCommit }: { readonly label: string; readonly least: number; readonly saved: number | null; readonly onCommit: (value: number | null) => void }) {
+function CoreCount({ label, least, most = MAX_CORES, placeholder = 'Auto', saved, onCommit }: {
+  readonly label: string; readonly least: number; readonly most?: number; readonly placeholder?: string; readonly saved: number | null; readonly onCommit: (value: number | null) => void;
+}) {
   const text = saved === null ? '' : String(saved);
   const [draft, setDraft] = useState(text);
   const [shown, setShown] = useState(text);
@@ -838,7 +851,9 @@ function CoreCount({ label, least, saved, onCommit }: { readonly label: string; 
     setDraft(text);
   }
   const commit = () => {
-    const value = draft === '' ? null : Math.min(MAX_CORES, Math.max(least, Number(draft)));
+    // an untouched field is not saved, even where a lowered bound no longer reaches what it holds
+    if (draft === text) return;
+    const value = draft === '' ? null : Math.min(most, Math.max(least, Number(draft)));
     setDraft(value === null ? '' : String(value));
     if (value !== saved) onCommit(value);
   };
@@ -849,8 +864,8 @@ function CoreCount({ label, least, saved, onCommit }: { readonly label: string; 
         align="right"
         aria-label={label}
         inputMode="numeric"
-        placeholder="Auto"
-        className="min-w-0 flex-1 md:w-20 md:flex-none"
+        placeholder={placeholder}
+        className="min-w-0 flex-1 md:w-24 md:flex-none"
         value={draft}
         onChange={(event) => setDraft(event.currentTarget.value.replace(/\D/g, ''))}
         onBlur={commit}

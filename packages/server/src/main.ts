@@ -356,6 +356,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   catalog: () => subscriptions.catalog(),
   subscriptions: () => subscriptions.forEngines(),
   secrets: () => subscriptions.resolveAllSecrets(),
+  maxParallelSlices: () => leases.maxParallelSlices(),
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });

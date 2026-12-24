@@ -67,6 +67,7 @@ const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>
   governorReservedCores: (value) => ({ governorReservedCores: autoOr(value, 0) }),
   governorTestSlots: (value) => ({ governorTestSlots: autoOr(value, 1) }),
   governorCoresPerTest: (value) => ({ governorCoresPerTest: autoOr(value, 1) }),
+  governorMaxParallelSlices: (value) => ({ governorMaxParallelSlices: autoOr(value, 1) }),
   updateConnectionId: (value) => ({ updateConnectionId: orNone(value) }),
 };
 /** A model setting's JSON; `null` clears it. The contract checks its shape before it is sent. */

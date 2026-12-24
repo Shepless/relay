@@ -1,7 +1,7 @@
 import { engineToServer, type EngineToServer, type ServerToEngine, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { ChildProcess } from 'node:child_process';
-import { pushMcp, pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from '../control/engines';
+import { configSnapshot, pushMcp, pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from '../control/engines';
 import type { LeaseArbiter } from '../control/leases';
 
 /** What the supervisor needs of an engine process: a forked `relay-engine` with its IPC channel. */
@@ -15,6 +15,8 @@ type Routed = Exclude<EngineToServer, Handled>;
 export interface BridgeOptions {
   readonly store: GlobalStore;
   readonly leases: Pick<LeaseArbiter, 'receive' | 'drop'>;
+  /** The slices one project may build at once, sent with its config snapshot. */
+  readonly maxParallelSlices?: () => number;
   readonly route: (projectId: string, message: Routed) => void;
   /**
    * Whether the frames the server only relays to browsers are checked in full (the default) or by their type alone;
@@ -198,10 +200,10 @@ export function pushSnapshots(
   secrets: SecretsSnapshot,
   projectId: string,
   send: (message: ServerToEngine) => void,
+  maxParallelSlices?: number,
 ): void {
   const only: ActiveEngines = { active: () => [projectId], send: (_, message) => send(message) };
-  const config = { settings: store.settings.get() };
-  pushTo(only, projectId, () => ({ type: 'snapshot.config', config }));
+  pushTo(only, projectId, () => configSnapshot(store, maxParallelSlices));
   pushWorkflows(store, only, catalog, projectId);
   pushSecrets(secrets, only, projectId);
   // before quota: a quota snapshot resumes queued chats and pipelines, which must already know their MCP servers

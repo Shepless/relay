@@ -308,8 +308,8 @@ test('Server & Updates follows the server view live: CPU line and memory and dis
 });
 test('the governor\'s partition is tuned in place: a count or Auto saves, re-asks the live status at once, and a refused save says so', async () => {
   const screen = renderSettings('server', 'resources');
-  await screen.answer('global.settings.get', { settings: { ...SETTINGS, governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null } });
-  const governorStatus = { pressure: 'normal', usableCores: 20, reservedCores: 2, testSlots: 3, coresPerTestSlot: 6, agentPoolCores: 18, leases: [], projects: [] };
+  await screen.answer('global.settings.get', { settings: { ...SETTINGS, governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null, governorMaxParallelSlices: null } });
+  const governorStatus = { pressure: 'normal', usableCores: 20, reservedCores: 2, testSlots: 3, coresPerTestSlot: 6, agentPoolCores: 18, agentCap: 10, autoMaxParallelSlices: 5, maxParallelSlices: 5, leases: [], projects: [] };
   await screen.show('server', { version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9, governor: governorStatus });
   const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) as HTMLInputElement;
   expect([field('Reserved cores').value, field('Test slots').value, field('Cores per test').value]).toEqual(['', '3', '']);
@@ -323,6 +323,12 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
   await screen.fail('global.settings.set', 'refused', 1);
   expect(field('Test slots').value).toBe('3');
   expect(alerts(region('Resource governor'))).toEqual(['Not saved: refused']);
+
+  const parallel = field('Max parallel slices (per project)');
+  expect([parallel.value, parallel.placeholder]).toEqual(['', 'Auto (5)']);
+  act(() => setValue(parallel, '40'));
+  act(() => void parallel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(screen.calls('global.settings.set').at(-1)).toEqual({ changes: { governorMaxParallelSlices: 10 } });
 });
 test('Host unreachable renders a retryable error EmptyState, and Resources renders lease meters, Project load rows without a table, and Media tools', async () => {
   const hostScreen = renderSettings('server', 'host');

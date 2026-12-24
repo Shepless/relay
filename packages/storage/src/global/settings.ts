@@ -38,6 +38,7 @@ interface Stored {
   governorReservedCores: number | null;
   governorTestSlots: number | null;
   governorCoresPerTest: number | null;
+  governorMaxParallelSlices: number | null;
   updateConnectionId: string | null;
 }
 
@@ -46,6 +47,7 @@ const GOVERNOR_COLUMN = {
   governorReservedCores: 'governor_reserved_cores',
   governorTestSlots: 'governor_test_slots',
   governorCoresPerTest: 'governor_cores_per_test',
+  governorMaxParallelSlices: 'governor_max_parallel_slices',
 } as const satisfies Partial<Record<keyof Settings, string>>;
 type GovernorField = keyof typeof GOVERNOR_COLUMN;
 const GOVERNOR_COLUMNS = Object.entries(GOVERNOR_COLUMN) as [GovernorField, string][];

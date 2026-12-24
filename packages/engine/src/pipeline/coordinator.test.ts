@@ -380,6 +380,22 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.conn.prepare('SELECT state FROM runs WHERE slice_id = ?').get(ids.s3)).toEqual({ state: 'stopped' });
   });
 
+  test('the host\'s parallel limit holds slices back: a live raise starts them at once, a cut lets the builds under way drain', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'docs' }), { build: ['hang', 'hang', 'hang'] });
+    const limit = (maxParallelSlices: number) => e.session.receive({ type: 'snapshot.config', config: { settings: {} }, maxParallelSlices });
+    const states = () => (['s1', 's2', 's3'] as const).map((name) => state(e, name));
+    await limit(1);
+    await e.connect();
+    for (const name of ['s1', 's2', 's3'] as const) await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids[name] as never });
+    expect(states()).toEqual(['active', 'queued', 'queued']);
+
+    await limit(2);
+    expect(states()).toEqual(['active', 'active', 'queued']);
+    await limit(1);
+    await e.connect(); // any later resume finds no room
+    expect(states()).toEqual(['active', 'active', 'queued']);
+  });
+
   test('retry refuses a slice that is running unheld or parked at an owner gate, leaving its counters and merge place alone', async () => {
     const e = await engine(project({ s1: 'docs', s2: 'gated' }), { build: ['hang'] });
     await e.connect();

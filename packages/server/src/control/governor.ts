@@ -25,11 +25,18 @@ export interface CoreOverrides {
   readonly reservedCores?: number | null | undefined;
   readonly testSlots?: number | null | undefined;
   readonly coresPerTest?: number | null | undefined;
+  /** Not part of the core split: how many slices one project builds at once. */
+  readonly maxParallelSlices?: number | null | undefined;
 }
 
 /** The partition overrides `settings` names; a field `settings` leaves out stays undefined. */
 export function coreOverridesOf(settings: RpcOutput<'global.settings.get'>['settings']): CoreOverrides {
-  return { reservedCores: settings.governorReservedCores, testSlots: settings.governorTestSlots, coresPerTest: settings.governorCoresPerTest };
+  return {
+    reservedCores: settings.governorReservedCores,
+    testSlots: settings.governorTestSlots,
+    coresPerTest: settings.governorCoresPerTest,
+    maxParallelSlices: settings.governorMaxParallelSlices,
+  };
 }
 
 const clamp = (value: number, least: number, most: number): number => Math.min(most, Math.max(least, Math.floor(value)));
@@ -104,6 +111,12 @@ export function baseCaps(partition: CorePartition, vars: EnvVars): Readonly<Reco
   };
 }
 
+/** How many slices one project builds at once on a host of `cores` usable cores taking `agentCap` builders. */
+function autoParallelSlices(cores: number, agentCap: number): number {
+  const sized = cores <= 4 ? 2 : cores <= 8 ? 3 : clamp(agentCap / 2, 4, 6);
+  return Math.min(agentCap, sized);
+}
+
 const MB = 1024 ** 2;
 /** The least memory a budget names: below it a Node test run cannot start. */
 const MIN_MEMORY_MB = 512;
@@ -128,7 +141,11 @@ interface GovernorOptions {
  * the host is above its hard floors, so a pipeline can always make progress.
  */
 export class ResourceGovernor {
-  private current!: { readonly partition: CorePartition; readonly caps: Readonly<Record<LeaseKind, number>> };
+  private current!: {
+    readonly partition: CorePartition;
+    readonly caps: Readonly<Record<LeaseKind, number>>;
+    readonly parallelSlices: { readonly auto: number; readonly effective: number };
+  };
 
   constructor(private readonly options: GovernorOptions) {
     this.reconfigure(options.overrides ?? {});
@@ -148,7 +165,15 @@ export class ResourceGovernor {
    */
   reconfigure(overrides: CoreOverrides): void {
     const partition = partitionCores(this.options.cpus, overrides);
-    this.current = { partition, caps: baseCaps(partition, this.options.vars ?? {}) };
+    const caps = baseCaps(partition, this.options.vars ?? {});
+    const auto = autoParallelSlices(partition.usable.length, caps.agent);
+    const effective = overrides.maxParallelSlices == null ? auto : clamp(overrides.maxParallelSlices, 1, caps.agent);
+    this.current = { partition, caps, parallelSlices: { auto, effective } };
+  }
+
+  /** Slices one project builds at once: the host's own figure and the one in force. Pressure is left to leases. */
+  get parallelSlices(): { readonly auto: number; readonly effective: number } {
+    return this.current.parallelSlices;
   }
 
   get level(): PressureLevel {
