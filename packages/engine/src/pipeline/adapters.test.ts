@@ -193,11 +193,10 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
   expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:test:2', 'rel:test:2']);
 });
 
-test('a docs-only revert (docs, .relay records, .gitignore) takes the docs-scoped check: it rules test proofs of any case and deterministic docs/file/diff proofs, by whom and when, live, without spawning an agent', async () => {
+test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs takes the docs-scoped check: it rules deterministic docs/file/diff proofs, by whom and when, live, without spawning an agent', async () => {
   const conn = reviewRun();
   conn.db.exec(`UPDATE runs SET workflow_slug = 'revert' WHERE id = 'r1';
     INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met, ruled_reason) VALUES
-      ('s1', 1, 'tests-pass', 'Docs check passes', 'Tests', 0, 'test asserts a mock'),
       ('s1', 2, 'guide-diff', 'Updated docs/guide.md in diff', 'git diff', 0, 'guide not updated'),
       ('s1', 3, 'readme-file', 'README.md exists in worktree', 'file', 0, NULL),
       ('s1', 4, 'docs-general', 'Docs updated cleanly', 'docs', 0, NULL),
@@ -245,7 +244,6 @@ test('a docs-only revert (docs, .relay records, .gitignore) takes the docs-scope
   const ruled = { met: 1, by: testStep.step_name, at: 5, reason: null };
   expect(conn.prepare(`SELECT check_key AS key, met, ruled_by AS by, ruled_at AS at, ruled_reason AS reason
     FROM acceptance_checks WHERE slice_id = 's1' ORDER BY position`).all()).toEqual([
-    { key: 'tests-pass', ...ruled },
     { key: 'guide-diff', ...ruled },
     { key: 'readme-file', ...ruled },
     { key: 'docs-general', ...unruled },
@@ -255,8 +253,16 @@ test('a docs-only revert (docs, .relay records, .gitignore) takes the docs-scope
     { key: 'outside', ...unruled },
     { key: 'readme-diff', ...unruled },
   ]);
-  // the slice's plan view hears of both rulings: the test proofs' and the docs proofs'
-  expect(seen.filter((event) => event === 'slices:s1')).toHaveLength(2);
+  // the slice's plan view hears of the docs proofs' ruling
+  expect(seen.filter((event) => event === 'slices:s1')).toHaveLength(1);
+});
+
+test('a docs-only docs slice with a test proof runs the real project check, so a failing one leaves the proof unmet', async () => {
+  const { conn, run, recorded, met } = checkStepOver([{ cwd: '.', command: 'exit 1' }], () => ['docs/guide.md']);
+  conn.db.exec("UPDATE runs SET workflow_slug = 'docs' WHERE id = 'r1'");
+  expect(await run()).toMatchObject({ outcome: 'failed', failureKind: 'tests_failed' });
+  expect(recorded()).toEqual([{ cwd: '.', command: 'exit 1', outcome: 'failed', waited: 1 }]);
+  expect(met()).toBe(0);
 });
 
 type JobInput = HostInput<'host.release.job'>;

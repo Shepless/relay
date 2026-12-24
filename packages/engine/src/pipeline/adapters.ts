@@ -145,8 +145,10 @@ const TEST_PROOF = "proof LIKE 'test%'";
 /** A passing check proves the slice's test-proved checks, ruled whole by its step: a reason from an earlier ruling is cleared. */
 const MEET_TESTS = `UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL
   WHERE slice_id = ? AND ${TEST_PROOF} AND met = 0 RETURNING id`;
-/** The slice's other unruled checks, which a docs-scoped check may rule from the doc paths they name. */
-const UNRULED_NON_TEST = `SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND NOT ${TEST_PROOF} AND met = 0`;
+/** Whether any of the slice's checks, ruled or not, is proved by its tests: only a real run of the project check can prove it. */
+const NEEDS_TESTS = `SELECT 1 FROM acceptance_checks WHERE slice_id = ? AND ${TEST_PROOF} LIMIT 1`;
+/** The slice's unruled checks, which a docs-scoped check (run only without test-proved ones) may rule from the doc paths they name. */
+const UNRULED = 'SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND met = 0';
 const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL WHERE id = ?';
 /** A release's milestone and the slices it ships (completed, not yet released by an earlier release), in plan order, in one statement. */
 const RELEASE_SOURCE = `SELECT r.milestone_id AS milestoneId, r.title, r.idempotency_key AS releaseKey,
@@ -262,10 +264,13 @@ interface CheckRun { readonly passed: boolean; readonly summary: string; readonl
 /** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
 interface CheckRecord { readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree }
 
-/** Skips the full project check for `docs` and `revert` slices whose changed files are all documentation, and rules the doc paths their checks name. */
+/**
+ * Skips the full project check for `docs` and `revert` slices whose changed files are all documentation and none of whose checks is
+ * proved by tests, and rules the doc paths their checks name.
+ */
 async function docsFastCheck(deps: CheckDeps, record: CheckRecord, diff: ChangedFiles): Promise<CheckRun | null> {
   const slug = (deps.conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug;
-  if (!slug || !DOCS_FAST_WORKFLOWS.has(slug)) return null;
+  if (!slug || !DOCS_FAST_WORKFLOWS.has(slug) || deps.conn.prepare(NEEDS_TESTS).get(record.sliceId)) return null;
   const started = deps.now();
   const changed = await diff();
   if (changed === undefined || changed.length === 0 || !changed.every((file) => DOC_FILE.test(file))) return null;
@@ -286,7 +291,7 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
   const at = now();
   conn.transaction(() => {
     let ruled = false;
-    for (const { id, text, proof } of conn.prepare(UNRULED_NON_TEST).all(sliceId) as { id: number; text: string; proof: string }[]) {
+    for (const { id, text, proof } of conn.prepare(UNRULED).all(sliceId) as { id: number; text: string; proof: string }[]) {
       const kind = PATH_PROOF.exec(proof);
       const refs = [...`${proof} ${text}`.matchAll(DOC_PATH)].map((match) => match[1]!);
       if (!kind || refs.length === 0 || !refs.every((ref) => (kind[1] ? inDiff.has(ref) : existsSync(join(worktree.path, ref))))) continue;
@@ -318,7 +323,7 @@ function checkScope(deps: CheckDeps, record: CheckRecord | undefined, scope: Che
 }
 
 /**
- * Runs the project's checks in `cwd` (or fast-passes docs-only `docs` and `revert` slices) under one `test` lease; beats `heartbeat` at most
+ * Runs the project's checks in `cwd` (or fast-passes a docs-only slice `docsFastCheck` accepts) under one `test` lease; beats `heartbeat` at most
  * every `HEARTBEAT_EVERY_MS`. With a `record`, the runs are kept as the slice's evidence and held to its step's limits, and a change
  * confined to some subfolder checks' folders runs only those and the root checks (`selectChecksForDiff`); without one, every check runs
  * unless a `scope` (nothing recorded) gives the changed files and step limits directly.

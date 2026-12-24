@@ -310,7 +310,7 @@ test('docs workflow skips full check on docs-only changes in command check and m
 
   // 1. Docs workflow + only doc extensions (.md, .mdx, .txt, .rst): command check AND merge retest both fast-pass.
   addSlice(conn, 's-docs');
-  conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES ('s-docs', 'c1', 1, 'Docs pass', 'tests')").run();
+  conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES ('s-docs', 'c1', 1, 'README.md updated', 'git diff')").run();
   const docsRunId = conn.transaction(() => store.openRun('s-docs', docsWf, 100));
   const docsDispatch = conn.transaction(() => store.openDispatch(docsRunId, testStep, 100));
   const docsWt = await worktrees.createBuild(docsRunId, 'relay/s-docs/1');

@@ -32,8 +32,7 @@ test('golden docs slice runs build -> docs-scoped check -> merge unattended in <
   seedProject(engine.conn, 'exit 99');
   addPlannedSlice(engine.conn, 's-docs', 'docs', 'Write docs/guide.md');
   engine.conn.prepare(`INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES
-    ('s-docs', 1, 'docs-check', 'Docs check passes', 'tests', 0),
-    ('s-docs', 2, 'guide-written', 'docs/guide.md added', 'git diff', 0)`).run();
+    ('s-docs', 1, 'guide-written', 'docs/guide.md added', 'git diff', 0)`).run();
 
   const started = performance.now();
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-docs' as SliceId });
@@ -47,7 +46,7 @@ test('golden docs slice runs build -> docs-scoped check -> merge unattended in <
   expect(sh(repo, 'log', '-1', '--format=%s')).toBe('Slice s-docs');
   expect(sh(repo, 'log', '-1', '--format=%b').trim()).toBe('Slice: s-docs');
   expect(engine.conn.prepare('SELECT check_key, met FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all('s-docs'))
-    .toEqual([{ check_key: 'docs-check', met: 1 }, { check_key: 'guide-written', met: 1 }]);
+    .toEqual([{ check_key: 'guide-written', met: 1 }]);
   expect(engine.conn.prepare('SELECT landed_from, landed_to FROM slices WHERE id = ?').get('s-docs'))
     .toEqual({ landed_from: mainBefore, landed_to: mainAfter });
 
