@@ -1,7 +1,6 @@
 // The AI Quality Review: judges code and approaches, separately from the map pass. Nothing the model claims about a
 // file is stored unless its quote is found in that file, and finding IDs are computed here, not taken from the reply.
 import { createHash } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { normalizeRepoPath, type RepoInventory } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
@@ -10,6 +9,9 @@ import {
   type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding,
 } from './review';
 import type { SuppressionEntry } from './store';
+import {
+  MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, occurrencesOf, readQuotableLines, trimmedLines,
+} from './structure-evidence';
 
 export type Suppressions = ReadonlyMap<string, SuppressionEntry>;
 
@@ -47,11 +49,6 @@ const MAX_FOCUS_FILES = 40;
 const MAX_CHANGED_PATHS = { full: 16, scoped: 60 } as const;
 const MAX_APPROACH_FILES = 8;
 const MAX_USED_BY = 8;
-/** Shorter quotes (a brace, a lone keyword) appear everywhere and prove nothing. */
-const MIN_QUOTE_CHARS = 12;
-/** Room for the longest quote the prompt allows, at 150 characters a line. */
-const MAX_QUOTE_CHARS = 1_200;
-const MAX_FILE_BYTES = 512 * 1024;
 const MAX_TEXT_CHARS = 220;
 /** Accepted items are only named so they are not reported again, so they sit outside a pass's finding slots. */
 const MAX_ACCEPTED = 40;
@@ -293,45 +290,11 @@ export function parseQualityReviewResponse(
   };
 }
 
-const trimmedLines = (code: string): string[] => code.split('\n').map((line) => line.trim());
-
-/** The 1-based start line of every place the quote occurs, ignoring only indentation. */
-function occurrencesOf(content: readonly string[], quote: readonly string[]): number[] {
-  const last = quote.length - 1;
-  const matchesAt = (start: number): boolean => quote.every((line, i) => {
-    const actual = content[start + i] ?? '';
-    if (last === 0) return actual.includes(line);
-    if (i === 0) return actual.endsWith(line);
-    return i === last ? actual.startsWith(line) : actual === line;
-  });
-  const starts: number[] = [];
-  for (let start = 0; start + last < content.length; start += 1) if (matchesAt(start)) starts.push(start + 1);
-  return starts;
-}
-
-/** A file's lines ready for quote matching; null when it is gone or too large to have been quoted. */
-export async function readQuotableLines(path: string): Promise<string[] | null> {
-  try {
-    const info = await stat(path);
-    return info.isFile() && info.size <= MAX_FILE_BYTES ? trimmedLines(await readFile(path, 'utf8')) : null;
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    throw error;
-  }
-}
-
 interface VerifiedClaim extends ClaimedFinding {
   readonly endLine: number;
   /** Which of the quote's occurrences in the file this is, from 1. */
   readonly occurrence: number;
   readonly content: readonly string[];
-}
-
-/** Where the quote now starts, taking the occurrence nearest `near`; null when the code is no longer there. */
-export function findQuoteLine(content: readonly string[], quote: string, near: number): number | null {
-  const starts = occurrencesOf(content, trimmedLines(quote.trim()));
-  return starts.length === 0 ? null : starts.reduce((best, at) => (Math.abs(at - near) < Math.abs(best - near) ? at : best));
 }
 
 /** Drops every claim whose quote is not in its file, and corrects `quoteLine` to where the quote really starts. */

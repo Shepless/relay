@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import {
   isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
+  stillQuoted,
 } from './freshness';
 import type { ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
 
@@ -35,6 +36,38 @@ test('stored quotes are re-checked on disk: moved stays open, changed or deleted
   // A review saved meanwhile with other evidence under the same key is left as it is.
   const newer = review({ semanticFindings: [finding('fixed', 'fixed.ts', { quote: 'const retries = 3;', quoteLine: 1 })] });
   expect(refresh(newer).semanticFindings).toEqual(newer.semanticFindings);
+});
+
+test('a Structure finding holds only while every location does, and reopens when they all return', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-arch-fresh-'));
+  dirs.push(dir);
+  const line = 'const retries = Infinity;';
+  const write = (second: string) => writeFileSync(join(dir, 'b.ts'), second);
+  writeFileSync(join(dir, 'a.ts'), `${line}\n`);
+  write(`// moved\n  ${line}\n`);
+  const stored = review({ semanticFindings: [finding('s', 'a.ts', {
+    area: 'structure', quote: line, quoteLine: 1, support: [{ path: 'b.ts', quote: line, quoteLine: 1 }],
+  })] });
+  const scan = async (from: ArchitectureReviewData) => (await reverifyStoredReviewQuotes(dir, from))(from);
+
+  const moved = await scan(stored);
+  expect(moved.semanticFindings?.[0]).toMatchObject({ status: 'open', support: [{ quoteLine: 2 }] });
+  // Text added to the line is a change, though the old quote is still inside it.
+  write(`${line} // capped elsewhere\n`);
+  const changed = await scan(moved);
+  expect(changed.semanticFindings?.[0]?.status).toBe('may_be_fixed');
+  expect(await stillQuoted(dir, changed.semanticFindings!)).toEqual([]);
+  rmSync(join(dir, 'b.ts'));
+  expect((await scan(moved)).semanticFindings?.[0]?.status).toBe('may_be_fixed');
+  write(`${line}\n`);
+  expect((await scan(changed)).semanticFindings?.[0]).toMatchObject({ status: 'open', support: [{ quoteLine: 1 }] });
+  expect(await stillQuoted(dir, changed.semanticFindings!)).toMatchObject([{ key: 's', status: 'open' }]);
+
+  // A check made against other evidence is not applied to a newer proof under the same ID.
+  const newer = review({ semanticFindings: [{ ...stored.semanticFindings![0]!, support: [{ path: 'c.ts', quote: line, quoteLine: 1 }] }] });
+  expect((await reverifyStoredReviewQuotes(dir, stored))(newer)).toEqual(newer);
+  // A change to the second file alone brings the finding back for judgement.
+  expect(scopeReview(stored, [], ['b.ts']).promptReview.semanticFindings.map((f) => f.key)).toEqual(['s']);
 });
 
 test('reviews older than the current blueprint version are stale', () => {

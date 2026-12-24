@@ -1,13 +1,12 @@
 // Keeps stored AI findings fresh: a zero-token quote re-check on every scan, the rules for the daily deep audit, and the
 // Fast update that judges only what changed while keeping the rest of a deep audit.
-import { join } from 'node:path';
 import { BLUEPRINT_VERSION } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
 import {
-  findQuoteLine, MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_DEEP_FINDINGS, MAX_FINDINGS, qualityLimits, readQuotableLines, splitAccepted,
-  type Suppressions,
+  MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_DEEP_FINDINGS, MAX_FINDINGS, qualityLimits, splitAccepted, type Suppressions,
 } from './quality-review';
 import { findingFiles, patternFiles, type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding } from './review';
+import { checkEvidence, evidenceRevision, type EvidenceCheck } from './structure-evidence';
 
 const AUTO_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 /** How long after a failed daily refresh a merge may try it once more. */
@@ -16,35 +15,23 @@ export const AUTO_REFRESH_RETRY_MS = 15 * 60 * 1_000;
 const FAST_RECHECK_COOLDOWN_MS = 15 * 60 * 1_000;
 
 type Finding = ArchitectureSemanticFinding;
-interface QuoteCheck { readonly quote: string | undefined; readonly quoteLine: number | undefined; readonly status: 'open' | 'may_be_fixed' }
-
-async function checkQuote(repoDir: string, finding: Finding, files: Map<string, string[] | null>): Promise<QuoteCheck> {
-  if (!files.has(finding.path)) files.set(finding.path, await readQuotableLines(join(repoDir, finding.path)));
-  const content = files.get(finding.path);
-  const { quote, quoteLine } = finding;
-  if (!content) return { quote, quoteLine, status: 'may_be_fixed' };
-  // Findings stored before quotes were verified can only be told apart by their file still being there.
-  if (quote === undefined) return { quote, quoteLine, status: 'open' };
-  const line = findQuoteLine(content, quote, quoteLine ?? 1);
-  return line === null ? { quote, quoteLine, status: 'may_be_fixed' } : { quote, quoteLine: line, status: 'open' };
-}
-
 /**
- * Reads each stored finding's file once, at no token cost, and returns how to re-mark a review: code that is gone or
+ * Reads each stored finding's files once, at no token cost, and returns how to re-mark a review: code that is gone or
  * changed reads "May be fixed", and reads open again if it comes back. Applied to whichever review is latest when saved.
  */
 export async function reverifyStoredReviewQuotes(
   repoDir: string, review: ArchitectureReviewData | null,
 ): Promise<(latest: ArchitectureReviewData) => ArchitectureReviewData> {
   const files = new Map<string, string[] | null>();
-  const checks = new Map<string, QuoteCheck>();
-  for (const finding of review?.semanticFindings ?? []) checks.set(finding.key, await checkQuote(repoDir, finding, files));
+  const checks = new Map<string, { readonly revision: string; readonly check: EvidenceCheck }>();
+  for (const finding of review?.semanticFindings ?? []) {
+    checks.set(finding.key, { revision: evidenceRevision(finding), check: await checkEvidence(repoDir, finding, files) });
+  }
   return (latest) => (latest.semanticFindings ? {
     ...latest,
     semanticFindings: latest.semanticFindings.map((finding) => {
-      const check = checks.get(finding.key);
-      if (!check || check.quote !== finding.quote) return finding;
-      return { ...finding, status: check.status, ...(check.quoteLine === undefined ? {} : { quoteLine: check.quoteLine }) };
+      const checked = checks.get(finding.key);
+      return checked && checked.revision === evidenceRevision(finding) ? { ...finding, ...checked.check } : finding;
     }),
   } : latest);
 }
@@ -54,8 +41,8 @@ export async function stillQuoted(repoDir: string, findings: readonly Finding[])
   const files = new Map<string, string[] | null>();
   const present: Finding[] = [];
   for (const finding of findings) {
-    const { status, quoteLine } = await checkQuote(repoDir, finding, files);
-    if (status === 'open') present.push({ ...finding, status, ...(quoteLine === undefined ? {} : { quoteLine }) });
+    const check = await checkEvidence(repoDir, finding, files);
+    if (check.status === 'open') present.push({ ...finding, ...check });
   }
   return present;
 }

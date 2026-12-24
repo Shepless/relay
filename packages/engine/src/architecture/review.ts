@@ -13,6 +13,14 @@ export type ArchitecturePattern = NonNullable<RpcOutput<'architecture.get'>['pat
 
 type ViewFinding = RpcOutput<'architecture.get'>['findings'][number];
 
+/** One place in the code a finding rests on. */
+export interface ArchitectureEvidenceSite {
+  readonly path: string;
+  readonly quote: string;
+  readonly quoteLine: number;
+  readonly symbol?: string;
+}
+
 export interface ArchitectureSemanticFinding {
   readonly key: string;
   readonly kind: ViewFinding['kind'];
@@ -29,6 +37,10 @@ export interface ArchitectureSemanticFinding {
   readonly costToOwner?: string;
   readonly simplerAlternative?: string;
   readonly status?: ViewFinding['status'];
+  readonly area?: 'bug' | 'structure';
+  /** Further locations, each as necessary as the primary one. */
+  readonly support?: readonly ArchitectureEvidenceSite[];
+  readonly refactor?: { readonly preserve: string; readonly firstStep: string; readonly check: string };
 }
 
 export interface StoredBlueprintRole {
@@ -406,7 +418,9 @@ function trimFindingsAndRolesToFit(sampled: ArchView): ArchView | null {
 }
 
 /** Every file a finding or a pattern rests on. */
-export const findingFiles = (finding: Pick<ViewFinding, 'path' | 'linkedFiles'>): string[] => [finding.path, ...finding.linkedFiles];
+export const findingFiles = (
+  finding: Pick<ViewFinding, 'path' | 'linkedFiles'> & Pick<ArchitectureSemanticFinding, 'support'>,
+): string[] => [...new Set([finding.path, ...(finding.support ?? []).map((site) => site.path), ...finding.linkedFiles])];
 export const patternFiles = (pattern: ArchitecturePattern): string[] => (
   [...pattern.files, ...pattern.driftingFiles, ...(pattern.interfaceFiles ?? []), ...(pattern.implementations ?? [])]
 );
