@@ -31,7 +31,7 @@ function liveStore(file, userVersion, rows) {
 
 /** A small v2 home: projects.json, a global store, one project store with records, and settings files. */
 function v2Home() {
-  const home = path.join(tmp, 'home');
+  const home = fs.mkdtempSync(path.join(tmp, 'home-'));
   fs.mkdirSync(path.join(home, 'projects', 'p1', 'records', 'milestones', 'M1'), { recursive: true });
   fs.writeFileSync(path.join(home, 'projects.json'), JSON.stringify([{ id: 'p1', root: '/work/p1', name: 'p1' }]));
   fs.writeFileSync(path.join(home, 'settings.json'), '{}');
@@ -70,6 +70,25 @@ test('a snapshot leaves its source byte-identical and its copy opens read-only w
   assert.equal(manifest.stores.find((store) => store.name === 'p1').tables.events, 25);
   assert.equal(fs.statSync(out).mode & 0o777, 0o700);
   assert.deepEqual(verify({ out, repoRoot: gitRepo('clean') }).problems, []);
+});
+
+test('a re-run replaces its own snapshot but never deletes settings or records in a folder it did not make', () => {
+  const home = v2Home();
+  const out = path.join(tmp, 'marked');
+  snapshot({ home, out });
+  fs.writeFileSync(path.join(out, 'settings', 'stale.json'), '{}');
+  snapshot({ home, out });
+  assert.equal(fs.existsSync(path.join(out, 'settings', 'stale.json')), false);
+
+  for (const name of ['settings', 'records']) {
+    const foreign = path.join(tmp, `foreign-${name}`);
+    const kept = path.join(foreign, name, 'p1', 'keep.txt');
+    fs.mkdirSync(path.dirname(kept), { recursive: true });
+    fs.writeFileSync(kept, 'mine');
+    assert.throws(() => snapshot({ home, out: foreign }), /no \.relay-fixtures-snapshot marker/);
+    assert.deepEqual(fs.readdirSync(foreign), [name]);
+    assert.equal(fs.readFileSync(kept, 'utf8'), 'mine');
+  }
 });
 
 test('no fixture can be committed: a tracked database under relay-v3/ fails verification, and a fixtures folder in a repo is refused', () => {

@@ -15,6 +15,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 export const MANIFEST = 'manifest.json';
+/** Says a folder is this script's own, so its `settings` and `records` may be deleted and taken again. */
+const MARKER = '.relay-fixtures-snapshot';
 /** What of a project's records folder is sampled: enough to test the migrator's records import on real data. */
 const RECORDS_SAMPLE = ['roadmap.md', 'rules.md', 'settings.json', 'milestones', 'knowledge'];
 
@@ -69,6 +71,13 @@ function assertSafeTarget(home, out) {
   if (isInside(path.resolve(out), path.resolve(home))) throw new Error(`fixtures folder ${out} is inside the v2 home ${home}`);
 }
 
+/** Refuses a folder holding `settings` or `records` that no snapshot made: a re-run would delete them. */
+function assertOwnTarget(out) {
+  if (fs.existsSync(path.join(out, MARKER))) return;
+  const found = ['settings', 'records'].find((name) => fs.existsSync(path.join(out, name)));
+  if (found) throw new Error(`fixtures folder ${out} holds ${found}/ but no ${MARKER} marker; choose an empty folder`);
+}
+
 /** Copies one store read-only into `target` and returns its manifest entry (facts read from the copy). */
 function snapshotStore(source, target, out, now) {
   const staged = `${target}.tmp-${process.pid}`;
@@ -118,8 +127,11 @@ function readProjectList(home) {
  */
 export function snapshot({ home, out, now = () => new Date() }) {
   assertSafeTarget(home, out);
+  assertOwnTarget(out);
   fs.mkdirSync(out, { recursive: true, mode: 0o700 });
   fs.chmodSync(out, 0o700);
+  // Written before anything else, so an interrupted run can be repeated.
+  fs.writeFileSync(path.join(out, MARKER), '', { mode: 0o600 });
   const storesDir = path.join(out, 'stores');
   fs.mkdirSync(storesDir, { recursive: true, mode: 0o700 });
 

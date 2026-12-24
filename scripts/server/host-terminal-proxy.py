@@ -8,7 +8,7 @@ Security properties:
   - Binds strictly to a single private interface (e.g. cloudflare-net gateway 172.19.0.1:7681).
   - Independently verifies Cf-Access-Jwt-Assertion (header or CF_Authorization cookie)
     using RS256 against the Cloudflare Access JWKS endpoint, checking iss, aud, exp, nbf,
-    and allowed email list — matching src/server/cfAccess.ts.
+    sub and the allowed email list — the same rules as packages/server/src/auth/cloudflare.ts.
   - Refuses an upgrade whose browser Origin does not name the request's Host, so another site's page
     cannot open the shell with the visitor's Access cookie.
   - Connects upstream ONLY to a 0600 Unix domain socket (ttyd), stripping Cf-Access-* headers.
@@ -34,6 +34,14 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+
+# A token naming an unknown key refetches at most this often, whether the last attempt worked or not.
+JWKS_REFETCH_SECONDS = 60
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _b64url_decode(segment: str) -> bytes:
@@ -89,7 +97,7 @@ class CfAccessVerifier:
         self.allowed_emails = {e.strip().lower() for e in (allowed_emails or []) if e.strip()}
         self.jwks_url = jwks_url or f"{self.issuer}/cdn-cgi/access/certs"
         self._keys: dict[str, rsa.RSAPublicKey] = {}
-        self._last_fetch = 0.0
+        self._tried_at: float | None = None
         self._lock = asyncio.Lock()
 
     def _fetch_jwks_sync(self) -> dict[str, rsa.RSAPublicKey]:
@@ -107,20 +115,14 @@ class CfAccessVerifier:
         return out
 
     async def _get_key(self, kid: str) -> rsa.RSAPublicKey | None:
-        now = time.monotonic()
-        if kid in self._keys and (now - self._last_fetch) < 3600:
+        if kid in self._keys:
             return self._keys[kid]
         async with self._lock:
-            now = time.monotonic()
-            if kid in self._keys and (now - self._last_fetch) < 3600:
-                return self._keys[kid]
-            # Rate-limit JWKS refetches on unknown kid to 1 per 30s
-            if self._last_fetch > 0 and (now - self._last_fetch) < 30 and kid not in self._keys:
-                return None
-            keys = await asyncio.to_thread(self._fetch_jwks_sync)
-            if keys:
-                self._keys = keys
-                self._last_fetch = time.monotonic()
+            if kid not in self._keys:
+                now = time.monotonic()
+                if self._tried_at is None or now - self._tried_at >= JWKS_REFETCH_SECONDS:
+                    self._tried_at = now
+                    self._keys = await asyncio.to_thread(self._fetch_jwks_sync)
             return self._keys.get(kid)
 
     async def verify_headers(self, headers: dict[str, str]) -> tuple[bool, str]:
@@ -141,6 +143,9 @@ class CfAccessVerifier:
         except Exception:
             return False, "Invalid JWT encoding"
 
+        if not isinstance(header, dict) or not isinstance(payload, dict):
+            return False, "Invalid JWT encoding"
+
         if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
             return False, "Unsupported JWT algorithm or missing kid"
 
@@ -158,16 +163,14 @@ class CfAccessVerifier:
             return False, "Invalid JWT signature"
 
         now = time.time()
-        skew = 60
         exp = payload.get("exp")
-        if not isinstance(exp, (int, float)) or exp < now - skew:
+        if not _is_number(exp) or not exp > now:
             return False, "JWT expired"
-        nbf = payload.get("nbf")
-        if isinstance(nbf, (int, float)) and nbf > now + skew:
+        if "nbf" in payload and not (_is_number(payload["nbf"]) and payload["nbf"] <= now):
             return False, "JWT not yet valid"
-
-        iss = str(payload.get("iss", "")).rstrip("/")
-        if iss != self.issuer:
+        if not isinstance(payload.get("sub"), str):
+            return False, "JWT subject missing"
+        if payload.get("iss") != self.issuer:
             return False, "JWT issuer mismatch"
 
         aud = payload.get("aud")
@@ -175,7 +178,8 @@ class CfAccessVerifier:
         if self.audience not in aud_list:
             return False, "JWT audience mismatch"
 
-        email = str(payload.get("email", "")).strip().lower()
+        claimed = payload.get("email")
+        email = claimed.lower() if isinstance(claimed, str) else ""
         if self.allowed_emails and email not in self.allowed_emails:
             return False, "Email not authorized"
 
