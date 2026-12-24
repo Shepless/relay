@@ -184,10 +184,10 @@ fi
 echo "==> Installing host-terminal proxy and config..."
 install -d -m 0755 /usr/local/lib/relay-host-terminal
 install -m 0755 "$PROXY_SRC" /usr/local/lib/relay-host-terminal/proxy.py
-install -d -m 0750 -o "$TERM_USER" -g "$TERM_USER" /etc/relay-host-terminal
-printf '%s\n' "$ENV_CONTENT" > /etc/relay-host-terminal/env
-chown "${TERM_USER}:${TERM_USER}" /etc/relay-host-terminal/env
-chmod 0640 /etc/relay-host-terminal/env
+# Root-owned: the shell account must not be able to rewrite who may reach it. systemd reads the env file as root.
+# `install` also re-owns an earlier directory and replaces (never follows) whatever sits at the env path.
+install -d -m 0755 -o root -g root /etc/relay-host-terminal
+printf '%s\n' "$ENV_CONTENT" | install -m 0640 -o root -g root /dev/stdin /etc/relay-host-terminal/env
 
 echo "==> Installing and starting systemd services..."
 printf '%s\n' "$TTYD_UNIT" > "/etc/systemd/system/${SERVICE_PREFIX}-ttyd.service"

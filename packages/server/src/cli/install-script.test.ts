@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -46,13 +46,13 @@ function fakeNode(dir: string, version: string): void {
 }
 
 /** Runs install.sh end to end against a local release (fake curl copies it) whose `relay` logs the arguments it is run with. */
-function install(nodeVersion: string, args: readonly string[]) {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+function install(nodeVersion: string, args: readonly string[], dir = mkdtempSync(join(tmpdir(), 'relay-install-')), serviceExit = 0) {
   fakeNode(dir, nodeVersion);
   const release = join(dir, 'release');
   const relayLog = join(dir, 'relay.log');
+  rmSync(relayLog, { force: true });
   mkdirSync(join(release, 'pkg', 'dist'), { recursive: true });
-  writeFileSync(join(release, 'pkg', 'dist', 'relay-cli.mjs'), `#!/bin/sh\necho "$*" >> "${relayLog}"\n`);
+  writeFileSync(join(release, 'pkg', 'dist', 'relay-cli.mjs'), `#!/bin/sh\necho "$*" >> "${relayLog}"\nexit ${serviceExit}\n`);
   writeFileSync(join(release, 'pkg', 'dist', 'relay-server.mjs'), '');
   spawnSync('tar', ['-czf', join(release, 'relay-v1.2.3.tar.gz'), '-C', join(release, 'pkg'), 'dist']);
   const sum = createHash('sha256').update(readFileSync(join(release, 'relay-v1.2.3.tar.gz'))).digest('hex');
@@ -60,7 +60,7 @@ function install(nodeVersion: string, args: readonly string[]) {
   writeFileSync(join(dir, 'curl'), `#!/bin/sh\nwhile [ "$#" -gt 1 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\ncp "${release}/$(basename "$1")" "$out"\n`);
   chmodSync(join(dir, 'curl'), 0o755);
   const run = spawnSync('sh', [INSTALL_SH, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '1.2.3' } });
-  return { status: run.status, stderr: run.stderr, relayCalls: existsSync(relayLog) ? readFileSync(relayLog, 'utf8') : '' };
+  return { status: run.status, stdout: run.stdout, stderr: run.stderr, relayCalls: existsSync(relayLog) ? readFileSync(relayLog, 'utf8') : '' };
 }
 
 test('install.sh refuses Node 22.19 with its own version check', () => {
@@ -75,4 +75,22 @@ test('install.sh accepts Node 22.20 and forwards --no-open to `relay service ins
   const quiet = install('22.20.0', ['--no-open']);
   expect(quiet.status).toBe(0);
   expect(quiet.relayCalls).toBe('service install --no-open\n');
+});
+
+test('install.sh keeps the active version directory in place when re-run for that version', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  install('22.20.0', [], dir);
+  const marker = join(dir, 'home', 'versions', '1.2.3', 'in-use');
+  writeFileSync(marker, '');
+  const again = install('22.20.0', [], dir);
+  expect(again.status).toBe(0);
+  expect(again.stdout).toContain('already the active version');
+  expect(existsSync(marker)).toBe(true);
+  expect(again.relayCalls).toBe('service install\n');
+});
+
+test('install.sh exits non-zero when the service install fails', () => {
+  const run = install('22.20.0', [], undefined, 3);
+  expect(run.status).toBe(1);
+  expect(run.stderr).toContain('service install failed');
 });

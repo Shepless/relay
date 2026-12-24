@@ -9,6 +9,8 @@ Security properties:
   - Independently verifies Cf-Access-Jwt-Assertion (header or CF_Authorization cookie)
     using RS256 against the Cloudflare Access JWKS endpoint, checking iss, aud, exp, nbf,
     and allowed email list — matching src/server/cfAccess.ts.
+  - Refuses an upgrade whose browser Origin does not name the request's Host, so another site's page
+    cannot open the shell with the visitor's Access cookie.
   - Connects upstream ONLY to a 0600 Unix domain socket (ttyd), stripping Cf-Access-* headers.
   - Supports full HTTP + WebSocket (101 Switching Protocols) bidirectional streaming.
 """
@@ -20,11 +22,13 @@ import base64
 import ipaddress
 import json
 import os
+import re
 import signal
 import socket
 import sys
 import time
 import urllib.request
+from urllib.parse import urlsplit
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -52,6 +56,21 @@ def _extract_cookie(cookie_header: str, name: str) -> str | None:
             if val:
                 return val
     return None
+
+
+def _is_own_origin(origin: str, host: str | None) -> bool:
+    """Whether Origin names the request's own Host (default port aside), as isOwnOrigin does for Relay's /ws."""
+    if not host or re.search(r"[\s/?#@\\]", host):
+        return False
+    try:
+        page = urlsplit(origin)
+        own = urlsplit(f"{page.scheme}://{host}")
+        default = {"http": 80, "https": 443}.get(page.scheme)
+        if default is None or not page.hostname:
+            return False
+        return (page.hostname, page.port or default) == (own.hostname, own.port or default)
+    except ValueError:
+        return False
 
 
 class CfAccessVerifier:
@@ -355,6 +374,12 @@ class HostTerminalProxy:
             ok, detail = await self.verifier.verify_headers(lowered_headers)
             if not ok:
                 await _write_http_response(writer, 401, "Unauthorized", json.dumps({"ok": False, "error": detail}).encode())
+                return
+
+            # No Origin means no browser page sent it. Any Upgrade is checked, however its value is spelled.
+            origin = lowered_headers.get("origin")
+            if "upgrade" in lowered_headers and origin is not None and not _is_own_origin(origin, lowered_headers.get("host")):
+                await _write_http_response(writer, 403, "Forbidden", b'{"ok":false,"error":"Cross-site request refused"}')
                 return
 
             if path_only == f"{self.base_path}/health":

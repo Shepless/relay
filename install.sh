@@ -47,25 +47,31 @@ fi
 TARBALL="relay-v$VERSION.tar.gz"
 BASE="https://github.com/$REPO/releases/download/v$VERSION"
 mkdir -p "$HOME_DIR/versions" "$HOME_DIR/bin"
-STAGING="$(mktemp -d "$HOME_DIR/versions/.staging-$VERSION-XXXXXX")"
-trap 'rm -rf "$STAGING"' EXIT INT TERM
-
-echo "Downloading Relay v$VERSION..."
-curl -fsSL -o "$STAGING/$TARBALL" "$BASE/$TARBALL" || die "download of $TARBALL failed."
-curl -fsSL -o "$STAGING/SHA256SUMS.txt" "$BASE/SHA256SUMS.txt" || die "download of SHA256SUMS.txt failed."
-
-EXPECTED="$(awk -v f="$TARBALL" '{ n=$2; sub(/^\*/, "", n); if (n == f) print $1 }' "$STAGING/SHA256SUMS.txt")"
-[ -n "$EXPECTED" ] || die "SHA256SUMS.txt has no entry for $TARBALL."
-[ "$(sha256 "$STAGING/$TARBALL")" = "$EXPECTED" ] || die "SHA-256 mismatch for $TARBALL; refusing to install."
-
-mkdir "$STAGING/unpacked"
-tar -xzf "$STAGING/$TARBALL" -C "$STAGING/unpacked"
-[ -f "$STAGING/unpacked/dist/relay-cli.mjs" ] && [ -f "$STAGING/unpacked/dist/relay-server.mjs" ] || die "the release is missing its dist files."
-
-chmod +x "$STAGING/unpacked/dist/relay-cli.mjs"
 TARGET="$HOME_DIR/versions/$VERSION"
-rm -rf "$TARGET"
-mv "$STAGING/unpacked" "$TARGET"
+
+# A running Relay executes from the active version's directory, so a complete one is kept rather than replaced under it.
+if [ "$HOME_DIR/current" -ef "$TARGET" ] && [ -f "$TARGET/dist/relay-cli.mjs" ] && [ -f "$TARGET/dist/relay-server.mjs" ]; then
+  echo "Relay v$VERSION is already the active version; keeping its files."
+else
+  STAGING="$(mktemp -d "$HOME_DIR/versions/.staging-$VERSION-XXXXXX")"
+  trap 'rm -rf "$STAGING"' EXIT INT TERM
+
+  echo "Downloading Relay v$VERSION..."
+  curl -fsSL -o "$STAGING/$TARBALL" "$BASE/$TARBALL" || die "download of $TARBALL failed."
+  curl -fsSL -o "$STAGING/SHA256SUMS.txt" "$BASE/SHA256SUMS.txt" || die "download of SHA256SUMS.txt failed."
+
+  EXPECTED="$(awk -v f="$TARBALL" '{ n=$2; sub(/^\*/, "", n); if (n == f) print $1 }' "$STAGING/SHA256SUMS.txt")"
+  [ -n "$EXPECTED" ] || die "SHA256SUMS.txt has no entry for $TARBALL."
+  [ "$(sha256 "$STAGING/$TARBALL")" = "$EXPECTED" ] || die "SHA-256 mismatch for $TARBALL; refusing to install."
+
+  mkdir "$STAGING/unpacked"
+  tar -xzf "$STAGING/$TARBALL" -C "$STAGING/unpacked"
+  [ -f "$STAGING/unpacked/dist/relay-cli.mjs" ] && [ -f "$STAGING/unpacked/dist/relay-server.mjs" ] || die "the release is missing its dist files."
+
+  chmod +x "$STAGING/unpacked/dist/relay-cli.mjs"
+  rm -rf "$TARGET"
+  mv "$STAGING/unpacked" "$TARGET"
+fi
 
 # Symlinks are swapped by rename(2) so a running Relay never sees `current` missing; `mv -T` is GNU-only, so Node does the rename portably.
 ln -sfn "$TARGET" "$HOME_DIR/current.next"
@@ -74,5 +80,6 @@ ln -sfn "$HOME_DIR/current/dist/relay-cli.mjs" "$HOME_DIR/bin/relay"
 
 echo "Installed Relay v$VERSION to $HOME_DIR. Add $HOME_DIR/bin to your PATH to run \`relay\`."
 if [ "$INSTALL_SERVICE" = 1 ]; then
-  RELAY_INSTALL_DIR="$HOME_DIR" "$HOME_DIR/bin/relay" service install $OPEN_ARG || echo "Service install failed; run \`relay service install\` later or start with \`relay\`." >&2
+  RELAY_INSTALL_DIR="$HOME_DIR" "$HOME_DIR/bin/relay" service install $OPEN_ARG \
+    || die "service install failed; Relay v$VERSION is installed, so run \`relay service install\` again or start it with \`relay\`."
 fi

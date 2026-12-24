@@ -2,6 +2,7 @@
 // an unhealthy staging stack, and never sends a request it was not handed a transport for.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -139,4 +140,23 @@ test('--staging fails a stack that falls over in the soak, has no updater, lacks
   const refused = await verifyStaging({ url: 'http://127.0.0.1:4170', updaterUrl: UPDATER, dockerToken: 't', transport: v2 });
   assert.deepEqual(refused.problems, ['refusing http://127.0.0.1:4170: port 4170 is live v2']);
   assert.deepEqual(v2.sent, []);
+});
+
+test('the real transport never follows a redirect, so the updater token reaches no other server', async (t) => {
+  const listen = async (handler) => {
+    const server = http.createServer(handler);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  const leaked = [];
+  const sink = await listen((req, res) => {
+    leaked.push(req.headers['x-docker-token']);
+    res.end('{"ok":true}');
+  });
+  const redirector = await listen((req, res) => res.writeHead(302, { location: `${sink}${req.url}` }).end());
+
+  const { problems } = await verifyStaging({ url: redirector, updaterUrl: redirector, dockerToken: 't0ken', soakMs: 0 });
+  assert.ok(problems.includes('updater status: /status answered 302'), problems.join('\n'));
+  assert.deepEqual(leaked, []);
 });

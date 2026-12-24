@@ -93,7 +93,8 @@ export function mediaToolProblems(runs = commandRuns) {
 /** The real transport: HTTP GETs with fetch, one RPC over the server's `/ws` with the built-in WebSocket. */
 const networkTransport = {
   async get(url, headers = {}) {
-    const answer = await fetch(url, { headers, signal: AbortSignal.timeout(5_000) });
+    // Never follow: fetch would carry the updater's custom token header to wherever a redirect points.
+    const answer = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(5_000) });
     const text = await answer.text();
     let body = null;
     try {
