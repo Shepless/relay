@@ -59,12 +59,12 @@ test.each([
   expect('connectionId' in (jobs[0] as object)).toBe(connectionId !== undefined);
 });
 
-test('a registry release with no relay-docker to build it fails with that reason, and only a tag pins its commit among the relay modes', async () => {
+test('a registry release with no relay-docker to build it fails with that reason, and a tag or command pins its commit among the relay modes', async () => {
   const deps: DeploymentDeps = { worktrees: replayWorktrees([], '/unused') };
   await expect(DEPLOYMENT_HANDLERS['local-docker'].publisher(deps, LOCAL as never).publish({
     idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal,
   })).rejects.toThrow('cannot reach');
-  expect(['none', 'tag', 'command'].map((mode) => DEPLOYMENT_HANDLERS.relay.pinsCommit({ integrationKey: 'relay', mode, command: 'x' } as never))).toEqual([false, true, false]);
+  expect(['none', 'tag', 'command'].map((mode) => DEPLOYMENT_HANDLERS.relay.pinsCommit({ integrationKey: 'relay', mode, command: 'x' } as never))).toEqual([false, true, true]);
   expect([DEPLOYMENT_HANDLERS['local-docker'].pinsCommit(LOCAL as never), DEPLOYMENT_HANDLERS['docker-registry'].pinsCommit(undefined as never)]).toEqual([true, true]);
   expect(await DEPLOYMENT_HANDLERS.relay.publisher(deps, NONE as never).publish({
     idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal,

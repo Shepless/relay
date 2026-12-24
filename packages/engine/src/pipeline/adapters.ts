@@ -546,7 +546,9 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
   try {
-    const builds = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
+    // Read before the turn: the agent may commit, and a repair is judged and rolled back against where it started.
+    const builds = source.workflowKind === 'delivery' && place.writable && place.build
+      ? { ...place.build, preTurnHead: await revParse(place.build.path, 'HEAD') } : undefined;
     const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
     if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
@@ -837,6 +839,9 @@ async function reviewScopeOf(
 /** The files the build committed over its base (what a repair is to stay within, and what a review reads), or undefined when git cannot list them. */
 const committedFiles = (build: Worktree): Promise<readonly string[] | undefined> => changedPaths(build.path, build.baseCommit, 'HEAD').catch(() => undefined);
 
+/** The build worktree a build or repair turn writes in, with the commit it was at before the turn. */
+type TurnBuild = Worktree & { readonly preTurnHead: string };
+
 /**
  * What a finished turn did: a resolution only says it ended (its caller checks and commits what it left, which may
  * still hold conflicts); a build or repair is committed (a repair checked for scope first); anything else is judged
@@ -844,17 +849,18 @@ const committedFiles = (build: Worktree): Promise<readonly string[] | undefined>
  */
 async function turnOutcome(
   deps: LiveDeps, context: StepContext, source: StepSource,
-  { builds, buildFiles, conflicted }: { builds: Worktree | undefined; buildFiles: readonly string[]; conflicted: readonly string[] | undefined },
+  { builds, buildFiles, conflicted }: { builds: TurnBuild | undefined; buildFiles: readonly string[]; conflicted: readonly string[] | undefined },
 ): Promise<Pick<StepResult, 'outcome' | 'summary' | 'verdict' | 'findings' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (conflicted) return { outcome: 'succeeded' };
   return builds ? finishBuild(deps, builds, context, source, buildFiles) : verdictOf(deps.conn, context);
 }
 
-/** The files a repair changed and has not committed: tracked edits and new untracked files. */
-async function uncommittedFiles(build: Worktree): Promise<string[]> {
-  const tracked = (await runGit(build.path, ['diff', '--name-only', '--no-renames', '-z', 'HEAD', '--'])).split('\0');
-  const untracked = (await runGit(build.path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0');
-  return [...new Set([...tracked, ...untracked].filter(Boolean))].sort();
+/** The files a repair turn changed: those it committed since `preTurnHead`, its uncommitted tracked edits and new untracked files. */
+async function repairedFiles({ path, preTurnHead }: TurnBuild): Promise<string[]> {
+  const committed = await changedPaths(path, preTurnHead, 'HEAD');
+  const pending = await changedPaths(path, 'HEAD');
+  const untracked = (await runGit(path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
+  return [...new Set([...committed, ...pending, ...untracked])].sort();
 }
 
 /** Failure context passed to `checkRepairScope`: gate change requests use only paths from the owner's note and never inherit stale pre-gate check failures. */
@@ -881,20 +887,21 @@ function hasEnabledReview(pipelineJson: string | null): boolean {
 }
 
 /**
- * A delivery build or repair's end. A repair's uncommitted changes are checked against the slice's scope first
- * (`checkRepairScope`): a repair that blocks (timeout/flaky test edits, or any unrelated edit when the workflow
- * has no enabled `review` step) has its edits reverted and fails as `scope_violation`; any other out-of-scope edit is
- * committed with a `scopeWarning` so the reviewer audits it.
+ * A delivery build or repair's end. A repair's changes, committed during its turn or not, are checked against the
+ * slice's scope first (`checkRepairScope`): a repair that blocks (timeout/flaky test edits, or any unrelated edit when
+ * the workflow has no enabled `review` step) has its commits and edits rolled back and fails as `scope_violation`; any
+ * other out-of-scope edit is committed with a `scopeWarning` so the reviewer audits it.
  */
-async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext, source: StepSource, buildFiles: readonly string[]): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
+async function finishBuild(deps: LiveDeps, build: TurnBuild, context: StepContext, source: StepSource, buildFiles: readonly string[]): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
   const ruling = checkRepairScope({
-    changed: await uncommittedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
+    changed: await repairedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
     auditor: hasEnabledReview(source.pipelineJson) ? 'review' : 'none',
     ...repairScopeFailure(deps, context.runId, ownerFeedback(deps.conn, context.runId)),
   });
   if (ruling.kind === 'block') {
-    await runGit(build.path, ['reset', '--hard', '--quiet', 'HEAD']);
+    // `-B` also brings the build's branch back should the turn have committed on it and then switched away.
+    await runGit(build.path, ['checkout', '--force', '--quiet', ...(build.branch ? ['-B', build.branch] : ['--detach']), build.preTurnHead]);
     await runGit(build.path, ['clean', '-fd', '--quiet']);
     return { outcome: 'failed', summary: `${ruling.reason}; its edits were reverted`, failureKind: 'scope_violation' };
   }

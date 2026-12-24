@@ -5,7 +5,7 @@ import type { StepFailureKind } from '@relay-v3/contract';
 
 /** What a repair changed and what it may relate to. */
 export interface ScopeInput {
-  /** The paths the repair changed and has not committed. */
+  /** The paths the repair changed, whether or not its turn committed them. */
   readonly changed: readonly string[];
   /** The paths the slice's build already changed (committed on its branch). */
   readonly buildFiles: readonly string[];

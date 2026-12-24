@@ -41,7 +41,7 @@ function ociPublisher({ worktrees, bridge, releasePollMs }: DeploymentDeps, targ
 
 export const DEPLOYMENT_HANDLERS: { readonly [K in DeploymentKey]: DeploymentHandler<K> } = {
   relay: {
-    pinsCommit: (target) => target.mode === 'tag',
+    pinsCommit: (target) => target.mode !== 'none',
     publisher: ({ worktrees }, target) => {
       if (target.mode === 'none') return { publish: async ({ version, commitId }) => ({ version, commitId: commitId ?? await worktrees.mainHead() }) };
       if (target.mode === 'tag') return gitTagPublisher(worktrees.project, target.githubRelease);

@@ -109,10 +109,12 @@ const BUMP_DEPENDENTS = bumpDependents('SELECT slice_id FROM slice_dependencies 
 /** Slices of other milestones depending on one of milestone `?2`'s. */
 const BUMP_OUTSIDE_DEPENDENTS = bumpDependents(`SELECT d.slice_id FROM slices AS s JOIN slice_dependencies AS d ON d.depends_on_id = s.id
   JOIN slices AS dependent ON dependent.id = d.slice_id WHERE s.milestone_id = ?2 AND dependent.milestone_id <> ?2`);
+/** What makes a release open: it has not shipped, whatever its state (`pending` included). The partial index `releases_open` is on this. */
+export const OPEN_RELEASE = 'released_at IS NULL';
 /** What keeps milestone `?1` from being archived: its queued or active slices, and its releases not yet shipped (its own, or a train release that pinned its slices). */
 const MILESTONE_IN_FLIGHT = `SELECT title,
   (SELECT count(*) FROM slices WHERE milestone_id = ?1 AND state IN ('queued', 'active')) AS slices,
-  (SELECT count(*) FROM releases WHERE state IN ('awaiting_gate', 'running', 'held') AND id IN
+  (SELECT count(*) FROM releases WHERE ${OPEN_RELEASE} AND id IN
     (SELECT id FROM releases WHERE milestone_id = ?1 UNION SELECT release_id FROM slices WHERE milestone_id = ?1 AND release_id IS NOT NULL)) AS releases
   FROM milestones WHERE id = ?1`;
 /** The attachments column naming each owner. */

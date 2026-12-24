@@ -1,6 +1,6 @@
 import type { DispatchId, ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -659,6 +659,41 @@ test('a multi-check repair is shown each failing folder\'s lines, and a failure 
   for (const prompt of repairs) expect(prompt).toContain('FAIL gate.test.js > early gate');
 }, 60_000);
 
+test('a blocked repair is judged on what it committed during its turn too, and rolled back to where the turn started', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const conn = reviewRun();
+  conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}';
+    UPDATE step_dispatches SET step_name = 'repair', step_type = 'repair' WHERE id = '${DISPATCH}';`);
+  const worktrees = testWorktrees(conn, root, repo);
+  const build = await worktrees.createBuild('r1', 'relay/s1/r1');
+  const before = commit(build.path, { 'app.js': 'built\n' });
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => mockRunner(12, {
+      notification: () => undefined,
+      request: (method) => {
+        if (method === 'session/prompt') {
+          commit(build.path, { 'unrelated.js': 'committed by the repair\n' });
+          writeIn(build.path, 'untracked.js', 'left behind\n');
+        }
+        return Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' });
+      },
+    }).child,
+  });
+
+  const result = await adapters.steps.repair.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: { ...(workflow('feature').steps.find((step) => step.step_name === 'repair') as WorkflowStep), models: [OPUS] },
+    attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+  });
+
+  expect(result).toMatchObject({ outcome: 'failed', failureKind: 'scope_violation', summary: expect.stringContaining('unrelated.js, untracked.js') });
+  expect(sh(build.path, 'rev-parse', 'relay/s1/r1')).toBe(before);
+  expect(sh(build.path, 'status', '--porcelain')).toBe('');
+});
+
 test('a build is recorded as handed the plan, a repair the failed review it fixes, and a repair after an owner change request the owner\'s note', async () => {
   const conn = reviewRun();
   conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}';
@@ -666,11 +701,11 @@ test('a build is recorded as handed the plan, a repair the failed review it fixe
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, verdict, created_at, updated_at, ended_at) VALUES
       ('dv', 'r1', 'review', 'review', 1, 'done', 'succeeded', 'changes_needed', 3, 3, 3),
       ('dr', 'r1', 'repair', 'repair', 1, 'running', NULL, NULL, 4, 4, NULL), ('dg', 'r1', 'repair', 'repair', 2, 'running', NULL, NULL, 5, 5, NULL);`);
-  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-handoffs-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const { root: dir, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: repo, baseCommit: 'base' }), changedFiles: async () => [] } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     spawn: () => mockRunner(11, {
@@ -810,6 +845,22 @@ test('a retry after the image push failed, or a crash-resume while running, keep
   expect(pushFailed).toMatchObject({ target: JSON.stringify(OLD_RECIPE), commitId: pushFailed.pinned });
   const resumed = await republish('running', 'build', false);
   expect(resumed).toMatchObject({ target: JSON.stringify(OLD_RECIPE), commitId: resumed.pinned });
+});
+
+test('a command publish resumed after main moved runs on the commit the first attempt pinned', async () => {
+  const { conn, repo, root } = registryRelease();
+  const pinned = sh(repo, 'rev-parse', 'main');
+  const ran = join(root, 'ran.txt');
+  conn.prepare("UPDATE releases SET target = ? WHERE id = 'r1'").run(JSON.stringify({ integrationKey: 'relay', mode: 'command', command: `git rev-parse HEAD >> '${ran}'` }));
+  const adapters = releaseLive(conn, root, repo, () => { throw new Error('a command publish asks no sidecar'); }, []);
+  const publish = () => adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' });
+
+  await publish();
+  commit(repo, { 'moved.txt': 'main moved\n' });
+  await publish();
+
+  expect(conn.prepare("SELECT commit_id AS commitId FROM releases WHERE id = 'r1'").get()).toEqual({ commitId: pinned });
+  expect(readFileSync(ran, 'utf8')).toBe(`${pinned}\n${pinned}\n`);
 });
 
 test('routeModelStep stamps the chosen route before runnerLaunch fails and preserves typed quota and no_model holds', async () => {

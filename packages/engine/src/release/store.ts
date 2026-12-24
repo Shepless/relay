@@ -2,7 +2,7 @@
 // release run linked by `runs.release_id` with the workflow snapshot it started on, and that run's step dispatches.
 // Every write runs inside the caller's `BEGIN IMMEDIATE`; nothing a resumed release needs lives only in memory.
 import { assertTransition, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { OPEN_RELEASE, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { rollUpTurns } from '../pipeline/runtime';
 import { applyImageOverrides, validateImageOverrides, type ImageOverrides, type PublishedImage, type PublishPlan } from './publish-plan';
@@ -62,7 +62,7 @@ export const readySlice = (alias = 'slices'): string => {
 };
 
 /** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */
-const NO_OPEN_RELEASE = 'NOT EXISTS (SELECT 1 FROM releases WHERE released_at IS NULL AND updated_at >= 0)';
+const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
 
 /**
  * Under `auto_on_milestone` only: the pending release of a just-completed slice's milestone, created when that slice
@@ -96,7 +96,7 @@ const LOAD = `SELECT r.id, r.milestone_id AS milestoneId, r.idempotency_key AS i
   WHERE r.id = ?`;
 
 /** The open release a reference names: its own id, or (legacy) the milestone it was made for. */
-const OPEN_FOR = 'SELECT id FROM releases WHERE (id = ?1 OR milestone_id = ?1) AND released_at IS NULL ORDER BY created_at LIMIT 1';
+const OPEN_FOR = `SELECT id FROM releases WHERE (id = ?1 OR milestone_id = ?1) AND ${OPEN_RELEASE} ORDER BY created_at LIMIT 1`;
 
 const INSERT_RUN = `INSERT INTO runs (id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, release_id,
     created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, 'release', ?, ?, ?)`;
@@ -146,7 +146,7 @@ const STOP_OPEN_RUNS = "UPDATE runs SET state = 'stopped', updated_at = ?1, ende
  * An open release whose publish has not reached git or the registry: its recipe and commit may still change. Once
  * `publishPhase` is `git` or `push` (or the release is `running`, mid-publish or crash-resuming) both stay frozen.
  */
-const SAFE_TO_REFRESH = `released_at IS NULL AND state IN ('pending', 'awaiting_gate', 'held')
+const SAFE_TO_REFRESH = `${OPEN_RELEASE} AND state IN ('pending', 'awaiting_gate', 'held')
   AND coalesce(json_extract(${DATA}, '$.publishPhase'), '') NOT IN ('git', 'push')`;
 
 /** The owner's own notes: only while the release is safe to refresh, and they then stay theirs. */
@@ -171,7 +171,7 @@ const SET_VERSION = `UPDATE releases SET version = ?1, updated_at = ?2,
   WHERE id = ?3 AND ${SAFE_TO_REFRESH} AND ${NOT_PUBLISHED} RETURNING id`;
 
 /** Versions of the releases still open (through `releases_open`), other than this one: a version one of them holds is taken. */
-export const OPEN_VERSIONS = 'SELECT version FROM releases WHERE released_at IS NULL AND id <> ? AND version IS NOT NULL';
+export const OPEN_VERSIONS = `SELECT version FROM releases WHERE ${OPEN_RELEASE} AND id <> ? AND version IS NOT NULL`;
 
 /** The target a release carries until the publish pins the project's recipe (`pinRecipe`): anything but a JSON object. */
 const UNPINNED_TARGET = 'none';
@@ -189,7 +189,7 @@ const REFRESH_TARGETS = `UPDATE releases SET target = ?1, updated_at = ?2, data_
  * An open release whose publish has not started yet: the owner may choose companion images while `release_notes` or
  * `verify` runs before the gate, or while waiting at the gate / held before `git` or `push`.
  */
-const SAFE_FOR_OVERRIDES = `released_at IS NULL
+const SAFE_FOR_OVERRIDES = `${OPEN_RELEASE}
   AND coalesce(json_extract(${DATA}, '$.publishPhase'), '') NOT IN ('git', 'push')
   AND (
     state IN ('pending', 'awaiting_gate', 'held')
