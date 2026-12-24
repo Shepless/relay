@@ -160,6 +160,16 @@ test('the full migration carries the whole v2 set-up: house rules, check, releas
   expect(report.anomalies).toContain('project p1 set-up: settings.json plan.buildAtOnce not carried');
 });
 
+test('v2 flags opposite to the live ones import as an automatic release policy and direct delivery', () => {
+  const { v2, v3, records } = setup();
+  writeFileSync(join(records, 'settings.json'), JSON.stringify({ ...SETTINGS, 'release.byItself': true, 'merge.pullRequests': false }));
+  importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', now: () => 5000 });
+  const db = projectDb(v3);
+  expect(db.prepare('SELECT release_by_itself, release_policy, merge_pull_requests, delivery_mode FROM project_settings').get())
+    .toEqual({ release_by_itself: 1, release_policy: 'auto_on_milestone', merge_pull_requests: 0, delivery_mode: 'direct' });
+  db.close();
+});
+
 test('--setup-only fills only what the v3 home lacks, keeps what was edited in v3, and changes nothing when run again', async () => {
   const { v2, v3 } = setup();
   await migrateV2ToV3(v2, v3, () => 5000);

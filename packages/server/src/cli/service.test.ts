@@ -121,7 +121,7 @@ test('launchd stop waits for the agent to be gone and fails loudly when it never
   const slept: number[] = [];
   const stuck = context('darwin');
   await expect(stopService({ ...stuck.ctx, sleep: async (ms) => void slept.push(ms) })).rejects.toThrow(/still lists dev.relay.server/);
-  expect(slept).toHaveLength(20);
+  expect(slept.reduce((total, ms) => total + ms, 0)).toBeGreaterThan(30_000); // outlasts an engine's drain grace
   let polls = 0;
   const draining = context('darwin', (line) => line.startsWith('launchctl print') && ++polls > 2);
   await stopService(draining.ctx);

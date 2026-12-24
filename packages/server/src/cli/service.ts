@@ -43,8 +43,8 @@ export interface ServiceContext {
   readonly sleep: (ms: number) => Promise<void>;
 }
 
-/** How long {@link stopService} waits for launchd to drop the agent after `bootout`. */
-const BOOTOUT_POLLS = 20;
+/** How long {@link stopService} waits for launchd to drop the agent after `bootout`: 35s, longer than the supervisor's 30s engine drain grace. */
+const BOOTOUT_POLLS = 70;
 const BOOTOUT_POLL_MS = 500;
 
 interface ServiceStatus {

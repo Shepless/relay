@@ -206,6 +206,33 @@ test('a failed backup changes nothing and restarts Relay, and a live lock refuse
   expect(await applyUpdate(deps, plan)).toBe('succeeded');
 });
 
+test('a stop that times out waits for the draining server once more and starts it again, but never beside one that is still running', async () => {
+  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+  const { deps, calls } = applyHarness(layout, '3.33.0');
+  const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
+  const refusing = (times: number) => ({ ...deps.server, stop: async () => {
+    calls.push('stop');
+    if (times-- > 0) throw new Error('still draining');
+  } });
+  expect(await applyUpdate({ ...deps, server: refusing(1) }, plan)).toBe('failed');
+  expect(calls).toEqual(['stop', 'stop', 'start -> 3.32.0']);
+  expect(readlinkSync(layout.currentLink)).toBe(join(layout.versionsDir, '3.32.0'));
+  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/not applied: still draining$/);
+
+  calls.length = 0;
+  expect(await applyUpdate({ ...deps, server: refusing(2) }, plan)).toBe('failed');
+  expect(calls).toEqual(['stop', 'stop']);
+  expect(JSON.parse(readFileSync(layout.stateFile, 'utf8')).error).toMatch(/restarting Relay failed: still draining$/);
+});
+
+test('an unusable backup folder refuses the update without stopping Relay', async () => {
+  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+  const { deps, calls } = applyHarness(layout, '3.33.0');
+  writeFileSync(layout.backupsDir, 'a file, not a folder');
+  expect(await applyUpdate(deps, { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' })).toBe('failed');
+  expect(calls).toEqual([]);
+});
+
 test('the apply plan survives the command line and is spawned detached from the running CLI', async () => {
   const plan = { from: '3.32.0', to: '3.33.0', port: 4170, mode: 'native-systemd' } as const;
   expect(parseApplyArgs(applyArgs(plan).slice(1))).toEqual(plan);
@@ -256,5 +283,8 @@ test('a service install stops and starts through the service manager; a direct o
   await plain.start();
   expect(log).toEqual(['kill 77', 'release 77', 'release 77', 'spawn', 'pid 88']);
   up = true;
-  await expect(serverControlFor('native-direct', service, direct, fakeClock()).stop()).rejects.toThrow(/did not stop/);
+  const slow = fakeClock();
+  const from = slow.now();
+  await expect(serverControlFor('native-direct', service, direct, slow).stop()).rejects.toThrow(/did not stop/);
+  expect(slow.now() - from).toBeGreaterThan(30_000); // outlasts an engine's drain grace
 });

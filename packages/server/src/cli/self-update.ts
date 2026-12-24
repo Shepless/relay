@@ -10,7 +10,7 @@ import { basename, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import type { BackupResult } from '../updater/backup';
+import { checkBackupDir, type BackupResult } from '../updater/backup';
 import type { SoakConfig } from '../updater/config';
 import { soakHealthy, type Clock } from '../updater/health';
 import { isInstallMode, parsePort, type HealthSample, type InstallMode, type Layout } from './runtime';
@@ -22,7 +22,8 @@ const BACKUPS_KEPT = 10;
 const DOWNLOAD_TIMEOUT_MS = 300_000;
 const MAX_TARBALL_BYTES = 512 * 1024 * 1024;
 const MAX_SUMS_BYTES = 1024 * 1024;
-const STOP_WAIT_MS = 10_000;
+/** Longer than the supervisor's 30s engine drain grace, so a server still draining is not given up on. */
+const STOP_WAIT_MS = 35_000;
 const SOAK: SoakConfig = { timeoutMs: 30_000, soakMs: 2_000, pollMs: 1_000, needed: 2 };
 
 export interface ReleaseInfo {
@@ -259,6 +260,16 @@ async function pruneVersions(versionsDir: string, keep: readonly string[]): Prom
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** Runs `bringBack` to get Relay running again after `failure`, and answers what to record: the failure, and why Relay is still down if it is. */
+async function recovered(failure: string, bringBack: () => Promise<void>): Promise<string> {
+  try {
+    await bringBack();
+    return failure;
+  } catch (error) {
+    return `${failure}; restarting Relay failed: ${errorText(error)}`;
+  }
+}
+
 /** The server is stopped before its databases are restored: overwriting a live WAL database would corrupt it. */
 async function rollback(deps: ApplyDeps, plan: ApplyPlan, prevTarget: string, backup: string): Promise<void> {
   await deps.server.stop();
@@ -273,7 +284,7 @@ async function rollback(deps: ApplyDeps, plan: ApplyPlan, prevTarget: string, ba
 
 /**
  * Runs one update under the exclusive lock. The pre-update backup, taken with Relay stopped so no write lands between it
- * and the swap, is the rollback's source; a backup that fails starts Relay again, and a failure at any step after the
+ * and the swap, is the rollback's source; a stop or backup that fails starts Relay again, and a failure at any step after the
  * swap (start, soak, a throw) puts `current`, the databases and the process back on the previous version.
  */
 export async function applyUpdate(deps: ApplyDeps, plan: ApplyPlan): Promise<UpdateStatus> {
@@ -287,23 +298,26 @@ export async function applyUpdate(deps: ApplyDeps, plan: ApplyPlan): Promise<Upd
   try {
     const prevTarget = await readlink(layout.currentLink);
     const before = await deps.health(plan.port);
-    // a server that would not stop is still running: starting another beside it would only lose its pid
+    try {
+      await checkBackupDir(layout.backupsDir); // refused before the stop, so it costs no downtime
+    } catch (error) {
+      return await finish('failed', `Backup failed, nothing was changed: ${errorText(error)}`);
+    }
     try {
       await deps.server.stop();
     } catch (error) {
-      return await finish('failed', `Relay did not stop, nothing was changed: ${errorText(error)}`);
+      // already told to stop, it may exit at any moment with nothing left to revive it: wait for that once more, then start
+      // it again. One that never exits is left alone, since a second server beside it would share its databases.
+      return await finish('failed', await recovered(`Relay did not stop in time, the update was not applied: ${errorText(error)}`, async () => {
+        await deps.server.stop();
+        await deps.server.start();
+      }));
     }
     let backupPath: string;
     try {
       backupPath = (await deps.backup(layout.dataHome, layout.backupsDir, BACKUPS_KEPT)).path;
     } catch (error) {
-      const failure = `Backup failed, nothing was changed: ${errorText(error)}`;
-      try {
-        await deps.server.start();
-      } catch (startError) {
-        return await finish('failed', `${failure}; restarting Relay failed: ${errorText(startError)}`);
-      }
-      return await finish('failed', failure);
+      return await finish('failed', await recovered(`Backup failed, nothing was changed: ${errorText(error)}`, () => deps.server.start()));
     }
     try {
       await swapCurrent(layout, join(layout.versionsDir, plan.to));
