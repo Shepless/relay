@@ -6,7 +6,7 @@ import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import { PatternsTab } from '../components/architecture/PatternsTab';
 import { resolveMapData } from '../components/architecture/system-map-layout';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
-import { hasStaleFlags, isOpenFinding, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
+import { hasStaleFlags, isOpenFinding, openAreaCounts, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
 import { Icon, Spinner } from '../components/relay/Icon';
@@ -83,6 +83,12 @@ function freshnessOf(view: ArchitectureView, scannedAt: number): string {
   return facts.join(' · ');
 }
 
+/** Design issues leave Health % alone, so their open count stands beside it. */
+function healthOf({ healthPct, findings }: ArchitectureView): string | null {
+  const { structure } = openAreaCounts(findings);
+  return structure === 0 ? null : `${healthPct}% healthy · ${structure} structure ${structure === 1 ? 'issue' : 'issues'}`;
+}
+
 const mappedOf = (view: ArchitectureView | null): ArchitectureView | null => (view?.enabled && view.hasSnapshot ? view : null);
 
 function tabItems(phone: boolean, openCount: number) {
@@ -111,7 +117,8 @@ function headerMeta(mapped: ArchitectureView | null, active: boolean, phone: boo
   if (!mapped || mapped.scannedAt === null) return undefined;
   const coverage = coverageOf(mapped);
   // A phone header has room for one fact, and the coverage is the one the owner cannot see elsewhere.
-  const facts = phone && coverage ? coverage : [coverage, freshnessOf(mapped, mapped.scannedAt)].filter(Boolean).join(' · ');
+  const latest = phone && coverage ? [coverage] : [coverage, freshnessOf(mapped, mapped.scannedAt)];
+  const facts = [healthOf(mapped), ...latest].filter(Boolean).join(' · ');
   const model = phone ? null : mapped.review?.model;
   return (
     <>

@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { findingAreaOf, type ArchitectureFindingArea, type RpcOutput } from '@relay-v3/contract';
 import type { CSSProperties } from 'react';
 import { Icon, type IconName } from '../relay/Icon';
 
@@ -26,6 +26,17 @@ export const FINDING_LABELS: Readonly<Partial<Record<ArchitectureFinding['kind']
 
 /** Open means still to do: not kept, and its quoted code has not gone. */
 export const isOpenFinding = (finding: ArchitectureFinding): boolean => !finding.keptAsIs && finding.status !== 'may_be_fixed';
+
+/** Open findings per issue group; `all` also counts those in neither. */
+export function openAreaCounts(findings: readonly ArchitectureFinding[]): Readonly<Record<'all' | ArchitectureFindingArea, number>> {
+  const counts = { all: 0, bug: 0, structure: 0 };
+  for (const finding of findings.filter(isOpenFinding)) {
+    counts.all += 1;
+    const area = findingAreaOf(finding);
+    if (area) counts[area] += 1;
+  }
+  return counts;
+}
 
 const touches = (paths: readonly string[], changed: ReadonlySet<string>): boolean => paths.some((path) => changed.has(path));
 

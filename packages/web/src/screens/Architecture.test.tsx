@@ -828,3 +828,44 @@ test.each([false, true])('an idle header names the last review model on desktop 
   expect(text()).toContain('Deep audit · 94/515 files read');
   expect(text().includes('GPT-6.3 Astra')).toBe(!phone);
 });
+
+const structural: ArchView['findings'][number] = {
+  ...finding('twice', 'watch', 'leases.ts'), kind: 'built_twice', area: 'structure', why: 'Leases are counted twice.', quote: 'const a = count();', quoteLine: 4,
+  support: [{ path: 'packages/engine/src/queue.ts', quote: 'const b = tally();', quoteLine: 31 }],
+  refactor: { preserve: 'Lease order', firstStep: 'Extract one counter', check: 'Run the lease tests' },
+};
+
+test('the group toggle narrows the list and falls back to All; a Structure row shows and drafts every site and its plan', async () => {
+  const screen = renderPage(false, '?tab=issues');
+  const bug = { ...finding('bug', 'trouble', 'runner.ts'), kind: 'fragile' as const };
+  await screen.answer('architecture.get', sampleView({ findings: [bug, structural] }));
+  const listed = () => body('[data-finding-key]').map((el) => el.dataset.findingKey);
+  const group = (label: string) => body('[aria-label="Filter by group"] button').find((el) => el.textContent?.startsWith(label));
+  expect(text()).toContain('94% healthy · 1 structure issue');
+  expect(['All', 'Bugs', 'Structure'].map((label) => group(label)?.textContent)).toEqual(['All2', 'Bugs1', 'Structure1']);
+
+  click(body('[aria-label="Filter by category"] button').find((el) => el.textContent?.startsWith('Fragile')));
+  click(group('Structure'));
+  expect(listed()).toEqual(['twice']);
+  expect(body('[aria-label="Filter by category"] button').map((el) => el.textContent)).toEqual(['All1', 'Built twice1']);
+
+  click(body('[data-finding-key="twice"] button[aria-expanded="false"]')[0]);
+  for (const fact of ['packages/engine/src/queue.ts:31', 'const b = tally();', 'Lease order', 'Extract one counter', 'Run the lease tests']) {
+    expect(text()).toContain(fact);
+  }
+  click(btn('Keep as-is'));
+  await screen.answer('architecture.act', sampleView({ findings: [bug, { ...structural, keptAsIs: true }] }));
+  expect(listed()).toEqual(['bug']);
+  expect(group('All')?.getAttribute('aria-checked')).toBe('true');
+  expect(text()).not.toContain('structure issue');
+
+  click(btn('Show kept (1)'));
+  click(btn('Undo'));
+  await screen.answer('architecture.act', sampleView({ findings: [structural] }));
+  click(btn('Fix with Lead'));
+  const draft = pendingLeadDraft('p-a');
+  for (const fact of ['const a = count();', 'Also at packages/engine/src/queue.ts (line 31):', 'const b = tally();', 'Preserve: Lease order', 'First step: Extract one counter', 'Check: Run the lease tests']) {
+    expect(draft).toContain(fact);
+  }
+  expect(screen.calls('chat.send')).toEqual([]);
+});
