@@ -420,11 +420,12 @@ function releaseProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
   const publishAt = publishes[0];
   // The agent step is what writes the notes and names the version, which the publish cannot do without.
   const notesAt = steps.findIndex((step) => step.enabled && step.step_type === 'agent');
-  if (notesAt === -1 || (publishAt !== undefined && notesAt > publishAt)) {
-    problems.push(problem('release_notes_step', 'a release workflow needs an enabled release_notes agent step before the publish step'));
+  const gateAt = steps.findIndex((step) => step.enabled && step.step_type === 'gate' && isAdapter(step, 'release-gate'));
+  // The owner approves the release with its notes and version in front of them, so the notes come before the gate too.
+  if (notesAt === -1 || (publishAt !== undefined && notesAt > publishAt) || (gateAt !== -1 && notesAt > gateAt)) {
+    problems.push(problem('release_notes_step', 'a release workflow needs an enabled release_notes agent step before the release-gate and publish steps'));
   }
   if (publishes.length !== 1 || publishAt === undefined) return [...problems, problem('release_publish_count', 'a release workflow needs exactly one enabled release-publish command step')];
-  const gateAt = steps.findIndex((step) => step.enabled && step.step_type === 'gate' && isAdapter(step, 'release-gate'));
   if (gateAt === -1 || gateAt > publishAt) problems.push(problem('release_gate_order', 'an enabled release-gate step must come before the publish step'));
   return problems;
 }

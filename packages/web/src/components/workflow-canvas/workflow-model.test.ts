@@ -119,6 +119,25 @@ test('the Release gate fix enables or moves the workflow\'s own gate before the 
   }
 });
 
+test('a notes step behind the Release gate is moved before it, and a gate ahead of the notes is moved behind them', () => {
+  const release = DEFAULT_WORKFLOW_TEMPLATES.release;
+  const [notes, , gate, publish] = release.steps as WorkflowStep[];
+  const cases: readonly [WorkflowStep[], string, string, string[]][] = [
+    [[gate!, notes!, publish!], 'release_notes_step', 'Move Release notes before Release gate', ['release_notes', 'release_gate', 'publish']],
+    [[{ ...gate!, enabled: false }, notes!, publish!], 'release_gate_order', 'Move Release gate before Publish', ['release_notes', 'release_gate', 'publish']],
+  ];
+  for (const [steps, code, label, order] of cases) {
+    const workflow = { ...release, steps };
+    const problems = workflowProblemDetails(workflow);
+    expect(problems.map((found) => found.code)).toEqual([code]);
+    const fix = formatWorkflowProblems(workflow, problems)[0]?.fixes[0];
+    expect(fix?.label).toBe(label);
+    const fixed = applyWorkflowEdit(workflow, (fix as { edit: Parameters<typeof applyWorkflowEdit>[1] }).edit);
+    expect(fixed.steps.map((each) => each.step_name)).toEqual(order);
+    expect(workflowProblems(fixed)).toEqual([]);
+  }
+});
+
 test('steps insert before a trailing Merge with a unique name, remove by name, and a step’s models reorder by rank', () => {
   const added = insertWorkflowStep(FEATURE, 'review');
   expect(added.steps.map((each) => each.step_name).slice(-2)).toEqual(['review_2', 'merge']);

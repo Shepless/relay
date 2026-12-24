@@ -314,11 +314,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         if (problems.length > 0) throw new Error(problems.join('; '));
         return bridge.host('global.workflows.change', { op: 'save', workflow, ...scopeOf(args, projectId) });
       },
-      // Resetting a project override removes it, which only the owner may approve.
-      reset: (args) => {
-        if (args.projectScoped === true) throw new Error('A project override is reset by removing it: use workflow remove with projectScoped');
-        return bridge.host('global.workflows.change', { op: 'reset', slug: text(args, 'slug') });
-      },
+      reset: (args) => bridge.host('global.workflows.change', { op: 'reset', slug: text(args, 'slug') }),
       /** Runs a playbook on the objective, its card in the caller's chat; Lead started it, so Lead is mailed how it ends. */
       run: (args, caller) => places.pipeline['pipeline.runWorkflow'](RPC_CATALOG['pipeline.runWorkflow'].input.parse({
         slug: text(args, 'slug'), objective: text(args, 'objective'), sessionId: caller.sessionId, initiatedBy: 'lead', model: args.model,

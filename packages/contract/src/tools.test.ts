@@ -153,7 +153,7 @@ test('workflow save_trigger takes an event kind or a cron, a name and a cooldown
   expect(issues('workflow', { ...save, cron: '', cooldownMs: -1 })).toEqual(['cron: expected at least 1 characters, got 0', 'cooldownMs: expected 0 or more, got -1']);
   expect(issues('workflow', { action: 'trigger_runs', triggerId: 't-1', limit: 20 })).toBeNull();
   expect(issues('workflow', { action: 'trigger_runs', triggerId: 't-1', limit: 21 })).toEqual(['limit: expected 20 or less, got 21']);
-  for (const action of ['remove_trigger', 'toggle_trigger', 'test_trigger', 'trigger_runs', 'mark_trigger_read']) expect(issues('workflow', { action, enabled: true })?.[0], action).toContain('triggerId');
+  for (const action of ['remove_trigger', 'toggle_trigger', 'test_trigger', 'trigger_runs', 'mark_trigger_read']) expect(issues('workflow', { action })?.join(), action).toContain('triggerId');
 });
 
 test('reminder is lazy-loaded for lead and chat, non-open-world, and validates set, list, cancel and clear_sent', () => {
@@ -256,10 +256,21 @@ test('exactly-one-of rules, least lengths and least values are held, and the rul
   expect([issues('chat', { action: 'rename', chatId: 'c-1', title: 'Plans' }), issues('chat', { action: 'list', includeArchived: true }), issues('chat', { action: 'delete', chatIds: ['c-1'] })])
     .toEqual([null, null, null]);
   expect(issues('chat', { action: 'rename', chatIds: ['c-1'], title: 'Plans' })?.join()).toContain('action "rename" with chatId, title');
-  expect(issues('roadmap', { action: 'slice', milestoneId: 'm-1' }))
-    .toEqual(['arguments: expected exactly one of action "status" | action "slice" with sliceId | action "milestone" with milestoneId | action "releases", got none']);
+  expect(issues('roadmap', { action: 'slice', milestoneId: 'm-1' })).toEqual([
+    'milestoneId: not a field of action "slice"',
+    'arguments: expected exactly one of action "status" | action "slice" with sliceId | action "milestone" with milestoneId | action "releases", got none',
+  ]);
   expect(issues('slice_run', { action: 'stop', sliceId: '' })).toEqual(['sliceId: expected at least 1 characters, got 0']);
   expect(issues('task_done', { task: 0 })).toEqual(['task: expected 1 or more, got 0']);
+});
+
+test('an action is refused a field only a sibling action takes, for a role\'s narrowed actions too', () => {
+  expect(issues('slice_run', { action: 'stop', sliceId: 's-1', whenReady: true })).toEqual(['whenReady: not a field of action "stop"']);
+  expect(issues('preview', { action: 'stop', target: 'main', service: 'web' })).toEqual(['target: not a field of action "stop"', 'service: not a field of action "stop"']);
+  expect(validateToolArgs('preview', { action: 'exec', service: 'web', command: 'ls', config: { kind: 'console', name: 'n', command: 'c' } }, roleSchema('preview', { role: 'lead' })))
+    .toContain('- config: not a field of action "exec"');
+  expect(validateToolArgs('artifact', { action: 'write_report', title: 't', markdown: 'm', target: 'x' }, roleSchema('artifact', { role: 'worker' })))
+    .toContain('- target: not a field of action "write_report"');
 });
 
 /** Every field of `schema`, nested ones included, by its path. */

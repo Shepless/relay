@@ -23,7 +23,8 @@ type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean'
 /**
  * The part of JSON Schema the tools use. An object with `additionalProperties: false` is strict: a key its `properties`
  * do not name is refused. A field that may be cleared with null names both types. `oneOf` lists alternatives of which
- * exactly one must fit as well (an alternative naming no `additionalProperties` only adds its own rules).
+ * exactly one must fit as well (an alternative naming no `additionalProperties` only adds its own rules; an action
+ * tool's alternatives each name theirs, so a call is refused a sibling action's field).
  */
 export interface JsonSchema {
   readonly type: JsonType | readonly JsonType[];
@@ -92,9 +93,14 @@ interface ActionSet {
   readonly actions: Readonly<Record<string, Action>>;
 }
 
+/** Any value at all. */
+const ANY: JsonSchema = { type: ['object', 'array', 'string', 'integer', 'number', 'boolean', 'null'] };
+
 /**
  * The input schema of `set`'s `allowed` actions: the `action` it is called with (each named with what it needs and
- * does), then only the fields those actions use; one `oneOf` alternative per action holds a call to that action's needs.
+ * does), then only the fields those actions use; one `oneOf` alternative per action holds a call to that action's needs
+ * and refuses the fields it neither needs nor takes. An alternative only names its fields (`ANY`): their types and
+ * bounds are held once, by the top-level properties.
  */
 function actionsSchema({ fields, actions }: ActionSet, allowed: readonly string[]): ObjectSchema {
   const chosen = allowed.map((name) => ({ name, does: actions[name]?.does ?? '', needs: actions[name]?.needs ?? [], takes: actions[name]?.takes ?? [] }));
@@ -102,9 +108,10 @@ function actionsSchema({ fields, actions }: ActionSet, allowed: readonly string[
   const withNeeds = (needs: readonly string[]): string => (needs.length === 0 ? '' : ` with ${needs.join(', ')}`);
   const action = choice(allowed, `What to do. ${chosen.map(({ name, does, needs }) => `"${name}"${withNeeds(needs)}: ${does}`).join(' ')}`);
   const shown = Object.fromEntries(Object.entries(fields).filter(([name]) => used.has(name)));
-  const oneOf = chosen.map(({ name, needs }): JsonSchema => ({
+  const oneOf = chosen.map(({ name, needs, takes }): JsonSchema => ({
     type: 'object', description: `action "${name}"${withNeeds(needs)}`,
-    properties: { action: choice([name], `The action ${name}.`) }, required: ['action', ...needs],
+    properties: { action: choice([name], `The action ${name}.`), ...Object.fromEntries([...needs, ...takes].map((field) => [field, ANY])) },
+    required: ['action', ...needs], additionalProperties: false,
   }));
   return { ...obj({ action }, shown), oneOf };
 }
@@ -509,7 +516,7 @@ const ACTION_SETS = {
     },
     actions: {
       save: { does: 'Add a workflow, or change one, given whole.', needs: ['workflow'], takes: ['projectScoped'] },
-      reset: { does: 'Reset a built-in workflow to its default.', needs: ['slug'] },
+      reset: { does: 'Reset a built-in workflow to its default (a project override is reset by removing it: "remove" with projectScoped).', needs: ['slug'] },
       remove: { does: 'Ask the owner to remove a custom workflow, or this project\'s override of one.', needs: ['slug'], takes: ['projectScoped'] },
       run: {
         does: 'Run a thinking workflow (a playbook) once on an objective: its steps run in order, each handed what the ones before left; you are mailed its outcome.',
@@ -870,7 +877,23 @@ function oneOfIssues(schema: JsonSchema, value: unknown, field: string, path: st
   if (schema.oneOf === undefined) return [];
   const fits = schema.oneOf.filter((option) => issuesOf(option, value, path).length === 0).length;
   if (fits === 1) return [];
-  return [`${field}: expected exactly one of ${schema.oneOf.map(alternative).join(' | ')}, got ${fits === 0 ? 'none' : fits}`];
+  const rule = `${field}: expected exactly one of ${schema.oneOf.map(alternative).join(' | ')}, got ${fits === 0 ? 'none' : fits}`;
+  const chosen = actionAlternative(schema.oneOf, value);
+  if (chosen === undefined) return [rule];
+  // A sibling's field is named on its own (a field no action has is already `unknown`); the rule follows only when a need is unmet too.
+  const given = value as Readonly<Record<string, unknown>>;
+  const stray = Object.keys(given).filter((key) => Object.hasOwn(schema.properties ?? {}, key) && !Object.hasOwn(chosen.schema.properties ?? {}, key))
+    .map((key) => `${at(path, key)}: not a field of action "${chosen.action}"`);
+  const unmet = (chosen.schema.required ?? []).some((key) => given[key] === undefined);
+  return unmet ? [...stray, rule] : stray;
+}
+
+/** The alternative of the action `value` names, in an action tool's `oneOf`; none for any other rule. */
+function actionAlternative(alternatives: readonly JsonSchema[], value: unknown): { action: string; schema: JsonSchema } | undefined {
+  const action = (value as { readonly action?: unknown } | null)?.action;
+  if (typeof action !== 'string') return undefined;
+  const schema = alternatives.find((option) => option.properties?.action?.enum?.includes(action));
+  return schema === undefined ? undefined : { action, schema };
 }
 
 /** Why a scalar breaks `schema`'s own bounds: a string's length, a number's least and greatest value. */
