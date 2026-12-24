@@ -142,6 +142,14 @@ test('a release runs on the main checkout and publishes exactly once, after its 
   ]);
 });
 
+test('a release needs an enabled notes step before it publishes', () => {
+  const [notes, verify, gate, publish] = release.steps as WorkflowStep[];
+  const missing = ['a release workflow needs an enabled release_notes agent step before the publish step'];
+  for (const steps of [[verify!, gate!, publish!], [{ ...notes!, enabled: false }, gate!, publish!], [gate!, publish!, notes!]]) {
+    expect(workflowProblems({ ...release, steps })).toEqual(missing);
+  }
+});
+
 test('a release never repairs, reviews or asks a human gate, and a model step there only reports', () => {
   expect(workflowProblems({
     ...release, onFailure: 'repair_only',

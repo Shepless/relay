@@ -101,9 +101,14 @@ const MILESTONE_RELEASES = 'SELECT title, (SELECT count(*) FROM releases WHERE m
 /** A milestone's slices in roadmap order, each `kept` when it is past planned or has run. */
 const MILESTONE_SLICES = `SELECT s.id, s.title, (s.state <> 'planned' OR EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id)) AS kept
   FROM slices AS s WHERE s.milestone_id = ? ORDER BY s.position, s.id`;
-/** Slices of other milestones depending on one of milestone `?1`'s: those dependencies go with it, so they change too. */
-const OUTSIDE_DEPENDENTS = `SELECT DISTINCT d.slice_id AS id FROM slices AS s JOIN slice_dependencies AS d ON d.depends_on_id = s.id
-  JOIN slices AS dependent ON dependent.id = d.slice_id WHERE s.milestone_id = ?1 AND dependent.milestone_id <> ?1`;
+/** Advances the revision of each slice a delete is about to take a dependency from (`?1` is the time); run before the delete. */
+const bumpDependents = (ids: string): string =>
+  `UPDATE slices SET revision = revision + 1, updated_at = ?1 WHERE id IN (${ids}) RETURNING id`;
+/** Slices depending on slice `?2`. */
+const BUMP_DEPENDENTS = bumpDependents('SELECT slice_id FROM slice_dependencies WHERE depends_on_id = ?2');
+/** Slices of other milestones depending on one of milestone `?2`'s. */
+const BUMP_OUTSIDE_DEPENDENTS = bumpDependents(`SELECT d.slice_id FROM slices AS s JOIN slice_dependencies AS d ON d.depends_on_id = s.id
+  JOIN slices AS dependent ON dependent.id = d.slice_id WHERE s.milestone_id = ?2 AND dependent.milestone_id <> ?2`);
 /** What keeps milestone `?1` from being archived: its queued or active slices, and its releases not yet shipped (its own, or a train release that pinned its slices). */
 const MILESTONE_IN_FLIGHT = `SELECT title,
   (SELECT count(*) FROM slices WHERE milestone_id = ?1 AND state IN ('queued', 'active')) AS slices,
@@ -194,7 +199,7 @@ export class RoadmapStore {
   removeMilestone(id: string, revision: number): { id: string; title: string }[] {
     return this.conn.transaction(() => {
       const slices = this.removableSlices(id);
-      const dependents = this.conn.prepare(OUTSIDE_DEPENDENTS).all(id) as { id: string }[];
+      const dependents = this.conn.prepare(BUMP_OUTSIDE_DEPENDENTS).all(this.now(), id) as { id: string }[];
       const records = this.conn.prepare(MILESTONE_RECORDS).all(id) as { tableName: string; id: string }[];
       this.conn.prepare('DELETE FROM slices WHERE milestone_id = ?').run(id);
       this.remove('milestones', id, revision);
@@ -231,12 +236,19 @@ export class RoadmapStore {
   }
 
   /**
-   * Removes a slice with its parts; a slice that has run restricts the delete. Slices that depended on it lose that
-   * dependency by cascade, so each is re-announced too.
+   * Removes a planned slice with its parts; a slice that has run restricts the delete. Slices that depended on it lose
+   * that dependency by cascade, so each advances its revision and is re-announced too.
    */
   removeSlice(id: string, revision: number): void {
     this.conn.transaction(() => {
-      const dependents = this.conn.prepare('SELECT slice_id AS id FROM slice_dependencies WHERE depends_on_id = ?').all(id) as { id: string }[];
+      const slice = this.conn.prepare('SELECT title, state, revision FROM slices WHERE id = ?').get(id) as
+        | { title: string; state: string; revision: number }
+        | undefined;
+      // A stale or missing row is left to `remove`, which names the conflict.
+      if (slice?.revision === revision && slice.state !== 'planned') {
+        throw new Error(`Slice "${slice.title}" is ${slice.state}: only a planned slice can be removed`);
+      }
+      const dependents = this.conn.prepare(BUMP_DEPENDENTS).all(this.now(), id) as { id: string }[];
       const { milestoneId } = this.remove('slices', id, revision);
       this.conn.changed('slices', id);
       this.conn.changed('milestones', milestoneId);

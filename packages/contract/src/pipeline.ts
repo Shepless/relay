@@ -259,7 +259,7 @@ type WholeProblemCode =
   | 'delivery_needs_worktree' | 'delivery_needs_merge' | 'merge_not_last' | 'delivery_release_step'
   | 'non_delivery_repair_step' | 'non_delivery_repair_policy'
   | 'thinking_merges_or_publishes' | 'thinking_release_gate'
-  | 'release_review_step' | 'release_human_gate' | 'release_worktree' | 'release_merges' | 'release_publish_count' | 'release_gate_order'
+  | 'release_review_step' | 'release_human_gate' | 'release_worktree' | 'release_merges' | 'release_notes_step' | 'release_publish_count' | 'release_gate_order'
   | 'slug_invalid' | 'title_missing' | 'kind_unknown' | 'on_failure_unknown';
 
 /**
@@ -418,6 +418,11 @@ function releaseProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
   if (steps.some((step) => step.step_type === 'merge')) problems.push(problem('release_merges', 'a release workflow never merges'));
   const publishes = steps.flatMap((step, index) => (step.enabled && step.step_type === 'command' && isAdapter(step, 'release-publish') ? [index] : []));
   const publishAt = publishes[0];
+  // The agent step is what writes the notes and names the version, which the publish cannot do without.
+  const notesAt = steps.findIndex((step) => step.enabled && step.step_type === 'agent');
+  if (notesAt === -1 || (publishAt !== undefined && notesAt > publishAt)) {
+    problems.push(problem('release_notes_step', 'a release workflow needs an enabled release_notes agent step before the publish step'));
+  }
   if (publishes.length !== 1 || publishAt === undefined) return [...problems, problem('release_publish_count', 'a release workflow needs exactly one enabled release-publish command step')];
   const gateAt = steps.findIndex((step) => step.enabled && step.step_type === 'gate' && isAdapter(step, 'release-gate'));
   if (gateAt === -1 || gateAt > publishAt) problems.push(problem('release_gate_order', 'an enabled release-gate step must come before the publish step'));

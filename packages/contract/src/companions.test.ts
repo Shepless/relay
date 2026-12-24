@@ -61,10 +61,13 @@ test('refuses two images that would push the same tag of one repository', () => 
   expect(problemOf([{ ...signer, image: 'acme/app', fixedTag: 'latest' }], 'acme/app')).toContain('which a release image also pushes');
   expect(problemOf([{ ...updater, alsoLatest: true }, { ...signer, id: 'late', image: 'acme/updater', fixedTag: 'latest' }])).toContain('which a release image also pushes');
   expect(problemOf([signer, { ...signer, id: 'twin' }])).toContain('both push acme/native-signer:46.2.3');
+  // A version-shaped fixed tag on a release image's repository is one a release could push.
+  expect(problemOf([{ ...signer, image: 'acme/app' }], 'acme/app')).toContain('acme/app:46.2.3, a version tag the primary image');
+  expect(problemOf([{ ...updater, alsoLatest: false }, { ...signer, image: 'acme/updater', fixedTag: 'v1.2.3' }])).toContain('a version tag updater');
 });
 
 test('allows what does not collide: a fixed tag beside a release image, :latest beside a release image that skips it', () => {
-  expect(problemOf([{ ...signer, image: 'acme/app' }], 'acme/app')).toBeNull();
+  expect(problemOf([{ ...signer, image: 'acme/app', fixedTag: 'stable' }], 'acme/app')).toBeNull();
   expect(problemOf([{ ...updater, alsoLatest: false }, { ...signer, id: 'late', image: 'acme/updater', fixedTag: 'latest' }])).toBeNull();
   expect(problemOf([updater], 'acme/app')).toBeNull();
 });

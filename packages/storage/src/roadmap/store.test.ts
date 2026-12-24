@@ -10,10 +10,10 @@ test('row-level CRUD on the five roadmap tables writes only its own rows and ann
   const clock = () => 7;
 
   // No statement may scan a table. 16 edits: BEGIN and COMMIT round each, one statement per row it writes (a part
-  // edit also advances its slice), one read of the milestone a moving slice leaves, one read of a removed slice's
-  // dependents, and a removed milestone's five: its releases, its slices, their outside dependents, the records its
+  // edit also advances its slice), one read of the milestone a moving slice leaves, a removed slice's read and its
+  // dependents' revision bump, and a removed milestone's five: its releases, its slices, their outside dependents, the records its
   // delete cascades to, and the delete of its slices.
-  await withinBudget(db, { maxQueries: 60 }, (counted) => {
+  await withinBudget(db, { maxQueries: 61 }, (counted) => {
     const store = new RoadmapStore(plainConnection(counted, announced), clock);
     store.addMilestone({ id: 'm11', code: 'M11', title: 'Export', position: 11, goal: 'Write records' });
     expect(store.updateMilestone('m11', 1, { title: 'Exports' })).toBe(2);
@@ -81,6 +81,24 @@ test('a stale-revision edit throws a typed conflict and leaves the newer change,
   // An edit of a row that is gone names no revision.
   store.removeSlice('s002', 1);
   expect(conflict(() => store.updateSlice('s002', 1, { title: 'Back' })).actual).toBeNull();
+});
+
+test('only a planned slice is removed, and each slice that loses a dependency to a removal advances its revision', () => {
+  const db = roadmapDb();
+  const store = new RoadmapStore(plainConnection(db));
+  const revisionOf = (id: string) => (db.prepare('SELECT revision FROM slices WHERE id = ?').get(id) as { revision: number }).revision;
+
+  db.exec("UPDATE slices SET state = 'queued' WHERE id = 's001'");
+  expect(() => store.removeSlice('s001', 1)).toThrow('is queued: only a planned slice can be removed');
+  expect(count(db, 'slices', "id = 's001'")).toBe(1);
+
+  store.addDependency('s003', 1, 's002'); // s002 is in m02, s003 in m03
+  store.removeSlice('s002', 1);
+  expect(revisionOf('s003')).toBe(3);
+
+  store.addDependency('s005', 1, 's004'); // another milestone's slice, removed with its milestone m04
+  store.removeMilestone('m04', 1);
+  expect(revisionOf('s005')).toBe(3);
 });
 
 test('editing one slice of 300 is one indexed statement in its transaction and takes under 10 ms', async () => {

@@ -4,6 +4,7 @@
 // Pure: no Node, no DOM, nothing written.
 import { normalizeImage } from './registry';
 import { array, boolean, object, oneOf, optional, refine, string, type Infer } from './schema';
+import { parseSemver } from './semver';
 
 export const MAX_COMPANION_IMAGES = 16;
 const MAX_WATCH_PATHS = 32;
@@ -140,7 +141,10 @@ const imageOf = (raw: string): string => {
   }
 };
 
-/** Two images may not push the same tag of one repository: release images share `:<version>` (and `:latest`), fixed ones their own tag. */
+/**
+ * Two images may not push the same tag of one repository: release images share `:<version>` (and `:latest`), fixed ones
+ * their own tag, which on a release image's repository may not look like a version a release could push.
+ */
 function collisionProblem(companions: readonly CompanionImage[], primaryImage: string | undefined): string | null {
   const primary = primaryImage === undefined ? undefined : imageOf(primaryImage);
   const releases = new Map<string, { id: string; latest: boolean }>();
@@ -156,7 +160,10 @@ function collisionProblem(companions: readonly CompanionImage[], primaryImage: s
     const key = `${imageOf(companion.image)}:${companion.fixedTag}`;
     if (fixed.has(key)) return `two companions would both push ${key}`;
     fixed.add(key);
-    if (companion.fixedTag === 'latest' && releases.get(imageOf(companion.image))?.latest === true) return `${companion.id} would push ${key}, which a release image also pushes`;
+    const release = releases.get(imageOf(companion.image));
+    if (release === undefined) continue;
+    if (companion.fixedTag === 'latest' && release.latest) return `${companion.id} would push ${key}, which a release image also pushes`;
+    if (parseSemver(companion.fixedTag ?? '') !== null) return `${companion.id} would push ${key}, a version tag ${release.id} could also push`;
   }
   return null;
 }

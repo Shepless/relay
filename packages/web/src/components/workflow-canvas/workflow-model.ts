@@ -360,6 +360,17 @@ function releaseGateFix(workflow: WorkflowDefinition): QuickFix {
   return { label: '+ Add Release gate step', edit: { type: 'add', id: 'release_gate', at: Math.max(0, publishAt) } };
 }
 
+/** What puts an enabled notes (agent) step before Publish: the workflow's own enabled or moved there, else a new one first. */
+function releaseNotesFix(workflow: WorkflowDefinition): QuickFix {
+  const publish = workflow.steps.find((step) => step.enabled && isPublish(step));
+  const notes = workflow.steps.find((step) => step.step_type === 'agent');
+  if (notes === undefined) return { label: `+ Add ${addTitle('agent')}`, edit: { type: 'add', id: 'agent', at: 0 } };
+  if (publish !== undefined && workflow.steps.indexOf(notes) > workflow.steps.indexOf(publish)) {
+    return { label: `Move ${stepTitle(notes.step_name)} before Publish`, edit: { type: 'enable-before', step: notes.step_name, before: publish.step_name } };
+  }
+  return { label: `Enable ${stepTitle(notes.step_name)}`, edit: { type: 'enable', step: notes.step_name } };
+}
+
 const ofType = (type: WorkflowStep['step_type']) => (step: WorkflowStep) => step.step_type === type;
 const isOwnerGate = (step: WorkflowStep): boolean => step.step_type === 'gate' && step.adapter === 'owner-gate';
 const PAUSE_FIX: QuickFix = { label: 'Pause for owner instead', edit: { type: 'on-failure', onFailure: 'pause_owner' } };
@@ -428,6 +439,7 @@ const WHOLE_NOTICES: { readonly [C in FixedWholeCode]: (workflow: WorkflowDefini
   thinking_release_gate: (workflow) => ({ text: 'Thinking workflows can’t use a Release gate.', fixes: removeFixes(workflow, isReleaseGate) }),
   release_review_step: (workflow) => ({ text: 'Release workflows can’t run a Review step.', fixes: removeFixes(workflow, ofType('review')) }),
   release_human_gate: (workflow) => ({ text: 'Release workflows use a Release gate, not a Human gate.', fixes: removeFixes(workflow, isOwnerGate) }),
+  release_notes_step: (workflow) => ({ text: 'An enabled release notes step must come before Publish.', fixes: [releaseNotesFix(workflow)] }),
   release_publish_count: (workflow) => {
     const published = workflow.steps.some((step) => step.enabled && isPublish(step));
     return { text: 'Release workflows need exactly one enabled Publish step.', fixes: published ? [] : [enableOrAdd(workflow, isPublish, 'publish', workflow.steps.length)] };

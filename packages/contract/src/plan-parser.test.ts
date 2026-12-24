@@ -58,7 +58,16 @@ test('validatePlan rejects each departure from the canonical structure', () => {
     expect.stringContaining('## Acceptance'),
   ]);
   // Items without `(proof: ... | id: ...)` are not checks.
-  expect(errorsOf(VALID.replace(/ \(proof: [^)]*\)/g, ''))).toEqual([expect.stringContaining('- [ ] <check> (proof: <how shown> | id: <id>)')]);
+  expect(errorsOf(VALID.replace(/ \(proof: [^)]*\)/g, ''))).toEqual([expect.stringContaining('at least one'), expect.stringContaining('fix: "- [ ] Proofs are read"')]);
+  // A malformed checkbox is reported even beside a good one, not dropped.
+  for (const line of [
+    '- [ ] No proof', '- [ ] Blank id (proof: tests | id:   )', '- [ ] Blank proof (proof:   | id: blank)', '- [ ] (proof: tests | id: bare)',
+    '-[ ] No space (proof: tests | id: tight)', '  - [ ] Indented (proof: tests | id:  )',
+  ]) {
+    expect(errorsOf(VALID.replace('## Tasks', `${line}\n## Tasks`)), line).toContainEqual(expect.stringContaining(JSON.stringify(line.trim())));
+  }
+  // Trailing spaces and an indented detail checkbox are fine.
+  expect(validatePlan(VALID.replace('id: proofs)', 'id: proofs)  \n  - [ ] detail'))).toMatchObject({ ok: true, checks: 2 });
   // Missing or empty `Simpler because:`.
   expect(errorsOf(VALID.replace('Simpler because: reuses the one plan parser.', 'It reuses the parser.'))).toEqual([expect.stringContaining('Simpler because:')]);
   expect(errorsOf(VALID.replace('Simpler because: reuses the one plan parser.', 'Simpler because:'))).toEqual([expect.stringContaining('Simpler because:')]);

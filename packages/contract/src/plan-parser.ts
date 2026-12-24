@@ -41,6 +41,8 @@ const ITEM = /^[ \t]*- \[[ xX]\] (.+)$/gm;
 /** A top-level list line; indented sub-bullets under a checkbox are detail, not items. */
 const LIST_LINE = /^(?:[-*+]|\d+[.)])[ \t]+\S/;
 const CHECKBOX_LINE = /^- \[[ xX]\] /;
+/** A top-level line written as a checkbox, well formed or not: `-[ ] x` and `[ ] x` included. */
+const CHECKBOX_ATTEMPT = /^(?:[-*+][ \t]*)?\[[ xX]?\]/;
 
 /** Each `- [ ]` / `- [x]` list item's text in `body`, in order. */
 const itemsOf = (body: string): string[] => Array.from(body.matchAll(ITEM), (match) => match[1] ?? '');
@@ -93,11 +95,25 @@ function readSections(preamble: string, sections: readonly { readonly heading: s
   return { outcome: text, outcomeLine: oneLine(text), checks, checkItems, hasOutcomeSection: outcome !== null, tasks, extraSections };
 }
 
-/** Adds an acceptance item to `checkItems` when it carries `(proof: ... | id: ...)`; an item without one is not a check. */
-function addCheck(checkItems: CheckItem[], item: string): void {
-  const [, text, proof, id] = CHECK.exec(item) ?? [];
-  if (text !== undefined && proof !== undefined && id !== undefined) checkItems.push({ id: id.trim(), text, proof: proof.trim() });
+/** An acceptance item as a check, or null without a non-blank text and `(proof: ... | id: ...)`. */
+function checkOf(item: string): CheckItem | null {
+  const [, text = '', proof = '', id = ''] = CHECK.exec(item.trimEnd()) ?? [];
+  return text && proof.trim() && id.trim() ? { id: id.trim(), text, proof: proof.trim() } : null;
 }
+
+/** Adds an acceptance item to `checkItems` when it is a check; `validatePlan` reports the ones that are not. */
+function addCheck(checkItems: CheckItem[], item: string): void {
+  const check = checkOf(item);
+  if (check) checkItems.push(check);
+}
+
+/** Lines of an acceptance section meant as a check that would not be read as one; indented detail counts only if it claims a proof. */
+const malformedChecks = (body: string): string[] =>
+  body.split('\n').filter((line) => {
+    const claimed = CHECKBOX_ATTEMPT.test(line) || (/^[ \t]+- \[[ xX]\] /.test(line) && line.includes('(proof:'));
+    const item = /^[ \t]*- \[[ xX]\] (.+)$/.exec(line)?.[1];
+    return claimed && (item === undefined || checkOf(item) === null);
+  });
 
 /** Whether `plan` has the canonical structure: a non-empty `## Outcome`, at least one proved `## Acceptance` check, unique check ids and a `Simpler because:` line. */
 export function validatePlan(plan: string): PlanValidation {
@@ -113,6 +129,10 @@ export function validatePlan(plan: string): PlanValidation {
     if (sections.some((section) => section.heading.toLowerCase() === heading.toLowerCase() && hasNonCheckboxList(section.body))) {
       errors.push(`Items under "## ${heading}" must use "- [ ] " / "- [x] " checkboxes (not plain bullets or numbered lists).`);
     }
+  }
+  const malformed = sections.filter((section) => section.heading.toLowerCase() === 'acceptance').flatMap((section) => malformedChecks(section.body));
+  if (malformed.length > 0) {
+    errors.push(`Every "## Acceptance" checkbox must read \`- [ ] <check> (proof: <how shown> | id: <id>)\`; fix: ${malformed.map((line) => JSON.stringify(line.trim())).join(', ')}.`);
   }
   const duplicates = read.checkItems.length === read.checks.size ? [] : repeatedIds(read.checkItems);
   if (duplicates.length > 0) errors.push(`Check ids must be unique; repeated: ${duplicates.join(', ')}.`);
