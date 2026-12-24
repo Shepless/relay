@@ -17,16 +17,24 @@ import { SliceDetailPane } from './SliceSlideOver';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
+import { Parallelism, shownWaves, WaveCue, WaveGroups } from './WorkWaves';
 import { sliceDetailOf, type Entry, type Milestone, type Plan, type PlanIndex } from './work-index';
 
 /**
  * The Roadmap: on a desktop a `MasterDetail` with the live milestones in its rail and the chosen one's slices as
- * flat `StatusRow`s, or as a dependency graph, or the archived milestones with Unarchive; on a phone, the
+ * flat `StatusRow`s, grouped by wave, or as a dependency graph, or the archived milestones with Unarchive; on a phone, the
  * milestone list that drills into a `DrillPage` (`PhoneRoadmap`). A row opens its slice; its hover action builds,
  * stops or retries it in place. The owner's filters narrow the rows.
  */
 
-const MODES = [{ value: 'list', label: 'List' }, { value: 'graph', label: 'Graph' }];
+type Mode = 'list' | 'waves' | 'graph';
+const MODES: readonly { readonly value: Mode; readonly label: string }[] = [{ value: 'list', label: 'List' }, { value: 'waves', label: 'Waves' }, { value: 'graph', label: 'Graph' }];
+
+/** The layouts the milestone offers (Waves only while it has waves to show) and the one drawn: the pick, else List. */
+function layoutsOf(milestone: Milestone, picked: Mode) {
+  const modes = MODES.filter((each) => each.value !== 'waves' || shownWaves(milestone) !== null);
+  return { modes, shownMode: modes.some((each) => each.value === picked) ? picked : 'list' };
+}
 
 /** The milestone shown before the owner picks one: the first active, else the first not shipped, else the first. */
 const firstShown = (plan: Pick<Plan, 'milestones'>): Milestone | undefined =>
@@ -147,7 +155,7 @@ const milestoneLabel = (milestone: Milestone) => {
 
 /** The rail of live milestones beside the chosen one's header (its progress, layout, Build ready and `⋯`) and rows or graph, or the inline drilled slice. */
 function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onCloseSlice, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, types, archived, changes, railHeader, empty, milestone, onChoose, onArchive }: DesktopProps) {
-  const [mode, setMode] = useState<'list' | 'graph'>('list');
+  const [mode, setMode] = useState<Mode>('list');
   const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
   const choose = (milestoneId: MilestoneId) => {
     onChoose(milestoneId);
@@ -170,6 +178,7 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onClose
               </Row>
               <Row gap={2}>
                 <MilestoneProgress milestone={each} />
+                <WaveCue milestone={each} />
               </Row>
             </span>
           </RailItem>
@@ -183,6 +192,7 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onClose
   const entries = matchingEntries(milestone, index, filter);
   const status = MILESTONE_STATUS_TONE[milestone.status];
   const code = shownMilestoneCode(milestone);
+  const { modes, shownMode } = layoutsOf(milestone, mode);
   const header = (
     <>
       <Row gap={2} wrap>
@@ -191,14 +201,18 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onClose
         <WorkStatus {...status} />
         <Spacer />
         <ButtonGroup>
-          <SegmentedControl aria-label="Roadmap layout" items={MODES} value={mode} onValueChange={(next) => setMode(next as 'list' | 'graph')} />
+          <SegmentedControl aria-label="Roadmap layout" items={modes} value={shownMode} onValueChange={(next) => setMode(next as Mode)} />
           <BuildReady key={milestone.milestoneId} projectId={projectId} count={plannedIn(milestone, index)} milestoneId={milestone.milestoneId} />
           <MilestoneMenu milestone={milestone} onArchive={onArchive} />
         </ButtonGroup>
       </Row>
       {milestone.purpose !== '' && <Text variant="small" muted as="p" title={milestone.purpose} className="line-clamp-2">{milestone.purpose}</Text>}
       <Row gap={3} wrap>
-        <MilestoneProgress milestone={milestone} />
+        <span className="flex">
+          <MilestoneProgress milestone={milestone} />
+        </span>
+        <Parallelism projectId={projectId} milestone={milestone} />
+        <Spacer />
         <MilestoneBranch key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
         {highlighting && <Button size="sm" variant="ghost" onClick={onClearHighlight}>Clear highlight</Button>}
       </Row>
@@ -206,7 +220,7 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onClose
     </>
   );
   const listBar = <SliceFilters index={index} milestone={milestone} phone={false} types={types} shownCount={entries.length} filter={filter} onChange={onFilter} />;
-  const content = mode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows entries={entries} projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />;
+  const content = shownMode === 'graph' ? <RoadmapGraph milestone={milestone} onOpen={onOpen} /> : <SliceRows byWave={shownMode === 'waves'} entries={entries} projectId={projectId} milestone={milestone} index={index} opened={opened} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />;
   // one stable MasterDetail: drilling only swaps its right pane (keyed by slice), so the rail and its scroll stay mounted
   const drill = opened === null ? undefined : (
     <SliceDetailPane projectId={projectId} sliceId={opened} {...sliceDetailOf(index, opened)} backLabel={milestoneLabel(milestone)} onClose={onCloseSlice} onOpenSlice={onOpen} />
@@ -224,15 +238,14 @@ interface RowsProps {
   readonly highlighted: ReadonlySet<SliceId>;
   readonly filter: WorkFilter;
   readonly onFilter: (filter: WorkFilter) => void;
+  readonly byWave: boolean;
 }
 
 /** The milestone's slices that match the filters; when none does, why, with a way to clear them. */
-function SliceRows({ entries, projectId, milestone, index, opened, onOpen, highlighted, filter, onFilter }: RowsProps) {
+function SliceRows({ entries, projectId, milestone, index, opened, onOpen, highlighted, filter, onFilter, byWave }: RowsProps) {
   if (milestone.slices.length === 0) return <EmptyState size="panel" icon="square-kanban" description="This milestone has no slices yet. Slices appear once the Lead has planned it." />;
   if (entries.length === 0) return <EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} />;
-  return (
-    <WorkRows label={`${milestoneLabel(milestone)} slices`}>
-      {entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="inline" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}
-    </WorkRows>
-  );
+  const row = (entry: Entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="inline" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />;
+  if (byWave) return <WaveGroups key={milestone.milestoneId} milestone={milestone} entries={entries} index={index}>{row}</WaveGroups>;
+  return <WorkRows label={`${milestoneLabel(milestone)} slices`}>{entries.map(row)}</WorkRows>;
 }

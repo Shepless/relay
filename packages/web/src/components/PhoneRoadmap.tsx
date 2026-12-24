@@ -1,15 +1,18 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import { useState } from 'react';
 import { ArchivedMilestones, MilestoneAttachments, MilestoneMenu, MilestoneProgress, shownMilestoneCode, type ArchivedPlan } from './MilestoneParts';
 import { Button } from './relay/Button';
 import { Text } from './relay/Layout';
 import { DrillPage, MobileBody, MobileFooter } from './relay/Mobile';
 import { EmptyState, FlatList, FlatListRow, StatusRow } from './relay/Panel';
+import { SegmentedControl } from './relay/SegmentedControl';
 import { MILESTONE_STATUS_TONE } from './relay/Status';
 import { MilestoneBranch } from './MilestoneBranch';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { BuildReady, plannedIn } from './BuildReady';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
-import type { Milestone, PlanIndex } from './work-index';
+import type { Entry, Milestone, PlanIndex } from './work-index';
+import { Parallelism, shownWaves, WaveCue, WaveGroups } from './WorkWaves';
 
 /**
  * The phone Roadmap: one panel listing the milestones (or the archived ones), each opening as a `DrillPage` of its
@@ -70,7 +73,7 @@ function MilestoneRows({ milestones, onDrill }: { readonly milestones: readonly 
               code={code}
               title={each.title}
               badge={tone.word}
-              meta={<span className="inline-flex items-center gap-2 [&_[role=progressbar]]:h-[3px] [&_[role=progressbar]]:w-20 [&_[role=progressbar]]:shrink-0"><MilestoneProgress milestone={each} thin /></span>}
+              meta={<span className="inline-flex items-center gap-2 [&_[role=progressbar]]:h-[3px] [&_[role=progressbar]]:w-20 [&_[role=progressbar]]:shrink-0"><MilestoneProgress milestone={each} thin /><WaveCue milestone={each} /></span>}
               onClick={() => onDrill(each.milestoneId)}
             />
           </FlatListRow>
@@ -91,6 +94,9 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
   const code = shownMilestoneCode(milestone);
   const entries = matchingEntries(milestone, index, filter);
   const ready = plannedIn(milestone, index);
+  const [mode, setMode] = useState<'list' | 'waves'>('list');
+  const hasWaves = shownWaves(milestone) !== null;
+  const row = (entry: Entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />;
   return (
     <DrillPage
       title={code ?? 'Milestone'}
@@ -104,16 +110,23 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       <div className="flex min-w-0 flex-col gap-3 px-4 pt-3">
         <h2 className="title m-0 wrap-anywhere">{milestone.title}</h2>
         {milestone.purpose !== '' && <Text variant="small" muted as="p" title={milestone.purpose} className="line-clamp-2">{milestone.purpose}</Text>}
-        <MilestoneProgress milestone={milestone} />
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-2">
+          <span className="flex">
+            <MilestoneProgress milestone={milestone} />
+          </span>
+          <Parallelism projectId={projectId} milestone={milestone} />
+        </div>
         <MilestoneBranch key={`branch-${milestone.milestoneId}`} projectId={projectId} milestone={milestone} touch />
         <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} />
         <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+          {hasWaves && <SegmentedControl aria-label="Roadmap layout" size="touch" items={[{ value: 'list', label: 'List' }, { value: 'waves', label: 'Waves' }]} value={mode} onValueChange={(next) => setMode(next as 'list' | 'waves')} />}
           <SliceFilters index={index} milestone={milestone} phone filter={filter} onChange={onFilter} types={types} shownCount={entries.length} />
         </div>
       </div>
       {milestone.slices.length === 0 ? <div className="px-4 pb-4"><EmptyState size="panel" icon="square-kanban" title="No slices yet" description="Slices appear here once the Lead has planned this milestone." /></div>
         : entries.length === 0 ? <div className="px-4 pb-4"><EmptyState size="panel" description="No slices here match your filters." action={<Button size="sm" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>} /></div>
-        : <WorkRows label={`${code ?? milestone.title} slices`}>{entries.map((entry) => <SliceRow key={entry.slice.sliceId} projectId={projectId} entry={entry} index={index} layout="stacked" opened={opened} highlighted={highlighted.has(entry.slice.sliceId)} onOpen={onOpen} />)}</WorkRows>}
+        : hasWaves && mode === 'waves' ? <WaveGroups key={milestone.milestoneId} milestone={milestone} entries={entries} index={index}>{row}</WaveGroups>
+        : <WorkRows label={`${code ?? milestone.title} slices`}>{entries.map(row)}</WorkRows>}
     </DrillPage>
   );
 }

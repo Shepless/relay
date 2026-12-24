@@ -83,3 +83,56 @@ test('the phone page shows the purpose', async () => {
   await show(milestone({ purpose: 'Calmer header' }), true);
   expect(text(document.querySelector('p[title="Calmer header"]'))).toBe('Calmer header');
 });
+
+/** A slice that waits on the given earlier ones (by position, from 1). */
+const slice = (at: number, ...deps: number[]): Slice => ({
+  sliceId: `00000000-0000-4000-8000-0000000002${String(at).padStart(2, '0')}`, title: `Slice ${at}`, lifecycle: 'planned', hold: null, currentStep: null, workflowSlug: 'feature',
+  deps: deps.map((dep) => `00000000-0000-4000-8000-0000000002${String(dep).padStart(2, '0')}`),
+}) as unknown as Slice;
+const diamond = [slice(1), slice(2, 1), slice(3, 1), slice(4, 2, 3)];
+const serial = [slice(1), slice(2, 1), slice(3, 2), slice(4, 3)];
+const button = (name: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === name);
+const press = (name: string) => act(async () => (button(name) as HTMLElement).click());
+const headings = () => Array.from(document.querySelectorAll('section > h2')).map(text);
+
+test('a healthy milestone states its waves in the list and header, with no warning or Ask Lead', async () => {
+  await show(milestone({}, diamond), false);
+  expect(text(document.body)).toContain('3 waves · up to 2 in parallel');
+  expect(text(document.body)).not.toContain('Serial');
+  expect(button('Ask Lead to parallelize')).toBeUndefined();
+});
+
+test.each([['shipped', { status: 'shipped' as const }, diamond], ['one-slice', {}, [slice(1)]]])('a %s milestone gets no wave cue and no Waves layout', async (_name, over, slices) => {
+  await show(milestone(over, slices), false);
+  expect(text(document.body)).not.toMatch(/\d waves?\b|Serial/);
+  expect(button('Waves')).toBeUndefined();
+  expect(button('List')).toBeDefined();
+});
+
+test.each([['desktop', false], ['390px phone', true]])('a serial chain on a %s warns and asks Lead, reporting a failure and then the way to its chat', async (_name, phone) => {
+  const reply = await show(milestone({}, serial), phone);
+  expect(text(document.body)).toContain('4 waves · Serial');
+  await press('Ask Lead to parallelize');
+  await reply.fail('chat.open', 'Lead is unavailable');
+  expect(text(document.querySelector('[role="alert"]'))).toBe('Lead is unavailable');
+  await press('Ask Lead to parallelize');
+  await reply.answer('chat.open', { sessionId: '00000000-0000-4000-8000-000000000300' });
+  await reply.answer('chat.send', { ok: true });
+  expect(reply.calls('chat.send')).toEqual([expect.objectContaining({ kind: 'message', text: expect.stringContaining('serial chain') })]);
+  expect(text(document.querySelector('[role="status"]'))).toBe('Sent to Lead · Open Lead chat');
+  expect(document.querySelector('[role="status"] a')?.getAttribute('href')).toContain('lead');
+  expect(button('Ask Lead to parallelize')).toBeUndefined();
+});
+
+test.each([['desktop', false], ['390px phone', true]])('on a %s List is the default and Waves groups by wave, folding one-slice waves, each group collapsible', async (_name, phone) => {
+  await show(milestone({}, [slice(1), slice(2, 1), slice(3, 1), slice(4, 2, 3), slice(5, 4)]), phone);
+  expect(headings()).toEqual([]);
+  await press('Waves');
+  expect(headings()).toEqual(['Wave 11Ready', 'Wave 22', 'Waves 3–4One slice each']);
+  const toggle = document.querySelector('section[aria-label="Wave 2"] button[aria-expanded]') as HTMLElement;
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  act(() => toggle.click());
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(text(document.body)).not.toContain('Slice 2');
+  expect(text(document.body)).toContain('Slice 5');
+});
