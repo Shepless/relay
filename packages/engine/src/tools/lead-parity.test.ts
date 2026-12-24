@@ -160,6 +160,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
 const FIELD_GAPS: Readonly<Record<string, string>> = {
   'pipeline.retry#target=land': 'Retrying a run\'s landing on main.',
   'pipeline.retry#target=land.runId': 'Retrying a run\'s landing on main.',
+  'release.landMilestone#async': 'The window may start a landing without waiting on it: release land_milestone waits and answers how it ended.',
   'release.decide#note': 'milestone release\'s go card carries no note for the release.',
   'global.subscriptions.registry#refresh': 'ai_tools reads the cached presets and registry; the window can refetch them.',
   'chat.list#includeDone': 'chat list leaves out chats marked done.',

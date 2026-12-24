@@ -867,6 +867,10 @@ test('releases are listed and viewed live, deployment targets bind through integ
   expect(RPC_CATALOG['release.cut'].input.parse({ title: 'Train' })).toEqual({ title: 'Train' });
   expect(RPC_CATALOG['release.editNotes'].input.safeParse({ releaseId: 'rel-1' })).toMatchObject({ ok: false, issues: [{ path: '$.notes' }] });
   expect(RPC_CATALOG['release.landMilestone'].input.safeParse({ milestoneId: MILESTONE, mode: 'squash' })).toMatchObject({ ok: false, issues: [{ path: '$.mode' }] });
+  const land = RPC_CATALOG['release.landMilestone'];
+  expect(land.input.parse({ milestoneId: MILESTONE, async: true })).toEqual({ milestoneId: MILESTONE, async: true });
+  const landed = { mode: 'direct', prUrl: null, prNumber: null };
+  for (const output of [landed, { ...landed, started: true }, { ...landed, alreadyMerged: true }]) expect(land.output.parse(output)).toEqual(output);
   expect(validateToolArgs('release', { action: 'edit_notes', releaseId: 'rel-1', notes: 'Fixes' })).toBeNull();
   expect(validateToolArgs('release', { action: 'edit_notes', releaseId: 'rel-1' })).not.toBeNull();
   for (const publishPhase of ['build', 'git', 'push', null]) {

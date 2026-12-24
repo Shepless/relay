@@ -92,6 +92,15 @@ test('the releases view leaves loading for an empty page and replaces stale data
   expect(document.querySelector('[data-release]')).toBeNull();
 });
 
+test('open pull requests are read when slices or milestone branches go through them, and not otherwise', async () => {
+  for (const [settings, reads] of [[{ pullRequests: true }, 1], [{ deliveryMode: 'milestone_branch', milestoneMergeMode: 'pull_request' }, 1], [{ milestoneMergeMode: 'direct' }, 0]] as const) {
+    const screen = render();
+    await screen.answer('release.settings', { settings });
+    expect(screen.calls('release.pullRequests'), JSON.stringify(settings)).toHaveLength(reads);
+    unmountPages();
+  }
+});
+
 test('the gate goes, holds back with a note, or dismisses from the menu, and a failed release retries', async () => {
   const screen = render();
   await screen.show('releases', { releases: [release(), SHIPPED] });

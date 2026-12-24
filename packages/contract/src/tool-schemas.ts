@@ -65,6 +65,7 @@ const int = (description: string, minimum?: number, maximum?: number): JsonSchem
 const windowDays: JsonSchema = { type: 'integer', enum: ARCHITECTURE_WINDOW_DAYS, description: 'Time window in days: 7, 30 (default), or 90.' };
 const num = (description: string): JsonSchema => ({ type: 'number', description });
 const bool = (description: string): JsonSchema => ({ type: 'boolean', description });
+const usageDays: JsonSchema = { type: 'integer', enum: [7, 30, 90], description: 'With usage: how many UTC days of token and cache burn to total, 7, 30 or 90 (default 30).' };
 const choice = (values: readonly string[], description: string): JsonSchema => ({ type: 'string', enum: values, description });
 const list = (items: JsonSchema, description: string, maxItems?: number): JsonSchema => ({ type: 'array', items, description, ...(maxItems === undefined ? {} : { maxItems }) });
 const texts = (description: string): JsonSchema => list({ type: 'string' }, description);
@@ -740,7 +741,7 @@ export const TOOL_SCHEMAS = {
     + 'from, and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores, test slots and max parallel slices) and host-wide token usage, only when asked.', {}, {
     include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings', 'usage'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
     includeBriefs: bool('Keep each workflow step\'s full brief (default: left out).'),
-    usageDays: int('With usage: how many UTC days of token and cache burn to total, 7, 30 or 90 (default 30).', 7, 90),
+    usageDays,
   }),
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),

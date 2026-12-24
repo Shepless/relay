@@ -106,8 +106,8 @@ export const RELEASE_PROCEDURES = {
   'release.setVersion': procedure(object({ releaseId: name, version: name }), done),
   /** Lands a milestone's own branch on the target branch (directly, or as one combined pull request); `mode` defaults to the project's setting. */
   'release.landMilestone': procedure(
-    object({ milestoneId, mode: optional(milestoneMergeMode) }),
-    object({ mode: milestoneMergeMode, prUrl: nullable(name), prNumber: nullable(count) }),
+    object({ milestoneId, mode: optional(milestoneMergeMode), async: optional(boolean()) }),
+    object({ mode: milestoneMergeMode, prUrl: nullable(name), prNumber: nullable(count), started: optional(boolean()), alreadyMerged: optional(boolean()) }),
   ),
   /** The prepared and shipped releases, newest first; `releaseId` is not a UUID, as migrated v2 ids are like `rel-1`. */
   'release.list': procedure(
