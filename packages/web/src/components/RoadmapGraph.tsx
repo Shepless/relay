@@ -1,4 +1,4 @@
-import { isDone, isInFlight, needsOwner, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { computeSliceWaves, isDone, isInFlight, needsOwner, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { Handle, Position, ReactFlow, type Edge, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import { createContext, useContext, useMemo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react';
@@ -8,7 +8,7 @@ import { EmptyState } from './relay/Panel';
 import { SliceWorkType, statusOf } from './work-index';
 
 /**
- * A milestone's slices as a read-only dependency graph on `@xyflow/react`: laid out by dependency depth (left→right,
+ * A milestone's slices as a read-only dependency graph on `@xyflow/react`: laid out by dependency wave (left→right,
  * top→bottom on a phone), an edge solid once its dependency is met and dashed while it waits. Clicking a node, or
  * Enter/Space on it, opens that slice; nothing is edited here.
  */
@@ -27,29 +27,6 @@ const GAP_ACROSS = 56;
 const GAP_ALONG = 14;
 const PHONE = '(max-width: 639px)';
 
-/**
- * Each slice's column: the longest chain of its dependencies inside the milestone. A dependency outside it does not
- * place the slice; a cycle (never valid, but never trusted) is cut where it is met again.
- */
-function depthsOf(slices: readonly PlanSlice[]): Map<SliceId, number> {
-  const byId = new Map(slices.map((slice) => [slice.sliceId, slice]));
-  const depth = new Map<SliceId, number>();
-  const visiting = new Set<SliceId>();
-  const visit = (id: SliceId): number => {
-    const known = depth.get(id);
-    if (known !== undefined) return known;
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    const deps = (byId.get(id)?.deps ?? []).filter((dep) => byId.has(dep));
-    const own = deps.length === 0 ? 0 : Math.max(...deps.map(visit)) + 1;
-    visiting.delete(id);
-    depth.set(id, own);
-    return own;
-  };
-  slices.forEach((slice) => visit(slice.sliceId));
-  return depth;
-}
-
 interface SliceNodeData extends Record<string, unknown> {
   readonly slice: PlanSlice;
   readonly status: SliceStatus;
@@ -63,14 +40,17 @@ const handlesFor = (vertical: boolean): NodeHandle[] =>
     ? [{ id: 'in', type: 'target', position: Position.Top, x: NODE_W / 2, y: 0 }, { id: 'out', type: 'source', position: Position.Bottom, x: NODE_W / 2, y: NODE_H }]
     : [{ id: 'in', type: 'target', position: Position.Left, x: 0, y: NODE_H / 2 }, { id: 'out', type: 'source', position: Position.Right, x: NODE_W, y: NODE_H / 2 }];
 
-/** The milestone as nodes and edges: columns by depth, roadmap order within a column. */
+/**
+ * The milestone as nodes and edges: columns by wave, roadmap order within a column. A slice a cycle leaves without a
+ * wave (never valid, but never trusted) sits in the first column.
+ */
 function layout(milestone: PlanMilestone, vertical: boolean): { nodes: SliceNode[]; edges: Edge[] } {
-  const depths = depthsOf(milestone.slices);
+  const { wavesById } = computeSliceWaves(milestone.slices.map((slice) => ({ id: slice.sliceId, deps: slice.deps })));
   const filled = new Map<number, number>();
   const rows = milestone.slices.map((slice) => ({ slice, status: statusOf(slice) }));
   const statuses = new Map(rows.map(({ slice, status }) => [slice.sliceId, status]));
   const nodes = rows.map(({ slice, status }): SliceNode => {
-    const across = depths.get(slice.sliceId) ?? 0;
+    const across = (wavesById.get(slice.sliceId) ?? 1) - 1;
     const along = filled.get(across) ?? 0;
     filled.set(across, along + 1);
     const position = vertical

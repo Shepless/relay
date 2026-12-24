@@ -2,6 +2,7 @@ export * from './ids';
 export * from './lifecycle';
 export { isValidCron, matchesCron, nextCronRun, parseCron, type CronSchedule } from './cron';
 export * from './slice-status';
+export { computeSliceWaves } from './slice-waves';
 export { compareSemver, formatSemver, isNewerVersion, parseSemver, type Semver } from './semver';
 export { normalizeImage, normalizeRegistry } from './registry';
 export {
