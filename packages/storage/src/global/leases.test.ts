@@ -39,6 +39,11 @@ test('leases cap a scope, renew only while live, free on release, and lapse when
   });
 
   expect(db.prepare("SELECT holder FROM concurrency_leases WHERE scope = 'agents' ORDER BY holder").all()).toEqual([{ holder: 'e' }]);
-  storeAt(db, clock).leases.purgeAll();
+  storeAt(db, clock).leases.acquire({ scope: 'tests', holder: 'f', projectId: 'p1', capacity: 1, ttlMs: 100 });
+  const rows = db.prepare('SELECT id FROM concurrency_leases ORDER BY id').all() as { id: number }[];
+  expect(rows).toHaveLength(2);
+  const announced: (readonly [string, string | number])[] = [];
+  storeAt(db, clock, announced).leases.purgeAll();
   expect(db.prepare('SELECT count(*) AS n FROM concurrency_leases').get()).toEqual({ n: 0 });
+  expect(announced.toSorted(([, a], [, b]) => Number(a) - Number(b))).toEqual(rows.map(({ id }) => ['concurrency_leases', id]));
 });

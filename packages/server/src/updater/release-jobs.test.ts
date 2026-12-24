@@ -205,7 +205,7 @@ describe('build', () => {
     }
   });
 
-  test('a second start of the same job attaches to it instead of building again', async () => {
+  test('a second start of a running build attaches to it instead of building again', async () => {
     const { releases, spawn } = jobs();
     const first = await releases.start('p-a', REQUEST);
     await spawned(spawn);
@@ -216,9 +216,6 @@ describe('build', () => {
 
     spawn.processes[0]?.exit(0);
     await ended(releases, 'p-a', first.job.id);
-    // a finished success is answered, not redone
-    expect(await releases.start('p-a', REQUEST)).toMatchObject({ status: 200, job: { state: 'succeeded' } });
-    expect(spawn.processes).toHaveLength(1);
   });
 
   test('a failed build is reported and runs again when started again', async () => {
@@ -430,6 +427,46 @@ describe('push', () => {
     const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
     await ended(releases, 'p-a', job.id);
     expect(spawn.processes).toEqual([]);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('relay/app:latest is not the image') });
+  });
+
+  test('building again after a shared tag moved re-points it without a rebuild, so the retried push succeeds; a succeeded push is not redone', async () => {
+    const labels: Record<string, Record<string, string>> = {};
+    const spawn = scriptedSpawn((args) => {
+      if (args[0] === 'build') Object.assign(labels, built);
+      return { code: 0, output: '' };
+    });
+    const base = docker({ labels });
+    const tagging: typeof base.run = (cmd, args, ms) => {
+      const [command, from = '', to = ''] = args;
+      if (command === 'tag') labels[to] = labels[from] ?? {};
+      return base.run(cmd, args, ms);
+    };
+    const { releases } = jobs(checkout(), tagging, spawn);
+    const run = async (phase: 'build' | 'push') => {
+      const { job } = await releases.start('p-a', { ...REQUEST, phase });
+      await ended(releases, 'p-a', job.id);
+      return releases.get('p-a', job.id);
+    };
+    expect(await run('build')).toMatchObject({ state: 'succeeded', skipped: false });
+    labels['localhost:5000/relay/app:latest'] = { ...release, 'relay.release.key': 'release-1.5.0' };
+    expect(await run('push')).toMatchObject({ state: 'failed' });
+
+    expect(await run('build')).toMatchObject({ state: 'succeeded', skipped: true });
+    expect(await run('push')).toMatchObject({ state: 'succeeded' });
+    expect(await releases.start('p-a', { ...REQUEST, phase: 'push' })).toMatchObject({ status: 200, job: { state: 'succeeded' } });
+    expect(spawn.processes.map((p) => p.line.split(' ').slice(0, 2).join(' '))).toEqual(['docker build', 'docker push', 'docker push']);
+  });
+
+  test('a shared tag moved while an earlier tag uploads is not pushed', async () => {
+    const labels: Record<string, Record<string, string>> = { ...built };
+    const { releases, spawn } = jobs(checkout(), docker({ labels }).run);
+    const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await spawned(spawn);
+    labels['localhost:5000/relay/app:latest'] = { ...release, 'relay.release.key': 'release-1.5.0' };
+    spawn.processes[0]?.exit(0);
+    await ended(releases, 'p-a', job.id);
+    expect(spawn.processes.map((p) => p.line)).toEqual(['docker push localhost:5000/relay/app:1.4.0']);
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('relay/app:latest is not the image') });
   });
 

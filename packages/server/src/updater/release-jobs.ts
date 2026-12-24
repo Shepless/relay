@@ -327,7 +327,7 @@ export class ReleaseJobs {
 
   /**
    * Starts the job `body` names, or attaches to it when it is already running, being prepared or has succeeded. A failed
-   * or cancelled job with the same id runs again. Refused with 409 while another release job of the same project is
+   * or cancelled job with the same id runs again, and so does a succeeded build (see `admit`). Refused with 409 while another release job of the same project is
    * running or being prepared. `auth` is used by this run's Docker commands only, through a private `DOCKER_CONFIG`; the
    * job never holds it. A `verify` job runs the owner's own command, so it refuses `auth` outright rather than ignore it.
    */
@@ -372,10 +372,15 @@ export class ReleaseJobs {
     }
   }
 
-  /** The running or succeeded job `id` to attach to, nothing when the job may start; 409 while another of the project's jobs runs. */
+  /**
+   * The running or succeeded job `id` to attach to, nothing when the job may start; 409 while another of the project's
+   * jobs runs. A succeeded build is never attached to: another release may have moved its shared tags since, and running
+   * it again re-points them, skipping the build itself while the image is still there.
+   */
   private admit(projectId: string, id: string): { status: 200; job: ReleaseJobView } | undefined {
     const existing = this.jobs.get(id);
-    if (existing && existing.view.projectId === projectId && existing.view.state !== 'failed' && existing.view.state !== 'cancelled') {
+    const attachable = existing?.view.state === 'running' || (existing?.view.state === 'succeeded' && existing.view.phase !== 'build');
+    if (existing && attachable && existing.view.projectId === projectId) {
       this.touch(id);
       return { status: 200, job: this.viewOf(existing) };
     }
@@ -617,12 +622,18 @@ export class ReleaseJobs {
     const base = baseOf(request);
     const image = primaryRefOf(request);
     if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
-    // Another build may have moved a shared tag (`latest`) since: every tag must still name the verified image before any is pushed.
     const id = await this.idOf(image);
-    for (const tag of request.tags.slice(1)) {
-      if (id === null || (await this.idOf(`${base}:${tag}`)) !== id) throw new Error(`${base}:${tag} is not the image built for this release; build it first`);
+    const requireSameImage = async (ref: string): Promise<void> => {
+      if (id === null || (await this.idOf(ref)) !== id) throw new Error(`${ref} is not the image built for this release; build it first`);
+    };
+    // Another build may have moved a shared tag (`latest`) since: every tag must still name the verified image before any
+    // is pushed, and again right before its own push, as the pushes before it can take minutes.
+    const refs = request.tags.map((tag) => `${base}:${tag}`);
+    for (const ref of refs) await requireSameImage(ref);
+    for (const ref of refs) {
+      await requireSameImage(ref);
+      await this.step(job, this.docker(['push', ref], PUSH_MS, env));
     }
-    for (const tag of request.tags) await this.step(job, this.docker(['push', `${base}:${tag}`], PUSH_MS, env));
     const digest = await this.digestOf(image, request);
     if (request.pruneOldTags) await this.cleanUp(base, request);
     return { digest };
