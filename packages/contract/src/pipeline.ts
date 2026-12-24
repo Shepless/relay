@@ -409,13 +409,9 @@ function thinkingProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
   ];
 }
 
-function releaseProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
-  const { steps, usesWorktree } = workflow;
-  const problems = nonDeliveryProblems(workflow);
-  if (steps.some((step) => step.step_type === 'review')) problems.push(problem('release_review_step', 'a release workflow cannot run a review step'));
-  if (steps.some((step) => isAdapter(step, 'owner-gate'))) problems.push(problem('release_human_gate', 'a release workflow uses a release gate, not a human gate'));
-  if (usesWorktree) problems.push(problem('release_worktree', 'a release workflow runs on the main checkout, not a worktree'));
-  if (steps.some((step) => step.step_type === 'merge')) problems.push(problem('release_merges', 'a release workflow never merges'));
+/** A release writes its notes, has the owner approve them at the gate, then publishes exactly once, in that order. */
+function releaseOrderProblems(steps: readonly WorkflowStep[]): WorkflowProblem[] {
+  const problems: WorkflowProblem[] = [];
   const publishes = steps.flatMap((step, index) => (step.enabled && step.step_type === 'command' && isAdapter(step, 'release-publish') ? [index] : []));
   const publishAt = publishes[0];
   // The agent step is what writes the notes and names the version, which the publish cannot do without.
@@ -428,6 +424,16 @@ function releaseProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
   if (publishes.length !== 1 || publishAt === undefined) return [...problems, problem('release_publish_count', 'a release workflow needs exactly one enabled release-publish command step')];
   if (gateAt === -1 || gateAt > publishAt) problems.push(problem('release_gate_order', 'an enabled release-gate step must come before the publish step'));
   return problems;
+}
+
+function releaseProblems(workflow: WorkflowDefinition): WorkflowProblem[] {
+  const { steps, usesWorktree } = workflow;
+  const problems = nonDeliveryProblems(workflow);
+  if (steps.some((step) => step.step_type === 'review')) problems.push(problem('release_review_step', 'a release workflow cannot run a review step'));
+  if (steps.some((step) => isAdapter(step, 'owner-gate'))) problems.push(problem('release_human_gate', 'a release workflow uses a release gate, not a human gate'));
+  if (usesWorktree) problems.push(problem('release_worktree', 'a release workflow runs on the main checkout, not a worktree'));
+  if (steps.some((step) => step.step_type === 'merge')) problems.push(problem('release_merges', 'a release workflow never merges'));
+  return [...problems, ...releaseOrderProblems(steps)];
 }
 
 const KIND_PROBLEMS: Readonly<Record<WorkflowKind, (workflow: WorkflowDefinition) => WorkflowProblem[]>> = {
