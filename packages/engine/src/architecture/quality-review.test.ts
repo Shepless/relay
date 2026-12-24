@@ -283,3 +283,27 @@ test('the seams pass names a bounded number of parts, those its links mention fi
   const line = seams.focus!.brief!.find((text) => text.startsWith('Parts: '))!;
   expect(line).toMatch(/^Parts: Part 0 \(p0\); Part 99 \(p99\); Part 1 \(p1\); .*; and 60 more$/);
 });
+
+const accepted = new Map([['k0', { keptAsIs: true, note: 'Deliberate:\nsee ADR' }]]);
+const storedFinding = (i: number) => ({
+  key: `k${i}`, kind: 'fragile' as const, label: 'Fragile', severity: 'watch' as const, subject: 's', path: `p/f${i}.ts`, why: `why ${i}`, linkedFiles: [], status: 'open' as const,
+});
+const reviewOf = (count: number) => ({
+  reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {},
+  semanticFindings: Array.from({ length: count }, (_, i) => storedFinding(i)),
+});
+
+test('a finding kept as-is no longer pins its file to the top of an audit', () => {
+  const stored = { parts: [{ id: 'p', name: 'P', path: 'p' }], files: ['f0', 'f1'].map((name) => ({ partId: 'p', path: `p/${name}.ts`, lines: 1 })) } as never;
+  const prior = { ...reviewOf(1), auditedFiles: { 'p/f0.ts': 20 } };
+  expect(planDeepPasses(stored, [], prior, [])[0]!.focus!.files).toEqual(['p/f0.ts', 'p/f1.ts']);
+  expect(planDeepPasses(stored, [], prior, [], accepted)[0]!.focus!.files).toEqual(['p/f1.ts', 'p/f0.ts']);
+});
+
+test('accepted findings are listed apart with the owner\'s note and take no finding slot', () => {
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], priorReview: reviewOf(9), suppressions: accepted });
+  const [earlier, owned] = prompt.split('Accepted by the owner (Keep as-is — do not re-report):');
+  expect(earlier).not.toContain('id="k0"');
+  expect(earlier).toContain('id="k8"');
+  expect(owned).toContain('id="k0" kind="fragile" path="p/f0.ts": why 0 (owner note: Deliberate: see ADR)');
+});

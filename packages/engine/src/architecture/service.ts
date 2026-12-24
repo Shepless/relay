@@ -23,9 +23,11 @@ import {
 } from './deep-review';
 import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
+  stillQuoted,
 } from './freshness';
 import {
-  buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, qualityLimits, type QualityReviewReply,
+  buildQualityReviewPrompt, finishQualityReview, MAX_DEEP_FINDINGS, parseQualityReviewResponse, qualityLimits, splitAccepted,
+  type QualityReviewReply,
 } from './quality-review';
 import { readPaths, stillAudited, toolCallReads } from './read-coverage';
 import { chatsWithUnreadReport, endedCard, reportReview, saveReviewCard, settleInterruptedReviews, type ReviewCardRoute, type ReviewEnd } from './review-report';
@@ -113,6 +115,8 @@ interface AnalyzePassParams {
   readonly changedPaths: readonly string[]; readonly inventory: RepoInventory; readonly files: readonly CheckingFile[];
   readonly windowDays: ArchitectureWindowDays; readonly signal: AbortSignal;
   readonly depth: ReviewDepth;
+  /** The owner's "Keep as-is" choices as the review began. */
+  readonly suppressions: ReadonlyMap<string, SuppressionEntry>;
   /** Set on a Fast update after an audit, which judges only the changed code. */
   readonly scoped: boolean;
   /** Every path read by any pass of this review so far. */
@@ -261,14 +265,14 @@ const isIncremental = (depth: ReviewDepth, prior: ArchitectureReviewData | null)
 
 /** One pass for Fast, over what `scope` asks about; one per major part for Deep. */
 function planPasses(
-  { stored, priorReview, changedPaths, depth }: AnalyzePassParams, scope: ReturnType<typeof scopeReview> | null,
+  { stored, priorReview, changedPaths, depth, suppressions }: AnalyzePassParams, scope: ReturnType<typeof scopeReview> | null,
 ): QualityPass[] {
   const scanned = new Set(stored.files.map((file) => file.path));
   const pass = {
     focus: undefined, candidates: scope?.candidates ?? stored.candidates ?? [], priorReview: scope?.promptReview ?? priorReview,
     changedPaths: changedPaths.filter((path) => scanned.has(path)),
   };
-  return depth === 'deep' ? planDeepPasses(stored, pass.candidates, pass.priorReview, pass.changedPaths) : [pass];
+  return depth === 'deep' ? planDeepPasses(stored, pass.candidates, pass.priorReview, pass.changedPaths, suppressions) : [pass];
 }
 
 const checkpointOf = (commitSha: string | null, answered: readonly QualityPass[], startedAt: number): ArchitectureReviewData['completedPasses'] =>
@@ -816,7 +820,7 @@ export class ArchitectureService {
     const { inventory } = params;
     const prompt = buildQualityReviewPrompt({
       inventory, changedPaths: pass.changedPaths, scoped, candidates: pass.candidates, priorReview: pass.priorReview,
-      ...(pass.focus ? { focus: pass.focus } : {}),
+      ...(pass.focus ? { focus: pass.focus } : {}), suppressions: params.suppressions,
     });
     const response = await this.runPass(params, 'quality', prompt, 'Checking code quality…', slot, (text) => parseQualityReviewResponse(text, inventory) !== null);
     const reply = parseQualityReviewResponse(response.text, inventory, qualityLimits(scoped).approaches);
@@ -826,7 +830,7 @@ export class ArchitectureService {
 
   private planQuality(params: AnalyzePassParams) {
     const { stored, priorReview } = params;
-    const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths) : null;
+    const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths, params.suppressions) : null;
     return { scope, ...planRun(params, scope) };
   }
 
@@ -837,15 +841,33 @@ export class ArchitectureService {
       ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, MAX_DEEP_FINDINGS)
       : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings, qualityLimits(scope !== null).findings);
     signal.throwIfAborted();
+    // Accepted findings are carried over below, so here they neither fill the ceiling nor get dropped for not being repeated.
+    const open = priorReview && {
+      ...priorReview, semanticFindings: splitAccepted(priorReview.semanticFindings ?? [], params.suppressions).active,
+    };
     const merged = depth === 'deep'
-      ? joinSavedResults(priorReview, done, unjudgedResults(stored, priorReview, ran, failed), quality) : { kept: scope, quality };
+      ? joinSavedResults(open, done, unjudgedResults(stored, open, ran, failed), quality) : { kept: scope, quality };
     const { startedAt, ...coverage } = readCoverage(params, done.length > 0, this.now());
     const answered = [...done, ...ran.filter((pass) => !failed.includes(pass))];
+    const judged = merged.kept ? mergeScopedQuality(merged.kept, merged.quality) : merged.quality;
     return {
-      quality: merged.kept ? mergeScopedQuality(merged.kept, merged.quality) : merged.quality, model, incomplete,
+      quality: await this.withAccepted(params, judged), model, incomplete,
       completedPasses: incomplete === null ? undefined : checkpointOf(stored.commitSha, answered, startedAt),
       coverage,
     };
+  }
+
+  /** Keeps what the owner accepted listed, so it can be undone, for as long as its code is there. */
+  private async withAccepted<Q extends Pick<ArchitectureReviewData, 'semanticFindings'>>(
+    { priorReview, suppressions, cwd }: AnalyzePassParams, quality: Q,
+  ): Promise<Q> {
+    const prior = priorReview?.semanticFindings ?? [];
+    // Read again: the owner may have accepted or restored a finding while the AI worked.
+    const accepted = new Set([suppressions, readSuppressions(this.options.conn)]
+      .flatMap((choices) => splitAccepted(prior, choices).accepted));
+    const reported = new Set((quality.semanticFindings ?? []).map((finding) => finding.key));
+    const carried = await stillQuoted(cwd, [...accepted].filter((finding) => !reported.has(finding.key)));
+    return { ...quality, semanticFindings: [...(quality.semanticFindings ?? []), ...carried] };
   }
 
   private async runPass(
@@ -971,7 +993,7 @@ export class ArchitectureService {
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
       this.checking = { ...this.checking, active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 5 }) };
       const execute = () => this.withAnalysisDir(stored.commitSha, (dir) => this.runAnalyzePasses(
-        { rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, reads: [], ...dir }, due.map,
+        { rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, suppressions, reads: [], ...dir }, due.map,
       ));
       return this.options.lease ? await this.options.lease(execute, signal) : await execute();
     } catch (error) {

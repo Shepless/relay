@@ -2,7 +2,9 @@
 // reply for the quote verifier.
 import type { ArchitectureCandidate } from './candidates';
 import { isReviewVersionStale, type KeptResults } from './freshness';
-import { MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_FINDINGS, type QualityReviewReply, type ReviewFocus } from './quality-review';
+import {
+  MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_FINDINGS, splitAccepted, type QualityReviewReply, type ReviewFocus, type Suppressions,
+} from './quality-review';
 import { findingFiles, patternFiles, type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding } from './review';
 import type { StoredSnapshot } from './store';
 
@@ -34,13 +36,14 @@ const linesOf = (files: readonly File[]): number => files.reduce((sum, file) => 
 const interleave = <T>(lists: readonly (readonly T[])[]): T[] =>
   Array.from({ length: Math.max(0, ...lists.map((list) => list.length)) }, (_, at) => lists.flatMap((list) => list.slice(at, at + 1))).flat();
 
-/** Files a pass should open first: changed since the last review, nominated by the scan, or already flagged. */
+/** Files a pass should open first: changed since the last review, nominated by the scan, or flagged and not kept as-is. */
 const priorityPaths = (
   candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null, changedPaths: readonly string[],
+  suppressions: Suppressions,
 ): Set<string> => new Set([
   ...changedPaths,
   ...candidates.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]),
-  ...(review?.semanticFindings ?? []).flatMap(findingFiles),
+  ...splitAccepted(review?.semanticFindings ?? [], suppressions).active.flatMap(findingFiles),
   ...(review?.patterns ?? []).filter((pattern) => pattern.status !== 'good').flatMap(patternFiles),
 ]);
 
@@ -67,22 +70,28 @@ function focuses(stored: StoredSnapshot, priority: ReadonlySet<string>, review: 
 const drawsOn = (pattern: ArchitecturePattern, files: ReadonlySet<string>): boolean =>
   [...pattern.files, ...pattern.driftingFiles].some((path) => files.has(path));
 
-/** The earlier results in `files` that one pass is asked about, no more than it can answer for. */
-const askedOf = (review: ArchitectureReviewData, files: ReadonlySet<string>): ArchitectureReviewData => ({
+/** No more findings than a pass can answer for, followed by the accepted ones it is only told about. */
+function promptFindings(findings: readonly ArchitectureSemanticFinding[], suppressions: Suppressions): ArchitectureSemanticFinding[] {
+  const { active, accepted } = splitAccepted(findings, suppressions);
+  return [...active.slice(0, MAX_FINDINGS), ...accepted];
+}
+
+/** The earlier results in `files` that one pass is shown. */
+const askedOf = (review: ArchitectureReviewData, files: ReadonlySet<string>, suppressions: Suppressions): ArchitectureReviewData => ({
   ...review,
-  semanticFindings: (review.semanticFindings ?? []).filter((finding) => files.has(finding.path)).slice(0, MAX_FINDINGS),
+  semanticFindings: promptFindings((review.semanticFindings ?? []).filter((finding) => files.has(finding.path)), suppressions),
   patterns: (review.patterns ?? []).filter((pattern) => drawsOn(pattern, files)).slice(0, MAX_APPROACHES),
 });
 
 /** Each pass sees only its own part's candidates, earlier results and changes. A project with no parts gets one pass. */
 export function planDeepPasses(
   stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
-  changedPaths: readonly string[],
+  changedPaths: readonly string[], suppressions: Suppressions = new Map(),
 ): QualityPass[] {
-  const planned = focuses(stored, priorityPaths(candidates, review, changedPaths), review);
+  const planned = focuses(stored, priorityPaths(candidates, review, changedPaths, suppressions), review);
   if (planned.length === 0) {
     const all = new Set(stored.files.map((file) => file.path));
-    return [{ focus: undefined, candidates, priorReview: review && askedOf(review, all), changedPaths }];
+    return [{ focus: undefined, candidates, priorReview: review && askedOf(review, all, suppressions), changedPaths }];
   }
   const passes: QualityPass[] = planned.map((focus) => {
     const own = new Set(focus.files);
@@ -90,10 +99,10 @@ export function planDeepPasses(
       focus,
       candidates: candidates.filter((candidate) => own.has(candidate.path)),
       changedPaths: changedPaths.filter((path) => own.has(path)),
-      priorReview: review && askedOf(review, own),
+      priorReview: review && askedOf(review, own, suppressions),
     };
   });
-  return stored.parts.length >= MIN_SEAM_PARTS ? [...passes, seamsPass(stored, candidates, review, changedPaths)] : passes;
+  return stored.parts.length >= MIN_SEAM_PARTS ? [...passes, seamsPass(stored, candidates, review, changedPaths, suppressions)] : passes;
 }
 
 /** The parts the listed links name, then the largest; a big monorepo's others are only counted. */
@@ -110,7 +119,7 @@ function partsLine(stored: StoredSnapshot, links: StoredSnapshot['links'], nameO
 /** Asked about what already spans parts, and told how the parts connect. */
 function seamsPass(
   stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
-  changedPaths: readonly string[],
+  changedPaths: readonly string[], suppressions: Suppressions,
 ): QualityPass {
   const partOf = new Map(stored.files.map((file) => [file.path, file.partId]));
   const nameOf = new Map(stored.parts.map((part) => [part.id, `${part.name} (${part.path})`]));
@@ -123,7 +132,7 @@ function seamsPass(
   const files = [...new Set([
     ...crossing.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]),
     ...groups.flatMap((group) => group.files.slice(0, MAX_SEAM_GROUP_FILES)),
-    ...findings.flatMap(findingFiles),
+    ...splitAccepted(findings, suppressions).active.flatMap(findingFiles),
   ])].filter((path) => partOf.has(path));
   const brief = [
     'This is the last pass of a deep audit: each part has been audited on its own. Judge only what crosses parts: one job or rule built in two parts, contracts or types that have drifted apart, competing approaches to one job, and a part bypassing another.',
@@ -135,7 +144,7 @@ function seamsPass(
   return {
     seams: true, focus: { label: SEAMS_LABEL, files, brief }, candidates: crossing, changedPaths,
     priorReview: review && {
-      ...review, semanticFindings: findings.slice(0, MAX_FINDINGS), patterns: patterns.slice(0, MAX_APPROACHES),
+      ...review, semanticFindings: promptFindings(findings, suppressions), patterns: patterns.slice(0, MAX_APPROACHES),
     },
   };
 }

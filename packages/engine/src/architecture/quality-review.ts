@@ -9,6 +9,17 @@ import {
   extractJsonObject, normalizePatternStatus, sanitizePlainEnglish,
   type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding,
 } from './review';
+import type { SuppressionEntry } from './store';
+
+export type Suppressions = ReadonlyMap<string, SuppressionEntry>;
+
+/** Parts findings the owner marked "Keep as-is" from those still open to judgement. */
+export function splitAccepted<F extends { readonly key: string }>(
+  findings: readonly F[], suppressions: Suppressions,
+): { active: F[]; accepted: F[] } {
+  const isAccepted = ({ key }: F): boolean => suppressions.get(key)?.keptAsIs === true;
+  return { active: findings.filter((finding) => !isAccepted(finding)), accepted: findings.filter(isAccepted) };
+}
 
 type QualityKind = 'built_twice' | 'over_complicated' | 'poor_approach' | 'competing_approaches' | 'wrong_place' | 'fragile';
 
@@ -42,6 +53,9 @@ const MIN_QUOTE_CHARS = 12;
 const MAX_QUOTE_CHARS = 1_200;
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_TEXT_CHARS = 220;
+/** Accepted items are only named so they are not reported again, so they sit outside a pass's finding slots. */
+const MAX_ACCEPTED = 40;
+const MAX_NOTE_CHARS = 300;
 
 interface Evidence { readonly quote: string; readonly quoteLine: number }
 
@@ -103,6 +117,20 @@ const SYSTEMIC_CHECKLIST: readonly string[] = [
   '- over_complicated: unused code, or a wrapper or abstraction layer that only passes calls through (check for dynamic loading before calling a file unused)',
 ];
 
+/** Earlier findings to judge again, and apart from them the accepted ones with the owner's notes. */
+function findingLists(
+  review: ArchitectureReviewData | null | undefined, suppressions: Suppressions = new Map(), limit: number,
+): { priorFindings: string[]; acceptedFindings: string[] } {
+  const { active, accepted } = splitAccepted(review?.semanticFindings ?? [], suppressions);
+  const listing = (f: ArchitectureSemanticFinding): string =>
+    `- id="${f.key}" kind="${f.kind}" path="${f.path}"${f.quoteLine ? ` line=${f.quoteLine}` : ''}: ${f.why}`;
+  const noted = (f: ArchitectureSemanticFinding): string => {
+    const note = suppressions.get(f.key)?.note?.replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE_CHARS);
+    return `${listing(f)}${note ? ` (owner note: ${note})` : ''}`;
+  };
+  return { priorFindings: active.slice(0, limit).map(listing), acceptedFindings: accepted.slice(0, MAX_ACCEPTED).map(noted) };
+}
+
 export function buildQualityReviewPrompt(input: {
   readonly inventory: RepoInventory; readonly candidates: readonly ArchitectureCandidate[];
   /** Scanned source files only, so docs and lockfiles never crowd code out of the list. */
@@ -110,10 +138,10 @@ export function buildQualityReviewPrompt(input: {
   /** A Fast update after an audit: only the changed code is judged, and everything else already stored is kept. */
   readonly scoped?: boolean;
   readonly focus?: ReviewFocus;
+  readonly suppressions?: Suppressions;
 }): string {
   const limits = qualityLimits(input.scoped);
-  const priorFindings = (input.priorReview?.semanticFindings ?? []).slice(0, limits.findings)
-    .map((f) => `- id="${f.key}" kind="${f.kind}" path="${f.path}"${f.quoteLine ? ` line=${f.quoteLine}` : ''}: ${f.why}`);
+  const { priorFindings, acceptedFindings } = findingLists(input.priorReview, input.suppressions, limits.findings);
   const priorApproaches = (input.priorReview?.patterns ?? []).slice(0, limits.approaches)
     .map((p) => `- id="${p.id}" title="${p.title}" status="${p.status}"`);
   return [
@@ -128,6 +156,7 @@ export function buildQualityReviewPrompt(input: {
     ...focusLines(input.focus),
     ...(input.changedPaths.length > 0 ? ['', changedPathsLine(input.changedPaths, MAX_CHANGED_PATHS[input.scoped ? 'scoped' : 'full'])] : []),
     ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again with the same kind, path and quote only if it still holds:', ...priorFindings] : []),
+    ...(acceptedFindings.length > 0 ? ['', 'Accepted by the owner (Keep as-is — do not re-report):', ...acceptedFindings] : []),
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
     '',
     'Look explicitly for these, and use no other kind:',

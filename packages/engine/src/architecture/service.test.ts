@@ -1603,3 +1603,20 @@ test('a review that waited for another window shows as under way as soon as it t
   await expect(first).rejects.toThrow('runner broke');
   expect(await takeover).toEqual({ label: 'Scanning the codebase…', card: 'Scanning the codebase…', scanned: { n: 0 } });
 });
+
+test('a finding kept as-is stays listed without being repeated, until its code goes', async () => {
+  const { service, prompts, merge } = await reviewedProject(async () => NO_QUALITY);
+  await service.setAutoRefresh(false);
+  const home = (await service.get()).findings.find((finding) => finding.path === HOME)!;
+  await service.keepAsIs({ findingKey: home.key, keptAsIs: true, note: 'On purpose.' });
+
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
+  for (const depth of ['deep', 'fast'] as const) {
+    if (depth === 'fast') await merge({ [LOGIN]: 'export const login = 2;\n' });
+    expect((await service.analyze(undefined, depth)).findings).toMatchObject([{ key: home.key, keptAsIs: true, status: 'open' }]);
+  }
+  expect(prompts.find((prompt, at) => at > 0 && prompt.includes(home.key))).toContain('(owner note: On purpose.)');
+
+  await merge({ [HOME]: 'export const home = 1;\n' });
+  expect((await service.analyze()).findings).toEqual([]);
+});

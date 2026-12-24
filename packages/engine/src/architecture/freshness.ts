@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { BLUEPRINT_VERSION } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
 import {
-  findQuoteLine, MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_DEEP_FINDINGS, MAX_FINDINGS, qualityLimits, readQuotableLines,
+  findQuoteLine, MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_DEEP_FINDINGS, MAX_FINDINGS, qualityLimits, readQuotableLines, splitAccepted,
+  type Suppressions,
 } from './quality-review';
 import { findingFiles, patternFiles, type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding } from './review';
 
@@ -46,6 +47,17 @@ export async function reverifyStoredReviewQuotes(
       return { ...finding, status: check.status, ...(check.quoteLine === undefined ? {} : { quoteLine: check.quoteLine }) };
     }),
   } : latest);
+}
+
+/** The findings whose code is still there, at the line it is on now. */
+export async function stillQuoted(repoDir: string, findings: readonly Finding[]): Promise<Finding[]> {
+  const files = new Map<string, string[] | null>();
+  const present: Finding[] = [];
+  for (const finding of findings) {
+    const { status, quoteLine } = await checkQuote(repoDir, finding, files);
+    if (status === 'open') present.push({ ...finding, status, ...(quoteLine === undefined ? {} : { quoteLine }) });
+  }
+  return present;
 }
 
 /** A review written by an older reviewer, due to be redone in full. */
@@ -109,19 +121,21 @@ export function shouldAutoRecheckFast(input: {
 }
 
 /** Splits a review and its candidates into what a Fast update after an audit asks about again and what it keeps untouched.
- *  Anything beyond what one pass can answer for is kept too: a finding is dropped only when the AI was asked about it. */
+ *  Anything beyond what one pass can answer for is kept too: a finding is dropped only when the AI was asked about it.
+ *  Accepted findings are only named to the AI; the caller carries them over. */
 export function scopeReview(
   review: ArchitectureReviewData, candidates: readonly ArchitectureCandidate[], changedPaths: readonly string[],
+  suppressions: Suppressions = new Map(),
 ) {
   const limits = qualityLimits(true);
   const changed = new Set(changedPaths);
   const touches = (paths: readonly string[]): boolean => paths.some((path) => changed.has(path));
-  const findings = review.semanticFindings ?? [];
+  const { active: findings, accepted } = splitAccepted(review.semanticFindings ?? [], suppressions);
   const patterns = review.patterns ?? [];
   const asked = findings.filter((finding) => finding.status === 'may_be_fixed' || touches(findingFiles(finding))).slice(0, limits.findings);
   const askedPatterns = patterns.filter((pattern) => touches(patternFiles(pattern))).slice(0, limits.approaches);
   return {
-    promptReview: { ...review, semanticFindings: asked, patterns: askedPatterns },
+    promptReview: { ...review, semanticFindings: [...asked, ...accepted], patterns: askedPatterns },
     candidates: candidates.filter((candidate) => touches([candidate.path, ...candidate.linkedFiles])),
     keptFindings: findings.filter((finding) => !asked.includes(finding)),
     keptPatterns: patterns.filter((pattern) => !askedPatterns.includes(pattern)),
