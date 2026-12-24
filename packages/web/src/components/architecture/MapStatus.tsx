@@ -49,29 +49,37 @@ function StepIcon({ status }: { readonly status: 'pending' | 'running' | 'done' 
   return <Icon name="circle-dashed" size={14} className="text-muted-foreground" />;
 }
 
+/** What is being checked, by which model and how far along; `pct` is null while the review only counts files. */
+function CheckingHeader({ checking, pct }: { readonly checking: ArchitectureView['checking']; readonly pct: number | null }) {
+  // A Fast review's percentage is a guess, so only its bar shows it.
+  const deep = checking.depth === 'deep';
+  const heading = pct !== null ? 'Mapping parts, conventions & trouble spots…' : checking.total === 1 ? 'Checking 1 file…' : `Checking ${checking.total} files…`;
+  return (
+    <div className="flex items-center gap-3">
+      <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-primary/13 text-primary"><Spinner size={16} /></span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <h2 className="m-0 text-[14px] leading-5 font-semibold text-foreground">{heading}</h2>
+        {checking.model && (
+          <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="shrink-0">{deep ? 'Deep audit' : 'Fast'} ·</span>
+            <CheckingModel checking={checking} />
+          </div>
+        )}
+      </div>
+      {(deep || pct === null) && <span className="text-xs text-muted-foreground">{pct === null ? `${checking.done}/${checking.total}` : `${pct}%`}</span>}
+    </div>
+  );
+}
+
 /** Live progress of an AI review; the page header holds its Cancel button. */
 export function CheckingCard({ checking }: { readonly checking: ArchitectureView['checking'] }) {
   const steps = checking.steps ?? [];
   const hasSteps = steps.length > 0;
   const pct = checking.progressPct ?? (checking.total > 0 ? Math.min(100, Math.round((checking.done / checking.total) * 100)) : 0);
-  // A Fast review's percentage is a guess, so only its bar shows it.
   const deep = checking.depth === 'deep';
-  const heading = hasSteps ? 'Mapping parts, conventions & trouble spots…' : checking.total === 1 ? 'Checking 1 file…' : `Checking ${checking.total} files…`;
   return (
     <section aria-label="Mapping progress" aria-live="polite" className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-edge bg-card p-4 tabular-nums">
-      <div className="flex items-center gap-3">
-        <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-primary/13 text-primary"><Spinner size={16} /></span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="m-0 text-[14px] leading-5 font-semibold text-foreground">{heading}</h2>
-          {checking.model && (
-            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-              <span className="shrink-0">{deep ? 'Deep audit' : 'Fast'} ·</span>
-              <CheckingModel checking={checking} />
-            </div>
-          )}
-        </div>
-        {(deep || !hasSteps) && <span className="text-xs text-muted-foreground">{hasSteps ? `${pct}%` : `${checking.done}/${checking.total}`}</span>}
-      </div>
+      <CheckingHeader checking={checking} pct={hasSteps ? pct : null} />
       <div role="progressbar" aria-label="Mapping progress" aria-valuenow={hasSteps ? pct : checking.done} aria-valuemin={0} aria-valuemax={hasSteps ? 100 : Math.max(1, checking.total)} className="h-1.5 overflow-hidden rounded-full bg-track">
         <i className="block h-full rounded-full bg-primary transition-[width] duration-200" style={{ width: `${pct}%` }} />
       </div>

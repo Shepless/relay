@@ -2,6 +2,8 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { CheckingCard } from './architecture/MapStatus';
+import type { ArchitectureView } from './architecture/tone';
 import { ArchitectureReviewCard } from './ArchitectureReviewCard';
 import { groupExchanges, type ArchitectureReview, type ChatItem } from './chat-exchanges';
 
@@ -50,4 +52,15 @@ test('only a Deep audit reads its percentage', () => {
   expect(document.body.textContent).not.toContain('%');
   render(read({ ...RUNNING, depth: 'deep', label: 'Pass 2/3 · web' }));
   expect(document.body.textContent).toContain('Pass 2/3 · web60%');
+});
+
+test.each([['deep', true], ['fast', false]] as const)('the Architecture page card of a %s review reads its percentage: %s', (depth, shown) => {
+  const step = { id: 'read', label: 'Reading web…', status: 'running', detail: '40%' } as const;
+  const checking: ArchitectureView['checking'] = { active: true, total: 3, done: 0, files: [], startedAt: 0, error: null, depth, progressPct: 40, steps: [step] };
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  roots.push(root);
+  act(() => root.render(<CheckingCard checking={checking} />));
+  expect(document.body.textContent).toContain('Reading web…');
+  expect(document.body.textContent?.includes('40%')).toBe(shown);
+  expect(document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('40');
 });
