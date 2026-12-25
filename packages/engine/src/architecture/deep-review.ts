@@ -1,6 +1,7 @@
 // The Deep audit's plan and merge: one bounded quality pass per major part, one across the seams between them, one on
 // structure alone, then one reply for the quote verifier.
 import { findingAreaOf } from '@relay-v3/contract';
+import { MIN_SEAM_PARTS } from './audit-plan';
 import type { ArchitectureCandidate } from './candidates';
 import { isReviewVersionStale, type KeptResults } from './freshness';
 import { isTestPath } from './polyglot';
@@ -13,8 +14,6 @@ import type { StoredSnapshot } from './store';
 
 /** Parts audited on their own; all smaller ones share one last pass, so the number of passes stays bounded. */
 const MAX_SOLO_PARTS = 7;
-/** With fewer parts, the part passes already see across what few seams there are. */
-const MIN_SEAM_PARTS = 3;
 const SEAMS_LABEL = 'Cross-part seams & shared contracts';
 const MAX_SEAM_LINKS = 30;
 const MAX_SEAM_PARTS = 40;
