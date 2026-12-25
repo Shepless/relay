@@ -165,7 +165,6 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
-  'global.settings.set#changes.architectureReaderModel': 'Setting the Deep Code Reader model: its Lead `set_setting` name is a slice of its own.',
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
@@ -209,7 +208,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
-  'global.settings.get': { settings: { theme: 'pitch', governorTestSlots: null } },
+  'global.settings.get': { settings: { theme: 'pitch', governorTestSlots: null, architectureReaderModel: SLOT } },
   'global.usage.summary': { days: 7 },
   'global.rules': { content: '- Be plain' },
   'global.host.access': { access: { listenMode: 'local', authMode: 'local' }, certTest: { ok: true, url: 'https://team.cloudflareaccess.com/cdn-cgi/access/certs', keyCount: 2 } },
@@ -481,7 +480,7 @@ const PLAN: readonly Plan[] = [
     tool: 'project',
     calls: () => Object.entries({
       notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'pitch', accent: 'amber', 'notifyEvents.failures': 'off',
-      leadDefault: JSON.stringify(SLOT), architectureModel: JSON.stringify(SLOT), architectureDeepModel: 'null', spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2', governorMaxParallelSlices: '6',
+      leadDefault: JSON.stringify(SLOT), architectureModel: JSON.stringify(SLOT), architectureDeepModel: 'null', architectureReaderModel: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2', governorMaxParallelSlices: '6',
       updateConnectionId: 'c1', file_retention_days: '14',
       target_branch: 'main', delivery_mode: 'milestone_branch', pr_merge_mode: 'auto', milestone_merge_mode: 'direct', release_policy: 'auto_on_milestone',
     }).map(([setting, value]) => ({ action: 'set_setting', setting, value })),
@@ -792,6 +791,19 @@ function sliceRun(parity: Parity): (dispatchId: string) => (tool: string, args: 
   };
 }
 const row = (parity: Parity, sql: string, ...params: string[]): unknown => parity.conn.prepare(sql).get(...params);
+
+test('Lead reads, sets and resets the Deep Code Reader model, and a malformed value is refused before the host hears of it', async () => {
+  const parity = leadParity();
+  const set = (value: string) => parity.call('project', { action: 'set_setting', setting: 'architectureReaderModel', value });
+  expect(await parity.call('ai_tools', { include: ['settings'] })).toMatchObject({ settings: { architectureReaderModel: SLOT } });
+  const from = reached.length;
+  await set(JSON.stringify(SLOT));
+  await set('null');
+  expect(reached.slice(from)).toEqual([SLOT, null].map((architectureReaderModel) => ({ name: 'global.settings.set', input: { changes: { architectureReaderModel } } })));
+  await expect(set('opus')).rejects.toThrow('is not valid JSON');
+  await expect(set('{"runner":"claude","model":""}')).rejects.toThrow('architectureReaderModel.model');
+  expect(reached).toHaveLength(from + 2);
+});
 
 test('every worker tool is live in the assembled ToolServer, the verdict only on a review step', async () => {
   const parity = leadParity();

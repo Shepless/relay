@@ -59,6 +59,7 @@ const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>
   leadDefault: (value) => ({ leadDefault: slotOrNull(value) }),
   architectureModel: (value) => ({ architectureModel: slotOrNull(value) }),
   architectureDeepModel: (value) => ({ architectureDeepModel: slotOrNull(value) }),
+  architectureReaderModel: (value) => ({ architectureReaderModel: slotOrNull(value) }),
   governorReservedCores: (value) => ({ governorReservedCores: autoOr(value, 0) }),
   governorTestSlots: (value) => ({ governorTestSlots: autoOr(value, 1) }),
   governorCoresPerTest: (value) => ({ governorCoresPerTest: autoOr(value, 1) }),
