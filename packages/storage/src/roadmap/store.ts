@@ -280,12 +280,14 @@ export class RoadmapStore {
 
   /**
    * Saves a stored slice's plan, with its checks, tasks and deps. `guard` runs first, inside the transaction: it throws
-   * when the slice may not change, and returns the milestone it belongs to.
+   * when the slice may not change, and returns the milestone it belongs to. `revision` is the one the plan was opened
+   * at: the save fails with {@link RevisionConflict} if the slice has changed since.
    */
-  replan(slice: PlannedSlice, guard: () => string): { milestoneId: string; slug: string } {
+  replan(slice: PlannedSlice, guard: () => string, revision?: number): { milestoneId: string; slug: string } {
     return this.conn.transaction(() => {
       const milestoneId = guard();
-      const slug = rewritePlanned(this.conn, this.now(), slice);
+      // Only a stale `revision` matches no row: `guard` has already found the slice.
+      const slug = rewritePlanned(this.conn, this.now(), slice, revision) ?? this.conflict('slices', slice.id, revision as number);
       writeDeps(this.conn, slice);
       this.conn.changed('slices', slice.id);
       this.conn.changed('milestones', milestoneId);

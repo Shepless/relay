@@ -266,3 +266,20 @@ test('a planned slice is added, replanned and moved with its revisions, its mile
   expect(() => store.addPlannedSlices('m01', [{ ...planned, id: 'x2' }], () => { throw new Error('refused'); })).toThrow('refused');
   expect(count(db, 'slices')).toBe(301);
 });
+
+test('of two replans opened at the same revision, the stale second one is refused and writes nothing', () => {
+  const db = roadmapDb();
+  const store = new RoadmapStore(plainConnection(db));
+  const planned = { id: 'x1', title: 'One', plan: '## Tasks\n\n- [ ] Do it\n', kind: null, workflow: null, deps: [] };
+  const stored = (): unknown => ({
+    ...db.prepare("SELECT title, revision FROM slices WHERE id = 'x1'").get(),
+    tasks: db.prepare("SELECT text FROM slice_checklist WHERE slice_id = 'x1'").all().map((row) => row.text),
+    deps: db.prepare("SELECT depends_on_id FROM slice_dependencies WHERE slice_id = 'x1'").all().map((row) => row.depends_on_id),
+  });
+  store.addPlannedSlices('m01', [planned]);
+  store.replan({ ...planned, title: 'First' }, () => 'm01', 1);
+
+  const second = { ...planned, title: 'Second', plan: '## Tasks\n\n- [ ] Other\n', deps: ['s001'] };
+  expect(() => store.replan(second, () => 'm01', 1)).toThrow(RevisionConflict);
+  expect(stored()).toEqual({ title: 'First', revision: 2, tasks: ['Do it'], deps: [] });
+});

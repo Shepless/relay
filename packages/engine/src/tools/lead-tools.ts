@@ -68,10 +68,10 @@ const MOST_QUESTIONS = 4;
 const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
 /** The next `M<n>` code: one past the highest `M`-number in use, read through the code's unique index. */
 const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
-const CURRENT = { slice: 'SELECT state, milestone_id AS milestoneId FROM slices WHERE id = ?', milestone: 'SELECT revision, code FROM milestones WHERE id = ?' } as const;
+const CURRENT = { slice: 'SELECT state, milestone_id AS milestoneId, revision FROM slices WHERE id = ?', milestone: 'SELECT revision, code FROM milestones WHERE id = ?' } as const;
 /** The slice the dispatch's run builds (none for a run Lead coordinates itself), through the dispatch's primary key. */
 const DISPATCH_SLICE = 'SELECT r.slice_id AS sliceId FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND r.slice_id IS NOT NULL';
-interface Current { slice: { state: string; milestoneId: string }; milestone: { revision: number; code: string | null } }
+interface Current { slice: { state: string; milestoneId: string; revision: number }; milestone: { revision: number; code: string | null } }
 const ADD_DECISION = `INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at)
   SELECT ?1, ?2, coalesce(max(n), 0) + 1, ?3, ?4, ?5 FROM decisions WHERE milestone_id = ?2 RETURNING id, n`;
 const DECISIONS = `SELECT id AS decisionId, n, sentence, reason, investigation_id AS investigationId, created_at AS at
@@ -498,10 +498,10 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         }
         return { milestones: compactMilestones(shown.filter((each) => state === undefined || each.slices.some(kept)), kept, state !== undefined || only !== undefined, conn, now()) };
       },
-      /** A slice's plan with where it stands. */
+      /** A slice's plan, with the revision a `slice` "save" names, and where it stands. */
       slice: async (args) => {
         const { sliceId } = input('roadmap.item', { target: 'slice', sliceId: args.sliceId }) as { sliceId: SliceId };
-        return { ...(await project['roadmap.item']({ target: 'slice', sliceId })), ...(await project['pipeline.slice']({ sliceId })) };
+        return { ...(await project['roadmap.item']({ target: 'slice', sliceId })), revision: current('slice', sliceId).revision, ...(await project['pipeline.slice']({ sliceId })) };
       },
       /** The releases, open and shipped, and the slices ready for the next train (the `releases` view, read straight from project.db). */
       releases: () => releasesSource(conn).load(),
@@ -567,7 +567,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
           const [slug] = roadmap.addPlannedSlices(owner, [planned], acyclic);
           return { milestoneId: owner, slug: slug as string };
         };
-        const { milestoneId, slug } = existing === undefined ? add() : roadmap.replan(planned, ownerOfStored);
+        const { milestoneId, slug } = existing === undefined ? add() : roadmap.replan(planned, ownerOfStored, args.revision as number | undefined);
         changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId, title, op: existing === undefined ? 'created' : 'edited', workflowSlug: slug });
         return { sliceId, checks: valid.checks, tasks: valid.tasks };
       },

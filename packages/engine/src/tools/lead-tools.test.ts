@@ -375,6 +375,9 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   await expect(save({ sliceId: a, title: 'A', deps: [a] })).rejects.toThrow('depend on itself');
   await expect(save({ title: 'D', milestoneId: views.milestoneId, deps: [NO_SLICE] })).rejects.toThrow(`deps name no slice of this project: ${NO_SLICE}`);
   await save({ sliceId: c, title: 'C', deps: [a] }); // replaces C's deps: B is dropped, A added
+  const { revision } = await asLead(engine, 'roadmap', { action: 'slice', sliceId: c });
+  await save({ sliceId: c, title: 'C', revision });
+  await expect(save({ sliceId: c, title: 'Stale', revision })).rejects.toThrow(/revision/i);
 
   const first = await asLead(engine, 'milestone', { action: 'decision',  milestoneId: views.milestoneId, sentence: 'Cards, not rows', reason: 'Scans faster' });
   const second = await asLead(engine, 'milestone', { action: 'decision',  milestoneId: views.milestoneId, sentence: 'Dark only', reason: 'One theme' });

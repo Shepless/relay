@@ -323,9 +323,10 @@ const ACTION_SETS = {
       afterSliceId: text('The slice it goes after ("move"); none puts it first.'),
       slices: { ...list(BATCH_SLICE, `The planned slices, 1 to ${SLICE_BATCH_MAX}, each with its own title and plan ("save_batch").`, SLICE_BATCH_MAX), minItems: 1 },
       path: recordPath, note: str(`The note: ${ATTACH_NOTE}.`),
+      revision: int('The revision `roadmap` "slice" showed when its plan was read ("save" with sliceId): the save is refused if the slice changed since.', 1),
     },
     actions: {
-      save: { does: 'Add a slice, or change a planned one.', needs: ['title', 'plan'], takes: ['sliceId', 'kind', 'milestoneId', 'workflowSlug', 'deps'] },
+      save: { does: 'Add a slice, or change a planned one; to change one, pass the revision you read so a newer edit is not overwritten.', needs: ['title', 'plan'], takes: ['sliceId', 'revision', 'kind', 'milestoneId', 'workflowSlug', 'deps'] },
       remove: { does: 'Ask the owner to remove a planned slice never run.', needs: ['sliceId'] },
       save_batch: { does: 'Add 1 to 25 planned slices to a milestone in one atomic write: all are saved or none. A slice\'s deps may name another slice of the batch by its key, or an existing slice id. '
         + 'Plan a contract-first diamond (A → {B, C} → D) so slices build in parallel: name the files each edits, and never chain them by list order. Answers each slice\'s wave and the batch\'s parallelism.', needs: ['milestoneId', 'slices'] },
