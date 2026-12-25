@@ -2,7 +2,7 @@
 // is working and which transcript the work rail links to.
 import type { RpcOutput } from '@relay-v3/contract';
 
-export type AuditPassKind = 'map' | 'reader' | 'seams' | 'structure' | 'synthesis';
+type AuditPassKind = 'map' | 'reader' | 'seams' | 'structure' | 'synthesis';
 
 /** One pass of the plan. Only a Reader owns a folder group: its short name and how many files it was given. */
 export type AuditPass =
