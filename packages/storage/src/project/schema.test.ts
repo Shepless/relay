@@ -66,6 +66,7 @@ test('project.db migrates once, idempotently, into 33 strict tables and one FTS5
     { version: 34, name: 'architecture_snapshot_index' },
     { version: 35, name: 'architecture_auto_refresh' },
     { version: 36, name: 'project_onboarding_and_legacy_relay' },
+    { version: 37, name: 'architecture_checkpoint_hash' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -956,5 +957,19 @@ test.each([
   const conn = plainConnection(db);
   migrate(conn, PROJECT_MIGRATIONS);
   expect(readOnboarding(conn).mode).toBe(mode);
+  db.close();
+});
+
+test('037 indexes saved checkpoint hashes over existing snapshots, and the sweep probe seeks that index', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 36));
+  db.exec(`INSERT INTO architecture_snapshots
+    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+    VALUES ('snap', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{"review":{"completedPasses":{"replyHash":"h"}}}', 1)`);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 36);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const plan = (db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM architecture_snapshots WHERE json_extract(snapshot_json, '$.review.completedPasses.replyHash') = 'h'").all() as { detail: string }[])
+    .map((row) => row.detail).join('\n');
+  expect(plan).toMatch(/SEARCH architecture_snapshots USING COVERING INDEX architecture_checkpoint_hash/);
   db.close();
 });

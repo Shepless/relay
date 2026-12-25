@@ -85,6 +85,24 @@ test('large payloads go to deduplicated blobs named by item_blobs, and the sweep
   expect(() => payloads.write(99, '{}')).toThrow(/No such item: 99/);
 });
 
+test('the sweep keeps a checkpoint blob while any architecture snapshot names it, and deletes it after the last one goes', () => {
+  const db = migratedProjectDb();
+  const kept = blobs.put('verified replies '.repeat(400)).hash;
+  blobs.put('replaced replies '.repeat(400));
+  const save = db.prepare(`INSERT INTO architecture_snapshots
+    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+    VALUES (?, 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, ?, 1)`);
+  for (const id of ['a', 'b']) save.run(id, JSON.stringify({ review: { completedPasses: { replyHash: kept } } }));
+
+  expect(sweepOrphanBlobs(plainConnection(db), blobs)).toBe(1);
+  db.exec("DELETE FROM architecture_snapshots WHERE id = 'a'");
+  expect(sweepOrphanBlobs(plainConnection(db), blobs, [kept])).toBe(0);
+  expect(blobs.list()).toEqual([kept]);
+  db.exec("UPDATE architecture_snapshots SET snapshot_json = json_remove(snapshot_json, '$.review.completedPasses')");
+  expect(sweepOrphanBlobs(plainConnection(db), blobs, [kept])).toBe(1);
+  expect(blobs.list()).toEqual([]);
+});
+
 test('a streaming payload stays inline whatever its size, and each write sweeps the blob it replaced unless another item names it', () => {
   const db = migratedProjectDb();
   seedProject(db);

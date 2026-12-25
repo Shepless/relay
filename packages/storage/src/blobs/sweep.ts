@@ -3,16 +3,19 @@ import type { BlobStore } from './store';
 
 /**
  * Of the candidate hashes, those nothing references. Each candidate is one probe of the `item_blobs_hash` index and
- * one each of the partial `check_runs_output_hash`, `agent_mail_body_hash` and `step_dispatches_handoff_hash` indexes; `items` is never read.
+ * one each of the partial `check_runs_output_hash`, `agent_mail_body_hash`, `step_dispatches_handoff_hash` and
+ * `architecture_checkpoint_hash` indexes; `items` is never read. The last is an expression index, used only while the
+ * `json_extract` here matches migration 037's exactly.
  */
 const UNREFERENCED = `SELECT c.value AS hash FROM json_each(?) AS c
   WHERE NOT EXISTS (SELECT 1 FROM item_blobs WHERE hash = c.value)
     AND NOT EXISTS (SELECT 1 FROM check_runs WHERE output_hash = c.value)
     AND NOT EXISTS (SELECT 1 FROM agent_mail WHERE body_hash = c.value)
-    AND NOT EXISTS (SELECT 1 FROM step_dispatches WHERE handoff_blob_hash = c.value)`;
+    AND NOT EXISTS (SELECT 1 FROM step_dispatches WHERE handoff_blob_hash = c.value)
+    AND NOT EXISTS (SELECT 1 FROM architecture_snapshots WHERE json_extract(snapshot_json, '$.review.completedPasses.replyHash') = c.value)`;
 
 /**
- * Deletes the blobs among `candidates` that no `item_blobs` row, check output, mail body or dispatch handoff references, in one query, and returns
+ * Deletes the blobs among `candidates` that no `item_blobs` row, check output, mail body, dispatch handoff or architecture checkpoint references, in one query, and returns
  * how many it deleted. Without candidates it reconciles every blob on disk.
  */
 export function sweepOrphanBlobs(conn: SqlConnection, blobs: BlobStore, candidates: readonly string[] = blobs.list()): number {
