@@ -8,7 +8,6 @@ import { AttachmentLine } from './RecordAttachments';
 import { Chip, Skeleton } from './relay/Extras';
 import { EmptyState, FlatGroup, FlatList, FlatListRow } from './relay/Panel';
 import { SliceStatusBadge, SliceStatusDot, StatusIcon, StatusDot, type StatusTone } from './relay/Status';
-import { useNow } from './AgentTranscriptSlideOver';
 import { useDrilldown } from './efficiency/drilldown';
 import { StepNode } from './StepTrack';
 import { CheckCommand } from './efficiency/CheckTelemetry';
@@ -18,7 +17,7 @@ import { Icon, type IconName } from './relay/Icon';
 import { ModelBadge } from './relay/StepRunner';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
-import { duration, elapsed, SliceStepTrack, ModelPill, TimelineRow, TranscriptButton, type TranscriptStep } from './SliceStepTrack';
+import { duration, elapsed, SliceStepTrack, ModelPill, TimelineRow, TranscriptButton, useNow, type TranscriptStep } from './SliceStepTrack';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type Plan = ReturnType<typeof readPlan>;
