@@ -1,8 +1,7 @@
-import type { RpcOutput } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { parseBlueprintResponse, type RepoInventory } from './blueprint';
 import { parseQualityReviewResponse } from './quality-review';
-import { boundViewSize, extractJsonObject, parseReviewResponse, sanitizePlainEnglish } from './review';
+import { extractJsonObject, parseReviewResponse, sanitizePlainEnglish } from './review';
 
 const inventory: RepoInventory = { files: new Set(), dirs: new Set(), manifests: [], entrypoints: [], docs: [], patternFiles: [] };
 const reply = { findings: [{ why: 'a } brace and a \\" quote' }], approaches: [] };
