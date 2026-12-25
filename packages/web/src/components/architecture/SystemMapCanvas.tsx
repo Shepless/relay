@@ -210,6 +210,47 @@ function useWalk(data: MapData) {
   };
 }
 
+interface MapToolbarProps {
+  readonly journeys: NonNullable<MapData['journeys']>;
+  readonly walking: ReturnType<typeof useWalk>;
+  readonly summary: string | null;
+  readonly narrow: boolean;
+  readonly floating: boolean;
+  /** Whether the diagram is showing, so its zoom buttons have something to drive. */
+  readonly diagram: boolean;
+  readonly view: string;
+  readonly onView: (view: string) => void;
+}
+
+/** Above the map: the walkthrough choices and steps, the zoom buttons and, on a phone, the Layers or Full diagram switch. */
+function MapToolbar({ journeys, walking, summary, narrow, floating, diagram, view, onView }: MapToolbarProps) {
+  const { chosen, step, choose, light } = walking;
+  const zoom = diagram && <ZoomControls fit={floating ? FIT_BESIDE_PANEL : FIT} />;
+  const picker = journeys.length > 0 && <JourneyPicker journeys={journeys} chosen={chosen} narrow={narrow} onChoose={choose} />;
+  const steps = journeys.length > 0 && <JourneySteps chosen={chosen} summary={summary} step={step} narrow={narrow} onStep={light} />;
+  if (narrow) {
+    return (
+      <div className="flex shrink-0 flex-col gap-3 py-3">
+        {picker}
+        {steps}
+        <div className="flex flex-wrap items-center gap-2 px-3">
+          <SegmentedControl aria-label="Map view" items={VIEWS} value={view} onValueChange={onView} />
+          {zoom}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className={cn('flex shrink-0 flex-col gap-2 border-b border-hairline py-2', floating && 'pr-90')}>
+      <div className="flex items-center gap-3 px-4">
+        {picker}
+        {zoom}
+      </div>
+      {steps}
+    </div>
+  );
+}
+
 function SystemMap({ data, selectedId, summary = null, onSelect }: SystemMapCanvasProps) {
   const phone = useMediaQuery(BELOW_MD);
   const narrow = useMediaQuery(BELOW_DIAGRAM);
@@ -223,34 +264,17 @@ function SystemMap({ data, selectedId, summary = null, onSelect }: SystemMapCanv
   const latest = useRef(onSelect);
   useLayoutEffect(() => { latest.current = onSelect; });
   const select = useMemo(() => (id: string) => latest.current(id), []);
-  const { chosen, step, walk, choose, light } = useWalk(data);
-  const journeys = data.journeys ?? [];
-  const zoom = diagram && <ZoomControls fit={floating ? FIT_BESIDE_PANEL : FIT} />;
-  const picker = journeys.length > 0 && <JourneyPicker journeys={journeys} chosen={chosen} narrow={narrow} onChoose={choose} />;
-  const steps = journeys.length > 0 && <JourneySteps chosen={chosen} summary={summary} step={step} narrow={narrow} onStep={light} />;
+  const walking = useWalk(data);
+  const { walk } = walking;
   return (
     <div
       data-map-layout="canvas" role="group" aria-label="System diagram"
       className={cn('flex min-h-0 min-w-0 flex-1 flex-col', narrow && 'overflow-x-hidden overflow-y-auto scrollbar-none')}
     >
-      {narrow ? (
-        <div className="flex shrink-0 flex-col gap-3 py-3">
-          {picker}
-          {steps}
-          <div className="flex flex-wrap items-center gap-2 px-3">
-            <SegmentedControl aria-label="Map view" items={VIEWS} value={view} onValueChange={setView} />
-            {zoom}
-          </div>
-        </div>
-      ) : (
-        <div className={cn('flex shrink-0 flex-col gap-2 border-b border-hairline py-2', floating && 'pr-90')}>
-          <div className="flex items-center gap-3 px-4">
-            {picker}
-            {zoom}
-          </div>
-          {steps}
-        </div>
-      )}
+      <MapToolbar
+        journeys={data.journeys ?? []} walking={walking} summary={summary} narrow={narrow} floating={floating}
+        diagram={diagram} view={view} onView={setView}
+      />
       {diagram
         ? <Diagram data={data} selectedId={selectedId} walk={walk} phone={phone} panelOpen={panelOpen} floating={floating} onSelect={select} />
         : <MobileLayerList data={data} selectedId={selectedId} walk={walk} onSelect={select} />}

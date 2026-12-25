@@ -30,6 +30,18 @@ export function StepNumbers({ numbers, className }: { readonly numbers: readonly
 export const walkClass = (mark: WalkMark | undefined, selected: boolean): string | false =>
   mark !== undefined && (mark.lit ? 'border-primary/60 bg-[color-mix(in_srgb,var(--primary)_9%,var(--card))]' : !selected && 'opacity-30');
 
+/** The part's name, led by its icon or its step numbers in the chosen walkthrough. */
+function CardHeading({ role, compact, mark }: Pick<PartNodeData, 'role' | 'compact' | 'mark'>) {
+  return (
+    <span className="flex h-[18px] shrink-0 items-center gap-1.5">
+      {mark && mark.numbers.length > 0
+        ? <StepNumbers numbers={mark.numbers} />
+        : <Icon name={roleIconOf(role)} size={compact ? 14 : 16} className="shrink-0 text-muted-foreground" />}
+      <span className={cn('truncate font-semibold text-foreground', compact ? 'text-xs' : 'text-[13px]')}>{role.name}</span>
+    </span>
+  );
+}
+
 export function PartCard({ role, compact, selected, mark, onSelect }: PartNodeData) {
   const external = role.kind === 'external';
   return (
@@ -45,12 +57,7 @@ export function PartCard({ role, compact, selected, mark, onSelect }: PartNodeDa
         selected && 'border-primary ring-3 ring-primary/25',
       )}
     >
-      <span className="flex h-[18px] shrink-0 items-center gap-1.5">
-        {mark && mark.numbers.length > 0
-          ? <StepNumbers numbers={mark.numbers} />
-          : <Icon name={roleIconOf(role)} size={compact ? 14 : 16} className="shrink-0 text-muted-foreground" />}
-        <span className={cn('truncate font-semibold text-foreground', compact ? 'text-xs' : 'text-[13px]')}>{role.name}</span>
-      </span>
+      <CardHeading role={role} compact={compact} mark={mark} />
       {external ? (
         !compact && <span className="truncate pl-[22px] text-[11px] leading-4 text-muted-foreground">{role.summary}</span>
       ) : (
