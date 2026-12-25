@@ -38,10 +38,13 @@ function renderApp(hash: string, { host = true, bundleVersion, hostname }: { rea
   window.history.replaceState(null, '', hash);
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(code?: number): void } | undefined;
+  let reconnect: (() => void) | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
     frames: { request: () => 1, cancel: () => undefined },
-    timer: () => () => undefined,
+    // only the short reconnect waits are kept, for `retry` to run
+    timer: (callback, ms) => (ms < 2_000 && (reconnect = callback), () => undefined),
   });
+  const retry = () => act(() => reconnect?.());
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   const reload = vi.fn();
@@ -59,7 +62,7 @@ function renderApp(hash: string, { host = true, bundleVersion, hostname }: { rea
   if (host) act(() => send('host', EXISTING_HOST));
   const projects = (...ids: string[]) =>
     patch('projects', { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } })) });
-  return { root, events, sent, patch, subError, projects, reload, socket };
+  return { root, get events() { return events; }, sent, patch, subError, projects, reload, socket, retry };
 }
 
 /** Lets lazy pages load. */
@@ -309,8 +312,13 @@ test('when the first host read fails, an error state with Retry renders and Retr
   expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
   expect(document.querySelector('[role="alert"]')).toBeNull();
 
-  // If the connection drops before the first host patch arrives, Retry wakes the socket immediately.
+  // A brief drop before the first host patch keeps loading; once reconnects keep failing, Retry wakes the socket immediately.
   act(() => app.events?.closed());
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    app.retry();
+    act(() => app.events?.closed());
+  }
   expect(document.querySelector('[role="alert"]')).not.toBeNull();
   const beforeWake = hostSubs(app.sent);
   act(() => retryButton()?.click());
@@ -335,7 +343,7 @@ test('after one successful host read, a later error or loading status keeps show
   expect(document.querySelector('[role="alert"]')).toBeNull();
   expect(document.querySelector('[role="status"][aria-busy="true"]')).toBeNull();
 
-  // Drop and reconnect: host view enters error, then loading until its next patch arrives.
+  // Drop and reconnect: the ended host view stays `error`, then loads until its next patch arrives.
   act(() => app.events?.closed());
   expect(document.querySelector('header')).not.toBeNull();
   expect(document.querySelector('[role="alert"]')).toBeNull();

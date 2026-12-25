@@ -20,10 +20,10 @@ function InModal() {
   return <SettingsModal location={location} updateTo={null} render={() => <Integrations />} />;
 }
 
-/** The screen on a socket over a fake wire: `show` pushes the `integrations` view, `calls`/`answer`/`fail` follow RPCs, `drop` loses the wire. */
+/** The screen on a socket over a fake wire: `show` pushes the `integrations` view, `calls`/`answer`/`fail` follow RPCs, `end` has the server end the view. */
 function renderIntegrations(tab?: 'tools', hosted = false) {
   const sent: Sent[] = [];
-  let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
+  let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
     frames: { request: () => 1, cancel: () => undefined },
     timer: () => () => undefined,
@@ -39,7 +39,7 @@ function renderIntegrations(tab?: 'tools', hosted = false) {
     calls: (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: latest(name), answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: latest(name), error: { code: 'failed', message } }),
-    drop: () => act(() => events?.closed()),
+    end: () => say({ type: 'sub.error', subId: sent.find((message) => message.view?.name === 'integrations')?.subId, error: { code: 'failed', message: 'engine unavailable' } }),
   };
 }
 const connection = (id: string, label: string, extra: object = {}) => ({
@@ -84,7 +84,7 @@ test('loading shows FlatList shimmer rows, and a failed read shows a retryable E
   const screen = renderIntegrations();
   expect(find('[aria-busy="true"] [data-slot="flat-list"]')).toBeDefined();
   expect(document.body.textContent).not.toContain('Loading connections…');
-  screen.drop();
+  await screen.end();
   const alert = find('[role="alert"][data-empty-state="page"]');
   expect(alert.textContent).toContain('Couldn’t load connections');
   expect(button('Retry', alert)).toBeDefined();

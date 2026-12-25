@@ -20,6 +20,8 @@ window.addEventListener('pageshow', (event) => {
   if (event.persisted) socket.wake();
 });
 window.addEventListener('online', () => socket.wake());
+// An installed app brought back from the app switcher may only report focus.
+window.addEventListener('focus', () => socket.wake());
 // index.html's head has already put this device's last theme on <html>; this validates it and follows the server's.
 const themePreference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket });
 themePreference.loadFromServer().catch((error: unknown) => console.error('relay: could not read the saved theme', error));

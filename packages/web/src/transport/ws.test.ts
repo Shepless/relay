@@ -4,6 +4,7 @@ import type { FrameScheduler } from './raf-batcher';
 import { browserWire, RelaySocket, type StreamChunk } from './ws';
 
 const LINGER_MS = 5 * 60_000;
+const CONNECT_TIMEOUT_MS = 8_000;
 /** The liveness waits: the reply to a wake's ping, a quiet spell, the reply to its ping. */
 const LIVENESS_MS = new Set([2_500, 35_000, 5_000]);
 
@@ -11,7 +12,7 @@ const LIVENESS_MS = new Set([2_500, 35_000, 5_000]);
  * A socket on a fake wire: what it sends lands in `sent`; `say` delivers a server message on the latest connection;
  * `tick` runs one frame; `lose` drops the connection and `wait` runs the reconnect the socket booked (its delay in `waits`);
  * the 5 min timers of lingering views are kept apart (`lingers`), and `expire` runs them; so are the liveness timers
- * (`alive`, by their delay), and `elapse` runs the one booked. `clock` is the socket's wall clock.
+ * (`alive`, by their delay), and `elapse` runs the one booked; `stall` runs out the handshake timeout. `clock` is the socket's wall clock.
  */
 function connect() {
   const sent: Record<string, unknown>[] = [];
@@ -25,12 +26,14 @@ function connect() {
   let retry: (() => void) | undefined;
   const lingers = new Set<() => void>();
   const alive = new Map<() => void, number>();
+  let handshake: (() => void) | undefined;
   const clock = { now: 0 };
   const socket = new RelaySocket(
     (handlers) => ((events = handlers), opens++, { send: (text) => void sent.push(JSON.parse(text) as Record<string, unknown>), close: () => undefined }),
     {
       frames,
       timer: (callback, ms) => {
+        if (ms === CONNECT_TIMEOUT_MS) return (handshake = callback), () => void (handshake === callback && (handshake = undefined));
         if (LIVENESS_MS.has(ms)) return alive.set(callback, ms), () => void alive.delete(callback);
         return ms === LINGER_MS ? (lingers.add(callback), () => void lingers.delete(callback)) : (waits.push(ms), (retry = callback), () => (retry = undefined));
       },
@@ -49,9 +52,14 @@ function connect() {
     retry = undefined;
     due?.();
   };
+  const stall = () => {
+    const due = handshake;
+    handshake = undefined;
+    due?.();
+  };
   const expire = () => [...lingers].forEach((callback) => (lingers.delete(callback), callback()));
   const elapse = () => [...alive.keys()].forEach((callback) => (alive.delete(callback), callback()));
-  return { socket, sent, problems, clock, alive: () => [...alive.values()], elapse, say, tick, lose: () => events?.closed(), open: () => events?.opened(), wait, waits, opens: () => opens, lingers, expire };
+  return { socket, sent, problems, clock, alive: () => [...alive.values()], elapse, say, tick, lose: () => events?.closed(), open: () => events?.opened(), wait, waits, opens: () => opens, lingers, expire, stall };
 }
 
 const CHECK_LOG = { name: 'checkLog', projectId: 'p-a', runId: '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as RunId } as const;
@@ -105,7 +113,7 @@ test('typed RPC checks input before sending and answers against the contract; vi
   const kept = socket.subscribeView({ name: 'projects' });
   lose();
   await expect(lost).rejects.toMatchObject({ code: 'failed' });
-  expect(socket.views.get()[kept]).toMatchObject({ status: 'error' });
+  expect(socket.views.get()[kept]).toEqual({ status: 'loading' });
 });
 
 const patched = (subId: string, rev: number, title: string) => ({ type: 'view.patch', subId, rev, view: { name: 'projects', value: { projects: [project(title)] } } });
@@ -173,17 +181,19 @@ test('only a live view lingers: an ended one, an errored one, a source view and 
   }
 });
 
-test('a lost connection forgets lingering views without resubscribing them, and still shows a view with a reader why; close() cancels every linger timer', () => {
+test('a lost connection forgets lingering views without resubscribing them, and keeps a read view with a reader as it was; close() cancels every linger timer', () => {
   const { socket, sent, say, lose, wait, lingers, waits } = connect();
   const lingering = socket.subscribeView({ name: 'projects' });
   say(patched(lingering, 1, 'one'));
   const held = socket.subscribeView({ name: 'projectWorkflows', projectId: 'p-a' });
+  say({ type: 'view.patch', subId: held, rev: 1, view: { name: 'projectWorkflows', value: { workflows: [] } } });
+  const read = socket.views.get()[held];
   socket.unsubscribeView(lingering);
   expect(lingers.size).toBe(1);
 
   lose();
   expect(lingers.size).toBe(0);
-  expect(socket.views.get()).toEqual({ [held]: { status: 'error', message: 'The connection to Relay was lost' } });
+  expect(socket.views.get()).toEqual({ [held]: read });
   const before = sent.length;
   wait();
   expect(sent.slice(before)).toEqual([{ type: 'view.sub', subId: held, view: { name: 'projectWorkflows', projectId: 'p-a' } }]);
@@ -269,7 +279,7 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   lose();
   await expect(call).rejects.toMatchObject({ code: 'failed' });
   expect(socket.connection.get()).toBe('waiting');
-  expect(socket.views.get()[subId]).toMatchObject({ status: 'error' });
+  expect(socket.views.get()[subId]).toMatchObject({ status: 'ready', rev: 5 });
   expect(logEnds).toHaveLength(1); // a log cannot resume, so its subscriber is told
   tick();
   expect(chat).toEqual(['delta 1', 'delta 2']); // a resumable stream stays followed
@@ -282,7 +292,7 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
     { type: 'stream.sub', subId: chatId, stream: { ...CHAT, after: 42 } }, // past the reply its last append finished, just before the one still being written
   ]);
   // The new subscription's revisions start again: its first patch is taken, not refused as older than rev 5.
-  expect(socket.views.get()[subId]).toEqual({ status: 'loading' });
+  expect(socket.views.get()[subId]).toMatchObject({ status: 'ready', rev: 5 });
   say({ type: 'view.patch', subId, rev: 0, view: { name: 'projects', value: { projects: [project('after')] } } });
   expect(socket.views.get()[subId]).toEqual({ status: 'ready', rev: 0, value: { projects: [project('after')] } });
 
@@ -301,6 +311,56 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   wait();
   expect(opens()).toBe(10);
   expect(chat.at(-1)).toMatch(/^end: /);
+});
+
+test('a view never read keeps loading through a brief drop and shows why only after repeated failed reconnects or close()', () => {
+  const { socket, lose, wait } = connect();
+  const lost = { status: 'error', message: 'The connection to Relay was lost' };
+  const first = socket.subscribeView({ name: 'projects' });
+
+  lose();
+  const during = socket.subscribeView({ name: 'projectWorkflows', projectId: 'p-a' });
+  expect(socket.views.get()).toEqual({ [first]: { status: 'loading' }, [during]: { status: 'loading' } });
+  wait();
+  lose();
+  expect(socket.views.get()[first]).toEqual({ status: 'loading' });
+  wait();
+  lose();
+  expect(socket.views.get()).toEqual({ [first]: lost, [during]: lost });
+  const later = socket.subscribeView({ name: 'projectWorkflows', projectId: 'p-b' });
+  expect(socket.views.get()[later]).toEqual(lost);
+
+  const closing = connect();
+  const subId = closing.socket.subscribeView({ name: 'projects' });
+  closing.socket.close();
+  expect(closing.socket.views.get()[subId]).toEqual(lost);
+});
+
+test('a handshake that never opens is given up after 8 s and tried again; one that opened is not', () => {
+  const { open, stall, opens } = connect();
+  stall();
+  expect(opens()).toBe(2);
+  open();
+  stall();
+  expect(opens()).toBe(2);
+});
+
+test('a wake starts the backoff again, whether it reconnects a waiting socket or its ping of an open one goes unanswered', () => {
+  const { socket, open, lose, wait, elapse, waits } = connect();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    lose();
+    wait();
+  }
+  lose();
+  socket.wake();
+  lose();
+  expect(waits.at(-1)).toBe(100);
+
+  wait();
+  open();
+  socket.wake();
+  elapse();
+  expect(waits.at(-1)).toBe(100);
 });
 
 test('wake() reconnects at once when waiting and is a no-op when just connecting or closed', () => {

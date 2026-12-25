@@ -58,8 +58,9 @@ export function useRetryView(ref: ViewRef): () => void {
 }
 
 /**
- * A view's last value read: a dropped connection marks every view `error`, then `loading` until its first patch, and
- * what the screen shows must not blank out meanwhile. Null until the view has been read once.
+ * A view's last value read: a dropped connection leaves a read view as it is, but one the server ended is `error`, then
+ * `loading` once retried or resubscribed, and what the screen shows must not blank out meanwhile. Null until the view
+ * has been read once.
  */
 export function useLastReady<V>(entry: { readonly status: string; readonly value?: V }): V | null {
   const [last, setLast] = useState<V | null>(null);

@@ -77,7 +77,17 @@ const change = (field: HTMLElement, value: string) => act(() => {
   field.dispatchEvent(new Event('input', { bubbles: true }));
 });
 
-test('the releases view leaves loading for an empty page and replaces stale data on a read failure', async () => {
+test('a failed first read offers Try again, which subscribes the releases view afresh', async () => {
+  const screen = render();
+  await screen.failView('releases', 'engine unavailable');
+  expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('engine unavailable');
+  await click(button('Try again'));
+  expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
+  await screen.show('releases', { releases: [release()] });
+  expect(button('Release 3.6.0').disabled).toBe(false);
+});
+
+test('the releases view leaves loading for an empty page and keeps loaded releases on a later read failure', async () => {
   const screen = render();
   expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
   await screen.show('releases', { releases: [] });
@@ -88,8 +98,7 @@ test('the releases view leaves loading for an empty page and replaces stale data
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(document.querySelector('[data-kind="release"]')).toBeNull();
   await screen.failView('releases', 'engine unavailable');
-  expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('engine unavailable');
-  expect(document.querySelector('[data-release]')).toBeNull();
+  expect(button('Release 3.6.0').disabled).toBe(false);
 });
 
 test('open pull requests are read when slices or milestone branches go through them, and not otherwise', async () => {

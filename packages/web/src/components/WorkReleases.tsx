@@ -1,7 +1,7 @@
 import { sliceStatusOf } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { Store, useStore } from '../transport/store';
 import { messageOf } from '../transport/error';
 import { cn } from '../ui/cn';
@@ -168,8 +168,9 @@ function resolveSelection(
   return shipped[0] !== undefined ? { kind: 'release', release: shipped[0] } : null;
 }
 
-function ReleasesStateNotice({ error, header, branch }: {
+function ReleasesStateNotice({ error, onRetry, header, branch }: {
   readonly error: string | null;
+  readonly onRetry: () => void;
   readonly header?: ((branch: string | null) => ReactNode) | undefined;
   readonly branch: string | null;
 }) {
@@ -178,7 +179,7 @@ function ReleasesStateNotice({ error, header, branch }: {
       {header?.(branch)}
       {error !== null ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <EmptyState tone="error" icon="circle-alert" title="Releases could not be read" description={error} />
+          <EmptyState tone="error" icon="circle-alert" title="Releases could not be read" description={error} action={<Button variant="primary" onClick={onRetry}>Try again</Button>} />
         </div>
       ) : (
         <ReleasesPending />
@@ -199,7 +200,9 @@ function partitionReleases(releases: readonly Release[], rawTrain: Train | undef
 
 /** The Releases screen: desktop MasterDetail or mobile flat list + URL-backed DrillPage push pages. */
 function ProjectReleases({ projectId, header }: ReleasesProps) {
-  const entry = useView({ name: 'releases', projectId });
+  const ref = useMemo(() => ({ name: 'releases', projectId }) as const, [projectId]);
+  const entry = useView(ref);
+  const retry = useRetryView(ref);
   const value = useLastReady(entry);
   const pulls = useOpenPullRequests(projectId);
   const plan = usePlanSlices(projectId);
@@ -209,7 +212,7 @@ function ProjectReleases({ projectId, header }: ReleasesProps) {
   const error = entry.status === 'error' ? entry.message : null;
   const branch = value?.train?.targetBranch ?? null;
 
-  if (error !== null || value === null) return <ReleasesStateNotice error={error} header={header} branch={branch} />;
+  if (value === null) return <ReleasesStateNotice error={error} onRetry={retry} header={header} branch={branch} />;
   return (
     <LoadedReleases
       projectId={projectId}

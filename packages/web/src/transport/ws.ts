@@ -23,6 +23,8 @@ interface SharedView {
   readonly view: ViewRef;
   readonly key: string;
   readers: number;
+  /** Subscribed again and not yet patched: the new subscription's revisions start over, so its first patch is taken whatever its `rev`. */
+  awaitingFresh: boolean;
 }
 
 interface FollowedStream {
@@ -81,6 +83,11 @@ const NOT_WATCHING: Watching = { type: 'client.watching', projectId: null, sessi
 /** The WebSocket close code the server uses when it rotates the access token (or leaves network mode) under a remote browser. */
 const SIGNED_OUT_CLOSE = 4401;
 const LOST = 'The connection to Relay was lost';
+const FAILED: ViewEntry = { status: 'error', message: LOST };
+/** Failed reconnect attempts after which a view never read is told the connection was lost; before that it keeps loading. */
+const OUTAGE_ATTEMPTS = 2;
+/** A handshake that has not opened by now is given up and tried afresh (a half-open mobile network never says it failed). */
+const CONNECT_TIMEOUT_MS = 8_000;
 /** The wait before the nth reconnect attempt in a row: quadrupling from 100 ms, never over ten; an opened connection starts it again. */
 const retryWait = (attempt: number): number => Math.min(100 * 4 ** attempt, 10_000);
 /** How long a wake waits for the server to answer before an open connection is taken for dead. */
@@ -128,7 +135,9 @@ const browserTimer: Timer = (callback, ms) => {
  * subscription id, one subscription per distinct view ref however many read it), and scoped streams whose deltas
  * reach their subscriber once a frame. Every message from the server is checked against the contract before it
  * touches any state. A lost connection is reopened with bounded backoff, and every view and resumable stream still
- * followed is subscribed again on it, under the same id, until `close()`.
+ * followed is subscribed again on it, under the same id, until `close()`. A view already read keeps its value across
+ * that gap until the new subscription's first patch replaces it; one never read keeps loading, and shows why only once
+ * the outage is sustained (`OUTAGE_ATTEMPTS`) or the socket is closed for good.
  */
 export class RelaySocket {
   readonly views = new Store<ViewState>({});
@@ -158,6 +167,7 @@ export class RelaySocket {
   private generation = 0;
   private attempts = 0;
   private cancelRetry: (() => void) | undefined;
+  private cancelConnectTimeout: (() => void) | undefined;
   private readonly now: () => number;
   private connectingSince = 0;
   private visible = true;
@@ -197,10 +207,10 @@ export class RelaySocket {
       if (shared.readers++ === 0) this.stopLingering(shared);
       return shared.subId;
     }
-    const added: SharedView = { subId: `v${this.nextSubId++}`, view, key, readers: 1 };
+    const added: SharedView = { subId: `v${this.nextSubId++}`, view, key, readers: 1, awaitingFresh: false };
     this.viewsByRef.set(key, added);
     this.viewsById.set(added.subId, added);
-    if (this.wire === undefined) this.setView(added.subId, { status: 'error', message: LOST });
+    if (this.wire === undefined) this.setView(added.subId, this.connection.get() === 'closed' || this.attempts >= OUTAGE_ATTEMPTS ? FAILED : { status: 'loading' });
     else this.resubscribeView(added);
     return added.subId;
   }
@@ -319,10 +329,12 @@ export class RelaySocket {
   }
 
   /**
-   * The tab may have slept (unlocked, back online): reconnects at once when waiting after a drop or when a handshake
-   * has stalled, and pings an open connection, which may be half-open, dropping it unless the server answers soon.
+   * The tab may have slept (unlocked, focused, back online): the backoff starts again, it reconnects at once when waiting
+   * after a drop or when a handshake has stalled, and pings an open connection, which may be half-open, dropping it
+   * unless the server answers soon.
    */
   wake(): void {
+    this.attempts = 0; // delays built up while the device slept say nothing about the network it woke to
     const status = this.connection.get();
     if (status === 'open') this.probe(WAKE_REPLY_MS);
     else if (status === 'waiting') this.reconnect();
@@ -376,11 +388,12 @@ export class RelaySocket {
     this.cancelRetry?.();
     this.cancelRetry = undefined;
     this.stopLiveness();
+    this.stopConnectTimeout();
     const wire = this.wire;
     this.generation++;
     this.wire = undefined;
     this.connection.update(() => 'closed');
-    this.endAll(() => true);
+    this.endAll(() => FAILED, () => true);
     wire?.close();
   }
 
@@ -391,6 +404,8 @@ export class RelaySocket {
     this.connectingSince = this.now();
     this.connection.update(() => 'connecting');
     if (!current()) return; // a `connection` listener closed the socket
+    this.stopConnectTimeout();
+    this.cancelConnectTimeout = this.timer(() => this.drop(), CONNECT_TIMEOUT_MS);
     const wire = this.open({
       opened: () => {
         if (current()) this.opened();
@@ -410,12 +425,20 @@ export class RelaySocket {
     this.resubscribeAll();
   }
 
-  /** Every followed view waits for a first patch again (in one store update), then each view and stream is subscribed on the new wire. */
+  private stopConnectTimeout(): void {
+    this.cancelConnectTimeout?.();
+    this.cancelConnectTimeout = undefined;
+  }
+
+  /** Subscribes every followed view and stream on the new wire; a view without a value waits for its first patch again (in one store update), one with a value keeps showing it. */
   private resubscribeAll(): void {
     const generation = this.generation;
-    if (this.viewsById.size > 0) {
+    for (const shared of this.viewsById.values()) shared.awaitingFresh = true;
+    const views = this.views.get();
+    const unread = [...this.viewsById.keys()].filter((subId) => views[subId]?.status !== 'ready');
+    if (unread.length > 0) {
       const loading: ViewEntry = { status: 'loading' };
-      this.views.update((views) => ({ ...views, ...Object.fromEntries([...this.viewsById.keys()].map((subId) => [subId, loading])) }));
+      this.views.update((current) => ({ ...current, ...Object.fromEntries(unread.map((subId) => [subId, loading])) }));
     }
     if (generation !== this.generation) return; // a `views` listener closed the socket
     for (const shared of this.viewsById.values()) this.send({ type: 'view.sub', subId: shared.subId, view: shared.view });
@@ -424,12 +447,13 @@ export class RelaySocket {
   }
 
   private opened(): void {
+    this.stopConnectTimeout();
     this.attempts = 0;
     this.connection.update(() => 'open');
     this.heard();
   }
 
-  /** The connection dropped: what cannot resume ends now, and the next attempt is booked after a bounded wait. */
+  /** The connection dropped: calls fail and what cannot resume ends now, views read keep their values, and the next attempt is booked after a bounded wait. */
   private lost(code?: number): void {
     if (code === SIGNED_OUT_CLOSE) {
       // Reconnecting would only be refused again; the page reloads into the Token Unlock gate instead.
@@ -438,11 +462,16 @@ export class RelaySocket {
       return;
     }
     this.stopLiveness();
+    this.stopConnectTimeout();
     this.wire = undefined;
     const generation = ++this.generation;
     this.connection.update(() => 'waiting');
     if (generation !== this.generation) return; // a `connection` listener closed the socket, which ended everything
-    this.endAll((followed) => !RESUMABLE.has(followed.ref.name));
+    const outage = this.attempts >= OUTAGE_ATTEMPTS;
+    this.endAll(
+      (entry) => (outage && entry.status === 'loading' ? FAILED : entry),
+      (followed) => !RESUMABLE.has(followed.ref.name),
+    );
     if (generation !== this.generation) return; // a view or stream listener closed the socket: nothing is booked
     this.cancelRetry = this.timer(() => {
       this.cancelRetry = undefined;
@@ -450,12 +479,11 @@ export class RelaySocket {
     }, retryWait(this.attempts++));
   }
 
-  /** Every call fails, every view with a reader shows why and lingering ones are forgotten (in one store update); the streams `ending` picks end. */
-  private endAll(ending: (followed: FollowedStream) => boolean): void {
+  /** Every call fails, lingering views are forgotten and every other view becomes what `next` makes of it (in one store update); the streams `ending` picks end. */
+  private endAll(next: (entry: ViewEntry) => ViewEntry, ending: (followed: FollowedStream) => boolean): void {
     this.rpc.failAll(new RpcFailure('failed', LOST));
-    const failed: ViewEntry = { status: 'error', message: LOST };
     const forgotten = this.forgetLingering();
-    this.views.update((views) => Object.fromEntries(Object.keys(views).filter((subId) => !forgotten.has(subId)).map((subId) => [subId, failed])));
+    this.views.update((views) => Object.fromEntries(Object.entries(views).filter(([subId]) => !forgotten.has(subId)).map(([subId, entry]) => [subId, next(entry)])));
     for (const [subId, followed] of [...this.streams]) {
       if (!ending(followed)) continue;
       this.streams.delete(subId);
@@ -465,6 +493,7 @@ export class RelaySocket {
 
   /** Starts a view's subscription again: its old revisions mean nothing to the new one, so it waits for a first patch. */
   private resubscribeView(shared: SharedView): void {
+    shared.awaitingFresh = true;
     this.setView(shared.subId, { status: 'loading' });
     this.send({ type: 'view.sub', subId: shared.subId, view: shared.view });
   }
@@ -512,15 +541,16 @@ export class RelaySocket {
   }
 
   /**
-   * A newer patch replaces the view's value; an older one, one for a view no longer followed or already ended, is
-   * ignored, and one carrying another view than was subscribed breaks the contract.
+   * A newer patch, or a new subscription's first, replaces the view's value; an older one, one for a view no longer
+   * followed or already ended, is ignored, and one carrying another view than was subscribed breaks the contract.
    */
   private patch(message: ViewPatch): void {
     const shared = this.viewsById.get(message.subId);
     if (shared === undefined) return;
     if (shared.view.name !== message.view.name) return this.onProtocolError(`${message.subId} follows ${shared.view.name} but was patched as ${message.view.name}`);
     const entry = this.views.get()[message.subId];
-    if (entry === undefined || entry.status === 'error' || (entry.status === 'ready' && entry.rev >= message.rev)) return;
+    if (entry === undefined || entry.status === 'error' || (!shared.awaitingFresh && entry.status === 'ready' && entry.rev >= message.rev)) return;
+    shared.awaitingFresh = false;
     this.setView(message.subId, { status: 'ready', rev: message.rev, value: message.view.value });
   }
 
