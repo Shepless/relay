@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, walkOf, type MapData, type MapNode, type Point } from './system-map-data';
+import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, walkOf, type Box, type MapData, type MapNode, type Point } from './system-map-data';
 import { BAND_PAD, headingBoxes, HEADER_W, mapFrame, type MapFrame } from './system-map-frame';
 import { layoutMap, layoutMapWithElk, mapEdges, mapLayoutKey, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
 import type { BlueprintRole } from './tone';
@@ -133,6 +133,20 @@ function collisions(nodes: readonly MapNode[], edges: readonly MapEdge[], frame:
   return found;
 }
 
+const inside = (inner: Box, outer: Box) =>
+  inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
+
+/** One heading column at the top left of every layer, with every card and line to its right. */
+function expectHeadingColumn(nodes: readonly MapNode[], edges: readonly MapEdge[], bands: MapFrame['bands']): void {
+  const x = bands[0]!.box.x + BAND_PAD;
+  for (const { header, box } of bands) {
+    expect(header).toMatchObject({ x, y: box.y + BAND_PAD, width: HEADER_W });
+    expect(inside(header, box)).toBe(true);
+  }
+  const leftmost = Math.min(...nodes.map((node) => node.x), ...edges.flatMap((edge) => edge.points!.map((point) => point.x)));
+  expect(leftmost).toBeGreaterThan(x + HEADER_W);
+}
+
 test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE], ['realistic', REAL], ['wordy', WORDY]] as const)('the %s map keeps layer order with no collisions for any selection, the same every time', async (_, data) => {
   for (const compact of [false, true]) {
     const layout = await layoutMapWithElk(data, compact);
@@ -147,22 +161,14 @@ test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE], ['realistic', 
         expect(edge.labelBox?.width ?? 0).toBeLessThanOrEqual(LABEL_MAX_W);
       }
     }
-    // One heading column at the top left of every layer, with every card and line to its right.
-    const column0 = bands[0]!.box.x + BAND_PAD;
-    const edges = routeEdges(mapEdges(data, layout.nodes, null), layout);
-    const leftmost = Math.min(...layout.nodes.map((node) => node.x), ...edges.flatMap((edge) => edge.points!.map((point) => point.x)));
-    for (const band of bands) expect(band.header).toMatchObject({ x: column0, y: band.box.y + BAND_PAD, width: HEADER_W });
-    expect(leftmost).toBeGreaterThan(column0 + HEADER_W);
-    for (const band of bands) expect(band.header.y + band.header.height).toBeLessThanOrEqual(band.box.y + band.box.height);
+    expectHeadingColumn(layout.nodes, routeEdges(mapEdges(data, layout.nodes, null), layout), bands);
     // Every card sits inside its own layer or the external column, and the bands never touch.
-    const inside = (node: MapNode, box: { x: number; y: number; width: number; height: number }) =>
-      node.x >= box.x && node.y >= box.y && node.x + node.width <= box.x + box.width && node.y + node.height <= box.y + box.height;
     for (const node of layout.nodes) {
       expect(inside(node, node.kind === 'aside' ? column! : bands.find((band) => band.id === node.role.tierId)!.box)).toBe(true);
     }
     bands.slice(1).forEach((band, i) => expect(band.box.y).toBeGreaterThan(bands[i]!.box.y + bands[i]!.box.height));
     for (const box of [...bands.flatMap((band) => [band.box, band.header]), column!]) {
-      expect(box.x >= bounds!.x && box.y >= bounds!.y && box.x + box.width <= bounds!.x + bounds!.width && box.y + box.height <= bounds!.y + bounds!.height).toBe(true);
+      expect(inside(box, bounds!)).toBe(true);
     }
   }
 });
