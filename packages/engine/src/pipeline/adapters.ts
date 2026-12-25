@@ -14,7 +14,7 @@ import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
 import { DUAL_REVIEWERS, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
-import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
+import { fetchRemoteTarget, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
@@ -478,7 +478,7 @@ class RecoveryError extends Error {
 }
 
 /**
- * The shared body of a merge recovery: `prepare` replays the build onto its target (`milestoneBase`, else main), then the Coder's turn resolves what
+ * The shared body of a merge recovery: `prepare` replays the build onto its target (`recoveryTarget`), then the Coder's turn resolves what
  * conflicted and the result is checked and committed; with nothing conflicted, a rebase repair's turn repairs the
  * rebased build (`runTurn` commits it), while a resolution needs no turn. Throws why it could not recover.
  */
@@ -511,10 +511,15 @@ interface RecoveryTurn {
   readonly conflicted?: readonly string[] | undefined;
 }
 
-/** What a recovery replays the slice's build onto, and its name: its milestone branch's tip, else main (no commit given). */
+/**
+ * What a recovery replays the slice's build onto, and its name: its milestone branch's tip; under `pull_request` delivery
+ * the target branch as the merge queue reads it from origin; else main (no commit given).
+ */
 async function recoveryTarget({ conn, worktrees }: LiveDeps, sliceId: string): Promise<{ targetCommit: string | undefined; onto: RecoveryOnto }> {
-  const targetCommit = await milestoneBase(conn, worktrees, sliceId);
-  return { targetCommit, onto: targetCommit === undefined ? 'main' : 'the milestone branch' };
+  const milestoneTip = await milestoneBase(conn, worktrees, sliceId);
+  if (milestoneTip !== undefined) return { targetCommit: milestoneTip, onto: 'the milestone branch' };
+  const remote = deliveryMode(conn) === 'pull_request' ? await fetchRemoteTarget(worktrees, runGitHub) : null;
+  return { targetCommit: remote ?? undefined, onto: 'main' };
 }
 
 /** A recovery's success: the build replayed onto its target (named `onto`) and committed at `headCommit`. */
@@ -606,12 +611,13 @@ async function workplace({ conn, worktrees }: LiveDeps, context: StepContext, so
 }
 
 const DELIVERY_MODE = 'SELECT delivery_mode AS mode FROM project_settings WHERE id = 1';
+const deliveryMode = (conn: SqlConnection): string => (conn.prepare(DELIVERY_MODE).get() as { mode: string }).mode;
 const MILESTONE_OF_SLICE = `SELECT m.id AS id, m.code AS code, m.branch_name AS branchName
   FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
 
 /** Where a slice's build starts (and is replayed onto when it recovers) under `milestone_branch` delivery: the tip of its milestone's branch (made on first use), so it lands on what its milestone already holds. Undefined (main) otherwise. */
 async function milestoneBase(conn: SqlConnection, worktrees: Worktrees, sliceId: string): Promise<string | undefined> {
-  if ((conn.prepare(DELIVERY_MODE).get() as { mode: string }).mode !== 'milestone_branch') return undefined;
+  if (deliveryMode(conn) !== 'milestone_branch') return undefined;
   const milestone = conn.prepare(MILESTONE_OF_SLICE).get(sliceId) as { id: string; code: string | null; branchName: string | null } | undefined;
   if (!milestone) return undefined;
   const { branch } = await ensureMilestoneBranch(conn, worktrees, milestone);

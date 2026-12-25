@@ -3,8 +3,10 @@
 // fast-forwarded untested, and either lands with its rollback refs cleared or holds cleanly at the merge for the owner,
 // whose retry repairs the rebased build again at once.
 import type { SliceId } from '@relay-v3/contract';
-import { afterEach, expect, test } from 'vitest';
-import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { chmodSync } from 'node:fs';
+import { delimiter } from 'node:path';
+import { afterEach, expect, test, vi } from 'vitest';
+import { addOrigin, commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { addPlannedSlice, assembleEngine, seedProject, twoFamilyFlow, waitUntil, writeIn } from './assembled.fixture';
 import { addSlice, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { liveAdapters, type LiveDeps } from './adapters';
@@ -128,6 +130,75 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
   ]);
   expect(recoveries.join('\n')).not.toMatch(/latest main|main's changes/);
 }, 30_000);
+
+test('under pull_request delivery, conflict resolution and rebase repair replay onto origin\'s main when the local main is behind it', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  // Someone else's work reaches origin's main only, through another clone: the local main never moves.
+  const origin = addOrigin(root, repo);
+  const other = `${root}/other`;
+  sh(root, 'clone', '--quiet', origin, other);
+  sh(other, 'config', 'user.name', 'Someone Else');
+  sh(other, 'config', 'user.email', 'else@test.invalid');
+  const theirs = (files: Record<string, string>): void => {
+    commit(other, files, 'theirs');
+    sh(other, 'push', '--quiet', 'origin', 'main');
+  };
+  const engine = assembleEngine({
+    root, repo,
+    workflows: [twoFamilyFlow('feature', { review: { enabled: false } })],
+    onTurn({ cwd, prompt }) {
+      if (prompt.includes('where its tests now fail')) return writeIn(cwd, 'heal.txt', 'api v2\n');
+      if (read(cwd, 'shared.txt')?.includes('<<<<<<<')) return writeIn(cwd, 'shared.txt', 'one\nBOTH\nthree\n');
+      if (prompt.includes('Slice s-clash')) {
+        writeIn(cwd, 'shared.txt', 'one\nSLICE\nthree\n');
+        theirs({ 'shared.txt': 'one\nTHEIRS\nthree\n' });
+      } else {
+        writeIn(cwd, 'heal.txt', 'api v1\n');
+        theirs({ 'api-heal.txt': 'v2\n' });
+      }
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, CHECK);
+  engine.conn.db.exec("UPDATE project_settings SET delivery_mode = 'pull_request' WHERE id = 1");
+  const main = sh(repo, 'rev-parse', 'main');
+  // A stand-in `gh`: the bare origin is not on GitHub, and the real one must never run from a test.
+  writeIn(root, 'bin/gh', '#!/bin/sh\ncase "$2" in list) echo "[]";; create) echo https://github.com/o/r/pull/1;; esac\n');
+  chmodSync(`${root}/bin/gh`, 0o755);
+  vi.stubEnv('PATH', `${root}/bin${delimiter}${process.env.PATH}`);
+  cleanups.push(() => { vi.unstubAllEnvs(); });
+  const run = async (id: string): Promise<unknown[]> => {
+    addPlannedSlice(engine.conn, id, 'feature');
+    await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: id as SliceId });
+    await waitUntil(() => sliceRow(engine.conn, id).state === 'completed');
+    return engine.conn.prepare(`SELECT d.step_name FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
+      WHERE r.slice_id = ? ORDER BY d.rowid`).all(id).map((row) => (row as { step_name: string }).step_name);
+  };
+  const pushed = (id: string, file: string): string =>
+    sh(origin, 'show', `relay/slice-${id}:${file}`);
+
+  expect(await run('s-clash')).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
+  expect(pushed('s-clash', 'shared.txt')).toBe('one\nBOTH\nthree');
+  expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'rebase_repair', 'test', 'merge']);
+  expect([pushed('s-heal', 'heal.txt'), pushed('s-heal', 'api-heal.txt')]).toEqual(['api v2', 'v2']);
+  expect(sh(repo, 'rev-parse', 'main')).toBe(main);
+}, 30_000);
+
+test('a recovery replays onto the local main under direct delivery, and under pull_request delivery with no origin to read', async () => {
+  const { conn, repo, worktrees, runId } = await builtRun();
+  const { steps } = liveAdapters({ conn, worktrees } as unknown as LiveDeps);
+  const template = workflow('feature').steps[0]!;
+  for (const mode of ['direct', 'pull_request']) {
+    conn.db.exec(`UPDATE project_settings SET delivery_mode = '${mode}' WHERE id = 1`);
+    const main = commit(repo, { [`${mode}.txt`]: 'x\n' }, `main moves (${mode})`);
+    const result = await steps.agent.run({
+      sliceId: 's1', runId, dispatchId: 'd1', step: { ...template, step_name: 'resolve_conflict' }, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+      decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+    } as unknown as Parameters<typeof steps.agent.run>[0]);
+    expect(result.summary).toContain(`Squashed onto main at ${main.slice(0, 12)} and replayed cleanly`);
+  }
+});
 
 test('prepareRebase recovers from a crash before commit via rollback, while preserving committed edits across normal attempts', async () => {
   const { root, repo, cleanup } = tempRepo();

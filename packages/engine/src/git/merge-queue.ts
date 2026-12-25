@@ -66,6 +66,15 @@ const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
 const SET_LANDED_TIP = 'UPDATE slices SET landed_to = ? WHERE id = ?';
 const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
 
+/**
+ * The target branch's commit as origin has it, fetched first: what a pull request is based on, for the merge and its
+ * recoveries alike. Best effort: offline, the last fetched one; null when there is none, for the local branch to stand in.
+ */
+export async function fetchRemoteTarget({ project }: Worktrees, run: RunCommand): Promise<string | null> {
+  await run('git', ['fetch', 'origin', project.mainBranch], project.repoDir);
+  return refOf(project.repoDir, `refs/remotes/origin/${project.mainBranch}`);
+}
+
 /** Commit message for a slice's work: its title as the subject line and its id in the body. */
 export function sliceCommitMessage(title: string | null | undefined, sliceId: string): string {
   const subject = title?.trim().replace(/\s+/g, ' ') || `Relay: ${sliceId}`;
@@ -156,10 +165,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       const { branch, worktree } = await ensureMilestoneBranch(conn, worktrees, this.sliceRow(sliceId));
       return { ...lane, branch, worktreeDir: worktree.path, base: await revParse(worktrees.project.repoDir, `refs/heads/${branch}`) };
     }
-    const repo = worktrees.project.repoDir;
-    // Best effort: offline, the pull request is based on the local target branch.
-    await (this.options.run ?? runCommand)('git', ['fetch', 'origin', target], repo);
-    return { ...lane, branch: null, base: (await refOf(repo, `refs/remotes/origin/${target}`)) ?? (await worktrees.mainHead()) };
+    const remote = await fetchRemoteTarget(worktrees, this.options.run ?? runCommand);
+    return { ...lane, branch: null, base: remote ?? (await worktrees.mainHead()) };
   }
 
   private sliceRow(sliceId: string): SliceRow {
