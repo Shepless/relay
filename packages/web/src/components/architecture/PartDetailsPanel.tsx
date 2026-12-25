@@ -162,9 +162,8 @@ function Evidence({ view, role, findings, onOpenFile }: {
 }) {
   const fileCount = view.parts.find((part) => part.id === role.partId)?.fileCount;
   const areas = (role.subModules ?? []).map(({ name, path, fileCount: files }) => (
-    <span key={name} className="flex max-w-full items-center gap-1.5">
-      {path === undefined ? name : <PathLink path={path} label={name} onOpen={onOpenFile} />}
-      <span>({files})</span>
+    <span key={name} className="max-w-full">
+      {path === undefined ? name : <PathLink path={path} label={name} onOpen={onOpenFile} />} ({files})
     </span>
   ));
   const facts: [term: string, values: ReactNode[]][] = [
