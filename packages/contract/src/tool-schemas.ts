@@ -567,7 +567,7 @@ const ACTION_SETS = {
     actions: {
       add: { does: 'Add a subscription.', needs: ['label', 'providerKey'], takes: ['subscriptionId', 'launch', 'toolBridge'] },
       edit: { does: 'Change a subscription.', needs: ['subscriptionId'], takes: ['label', 'providerKey', 'launch', 'toolBridge'] },
-      remove: { does: 'Remove a subscription.', needs: ['subscriptionId'] },
+      remove: { does: 'Ask the owner to remove a subscription.', needs: ['subscriptionId'] },
       refresh_usage: { does: 'Refresh its usage.', takes: ['subscriptionId', 'force'] },
       check_updates: { does: 'Check its tool for updates.', takes: ['subscriptionId'] },
       update: { does: 'Update its tool.', needs: ['subscriptionId'], takes: ['targetVersion'] },
@@ -745,7 +745,7 @@ export const TOOL_SCHEMAS = {
     usageDays,
   }),
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
-  subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
+  subscription: actionTool('Subscription', 'Add, edit, update, sign in to or probe a subscription, refresh its usage, or ask the owner to remove one.', ACTION_SETS.subscription),
   integration: actionTool('Integration', 'List the host\'s integrations and connections, add, edit or test a registry connection, or ask the owner to remove one; list, add, edit, test, switch on or ask the owner to remove external HTTP MCP servers; read, bind or unbind which integration serves each Area of this project. Access tokens, header values, OAuth sign-in and local commands are the owner\'s alone, entered in System → Integrations.', ACTION_SETS.integration),
   command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),

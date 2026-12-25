@@ -18,7 +18,7 @@ import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
-import { ensureVersionFree, latestVersion, nextReleaseVersion, ownerVersion, suggestedTrainVersions, versionInputs } from '../release/version';
+import { ensureVersionFree, latestVersion, nextReleaseVersion, ownerVersion, suggestedTrainVersions, versionInputs, VersionTakenError } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishPhase, PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
@@ -1057,7 +1057,7 @@ type PublishedRow = { readonly id: string; readonly commitId: string | null; rea
 
 /**
  * The version a publish ships: one Relay chose moves past a version taken meanwhile, but the owner's is refused, so the
- * release is held for them to choose again. A refusal at `git` also clears that phase: the tag is not this release's and
+ * release is held for them to choose again. A version taken at `git` also clears that phase: the tag is not this release's and
  * images are pushed only after it, so nothing is out and the version must not stay frozen on a name it can never have.
  */
 async function publishVersion({ conn, worktrees, now }: LiveDeps, store: ReleaseStore, row: PublishedRow, request: PublishRequest): Promise<string> {
@@ -1067,7 +1067,8 @@ async function publishVersion({ conn, worktrees, now }: LiveDeps, store: Release
   try {
     return await ownerVersion(conn, repoDir, request.version, claim, request.signal);
   } catch (error) {
-    if (row.phase === 'git' && !request.signal.aborted) conn.transaction(() => store.setPhase(row.id, null, now()));
+    // A check that failed (git, the database) says nothing about the version, so the phase stands.
+    if (row.phase === 'git' && error instanceof VersionTakenError) conn.transaction(() => store.setPhase(row.id, null, now()));
     throw error;
   }
 }

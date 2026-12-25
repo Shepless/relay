@@ -637,7 +637,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const now = places.now ?? Date.now;
   const host: HostCall = (call) => bridge.host(call.name, call.input as never);
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
-  const approvals = { conn, blobs, bridge, projectId, repoDir, recordsDir: places.recordsDir, pipeline: procedures, post: places.post, now };
+  const approvals = { conn, blobs, bridge, projectId, repoDir, recordsDir: places.recordsDir, pipeline: procedures, post: places.post, snapshots, now };
   const testsJobs = new TestsJobs();
   return {
     handlers: composeTools(

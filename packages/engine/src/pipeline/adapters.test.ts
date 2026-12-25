@@ -18,7 +18,7 @@ import type { HostBridge, HostInput } from '../tools/preview';
 import { COMPANION_DEPLOYMENT } from '../release/images.fixture';
 import { ReleaseRunner } from '../release/runner';
 import { computePublishPlan } from '../release/publish-plan';
-import { ReleaseStore } from '../release/store';
+import { OPEN_VERSIONS, ReleaseStore } from '../release/store';
 import type { SliceId } from '@relay-v3/contract';
 import { liveAdapters, releaseNotes, runCheck, stepTask, type LiveDeps } from './adapters';
 import { CHANGED_FILES_ENV } from './project-check';
@@ -343,6 +343,22 @@ test('a publish refuses the owner\'s version once something else took it, and fr
   expect(conn.prepare('SELECT version, commit_id AS commitId FROM releases').get()).toEqual({ version: 'v1.0.0', commitId: null });
   expect(phaseOf(conn)).toBeNull();
   expect(sh(repo, 'tag', '--list')).toBe('v1.0.0');
+});
+
+test('a resumed publish whose version check itself fails keeps the recorded git phase', async () => {
+  const { conn, repo, root } = registryRelease();
+  conn.prepare("UPDATE releases SET data_json = json_object('versionSource', 'owner', 'publishPhase', 'git')").run();
+  const flaky = new Proxy(conn, {
+    get: (target, key) => {
+      if (key === 'prepare') return (sql: string) => (sql === OPEN_VERSIONS ? (() => { throw new Error('database is locked'); })() : target.prepare(sql));
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const adapters = releaseLive(conn, root, repo, () => { throw new Error('nothing may be built'); }, [], undefined, { conn: flaky });
+  await expect(adapters.release.publish.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: new AbortController().signal, releaseId: 'r1', runId: 'u1' }))
+    .rejects.toThrow('database is locked');
+  expect(phaseOf(conn)).toBe('git');
 });
 
 test('the live gate plans companion images by the files changed since the last release and the host\'s registry probe, and a publish records each image it pushes', async () => {

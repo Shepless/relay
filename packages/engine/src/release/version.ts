@@ -157,6 +157,9 @@ export async function ensureVersionFree(conn: Pick<SqlConnection, 'prepare'>, re
   throw new Error(`No free version within ${MAX_BUMPS} patches of ${version}`);
 }
 
+/** A version another release or git tag already has, as opposed to a check that could not be made. */
+export class VersionTakenError extends Error {}
+
 /**
  * The owner's choice of version as `vX.Y.Z`, for release `claim` (both fields empty before it is cut); throws when it is
  * not semver, or a release or git tag already has it: an owner's version is refused, never moved to another.
@@ -165,6 +168,6 @@ export async function ownerVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir
   const parsed = parseSemver(version);
   if (!parsed) throw new Error(`${version} is not a semver version (use X.Y.Z, e.g. 1.0.0)`);
   const wanted = formatSemver(parsed);
-  if (await isTaken(repoDir, wanted, heldVersions(conn, claim.releaseId), claim, signal)) throw new Error(`Version ${wanted} is already taken by a release or git tag`);
+  if (await isTaken(repoDir, wanted, heldVersions(conn, claim.releaseId), claim, signal)) throw new VersionTakenError(`Version ${wanted} is already taken by a release or git tag`);
   return wanted;
 }

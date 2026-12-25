@@ -53,7 +53,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   let turnId = records.startTurn('user');
   let segment = 0;
   const places = {
-    conn, blobs, bridge, projectId: 'p1', repoDir: join(dir, 'repo'), recordsDir: join(dir, 'records'), now,
+    conn, blobs, bridge, projectId: 'p1', snapshots: () => ({ workflows: null, config: null, quota: { subscriptions: [{ id: 'work', label: 'Work', options: [] } as never] } }), repoDir: join(dir, 'repo'), recordsDir: join(dir, 'records'), now,
     pipeline: {
       'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'),
       'files.delete': (input: { paths: readonly string[] }) => (pipelineCalls.push({ name: 'files.delete', input }), Promise.resolve({ deleted: input.paths, detached: 1, freedBytes: 0 })),
@@ -155,6 +155,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { tool: 'milestone', action: 'remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone', bound: [{ kind: 'milestone', id: MILESTONE }] },
     { tool: 'slice', action: 'remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice', bound: [{ kind: 'slice', id: SLICE }] },
     { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release', bound: [{ kind: 'release', id: MILESTONE }] },
+    { tool: 'subscription', action: 'remove', missing: { subscriptionId: 'gone' }, args: { subscriptionId: 'work' }, approve: 'Remove subscription', bound: [] },
     { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project', bound: [] },
     { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
     // the Lead chat, replying now, is never deleted: assertDeletableChats refuses it before the card
@@ -183,7 +184,10 @@ test('each approval action refuses a missing target, else asks on an approval ca
     { name: 'files.delete', input: { paths: ['qa/shot.png'] } },
   ]);
   expect(p.cards().find((card) => card.title.includes('Notes'))?.title).toBe('Permanently delete chat "Notes" and all it holds?');
-  expect(p.hostCalls).toEqual([{ name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } }]);
+  expect(p.hostCalls).toEqual([
+    { name: 'global.subscriptions.change', input: { op: 'remove', id: 'work' } },
+    { name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } },
+  ]);
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });
@@ -526,4 +530,41 @@ test('an approved command_run tells its command and exit code, then its output, 
     '- command_run: `echo out; echo err >&2` exited 0:\nstdout:\nout\nstderr:\nerr',
     '- command_run: `echo bad >&2; exit 3` exited 3:\nbad',
   ].join('\n'));
+});
+
+/** Runs `command` as an approved command_run held to `commandLimitMs`, answering the note of what ran. */
+async function runApprovedCommand(command: string, commandLimitMs: number): Promise<string> {
+  const p = project();
+  seed(p.conn, p.dir);
+  const { card } = (await p.tools.command_run?.({ command, summary: 'Run it' }, LEAD)) as { card: string };
+  p.answer({ [card]: 'Run command' });
+  return (await executeApproval({ ...p.places, commandLimitMs }, LEAD_CHAT)).note;
+}
+
+const alive = (pid: number): boolean => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+test('a command_run past its limit kills its whole process group and says it timed out', async () => {
+  const note = await runApprovedCommand('sleep 30 & echo $!; wait', 200);
+  expect(note).toContain('exited 1');
+  expect(note).toContain('Timed out after 0.2 s');
+  const pid = Number(/stdout:\n(\d+)/.exec(note)?.[1]);
+  await vi.waitFor(() => expect(alive(pid)).toBe(false));
+});
+
+test('a command_run settles though a process that left its group still holds its output open', async () => {
+  // a grandchild in a group of its own, inheriting both pipes, which outlives the shell
+  const escape = `const c = require('node:child_process').spawn('sleep', ['30'], { detached: true, stdio: 'inherit' }); console.log(c.pid); c.unref();`;
+  const note = await runApprovedCommand(`"${process.execPath}" -e "${escape}"`, 60_000);
+  const pid = Number(/exited 0:\n(\d+)/.exec(note)?.[1]);
+  try {
+    expect(alive(pid)).toBe(true);
+  } finally {
+    process.kill(pid, 'SIGKILL');
+  }
 });

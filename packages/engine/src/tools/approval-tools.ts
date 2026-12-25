@@ -11,11 +11,13 @@ import { checkedBuckets, type CleanupBucket } from '../files/cleanup';
 import { checkedPaths } from '../files/store';
 import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
 import { parkedGate, type ParkedGate } from '../pipeline/parked-gate';
+import { ProcessGroup } from '../pipeline/run-command';
 import { acceptancePlan } from '../pipeline/runner';
 import { RuntimeStore } from '../pipeline/runtime';
 import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
+import type { Snapshots } from '../views/session';
 import { scopeOf } from './host-tools';
 import type { HostBridge, HostInput } from './preview';
 import { projectFileLocation } from './records';
@@ -40,6 +42,10 @@ interface ApprovalPlaces {
   readonly pipeline: PipelineHandlers;
   /** Writes `update` into chat `sessionId`'s turn in flight; false when it has none. */
   readonly post: (sessionId: string, update: Readonly<Record<string, unknown>> & { readonly sessionUpdate: string }) => boolean;
+  /** The host's latest pushes: the subscriptions a removal card names. */
+  readonly snapshots: () => Readonly<Snapshots>;
+  /** How long an approved command may run (tests shorten it). */
+  readonly commandLimitMs?: number;
   readonly now?: () => number;
 }
 
@@ -147,6 +153,8 @@ const BUSY = "SELECT count(*) AS n FROM slices WHERE state IN ('queued', 'active
 /** How much of a command's output is kept, from its end, and how long it may run. */
 const OUTPUT_TAIL = 8000;
 const COMMAND_LIMIT_MS = 10 * 60_000;
+/** How long output is still read once a command has exited or timed out, while a process it left holds the pipes open. */
+const DRAIN_GRACE_MS = 500;
 
 function text(args: Args, key: string): string {
   const value = args[key];
@@ -380,19 +388,50 @@ interface CommandResult {
   readonly stderr: string;
 }
 
-/** Runs `command` in a shell in `cwd`, keeping the end of each output; it is stopped after COMMAND_LIMIT_MS. */
-function runCommandLine(command: string, cwd: string): Promise<CommandResult> {
+/**
+ * Runs `command` in a shell in `cwd`, in a process group of its own, keeping the end of each output. Past `limitMs` the
+ * whole group is killed. A process that outlives the command (one it backgrounded, or one that left the group) is not
+ * waited for: its pipes are dropped after DRAIN_GRACE_MS.
+ */
+function runCommandLine(command: string, cwd: string, limitMs: number): Promise<CommandResult> {
   return new Promise((done, fail) => {
     // The server container runs with NODE_ENV=production, which would make `npm ci` skip devDependencies.
     const env = { ...process.env };
     delete env.NODE_ENV;
-    const child = spawn('sh', ['-c', command], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(COMMAND_LIMIT_MS) });
+    const child = spawn('sh', ['-c', command], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const group = new ProcessGroup(child.pid);
     const kept = { stdout: '', stderr: '' };
-    const take = (stream: keyof typeof kept) => (chunk: Buffer): void => void (kept[stream] = (kept[stream] + chunk.toString()).slice(-OUTPUT_TAIL));
-    child.stdout.on('data', take('stdout'));
-    child.stderr.on('data', take('stderr'));
-    child.once('error', (error) => (child.pid === undefined ? fail(error) : undefined));
-    child.once('close', (code) => done({ exitCode: code ?? 1, ...kept }));
+    let drain: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    const release = (): void => {
+      clearTimeout(wall);
+      clearTimeout(drain);
+      child.stdout.destroy();
+      child.stderr.destroy();
+    };
+    const finish = (): void => {
+      release();
+      const stopped = timedOut ? `\nTimed out after ${limitMs / 1000} s: the command was stopped` : '';
+      done({ exitCode: timedOut ? 1 : child.exitCode ?? 1, stdout: kept.stdout, stderr: kept.stderr + stopped });
+    };
+    const broken = (error: Error): void => {
+      release();
+      group.end();
+      fail(error);
+    };
+    const drainThenFinish = (): void => void (drain ??= setTimeout(finish, DRAIN_GRACE_MS));
+    const wall = setTimeout(() => {
+      timedOut = true;
+      group.end();
+      drainThenFinish();
+    }, limitMs);
+    for (const stream of ['stdout', 'stderr'] as const) {
+      child[stream].on('data', (chunk: Buffer) => void (kept[stream] = (kept[stream] + chunk.toString()).slice(-OUTPUT_TAIL)));
+      child[stream].on('error', broken);
+    }
+    child.on('error', broken);
+    child.once('exit', drainThenFinish);
+    child.once('close', finish);
   });
 }
 
@@ -533,8 +572,19 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
       run: async (args) => {
         const command = text(args, 'command');
-        return commandOutcome(command, await runCommandLine(command, insideRepo(places.repoDir, args.cwd as string | undefined)));
+        const cwd = insideRepo(places.repoDir, args.cwd as string | undefined);
+        return commandOutcome(command, await runCommandLine(command, cwd, places.commandLimitMs ?? COMMAND_LIMIT_MS));
       },
+    },
+    // removed by the owner's click alone, as it takes the sign-in and stored credentials with it
+    'subscription.remove': {
+      card: (args) => {
+        const id = text(args, 'subscriptionId');
+        const found = places.snapshots().quota?.subscriptions.find((each) => each.id === id);
+        if (!found) throw new Error(`No subscription ${id}`);
+        return { title: `Remove the subscription "${found.label}" from this host?`, approveLabel: 'Remove subscription' };
+      },
+      run: async (args) => (await bridge.host('global.subscriptions.change', { op: 'remove', id: text(args, 'subscriptionId') }), 'removed'),
     },
     'workflow.settle_gate': {
       card: (args) => playbookGateCard(conn, args),

@@ -295,7 +295,7 @@ function leadParity() {
       .run(sessionId, `question:${ordinal}`, card);
     return true;
   };
-  const snapshots: Snapshots = { workflows: { workflows: [RESEARCH], catalog: [] }, quota: { subscriptions: [] }, config: null };
+  const snapshots: Snapshots = { workflows: { workflows: [RESEARCH], catalog: [] }, quota: { subscriptions: [{ id: 'work', label: 'Work', options: [] } as never] }, config: null };
   const blobs = new BlobStore(join(root, 'blobs'));
   const recordsDir = join(root, 'records');
   const assembled = assembleLeadTools({

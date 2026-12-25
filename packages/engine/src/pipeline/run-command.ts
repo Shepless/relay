@@ -275,7 +275,7 @@ class HeadTail {
 }
 
 /** The detached child's process group: SIGTERM to all of it, then SIGKILL after a grace period. */
-class ProcessGroup {
+export class ProcessGroup {
   private escalation: NodeJS.Timeout | undefined;
 
   constructor(private readonly pid: number | undefined) {}
