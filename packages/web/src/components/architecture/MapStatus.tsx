@@ -49,15 +49,45 @@ function StepIcon({ status }: { readonly status: 'pending' | 'running' | 'done' 
   return <Icon name="circle-dashed" size={14} className="text-muted-foreground" />;
 }
 
+type Checking = ArchitectureView['checking'];
+
+/** Which of a Deep audit's two models is working, or null when the engine does not say. */
+export function auditRoleOf(checking: Checking): string | null {
+  if (checking.depth !== 'deep' || !checking.audit) return null;
+  return checking.audit.role === 'reader' ? 'Code readers' : 'Architect';
+}
+
+/** The folder groups being read side by side; null outside that phase of a Deep audit. */
+function readingOf({ depth, audit }: Checking): { readonly folders: string; readonly tally: string } | null {
+  if (depth !== 'deep' || audit?.role !== 'reader' || audit.activeReaders === 0) return null;
+  const folders = audit.activeReaders === 1 ? '1 folder' : `${audit.activeReaders} folders`;
+  return { folders, tally: `${audit.completedChunks} of ${audit.chunks} done` };
+}
+
+/** A Deep audit's current step in words: the folders being read, else the phase the engine names. */
+function ProgressLine({ checking, pct }: { readonly checking: Checking; readonly pct: number }) {
+  if (!checking.active || checking.depth !== 'deep') return null;
+  const reading = readingOf(checking);
+  const step = checking.steps?.find((each) => each.status === 'running')?.label.replace(/…$/, '');
+  if (!reading && !step) return null;
+  return (
+    <p role="status" className="m-0 flex gap-1 px-4 py-1.5 text-xs text-muted-foreground tabular-nums max-md:justify-between md:px-5">
+      <span className="min-w-0 truncate">
+        {reading ? <>Deep audit · Reading {reading.folders}<span className="max-md:hidden"> in parallel</span> ({reading.tally})</> : `Deep audit · ${step}`}
+      </span>
+      <span className="shrink-0"><span className="max-md:hidden">· </span>{pct}%</span>
+    </p>
+  );
+}
+
 /** A thin bar under the header while the map updates, with a Deep audit's current step in words; the tabs stay usable. */
 export function UpdateProgress({ checking }: { readonly checking: ArchitectureView['checking'] }) {
   // The scan reports no progress of its own (what is left over is the last review's), so it shows a short stub.
   const pct = !checking.active ? 10 : Math.min(100, checking.progressPct ?? (checking.total > 0 ? Math.round((checking.done / checking.total) * 100) : 10));
   // A Fast review's percentage is a guess and its step names files, so only its bar shows.
-  const step = checking.active && checking.depth === 'deep' ? checking.steps?.find((each) => each.status === 'running')?.label : undefined;
   return (
     <div className="shrink-0">
-      {step && <p role="status" className="m-0 truncate px-4 py-1.5 text-xs text-muted-foreground tabular-nums">{`${step} · ${pct}%`}</p>}
+      <ProgressLine checking={checking} pct={pct} />
       <div role="progressbar" aria-label="Update progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-0.5 bg-track">
         <i className="block h-full bg-primary transition-[width] duration-200" style={{ width: `${pct}%` }} />
       </div>
@@ -77,7 +107,9 @@ function CheckingHeader({ checking, pct }: { readonly checking: ArchitectureView
         <h2 className="m-0 text-[14px] leading-5 font-semibold text-foreground">{heading}</h2>
         {checking.model && (
           <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="shrink-0">{deep ? 'Deep audit' : 'Fast'} ·</span>
+            {auditRoleOf(checking)
+              ? <span className="shrink-0"><span className="max-md:hidden">Deep audit · </span>{auditRoleOf(checking)} ·</span>
+              : <span className="shrink-0">{deep ? 'Deep audit' : 'Fast'} ·</span>}
             <CheckingModel checking={checking} />
           </div>
         )}
@@ -89,7 +121,9 @@ function CheckingHeader({ checking, pct }: { readonly checking: ArchitectureView
 
 /** Live progress of an AI review; the page header holds its Cancel button. */
 export function CheckingCard({ checking }: { readonly checking: ArchitectureView['checking'] }) {
-  const steps = checking.steps ?? [];
+  const reading = readingOf(checking);
+  const steps = (checking.steps ?? []).map((step) => (reading && step.id === 'read'
+    ? { ...step, label: `Reading ${reading.folders} in parallel`, detail: reading.tally } : step));
   const hasSteps = steps.length > 0;
   const pct = checking.progressPct ?? (checking.total > 0 ? Math.min(100, Math.round((checking.done / checking.total) * 100)) : 0);
   const deep = checking.depth === 'deep';

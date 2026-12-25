@@ -2218,7 +2218,15 @@ test('a Deep plan counts the files and names both models without asking any mode
   const snapshots = () => ({
     config: { settings: { leadDefault: { runner: 'claude', model: 'opus' }, architectureReaderModel: readerModel } }, workflows: null, quota: null,
   } as const);
-  const { service, conn, repoDir, asked } = auditedFixture({ snapshots });
+  const live: Promise<unknown>[] = [];
+  const { service, conn, repoDir, asked } = auditedFixture({
+    snapshots,
+    analyzeRunner: async (request) => {
+      live.push(service.get().then(({ checking }) => [request.pass, checking.model]));
+      asked.push({ pass: request.pass, tools: request.tools !== false, model: request.route?.model, prompt: request.prompt });
+      return { model: null, text: cleanReply(request) };
+    },
+  });
   knownWindow(conn, readerModel.runner, readerModel.model);
   const sourceBytes = [HOME, LOGIN].reduce((sum, path) => sum + statSync(join(repoDir, path)).size, 0);
 
@@ -2243,6 +2251,8 @@ test('a Deep plan counts the files and names both models without asking any mode
     ['map', 'opus', true], ['reader', 'small-reader', false], ['reader', 'small-reader', false],
     ['quality', 'opus', true], ['synthesis', 'opus', false],
   ]);
+  // While each pass runs, the model named beside the progress is that of the side working.
+  expect(await Promise.all(live)).toEqual(asked.map(({ pass, model }) => [pass, model]));
   expect(asked.filter(({ prompt }) => prompt.includes('pyproject.toml'))).toEqual([]);
   expect(await service.planDeep()).toMatchObject({ state: 'current', planId: null, chunks: 2, savedChunks: 2 });
   await service.analyze(undefined, 'deep');

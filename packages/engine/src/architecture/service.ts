@@ -17,7 +17,7 @@ import type { Leased, ResourceBudget } from '../pipeline/containment';
 import { architectureRoute } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
-import { baselineReview, type SlotAnswer } from './audit-checkpoint';
+import { baselineReview, type AuditHeader, type SlotAnswer } from './audit-checkpoint';
 import { AuditJournal, dropSupersededAudits } from './audit-journal';
 import { preflightDeep, unplanned, type DeepOverrides, type DeepPlan, type FrozenAudit, type Preflight } from './audit-preflight';
 import { AuditProgress, type AuditPass } from './audit-progress';
@@ -583,7 +583,8 @@ export class ArchitectureService {
   async analyze(requestedWindow?: ArchitectureWindowDays, depth: ReviewDepth = 'fast', request: DeepRequest = {}): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     assertDeepOptions({ depth, ...request });
-    const work = this.startAnalysis(windowDays, depth, false, request);
+    // A Deep audit judges the commit as it is now, so the map it is published on is scanned first.
+    const work = this.startAnalysis(windowDays, depth, depth === 'deep', request);
     const analysis = this.analyses.get(windowDays);
     // A refused Deep audit leaves the running review as it was.
     const refused = depth === 'deep' && analysis !== undefined && (analysis.run.depth === 'fast' || conflicts(analysis.run.request, request));
@@ -1098,25 +1099,28 @@ export class ArchitectureService {
     };
   }
 
-  private deepReporter(params: AnalyzePassParams, audit: AuditProgress, index: number): PassReporter {
+  private deepReporter(params: AnalyzePassParams, audit: AuditProgress, routes: AuditHeader['routes'], index: number): PassReporter {
+    const show = (): void => this.showAudit(params, audit, routes);
     audit.waiting(index);
-    this.showAudit(params, audit);
+    show();
     return {
-      granted: () => { audit.granted(index); this.showAudit(params, audit); },
-      session: (sessionId) => { audit.session(index, sessionId); this.showAudit(params, audit); },
-      settle: (succeeded) => { audit.finish(index, succeeded); this.showAudit(params, audit); },
+      granted: () => { audit.granted(index); show(); },
+      session: (sessionId) => { audit.session(index, sessionId); show(); },
+      settle: (succeeded) => { audit.finish(index, succeeded); show(); },
     };
   }
 
   /** Publishes only a visible change, and nothing once the run is cancelled. */
-  private showAudit({ stored, windowDays, signal }: AnalyzePassParams, audit: AuditProgress): void {
+  private showAudit({ stored, windowDays, signal }: AnalyzePassParams, audit: AuditProgress, routes: AuditHeader['routes']): void {
     if (!this.checking.active || signal.aborted) return;
     const { label, percent, sessionId } = audit;
     const counts = JSON.stringify(audit.audit);
     if (sessionId === this.passSessionId && label === this.progressLabel() && percent === this.checking.progressPct
       && counts === JSON.stringify(this.checking.audit)) return;
     this.passSessionId = sessionId;
-    this.checking = { ...this.checking, audit: audit.audit };
+    // The model named beside the progress is the one of the side now working.
+    const { runner, model, effort } = routes[audit.audit.role];
+    this.checking = { ...this.checking, audit: audit.audit, runner, model, effort: effort ?? null };
     this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', label, percent);
   }
 
@@ -1230,7 +1234,7 @@ export class ArchitectureService {
     };
     const reporters = new Map<number, PassReporter>();
     const ask = async (index: number): Promise<SlotAnswer> => {
-      const reporter = this.deepReporter(run, audit, index);
+      const reporter = this.deepReporter(run, audit, header.routes, index);
       reporters.set(index, reporter);
       const { kind } = header.passes[index]!;
       const route = kind === 'reader' ? header.routes.reader : header.routes.architect;
@@ -1258,7 +1262,7 @@ export class ArchitectureService {
         reporters.get(index)!.settle(true);
       },
     };
-    this.showAudit(run, audit);
+    this.showAudit(run, audit, header.routes);
     const failures = await scheduleAudit<SlotAnswer>({
       kinds: header.passes.map((pass) => pass.kind), slots, limit: this.options.parallelism?.() ?? 1, signal: run.signal, ask,
     });
@@ -1282,7 +1286,7 @@ export class ArchitectureService {
     const quality = await this.withAccepted(run, outcome.quality);
     if (incomplete === null) {
       audit.publishing();
-      this.showAudit(run, audit);
+      this.showAudit(run, audit, context.header.routes);
     }
     const review = await this.reverified(run, this.auditReview(run, context, outcome, quality, incomplete === null));
     if (incomplete !== null) {

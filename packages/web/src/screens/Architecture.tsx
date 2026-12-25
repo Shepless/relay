@@ -1,6 +1,7 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArchitectureBar } from '../components/architecture/ArchitectureBar';
+import { DeepAuditPlan, refusedPlanOf, useDeepPlan, type DeepPlanState } from '../components/architecture/DeepAuditPlan';
 import { CheckingCard, isPartialAudit, reviewErrorCopy, StaleReviewBanner, UpdateFailedCard, UpdateProgress } from '../components/architecture/MapStatus';
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
@@ -19,7 +20,7 @@ import { PageHeader } from '../components/relay/Shell';
 import { Tabs, TabViewport } from '../components/relay/Tabs';
 import { CanvasPage, Page } from '../components/relay/Templates';
 import { SourceWorkspace } from '../components/code/SourceWorkspace';
-import { navigate, projectHref, useLocation } from '../layouts/nav';
+import { navigate, openSettings, projectHref, useLocation } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { ExitPresence } from '../ui/presence';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -79,12 +80,14 @@ function tabItems(phone: boolean, openCount: number) {
   ];
 }
 
-const DEEP_AUDIT_LABEL = (
+const menuLabel = (title: string, hint: string) => (
   <span className="flex flex-col">
-    <span>Deep audit</span>
-    <span className="text-xs text-muted-foreground">Reads every major part closely. Takes longer and uses more AI.</span>
+    <span>{title}</span>
+    <span className="text-xs text-muted-foreground">{hint}</span>
   </span>
 );
+const FAST_LABEL = menuLabel('Fast update', 'Checks only what changed.');
+const DEEP_AUDIT_LABEL = menuLabel('Deep audit', 'Reads every source file. Takes longer and uses more AI.');
 
 function HeaderButton({ phone, active, disabled, cancelling, onUpdate, onCancel }: {
   readonly phone: boolean; readonly active: boolean; readonly disabled: boolean; readonly cancelling: boolean;
@@ -97,7 +100,12 @@ function HeaderButton({ phone, active, disabled, cancelling, onUpdate, onCancel 
         ? <IconButton icon="refresh-cw" label="Update" disabled={disabled} onClick={() => onUpdate('fast')} />
         : <Button size="sm" icon="refresh-cw" disabled={disabled} onClick={() => onUpdate('fast')}>Update</Button>}
       <Menu
-        items={[{ id: 'deep', label: DEEP_AUDIT_LABEL, icon: 'search', onSelect: () => onUpdate('deep') }]}
+        items={[
+          { id: 'fast', label: FAST_LABEL, icon: 'refresh-cw', onSelect: () => onUpdate('fast') },
+          { id: 'deep', label: DEEP_AUDIT_LABEL, icon: 'search', onSelect: () => onUpdate('deep') },
+          'separator',
+          { id: 'models', label: <span className="text-muted-foreground">Change audit models…</span>, onSelect: () => openSettings('general', 'lead') },
+        ]}
         trigger={<IconButton icon="chevron-down" label="Update options" size="sm" disabled={disabled} />}
       />
     </ButtonGroup>
@@ -273,8 +281,11 @@ function useKeepAsIs(loaded: Loaded, runAct: (payload: SingleAction, onDone: (vi
   return { shown, activeView: shown.status === 'ready' ? shown.view : null, handleKeepAsIs };
 }
 
-const reviewErrorOf = (view: ArchitectureView | null, busy: boolean): string | null =>
-  busy ? null : (view?.checking.error ?? null);
+/** A refused plan is answered by its dialog, so it is not also shown as a failed update. */
+const reviewErrorOf = (view: ArchitectureView | null, busy: boolean, refused: string | null): string | null => {
+  const error = busy ? null : (view?.checking.error ?? null);
+  return error === refused ? null : error;
+};
 
 function useArchitectureData(projectId: string) {
   const socket = useTransport();
@@ -291,6 +302,8 @@ function useArchitectureData(projectId: string) {
   const reviewObserved = useRef(false);
   /** A retry repeats the depth that was asked for. */
   const lastDepth = useRef<Depth>('fast');
+  /** The review on show when a run starts, to tell a lost reply's outcome apart. */
+  const shownReviewAt = useRef<number | null>(null);
 
   const accept = useCallback((view: ArchitectureView) => {
     // Any answer carries the review's status, so it settles one whose own reply never came.
@@ -306,6 +319,7 @@ function useArchitectureData(projectId: string) {
     // A review seen running or failed, perhaps before a reload, is the one a Retry repeats.
     const { active, error, depth } = view.checking;
     if (depth && (active || error)) lastDepth.current = depth;
+    shownReviewAt.current = view.review?.reviewedAt ?? null;
     setLoaded({ status: 'ready', view });
     setPollLost(false);
   }, []);
@@ -365,39 +379,83 @@ function useArchitectureData(projectId: string) {
       .finally(() => setBusyAction(null));
   }, [act]);
 
-  const updateMap = useCallback(async function update(depth: Depth = lastDepth.current) {
+  const [refused, setRefused] = useState<string | null>(null);
+  /** The free half of a Fast update: the review on show after it, or nothing once cancelled. */
+  const scanFirst = useCallback(async (depth: Depth): Promise<{ readonly reviewedAt: number | null } | null> => {
+    const scanned = await act({ op: 'scan' });
+    // The scan's answer still names the last review's depth.
+    lastDepth.current = depth;
+    return cancelRequested.current ? null : { reviewedAt: scanned.review?.reviewedAt ?? null };
+  }, [act]);
+
+  const updateFailed = useCallback((error: unknown, phase: Updating, reviewedAt: number | null, retry: () => void) => {
+    const review = phase === 'analyze';
+    // Once the engine has reported progress, its status determines the outcome even if the action reply is lost.
+    if (review && reviewObserved.current) return;
+    const message = review ? reviewErrorCopy(error instanceof Error ? error.message : '') : ACTION_ERRORS.scan;
+    const failure: ActionFailure = { message, update: true, review, retry };
+    // The engine may be running a review it never reported: stay active until a status read says.
+    if (review) {
+      unsettled.current = { failure, reviewedAt };
+      setReconciling(true);
+    } else setActionError((earlier) => earlier ?? failure);
+    void loadView(true);
+  }, [loadView]);
+
+  /** A Fast update scans and then reviews; a Deep audit reviews the plan `planId` names. Answers a refused plan. */
+  const run = useCallback(async (depth: Depth, planId: string | undefined, retry: () => void) => {
     lastDepth.current = depth;
     cancelRequested.current = false;
     reviewObserved.current = false;
     setActionError(null);
-    let phase: Updating = 'scan';
-    let reviewedAt: number | null = null;
+    setRefused(null);
+    let phase: Updating = planId === undefined ? 'scan' : 'analyze';
+    let reviewedAt = shownReviewAt.current;
     setUpdating(phase);
     try {
-      const scanned = await act({ op: 'scan' });
-      // The scan's answer still names the last review's depth.
-      lastDepth.current = depth;
-      reviewedAt = scanned.review?.reviewedAt ?? null;
-      if (cancelRequested.current) return;
-      phase = 'analyze';
-      setUpdating(phase);
-      await act(depth === 'deep' ? { op: 'analyze', depth } : { op: 'analyze' });
+      if (planId === undefined) {
+        const scanned = await scanFirst(depth);
+        if (!scanned) return null;
+        reviewedAt = scanned.reviewedAt;
+        phase = 'analyze';
+        setUpdating(phase);
+      }
+      const view = await act(planId === undefined ? { op: 'analyze' } : { op: 'analyze', depth: 'deep', planId });
+      const plan = planId === undefined ? null : refusedPlanOf(view);
+      if (plan) setRefused(view.checking.error);
+      return plan;
     } catch (error) {
-      const review = phase === 'analyze';
-      // Once the engine has reported progress, its status determines the outcome even if the action reply is lost.
-      if (review && reviewObserved.current) return;
-      const message = review ? reviewErrorCopy(error instanceof Error ? error.message : '') : ACTION_ERRORS.scan;
-      const failure: ActionFailure = { message, update: true, review, retry: () => void update() };
-      // The engine may be running a review it never reported: stay active until a status read says.
-      if (review) {
-        unsettled.current = { failure, reviewedAt };
-        setReconciling(true);
-      } else setActionError((earlier) => earlier ?? failure);
-      void loadView(true);
+      updateFailed(error, phase, reviewedAt, retry);
+      return null;
     } finally {
       setUpdating(null);
     }
-  }, [act, loadView]);
+  }, [act, scanFirst, updateFailed]);
+
+  const retryRef = useRef<() => void>(() => undefined);
+  const showRefused = useRef<(plan: DeepPlanState) => void>(() => undefined);
+  const startDeep = useCallback((planId: string) => {
+    void run('deep', planId, () => retryRef.current()).then((plan) => {
+      if (plan) showRefused.current({ status: 'shown', plan });
+    });
+  }, [run]);
+  const { plan: deepPlan, setPlan, request: planDeep, close: closePlan } = useDeepPlan(act, startDeep);
+  showRefused.current = setPlan;
+
+  /** Every Deep audit, a retry included, is planned before anything is spent. */
+  const updateMap = useCallback(function update(depth: Depth = lastDepth.current) {
+    lastDepth.current = depth;
+    if (depth === 'deep') {
+      setActionError(null);
+      planDeep();
+    } else void run('fast', undefined, () => update());
+  }, [run, planDeep]);
+  retryRef.current = () => updateMap();
+
+  const confirmDeep = useCallback((planId: string) => {
+    closePlan();
+    startDeep(planId);
+  }, [closePlan, startDeep]);
 
   const cancel = useCallback(() => {
     cancelRequested.current = true;
@@ -416,18 +474,18 @@ function useArchitectureData(projectId: string) {
   const { shown, activeView, handleKeepAsIs } = useKeepAsIs(loaded, runAct);
 
   const active = updating !== null || reconciling || isChecking;
-  const reviewError = reviewErrorOf(activeView, active || busyAction !== null);
+  const reviewError = reviewErrorOf(activeView, active || busyAction !== null, refused);
 
   const retryPoll = following && pollLost ? () => setPollLost(false) : null;
 
-  return { loaded: shown, activeView, active, reviewError, retryPoll, busyAction, actionError, lead, loadView, runAct, updateMap, cancel, askLead, handleKeepAsIs };
+  return { loaded: shown, activeView, active, reviewError, retryPoll, busyAction, actionError, lead, loadView, runAct, updateMap, cancel, askLead, handleKeepAsIs, deepPlan, planDeep, confirmDeep, closePlan };
 }
 
 /** Failures other than an update's, which has its own card over the map. */
 function failureOf(data: ReturnType<typeof useArchitectureData>, mapped: boolean) {
   const { actionError, activeView, reviewError } = data;
   if (actionError) return actionError.update && mapped ? null : { message: actionError.message, retry: activeView ? actionError.retry : undefined };
-  if (reviewError !== null && activeView && !mapped) return { message: reviewErrorCopy(reviewError), retry: () => void data.updateMap() };
+  if (reviewError !== null && activeView && !mapped) return { message: reviewErrorCopy(reviewError), retry: () => data.updateMap() };
   return null;
 }
 
@@ -452,8 +510,8 @@ function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureDat
   if (![failure, updateFailure, retryPoll, stale].some(Boolean) && quiet) return null;
   return (
     <div className="flex shrink-0 flex-col gap-2 has-[+*]:px-4 has-[+*]:pt-3">
-      {updateFailure !== null && <UpdateFailedCard {...updateFailure} onRetry={() => void data.updateMap()} />}
-      {stale && <StaleReviewBanner onRecheck={() => void data.updateMap('fast')} />}
+      {updateFailure !== null && <UpdateFailedCard {...updateFailure} onRetry={() => data.updateMap()} />}
+      {stale && <StaleReviewBanner onRecheck={() => data.updateMap('fast')} />}
       {retryPoll && <FailureNotice message="Couldn't follow the update's progress." onRetry={retryPoll} />}
       {failure && <FailureNotice message={failure.message} onRetry={failure.retry} />}
       {lead.phase === 'failed' && <FailureNotice message="Couldn't send that to Lead." onRetry={data.loaded.status === 'failed' ? undefined : () => data.askLead(lead.text)} />}
@@ -487,7 +545,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
         actions={(
           <HeaderButton
             phone={phone} active={data.active} disabled={mapped === null || data.busyAction !== null} cancelling={data.busyAction === 'cancel'}
-            onUpdate={(depth) => void data.updateMap(depth)} onCancel={data.cancel}
+            onUpdate={data.updateMap} onCancel={data.cancel}
           />
         )}
       />
@@ -512,6 +570,7 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
           />
         </Page>
       )}
+      <DeepAuditPlan state={data.deepPlan} onStart={data.confirmDeep} onRetry={data.planDeep} onClose={data.closePlan} />
     </>
   );
 }

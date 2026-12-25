@@ -536,7 +536,7 @@ test('an update leaves the map and tabs usable under a progress bar with Cancel'
   const steps = [{ id: 'read', label: 'Reviewing 3 parts · 4 of 9 done', status: 'running' as const, detail: '55%' }];
   act(() => { vi.advanceTimersByTime(1_500); });
   await screen.answer('architecture.get', sampleView({ checking: { active: true, depth: 'deep', total: 4, done: 1, files: [], startedAt: NOW, error: null, steps, progressPct: 55 } }));
-  expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Reviewing 3 parts · 4 of 9 done · 55%');
+  expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Deep audit · Reviewing 3 parts · 4 of 9 done· 55%');
   expect(body('[data-role-node]')).toHaveLength(6);
   click(btn('Cancel'));
   expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'cancel' });
@@ -566,6 +566,121 @@ test('a failed AI review reads in plain words and offers the Lead model setting'
   expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
 });
 
+type Plan = NonNullable<ArchView['deepPlan']>;
+const PLAN_ID = 'a'.repeat(64);
+const ARCHITECT = { runner: 'codex', model: 'gpt-6.3-astra' } as const;
+const READER = { runner: 'claude', model: 'claude-sonnet-5-6' } as const;
+const deepPlan = (over: Partial<Plan> = {}): Plan => ({
+  state: 'ready', planId: PLAN_ID, reason: null, commitSha: 'abc1234', files: 798, sourceBytes: 4_000_000, chunks: 6, savedChunks: 0,
+  readerStarts: 6, architectStarts: 4, maxParallel: 3, maxChunks: 32, automaticMaxChunks: 8, architect: ARCHITECT, reader: READER, ...over,
+});
+
+const openUpdateMenu = () => {
+  const trigger = document.body.querySelector('[aria-label="Update options"]')!;
+  act(() => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+};
+const menuItem = (label: string) => body('[role="menuitem"]').find((el) => el.textContent?.startsWith(label));
+const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
+
+async function askDeepAudit(phone = false) {
+  const screen = renderPage(phone);
+  await screen.answer('architecture.get', sampleView());
+  openUpdateMenu();
+  click(menuItem('Deep audit'));
+  return screen;
+}
+
+test.each([false, true])('a Deep audit over 8 groups waits for the plan to be confirmed (phone: %s)', async (phone) => {
+  const screen = await askDeepAudit(phone);
+  expect(dialog()?.textContent).toContain('Planning the Deep audit');
+  await screen.answer('architecture.act', sampleView({ deepPlan: deepPlan({ state: 'confirm', chunks: 18, savedChunks: 2 }) }));
+  expect(dialog()?.textContent).toContain('Source files798Folder groups18 · 2 already savedArchitectGPT-6.3 AstraCode readersClaude Sonnet 5.6');
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'planDeep' }]);
+
+  click(btn('Start Deep audit'));
+  expect(dialog()).toBeNull();
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'planDeep' }, { op: 'analyze', depth: 'deep', planId: PLAN_ID }]);
+});
+
+test('a repository over the limit is explained and cannot be started', async () => {
+  const screen = await askDeepAudit();
+  const reason = 'A Deep audit of this project needs 40 reading groups; the limit is 32. Use a Fast review.';
+  await screen.answer('architecture.act', sampleView({ deepPlan: deepPlan({ state: 'blocked', planId: null, chunks: 40, reason }) }));
+  expect(dialog()?.textContent).toContain(reason);
+  expect(btn('Start Deep audit')).toBeUndefined();
+  click(btn('Close'));
+  expect(dialog()).toBeNull();
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'planDeep' }]);
+});
+
+test('a plan that changed before it started is shown again, not as a failed update', async () => {
+  const screen = await askDeepAudit();
+  await screen.answer('architecture.act', sampleView({ deepPlan: deepPlan({ state: 'confirm', chunks: 12 }) }));
+  click(btn('Start Deep audit'));
+  const reason = 'The plan has changed since it was shown. Check the new plan, then start it.';
+  const next = 'b'.repeat(64);
+  await screen.answer('architecture.act', sampleView({
+    deepPlan: deepPlan({ state: 'confirm', chunks: 13, planId: next, reason }),
+    checking: { ...sampleView().checking, error: reason, depth: 'deep' },
+  }));
+  expect(dialog()?.textContent).toContain(reason);
+  expect(text()).not.toContain("Couldn't finish the update");
+  click(btn('Start Deep audit'));
+  expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'analyze', depth: 'deep', planId: next });
+});
+
+test('a plan that could not be made offers a retry, and a reply to a closed dialog starts nothing', async () => {
+  const screen = await askDeepAudit();
+  await screen.fail('architecture.act', 'engine restarting');
+  expect(dialog()?.textContent).toContain("Couldn't plan the Deep audit");
+  click(btn('Try again'));
+  click(btn('Cancel'));
+  await screen.answer('architecture.act', sampleView({ deepPlan: deepPlan() }));
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'planDeep' }, { op: 'planDeep' }]);
+});
+
+test('the Update menu links to the audit models in Settings', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView());
+  openUpdateMenu();
+  click(menuItem('Change audit models…'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
+});
+
+test.each([false, true])('a running Deep audit names the working side and the folders read side by side (phone: %s)', async (phone) => {
+  const screen = renderPage(phone);
+  const audit = { chunks: 18, completedChunks: 7, activeReaders: 3, covered: 300, files: 798, role: 'reader' as const };
+  const steps = [{ id: 'read', label: 'Reading web (8 of 18)…', status: 'running' as const }];
+  const checking = { ...sampleView().checking, active: true, depth: 'deep' as const, startedAt: NOW, progressPct: 58, steps, audit, ...READER };
+  await screen.answer('architecture.get', sampleView({ checking }));
+  expect(text()).toContain('Code readers·Claude Sonnet 5.6');
+  expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Deep audit · Reading 3 folders in parallel (7 of 18 done)· 58%');
+});
+
+test.each([
+  { name: 'two models', reader: READER, expected: 'ArchitectGPT-6.3 AstraCode readersClaude Sonnet 5.6' },
+  { name: 'one model for both', reader: ARCHITECT, expected: 'AI modelGPT-6.3 Astra' },
+])('audit details list $name, full coverage and what earlier reviews still cover', async ({ reader, expected }) => {
+  const screen = renderPage(false);
+  const deepAudit = { version: 2 as const, commitSha: 'abc1234', windowDays: 30 as const, state: 'complete' as const, files: 515, covered: 515, chunks: 6, completedChunks: 6, omittedFindings: 0, architect: ARCHITECT, reader };
+  const review = { ...sampleView().review!, depth: 'deep' as const, filesRead: 515, filesAudited: 500, deepAudit };
+  await screen.answer('architecture.get', sampleView({ review }));
+  click(btn('Updated 4m ago'));
+  expect(text()).toContain(`ModeDeep audit${expected}This audit515 / 515 (100%)Still covered across reviews500 / 515 (97%)`);
+  expect(text()).not.toContain('Status');
+});
+
+test.each([
+  { covered: 515, status: 'All files read · final review pending' },
+  { covered: 500, status: 'Partly finished · 15 files not read' },
+])('a partial Deep audit says so from what it recorded: $status', async ({ covered, status }) => {
+  const screen = renderPage(false);
+  const deepAudit = { version: 2 as const, commitSha: 'abc1234', windowDays: 30 as const, state: 'partial' as const, files: 515, covered, chunks: 6, completedChunks: 5, omittedFindings: 0, architect: ARCHITECT, reader: READER };
+  await screen.answer('architecture.get', sampleView({ review: { ...sampleView().review!, depth: 'deep', filesRead: covered, deepAudit } }));
+  click(btn('Updated 4m ago'));
+  expect(text()).toContain(`Status${status}`);
+});
+
 test('a partly failed Deep audit says what was saved, and Retry after a reload repeats it as a Deep audit', async () => {
   const screen = renderPage(false);
   const error = '1 of 3 audit passes failed, so their earlier results were kept: Architecture review timed out';
@@ -577,9 +692,9 @@ test('a partly failed Deep audit says what was saved, and Retry after a reload r
   expect(alert).not.toContain('last good map');
 
   click(btn('Retry'));
-  await screen.answer('architecture.act', partial);
+  await screen.answer('architecture.act', sampleView({ deepPlan: deepPlan() }));
   await screen.answer('architecture.act', sampleView());
-  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze', depth: 'deep' }]);
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'planDeep' }, { op: 'analyze', depth: 'deep', planId: PLAN_ID }]);
 });
 
 test('a capped map that leaves out the finding just kept still offers its Undo', async () => {
@@ -890,17 +1005,16 @@ test('the header offers a Deep audit beside Update and says how much of the code
   const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'sonnet', systemSummary: '', depth: 'fast' as const, filesRead: 19 };
   await screen.answer('architecture.get', sampleView({ review }));
   click(btn('Updated 4m ago'));
-  expect(text()).toContain('ModeFastSource files read19 of 515');
+  expect(text()).toContain('ModeFastAI modelSonnetSource files read19 / 515');
   click(btn('Updated 4m ago'));
 
-  const trigger = document.body.querySelector('[aria-label="Update options"]')!;
-  act(() => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
-  click(body('[role="menuitem"]')[0] as HTMLElement);
-  await screen.answer('architecture.act', sampleView({ review }));
+  openUpdateMenu();
+  click(menuItem('Deep audit'));
+  await screen.answer('architecture.act', sampleView({ review, deepPlan: deepPlan() }));
   await screen.answer('architecture.act', sampleView({ auditableFileCount: 161, review: { ...review, depth: 'deep', filesRead: 94, filesAudited: 160 } }));
-  expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze', depth: 'deep' }]);
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'planDeep' }, { op: 'analyze', depth: 'deep', planId: PLAN_ID }]);
   click(btn('Updated 4m ago'));
-  expect(text()).toContain('ModeDeep auditSource files read160 of 161 (99%)');
+  expect(text()).toContain('ModeDeep auditAI modelSonnetSource files read160 / 161 (99%)');
 });
 
 test.each([
@@ -925,10 +1039,10 @@ test.each([false, true])('audit details hold the model and coverage until opened
   const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'codex/gpt-6.3-astra', systemSummary: '', depth: 'deep' as const, filesRead: 94 };
   await screen.answer('architecture.get', sampleView({ review }));
   expect(text()).toContain('94% healthy');
-  expect(text()).not.toContain('94 of 515');
+  expect(text()).not.toContain('94 / 515');
   expect(text()).not.toContain('GPT-6.3 Astra');
   click(btn('Updated 4m ago'));
-  expect(text()).toContain('94 of 515');
+  expect(text()).toContain('94 / 515');
   expect(text()).toContain('GPT-6.3 Astra');
   expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
 });

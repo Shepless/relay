@@ -4,10 +4,11 @@ import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button } from '../relay/Button';
 import { Spinner } from '../relay/Icon';
+import { ModelBadge } from '../relay/StepRunner';
 import { MobileTabBar } from '../relay/Tabs';
 import { Sheet } from '../relay/Templates';
 import { ago } from '../work-index';
-import { CheckingModel, ReviewedModel } from './MapStatus';
+import { auditRoleOf, CheckingModel, ReviewedModel } from './MapStatus';
 import { openAreaCounts, type ArchitectureView } from './tone';
 
 /** Design issues leave Health % alone, so their open count stands beside it. */
@@ -19,16 +20,34 @@ function healthOf(view: ArchitectureView, phone: boolean): string {
   return `${health} · ${structure} structure${noun}`;
 }
 
-/** How much of the source code AI reviews have opened; nothing for reviews from before this was recorded. */
-function coverageOf({ review, fileCount, auditableFileCount }: ArchitectureView): { readonly mode: string; readonly files: string; readonly percent: number | null } | null {
+type DeepAudit = NonNullable<NonNullable<ArchitectureView['review']>['deepAudit']>;
+type Route = NonNullable<DeepAudit['architect']>;
+type Coverage = { readonly files: string; readonly percent: number | null };
+
+/** The saved record of the Deep audit this review is; a later Fast review only carries it along. */
+const auditOf = ({ review }: ArchitectureView): DeepAudit | null => (review?.depth === 'deep' ? review.deepAudit ?? null : null);
+
+// Rounded down, so 100% means every file.
+function share(done: number, total: number): Coverage {
+  const percent = total === 0 ? 0 : Math.floor((done / total) * 100);
+  return { files: `${done} / ${total} (${percent}%)`, percent };
+}
+
+/** How much of the source code AI reviews still cover; nothing for reviews from before this was recorded. */
+function coverageOf({ review, fileCount, auditableFileCount }: ArchitectureView): Coverage | null {
   if (!review || review.filesRead === undefined) return null;
-  const mode = review.depth === 'deep' ? 'Deep audit' : 'Fast';
   const total = auditableFileCount ?? fileCount;
   // The last review's own count can include tests it opened, so it is capped at the source total.
-  if (review.filesAudited === undefined) return { mode, files: `${Math.min(review.filesRead, total)} of ${total}`, percent: null };
-  // Rounded down, so 100% means every file.
-  const percent = total === 0 ? 0 : Math.floor((review.filesAudited / total) * 100);
-  return { mode, files: `${review.filesAudited} of ${total} (${percent}%)`, percent };
+  if (review.filesAudited === undefined) return { files: `${Math.min(review.filesRead, total)} / ${total}`, percent: null };
+  return share(review.filesAudited, total);
+}
+
+/** Why a Deep audit is not finished, from what it recorded; null once it is complete. */
+function partialOf(audit: DeepAudit | null): string | null {
+  if (audit?.state !== 'partial') return null;
+  const missing = audit.files - audit.covered;
+  if (missing <= 0) return 'All files read · final review pending';
+  return `Partly finished · ${missing} ${missing === 1 ? 'file' : 'files'} not read`;
 }
 
 /** When the map was last refreshed. The count is of files the next review covers, not files changed: when the reviewed
@@ -45,19 +64,54 @@ const Fact = ({ term, children }: { readonly term: string; readonly children: Re
   </>
 );
 
+const RouteFact = ({ term, route }: { readonly term: string; readonly route: Route }) => (
+  <Fact term={term}><span className="flex min-w-0 items-center gap-1.5"><ModelBadge model={route.model} runner={route.runner} size={14} /></span></Fact>
+);
+
+/** The models a Deep audit ran on, one row when both sides are the same. */
+function routesOf(audit: DeepAudit | null): readonly (readonly [string, Route])[] {
+  const { architect = null, reader = null } = audit ?? {};
+  if (architect && reader && architect.runner === reader.runner && architect.model === reader.model) return [['AI model', architect]];
+  return ([['Architect', architect], ['Code readers', reader]] as const).flatMap(([term, route]) => (route ? [[term, route] as const] : []));
+}
+
+/** A review without a Deep audit's pair names its one model. */
+function ModelFacts({ view }: { readonly view: ArchitectureView }) {
+  const routes = routesOf(auditOf(view));
+  if (routes.length > 0) return routes.map(([term, route]) => <RouteFact key={term} term={term} route={route} />);
+  if (!view.review?.model) return null;
+  return <Fact term="AI model"><span className="flex min-w-0 items-center gap-1.5"><ReviewedModel stored={view.review.model} /></span></Fact>;
+}
+
+const CoverageFact = ({ term, coverage }: { readonly term: string; readonly coverage: Coverage }) => (
+  <Fact term={term}>
+    {coverage.files}
+    {coverage.percent !== null && <span aria-hidden className="mt-1.5 block h-1 overflow-hidden rounded-full bg-track"><i className="block h-full bg-muted-foreground" style={{ width: `${coverage.percent}%` }} /></span>}
+  </Fact>
+);
+
+/** What this audit read at its own commit, apart from what earlier reviews still cover when the two differ. */
+function CoverageFacts({ view }: { readonly view: ArchitectureView }) {
+  const carried = coverageOf(view);
+  const audit = auditOf(view);
+  if (!audit) return carried && <CoverageFact term="Source files read" coverage={carried} />;
+  const own = share(audit.covered, audit.files);
+  if (!carried || carried.files === own.files) return <CoverageFact term="Source files read" coverage={own} />;
+  return <><CoverageFact term="This audit" coverage={own} /><CoverageFact term="Still covered across reviews" coverage={carried} /></>;
+}
+
 function AuditFacts({ view, scannedAt }: { readonly view: ArchitectureView; readonly scannedAt: number }) {
-  const coverage = coverageOf(view);
+  const depth = view.review?.filesRead === undefined ? null : view.review.depth === 'deep' ? 'Deep audit' : 'Fast';
+  const audit = auditOf(view);
+  const partial = partialOf(audit);
   const { updated, toReview } = freshnessOf(view, scannedAt);
   return (
     <dl className="m-0 grid grid-cols-[112px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[12.5px] leading-[18px] tabular-nums">
-      {view.review?.model && <Fact term="AI model"><span className="flex min-w-0 items-center gap-1.5"><ReviewedModel stored={view.review.model} /></span></Fact>}
-      {coverage && <Fact term="Mode">{coverage.mode}</Fact>}
-      {coverage && (
-        <Fact term="Source files read">
-          {coverage.files}
-          {coverage.percent !== null && <span aria-hidden className="mt-1.5 block h-1 overflow-hidden rounded-full bg-track"><i className="block h-full bg-muted-foreground" style={{ width: `${coverage.percent}%` }} /></span>}
-        </Fact>
-      )}
+      {depth && <Fact term="Mode">{depth}</Fact>}
+      <ModelFacts view={view} />
+      <CoverageFacts view={view} />
+      {partial && <Fact term="Status"><span className="text-warning">{partial}</span></Fact>}
+      {audit && view.commitSha !== null && audit.commitSha !== view.commitSha && <Fact term="Audited">An earlier version of the code</Fact>}
       <Fact term="Map updated">{updated}</Fact>
       {toReview && <Fact term="Changed since">{toReview}</Fact>}
     </dl>
@@ -95,10 +149,11 @@ function AuditDetails({ view, scannedAt, phone }: { readonly view: ArchitectureV
 function Running({ checking, phone }: { readonly checking: ArchitectureView['checking']; readonly phone: boolean }) {
   const named = checking.active && Boolean(checking.model);
   const updating = named && phone ? 'Updating' : 'Updating map & patterns…';
+  const role = named ? auditRoleOf(checking) : null;
   return (
     <div className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
       <Spinner size={14} className="shrink-0 text-primary" />
-      <span className={named ? 'shrink-0 text-foreground' : 'truncate text-foreground'}>{checking.active && checking.depth === 'deep' ? 'Deep audit' : updating}</span>
+      <span className={named ? 'shrink-0 text-foreground' : 'truncate text-foreground'}>{role ?? (checking.active && checking.depth === 'deep' ? 'Deep audit' : updating)}</span>
       {named && <><span aria-hidden>·</span><CheckingModel checking={checking} compact={phone} /></>}
     </div>
   );
