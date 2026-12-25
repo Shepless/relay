@@ -23,7 +23,7 @@ import { preflightDeep, unplanned, type DeepOverrides, type DeepPlan, type Froze
 import { AuditProgress, type AuditPass } from './audit-progress';
 import { askAuditPass, auditOutcome, type AuditContext, type AuditOutcome, type PassLaunch } from './audit-run';
 import {
-  BLUEPRINT_VERSION, buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallTarget,
+  buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallTarget,
   countOpenAreas, foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import { scheduleAudit } from './deep-review';
@@ -57,7 +57,6 @@ const PASS_TIMEOUT_MS = { map: 300_000, quality: 600_000, reader: 600_000, synth
 /** How long a Deep pass waits for a host slot, and a whole audit may run; what it saved is resumed by the next one. */
 const DEEP_SLOT_WAIT_MS = 300_000;
 const DEEP_RUN_CAP_MS = 2 * 60 * 60 * 1_000;
-const DAY_MS = 24 * 60 * 60 * 1_000;
 /** A pass that says nothing for this long is stalled; anything it streams starts the wait again. */
 const IDLE_TIMEOUT_MS = 180_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
@@ -390,6 +389,9 @@ function qualityCheckOf(
   };
 }
 
+/** Snapshots saved before `hasBuildHistory` existed show it through their files. */
+const hasBuildHistoryOf = (stored: StoredSnapshot): boolean => stored.hasBuildHistory ?? stored.files.some((f) => f.failedBuilds > 0);
+
 function buildView(
   stored: StoredSnapshot, windowDays: ArchitectureWindowDays, suppressions: ReadonlyMap<string, SuppressionEntry>,
   changed: { readonly sinceReview: readonly string[]; readonly sinceAudited: readonly string[] },
@@ -402,7 +404,7 @@ function buildView(
   const { parts, ...health } = foldAiFindings(stored, compactPartsView(stored.parts, stored.files, review, stored.folders), findings);
   return boundViewSize({
     ...settings, hasSnapshot: true, commitSha: stored.commitSha, reviewCommitId: review?.reviewCommitId ?? null,
-    historyUnavailable: stored.historyUnavailable, hasBuildHistory: stored.hasBuildHistory ?? stored.files.some((f) => f.failedBuilds > 0), truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
+    historyUnavailable: stored.historyUnavailable, hasBuildHistory: hasBuildHistoryOf(stored), truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
     fileCount: stored.fileCount, auditableFileCount: auditable.size, ...health, cycleCount: stored.cycleCount, cycles: stored.cycles,
     outdatedDocCount: stored.outdatedDocCount, outdatedDocs: stored.outdatedDocs, changedFiles: stored.changedFiles,
     changedFilesSinceReview: changed.sinceReview.length, changedPathsSinceReview: [...changed.sinceReview],
@@ -413,6 +415,28 @@ function buildView(
     findings: area ? findings.filter((f) => findingAreaOf(f) === area) : findings, ...countOpenAreas(findings), history, checking,
     ...(stored.deepPlan ? { deepPlan: stored.deepPlan } : {}),
   });
+}
+
+/** What a pass may do: nothing without tools, anything in its own throwaway checkout, otherwise only read. */
+function permissionsOf({ tools, isolated }: AnalyzePromptRequest): { readonly permissions?: 'none' | 'read-only' } {
+  if (tools === false) return { permissions: 'none' };
+  return isolated ? {} : { permissions: 'read-only' };
+}
+
+/** Reports each new tool call of a session as progress, until the returned function is called. */
+function watchToolCalls(
+  conn: ArchitectureServiceOptions['conn'], blobs: BlobStore, sessionId: string, { onProgress, cwd }: AnalyzePromptRequest,
+): () => void {
+  let lastCallId: number | null = null;
+  const off = onProgress && conn.onChange?.(({ table }) => {
+    if (table !== 'items') return;
+    const callRow = conn.prepare(LAST_TOOL_CALL_ITEM).get(sessionId) as { id: number } | undefined;
+    if (!callRow || callRow.id === lastCallId) return;
+    lastCallId = callRow.id;
+    const file = extractToolCallTarget(payloadOf(new ItemPayloads(conn, blobs).read(callRow.id)), cwd);
+    onProgress(file ? { file } : {});
+  });
+  return off ?? (() => undefined);
 }
 
 /** Manages architecture snapshots, post-merge auto-scans, suppressions, and code-reading AI Architect passes. */
@@ -725,46 +749,73 @@ export class ArchitectureService {
     return !this.closed && this.options.conn.db.isOpen;
   }
 
+  /** An automatic refresh may start: the engine is open, and no review is running or being planned. */
+  private isIdle(): boolean {
+    return this.isOpen() && this.analyses.size === 0 && !this.planningRefresh;
+  }
+
+  /** The reviewed snapshot a daily refresh would update, or null while refreshes are off or nothing is reviewed yet. */
+  private refreshTarget(windowDays: ArchitectureWindowDays) {
+    const { conn } = this.options;
+    if (!this.isOpen() || !readAutoRefresh(conn).autoRefresh) return null;
+    const row = latestSnapshotRow(conn, windowDays);
+    const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
+    return row && stored?.review?.reviewCommitId ? { rowId: row.id, stored, review: stored.review } : null;
+  }
+
+  /** A skipped audit cools down for a day like a run one, without being reported as a run. */
+  private refreshSettings(): ReturnType<typeof readAutoRefresh> {
+    const settings = readAutoRefresh(this.options.conn);
+    if (this.auditSkippedAt === null) return settings;
+    return { ...settings, lastAutoRefreshAt: Math.max(this.auditSkippedAt, settings.lastAutoRefreshAt ?? 0) };
+  }
+
   private async refreshDaily(windowDays: ArchitectureWindowDays): Promise<void> {
     const { conn, repoDir } = this.options;
     // Read before the diff below, so turning the toggle on meanwhile cannot spend the day's refresh on a merge from while it was off.
-    if (!this.isOpen() || !readAutoRefresh(conn).autoRefresh) return;
-    const row = latestSnapshotRow(conn, windowDays);
-    const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
-    if (!row || !stored?.review?.reviewCommitId) return;
-    const { review } = stored;
+    const target = this.refreshTarget(windowDays);
+    if (!target) return;
+    const { rowId, stored, review } = target;
     const suppressions = readSuppressions(conn);
     const changedPaths = await computeChangedSinceReview(repoDir, stored, review.reviewCommitId, suppressions, this.abort.signal);
     // No await from here to the claim, so two merges can never both start a run.
-    if (!this.isOpen() || this.analyses.size > 0 || this.planningRefresh) return;
+    if (!this.isIdle()) return;
     const nowMs = this.now();
-    const settings = readAutoRefresh(conn);
-    // A skipped audit cools down for a day like a run one, without being reported as a run.
-    const lastAutoRefreshAt = this.auditSkippedAt === null ? settings.lastAutoRefreshAt : Math.max(this.auditSkippedAt, settings.lastAutoRefreshAt ?? 0);
     const common = {
-      enabled: isArchitectureEnabled(conn), ...settings, lastAutoRefreshAt, nowMs, review, changedPaths, mapChanged: isMapDue(stored, review),
+      enabled: isArchitectureEnabled(conn), ...this.refreshSettings(), nowMs, review, changedPaths, mapChanged: isMapDue(stored, review),
     };
     const deepDue = this.canAutoAnalyze('deep') && shouldAutoRefreshDaily({
       ...common, retryAt: this.refreshRetryAt, trackedPaths: reviewedPaths(review, stored.files, stored.candidates ?? []),
     });
-    if (!deepDue) return this.recheckFlagged(windowDays, common, suppressions);
-    this.planningRefresh = true;
-    let plan: DeepPlan;
-    try {
-      plan = await this.planDeep(windowDays);
-    } finally {
-      this.planningRefresh = false;
-    }
-    if (!this.isOpen() || this.analyses.size > 0 || plan.state === 'current') return;
+    if (deepDue && await this.refreshDeep(windowDays, rowId, nowMs) !== 'skipped') return;
+    await this.recheckFlagged(windowDays, deepDue ? { ...common, lastAutoRefreshAt: nowMs } : common, suppressions);
+  }
+
+  /** Runs the daily audit if it is small enough to start unasked; `skipped` once its reason is saved instead. */
+  private async refreshDeep(windowDays: ArchitectureWindowDays, rowId: string, nowMs: number): Promise<'settled' | 'skipped'> {
+    const { conn } = this.options;
+    const plan = await this.planRefresh(windowDays);
+    if (!this.isIdle() || plan.state === 'current') return 'settled';
     if (plan.state !== 'ready') {
       this.refreshRetryAt = null;
       this.auditSkippedAt = nowMs;
-      saveSkippedAudit(conn, row.id, { ...plan, reason: skipReason(plan) });
-      return this.recheckFlagged(windowDays, { ...common, lastAutoRefreshAt: nowMs }, suppressions);
+      saveSkippedAudit(conn, rowId, { ...plan, reason: skipReason(plan) });
+      return 'skipped';
     }
     this.auditSkippedAt = null;
     recordAutoRefresh(conn, nowMs);
     await this.runDailyRefresh(windowDays);
+    return 'settled';
+  }
+
+  /** Claims the refresh synchronously, so a merge landing while it plans cannot start a second one. */
+  private async planRefresh(windowDays: ArchitectureWindowDays): Promise<DeepPlan> {
+    this.planningRefresh = true;
+    try {
+      return await this.planDeep(windowDays);
+    } finally {
+      this.planningRefresh = false;
+    }
   }
 
   /** Leaves `lastAutoRefreshAt` alone, so the daily audit still falls due on time. */
@@ -1417,20 +1468,11 @@ export class ArchitectureService {
       idleTimer.unref();
     };
     onActivity();
-    let lastCallId: number | null = null;
-    const { onProgress } = request;
-    const offItems = (onProgress && conn.onChange?.(({ table }) => {
-      if (table !== 'items') return;
-      const callRow = conn.prepare(LAST_TOOL_CALL_ITEM).get(sessionId) as { id: number } | undefined;
-      if (!callRow || callRow.id === lastCallId) return;
-      lastCallId = callRow.id;
-      const file = extractToolCallTarget(payloadOf(new ItemPayloads(conn, blobs).read(callRow.id)), request.cwd);
-      onProgress(file ? { file } : {});
-    })) ?? (() => undefined);
+    const offItems = watchToolCalls(conn, blobs, sessionId, request);
     try {
       const acp = await AcpSession.start({
         conn, blobs, spawn: this.options.spawn ?? spawnRunner, cwd: request.cwd, route, now: this.now, resume: null, deferThreadSave: true,
-        env: launch.launch.env, budget: request.budget, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', ...(request.tools === false ? { permissions: 'none' as const } : request.isolated ? {} : { permissions: 'read-only' as const }), onActivity,
+        env: launch.launch.env, budget: request.budget, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', ...permissionsOf(request), onActivity,
         command: [launch.launch.command, ...launch.launch.args], caller: { role: 'chat', sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),

@@ -93,6 +93,10 @@ const HEARTBEAT_EVERY_MS = 5_000;
 const RENEW_EVERY_MS = 30_000;
 const ACP_PROTOCOL_VERSION = 1;
 const READ_ONLY_KINDS = new Set(['read', 'search', 'fetch', 'think']);
+
+const isAllowed = (permissions: AcpSessionOptions['permissions'], kind: string): boolean =>
+  permissions === undefined || (permissions === 'read-only' && READ_ONLY_KINDS.has(kind));
+
 /** The ACP steering extension's request: a message taken into the turn that is running (claude-agent-acp, codex-acp). */
 const STEER_METHOD = '_session/steering';
 /** ACP's Authentication required error. */
@@ -561,7 +565,7 @@ export class AcpSession {
     };
     const { permissions } = this.options;
     const readOnly = permissions === 'read-only';
-    if (permissions === 'none' || (readOnly && !READ_ONLY_KINDS.has(toolCall?.kind ?? ''))) {
+    if (!isAllowed(permissions, toolCall?.kind ?? '')) {
       // A rejection lets the turn carry on without the call; `cancelled` ends it.
       const reject = options.find((option) => option.kind === 'reject_once');
       return { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } };
