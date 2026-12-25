@@ -55,6 +55,9 @@ export function partStatusLabel({ troubleCount, watchCount, statusLabel }: Pick<
   return watchCount > 0 ? `${watchCount} ${ARCHITECTURE_SEVERITY_LABELS.watch}` : statusLabel;
 }
 
+/** A filter pill bar that scrolls sideways without scrollbars; the padding keeps tap areas unclipped, and any spill past it is cut. */
+export const FILTER_SCROLL = '-my-1.5 max-w-full overflow-x-auto overflow-y-hidden py-1.5 scrollbar-none [&>div]:w-max [&>div]:max-w-none';
+
 /** A quiet neutral pill for a fact about an item, not its verdict. */
 export const NOTE_PILL = 'inline-flex h-[18px] shrink-0 items-center rounded-full bg-foreground/6 px-[7px] text-[11px] whitespace-nowrap';
 

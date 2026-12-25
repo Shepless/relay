@@ -10,7 +10,7 @@ import { EmptyState, FlatList, FlatListRow } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { TechnicalDetails } from './TechnicalDetails';
-import { isOpenFinding, NOTE_PILL, openAreaCounts, SEVERITY, type ArchitectureFinding, type ArchitectureView } from './tone';
+import { FILTER_SCROLL, isOpenFinding, NOTE_PILL, openAreaCounts, SEVERITY, type ArchitectureFinding, type ArchitectureView } from './tone';
 
 type Kind = ArchitectureFinding['kind'];
 
@@ -267,8 +267,7 @@ function CategoryFilter({ present, total, value, phone, onChange }: {
 }) {
   const items = [{ value: 'all', label: 'All', count: total }, ...present];
   return (
-    // Scrolls sideways when the pills don't fit; the padding keeps their tap area unclipped.
-    <div className="-my-1.5 max-w-full overflow-x-auto py-1.5">
+    <div className={FILTER_SCROLL}>
       <SegmentedControl
         aria-label="Filter by category" size="sm" value={value} onValueChange={onChange}
         items={items.map((each) => ({
@@ -356,7 +355,7 @@ export function IssuesTab({ projectId, view, busyAction, onKeepAsIs, initialExpa
         <NoIssues view={view} action={keptToggle || undefined} />
       ) : (
         <>
-          <div className="-my-1.5 max-w-full self-start overflow-x-auto py-1.5">
+          <div className={cn(FILTER_SCROLL, 'self-start')}>
             <SegmentedControl
               aria-label="Filter by group" size="sm" value={activeArea} onValueChange={chooseArea}
               items={AREAS.map((each) => ({ ...each, count: counts[each.value], disabled: !hasArea(each.value) }))}

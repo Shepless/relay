@@ -9,7 +9,7 @@ import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
 import { TechnicalDetails } from './TechnicalDetails';
-import { isPatternTouched, NOTE_PILL, PatternTag, type ArchitecturePattern } from './tone';
+import { FILTER_SCROLL, isPatternTouched, NOTE_PILL, PatternTag, type ArchitecturePattern } from './tone';
 
 const MAX_PATHS = 4;
 const SUBTITLE = 'See how the code is organised, where it follows the same rules and where it differs.';
@@ -198,8 +198,7 @@ export function PatternsTab({ projectId, patterns, changedPaths = [], highlighte
     <section aria-label="Design patterns" className="flex flex-col gap-3 tabular-nums">
       <div className="flex flex-col items-start gap-2.5">
         {subtitle}
-        {/* Scrolls sideways when the pills don't fit; the padding keeps their tap area unclipped. */}
-        <div className="-my-1.5 max-w-full overflow-x-auto py-1.5">
+        <div className={FILTER_SCROLL}>
           <SegmentedControl
             aria-label="Filter by status" size="sm" value={filter} onValueChange={(next) => setFilter(next as Filter)}
             items={FILTERS.map((each) => {

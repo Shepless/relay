@@ -83,11 +83,11 @@ function freshnessOf(view: ArchitectureView, scannedAt: number): string {
   return facts.join(' · ');
 }
 
-/** Design issues leave Health % alone, so their open count stands beside it. */
-function healthOf(view: ArchitectureView): string {
+/** Design issues leave Health % alone, so their open count stands beside it, except on a phone, where it would clip the title. */
+function healthOf(view: ArchitectureView, phone: boolean): string {
   const { structure } = openAreaCounts(view);
   const health = `${view.healthPct}% healthy`;
-  return structure === 0 ? health : `${health} · ${structure} structure ${structure === 1 ? 'issue' : 'issues'}`;
+  return phone || structure === 0 ? health : `${health} · ${structure} structure ${structure === 1 ? 'issue' : 'issues'}`;
 }
 
 const mappedOf = (view: ArchitectureView | null): ArchitectureView | null => (view?.enabled && view.hasSnapshot ? view : null);
@@ -118,7 +118,7 @@ function headerMeta(mapped: ArchitectureView | null, active: boolean, phone: boo
   if (!mapped || mapped.scannedAt === null) return undefined;
   // A phone header has room for the health alone; the review's coverage and age would only be cut off after it.
   const rest = phone ? [] : [coverageOf(mapped), freshnessOf(mapped, mapped.scannedAt)];
-  const facts = [healthOf(mapped), ...rest].filter(Boolean).join(' · ');
+  const facts = [healthOf(mapped, phone), ...rest].filter(Boolean).join(' · ');
   const model = phone ? null : mapped.review?.model;
   return (
     <>

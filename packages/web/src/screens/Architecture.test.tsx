@@ -880,6 +880,22 @@ test('the group toggle narrows the list and falls back to All; a Structure row s
   expect(screen.calls('chat.send')).toEqual([]);
 });
 
+test('a phone header keeps to the health alone, and the filter bars scroll without scrollbars', async () => {
+  const screen = renderPage(true, '?tab=issues');
+  await screen.answer('architecture.get', sampleView({ findings: [structural] }));
+  expect(text()).toContain('94% healthy');
+  expect(text()).not.toContain('structure issue');
+  const expectNoScrollbars = (label: string) => {
+    const bar = document.body.querySelector(`[aria-label="${label}"]`)?.parentElement;
+    expect(bar?.classList).toContain('scrollbar-none');
+    expect(bar?.classList).toContain('overflow-y-hidden');
+  };
+  expectNoScrollbars('Filter by group');
+  expectNoScrollbars('Filter by category');
+  press(tab('Patterns'));
+  expectNoScrollbars('Filter by status');
+});
+
 test('a capped map counts the issues it left out and says so instead of calling a group empty', async () => {
   const screen = renderPage(false, '?tab=issues');
   const bug = { ...finding('bug', 'trouble', 'runner.ts'), kind: 'fragile' as const };
