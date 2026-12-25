@@ -5,18 +5,47 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { packRelease, releaseVersion } from './pack-release.mjs';
+import { packRelease, releaseVersion, REQUIRED_RELEASE_FILES } from './pack-release.mjs';
 
 const work = mkdtempSync(join(tmpdir(), 'pack-release-test-'));
 after(() => rmSync(work, { recursive: true, force: true }));
 
-test('releaseVersion prefers RELAY_VERSION and strips the tag prefix', () => {
-  assert.equal(releaseVersion({ RELAY_VERSION: 'v1.2.3' }), '1.2.3');
+test('releaseVersion takes RELAY_VERSION, else the latest git tag, else the package.json version', () => {
+  const root = mkdtempSync(join(work, 'version-'));
+  writeFileSync(join(root, 'package.json'), '{"version":"0.0.1"}');
+  assert.equal(releaseVersion({}, root), '0.0.1');
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd: root });
+  git('init', '-q');
+  git('commit', '-q', '--allow-empty', '-m', 'first');
+  git('tag', 'v4.5.6');
+  assert.equal(releaseVersion({}, root), '4.5.6');
+  assert.equal(releaseVersion({ RELAY_VERSION: 'v1.2.3' }, root), '1.2.3');
+});
+
+test('install.sh and the self-updater require exactly the release files the packer does', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const shell = /for f in (.+); do\n\s+\[ -f "\$1\/dist\/\$f" \]/.exec(read('install.sh'))?.[1];
+  assert.deepEqual(shell?.split(' ').map((file) => `dist/${file}`), REQUIRED_RELEASE_FILES);
+  const updater = /const RELEASE_FILES = \[(.+)\];/.exec(read('packages/server/src/cli/self-update.ts'))?.[1];
+  assert.deepEqual(updater?.split(', ').map((file) => file.slice(1, -1)), REQUIRED_RELEASE_FILES);
+});
+
+test('the build takes its version from releaseVersion', () => {
+  const build = readFileSync(new URL('./build.mjs', import.meta.url), 'utf8');
+  assert.match(build, /import \{[^}]*\breleaseVersion\b[^}]*\} from '\.\/pack-release\.mjs'/);
+  assert.match(build, /const version = releaseVersion\(\);/);
+});
+
+test('refuses to pack a dist missing a required release file', () => {
+  const dist = mkdtempSync(join(work, 'partial-'));
+  assert.throws(() => packRelease({ dist, out: join(work, 'refused'), version: '9.9.9' }), /missing dist\/relay-cli\.mjs/);
+  assert.equal(existsSync(join(work, 'refused')), false);
 });
 
 test('packs a checksummed tarball that runs from a clean directory without node_modules', () => {
   const dist = join(work, 'dist');
   mkdirSync(join(dist, 'web', 'icons'), { recursive: true });
+  for (const file of REQUIRED_RELEASE_FILES) writeFileSync(join(work, file), '');
   writeFileSync(join(dist, 'relay-cli.mjs'), "console.log('v9.9.9');\n");
   writeFileSync(join(dist, 'relay-server.mjs'), '');
   writeFileSync(join(dist, 'relay-server.mjs.map'), '{}');

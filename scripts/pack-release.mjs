@@ -3,17 +3,30 @@
 // The tarball root holds dist/ and a zero-dependency package.json, so `relay update` and install.sh unpack it identically.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** The release version: RELAY_VERSION (a tag like v1.2.3 is fine), else the root package.json version. */
+/**
+ * Everything a release needs to boot and serve its UI. `cli/self-update.ts` and `install.sh` run without this file, so each
+ * carries its own copy; `pack-release.test.mjs` holds both to this list.
+ */
+export const REQUIRED_RELEASE_FILES = ['dist/relay-cli.mjs', 'dist/relay-server.mjs', 'dist/relay-engine.mjs', 'dist/relay-mcp.mjs', 'dist/web/index.html'];
+
+/** The release version: RELAY_VERSION, else the latest git tag (either may carry a `v`), else the root package.json version (e.g. no .git in Docker). */
 export function releaseVersion(env = process.env, root = ROOT) {
   const fromEnv = env.RELAY_VERSION?.trim();
-  return fromEnv ? fromEnv.replace(/^v/, '') : JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+  if (fromEnv) return fromEnv.replace(/^v/, '');
+  try {
+    const tag = execFileSync('git', ['describe', '--tags', '--abbrev=0'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (tag) return tag.replace(/^v/, '');
+  } catch {
+    // No git or no tags: fall through to package.json.
+  }
+  return JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 }
 
 /** Ensures built `dist/` stays readable across users even under `umask 077`: dirs and `relay-cli.mjs` are `0755`, other files `0644`. */
@@ -28,6 +41,9 @@ export function normalizePermissions(dir, isRoot = true) {
 
 /** Packs `dist` into `out`; returns the tarball path and its SHA-256. */
 export function packRelease({ dist, out, version }) {
+  for (const file of REQUIRED_RELEASE_FILES) {
+    if (!existsSync(join(dist, file.slice('dist/'.length)))) throw new Error(`The release is missing ${file}`);
+  }
   const staging = mkdtempSync(join(tmpdir(), 'relay-pack-'));
   try {
     const stagingDist = join(staging, 'dist');

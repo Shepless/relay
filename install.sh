@@ -50,7 +50,8 @@ mkdir -p "$HOME_DIR/versions" "$HOME_DIR/bin"
 TARGET="$HOME_DIR/versions/$VERSION"
 
 # `update.lock` is the self-updater's lock (cli/self-update.ts): created exclusively (noclobber is O_EXCL, as its `wx`), holding
-# the owner's pid, and stale once that pid is gone. flock or a lock directory would not exclude it.
+# the owner's pid, and stale once that pid is gone. flock or a lock directory would not exclude it. An empty lock may be one
+# whose creator has not written its pid yet, so it is stale only when still empty after a grace period.
 LOCK="$HOME_DIR/update.lock"
 STAGING=""
 LOCKED=0
@@ -66,18 +67,24 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 take_lock() { (set -C; printf '%s' "$$" > "$LOCK") 2>/dev/null; }
-if ! take_lock; then
+read_holder() {
   HOLDER="$(cat "$LOCK" 2>/dev/null)" || HOLDER=""
-  case "$HOLDER" in
-    ''|*[!0-9]*) ;;
-    *) if kill -0 "$HOLDER" 2>/dev/null; then die "another Relay install or update is already running (pid $HOLDER)."; fi ;;
-  esac
+  case "$HOLDER" in *[!0-9]*) HOLDER="" ;; esac
+}
+if ! take_lock; then
+  read_holder
+  for _ in 1 2; do # one second each
+    [ -z "$HOLDER" ] || break
+    sleep 1
+    read_holder
+  done
+  if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null; then die "another Relay install or update is already running (pid $HOLDER)."; fi
   rm -f "$LOCK" # its owner is gone: a stale lock
   take_lock || die "could not take the update lock at $LOCK."
 fi
 LOCKED=1
 
-# Everything a release needs to boot and serve its UI; cli/self-update.ts checks the same list.
+# Everything a release needs to boot and serve its UI: REQUIRED_RELEASE_FILES in scripts/pack-release.mjs.
 complete_release() {
   for f in relay-cli.mjs relay-server.mjs relay-engine.mjs relay-mcp.mjs web/index.html; do
     [ -f "$1/dist/$f" ] || return 1

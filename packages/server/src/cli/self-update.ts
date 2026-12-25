@@ -24,6 +24,9 @@ const MAX_TARBALL_BYTES = 512 * 1024 * 1024;
 const MAX_SUMS_BYTES = 1024 * 1024;
 /** Longer than the supervisor's 30s engine drain grace, so a server still draining is not given up on. */
 const STOP_WAIT_MS = 35_000;
+/** How long an empty lock may be one whose creator has not written its pid yet. */
+const EMPTY_LOCK_GRACE_MS = 2_000;
+const EMPTY_LOCK_POLL_MS = 200;
 const SOAK: SoakConfig = { timeoutMs: 30_000, soakMs: 2_000, pollMs: 1_000, needed: 2 };
 
 export interface ReleaseInfo {
@@ -137,7 +140,7 @@ async function download(fetchFn: typeof fetch, url: string, file: string, maxByt
   return hash.digest('hex');
 }
 
-/** Everything a release needs to boot and serve its UI; `install.sh` checks the same list. */
+/** Everything a release needs to boot and serve its UI: `REQUIRED_RELEASE_FILES` in `scripts/pack-release.mjs`. */
 const RELEASE_FILES = ['dist/relay-cli.mjs', 'dist/relay-server.mjs', 'dist/relay-engine.mjs', 'dist/relay-mcp.mjs', 'dist/web/index.html'];
 
 const exists = (path: string): Promise<boolean> => readFile(path).then(() => true, () => false);
@@ -226,22 +229,39 @@ export interface ApplyDeps {
   readonly pidAlive: (pid: number) => boolean;
 }
 
+/** The pid recorded in the lock `file`; 0 when it is missing, unreadable, empty or not a pid. */
+async function lockHolder(file: string): Promise<number> {
+  const holder = Number(await readFile(file, 'utf8').catch(() => '0'));
+  return holder > 0 ? holder : 0;
+}
+
 /** Whether a live process holds the update lock `file`; a lock left by a dead one does not count. */
 export async function updateLockHeld(file: string, pidAlive: (pid: number) => boolean): Promise<boolean> {
-  const holder = Number(await readFile(file, 'utf8').catch(() => '0'));
+  const holder = await lockHolder(file);
   return holder > 0 && pidAlive(holder);
 }
 
 async function acquireLock(file: string, deps: ApplyDeps): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
+  let graceEnds: number | null = null;
+  let tookOver = false;
+  for (;;) {
     try {
       await writeFile(file, String(process.pid), { flag: 'wx' });
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (attempt > 0 || (await updateLockHeld(file, deps.pidAlive))) throw new Error('Another Relay update is already running');
-      await rm(file, { force: true }); // its owner is gone: a stale lock
     }
+    const holder = await lockHolder(file);
+    if (!holder) {
+      graceEnds ??= deps.clock.now() + EMPTY_LOCK_GRACE_MS;
+      if (deps.clock.now() < graceEnds) {
+        await deps.clock.sleep(EMPTY_LOCK_POLL_MS);
+        continue;
+      }
+    }
+    if (tookOver || (holder && deps.pidAlive(holder))) throw new Error('Another Relay update is already running');
+    tookOver = true;
+    await rm(file, { force: true }); // its owner is gone: a stale lock
   }
 }
 

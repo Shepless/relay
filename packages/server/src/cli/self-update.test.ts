@@ -215,6 +215,24 @@ test('a failed backup changes nothing and restarts Relay, and a live lock refuse
   expect(await applyUpdate(deps, plan)).toBe('succeeded');
 });
 
+test('an empty lock is left to a creator that writes its pid within the grace period, and taken over once it stays empty', async () => {
+  const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
+  const { deps } = applyHarness(layout, '3.33.0');
+  const plan = { from: '3.32.0', to: '3.33.0', port: 1, mode: 'native-direct' } as const;
+  writeFileSync(layout.lockFile, '');
+  const writing = { ...deps.clock, sleep: async () => writeFileSync(layout.lockFile, '4242') };
+  await expect(applyUpdate({ ...deps, clock: writing, pidAlive: () => true }, plan)).rejects.toThrow(/already running/);
+  expect(readFileSync(layout.lockFile, 'utf8')).toBe('4242');
+
+  writeFileSync(layout.lockFile, '');
+  const clock = fakeClock();
+  const from = clock.now();
+  let waited = 0;
+  const backup = async () => ((waited = clock.now() - from), deps.backup('', '', 0));
+  expect(await applyUpdate({ ...deps, clock, backup }, plan)).toBe('succeeded');
+  expect(waited).toBeGreaterThanOrEqual(2_000);
+});
+
 test('a stop that times out waits for the draining server once more and starts it again, but never beside one that is still running', async () => {
   const layout = installDir(['3.32.0', '3.33.0'], '3.32.0');
   const { deps, calls } = applyHarness(layout, '3.33.0');

@@ -2,11 +2,9 @@
 // One command builds Relay v3: esbuild bundles the Node programs and Vite builds the web app, into dist/.
 // `--node` builds only the Node programs, for checks whose tests run the bundles but never the web app.
 import { build as esbuild } from 'esbuild';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizePermissions } from './pack-release.mjs';
+import { normalizePermissions, releaseVersion } from './pack-release.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
@@ -20,22 +18,9 @@ const NODE_PROGRAMS = {
 };
 const CLI_PROGRAM = { 'relay-cli': 'packages/server/src/cli/main.ts' };
 
-/** The release being built: RELAY_VERSION, else the latest git tag, else the root package.json version (e.g. no .git in Docker). */
-function buildVersion() {
-  const fromEnv = process.env.RELAY_VERSION?.trim();
-  if (fromEnv) return fromEnv.replace(/^v/, '');
-  try {
-    const tag = execFileSync('git', ['describe', '--tags', '--abbrev=0'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    if (tag) return tag.replace(/^v/, '');
-  } catch {
-    // No git or no tags: fall through to package.json.
-  }
-  return JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
-}
-
 const nodeOnly = process.argv.includes('--node');
 const started = performance.now();
-const version = buildVersion();
+const version = releaseVersion();
 const nodeBuild = (programs, extra = {}) =>
   esbuild({
     absWorkingDir: ROOT,

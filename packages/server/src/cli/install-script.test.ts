@@ -125,6 +125,29 @@ test('install.sh takes the self-updater\'s update.lock: a live holder blocks it,
   expect(existsSync(lock)).toBe(false);
 });
 
+/** Runs install.sh over an empty update.lock, with a `sleep` that returns at once after running `during`. */
+function installOverEmptyLock(during: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const lock = join(dir, 'home', 'update.lock');
+  mkdirSync(join(dir, 'home'));
+  writeFileSync(lock, '');
+  writeFileSync(join(dir, 'sleep'), `#!/bin/sh\necho "$1" >> "${join(dir, 'sleep.log')}"\n${during.replace('$LOCK', lock)}\n`);
+  chmodSync(join(dir, 'sleep'), 0o755);
+  return { ...install('22.20.0', [], dir), lock, slept: readFileSync(join(dir, 'sleep.log'), 'utf8') };
+}
+
+test('install.sh takes over an empty update.lock only once the grace period has passed', () => {
+  const run = installOverEmptyLock('');
+  expect(run.status).toBe(0);
+  expect(run.slept).toBe('1\n1\n');
+});
+
+test('install.sh leaves an empty update.lock to a creator that writes its pid within the grace period', () => {
+  const run = installOverEmptyLock(`printf '%s' ${process.pid} > "$LOCK"`);
+  expect(run.stderr).toContain(`already running (pid ${process.pid})`);
+  expect(readFileSync(run.lock, 'utf8')).toBe(String(process.pid));
+});
+
 test('install.sh exits non-zero when the service install fails', () => {
   const run = install('22.20.0', [], undefined, 3);
   expect(run.status).toBe(1);
