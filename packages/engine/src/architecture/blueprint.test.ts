@@ -274,6 +274,28 @@ test('a journey keeps only handovers that a verified flow and a scanned import b
   expect(unlinked.flows.filter((flow) => 'count' in flow)).toEqual([]);
 });
 
+test.each(['storefront->billing', 'Storefront -> Billing'])('the journey in the prompt\'s own example is kept when its flow is named %s', (flowId) => {
+  const parts = ['storefront', 'billing'].map((id) => ({ ...SAMPLE_PARTS[0]!, id, name: id, path: `apps/${id}` }));
+  const files = parts.map(({ id }) => ({
+    ...SAMPLE_FILES[0]!, path: `apps/${id}/main.ts`, partId: id, imports: id === 'storefront' ? ['apps/billing/main.ts'] : [],
+  }));
+  const links = [{ from: 'storefront', to: 'billing', count: 1, busy: false }];
+  const inventory = buildRepoInventory('/nonexistent', files, parts);
+  const prompt = buildBlueprintPrompt({
+    inventory, repoParts: parts, targetParts: [], targetFiles: [], targetFindings: [], links, changedPaths: [], isIncremental: false,
+  });
+  const example = JSON.parse(prompt.slice(prompt.indexOf('{"systemSummary"'))) as { roles: object[]; flows: object[]; journeys: object[] };
+  const map = parseBlueprintResponse(JSON.stringify({
+    ...example, roles: [...example.roles, { id: 'billing', partId: 'billing', name: 'Billing' }], flows: [{ ...example.flows[0], id: flowId }],
+  }), new Set(parts.map((part) => part.id)), new Set(), inventory);
+  const merged = mergeBlueprintData({
+    prior: null, map, quality: { patterns: [], semanticFindings: [] }, nextCommitSha: 'aaa1111', reviewedAt: 1, model: null,
+    unchangedPartIds: new Set(), unchangedFindingKeys: new Set(), parts, links, files,
+  });
+  expect(merged.flows?.map((flow) => flow.id)).toEqual(['storefront->billing']);
+  expect(merged.journeys).toEqual(example.journeys);
+});
+
 test.each<[string, object]>([
   ['reversed', journey('bad', { roleId: 'server', toRoleId: 'web', summary: 'Back' }, local('web'))],
   ['runtime only', journey('bad', { roleId: 'server', toRoleId: 'vendor', summary: 'Pay' }, local('vendor'))],

@@ -83,6 +83,11 @@ export interface ParsedBlueprintResponse {
 const toPosix = (p: string): string => p.replaceAll('\\', '/').trim();
 const slugifyId = (raw: unknown): string =>
   typeof raw === 'string' ? raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, MAX_SLUG_CHARS) : '';
+/** A flow's ID wherever a reply gives one: `a->b` keeps its arrow between two slugged role IDs, any other name is slugged whole. */
+const flowIdOf = (raw: unknown): string => {
+  const ends = typeof raw === 'string' ? raw.split('->').map(slugifyId) : [];
+  return ends.length === 2 && ends.every(Boolean) ? ends.join('->') : slugifyId(raw);
+};
 const safeReaddir = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
 const addParentDirs = (filePath: string, dirs: Set<string>): void => {
   const segs = filePath.split('/');
@@ -381,7 +386,7 @@ function parseFlows(raw: unknown): ArchitectureFlow[] {
     const fromRoleId = slugifyId(entry.fromRoleId);
     const toRoleId = slugifyId(entry.toRoleId);
     const label = sanitizePlainEnglish(entry.label, 56, 1);
-    const id = slugifyId(entry.id) || `${fromRoleId}->${toRoleId}`;
+    const id = flowIdOf(entry.id) || `${fromRoleId}->${toRoleId}`;
     if (!fromRoleId || !toRoleId || !label || seen.has(id)) continue;
     seen.add(id);
     out.push({ id, fromRoleId, toRoleId, label, busy: entry.busy === true, dashed: entry.dashed === true, ...flowKindOf(entry.kind) });
@@ -400,9 +405,9 @@ function journeyText(raw: unknown, maxChars: number): string | null {
 const slugRef = (raw: unknown): string | null =>
   (typeof raw === 'string' && raw.length <= MAX_SLUG_CHARS ? slugifyId(raw) || null : null);
 
-/** Generated `a->b` flow IDs are kept exactly; named ones are slugged like every other ID. */
+/** A flow reference read as flow IDs are; null when too long to match without cutting it. */
 const flowRef = (raw: unknown): string | null =>
-  (typeof raw === 'string' && raw.includes('->') && raw.length <= MAX_FLOW_REF_CHARS ? raw : slugRef(raw));
+  (typeof raw === 'string' && raw.length <= (raw.includes('->') ? MAX_FLOW_REF_CHARS : MAX_SLUG_CHARS) ? flowIdOf(raw) || null : null);
 
 function parseJourneyStep(item: unknown): JourneyStep | null {
   if (!item || typeof item !== 'object') return null;
