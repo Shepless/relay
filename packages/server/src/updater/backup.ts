@@ -1,11 +1,11 @@
-// Relay's backups: one folder per backup holding `global.db`, `project-icons/` and each project's `project.db`, `blobs/`,
+// Relay's backups: one folder per backup holding the host database (`global.db` unless configured otherwise), `project-icons/` and each project's `project.db`, `blobs/`,
 // `records/` and `uploads/`, written under a partial name and renamed into place whole; restored into a fresh folder and proved by
 // SQLite's own integrity and foreign-key checks. Nothing here blocks the sidecar's one thread: files are copied with
 // `fs/promises` and SQLite runs on a worker thread. Only `node:*` modules and `sqlite-worker` may be imported here.
 import { constants, existsSync, type Stats } from 'node:fs';
 import { access, copyFile, cp, link, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { runSqlite } from './sqlite-worker';
 
 const GLOBAL_DB = 'global.db';
@@ -67,14 +67,20 @@ async function projectIds(home: string): Promise<string[]> {
 }
 
 /** Every database in a Relay home or backup, relative to it. */
-async function databasesIn(dir: string): Promise<string[]> {
+async function databasesIn(dir: string, globalDbName: string): Promise<string[]> {
   const projects = (await projectIds(dir)).map((id) => join(PROJECTS, id, PROJECT_DB));
-  return existsSync(join(dir, GLOBAL_DB)) ? [GLOBAL_DB, ...projects] : projects;
+  return existsSync(join(dir, globalDbName)) ? [globalDbName, ...projects] : projects;
 }
 
-/** A home or backup without `global.db` is the wrong folder or a broken one: never back it up, restore it or pass it as checked. */
-function requireGlobalDb(dir: string): void {
-  if (!existsSync(join(dir, GLOBAL_DB))) throw new Error(`No ${GLOBAL_DB} in ${dir}`);
+/**
+ * A home or backup without the host database is the wrong folder or a broken one: never back it up, restore it or pass it
+ * as checked. The name must be a plain file name, so it cannot reach outside the folder.
+ */
+function requireGlobalDb(dir: string, globalDbName: string): void {
+  if (globalDbName !== basename(globalDbName) || globalDbName.includes('\\') || ['', '.', '..'].includes(globalDbName)) {
+    throw new Error(`Not a database file name: ${globalDbName}`);
+  }
+  if (!existsSync(join(dir, globalDbName))) throw new Error(`No ${globalDbName} in ${dir}`);
 }
 
 /** The finished backups in `backupDir`, newest first. */
@@ -104,9 +110,9 @@ export async function checkBackupDir(backupDir: string): Promise<void> {
  * and never change, so one already in the previous backup is hard-linked rather than copied: a backup costs what was
  * added since. A backup that fails part-way leaves only a `.partial-` folder, which is removed.
  */
-export async function backupRelay(home: string, backupDir: string, keep: number, at: Date = new Date()): Promise<BackupResult> {
+export async function backupRelay(home: string, backupDir: string, keep: number, at: Date = new Date(), globalDbName: string = GLOBAL_DB): Promise<BackupResult> {
   // checked first, so a refused backup creates nothing and prunes no earlier backup
-  requireGlobalDb(home);
+  requireGlobalDb(home, globalDbName);
   const stamp = stampOf(at);
   const partial = join(backupDir, `.partial-${stamp}`);
   const done = join(backupDir, stamp);
@@ -115,7 +121,7 @@ export async function backupRelay(home: string, backupDir: string, keep: number,
   try {
     const ids = await projectIds(home);
     for (const id of ids) await mkdir(join(partial, PROJECTS, id), { recursive: true, mode: 0o700 });
-    const databases = await databasesIn(home);
+    const databases = await databasesIn(home, globalDbName);
     const failed = (await runSqlite(databases.map((db) => ({ op: 'snapshot', source: join(home, db), target: join(partial, db) })))).find((problem) => problem !== null);
     if (failed !== undefined) throw new Error(failed);
     for (const id of ids) {
@@ -231,9 +237,9 @@ async function swapIn(files: readonly string[], staging: string, home: string, m
  * fails leaves the live databases and their logs as they were; so does a swap that fails part-way (see `swapIn`).
  * Blobs are content-addressed and only ever added, so the live ones are kept.
  */
-export async function restoreDatabases(backup: string, home: string, move: typeof rename = rename): Promise<number> {
-  requireGlobalDb(backup);
-  const files = await databasesIn(backup);
+export async function restoreDatabases(backup: string, home: string, move: typeof rename = rename, globalDbName: string = GLOBAL_DB): Promise<number> {
+  requireGlobalDb(backup, globalDbName);
+  const files = await databasesIn(backup, globalDbName);
   const staging = join(home, RESTORE_STAGING);
   // a restore a crash cut short may have left its copies behind
   await rm(staging, { recursive: true, force: true });
@@ -251,13 +257,13 @@ export async function restoreDatabases(backup: string, home: string, move: typeo
 }
 
 /** The drill: restores `backup` into a fresh scratch folder, checks every database there, and removes the scratch. */
-export async function drillBackup(backup: string, scratchRoot: string = tmpdir()): Promise<DrillResult> {
-  requireGlobalDb(backup);
+export async function drillBackup(backup: string, scratchRoot: string = tmpdir(), globalDbName: string = GLOBAL_DB): Promise<DrillResult> {
+  requireGlobalDb(backup, globalDbName);
   const scratch = await mkdtemp(join(scratchRoot, 'relay-drill-'));
   try {
     const target = join(scratch, 'restored');
     await cp(backup, target, { recursive: true });
-    const dbs = await databasesIn(target);
+    const dbs = await databasesIn(target, globalDbName);
     const problems = await runSqlite(dbs.map((db) => ({ op: 'check', path: join(target, db) })));
     const faults = dbs.flatMap((db, at) => (problems[at] ? [{ db, problem: problems[at] }] : []));
     return { backup, databases: dbs.length, faults };

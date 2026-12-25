@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 export const MIN_NODE = [22, 20, 0] as const;
 const INSTALL_MODES = ['native-systemd', 'native-launchd', 'native-direct', 'homebrew', 'docker'] as const;
@@ -39,6 +39,8 @@ export interface Layout {
   readonly toolsBinDir: string;
   /** Relay's data home: `global.db`, `integrations.key` and `projects/`. */
   readonly dataHome: string;
+  /** The host database's file name in `dataHome`: `global.db` unless `RELAY_GLOBAL_DB` names another. */
+  readonly globalDbName: string;
 }
 
 export function layoutOf(env: Env, home: string = homedir()): Layout {
@@ -56,6 +58,7 @@ export function layoutOf(env: Env, home: string = homedir()): Layout {
     toolsDir: join(installDir, 'tools'),
     toolsBinDir: join(installDir, 'tools', 'bin'),
     dataHome,
+    globalDbName: globalDb ? basename(globalDb) : 'global.db',
   };
 }
 

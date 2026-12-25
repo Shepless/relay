@@ -116,7 +116,8 @@ export class NativeSelfUpdater implements HostUpdater {
    */
   backup(): Promise<void> {
     const done = this.lastBackup.then(async () => {
-      await backupRelay(this.deps.layout.dataHome, this.deps.layout.backupsDir, BACKUPS_KEPT);
+      const { dataHome, backupsDir, globalDbName } = this.deps.layout;
+      await backupRelay(dataHome, backupsDir, BACKUPS_KEPT, undefined, globalDbName);
     });
     this.lastBackup = done.catch(() => undefined);
     return done;

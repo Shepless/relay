@@ -171,7 +171,7 @@ function directOps(): DirectOps {
 async function applyDetached(argv: readonly string[]): Promise<number> {
   const plan = parseApplyArgs(argv);
   const status = await applyUpdate(
-    { layout, clock: realClock, health: (p) => fetchHealth(p), backup: backupRelay, restore: restoreDatabases, server: serverControlFor(plan.mode, serviceContext(), directOps(), realClock), pidAlive },
+    { layout, clock: realClock, health: (p) => fetchHealth(p), backup: (home, dir, keep) => backupRelay(home, dir, keep, undefined, layout.globalDbName), restore: (backup, home) => restoreDatabases(backup, home, undefined, layout.globalDbName), server: serverControlFor(plan.mode, serviceContext(), directOps(), realClock), pidAlive },
     plan,
   );
   return status === 'succeeded' ? 0 : 1;

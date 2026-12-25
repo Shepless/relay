@@ -1,5 +1,5 @@
 import { rename } from 'node:fs/promises';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, test } from 'vitest';
@@ -121,4 +121,23 @@ test('a restore whose swap fails part-way puts every replaced database and its l
 
   expect(live.map((path) => readFileSync(path, 'utf8'))).toEqual(live.map((path) => `live ${path}`));
   expect(readdirSync(home).filter((name) => name.startsWith('.restore-'))).toEqual([]);
+});
+
+test('a custom database file is the one backed up, drilled and restored, and an older global.db beside it is left alone', async () => {
+  const home = relayHome();
+  const custom = join(home, 'custom.db');
+  copyFileSync(join(home, 'global.db'), custom);
+  writeFileSync(join(home, 'global.db'), 'stale');
+  const active = readFileSync(custom);
+
+  const backup = await backupRelay(home, scratch(), 10, undefined, 'custom.db');
+
+  expect(existsSync(join(backup.path, 'global.db'))).toBe(false);
+  expect(await drillBackup(backup.path, scratch(), 'custom.db')).toEqual({ backup: backup.path, databases: 3, faults: [] });
+  const snapshot = readFileSync(join(backup.path, 'custom.db'));
+  writeFileSync(custom, active.subarray(0, 10));
+  expect(await restoreDatabases(backup.path, home, undefined, 'custom.db')).toBe(3);
+  expect(readFileSync(custom)).toEqual(snapshot);
+  expect(readFileSync(join(home, 'global.db'), 'utf8')).toBe('stale');
+  await expect(backupRelay(home, scratch(), 10, undefined, join('..', 'custom.db'))).rejects.toThrow('Not a database file name');
 });
