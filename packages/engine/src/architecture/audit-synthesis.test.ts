@@ -42,7 +42,7 @@ test('certain repeats are merged and High-priority bugs lead, before the Archite
   expect(request.prompt).toContain('F1 bug HIGH fragile at=P1:10 | Breaks in a.ts.');
 });
 
-test('rows are cut to their byte limits, prose first, and too much to compare is refused', () => {
+test('rows are cut to their byte limits, prose first, and only identifiers that cannot fit are refused', () => {
   const long = 'é'.repeat(500);
   const request = requestOf([reply([high('a.ts', { why: long })], [{ ...approach('gate', 'good', 'a.ts'), rule: long }])]);
   const row = (id: string) => request.prompt.split('\n').find((line) => line.startsWith(`${id} `))!;
@@ -50,8 +50,32 @@ test('rows are cut to their byte limits, prose first, and too much to compare is
   expect(Buffer.byteLength(row('A1'))).toBeLessThanOrEqual(200);
   expect(row('F1')).toContain('at=P1:10');
   expect(row('F1')).not.toContain('\uFFFD');
-  const many = Array.from({ length: 300 }, (_, i) => bug(`${'folder/'.repeat(8)}file${i}.ts`, { why: long }));
+  const many = Array.from({ length: 900 }, (_, i) => bug(`${'folder/'.repeat(8)}file${i}.ts`, { why: long }));
   expect(buildSynthesis([reply(many)])).toMatchObject({ ok: false });
+});
+
+test('the most a planned audit can report is always compared: every ID and place is listed, and prose gives way', () => {
+  const sentence = 'The retry path saves the job again without checking that the first save finished, so a slow disk leaves two copies of it. ';
+  let files = 0;
+  const path = () => `packages/engine/src/architecture/module-${String(files += 1).padStart(4, '0')}.ts`;
+  const paths = (count: number) => Array.from({ length: count }, path);
+  const text = { why: sentence, costToOwner: sentence };
+  const bugs = (count: number) => paths(count).map((at) => high(at, { ...text, linkedFiles: paths(3) }));
+  const designs = (count: number) => paths(count).map((at) => design(at, {
+    ...text, linkedFiles: paths(3), support: paths(2).map((site) => ({ path: site, quote: 'const rule = 1;', quoteLine: 1 })),
+  }));
+  const approaches = (count: number) => paths(count).map((at) => ({ ...approach(at, 'good', at), files: [at, ...paths(5)], rule: sentence }));
+  const request = requestOf([
+    ...Array.from({ length: 32 }, () => reply(bugs(3), approaches(2))), reply([...bugs(2), ...designs(6)], approaches(10)), reply(designs(6)),
+  ]);
+  expect([request.findings.size, request.approaches.size]).toEqual([110, 74]);
+  const [, payload = ''] = /<<<DATA \w+\n([^]*)\n<<<END/.exec(request.prompt) ?? [];
+  expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(64 * 1024);
+  for (const [id, claim] of request.findings) {
+    const [, ref] = new RegExp(`^${id} .* at=(P\\d+):10.* \\| The retry path saves the job`, 'm').exec(payload) ?? [];
+    expect(payload).toContain(`\n${ref} "${claim.path}"\n`);
+  }
+  for (const id of request.approaches.keys()) expect(payload).toMatch(new RegExp(`^${id} good files=P\\d+.* \\| `, 'm'));
 });
 
 test('folds what the Architect calls one cause, keeping the worst verdict and every file', () => {

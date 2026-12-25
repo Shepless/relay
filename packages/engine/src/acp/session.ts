@@ -105,8 +105,15 @@ export function isAcpAuthError(error: unknown): boolean {
   return AUTH_ERROR_PATTERN.test(message) && !RATE_LIMIT_PATTERN.test(message);
 }
 
-/** Whether the runner's own error reply says the account is out of quota or being throttled. */
-export const isAcpRateLimitError = (error: unknown): boolean => error instanceof RpcError && RATE_LIMIT_PATTERN.test(error.message);
+/** A turn failed because its account was refused ({@link TurnEnd.accountRefused}), as any other turn on it would. */
+export class AccountError extends Error {}
+
+/** Whether a provider's own error text says the account is signed out, out of quota or being throttled. */
+const refusesAccount = (message: string): boolean => AUTH_ERROR_PATTERN.test(message) || RATE_LIMIT_PATTERN.test(message);
+
+/** Whether the runner refused the account. Any other error is not judged by its words, which may be the model's or a parser's. */
+export const isAccountError = (error: unknown): boolean =>
+  error instanceof AccountError || (error instanceof RpcError && (error.code === -32000 || refusesAccount(error.message)));
 
 /** `value` when it is a whole number of at least `least`, else null. */
 const wholeAtLeast = (value: unknown, least: number): number | null =>
@@ -290,7 +297,10 @@ export class AcpSession {
       end = this.answered(result, stream.providerFailure);
     } catch (error) {
       this.notifyAuthFailed(error);
-      end = { state: 'failed', stopReason: error instanceof Error ? error.message : String(error), usage: null };
+      end = {
+        state: 'failed', stopReason: error instanceof Error ? error.message : String(error), usage: null,
+        ...(isAccountError(error) ? { accountRefused: true } : {}),
+      };
     } finally {
       try {
         stream.flush();
@@ -314,7 +324,8 @@ export class AcpSession {
     const { stopReason, usage: raw } = (result ?? {}) as { stopReason?: unknown; usage?: unknown };
     const reason = String(stopReason ?? 'end_turn');
     const usage = raw === undefined ? null : this.options.dialect.normalizeUsage(raw);
-    return failure === null || reason === 'cancelled' ? { state: 'done', stopReason: reason, usage } : { state: 'failed', stopReason: failure, usage };
+    if (failure === null || reason === 'cancelled') return { state: 'done', stopReason: reason, usage };
+    return { state: 'failed', stopReason: failure, usage, ...(refusesAccount(failure) ? { accountRefused: true } : {}) };
   }
 
   /**

@@ -15,7 +15,10 @@ const MAX_PAYLOAD_BYTES = 64 * 1024;
 const MAX_FINDING_ROW_BYTES = 360;
 const MAX_APPROACH_ROW_BYTES = 200;
 const MAX_REPLY_BYTES = 16 * 1024;
-const MAX_ROW_FILES = 6;
+/** How many files beyond the required ones a row may name: the first of these that leaves room for prose is used. */
+const ROW_FILES = [6, 3, 1, 0] as const;
+/** Prose a row needs for the Architect to tell one cause from another. */
+const MIN_PROSE_BYTES = 120;
 const MAX_TITLE_BYTES = 60;
 
 type Claim = QualityReviewReply['findings'][number];
@@ -76,10 +79,24 @@ function clip(text: string, bytes: number): string {
 
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
-/** The identifiers always fit whole; only the prose after them is cut. */
-function row(head: string, prose: string, limit: number): string {
+/** One proposal: identifiers that are always listed whole, and prose that is cut to what room is left. */
+interface Row { readonly head: string; readonly prose: string }
+
+const rowOf = (head: string, prose: string, limit: number): Row => {
   if (Buffer.byteLength(head) > limit) throw new Error('A Deep audit proposal cannot be listed within its row limit.');
-  return `${head}${clip(` | ${oneLine(prose)}`, limit - Buffer.byteLength(head))}`;
+  return { head, prose: clip(` | ${oneLine(prose)}`, limit - Buffer.byteLength(head)) };
+};
+
+/** The most prose each row may have for all of it to fit in `room`; what short ones leave goes to the longer ones. */
+function proseShare(rows: readonly Row[], room: number): number {
+  const sizes = rows.map(({ prose }) => Buffer.byteLength(prose)).sort((a, b) => a - b);
+  let left = room;
+  for (const [at, size] of sizes.entries()) {
+    const share = Math.floor(left / (sizes.length - at));
+    if (size > share) return share;
+    left -= size;
+  }
+  return Infinity;
 }
 
 /** Each path is written once and referred to by number. */
@@ -97,19 +114,21 @@ function pathTable() {
 
 type Paths = ReturnType<typeof pathTable>;
 
-function findingRow(id: string, claim: Claim, paths: Paths): string {
+/** The first `most` files by reference, and how many more there are. */
+const fileList = (files: readonly string[], most: number, paths: Paths): string =>
+  [...files.slice(0, most).map(paths.ref), ...(files.length > most ? [`+${files.length - most}`] : [])].join(',');
+
+function findingRow(id: string, claim: Claim, paths: Paths, files: number): Row {
   const sites = [claim, ...(claim.support ?? [])].map((site) => `${paths.ref(site.path)}:${site.quoteLine}`);
-  const linked = claim.linkedFiles.slice(0, MAX_ROW_FILES).map(paths.ref);
   const head = `${id} ${areaOf(claim)} ${isHighBug(claim) ? 'HIGH' : 'normal'} ${claim.kind} at=${sites.join(',')}`
-    + (linked.length > 0 ? ` also=${linked.join(',')}` : '');
-  return row(head, `${claim.why} ${claim.costToOwner}`, MAX_FINDING_ROW_BYTES);
+    + (claim.linkedFiles.length > 0 ? ` also=${fileList(claim.linkedFiles, files, paths)}` : '');
+  return rowOf(head, `${claim.why} ${claim.costToOwner}`, MAX_FINDING_ROW_BYTES);
 }
 
-function approachRow(id: string, approach: ArchitecturePattern, paths: Paths): string {
-  const files = [...new Set([...approach.files, ...approach.driftingFiles])];
-  const more = files.length > MAX_ROW_FILES ? `,+${files.length - MAX_ROW_FILES}` : '';
-  const head = `${id} ${approach.status} files=${files.slice(0, MAX_ROW_FILES).map(paths.ref).join(',')}${more}`;
-  return row(head, `${clip(approach.title, MAX_TITLE_BYTES)} | ${approach.rule}`, MAX_APPROACH_ROW_BYTES);
+function approachRow(id: string, approach: ArchitecturePattern, paths: Paths, files: number): Row {
+  const all = [...new Set([...approach.files, ...approach.driftingFiles])];
+  const head = `${id} ${approach.status} files=${fileList(all, Math.max(1, files), paths)}`;
+  return rowOf(head, `${clip(approach.title, MAX_TITLE_BYTES)} | ${approach.rule}`, MAX_APPROACH_ROW_BYTES);
 }
 
 /** Every pass is counted, including those that reported nothing. */
@@ -131,17 +150,32 @@ function instructionLines(boundary: string): string[] {
   ];
 }
 
+/** Everything reported, within the size limit: optional files go first, then prose. Null when the identifiers alone are too much. */
+function payloadOf(
+  replies: readonly QualityReviewReply[], findings: SynthesisRequest['findings'], approaches: SynthesisRequest['approaches'],
+): string | null {
+  for (const files of ROW_FILES) {
+    const paths = pathTable();
+    const rows = [
+      ...[...findings].map(([id, claim]) => findingRow(id, claim, paths, files)),
+      ...[...approaches].map(([id, approach]) => approachRow(id, approach, paths, files)),
+    ];
+    const write = (prose: number): string => [
+      ...groupLines(replies), 'Files:', ...paths.lines(), 'Reported:', ...rows.map((row) => row.head + clip(row.prose, prose)),
+    ].join('\n');
+    const room = MAX_PAYLOAD_BYTES - Buffer.byteLength(write(0));
+    const share = proseShare(rows, room);
+    if (room >= 0 && (share >= MIN_PROSE_BYTES || files === 0)) return write(share);
+  }
+  return null;
+}
+
 /** `replies` are the verified answers of the Reader, seams and Structure passes, in plan order. */
 export function buildSynthesis(replies: readonly QualityReviewReply[]): SynthesisRequest | Refused {
   const findings = numbered('F', distinctClaims(replies));
   const approaches = numbered('A', distinctApproaches(replies));
-  const paths = pathTable();
-  const rows = [
-    ...[...findings].map(([id, claim]) => findingRow(id, claim, paths)),
-    ...[...approaches].map(([id, approach]) => approachRow(id, approach, paths)),
-  ];
-  const payload = [...groupLines(replies), 'Files:', ...paths.lines(), 'Reported:', ...rows].join('\n');
-  if (Buffer.byteLength(payload) > MAX_PAYLOAD_BYTES) return refused('The audit reported too much to be compared in one pass.');
+  const payload = payloadOf(replies, findings, approaches);
+  if (payload === null) return refused('The audit reported too much to be compared in one pass.');
   const boundary = createHash('sha256').update(payload).digest('hex').slice(0, 16);
   const prompt = [...instructionLines(boundary), '', `<<<DATA ${boundary}`, payload, `<<<END ${boundary}`].join('\n');
   return { ok: true, prompt, findings, approaches };

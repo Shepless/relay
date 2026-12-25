@@ -6,7 +6,7 @@ import { findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDay
 import { ItemPayloads, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
-import { AcpSession, type AcpSessionOptions } from '../acp/session';
+import { AccountError, AcpSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { runGit } from '../git/git';
@@ -1378,7 +1378,7 @@ export class ArchitectureService {
           const end = await acp.prompt(prompt, 'system');
           abort.signal.throwIfAborted();
           if (end.stopReason === 'cancelled') throw new Error('Architecture review was cancelled');
-          if (end.state === 'failed') throw new Error(end.stopReason ?? 'Architecture review failed');
+          if (end.state === 'failed') throw new (end.accountRefused ? AccountError : Error)(end.stopReason ?? 'Architecture review failed');
           const row = conn.prepare(LAST_ASSISTANT_ITEM).get(sessionId) as { id: number } | undefined;
           return messageOf(row ? payloads.read(row.id) : null).text;
         };

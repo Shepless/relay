@@ -73,6 +73,8 @@ export interface TurnEnd {
   readonly state: 'done' | 'failed';
   readonly stopReason: string | null;
   readonly usage: NormalizedUsage | null;
+  /** Set on a failed turn when the provider refused the account itself: signed out, out of quota or throttled. */
+  readonly accountRefused?: true;
 }
 
 /** How full the runner's context window was after a turn (its latest ACP `usage_update`), and what it cost when said. */

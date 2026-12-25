@@ -1,7 +1,7 @@
 // The Deep audit's plan and merge: one bounded quality pass per major part, one across the seams between them, one on
 // structure alone, then one reply for the quote verifier.
 import { findingAreaOf } from '@relay-v3/contract';
-import { isAcpAuthError, isAcpRateLimitError } from '../acp/session';
+import { isAccountError } from '../acp/session';
 import { LeaseError } from '../pipeline/containment';
 import { MIN_SEAM_PARTS, type PassKind } from './audit-plan';
 import type { ArchitectureCandidate } from './candidates';
@@ -311,7 +311,7 @@ const PHASES: readonly { readonly kinds: readonly PassKind[]; readonly width: nu
 ];
 
 /** A failure every other pass would meet too: signed out, out of quota, or no slot to run in. */
-const isSystemic = (error: unknown): boolean => error instanceof LeaseError || isAcpAuthError(error) || isAcpRateLimitError(error);
+const isSystemic = (error: unknown): boolean => error instanceof LeaseError || isAccountError(error);
 
 /** Runs `work` over `indices`, at most `width` at a time. A cancel or `stopped` starts no new ones and waits for those
  *  under way. */

@@ -1,14 +1,17 @@
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { CAPTURED, mockRunner } from '../acp/fixture';
 import { RpcError } from '../acp/rpc';
 import { LeaseError } from '../pipeline/containment';
+import { testProject } from '../pipeline/fixture';
 import type { AuditHeader, SlotAnswer } from './audit-checkpoint';
 import { AuditJournal } from './audit-journal';
 import type { PassKind } from './audit-plan';
 import { scheduleAudit } from './deep-review';
+import { ArchitectureService } from './service';
 
 beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => undefined); });
 afterEach(() => { vi.restoreAllMocks(); });
@@ -60,6 +63,55 @@ test('stops starting passes when every other one would fail the same way', async
     expect(await run(AUDIT, { fail: { 0: systemic } })).toMatchObject({ waves: [[0, 1, 2]], failed: [0], saved: [1, 2] });
   }
   expect(await run(AUDIT, { unsaveable: 1 })).toMatchObject({ waves: [[0, 1, 2]], failed: [1], saved: [0, 2] });
+});
+
+test('a real reviewer refused for its account stops the audit, however the runner says so; any other failure does not', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-refused-'));
+  const repoDir = join(root, 'repo');
+  for (const part of ['web', 'server']) {
+    mkdirSync(join(repoDir, 'packages', part), { recursive: true });
+    writeFileSync(join(repoDir, 'packages', part, 'main.ts'), 'export const main = 1;\n');
+  }
+  const map = JSON.stringify({ systemSummary: 'Shows pages.', roles: [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/main.ts'] }] });
+  /** How many Readers are asked when each is answered by `refuse`: an error thrown, or text said before the turn ends. */
+  const readersAsked = async (name: string, refuse: () => string): Promise<number> => {
+    const conn = testProject(join(root, `${name}.db`));
+    conn.db.exec('UPDATE project_settings SET architecture_enabled = 1 WHERE id = 1');
+    let prompts = 0;
+    const service = new ArchitectureService({
+      conn, repoDir, blobs: new BlobStore(join(root, 'blobs')),
+      snapshots: () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null }),
+      spawn: () => {
+        const runner = mockRunner(7100, {
+          notification: () => undefined,
+          request: (method) => {
+            if (method === 'session/new') return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
+            if (method !== 'session/prompt') return {};
+            const text = (prompts += 1) === 1 ? map : refuse();
+            runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+            return CAPTURED.claude.promptResult;
+          },
+        });
+        return runner.child;
+      },
+    });
+    try {
+      await service.analyze(30, 'deep').catch(() => undefined);
+      return prompts - 1;
+    } finally {
+      await service.close();
+      conn.db.close();
+    }
+  };
+  const throws = (error: Error) => () => { throw error; };
+  try {
+    expect(await readersAsked('quota', throws(new RpcError(-32603, '429 rate limit')))).toBe(1);
+    expect(await readersAsked('auth', throws(new RpcError(-32000, 'Sign in again')))).toBe(1);
+    expect(await readersAsked('provider', () => '⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted.')).toBe(1);
+    expect(await readersAsked('other', throws(new Error('runner broke')))).toBe(2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('a restarted audit asks only what the journal lost, and only synthesis when that is all', async () => {
