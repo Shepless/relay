@@ -13,7 +13,7 @@ import { approves } from './dual-review';
 import { writeMove, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
-import { laneOf, REBASE_REPAIR, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
+import { laneOf, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { keepMail } from './mail';
@@ -641,8 +641,7 @@ export class PipelineCoordinator {
     if (!step || !REPAIRABLE_AT.has(step.step_type)) return null;
     const repair = repairStep(rt.workflow);
     if (!repair) return null;
-    const used = laneOf(step, rt.repairLane) === 'review' ? rt.reviewRepairs : rt.checkRepairs;
-    if (used < repair.max_retries + 1) return null;
+    if (repairsLeft(repair, laneOf(step, rt.repairLane), rt)) return null;
     return this.hasUnrepairedFailure(rt.runId, step, repair.step_name) ? repair.step_name : null;
   }
 

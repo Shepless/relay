@@ -48,6 +48,11 @@ export function laneOf(step: WorkflowStep, repairLane: RepairLane | null): Repai
   return step.step_type === 'repair' && repairLane !== null ? repairLane : 'check';
 }
 
+/** Whether `lane` has a repair left: each lane gets 1 + the repair step's `max_retries`, check and review counted apart. */
+export function repairsLeft(repair: WorkflowStep, lane: RepairLane, spent: { readonly checkRepairs: number; readonly reviewRepairs: number }): boolean {
+  return (lane === 'review' ? spent.reviewRepairs : spent.checkRepairs) < repair.max_retries + 1;
+}
+
 /** One failed dispatch and what the slice has already spent on recovering. */
 export interface Failure {
   readonly workflow: Workflow;
@@ -132,8 +137,7 @@ function repairOrReplan(failure: Failure): FailureAction {
   const { workflow, step } = failure;
   const repair = repairStep(workflow);
   const lane = laneOf(step, failure.repairLane);
-  const used = lane === 'review' ? failure.reviewRepairs : failure.checkRepairs;
-  if (repair && used < repair.max_retries + 1) return { kind: 'repair', step: repair };
+  if (repair && repairsLeft(repair, lane, failure)) return { kind: 'repair', step: repair };
   // Replan wipes the worktree, so only work whose tests never passed is replanned; anything else holds with it intact.
   const wipeable = !failure.hasPassingCheck && step.step_type !== 'review' && lane === 'check';
   if (workflow.onFailure === 'repair_then_replan' && !failure.replanUsed && wipeable) return { kind: 'replan' };

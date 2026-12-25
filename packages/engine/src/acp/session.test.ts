@@ -11,7 +11,7 @@ import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
 import { sessionRuntimeRoot, sweepSessionRuntime } from './runtime-dir';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 import { RpcError } from './rpc';
-import { isAcpAuthError, type AcpSessionOptions } from './session';
+import { isAcpAuthError, whileSession, type AcpSessionOptions } from './session';
 import { minActiveTurnId } from './usage-sync';
 
 const PID = 4242;
@@ -713,4 +713,13 @@ test('a cli tool bridge registers no relay-mcp, puts a relay-tool shim on the ru
     rmSync(dir, { recursive: true, force: true });
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('whileSession stops the runner and drops its abort listener however the work ends', async () => {
+  const controller = new AbortController();
+  let kills = 0;
+  const acp = { kill: () => void (kills += 1), exited: Promise.resolve() };
+  await expect(whileSession(acp, controller.signal, () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
+  controller.abort();
+  expect(kills).toBe(1);
 });

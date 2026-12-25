@@ -129,6 +129,23 @@ function contextOf(update: Readonly<Record<string, unknown>>, before: TurnContex
 /** The params each ACP config call takes its value as. */
 const VALUE_KEY = { 'session/set_config_option': 'value', 'session/set_model': 'modelId', 'session/set_mode': 'modeId' } as const;
 
+/**
+ * Runs `use` on a started session, which is stopped however that ends: killed at once when `signal` aborts, else when `use`
+ * settles or throws, with its listener removed and its runner gone before this settles. Everything done with a session after
+ * it starts goes inside `use`, so nothing that throws can leave a runner behind.
+ */
+export async function whileSession<T>(acp: Pick<AcpSession, 'kill' | 'exited'>, signal: AbortSignal, use: () => Promise<T>): Promise<T> {
+  const kill = (): void => acp.kill();
+  signal.addEventListener('abort', kill, { once: true });
+  try {
+    return await use();
+  } finally {
+    signal.removeEventListener('abort', kill);
+    acp.kill();
+    await acp.exited;
+  }
+}
+
 export class AcpSession {
   /** Resolves once the runner has exited and its process row is gone. */
   readonly exited: Promise<void>;

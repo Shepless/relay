@@ -61,6 +61,16 @@ export const readySlice = (alias = 'slices'): string => {
     ELSE ${col('landed_branch')} = ${target} END)`;
 };
 
+/**
+ * The one rule of which slices release `release` (an SQL expression naming its id) ships, as a subquery of slice ids: the
+ * completed slices pinned to it, else, for a legacy release that pinned none, its milestone's completed unpinned ones.
+ * Notes, version and the release itself all read this, so a slice finished after the pin never slips in.
+ */
+export const releaseMembers = (release: string): string => `SELECT id FROM slices WHERE release_id = ${release} AND state = 'completed'
+  UNION ALL SELECT l.id FROM releases AS legacy JOIN slices AS l ON l.milestone_id = legacy.milestone_id
+    WHERE legacy.id = ${release} AND l.state = 'completed' AND l.release_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM slices WHERE release_id = ${release})`;
+
 /** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */
 const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
 
@@ -234,10 +244,9 @@ const UNPIN_OPEN = `UPDATE releases SET target = ?1, data_json = json_remove(${D
   WHERE ${SAFE_TO_REFRESH} AND target <> ?1 RETURNING id`;
 const READ_TARGET = 'SELECT target FROM releases WHERE id = ?';
 
-/** Moves the release's pinned slices to `released`; with no pinned ones, a legacy release takes its milestone's completed slices (`?3`, else null). */
+/** Moves the release's slices (`releaseMembers`) to `released`. */
 const RELEASE_SLICES = `UPDATE slices SET state = 'released', release_id = ?1, updated_at = ?2
-  WHERE state = 'completed' AND (release_id = ?1 OR (release_id IS NULL AND milestone_id = ?3)) RETURNING id`;
-const HAS_PINNED = 'SELECT 1 FROM slices WHERE release_id = ? LIMIT 1';
+  WHERE id IN (${releaseMembers('?1')}) RETURNING id`;
 /** Of the milestones the moved slices (`?1`, a JSON array) belong to, those now wholly released. */
 const FINISHED_MILESTONES = `SELECT DISTINCT s.milestone_id AS id FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?1))
   AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = s.milestone_id AND o.state <> 'released')`;
@@ -592,13 +601,12 @@ export class ReleaseStore {
   }
 
   /**
-   * Ends the run and the release, and moves every slice pinned to it to `released`. Answers the milestones that left
+   * Ends the run and the release, and moves every slice it ships to `released`. Answers the milestones that left
    * with it, those now wholly released.
    */
   release(release: ReleaseRow, runId: string, at: number): string[] {
     assertTransition('completed', 'released');
-    const legacy = this.conn.prepare(HAS_PINNED).get(release.id) ? null : release.milestoneId;
-    const moved = (this.conn.prepare(RELEASE_SLICES).all(release.id, at, legacy) as { id: string }[]).map(({ id }) => id);
+    const moved = (this.conn.prepare(RELEASE_SLICES).all(release.id, at) as { id: string }[]).map(({ id }) => id);
     const movedJson = JSON.stringify(moved);
     this.conn.prepare(RELEASE_EVENTS).run(movedJson, runId, at);
     for (const id of moved) this.conn.changed('slices', id);

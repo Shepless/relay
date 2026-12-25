@@ -12,7 +12,7 @@
 import { enabledSteps, isId, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
+import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
@@ -161,7 +161,6 @@ const REVISED_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WH
 /** Sends back every step from the redone one through the gate (`?3`, a JSON array of names), so an approved gate between them runs again too. */
 const REVISE_STEPS = `UPDATE step_dispatches SET outcome = 'revised', updated_at = ?1
   WHERE run_id = ?2 AND step_name IN (SELECT value FROM json_each(?3)) AND outcome = 'succeeded' RETURNING id`;
-const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key = ?';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -640,10 +639,8 @@ export class PlaybookRunner {
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
       }, signal);
       live.acp = acp;
-      onSession(sessionId, route);
-      const kill = (): void => acp.kill();
-      signal.addEventListener('abort', kill, { once: true });
-      try {
+      return await whileSession(acp, signal, async (): Promise<Ran> => {
+        onSession(sessionId, route);
         const task = this.task(run, step, prior);
         recordDispatchHandoff(conn, blobs, dispatchId, { ...this.handoffClass(run, step, prior), text: task });
         const end = await acp.prompt(await promptOf(this.options, { sessionId, instructions: agent.instructions, task }), 'step');
@@ -652,11 +649,7 @@ export class PlaybookRunner {
         const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);
         const output = await this.output(run, step, dispatchId, said, live.artifacts);
         return { ...output, result: { ...output.result, route, usage } };
-      } finally {
-        signal.removeEventListener('abort', kill);
-        acp.kill();
-        await acp.exited;
-      }
+      });
     } finally {
       this.sessions.delete(sessionId);
     }
@@ -669,9 +662,9 @@ export class PlaybookRunner {
   private async output(run: Run, step: WorkflowStep, dispatchId: string, said: string, kept: readonly Artifact[]): Promise<Ran> {
     const kind = stepOutputOf(step);
     if (kind === 'verdict') {
-      const row = this.conn.prepare(VERDICT).get(dispatchId) as { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
-      if (!row.verdict) return failed(`The reviewer gave no verdict${said ? `. Its last words: ${said}` : ''}`);
-      const findings = row.findings === null ? [] : JSON.parse(row.findings) as string[];
+      const row = this.store.recordedVerdict(dispatchId);
+      if (!row) return failed(`The reviewer gave no verdict${said ? `. Its last words: ${said}` : ''}`);
+      const findings = row.findings ?? [];
       const text = [`Verdict: ${row.verdict}`, row.summary ?? '', ...findings.map((finding) => `- ${finding}`)].filter(Boolean).join('\n');
       return { result: { outcome: 'succeeded', verdict: row.verdict, summary: clip(text, OUTPUT_MAX_BYTES), findings }, artifacts: [] };
     }

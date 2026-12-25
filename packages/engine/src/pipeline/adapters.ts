@@ -7,23 +7,23 @@ import { EfficiencyStore, readProjectChecks, type BlobStore, type SqlConnection 
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
+import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
-import { DUAL_REVIEWERS, keptApprovers } from './dual-review';
+import { DUAL_REVIEWERS, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
 import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
-import { ensureVersionFree, latestVersion, nextReleaseVersion, ownerVersion, suggestedTrainVersions, versionInputs, VersionTakenError } from '../release/version';
+import { ensureVersionFree, latestVersion, ownerVersion, suggestedVersions, versionInputs, VersionTakenError } from '../release/version';
 import { handlerFor, parsePinnedDeployment } from '../integrations/registry';
 import type { PublishPhase, PublishRequest } from '../release/publish';
 import type { ReleaseAdapters, ReleaseStepContext } from '../release/runner';
 import type { GateFacts, PublishedImage, PublishPlan } from '../release/publish-plan';
-import { ReleaseStore } from '../release/store';
+import { releaseMembers, ReleaseStore } from '../release/store';
 import { withCleanTree } from '../release/clean-tree';
 import { ensureMilestoneBranch, type landMilestoneBranch } from '../git/milestone-branch';
 import { runCommand as runGitHub } from '../git/github';
@@ -134,7 +134,6 @@ const OWNER_FEEDBACK = `SELECT e.kind, json_extract(e.data_json, '$.note') AS no
         AND d.step_type IN ('agent', 'repair') AND d.outcome = 'succeeded'
     )
   ORDER BY e.id DESC LIMIT 1`;
-const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 /** The passing runs of the slice's latest passing `command` step (one per check it ran), or its latest passing run alone when kept outside a step. */
 const LATEST_PASSING_CHECKS = `WITH latest AS (SELECT id, dispatch_id FROM check_runs WHERE slice_id = ?1 AND outcome = 'passed' ORDER BY id DESC LIMIT 1)
   SELECT c.command, c.cwd, c.counts_known AS countsKnown, c.passed, c.failed FROM check_runs AS c JOIN latest AS l ON c.id = l.id OR c.dispatch_id = l.dispatch_id
@@ -149,11 +148,10 @@ const NEEDS_TESTS = `SELECT 1 FROM acceptance_checks WHERE slice_id = ? AND ${TE
 /** The slice's unruled checks, which a docs-scoped check (run only without test-proved ones) may rule from the doc paths they name. */
 const UNRULED = 'SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND met = 0';
 const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL WHERE id = ?';
-/** A release's milestone and the slices it ships (completed, not yet released by an earlier release), in plan order, in one statement. */
-const RELEASE_SOURCE = `SELECT r.milestone_id AS milestoneId, r.title, r.idempotency_key AS releaseKey,
+/** A release and the slices it ships (`releaseMembers`), in plan order, in one statement. */
+const RELEASE_SOURCE = `SELECT r.title, r.idempotency_key AS releaseKey,
     CASE WHEN json_valid(r.data_json) AND r.data_json ->> '$.versionSource' = 'owner' THEN r.version END AS chosen,
-    (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s WHERE s.state = 'completed'
-      AND (s.release_id = r.id OR (s.release_id IS NULL AND s.milestone_id = r.milestone_id))) AS shipped
+    (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s WHERE s.id IN (${releaseMembers('r.id')})) AS shipped
   FROM releases AS r WHERE r.id = ?`;
 
 const failed = (summary: string, route?: StepSlotConfig, failureKind?: FailureKind): StepResult =>
@@ -184,9 +182,8 @@ export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: A
   const failed = tried.filter((t) => t.executionFailed).map((t) => t.route);
   // A dual re-review runs only its dissenters: a standing approver's free slot must not hide that they cannot run.
   const dual = step.step_type === 'review' && step.parallelReviewers === DUAL_REVIEWERS;
-  const kept = dual ? keptApprovers(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models) : [];
   // As many lanes as `WorkflowRunner.dispatchDual` opens: each needs its own slot, or the round fails on the lane left without one.
-  const lanes = dual ? Math.max(1, Math.min(DUAL_REVIEWERS, step.models.length) - kept.length) : 1;
+  const { kept, lanes } = dual ? reviewRound(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models) : { kept: [], lanes: 1 };
   // Kept approvers and routes given to earlier lanes are taken off the slots rather than excluded, so an exhausted hold names only the routes that failed.
   let routable = withoutSlots(step, kept);
   for (let lane = 0; lane < lanes; lane += 1) {
@@ -547,9 +544,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
     ...sessionHooks(deps),
   }, context.signal);
-  const stop = (): void => acp.kill();
-  context.signal.addEventListener('abort', stop, { once: true });
-  try {
+  return whileSession(acp, context.signal, async () => {
     // Read before the turn: the agent may commit, and a repair is judged and rolled back against where it started.
     const builds = source.workflowKind === 'delivery' && place.writable && place.build
       ? { ...place.build, preTurnHead: await revParse(place.build.path, 'HEAD') } : undefined;
@@ -563,11 +558,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
     const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
     return { ...withLastWords(await turnOutcome(deps, context, source, { builds, buildFiles: scope.buildFiles, conflicted }), said), ...ran };
-  } finally {
-    context.signal.removeEventListener('abort', stop);
-    acp.kill();
-    await acp.exited;
-  }
+  });
 }
 
 /** Real turn telemetry and estimated cost for a dispatch, falling back to `end.usage` when no turn row was recorded. */
@@ -619,13 +610,11 @@ async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, ste
   return { outcome: 'succeeded', summary: `${changed.length} files changed, committed at ${headCommit.slice(0, 12)}`, headCommit, worktreeId: build.id };
 }
 
-/** A finished turn's outcome: a review passes only on the verdict its reviewer recorded, with its own summary (which ending the step writes back over the dispatch) and findings. */
-function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings' | 'failureKind'> {
-  if (context.step.step_type !== 'review') return { outcome: 'succeeded' };
-  const { verdict, summary, findings } = conn.prepare(VERDICT).get(context.dispatchId) as
-    { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
-  if (!verdict) return { outcome: 'failed', summary: 'The reviewer gave no verdict', failureKind: 'no_verdict' };
-  return { outcome: 'succeeded', verdict, summary: summary ?? `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
+/** A review's outcome: it passes only on the verdict its reviewer recorded, with its own summary (which ending the step writes back over the dispatch) and findings. */
+export function reviewResult(store: RuntimeStore, dispatchId: string): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings' | 'failureKind'> {
+  const recorded = store.recordedVerdict(dispatchId);
+  if (!recorded) return { outcome: 'failed', summary: 'The reviewer gave no verdict', failureKind: 'no_verdict' };
+  return { ...recorded, outcome: 'succeeded', summary: recorded.summary ?? `Reviewer: ${recorded.verdict}` };
 }
 
 /** What a build or repair is told about the project check: Relay runs the whole of it after the turn, so the Coder runs only what it touched. */
@@ -856,7 +845,8 @@ async function turnOutcome(
   { builds, buildFiles, conflicted }: { builds: TurnBuild | undefined; buildFiles: readonly string[]; conflicted: readonly string[] | undefined },
 ): Promise<Pick<StepResult, 'outcome' | 'summary' | 'verdict' | 'findings' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (conflicted) return { outcome: 'succeeded' };
-  return builds ? finishBuild(deps, builds, context, source, buildFiles) : verdictOf(deps.conn, context);
+  if (builds) return finishBuild(deps, builds, context, source, buildFiles);
+  return context.step.step_type === 'review' ? reviewResult(new RuntimeStore(deps.conn), context.dispatchId) : { outcome: 'succeeded' };
 }
 
 /** The files a repair turn changed: those it committed since `preTurnHead`, its uncommitted tracked edits and new untracked files. */
@@ -1012,20 +1002,14 @@ async function agentNotes(deps: LiveDeps, context: ReleaseStepContext, draft: { 
         caller: { role: 'worker', sessionId, dispatchId: context.dispatchId as DispatchId }, ...(budget ? { budget } : {}),
         ...sessionHooks(deps),
       }, signal);
-      const stop = (): void => acp.kill();
-      signal.addEventListener('abort', stop, { once: true });
-      try {
+      return whileSession(acp, signal, async () => {
         const task = `Write the release notes for ${draft.version}. The slices it ships, as Relay lists them:\n\n${draft.notes}${briefOf(context.step)}`;
         const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, task }), 'step');
         signal.throwIfAborted(); // an abort kills the runner, which ends the turn as failed: that is an abort, not a fallback
         if (end.state === 'failed') return null;
         const notes = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
         return notes ? { notes, model: route.model } : null;
-      } finally {
-        signal.removeEventListener('abort', stop);
-        acp.kill();
-        await acp.exited;
-      }
+      });
     }, signal);
   } catch (error) {
     signal.throwIfAborted();
@@ -1123,22 +1107,19 @@ function pinnedDeployment(conn: SqlConnection, idempotencyKey: string): Deployme
   return parsePinnedDeployment(row?.target ?? null);
 }
 
-/** The release's notes, listing the completed slices it ships, and its semver version (`nextReleaseVersion`), moved past one
+/** The release's notes, listing the completed slices it ships, and its semver version (`suggestedVersions`), moved past one
  * something else already took; a tag this release itself made before a crash keeps its version. */
 export async function releaseNotes(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string, signal: AbortSignal): Promise<{ notes: string; version: string; baseVersion: string }> {
   const row = conn.prepare(RELEASE_SOURCE).get(releaseId) as
-    { milestoneId: string | null; title: string; releaseKey: string; chosen: string | null; shipped: string | null } | undefined;
+    { title: string; releaseKey: string; chosen: string | null; shipped: string | null } | undefined;
   if (!row) throw new Error(`No release ${releaseId}`);
   const notes = row.shipped ? `${row.title}\n\nWhat changed in this release:\n\n${row.shipped}` : row.title;
   // The owner's choice stands: the notes are written for it, and nothing is suggested in its place.
   const inputs = await versionInputs(conn, repoDir, signal);
   const baseVersion = latestVersion(inputs);
   if (row.chosen !== null) return { version: row.chosen, baseVersion, notes };
-  let next: string;
-  if (row.milestoneId === null) {
-    const train = await suggestedTrainVersions(conn, repoDir, releaseId, signal, inputs);
-    next = train[train.suggested];
-  } else next = await nextReleaseVersion(conn, repoDir, row.milestoneId, signal, inputs);
+  const choices = await suggestedVersions(conn, repoDir, releaseId, signal, inputs);
+  const next = choices[choices.suggested];
   const version = await ensureVersionFree(conn, repoDir, next, { releaseId, idempotencyKey: row.releaseKey }, signal);
   return { version, baseVersion, notes };
 }

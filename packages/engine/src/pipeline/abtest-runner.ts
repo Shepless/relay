@@ -12,7 +12,7 @@ import {
 } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
+import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths } from '../git/git';
@@ -24,7 +24,7 @@ import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
-import { availabilityOf, lastWords, promptOf, runCheck, stepTask, turnUsage } from './adapters';
+import { availabilityOf, lastWords, promptOf, reviewResult, runCheck, stepTask, turnUsage } from './adapters';
 import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
 import { toEnd, type StepResult } from './runner';
@@ -150,7 +150,6 @@ const CHALLENGER = `${ARM} WHERE d.id = ?`;
 /** The first check the Control's run made after its build. */
 const FIRST_CHECK = "SELECT outcome FROM step_dispatches WHERE run_id = ? AND step_type = 'command' AND rowid > ? AND outcome IN ('succeeded', 'failed') ORDER BY rowid LIMIT 1";
 const REPAIRS = "SELECT count(*) AS n FROM step_dispatches WHERE run_id = ? AND step_type = 'repair' AND outcome IN ('succeeded', 'failed')";
-const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NULL';
 const ADD_RUN = `INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
   VALUES (?, ?, ?, ?, 'active', ?, ?, 'delivery', ?, ?)`;
@@ -529,7 +528,7 @@ export class AbTestRunner {
     const { sessionId } = opened;
     if (signal.aborted) return { result: { ...failed(reasonOf(signal.reason), turn.route ?? challenger), ...(turn.usage ? { usage: turn.usage } : {}) }, ran: true, sessionId };
     if (turn.outcome === 'failed') return { result: turn, ran: true, sessionId };
-    const outcome = await (builds ? this.checked(run.stored.workflow, worktree, step, dispatchId, signal) : this.judged(dispatchId));
+    const outcome = await (builds ? this.checked(run.stored.workflow, worktree, step, dispatchId, signal) : reviewResult(this.store, dispatchId));
     return { result: { ...outcome, ...(turn.route ? { route: turn.route } : {}), ...(turn.usage ? { usage: turn.usage } : {}) }, ran: true, sessionId };
   }
 
@@ -544,13 +543,6 @@ export class AbTestRunner {
     const { conn, blobs, worktrees, leases } = this.options;
     const ran = await runCheck({ conn, blobs, worktrees, now: this.now, ...(leases ? { leases } : {}) }, worktree.path, signal, () => this.store.heartbeat(dispatchId, this.now()), undefined, { changedFiles: changed, step: workflow.steps.find((s) => s.enabled && s.step_type === 'command') ?? step });
     return ran.passed ? { outcome: 'succeeded', summary: `${changed.length} files changed; ${ran.summary}` } : { ...failed(ran.summary), ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) };
-  }
-
-  /** A replayed review's outcome: the verdict its reviewer recorded, with its summary and findings. */
-  private judged(dispatchId: string): StepResult {
-    const row = this.conn.prepare(VERDICT).get(dispatchId) as { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
-    if (!row.verdict) return { ...failed('The reviewer gave no verdict'), failureKind: 'no_verdict' };
-    return { outcome: 'succeeded', verdict: row.verdict, summary: row.summary ?? `Reviewer: ${row.verdict}`, ...(row.findings === null ? {} : { findings: JSON.parse(row.findings) as string[] }) };
   }
 
   /** One turn of a fresh ACP session in the replay's worktree, ended (and its runner gone) before this settles; a build is contained by `budget`. */
@@ -568,21 +560,15 @@ export class AbTestRunner {
       ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
       ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),
     }, signal);
-    onSession(sessionId);
-    const kill = (): void => acp.kill();
-    signal.addEventListener('abort', kill, { once: true });
-    try {
+    return whileSession(acp, signal, async () => {
+      onSession(sessionId);
       const prompt = await promptOf(this.options, { sessionId, instructions: agent.instructions, task });
       const end = await acp.prompt(prompt, 'step');
       const usage = turnUsage(conn, dispatchId, route.model, end.usage);
       if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route), usage };
       const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);
       return { outcome: 'succeeded', route, usage, summary: said };
-    } finally {
-      signal.removeEventListener('abort', kill);
-      acp.kill();
-      await acp.exited;
-    }
+    });
   }
 
   /** Ends the run as `state`: its unfinished trials stopped, its card settled, and Lead mailed how it ended when Lead started it and `notify`. */

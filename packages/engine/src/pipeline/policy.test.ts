@@ -1,7 +1,7 @@
 import type { DispatchId, WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { workflow } from './fixture';
-import { conflictStep, onFailure, REBASE_REPAIR, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
+import { conflictStep, onFailure, REBASE_REPAIR, repairsLeft, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
 
 const feature = workflow('feature');
 const stepOf = (name: string): WorkflowStep => feature.steps.find((step) => step.step_name === name)!;
@@ -109,4 +109,10 @@ test('stepNamed finds a workflow step, the replan, the conflict resolution and t
   expect(stepNamed(feature, RESOLVE_CONFLICT, null)).toMatchObject({ step_name: RESOLVE_CONFLICT, step_type: 'repair' });
   expect(stepNamed(feature, REBASE_REPAIR, null)).toEqual({ ...stepOf('repair'), step_name: REBASE_REPAIR });
   expect(stepNamed(feature, 'nothing', null)).toBeUndefined();
+});
+
+test('each lane has 1 + the repair step\'s max_retries repairs, check and review counted apart', () => {
+  const repair = stepOf('repair');
+  const spent = { checkRepairs: repair.max_retries + 1, reviewRepairs: repair.max_retries };
+  expect([repairsLeft(repair, 'check', spent), repairsLeft(repair, 'review', spent)]).toEqual([false, true]);
 });

@@ -677,3 +677,14 @@ test('a triggered run with no open Lead chat still tells the owner of its gate a
   ]);
   expect(h.mailed).toEqual([]);
 });
+
+test('a card update that throws as a step session opens still stops its runner', async () => {
+  const h = harness([playbook([step('think', 'agent')])], {});
+  h.conn.db.exec(`CREATE TRIGGER card_fails BEFORE UPDATE ON items WHEN NEW.payload_json LIKE '%sessionId\\":\\"%' AND NEW.payload_json LIKE '%status\\":\\"running%'
+    BEGIN SELECT RAISE(ABORT, 'card failed'); END`);
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Think', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(ended(h.conn, runId));
+
+  expect(h.conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', error: 'Step think failed: card failed' });
+});

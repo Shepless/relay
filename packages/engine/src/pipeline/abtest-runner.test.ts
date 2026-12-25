@@ -270,3 +270,16 @@ test('a build replay holds the project check to the workflow\'s command step lim
 
   expect(await cardOf(h, runner, runId)).toMatchObject({ trials: [{ challenger: { route: GPT, passed: false } }] });
 });
+
+test('a card update that throws as a trial session opens still stops its runner', async () => {
+  const h = harness({});
+  h.conn.db.exec(`CREATE TRIGGER card_fails BEFORE UPDATE OF pipeline_json ON runs
+    WHEN json_extract(NEW.pipeline_json, '$.card.trials[0].status') = 'running' AND json_extract(NEW.pipeline_json, '$.card.trials[0].challenger.sessionId') IS NOT NULL
+    BEGIN SELECT RAISE(ABORT, 'card failed'); END`);
+  const runner = h.start();
+  const runId = await h.begin(runner, { workflowSlug: 'feature', stepName: 'build', challenger: GPT, sliceIds: [S1 as never], initiatedBy: 'owner' });
+  await waitUntil(ended(h, runId));
+
+  expect(h.conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
+  expect((await cardOf(h, runner, runId)).trials).toMatchObject([{ status: 'completed', challenger: { passed: false, error: 'card failed' } }]);
+});

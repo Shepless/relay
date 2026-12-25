@@ -102,11 +102,16 @@ export function mergeLookClosely(perLane: readonly { readonly by: string; readon
 
 const sameSlot = (a: StepSlotConfig, b: StepSlotConfig): boolean => withoutRepeatedSlots([a, b]).length === 1;
 
-/** The reviewers still configured in `models` that keep their approval into a re-review: with every slot approved there is no dissent to re-run, so all review afresh. */
-export function keptApprovers(approvers: readonly StepSlotConfig[], models: readonly StepSlotConfig[]): readonly StepSlotConfig[] {
+/**
+ * A dual review step's next round: `kept`, the `approvers` still configured in `models` whose approval stands into a
+ * re-review (with every slot approved there is no dissent to re-run, so all review afresh), and `lanes`, how many
+ * reviewers must run now.
+ */
+export function reviewRound(approvers: readonly StepSlotConfig[], models: readonly StepSlotConfig[]): { readonly kept: readonly StepSlotConfig[]; readonly lanes: number } {
   const active = approvers.filter((slot) => models.some((configured) => sameSlot(slot, configured)));
   const target = Math.min(DUAL_REVIEWERS, models.length);
-  return active.length >= target ? [] : active;
+  const kept = active.length >= target ? [] : active;
+  return { kept, lanes: Math.max(1, target - kept.length) };
 }
 
 /** Whether `models` still has at least one slot not in `taken` (matching runner, model, effort and speed). */

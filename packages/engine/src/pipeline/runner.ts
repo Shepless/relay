@@ -3,7 +3,7 @@
 import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { approves, DUAL_REVIEWERS, hasFallbackSlot, keptApprovers, mergeCheckRulings, mergeLookClosely, mergeRulings } from './dual-review';
+import { approves, DUAL_REVIEWERS, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewRound } from './dual-review';
 import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
@@ -424,9 +424,7 @@ export class WorkflowRunner {
    * lane, so its peer is never cancelled. From round 2 only the reviewers that did not approve run again.
    */
   private async dispatchDual(rt: SliceRuntime, step: WorkflowStep): Promise<boolean> {
-    const target = Math.min(DUAL_REVIEWERS, step.models.length);
-    const kept = keptApprovers(this.store.standingApprovers(rt.runId, step.step_name), step.models);
-    const laneCount = Math.max(1, target - kept.length);
+    const { kept, lanes: laneCount } = reviewRound(this.store.standingApprovers(rt.runId, step.step_name), step.models);
     const at = this.now();
     const round = randomUUID();
     const opened = this.conn.transaction(() => {

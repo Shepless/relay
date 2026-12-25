@@ -166,6 +166,13 @@ const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?
 const END_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = ?, last_error = ?, updated_at = ?, ended_at = ?
   WHERE id IN (SELECT value FROM json_each(?)) AND ended_at IS NULL`;
 
+const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
+/** One reviewer's recorded ruling. */
+export interface RecordedVerdict {
+  readonly verdict: ReviewVerdict;
+  readonly summary: string | null;
+  readonly findings?: readonly string[];
+}
 /** Marks every dispatch of an interrupted dual-review round as `interrupted`, even a lane that finished before its peer was stopped. */
 const INTERRUPT_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = 'interrupted', last_error = ?, updated_at = ?, ended_at = coalesce(ended_at, ?)
   WHERE id IN (SELECT value FROM json_each(?))`;
@@ -552,6 +559,13 @@ export class RuntimeStore {
   standingApprovers(runId: string, stepName: string): StepSlotConfig[] {
     const rows = this.conn.prepare(LATEST_REVIEW_PER_ROUTE).all(runId, stepName) as unknown as (RouteRow & { verdict: ReviewVerdict })[];
     return rows.filter((row) => approves(row.verdict)).map(slotOfRow);
+  }
+
+  /** The verdict dispatch `id`'s reviewer recorded with the `verdict` tool, or null when it gave none. */
+  recordedVerdict(id: string): RecordedVerdict | null {
+    const row = this.conn.prepare(VERDICT).get(id) as { verdict: ReviewVerdict | null; summary: string | null; findings: string | null } | undefined;
+    if (!row?.verdict) return null;
+    return { verdict: row.verdict, summary: row.summary, ...(row.findings === null ? {} : { findings: JSON.parse(row.findings) as string[] }) };
   }
 
   /** The deadlines of each of `ids`, keyed by dispatch id, in one query. */

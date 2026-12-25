@@ -1,12 +1,12 @@
 // A release's semver version (`v3.0.1`, `v3.1.0`): pure version math in `computeNextVersion`, fed by bounded
-// reads in `nextReleaseVersion` (the 50 highest git tags, the 10 newest shipped releases, `package.json`, and the
-// milestone's unshipped slices), and `ensureVersionFree`, which moves past a version something else already took.
+// reads in `suggestedVersions` (the 50 highest git tags, the 10 newest shipped releases, `package.json`, and the
+// release's slices), and `ensureVersionFree`, which moves past a version something else already took.
 import { compareSemver, formatSemver, parseSemver, type Semver } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTest, runGit } from '../git/git';
-import { OPEN_VERSIONS, readySlice } from './store';
+import { OPEN_VERSIONS, readySlice, releaseMembers } from './store';
 
 /** What the next version is computed from. */
 export interface VersionInputs {
@@ -47,14 +47,6 @@ export function computeNextVersion(inputs: VersionInputs): string {
 const TAG_ARGS = ['for-each-ref', '--count=50', '--sort=-v:refname', '--format=%(refname:short)', 'refs/tags'] as const;
 /** The 10 newest shipped releases, through `releases_recent`. */
 const RECENT_RELEASED = 'SELECT version FROM releases WHERE released_at IS NOT NULL ORDER BY released_at DESC, id DESC LIMIT 10';
-/**
- * Whether the milestone ships a feature: it is not the side-requests milestone and one of its completed, not yet
- * released slices is a `feature` slice. Decided by the slice's kind, not its workflow slug, so a custom or overridden feature workflow still counts. Through the milestone's own slices index.
- */
-const SHIPS_FEATURE = `SELECT (coalesce(m.code, '') <> 'side-requests' AND m.id <> 'side-requests' AND EXISTS (
-    SELECT 1 FROM slices AS s WHERE s.milestone_id = m.id AND s.state = 'completed' AND s.slice_kind = 'feature'
-  )) AS feature FROM milestones AS m WHERE m.id = ?`;
-
 async function tagNames(repoDir: string, signal?: AbortSignal): Promise<string[]> {
   return (await runGit(repoDir, TAG_ARGS, signal)).split('\n').map((line) => line.trim()).filter(Boolean);
 }
@@ -70,12 +62,13 @@ function packageVersion(repoDir: string): string | null {
 }
 
 /**
- * Whether the slices pinned to release `?1` (or, with null, those ready and on no release yet) ship a feature: a
- * completed `feature` slice outside the side-requests milestone. By slice kind, as `SHIPS_FEATURE` does.
+ * Whether release `?1` (or, with null, the slices ready and on no release yet) ships a feature: one of its slices
+ * (`releaseMembers`) is a `feature` slice outside the side-requests milestone. Decided by the slice's kind, not its workflow
+ * slug, so a custom or overridden feature workflow still counts.
  */
-const TRAIN_SHIPS_FEATURE = `SELECT EXISTS (SELECT 1 FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
+const SHIPS_FEATURE = `SELECT EXISTS (SELECT 1 FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
   WHERE s.state = 'completed' AND s.slice_kind = 'feature' AND coalesce(m.code, '') <> 'side-requests' AND m.id <> 'side-requests'
-    AND ((?1 IS NULL AND s.release_id IS NULL AND ${readySlice('s')}) OR s.release_id = ?1)) AS feature`;
+    AND ((?1 IS NULL AND s.release_id IS NULL AND ${readySlice('s')}) OR s.id IN (${releaseMembers('?1')}))) AS feature`;
 
 /** What the repository and the shipped releases say of versions so far: read once and shared by the functions below. */
 export async function versionInputs(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, signal?: AbortSignal): Promise<Omit<VersionInputs, 'feature'>> {
@@ -86,25 +79,18 @@ export async function versionInputs(conn: Pick<SqlConnection, 'prepare'>, repoDi
 /** The latest tagged or shipped version, `v0.0.0` with none: what the owner's patch, minor or major choice raises. */
 export const latestVersion = (inputs: Pick<VersionInputs, 'tags' | 'released'>): string => formatSemver(highestVersion(inputs) ?? [0, 0, 0]);
 
-/** The version the milestone's next release ships as. */
-export async function nextReleaseVersion(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, milestoneId: string, signal?: AbortSignal,
-  known?: Omit<VersionInputs, 'feature'>): Promise<string> {
-  const feature = (conn.prepare(SHIPS_FEATURE).get(milestoneId) as { feature: number } | undefined)?.feature === 1;
-  return computeNextVersion({ ...known ?? await versionInputs(conn, repoDir, signal), feature });
-}
-
-/** The versions a train can ship as: a patch or a minor bump, and which one its slices call for. */
-interface TrainVersions {
+/** The versions a release can ship as: a patch or a minor bump, and which one its slices call for. */
+interface VersionChoices {
   readonly patch: string;
   readonly minor: string;
   readonly suggested: 'patch' | 'minor';
 }
 
-/** The version choices for train `releaseId`, or for the slices ready now when null: minor when they ship a feature. */
-export async function suggestedTrainVersions(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string | null, signal?: AbortSignal,
-  known?: Omit<VersionInputs, 'feature'>): Promise<TrainVersions> {
+/** The version choices for release `releaseId`, or for the slices ready now when null: minor when they ship a feature. */
+export async function suggestedVersions(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string | null, signal?: AbortSignal,
+  known?: Omit<VersionInputs, 'feature'>): Promise<VersionChoices> {
   const inputs = known ?? await versionInputs(conn, repoDir, signal);
-  const feature = (conn.prepare(TRAIN_SHIPS_FEATURE).get(releaseId) as { feature: number }).feature === 1;
+  const feature = (conn.prepare(SHIPS_FEATURE).get(releaseId) as { feature: number }).feature === 1;
   return { patch: computeNextVersion({ ...inputs, feature: false }), minor: computeNextVersion({ ...inputs, feature: true }), suggested: feature ? 'minor' : 'patch' };
 }
 
