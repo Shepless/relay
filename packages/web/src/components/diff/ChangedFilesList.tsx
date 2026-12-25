@@ -16,13 +16,13 @@ interface ListProps {
 }
 
 // The inspector already owns the file header and needs the entire scroll area.
-type InspectorProps = { files: readonly [DiffFileData]; projectId: string | null };
+type InspectorProps = { files: readonly [DiffFileData]; projectId: string | null; line?: number | undefined };
 
 export function ChangedFilesList(props: ListProps | InspectorProps) {
   if ('projectId' in props) {
     const [file] = props.files;
     return <section aria-label={file.path} className="h-full min-w-0 tabular-nums">
-      <SourceDiff file={file} id="source" projectId={props.projectId} />
+      <SourceDiff file={file} id="source" projectId={props.projectId} line={props.line} />
     </section>;
   }
   const { files, onOpen, review, focus } = props;
@@ -103,13 +103,14 @@ interface BodyProps {
   id: string;
   review?: DiffReview | undefined;
   projectId?: string | null;
+  line?: number | undefined;
 }
 
-function renderHunks({ file, id, review, projectId }: BodyProps, syntax: ReturnType<typeof useSyntax>) {
+function renderHunks({ file, id, review, projectId, line }: BodyProps, syntax: ReturnType<typeof useSyntax>) {
   if (file.binary || !file.hunks.length) return null;
   const { controls = null, onLine, looks = [] } = review ?? {};
   return <Hunks id={id} syntax={syntax} file={file} compact={projectId === undefined && !controls}
-    controls={controls} onLine={onLine} looks={looks} />;
+    controls={controls} onLine={onLine} looks={looks} target={line} />;
 }
 
 function FileBody(props: BodyProps) {
@@ -122,20 +123,24 @@ function FileBody(props: BodyProps) {
   return (
     <div className={inspector ? 'flex h-full min-w-0 flex-col' : 'min-w-0 overflow-x-auto'}>
       {message && !truncated && <p className="small p-3 text-muted-foreground">{message}</p>}
-      {inspector ? <Inspector file={file} projectId={projectId} syntax={syntax}>{hunks}</Inspector> : hunks}
+      {inspector ? <Inspector file={file} projectId={projectId} syntax={syntax} line={props.line}>{hunks}</Inspector> : hunks}
       {truncated && <Truncated file={file} loaded={review.full.loaded.has(file.path)}
         load={async () => review.full.onLoaded(await review.load(file.path))} />}
     </div>
   );
 }
 
-function Inspector({ file, projectId, syntax, children }: {
+function Inspector({ file, projectId, syntax, line, children }: {
   file: DiffFileData;
   projectId: string | null;
   syntax: ReturnType<typeof useSyntax>;
+  line: number | undefined;
   children: ReactNode;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (line !== undefined) scroll.current?.querySelector(`[id="${lineId('source', line)}"]`)?.scrollIntoView({ block: 'center' });
+  }, [line]);
   const [imageFailed, setImageFailed] = useState(false);
   const preview = projectId && file.status !== 'deleted' && (file.binary || file.truncated) && isImageFile(file.path);
   return (
@@ -154,7 +159,7 @@ function Inspector({ file, projectId, syntax, children }: {
 
 // Typing in a review must not rebuild hunks in every other open file.
 const SourceDiff = memo(FileBody, (prev, next) => {
-  if (prev.file !== next.file || prev.id !== next.id || prev.projectId !== next.projectId) return false;
+  if (prev.file !== next.file || prev.id !== next.id || prev.projectId !== next.projectId || prev.line !== next.line) return false;
   const a = prev.review;
   const b = next.review;
   if (!a || !b) return a === b;

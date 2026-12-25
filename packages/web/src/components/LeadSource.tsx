@@ -32,8 +32,7 @@ interface SourceActions {
 export function LeadSource({ source, cachedWorktree, loadFullFile, active, milestones, target, onTarget, projectId, refresh }: SourceActions & { source: Diff | 'loading' | 'error' }) {
   const [view, setView] = useState('files');
   const diff = typeof source === 'string' ? null : source;
-  const primary = target.target === 'working' && diff ? diff.worktree : cachedWorktree;
-  const branch = primary ? primary.branch ?? 'Detached HEAD' : 'Primary checkout';
+  const branch = primaryBranch(diff, target, cachedWorktree);
   return (
     <div className="flex min-w-0 flex-auto flex-col gap-2 p-1 text-[13px] tabular-nums">
       <SourceTarget branch={branch} active={active} milestones={milestones} target={target} onTarget={onTarget} diff={diff} />
@@ -47,9 +46,15 @@ export function LeadSource({ source, cachedWorktree, loadFullFile, active, miles
   );
 }
 
+/** The primary checkout's branch name, from the live snapshot when it is the one read, else the last one seen. */
+export function primaryBranch(diff: Diff | null, target: SourcePick, cachedWorktree: Diff['worktree'] | undefined): string {
+  const primary = target.target === 'working' && diff ? diff.worktree : cachedWorktree;
+  return primary ? primary.branch ?? 'Detached HEAD' : 'Primary checkout';
+}
+
 type Targets = Pick<SourceActions, 'active' | 'milestones' | 'target' | 'onTarget'> & { branch: string };
 
-function targetId(target: SourcePick): string {
+export function targetId(target: SourcePick): string {
   if (target.target === 'slice') return target.sliceId;
   return target.target === 'milestone' ? target.milestoneId : 'working';
 }
@@ -75,14 +80,14 @@ function worktreeTitle({ title, sliceCode }: Targets['active'][number]) {
 
 const milestoneTitle = ({ code, branch }: Targets['milestones'][number]) => `${code} · ${branch}`;
 
-function targetLabel({ active, milestones, target, branch }: Omit<Targets, 'onTarget'>): string {
+export function targetLabel({ active, milestones, target, branch }: Omit<Targets, 'onTarget'>): string {
   if (target.target === 'working') return branch;
   if (target.target === 'slice') return active.find(slice => slice.sliceId === target.sliceId)?.sliceCode ?? `Slice ${target.sliceId.slice(0, 8)}`;
   const milestone = milestones.find(copy => copy.milestoneId === target.milestoneId);
   return milestone ? milestoneTitle(milestone) : `Milestone ${target.milestoneId.slice(0, 8)}`;
 }
 
-function TargetMenu({ onTarget, ...targets }: Targets) {
+export function TargetMenu({ onTarget, ...targets }: Targets) {
   const { active, milestones, target, branch } = targets;
   const label = targetLabel(targets);
   const item = (pick: SourcePick, title: string, tooltip = title) => ({
@@ -129,7 +134,7 @@ function WorkingTree({ projectId, target, diff, files, loadFullFile }: Pick<Sour
   );
 }
 
-function RecentCommits({ commits }: { commits: Diff['commits'] }) {
+export function RecentCommits({ commits }: { commits: Diff['commits'] }) {
   if (!commits?.length) return (
     <EmptyState size="page" icon="git-commit-horizontal"
       title={commits ? 'No commits yet' : 'Commit history unavailable for this worktree'}
@@ -145,7 +150,7 @@ function RecentCommits({ commits }: { commits: Diff['commits'] }) {
   );
 }
 
-function ListLimit({ diff, files }: { diff: Diff; files: boolean }) {
+export function ListLimit({ diff, files }: { diff: Diff; files: boolean }) {
   if (!(files ? diff.truncatedPaths : diff.truncatedFiles)) return null;
   return <p className="text-muted-foreground">List truncated. Showing the first {files ? diff.paths?.length : diff.files.length} files.</p>;
 }

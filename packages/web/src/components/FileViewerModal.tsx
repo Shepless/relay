@@ -96,7 +96,7 @@ interface FileActionsProps {
 }
 
 /** Copy path and what it last said. The clipboard is missing outside a secure context (plain http off localhost): it then says it failed. */
-function useCopyPath(path: string) {
+export function useCopyPath(path: string) {
   const [copied, setCopied] = useState<boolean | 'failed'>(false);
   const copy = () => {
     const clipboard = navigator.clipboard as Clipboard | undefined;

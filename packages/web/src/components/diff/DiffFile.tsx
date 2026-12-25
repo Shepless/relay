@@ -62,6 +62,8 @@ interface HunksProps {
   readonly onLine?: ((path: string, side: Side, n: number) => void) | undefined;
   /** The reviewer's callouts shown on this file's lines. */
   readonly looks?: readonly LookItem[];
+  /** A line of the current file to highlight, as a deep link to it does. */
+  readonly target?: number | undefined;
 }
 
 type Hunk = DiffFileData['hunks'][number];
@@ -81,7 +83,7 @@ function HunkGap({ count }: { count: number }) {
   ) : null;
 }
 
-export function Hunks({ syntax, id, file, controls, compact = false, onLine, looks = [] }: HunksProps) {
+export function Hunks({ syntax, id, file, controls, compact = false, onLine, looks = [], target }: HunksProps) {
   const { path } = file;
   const mode = compact ? 'compact' : onLine ? 'review' : hasChanges(file) ? 'sheet' : 'plain';
   const marked = (side: Side, n: number) => controls !== null && (controls.composer !== null && covers(controls.composer, path, side, n) || controls.drafts.some((draft) => covers(draft, path, side, n)));
@@ -104,7 +106,8 @@ export function Hunks({ syntax, id, file, controls, compact = false, onLine, loo
   // stable so the memoized rows skip re-rendering while a comment is typed
   const comment = useCallback((side: Side, n: number) => onLine?.(path, side, n), [onLine, path]);
   const onComment = controls === null ? undefined : comment;
-  const selectedOf = (line: DiffLineData) => { const anchor = lineAnchor(line); return anchor !== null && marked(anchor.side, anchor.n); };
+  const isTarget = (line: DiffLineData) => target !== undefined && line.newLine === target;
+  const selectedOf = (line: DiffLineData) => { if (isTarget(line)) return true; const anchor = lineAnchor(line); return anchor !== null && marked(anchor.side, anchor.n); };
   return (
     <div className="min-w-0">
       {file.hunks.map((hunk, hunkAt) => (
@@ -114,7 +117,7 @@ export function Hunks({ syntax, id, file, controls, compact = false, onLine, loo
           {hunk.lines.map((line, at) => {
             const here = marksOf(line);
             return (
-              <div key={at} id={here.length > 0 ? lineId(id, line.newLine) : undefined}>
+              <div key={at} id={here.length > 0 || isTarget(line) ? lineId(id, line.newLine) : undefined}>
                 <DiffRow mode={mode} tokens={syntax?.get(line)} line={line} selected={selectedOf(line)} marks={here.map((item) => item.n)} onComment={onComment} />
                 {under(line, here)}
               </div>
