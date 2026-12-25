@@ -18,7 +18,7 @@ import { architectureRoute } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import { baselineReview, type SlotAnswer } from './audit-checkpoint';
-import { AuditJournal } from './audit-journal';
+import { AuditJournal, dropSupersededAudits } from './audit-journal';
 import { preflightDeep, unplanned, type DeepOverrides, type DeepPlan, type FrozenAudit, type Preflight } from './audit-preflight';
 import { AuditProgress, type AuditPass } from './audit-progress';
 import { askAuditPass, auditOutcome, type AuditContext, type AuditOutcome, type PassLaunch } from './audit-run';
@@ -417,6 +417,20 @@ function buildView(
   });
 }
 
+/** Runs `work` with a signal that also ends it, saying why, once an audit has run for {@link DEEP_RUN_CAP_MS}. */
+async function withinRunCap<T>(signal: AbortSignal, work: (capped: AbortSignal) => Promise<T>): Promise<T> {
+  const cap = new AbortController();
+  const timer = setTimeout(
+    () => cap.abort(new Error('The audit reached its two-hour limit. The next one continues from what was saved.')), DEEP_RUN_CAP_MS,
+  );
+  timer.unref();
+  try {
+    return await work(AbortSignal.any([signal, cap.signal]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** What a pass may do: nothing without tools, anything in its own throwaway checkout, otherwise only read. */
 function permissionsOf({ tools, isolated }: AnalyzePromptRequest): { readonly permissions?: 'none' | 'read-only' } {
   if (tools === false) return { permissions: 'none' };
@@ -754,10 +768,10 @@ export class ArchitectureService {
     return this.isOpen() && this.analyses.size === 0 && !this.planningRefresh;
   }
 
-  /** The reviewed snapshot a daily refresh would update, or null while refreshes are off or nothing is reviewed yet. */
+  /** The reviewed snapshot a daily refresh would update, or null while the map or refreshes are off or nothing is reviewed yet. */
   private refreshTarget(windowDays: ArchitectureWindowDays) {
     const { conn } = this.options;
-    if (!this.isOpen() || !readAutoRefresh(conn).autoRefresh) return null;
+    if (!this.isOpen() || !isArchitectureEnabled(conn) || !readAutoRefresh(conn).autoRefresh) return null;
     const row = latestSnapshotRow(conn, windowDays);
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
     return row && stored?.review?.reviewCommitId ? { rowId: row.id, stored, review: stored.review } : null;
@@ -775,7 +789,7 @@ export class ArchitectureService {
     // Read before the diff below, so turning the toggle on meanwhile cannot spend the day's refresh on a merge from while it was off.
     const target = this.refreshTarget(windowDays);
     if (!target) return;
-    const { rowId, stored, review } = target;
+    const { stored, review } = target;
     const suppressions = readSuppressions(conn);
     const changedPaths = await computeChangedSinceReview(repoDir, stored, review.reviewCommitId, suppressions, this.abort.signal);
     // No await from here to the claim, so two merges can never both start a run.
@@ -787,19 +801,21 @@ export class ArchitectureService {
     const deepDue = this.canAutoAnalyze('deep') && shouldAutoRefreshDaily({
       ...common, retryAt: this.refreshRetryAt, trackedPaths: reviewedPaths(review, stored.files, stored.candidates ?? []),
     });
-    if (deepDue && await this.refreshDeep(windowDays, rowId, nowMs) !== 'skipped') return;
+    if (deepDue && await this.refreshDeep(windowDays, nowMs) !== 'skipped') return;
     await this.recheckFlagged(windowDays, deepDue ? { ...common, lastAutoRefreshAt: nowMs } : common, suppressions);
   }
 
   /** Runs the daily audit if it is small enough to start unasked; `skipped` once its reason is saved instead. */
-  private async refreshDeep(windowDays: ArchitectureWindowDays, rowId: string, nowMs: number): Promise<'settled' | 'skipped'> {
+  private async refreshDeep(windowDays: ArchitectureWindowDays, nowMs: number): Promise<'settled' | 'skipped'> {
     const { conn } = this.options;
     const plan = await this.planRefresh(windowDays);
-    if (!this.isIdle() || plan.state === 'current') return 'settled';
+    // The owner may have turned refreshes or the map off, and a scan may have saved a newer row, while it was planned.
+    const latest = this.refreshTarget(windowDays);
+    if (!latest || !this.isIdle() || plan.state === 'current') return 'settled';
     if (plan.state !== 'ready') {
       this.refreshRetryAt = null;
       this.auditSkippedAt = nowMs;
-      saveSkippedAudit(conn, rowId, { ...plan, reason: skipReason(plan) });
+      saveSkippedAudit(conn, latest.rowId, { ...plan, reason: skipReason(plan) });
       return 'skipped';
     }
     this.auditSkippedAt = null;
@@ -995,15 +1011,23 @@ export class ArchitectureService {
     if (!lease) return work(undefined, signal);
     // Only ends the wait: a granted lease keeps renewing until the caller's own signal ends it.
     const wait = new AbortController();
+    let expired: Error | null = null;
     const stop = (): void => wait.abort(signal.reason);
     signal.addEventListener('abort', stop, { once: true });
-    const timer = setTimeout(() => wait.abort(new Error('No reviewer slot became free in time.')), DEEP_SLOT_WAIT_MS);
+    const timer = setTimeout(() => {
+      expired = new Error('No reviewer slot became free in time.');
+      wait.abort(expired);
+    }, DEEP_SLOT_WAIT_MS);
     timer.unref();
     try {
       return await lease((grant) => {
         clearTimeout(timer);
+        expired = null;
         return work(grant.budget, grant.lost ? AbortSignal.any([signal, grant.lost]) : signal);
       }, wait.signal);
+    } catch (error) {
+      // Not the lease's own refusal, which would stop the whole audit: a slot may still come free for the next pass.
+      throw expired ?? error;
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
@@ -1096,13 +1120,19 @@ export class ArchitectureService {
     return refresh(review);
   }
 
-  /** Stores the review, then drops the saved answers of an older engine that nothing names any more. */
-  private writeReview({ rowId, stored, windowDays }: AnalyzePassParams, review: ArchitectureReviewData): void {
+  /**
+   * Stores the review, then drops the saved answers nothing names any more. New `quality` results end the pending audits
+   * built on the old ones, except the partial audit publishing them; a map checkpoint changes none.
+   */
+  private writeReview({ rowId, stored, windowDays, depth }: AnalyzePassParams, review: ArchitectureReviewData, writes: 'map' | 'quality'): void {
     const { conn, blobs } = this.options;
     if (this.closed || !conn.db.isOpen) return;
-    const displaced = latestReview(conn)?.completedPasses?.replyHash;
-    updateSnapshotReview(conn, rowId, windowDays, review, listedFindingCount(stored.findings, review));
-    if (blobs && displaced) sweepOrphanBlobs(conn, blobs, [displaced]);
+    const legacy = latestReview(conn)?.completedPasses?.replyHash;
+    const displaced = legacy ? [legacy] : [];
+    updateSnapshotReview(conn, rowId, windowDays, review, listedFindingCount(stored.findings, review), () => {
+      if (writes === 'quality') displaced.push(...dropSupersededAudits(conn, depth === 'deep' ? windowDays : null));
+    });
+    if (blobs && displaced.length > 0) sweepOrphanBlobs(conn, blobs, displaced);
   }
 
   /** A new map as it is saved before any quality result: the earlier quality results and their baseline stay as they were. */
@@ -1135,7 +1165,7 @@ export class ArchitectureService {
       const label = targets.targetParts[0] ? `Reading ${targets.targetParts[0].path}…` : 'Reading codebase…';
       map = await this.runMapPass(params, this.fastReporter(params, label, passSlot(0, total)));
       const checkpoint = await this.reverified(params, this.mapCheckpoint(params, map));
-      this.writeReview(params, checkpoint);
+      this.writeReview(params, checkpoint, 'map');
     }
     const scope = scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths, suppressions) : null;
     const reporter = this.fastReporter(params, 'Checking code quality…', passSlot(total - 1, total));
@@ -1149,7 +1179,7 @@ export class ArchitectureService {
     this.writeReview(params, await this.reverified(params, {
       ...this.mergePasses(params, map, quality, model), depth: 'fast', includesAudit: scoped, filesRead: read.length,
       auditedFiles: { ...priorReview?.auditedFiles, ...Object.fromEntries(read.map((path) => [path, at])) },
-    }));
+    }), 'quality');
     return this.finishChecking(params, null, 100);
   }
 
@@ -1194,7 +1224,7 @@ export class ArchitectureService {
       save: (index: number, answer: SlotAnswer, signal: AbortSignal): void => {
         try {
           journal.save(index, answer, signal);
-          if (header.passes[index]!.kind === 'map') this.writeReview(run, this.mapCheckpoint(run, answer.reply as Parameters<typeof mergeBlueprintData>[0]['map']));
+          if (header.passes[index]!.kind === 'map') this.writeReview(run, this.mapCheckpoint(run, answer.reply as Parameters<typeof mergeBlueprintData>[0]['map']), 'map');
         } catch (error) {
           reporters.get(index)!.settle(false);
           throw error;
@@ -1231,7 +1261,7 @@ export class ArchitectureService {
     }
     const review = await this.reverified(run, this.auditReview(run, context, outcome, quality, incomplete === null));
     if (incomplete !== null) {
-      this.writeReview(run, review);
+      this.writeReview(run, review, 'quality');
       return this.finishChecking(run, incomplete, reached);
     }
     this.updateCheckingSteps(stored.fileCount, windowDays, 'writing');
@@ -1372,13 +1402,13 @@ export class ArchitectureService {
         ? await this.pickMapTargets(stored, priorReview, changedPaths, suppressions, signal)
         : { targetParts: [], targetFindings: [], changedPaths };
       const currentReview = await this.currentReview(stored, changedPaths, suppressions, signal);
-      const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
+      // From the audited checkout: the live folder may hold uncommitted or newer manifests.
+      const inventory = buildRepoInventory(at.cwd, stored.files, stored.parts, this.options.recordsDir);
       const files = this.beginChecking(stored.fileCount, windowDays, targets, changedPaths);
-      return this.runDeepAudit({
+      return withinRunCap(signal, (capped) => this.runDeepAudit({
         rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, depth: 'deep', run,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(DEEP_RUN_CAP_MS)]), scoped: false, suppressions, reads: new Set(),
-        cwd: at.cwd, isolated: at.isolated,
-      }, audit);
+        signal: capped, scoped: false, suppressions, reads: new Set(), cwd: at.cwd, isolated: at.isolated,
+      }, audit));
     });
   }
 

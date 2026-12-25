@@ -7,6 +7,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
 import { testWorktrees } from '../git/fixture';
 import { MergeQueue } from '../git/merge-queue';
+import { LeaseError } from '../pipeline/containment';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import { addSlice, scriptedAdapters, testProject } from '../pipeline/fixture';
 import { ChatReads } from '../views/chat-reads';
@@ -451,8 +452,9 @@ async function reviewedProject(
   ] });
   const prompts: string[] = [];
   const clock = { now: 1_000 };
+  const deps = deepDeps(fixture);
   const service = new ArchitectureService({
-    conn, repoDir, now: () => ++clock.now, debounceMs: 0, ...deepDeps(fixture),
+    conn, repoDir, now: () => ++clock.now, debounceMs: 0, ...deps,
     analyzeRunner: async ({ pass, prompt }) => {
       if (pass === 'map') return { model: null, text: DRAWN_MAP };
       prompts.push(prompt);
@@ -472,7 +474,16 @@ async function reviewedProject(
     await saved;
   };
   const statuses = async () => (await service.get()).findings.map((f) => [f.path, f.status]).sort();
-  return { service, conn, prompts, clock, merge, statuses };
+  /** Runs `meanwhile` while the next Deep audit is being planned, before its checkout is made. */
+  const whilePlanning = (meanwhile: () => Promise<unknown>): void => {
+    const { worktrees } = deps;
+    const create = worktrees.createReplay.bind(worktrees);
+    vi.spyOn(worktrees, 'createReplay').mockImplementationOnce(async (...args) => {
+      await meanwhile();
+      return create(...args);
+    });
+  };
+  return { service, conn, prompts, clock, merge, statuses, whilePlanning, worktrees: deps.worktrees };
 }
 
 test('merges start at most one deep AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
@@ -505,6 +516,20 @@ test('merges start at most one deep AI refresh a day, only while the toggle is o
   await merge({ [LOGIN]: 'export const login = 3;\n' });
   expect((await service.get()).lastAutoRefreshAt).toBe(refreshed.lastAutoRefreshAt);
   expect(prompts).toHaveLength(5);
+});
+
+test.each(['setAutoRefresh', 'setEnabled'] as const)('%s(false) while the daily audit is being planned stops it', async (turnOff) => {
+  const { service, prompts, merge, whilePlanning, worktrees } = await reviewedProject(async () => NO_QUALITY);
+  whilePlanning(() => service[turnOff](false));
+  const removed = vi.spyOn(worktrees, 'remove');
+  await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
+  await vi.waitFor(() => expect(removed).toHaveBeenCalled());
+  // A second plan takes far longer than the refresh needs to act on the first.
+  expect(await service.planDeep()).toMatchObject({ state: 'ready' });
+  expect(prompts).toHaveLength(1);
+  const view = await service.get();
+  expect(view.lastAutoRefreshAt).toBeNull();
+  expect(view.checking.active).toBe(false);
 });
 
 test('between daily audits, a merge touching a flagged finding starts one scoped Fast re-check per 15 minutes', async () => {
@@ -2120,12 +2145,12 @@ function auditedFixture(extra: Partial<ConstructorParameters<typeof Architecture
   const fixture = makeFixture();
   const { repoDir, conn } = fixture;
   const deps = deepDeps(fixture);
-  const asked: { pass: string; tools: boolean; model: string | undefined; signal: AbortSignal }[] = [];
+  const asked: { pass: string; tools: boolean; model: string | undefined; prompt: string }[] = [];
   const restart = (overrides: Partial<ConstructorParameters<typeof ArchitectureService>[0]> = {}) => {
     const service = new ArchitectureService({
       conn, repoDir, ...deps,
       analyzeRunner: async (request) => {
-        asked.push({ pass: request.pass, tools: request.tools !== false, model: request.route?.model, signal: request.signal });
+        asked.push({ pass: request.pass, tools: request.tools !== false, model: request.route?.model, prompt: request.prompt });
         return { model: null, text: cleanReply(request) };
       },
       ...extra, ...overrides,
@@ -2164,6 +2189,8 @@ test('a Deep plan counts the files and names both models without asking any mode
   expect(stale.checking.error).toContain('The plan has changed');
   expect(asked).toEqual([]);
 
+  // Never committed, so no part of the audited code.
+  writeFiles(repoDir, { 'pyproject.toml': '' });
   const done = await service.analyze(undefined, 'deep', { planId: plan.planId! });
   expect(done.checking.error).toBeNull();
   // Readers run on their own model with no tools; the Architect's passes run on its model, and synthesis gets no tools.
@@ -2171,6 +2198,7 @@ test('a Deep plan counts the files and names both models without asking any mode
     ['map', 'opus', true], ['reader', 'small-reader', false], ['reader', 'small-reader', false],
     ['quality', 'opus', true], ['synthesis', 'opus', false],
   ]);
+  expect(asked.filter(({ prompt }) => prompt.includes('pyproject.toml'))).toEqual([]);
   expect(await service.planDeep()).toMatchObject({ state: 'current', planId: null, chunks: 2, savedChunks: 2 });
   await service.analyze(undefined, 'deep');
   expect(asked).toHaveLength(5);
@@ -2198,8 +2226,10 @@ test('a Deep audit of more than 8 groups waits for its plan to be confirmed, and
 
 test('an automatic audit of more than 8 groups is skipped with its reason, while flagged items are still re-checked', async () => {
   const audit = JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] });
-  const { service, prompts, merge } = await reviewedProject(async () => audit);
+  const { service, prompts, merge, whilePlanning } = await reviewedProject(async () => audit);
   await service.analyze(undefined, 'deep');
+  // The reason belongs on the newest scan, also when one lands while the audit is being planned.
+  whilePlanning(() => service.scan());
   const audited = prompts.length;
   // Added inside a known part, so the system map stays as drawn.
   const bulk = Object.fromEntries(Array.from({ length: 360 }, (_, i) => [`packages/web/src/bulk/f${i}.ts`, `export const v${i} = ${i};\n`]));
@@ -2278,4 +2308,78 @@ test('a failed final save keeps every answer, so the next engine publishes witho
   expect(published.review?.deepAudit).toMatchObject({ state: 'complete', covered: 2 });
   expect(asked).toEqual([]);
   expect((conn.db.prepare('SELECT count(*) AS n FROM architecture_audit_slots').get() as { n: number }).n).toBe(0);
+});
+
+test('a Fast review after a partial Deep audit ends every pending audit, so the next one keeps what it found', async () => {
+  let broken = true;
+  const { service, conn, blobs } = auditedFixture({
+    analyzeRunner: async (request) => {
+      if (broken && request.prompt.includes('=== file "packages/server/')) throw new Error('server broke');
+      const text = request.depth === 'fast' ? JSON.stringify({ approaches: [], findings: [homeClaim] }) : cleanReply(request);
+      return { model: null, text };
+    },
+  });
+  const pending = () => conn.db.prepare('SELECT DISTINCT window_days AS days FROM architecture_audit_slots').all().map((row) => row.days);
+  for (const days of [7, 30] as const) {
+    expect((await service.analyze(days, 'deep')).checking.error).toContain('1 of 2 audit passes failed');
+    // A partial audit keeps its own answers, and ends one built on the results it replaced.
+    expect(pending()).toEqual([days]);
+  }
+  expect(await service.planDeep(30)).toMatchObject({ savedChunks: 1, readerStarts: 1 });
+
+  expect((await service.analyze(30, 'fast')).findings).toMatchObject([{ path: HOME }]);
+  expect([pending(), blobs.list()]).toEqual([[], []]);
+  expect(await service.planDeep(30)).toMatchObject({ savedChunks: 0, readerStarts: 2 });
+
+  broken = false;
+  const audited = await service.analyze(30, 'deep');
+  expect(audited.review?.deepAudit).toMatchObject({ state: 'complete', covered: 2 });
+  expect(audited.findings).toMatchObject([{ path: HOME, status: 'open' }]);
+});
+
+test('a Reader that never gets a slot says so and leaves the others running', async () => {
+  let queued = (): void => undefined;
+  const waiting = new Promise<void>((resolve) => { queued = resolve; });
+  let leases = 0;
+  const { service, asked } = auditedFixture({
+    strictLease: (work, signal) => {
+      leases += 1;
+      if (leases !== 2) return work({ leaseId: null, budget: undefined, waitMs: 0 });
+      queued();
+      return new Promise((_, reject) => {
+        signal!.addEventListener('abort', () => reject(new LeaseError('Could not acquire agent lease (expired)')), { once: true });
+      });
+    },
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  cleanups.push(() => vi.useRealTimers());
+  const running = service.analyze(undefined, 'deep');
+  await waiting;
+  vi.advanceTimersByTime(300_000);
+  expect((await running).checking.error).toMatch(/^1 of 2 audit passes failed.*No reviewer slot became free in time\.$/);
+  expect(asked.map(({ pass }) => pass)).toEqual(['map', 'reader']);
+});
+
+test('an audit stopped by its two-hour limit says so, and the next one asks only for the rest', async () => {
+  let reached = (): void => undefined;
+  const stuck = new Promise<void>((resolve) => { reached = resolve; });
+  let readers = 0;
+  const { service, asked, restart } = auditedFixture();
+  const slow = restart({
+    analyzeRunner: async (request) => {
+      if (request.pass === 'reader') readers += 1;
+      if (readers < 2) return { model: null, text: cleanReply(request) };
+      reached();
+      return new Promise((_, reject) => { request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }); });
+    },
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  cleanups.push(() => vi.useRealTimers());
+  const stopped = expect(slow.analyze(undefined, 'deep')).rejects.toThrow('The audit reached its two-hour limit.');
+  await stuck;
+  vi.advanceTimersByTime(2 * 60 * 60_000);
+  await stopped;
+
+  expect((await service.analyze(undefined, 'deep')).review?.deepAudit).toMatchObject({ state: 'complete', covered: 2 });
+  expect(asked.map(({ pass }) => pass)).toEqual(['reader', 'quality', 'synthesis']);
 });

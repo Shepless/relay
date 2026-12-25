@@ -232,14 +232,19 @@ export function writeSnapshotReview(
   }
 }
 
+/** `alongside` is written in the same transaction. */
 export function updateSnapshotReview(
   conn: SqlConnection,
   id: string,
   windowDays: ArchitectureWindowDays,
   review: ArchitectureReviewData,
   findingCount: number,
+  alongside: () => void = () => undefined,
 ): void {
-  conn.transaction(() => writeSnapshotReview(conn, id, windowDays, review, findingCount));
+  conn.transaction(() => {
+    writeSnapshotReview(conn, id, windowDays, review, findingCount);
+    alongside();
+  });
 }
 
 /** Notes on the window's latest snapshot why no automatic Deep audit ran. */

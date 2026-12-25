@@ -13,6 +13,8 @@ const UPSERT = `INSERT INTO architecture_audit_slots (window_days, slot_key, pla
   ON CONFLICT (window_days, slot_key) DO UPDATE SET plan_id = excluded.plan_id, blob_hash = excluded.blob_hash`;
 const DELETE_ROW = 'DELETE FROM architecture_audit_slots WHERE window_days = ? AND slot_key = ? RETURNING blob_hash AS hash';
 const DELETE_WINDOW = 'DELETE FROM architecture_audit_slots WHERE window_days = ? RETURNING blob_hash AS hash';
+// Reads the whole table, which holds at most one plan per window.
+const DELETE_OTHER_WINDOWS = 'DELETE FROM architecture_audit_slots WHERE window_days IS NOT ? RETURNING blob_hash AS hash';
 
 export interface JournalStore {
   readonly conn: SqlConnection;
@@ -27,6 +29,14 @@ const rowOf = (conn: SqlConnection, windowDays: WindowDays, key: string) =>
 
 const deleteWindow = (conn: SqlConnection, windowDays: WindowDays): string[] =>
   (conn.prepare(DELETE_WINDOW).all(windowDays) as { hash: string }[]).map((row) => row.hash);
+
+/**
+ * Drops the pending audits of every window but `keep`, whose own audit is publishing. Windows share one review, so new
+ * quality results replace the baseline all of them froze, and resuming one would bring the old results back. Call in the
+ * transaction that stores the review, then sweep the returned blobs.
+ */
+export const dropSupersededAudits = (conn: SqlConnection, keep: WindowDays | null): string[] =>
+  (conn.prepare(DELETE_OTHER_WINDOWS).all(keep) as { hash: string }[]).map((row) => row.hash);
 
 /** Writes `content`, then lets `commit` name it in one transaction. Whatever ends up unnamed, old or new, is swept. */
 function commitBlob({ conn, blobs }: JournalStore, content: string, commit: (hash: string) => readonly string[]): void {
@@ -122,13 +132,13 @@ export class AuditJournal {
     this.saved[index] = slot.answer;
   }
 
-  /** Runs `write` and clears the journal in one transaction, so `write` must not open its own. */
+  /** Runs `write` and clears every pending audit in one transaction, so `write` must not open its own. */
   publish(write: () => void): void {
-    const { header, store: { conn, blobs } } = this;
+    const { conn, blobs } = this.store;
     const displaced = conn.transaction(() => {
       this.assertCurrent();
       write();
-      return deleteWindow(conn, header.windowDays);
+      return dropSupersededAudits(conn, null);
     });
     sweepOrphanBlobs(conn, blobs, displaced);
   }
