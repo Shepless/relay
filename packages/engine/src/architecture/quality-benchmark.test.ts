@@ -1,12 +1,14 @@
 // Quality benchmark: pinned good and bad code in four languages, run through the zero-token scan, candidate
 // nomination, quote checking and ranking. No model is called, so it measures what reaches the AI review and what
 // survives it, not what a model would say.
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { buildRepoInventory, fuseFindings } from './blueprint';
 import { finishQualityReview, parseQualityReviewResponse } from './quality-review';
+import { acceptReaderReply, buildReaderPrompt } from './reader-prompt';
 import { scanProjectArchitecture } from './scanner';
 
 const lines = (...each: string[]): string => `${each.join('\n')}\n`;
@@ -194,4 +196,15 @@ test('a design finding over several files, or two jobs in one file, survives onl
   expect(semanticFindings.map((f) => [f.kind, f.path, f.support?.length])).toEqual([
     ['built_twice', 'billing/src/bill.ts', 2], ['mixed_responsibilities', 'billing/src/god.ts', 1],
   ]);
+});
+
+test('a Code Reader of healthy UI and helper folders accounts for every file and reports nothing', async () => {
+  const files = Object.keys(SOUND_DESIGN).map((path) => ({
+    path, bytes: Buffer.byteLength(SOUND_DESIGN[path]!), digest: createHash('sha256').update(SOUND_DESIGN[path]!).digest('hex'),
+  }));
+  const request = await buildReaderPrompt({ checkoutDir: repoDir, label: 'ui', files, candidates: snapshot.candidates });
+  if (!request.ok) throw new Error(request.reason);
+  const raw = JSON.stringify({ receipts: request.receipts, bugs: [], structure: [], approaches: [] });
+  const accepted = await acceptReaderReply(raw, request, { checkoutDir: repoDir, inventory: buildRepoInventory(repoDir, snapshot.files, []) });
+  expect(accepted).toEqual({ ok: true, reply: { findings: [], approaches: [] }, retired: [] });
 });

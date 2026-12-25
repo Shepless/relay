@@ -52,14 +52,20 @@ export async function readQuotableLines(path: string): Promise<string[] | null> 
   }
 }
 
-/** As `readQuotableLines`, but null for any path that leads outside the repository, through `..` or a link. */
-async function readRepoLines(repoDir: string, path: string): Promise<string[] | null> {
+/** Where `path` really is, links followed; null when it leads outside the repository, through `..` or a link. Throws
+ *  for a path that is not there. */
+export async function realRepoPath(repoDir: string, path: string): Promise<string | null> {
   if (isAbsolute(path) || path.split(/[\\/]/).includes('..')) return null;
+  const real = await realpath(join(repoDir, path));
+  const inside = relative(await realpath(repoDir), real);
+  return inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside) ? null : real;
+}
+
+/** As `readQuotableLines`, but null for any path that leads outside the repository. */
+async function readRepoLines(repoDir: string, path: string): Promise<string[] | null> {
   try {
-    const real = await realpath(join(repoDir, path));
-    const inside = relative(await realpath(repoDir), real);
-    if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
-    return await readQuotableLines(real);
+    const real = await realRepoPath(repoDir, path);
+    return real === null ? null : await readQuotableLines(real);
   } catch (error) {
     if (isMissing(error)) return null;
     throw error;

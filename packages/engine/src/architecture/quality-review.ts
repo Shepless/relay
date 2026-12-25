@@ -166,7 +166,7 @@ const candidateLine = (c: ArchitectureCandidate): string =>
   `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`;
 
 /** Structural nominations are listed apart, so they are read with the question they raise. */
-function candidateLines(candidates: readonly ArchitectureCandidate[]): string[] {
+export function candidateLines(candidates: readonly ArchitectureCandidate[]): string[] {
   const structural = candidates.filter((c) => STRUCTURAL_CANDIDATES.has(c.kind));
   return [
     'Candidates below were picked by simple counting. None is a problem until you have read the code: confirm it, reject it, or replace it with something worse you found while reading.',
@@ -186,17 +186,44 @@ const STRUCTURE_RULES: readonly string[] = [
 
 const STRUCTURE_EXAMPLE = '{"kind":"built_twice","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"support":[{"path":"path","symbol":"name","quote":"exact code","quoteLine":1}],"refactor":{"preserve":"1 sentence","firstStep":"1 sentence","check":"1 sentence"},"why":"what changes together, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}';
 
-const QUOTE_RULES: readonly string[] = [
+export const QUOTE_RULES: readonly string[] = [
   `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
   'Each support quote follows the same rules as quote. costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
 ];
+
+export const categoryLines = (): string[] => [
+  'Look explicitly for these, and use no other kind:',
+  ...Object.entries(CATEGORIES).map(([kind, meaning]) => `- ${kind}: ${meaning}`),
+];
+
+export const BUG_RULES: readonly string[] = [
+  'bugs: a specific trigger, what then fails, and what the owner sees. Read the guard or caller that might disprove it.',
+  ...SYSTEMIC_CHECKLIST,
+];
+
+export const SEVERITY_RULES: readonly string[] = [
+  'severity: reserve "trouble" for high-impact defects: security or auth bypasses, data loss or corruption, backups or rollbacks that fail silently, broken core workflows, and severe leaks or deadlocks.',
+  'Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts, repeated work, and minor UX or heuristic drift. When unsure, use "watch".',
+  'Zero "trouble" findings is a valid and ideal result on a healthy codebase.',
+  'Theoretical millisecond timing races, speculative multi-tab collisions and unlikely edge cases without realistic production impact are "watch", not "trouble".',
+];
+
+export const APPROACH_RULES: readonly string[] = [
+  'patternKind: the exact engineering name of the pattern; use it for category too, and never reword it into everyday language. Leave patternKind out for an approach that is not a named pattern.',
+  '- good: a sound idea, used consistently',
+  '- rethink: a simpler or safer approach fits better, even if it is used everywhere',
+  '- mixed: a sound idea that some places do differently (list them in driftingFiles)',
+  'interfaceFiles: the files that define the contract or entry point. implementations: the files that implement or plug into that contract. usedBy: up to 8 short names of the modules that rely on it. driftNote: 1 sentence on what the drifting places do instead (leave empty when good).',
+];
+
+export const BUG_EXAMPLE = '{"kind":"fragile","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}';
+export const APPROACH_EXAMPLE = '{"id":"short-id","category":"Repository","patternKind":"Repository","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"],"interfaceFiles":["path"],"implementations":["path"],"usedBy":["name"],"driftNote":"1 sentence"}';
 
 /** What each of the two issue lists asks for. */
 const bugAndStructureLines = (): string[] => [
   'Report problems in two separate lists. Either or both may be empty.',
   '',
-  'bugs: a specific trigger, what then fails, and what the owner sees. Read the guard or caller that might disprove it.',
-  ...SYSTEMIC_CHECKLIST,
+  ...BUG_RULES,
   '',
   ...STRUCTURE_RULES,
 ];
@@ -213,9 +240,9 @@ const earlierLines = (priorFindings: readonly string[], acceptedFindings: readon
 ];
 
 /** Earlier findings to judge again, and apart from them the accepted ones with the owner's notes. */
-function findingLists(
+export function findingLists(
   review: ArchitectureReviewData | null | undefined, suppressions: Suppressions = new Map(), limit: number,
-): { priorFindings: string[]; acceptedFindings: string[] } {
+): { priorFindings: string[]; acceptedFindings: string[]; asked: ArchitectureSemanticFinding[] } {
   const { active, accepted } = splitAccepted(review?.semanticFindings ?? [], suppressions);
   const alsoAt = ({ support }: ArchitectureSemanticFinding): string =>
     (support ? ` also="${support.map((site) => `${site.path}:${site.quoteLine}`).join(', ')}"` : '');
@@ -225,7 +252,8 @@ function findingLists(
     const note = suppressions.get(f.key)?.note?.replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE_CHARS);
     return `${listing(f)}${note ? ` (owner note: ${note})` : ''}`;
   };
-  return { priorFindings: active.slice(0, limit).map(listing), acceptedFindings: accepted.slice(0, MAX_ACCEPTED).map(noted) };
+  const asked = active.slice(0, limit);
+  return { asked, priorFindings: asked.map(listing), acceptedFindings: accepted.slice(0, MAX_ACCEPTED).map(noted) };
 }
 
 interface PromptInput {
@@ -287,18 +315,14 @@ export function buildQualityReviewPrompt(input: PromptInput): string {
     ...earlierLines(priorFindings, acceptedFindings),
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
     '',
-    'Look explicitly for these, and use no other kind:',
-    ...Object.entries(CATEGORIES).map(([kind, meaning]) => `- ${kind}: ${meaning}`),
+    ...categoryLines(),
     '',
     ...bugAndStructureLines(),
     '',
     `Report 0-${limits.findings} findings. That total covers bugs and structure together, with no minimum: an empty list is a good answer when nothing qualifies.`,
     `Aim for up to ${budget.bug} bugs and ${budget.structure} structure; either may use room the other leaves. List credible "trouble" bugs first.`,
     'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',
-    'severity: reserve "trouble" for high-impact defects: security or auth bypasses, data loss or corruption, backups or rollbacks that fail silently, broken core workflows, and severe leaks or deadlocks.',
-    'Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts, repeated work, and minor UX or heuristic drift. When unsure, use "watch".',
-    'Zero "trouble" findings is a valid and ideal result on a healthy codebase.',
-    'Theoretical millisecond timing races, speculative multi-tab collisions and unlikely edge cases without realistic production impact are "watch", not "trouble".',
+    ...SEVERITY_RULES,
     '"trouble" is rare: expect 0-3 in this reply. Structural and duplication problems (built_twice, over_complicated, poor_approach, competing_approaches, wrong_place, mixed_responsibilities, boundary_leak) are "watch" unless they already cause one of those high-impact defects, and then they belong in bugs.',
     ...QUOTE_RULES,
     '',
@@ -308,16 +332,12 @@ export function buildQualityReviewPrompt(input: PromptInput): string {
     '- Structural: Adapter, Facade, Proxy, Bridge, Decorator, Composite',
     '- Behavioral: Strategy, Observer, Pub/Sub, State Machine, Command, Mediator, Multiplexer, Chain of Responsibility, Pipeline',
     '- Architectural and frontend: Repository, Supervisor, Actor, Composable, Hooks, Reactive Store, Registry, Schema-Driven Router',
-    'patternKind: the exact engineering name of the pattern; use it for category too, and never reword it into everyday language. Leave patternKind out for an approach that is not a named pattern.',
-    '- good: a sound idea, used consistently',
-    '- rethink: a simpler or safer approach fits better, even if it is used everywhere',
-    '- mixed: a sound idea that some places do differently (list them in driftingFiles)',
-    'interfaceFiles: the files that define the contract or entry point. implementations: the files that implement or plug into that contract. usedBy: up to 8 short names of the modules that rely on it. driftNote: 1 sentence on what the drifting places do instead (leave empty when good).',
+    ...APPROACH_RULES,
     '',
     OWNER_VOICE_RULE,
     PLAIN_ENGLISH_FIELDS,
     'Return ONLY one JSON object (no prose, no Markdown):',
-    '{"bugs":[{"kind":"fragile","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"structure":[' + STRUCTURE_EXAMPLE + '],"approaches":[{"id":"short-id","category":"Repository","patternKind":"Repository","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"],"interfaceFiles":["path"],"implementations":["path"],"usedBy":["name"],"driftNote":"1 sentence"}]}',
+    `{"bugs":[${BUG_EXAMPLE}],"structure":[${STRUCTURE_EXAMPLE}],"approaches":[${APPROACH_EXAMPLE}]}`,
   ].join('\n');
 }
 
