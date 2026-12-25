@@ -14,6 +14,15 @@ const SETTINGS = {
   notifyEvents: { questions: true, failures: true, usageLimit: true, releaseReady: true, milestoneReleased: true, sliceCompleted: false, updateAvailable: true, previewFailed: true, leadReplied: false, highLoad: true },
 };
 
+/** One signed-in subscription with two models. */
+const SUBSCRIPTIONS = {
+  subscriptions: [{
+    id: 'work', label: 'Claude Work', providerKey: 'claude', launch: { command: 'claude', args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+    auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [],
+    models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }], version: DEFAULT_VERSION, quotaWindows: [],
+  }],
+};
+
 /**
  * The screen on a socket over a fake wire: `calls` reads a call's inputs, `answer`/`fail` settle one of them (by
  * default the latest; `nth` counts from the first), `show` pushes a view and `endView` ends it with an error. `section` is the Settings
@@ -138,13 +147,7 @@ test('Global house rules load from global.rules, save only once edited, and say 
 test('settings save what was chosen: Lead default, spill watermark, push and each event; each refused save puts back its own confirmed value', async () => {
   const screen = renderSettings('general', 'lead');
   await screen.answer('global.settings.get', { settings: SETTINGS });
-  await screen.show('subscriptions', {
-    subscriptions: [{
-      id: 'work', label: 'Claude Work', providerKey: 'claude', launch: { command: 'claude', args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
-      auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [],
-      models: [{ id: 'opus', label: 'Opus' }], version: DEFAULT_VERSION, quotaWindows: [],
-    }],
-  });
+  await screen.show('subscriptions', SUBSCRIPTIONS);
   const pill = button('Model and effort'); // the first is the Lead default's
   act(() => pill.click());
   const menu = document.querySelector('[role="dialog"]') as HTMLElement;
@@ -163,7 +166,7 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   await screen.fail('global.settings.set', 'too high', 2);
   await screen.fail('global.settings.set', 'no runner', 0);
   expect(percent.value).toBe('40');
-  expect(alerts(region('Lead defaults'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
+  expect(alerts(region('Defaults'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
   screen.showTab('notifications'); // the failed saves stay with the settings, which live above the tabs
   expect(chrome()).toBe('Not saved');
   expect(checkbox('High host load').getAttribute('aria-checked')).toBe('true');
@@ -181,15 +184,39 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(alerts(region('Delivery'))).toEqual(['Not saved: disk full']);
 });
 
-test('the Architecture models say what applies while unset, save a pick and reset to unset', async () => {
+test('the Architecture models say what applies while unset, save and reset a pick, and roll a failed one back', async () => {
   const screen = renderSettings('general', 'lead');
-  await screen.answer('global.settings.get', { settings: { ...SETTINGS, architectureModel: null, architectureDeepModel: { runner: 'work', model: 'opus' } } });
-  const pills = () => Array.from(document.querySelectorAll('button[aria-label="Model and effort"]'), (pill) => pill.textContent);
-  expect(pills()[1]).toBe('Lead default');
-  expect(button('Reset Architecture model to Lead default').disabled).toBe(true);
-  click('Reset Architecture deep model to Same as Architecture model');
-  expect(screen.calls('global.settings.set')).toEqual([{ changes: { architectureDeepModel: null } }]);
-  expect(pills()[2]).toBe('Same as Architecture model');
+  await screen.answer('global.settings.get', { settings: { ...SETTINGS, architectureModel: null, architectureDeepModel: null, architectureReaderModel: null } });
+  await screen.show('subscriptions', SUBSCRIPTIONS);
+  const architecture = () => region('Architecture') as HTMLElement;
+  const pills = () => Array.from(architecture().querySelectorAll('button[aria-label="Model and effort"]'), (pill) => pill.textContent);
+  const unset = ['Same as Default model', 'Same as Quick architecture review', 'Same as Deep audit architect'];
+  const reset = 'Reset Deep audit code readers to Same as Deep audit architect';
+  expect(pills()).toEqual(unset);
+  expect(button(reset).disabled).toBe(true);
+
+  act(() => (architecture().querySelectorAll('button[aria-label="Model and effort"]')[2] as HTMLButtonElement).click());
+  click('Opus', dialog() as HTMLElement);
+  await screen.answer('global.settings.set', { ok: true });
+  click(reset);
+  expect(screen.calls('global.settings.set')).toEqual([{ changes: { architectureReaderModel: { runner: 'work', model: 'opus', effort: 'medium' } } }, { changes: { architectureReaderModel: null } }]);
+  expect(pills()).toEqual(unset);
+  await screen.fail('global.settings.set', 'offline');
+  expect(pills()[2]).toContain('Opus');
+  expect(alerts(architecture())).toEqual(['Not saved: offline']);
+});
+
+test('a new effort keeps the saved speed of the same model, and another model does not inherit it', async () => {
+  const screen = renderSettings('general', 'lead');
+  await screen.answer('global.settings.get', { settings: { ...SETTINGS, architectureReaderModel: { runner: 'work', model: 'opus', effort: 'medium', speed: 'fast' } } });
+  await screen.show('subscriptions', SUBSCRIPTIONS);
+  act(() => (region('Architecture')?.querySelectorAll('button[aria-label="Model and effort"]')[2] as HTMLButtonElement).click());
+  act(() => (dialog()?.querySelector('[role="radiogroup"][aria-label="Effort"] [role="radio"]:last-child') as HTMLButtonElement).click());
+  click('Sonnet', dialog() as HTMLElement);
+  expect(screen.calls('global.settings.set')).toEqual([
+    { changes: { architectureReaderModel: { runner: 'work', model: 'opus', effort: 'high', speed: 'fast' } } },
+    { changes: { architectureReaderModel: { runner: 'work', model: 'sonnet', effort: 'high' } } },
+  ]);
 });
 
 /** A browser that can take push messages: its permission answer, its subscription, and the server's push routes. */

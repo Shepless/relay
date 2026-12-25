@@ -244,17 +244,18 @@ function General({ tab, themePreference, settings }: { readonly tab: string; rea
 }
 
 /** The model settings, in the order shown; an override that can be cleared names what applies while it is unset. */
-const MODEL_SETTINGS = [
-  { field: 'leadDefault', label: 'Default model' },
-  { field: 'architectureModel', label: 'Architecture model', unset: 'Lead default', hint: 'Runs Architecture reviews' },
-  { field: 'architectureDeepModel', label: 'Architecture deep model', unset: 'Same as Architecture model', hint: 'Runs Deep audits' },
+const DEFAULT_MODEL = { field: 'leadDefault', label: 'Default model', hint: 'Lead chat, and any model below you haven’t chosen' } as const;
+const ARCHITECTURE_MODELS = [
+  { field: 'architectureModel', label: 'Quick architecture review', unset: 'Same as Default model', hint: 'Fast updates after changes' },
+  { field: 'architectureDeepModel', label: 'Deep audit architect', unset: 'Same as Quick architecture review', hint: 'Draws the System Map, checks how the parts fit together and sums up the findings' },
+  { field: 'architectureReaderModel', label: 'Deep audit code readers', unset: 'Same as Deep audit architect', hint: 'Read every code folder in parallel for 100% coverage. A strong mid-tier model speeds up large projects.' },
 ] as const;
 
 function ModelRow({ state, providers, onOpenChange, setting }: {
   readonly state: SettingsState;
   readonly providers: ReturnType<typeof useProviders>['providers'];
   readonly onOpenChange: (open: boolean) => void;
-  readonly setting: (typeof MODEL_SETTINGS)[number];
+  readonly setting: typeof DEFAULT_MODEL | (typeof ARCHITECTURE_MODELS)[number];
 }) {
   const { field, label } = setting;
   const unset = 'unset' in setting ? setting.unset : undefined;
@@ -264,12 +265,14 @@ function ModelRow({ state, providers, onOpenChange, setting }: {
     // an effort picked before any model is not a route yet: nothing is saved until a model is chosen
     if (next.runner === '' || next.model === '') return;
     const effort = EFFORTS.find((each) => each === next.effort);
-    state.save({ [field]: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }) } });
+    // the picker has no speed control: the saved one stays with its own model only
+    const speed = next.runner === slot?.runner && next.model === slot.model ? slot.speed : undefined;
+    state.save({ [field]: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }), ...(speed === undefined ? {} : { speed }) } });
   };
   return (
     <FlatSettingRow
       label={label}
-      description={described('hint' in setting ? setting.hint : undefined, errorFor(state, field))}
+      description={described(setting.hint, errorFor(state, field))}
       control={state.settings === null ? <Pending /> : (
         <>
           <ModelPicker providers={providers} route={route} onChange={choose} onOpenChange={onOpenChange} {...(unset === undefined ? {} : { placeholder: unset })} />
@@ -284,15 +287,23 @@ function LeadPanel({ state }: { readonly state: SettingsState }) {
   const socket = useTransport();
   const { providers, onOpenChange } = useProviders(socket);
   const watermark = state.settings?.spillWatermarkPercent;
+  const row = (setting: Parameters<typeof ModelRow>[0]['setting']) => <ModelRow key={setting.field} state={state} providers={providers} onOpenChange={onOpenChange} setting={setting} />;
   return (
-    <section aria-label="Lead defaults" className="flex min-w-0 flex-col">
-      {MODEL_SETTINGS.map((setting) => <ModelRow key={setting.field} state={state} providers={providers} onOpenChange={onOpenChange} setting={setting} />)}
-      <FlatSettingRow
-        label="Spill watermark"
-        description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
-        control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
-      />
-    </section>
+    <div className="flex min-w-0 flex-col gap-4">
+      <FlatGroup label="Defaults" className="pt-0 first:pt-0 max-md:-mx-4">
+        <div className="flex min-w-0 flex-col px-4 md:px-0">
+          {row(DEFAULT_MODEL)}
+          <FlatSettingRow
+            label="Spill watermark"
+            description={described('Usage percent at which work moves to another subscription', errorFor(state, 'spillWatermarkPercent'))}
+            control={watermark === undefined ? <Pending /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
+          />
+        </div>
+      </FlatGroup>
+      <FlatGroup label="Architecture" className="max-md:-mx-4">
+        <div className="flex min-w-0 flex-col px-4 md:px-0">{ARCHITECTURE_MODELS.map(row)}</div>
+      </FlatGroup>
+    </div>
   );
 }
 
