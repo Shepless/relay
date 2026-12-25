@@ -1,10 +1,12 @@
-import { clientWatching, serverToEngine, type ServerToEngine } from '@relay-v3/contract';
+import { clientPing, clientWatching, serverToEngine, type ServerToEngine } from '@relay-v3/contract';
 
 /** The chat a socket's visible tab is viewing now: the server's own, never forwarded to an engine. */
 type ClientWatching = ReturnType<typeof clientWatching.parse>;
 
-/** What a browser may send on `/ws`: the subset of the engine-bound union that a client starts, and its watch presence. */
-export type ClientMessage = Extract<ServerToEngine, { type: 'rpc.call' | 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }> | ClientWatching;
+type ClientPing = ReturnType<typeof clientPing.parse>;
+
+/** What a browser may send on `/ws`: the subset of the engine-bound union that a client starts, its watch presence and its liveness ping. */
+export type ClientMessage = Extract<ServerToEngine, { type: 'rpc.call' | 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }> | ClientWatching | ClientPing;
 
 const CLIENT_TYPES = new Set<string>(['rpc.call', 'view.sub', 'view.unsub', 'stream.sub', 'stream.unsub']);
 
@@ -15,6 +17,7 @@ const CLIENT_TYPES = new Set<string>(['rpc.call', 'view.sub', 'view.unsub', 'str
 export function parseClient(text: string): { message: ClientMessage; projectId: string | undefined } {
   const raw: unknown = JSON.parse(text);
   if ((raw as { type?: unknown } | null)?.type === 'client.watching') return { message: clientWatching.parse(raw), projectId: undefined };
+  if ((raw as { type?: unknown } | null)?.type === 'client.ping') return { message: clientPing.parse(raw), projectId: undefined };
   let projectId: unknown;
   let rest = raw;
   if (typeof raw === 'object' && raw !== null && 'projectId' in raw && (raw as { type?: unknown }).type === 'rpc.call') {

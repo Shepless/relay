@@ -205,6 +205,7 @@ export class Multiplexer {
     else if (message.type === 'view.sub') this.subscribeView(conn, message);
     else if (message.type === 'stream.sub') this.subscribeStream(conn, message);
     else if (message.type === 'client.watching') this.presence.set(conn.id, message);
+    else if (message.type === 'client.ping') this.send(conn, { type: 'server.pong' });
     else this.unsubscribe(conn, message.subId);
   }
 

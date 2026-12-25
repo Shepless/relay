@@ -408,6 +408,8 @@ export const serverToClient = discriminated(
   object({ type: literal('sub.error'), subId: name, error: rpcError }),
   serverLifecycle,
   serverToast,
+  /** The answer to a `client.ping`: the connection is alive. */
+  object({ type: literal('server.pong') }),
 );
 
 /**
@@ -419,6 +421,9 @@ export const clientWatching = object({
   projectId: nullable(name),
   sessionId: nullable(sessionId),
 });
+
+/** Sent by a browser on `/ws` to check a connection that looks open is really alive; the server answers `server.pong`. */
+export const clientPing = object({ type: literal('client.ping') });
 
 export type ServerToEngine = Infer<typeof serverToEngine>;
 export type EngineToServer = Infer<typeof engineToServer>;

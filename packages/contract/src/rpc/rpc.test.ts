@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, clientWatching, engineToServer, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientPing, clientWatching, engineToServer, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -850,6 +850,8 @@ test('the engine sends notify events to the server, a browser says which chat it
   expect(serverToClient.safeParse({ ...toast, tone: 'urgent' })).toMatchObject({ ok: false, issues: [{ path: '$.tone' }] });
   expect(clientWatching.parse({ type: 'client.watching', projectId: null, sessionId: null })).toEqual({ type: 'client.watching', projectId: null, sessionId: null });
   expect(clientWatching.safeParse({ type: 'client.watching', projectId: 'p1', sessionId: 'S-1' })).toMatchObject({ ok: false, issues: [{ path: '$.sessionId' }] });
+  expect(clientPing.parse({ type: 'client.ping' })).toEqual({ type: 'client.ping' });
+  expect(serverToClient.parse({ type: 'server.pong' })).toEqual({ type: 'server.pong' });
   expect(TOOL_REGISTRY.chat_history?.rpc).toContain('chat.search');
   expect(LEAD_PARITY_EXCEPTIONS.map((exception) => exception.rpc)).toEqual(expect.arrayContaining(['chat.compact', 'chat.retry', 'chat.edit']));
 });

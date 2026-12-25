@@ -85,6 +85,22 @@ test('a stream delta reaches only the tab that subscribed, and unsubscribing sto
   expect(holds.held).toBe(0);
 });
 
+test('a client ping is answered at once on its own socket, leaving its subscriptions and the engines alone', async () => {
+  const { sent, holds, tab, engine, settle } = host();
+  const a = tab();
+  const b = tab();
+  a.say({ type: 'stream.sub', subId: 'chat', stream: { name: 'chat', projectId: 'p-a', sessionId: SESSION } });
+  await settle();
+
+  a.say({ type: 'client.ping' });
+  expect(a.got).toEqual([{ type: 'server.pong' }]);
+  expect(b.got).toEqual([]);
+  expect(sent).toHaveLength(1);
+  expect(holds.held).toBe(1);
+  engine('p-a', chatDelta((sent[0]?.[1] as { subId: string }).subId, 1));
+  expect(a.got.at(-1)).toEqual(chatDelta('chat', 1));
+});
+
 test('the workflows view is served from global.db and re-sent only to its followers when it changes', async () => {
   const { mux, workflows, tab } = host();
   const a = tab();

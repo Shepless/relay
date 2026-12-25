@@ -35,7 +35,7 @@ export { viewPatch, viewSub, viewUnsub, type ViewPatch, type ViewSub } from './v
 export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams';
 export { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, LEAD_PARITY_EXCEPTIONS, mcpInstructions, roleSchema, TOOL_REGISTRY, type ToolSession } from './tools';
 export { publishedSchema, validateToolArgs, type JsonSchema } from './tool-schemas';
-export { clientWatching, engineToServer, MCP_RESOLVE_BATCH, serverToClient, serverToEngine, type EngineToServer, type ReleaseJobOutput, type ServerLifecycle, type ServerToast, type ServerToClient, type ServerToEngine } from './ipc';
+export { clientPing, clientWatching, engineToServer, MCP_RESOLVE_BATCH, serverToClient, serverToEngine, type EngineToServer, type ReleaseJobOutput, type ServerLifecycle, type ServerToast, type ServerToClient, type ServerToEngine } from './ipc';
 export type { AcpConfigValue, McpConfigFile, RelayMcpLaunch, RunnerDialect } from './dialect';
 export type { PreviewAdapter, PreviewStart, PreviewTarget } from './preview';
 export {

@@ -1,4 +1,4 @@
-import { SchemaError, serverToClient, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerLifecycle, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
+import { SchemaError, serverToClient, type clientPing, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerLifecycle, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import { mayChange, opensExchange } from './chat-resume';
 import { animationFrames, FrameBatcher, type FrameScheduler } from './raf-batcher';
 import { RpcClient, RpcFailure, type RpcCallMessage } from './rpc';
@@ -52,7 +52,8 @@ export type ViewState = Readonly<Record<string, ViewEntry>>;
 type ConnectionStatus = 'connecting' | 'open' | 'waiting' | 'closed';
 
 type Watching = ReturnType<typeof clientWatching.parse>;
-type ClientMessage = RpcCallMessage | Watching | Extract<ServerToEngine, { type: 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }>;
+type Ping = ReturnType<typeof clientPing.parse>;
+type ClientMessage = RpcCallMessage | Watching | Ping | Extract<ServerToEngine, { type: 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }>;
 
 /** The connection under the socket: `/ws` in the browser, a fake in tests. */
 export interface Wire {
@@ -68,6 +69,8 @@ type Timer = (callback: () => void, ms: number) => () => void;
 interface SocketOptions {
   readonly frames?: FrameScheduler;
   readonly timer?: Timer;
+  /** The wall clock (it keeps running while a device sleeps) a stalled handshake is aged by; defaults to `Date.now`. */
+  readonly now?: () => number;
   /** Told about a message from the server that breaks the contract; it is dropped. */
   readonly onProtocolError?: (problem: string) => void;
   /** Whether each frame from Relay's own server is checked in full (the default) or by its type alone. */
@@ -80,6 +83,14 @@ const SIGNED_OUT_CLOSE = 4401;
 const LOST = 'The connection to Relay was lost';
 /** The wait before the nth reconnect attempt in a row: quadrupling from 100 ms, never over ten; an opened connection starts it again. */
 const retryWait = (attempt: number): number => Math.min(100 * 4 ** attempt, 10_000);
+/** How long a wake waits for the server to answer before an open connection is taken for dead. */
+const WAKE_REPLY_MS = 2_500;
+/** A visible tab that has heard nothing for this long asks the server whether the connection is alive… */
+const QUIET_MS = 35_000;
+/** …and waits this long for the answer. */
+const PROBE_REPLY_MS = 5_000;
+/** A handshake older than this when the tab wakes is taken for stalled and tried afresh. */
+const STALLED_CONNECT_MS = 3_000;
 /** Streams that can pick up past what was shown (`after`); any other ends with the connection, for its subscriber to restart. */
 const RESUMABLE = new Set<StreamRef['name']>(['chat', 'pipeline']);
 
@@ -147,6 +158,12 @@ export class RelaySocket {
   private generation = 0;
   private attempts = 0;
   private cancelRetry: (() => void) | undefined;
+  private readonly now: () => number;
+  private connectingSince = 0;
+  private visible = true;
+  /** The one liveness timer: either waiting out a quiet spell, or waiting for the answer to a ping. */
+  private cancelLiveness: (() => void) | undefined;
+  private awaitingReply = false;
   /** The chat this tab is watching, told to each connection: a new one starts from watching nothing. */
   private watching: Watching = NOT_WATCHING;
 
@@ -156,6 +173,7 @@ export class RelaySocket {
   ) {
     this.frames = options.frames ?? animationFrames;
     this.timer = options.timer ?? browserTimer;
+    this.now = options.now ?? Date.now;
     this.onProtocolError = options.onProtocolError ?? ((problem) => console.error(`relay /ws: ${problem}`));
     this.checkInFull = options.checkInFull ?? true;
     this.rpc = new RpcClient((message) => this.send(message));
@@ -300,12 +318,56 @@ export class RelaySocket {
     if (this.wire !== undefined) this.send(this.watching);
   }
 
-  /** Reconnects at once when waiting after a drop (e.g. tab return or network back); otherwise does nothing. */
+  /**
+   * The tab may have slept (unlocked, back online): reconnects at once when waiting after a drop or when a handshake
+   * has stalled, and pings an open connection, which may be half-open, dropping it unless the server answers soon.
+   */
   wake(): void {
-    if (this.connection.get() !== 'waiting') return;
+    const status = this.connection.get();
+    if (status === 'open') this.probe(WAKE_REPLY_MS);
+    else if (status === 'waiting') this.reconnect();
+    else if (status === 'connecting' && this.now() - this.connectingSince > STALLED_CONNECT_MS) this.drop();
+  }
+
+  /** A hidden tab stops probing (its timers are throttled or frozen); a visible one wakes. */
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (visible) this.wake();
+    else this.stopLiveness();
+  }
+
+  private reconnect(): void {
     this.cancelRetry?.();
     this.cancelRetry = undefined;
     this.connect();
+  }
+
+  /** Gives up on a dead or stalled wire without waiting for its close event, and opens the next one at once. */
+  private drop(): void {
+    const wire = this.wire;
+    this.lost();
+    wire?.close();
+    if (this.connection.get() === 'waiting') this.reconnect();
+  }
+
+  private probe(replyMs: number): void {
+    this.stopLiveness();
+    this.awaitingReply = true;
+    this.cancelLiveness = this.timer(() => this.drop(), replyMs);
+    this.send({ type: 'client.ping' });
+  }
+
+  /** The server was heard from, so any ping is answered: the quiet spell starts again (only while visible). */
+  private heard(): void {
+    if (this.connection.get() !== 'open' || (!this.visible && !this.awaitingReply)) return;
+    this.stopLiveness();
+    if (this.visible) this.cancelLiveness = this.timer(() => this.probe(PROBE_REPLY_MS), QUIET_MS);
+  }
+
+  private stopLiveness(): void {
+    this.cancelLiveness?.();
+    this.cancelLiveness = undefined;
+    this.awaitingReply = false;
   }
 
   /** Closes the connection for good: no reconnect; every call fails, every view shows why, every stream ends. */
@@ -313,6 +375,7 @@ export class RelaySocket {
     if (this.connection.get() === 'closed') return;
     this.cancelRetry?.();
     this.cancelRetry = undefined;
+    this.stopLiveness();
     const wire = this.wire;
     this.generation++;
     this.wire = undefined;
@@ -325,6 +388,7 @@ export class RelaySocket {
   private connect(): void {
     const generation = ++this.generation;
     const current = () => generation === this.generation;
+    this.connectingSince = this.now();
     this.connection.update(() => 'connecting');
     if (!current()) return; // a `connection` listener closed the socket
     const wire = this.open({
@@ -362,6 +426,7 @@ export class RelaySocket {
   private opened(): void {
     this.attempts = 0;
     this.connection.update(() => 'open');
+    this.heard();
   }
 
   /** The connection dropped: what cannot resume ends now, and the next attempt is booked after a bounded wait. */
@@ -372,6 +437,7 @@ export class RelaySocket {
       this.close();
       return;
     }
+    this.stopLiveness();
     this.wire = undefined;
     const generation = ++this.generation;
     this.connection.update(() => 'waiting');
@@ -408,6 +474,7 @@ export class RelaySocket {
   }
 
   private receive(text: string): void {
+    this.heard();
     let said: unknown;
     try {
       said = JSON.parse(text);
@@ -425,6 +492,7 @@ export class RelaySocket {
   }
 
   private dispatch(message: ServerToClient): void {
+    if (message.type === 'server.pong') return; // hearing it was the point (`heard`)
     if (message.type === 'view.patch') return this.patch(message);
     if (message.type === 'stream.delta') return this.delta(message);
     if (message.type === 'sub.error') return this.subscriptionEnded(message.subId, message.error.message);
@@ -533,24 +601,37 @@ function endStream(followed: FollowedStream, message: string): void {
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
 
-/** The browser's `/ws` on the page's own host; what is sent while it connects is queued and sent on open. */
+/** How long a closing socket has to report its own close (and code) before a send to it reports it closed. */
+const CLOSE_EVENT_GRACE_MS = 1_000;
+
+/**
+ * The browser's `/ws` on the page's own host; what is sent while it connects is queued and sent on open. A send to a
+ * socket already closing reports it closed if its close event does not, rather than dropping frames in silence.
+ */
 export function browserWire(url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`): OpenWire {
   return (events) => {
     const socket = new WebSocket(url);
     const queued: string[] = [];
+    let reap: ReturnType<typeof setTimeout> | undefined;
+    let done = false;
+    const closed = (code?: number) => {
+      if (done) return;
+      done = true;
+      clearTimeout(reap);
+      queued.length = 0;
+      events.closed(code);
+    };
     socket.addEventListener('open', () => {
       queued.splice(0).forEach((text) => socket.send(text));
       events.opened();
     });
     socket.addEventListener('message', (event) => events.message(String(event.data)));
-    socket.addEventListener('close', (event) => {
-      queued.length = 0;
-      events.closed(event.code);
-    });
+    socket.addEventListener('close', (event) => closed(event.code));
     return {
       send: (text) => {
         if (socket.readyState === WebSocket.OPEN) socket.send(text);
         else if (socket.readyState === WebSocket.CONNECTING) queued.push(text);
+        else if (!done) reap ??= setTimeout(closed, CLOSE_EVENT_GRACE_MS);
       },
       close: () => socket.close(),
     };

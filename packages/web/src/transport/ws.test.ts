@@ -1,14 +1,17 @@
 import type { RunId, SessionId } from '@relay-v3/contract';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import type { FrameScheduler } from './raf-batcher';
-import { RelaySocket, type StreamChunk } from './ws';
+import { browserWire, RelaySocket, type StreamChunk } from './ws';
 
 const LINGER_MS = 5 * 60_000;
+/** The liveness waits: the reply to a wake's ping, a quiet spell, the reply to its ping. */
+const LIVENESS_MS = new Set([2_500, 35_000, 5_000]);
 
 /**
  * A socket on a fake wire: what it sends lands in `sent`; `say` delivers a server message on the latest connection;
  * `tick` runs one frame; `lose` drops the connection and `wait` runs the reconnect the socket booked (its delay in `waits`);
- * the 5 min timers of lingering views are kept apart (`lingers`), and `expire` runs them.
+ * the 5 min timers of lingering views are kept apart (`lingers`), and `expire` runs them; so are the liveness timers
+ * (`alive`, by their delay), and `elapse` runs the one booked. `clock` is the socket's wall clock.
  */
 function connect() {
   const sent: Record<string, unknown>[] = [];
@@ -21,11 +24,17 @@ function connect() {
   const waits: number[] = [];
   let retry: (() => void) | undefined;
   const lingers = new Set<() => void>();
+  const alive = new Map<() => void, number>();
+  const clock = { now: 0 };
   const socket = new RelaySocket(
     (handlers) => ((events = handlers), opens++, { send: (text) => void sent.push(JSON.parse(text) as Record<string, unknown>), close: () => undefined }),
     {
       frames,
-      timer: (callback, ms) => (ms === LINGER_MS ? (lingers.add(callback), () => void lingers.delete(callback)) : (waits.push(ms), (retry = callback), () => (retry = undefined))),
+      timer: (callback, ms) => {
+        if (LIVENESS_MS.has(ms)) return alive.set(callback, ms), () => void alive.delete(callback);
+        return ms === LINGER_MS ? (lingers.add(callback), () => void lingers.delete(callback)) : (waits.push(ms), (retry = callback), () => (retry = undefined));
+      },
+      now: () => clock.now,
       onProtocolError: (problem) => void problems.push(problem),
     },
   );
@@ -41,7 +50,8 @@ function connect() {
     due?.();
   };
   const expire = () => [...lingers].forEach((callback) => (lingers.delete(callback), callback()));
-  return { socket, sent, problems, say, tick, lose: () => events?.closed(), open: () => events?.opened(), wait, waits, opens: () => opens, lingers, expire };
+  const elapse = () => [...alive.keys()].forEach((callback) => (alive.delete(callback), callback()));
+  return { socket, sent, problems, clock, alive: () => [...alive.values()], elapse, say, tick, lose: () => events?.closed(), open: () => events?.opened(), wait, waits, opens: () => opens, lingers, expire };
 }
 
 const CHECK_LOG = { name: 'checkLog', projectId: 'p-a', runId: '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as RunId } as const;
@@ -293,7 +303,7 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   expect(chat.at(-1)).toMatch(/^end: /);
 });
 
-test('wake() reconnects at once when waiting and is a no-op when connecting, open, or closed', () => {
+test('wake() reconnects at once when waiting and is a no-op when just connecting or closed', () => {
   const { socket, sent, open, lose, wait, waits, opens } = connect();
   const subId = socket.subscribeView({ name: 'projects' });
 
@@ -303,12 +313,7 @@ test('wake() reconnects at once when waiting and is a no-op when connecting, ope
   expect(opens()).toBe(1);
   expect(sent).toHaveLength(beforeConnecting);
 
-  // While open: no-op.
   open();
-  const beforeOpen = sent.length;
-  socket.wake();
-  expect(opens()).toBe(1);
-  expect(sent).toHaveLength(beforeOpen);
 
   // While waiting: cancels the retry timer and opens one connection immediately, resubscribing followed views.
   lose();
@@ -332,6 +337,82 @@ test('wake() reconnects at once when waiting and is a no-op when connecting, ope
   expect(socket.connection.get()).toBe('closed');
   expect(opens()).toBe(2);
   expect(sent).toHaveLength(beforeClosed);
+});
+
+test('a wake pings an open connection: an answer keeps it, silence for 2.5 s drops it and reconnects at once, resubscribing', async () => {
+  const { socket, sent, say, open, alive, elapse, opens } = connect();
+  const subId = socket.subscribeView({ name: 'projects' });
+  open();
+
+  socket.wake();
+  expect(sent.at(-1)).toEqual({ type: 'client.ping' });
+  expect(alive()).toEqual([2_500]);
+  say({ type: 'server.pong' });
+  expect(alive()).toEqual([35_000]);
+  expect(opens()).toBe(1);
+
+  const call = socket.call('global.server.status', {});
+  socket.wake();
+  const before = sent.length;
+  elapse();
+  await expect(call).rejects.toMatchObject({ code: 'failed' });
+  expect(opens()).toBe(2);
+  expect(socket.connection.get()).toBe('connecting');
+  expect(sent.slice(before)).toEqual([{ type: 'view.sub', subId, view: { name: 'projects' } }]);
+});
+
+test('a wake retries a handshake stalled for over 3 s; a quiet visible tab probes, a hidden one does not', () => {
+  const { socket, sent, open, clock, alive, elapse, opens } = connect();
+
+  clock.now = 3_000;
+  socket.wake();
+  expect(opens()).toBe(1);
+  clock.now = 3_001;
+  socket.wake();
+  expect(opens()).toBe(2);
+
+  open();
+  socket.setVisible(false);
+  expect(alive()).toEqual([]);
+  socket.setVisible(true); // wakes: pings at once
+  expect(alive()).toEqual([2_500]);
+  socket.setVisible(false);
+  expect(alive()).toEqual([]);
+  socket.setVisible(true);
+  open(); // any proof of life starts the quiet spell
+  expect(alive()).toEqual([35_000]);
+
+  elapse();
+  expect(sent.at(-1)).toEqual({ type: 'client.ping' });
+  expect(alive()).toEqual([5_000]);
+  elapse();
+  expect(opens()).toBe(3);
+
+  open();
+  socket.close();
+  expect(alive()).toEqual([]);
+});
+
+test('the browser wire reports a closing socket closed when a send finds it so and no close event follows, once', () => {
+  vi.useFakeTimers();
+  const listeners = new Map<string, (event: object) => void>();
+  class ClosingSocket {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    readonly readyState = 2;
+    addEventListener = (type: string, listener: (event: object) => void) => void listeners.set(type, listener);
+  }
+  vi.stubGlobal('WebSocket', ClosingSocket);
+  const closed = vi.fn();
+  const wire = browserWire('ws://relay.test/ws')({ opened: vi.fn(), message: vi.fn(), closed });
+
+  wire.send('one');
+  wire.send('two');
+  vi.advanceTimersByTime(1_000);
+  listeners.get('close')?.({ code: 1006 });
+  expect(closed).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 /** Where a chat stream resumes (`after`) once its connection is lost having received `deltas` of items. */
