@@ -27,6 +27,14 @@ export function auditText({ autoRefresh, active }: AuditSchedule): string {
   return active ? 'After merges: a Deep audit at most once a day (up to 8 code groups), plus a quick re-check of flagged code at most every 15 minutes' : 'Waiting for the first review';
 }
 
+/** When the code was last reviewed, how deeply, and when that last happened unasked. */
+function reviewedText({ lastReviewedAt, lastDepth, lastAutoRefreshAt }: AuditSchedule): string {
+  const parts = [lastReviewedAt === null ? 'Not reviewed yet' : `Last reviewed ${utcText(lastReviewedAt)}`];
+  if (lastReviewedAt !== null && lastDepth !== null) parts.push(lastDepth === 'deep' ? 'Deep audit' : 'Fast review');
+  if (lastAutoRefreshAt !== null) parts.push(`last auto-refresh ${utcText(lastAutoRefreshAt)}`);
+  return parts.join(' · ');
+}
+
 export function remindersText(reminders: readonly Reminder[]): string {
   const pending = reminders.filter((reminder) => reminder.enabled);
   const next = pending[0]?.dueAt;
@@ -77,9 +85,6 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
     start(planId);
   };
   const skipReason = map.value?.deepPlan?.reason;
-  const reviewed = schedule.lastReviewedAt === null
-    ? 'Not reviewed yet'
-    : `Last reviewed ${utcText(schedule.lastReviewedAt)}${schedule.lastDepth === null ? '' : ` · ${schedule.lastDepth === 'deep' ? 'Deep audit' : 'Fast review'}`}`;
   return (
     <div className="flex flex-col gap-3 px-4 py-3 tabular-nums md:px-0">
       <SettingRow
@@ -95,10 +100,7 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
           />
         )}
       />
-      <p className="m-0 text-xs text-muted-foreground">
-        {reviewed}
-        {schedule.lastAutoRefreshAt === null ? '' : ` · last auto-refresh ${utcText(schedule.lastAutoRefreshAt)}`}
-      </p>
+      <p className="m-0 text-xs text-muted-foreground">{reviewedText(schedule)}</p>
       {skipReason != null && <p role="status" className="m-0 text-xs text-foreground wrap-anywhere">{skipReason}</p>}
       <div className="flex flex-wrap gap-2">
         <Button
