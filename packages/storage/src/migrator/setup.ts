@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import type { SqlConnection } from '../migrations/runner';
 import { readProjectChecks, writeProjectChecks } from '../project/checks';
+import { isSecretKey } from './secret-key';
 import { attachReadOnly, readJson, tablesOf } from './source';
 
 /**
@@ -55,7 +56,6 @@ const V2_BASELINE = 'SELECT state, recipe_json FROM v2.baselines ORDER BY at DES
 const BUILD_KEYS = ['install', 'test', 'link', 'copy', 'ports', 'data'] as const;
 /** v2's fallback for the project check: an explicit `check-command:` line of the project's rules (`runtime/checks/projectCheck.ts`). */
 const CHECK_LINE = /^check-command\s*:\s*(.+)$/i;
-const SECRET = /token|secret|password|apikey|api_key|credential/i;
 /** The v2 project settings (`records/settings.json`) the set-up carries. */
 const BY_ITSELF = 'release.byItself';
 const PULL_REQUESTS = 'merge.pullRequests';
@@ -208,7 +208,7 @@ function checkCommand(rules: string): string | null {
 /** `release.byItself` and `merge.pullRequests` from the v2 project's settings; every other key is named, a secret-like one as skipped. */
 function settingsFlags(settings: Record<string, unknown>, lines: SetupLines): { byItself: boolean | null; pullRequests: boolean | null } {
   for (const key of Object.keys(settings).filter((each) => each !== BY_ITSELF && each !== PULL_REQUESTS).sort()) {
-    if (SECRET.test(key)) lines.skipped.push(`settings.json ${key} (a secret)`);
+    if (isSecretKey(key)) lines.skipped.push(`settings.json ${key} (a secret)`);
     else lines.unmapped.push(`settings.json ${key}`);
   }
   const flag = (key: string): boolean | null => (typeof settings[key] === 'boolean' ? settings[key] : null);

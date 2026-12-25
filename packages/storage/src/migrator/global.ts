@@ -9,6 +9,7 @@ import { builtInSubscription, type QuotaWindowInput, type SubscriptionInput } fr
 import { groupBy } from '../group-by';
 import { assertIntegrity } from './integrity';
 import type { MigrationReport } from './report';
+import { isSecretKey } from './secret-key';
 import { attachReadOnly, readJson } from './source';
 import { builtInWorkflows, readTiers, runnerOf, type V2Settings } from './workflows';
 
@@ -136,6 +137,17 @@ function launchProblems(entry: unknown, launch: LaunchConfig | undefined): strin
   return [...launchConfigProblems({ ...launch, env: {} }), ...(refusedEnv ? ['env has a variable name that is invalid or may not be set'] : [])];
 }
 
+/**
+ * `launch` without the credentials in its env: a subscription's launch is stored in plain text, which agents can read
+ * (`ai_tools`). Each one left out is reported by name, never by value.
+ */
+function withoutSecretEnv(name: string, launch: LaunchConfig, report: MigrationReport): LaunchConfig {
+  const secrets = Object.keys(launch.env).filter(isSecretKey);
+  if (secrets.length === 0) return launch;
+  report.anomalies.push(`AI tool "${name}": secret environment variables not carried (${secrets.sort().join(', ')}); add them again in Subscriptions`);
+  return { ...launch, env: Object.fromEntries(Object.entries(launch.env).filter(([key]) => !isSecretKey(key))) };
+}
+
 /** `slug`, or `slug-<n>` with the first `n` that makes it an id no tool (built-in or already carried) has. */
 function freeId(slug: string, taken: ReadonlyMap<string, unknown>): string {
   const free = (id: string) => !taken.has(id) && builtInSubscription(id) === undefined;
@@ -161,12 +173,12 @@ function v2Tools(settings: V2Settings, report: MigrationReport): SubscriptionInp
     const builtIn = runner === undefined ? undefined : builtInSubscription(runner);
     if (builtIn !== undefined) {
       if (problems.length > 0) report.anomalies.push(`AI tool "${name}" keeps v3's own launch: ${problems.join('; ')}`);
-      tools.set(builtIn.id, launch === undefined || problems.length > 0 ? builtIn : { ...builtIn, launch });
+      tools.set(builtIn.id, launch === undefined || problems.length > 0 ? builtIn : { ...builtIn, launch: withoutSecretEnv(name, launch, report) });
     } else if (launch === undefined || problems.length > 0) {
       report.anomalies.push(`AI tool "${name}" skipped: ${problems.join('; ')}`);
     } else {
       const id = freeId(slugOf(name) || 'acp', tools);
-      tools.set(id, { id, label: name.trim() || id, providerKey: 'acp', launch });
+      tools.set(id, { id, label: name.trim() || id, providerKey: 'acp', launch: withoutSecretEnv(name, launch, report) });
     }
   }
   return [...tools.values()];

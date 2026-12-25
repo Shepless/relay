@@ -22,14 +22,23 @@ type TestResult = NonNullable<McpOutput['testResult']>;
 type AuthMode = 'none' | 'oauth' | 'headers';
 type Transport = 'http' | 'stdio';
 
-/** Splits on spaces, keeping a quoted run (single or double quotes) as one argument; no shell expansion happens. */
+/**
+ * Splits on spaces, keeping a quoted run as one argument; no shell expansion happens. Single quotes are literal; a
+ * backslash escapes a quote, and inside double quotes another backslash. Any other backslash is literal (Windows paths).
+ */
 function splitArgs(text: string): string[] {
   const args: string[] = [];
   let current = '';
   let quote: string | null = null;
   let open = false;
-  for (const char of text) {
-    if (quote !== null) {
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text.charAt(i);
+    const next = text.charAt(i + 1);
+    const escapes = char === '\\' && (quote === null ? next === '"' || next === "'" : quote === '"' && (next === '"' || next === '\\'));
+    if (escapes) {
+      current += next;
+      i += 1;
+    } else if (quote !== null) {
       if (char === quote) quote = null;
       else current += char;
     } else if (char === '"' || char === "'") {
@@ -47,7 +56,12 @@ function splitArgs(text: string): string[] {
   return args;
 }
 
-const quoteArg = (arg: string) => (/[\s"']/.test(arg) || arg === '' ? `"${arg}"` : arg);
+/** The inverse of `splitArgs` for one argument. */
+function quoteArg(arg: string): string {
+  if (arg !== '' && !/[\s"']/.test(arg)) return arg;
+  if (!/["\\]/.test(arg)) return `"${arg}"`;
+  return arg.includes("'") ? `"${arg.replace(/["\\]/g, '\\$&')}"` : `'${arg}'`;
+}
 
 const TRANSPORTS = [{ value: 'http', label: 'HTTP URL' }, { value: 'stdio', label: 'Local command' }] as const;
 const AUTH_MODES = [{ value: 'none', label: 'No auth' }, { value: 'oauth', label: 'OAuth' }, { value: 'headers', label: 'Headers' }] as const;

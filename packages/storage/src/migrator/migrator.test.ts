@@ -196,6 +196,28 @@ describe('v2 → v3 migrator core', () => {
     ]));
   });
 
+  it('leaves secret env vars out of every imported launch, naming them in the report without their values', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    writeFileSync(join(v2, 'settings.json'), JSON.stringify({ agents: {
+      'Claude Code': { command: 'npx', env: { ANTHROPIC_API_KEY: 'sk-secret-1', ANTHROPIC_AUTH_TOKEN: 'sk-secret-2', CLAUDE_CONFIG_DIR: '/c' } },
+      Custom: { command: 'x', env: { OPENAI_API_KEY: 'sk-secret-3', CLIENT_SECRET: 'sk-secret-4', DB_PASSWORD: 'sk-secret-5', MODE: 'acp' } },
+    } }));
+
+    const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    const global = new DatabaseSync(join(root, 'v3', 'global.db'), { readOnly: true });
+    expect(rows(global, "SELECT id, launch_env_json AS env FROM subscriptions WHERE id IN ('claude', 'custom') ORDER BY id")).toEqual([
+      { id: 'claude', env: '{"CLAUDE_CONFIG_DIR":"/c"}' }, { id: 'custom', env: '{"MODE":"acp"}' },
+    ]);
+    global.close();
+    expect(JSON.stringify(report)).not.toContain('sk-secret');
+    expect(report.anomalies).toEqual(expect.arrayContaining([
+      'AI tool "Claude Code": secret environment variables not carried (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN); add them again in Subscriptions',
+      'AI tool "Custom": secret environment variables not carried (CLIENT_SECRET, DB_PASSWORD, OPENAI_API_KEY); add them again in Subscriptions',
+    ]));
+  });
+
   it('removes a destination it created on failure, but only its own files from one that already existed', async () => {
     const root = tempRoot();
     const v2 = writeV2Home(root);

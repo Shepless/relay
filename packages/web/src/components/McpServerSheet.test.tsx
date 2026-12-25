@@ -85,6 +85,12 @@ test('a local command splits quoted arguments and shows the npx callout', () => 
   click('Save');
   expect(sheet.calls()).toEqual([{ op: 'add', name: 'Sentry', defaultScope: 'lead_and_playbooks', config: { transport: 'stdio', command: 'npx', args: ['a', 'b c', 'd'], env: [] } }]);
 });
+test('stored arguments with quotes, spaces and backslashes are saved back verbatim', () => {
+  const args = ['{"mode":"fast"}', 'a "b" c', "it's", `say "it's" \\ here`, 'C:\\Program Files\\x', 'C:\\dir\\', '\\"', ''];
+  const sheet = render(stored({ transport: 'stdio', url: null, authMode: 'none', command: 'npx', args, entries: [] }));
+  click('Save');
+  expect(sheet.calls().at(-1)).toMatchObject({ config: { args } });
+});
 test('Test connection lists tool names, and a 401 on a server that can sign in suggests OAuth', async () => {
   const sheet = render(null);
   type(inputByLabel('Endpoint URL'), 'https://mcp.linear.app/mcp');
