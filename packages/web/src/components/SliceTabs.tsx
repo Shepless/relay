@@ -1,4 +1,4 @@
-import { readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { readPlan, validatePlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useMemo, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
@@ -83,21 +83,39 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
   </div>;
   const met = new Set(detail.checks.filter(check => check.status === 'met').map(check => check.checkId));
   return (
-    <div className="flex flex-col gap-4 [&>section[aria-labelledby]]:rounded-[14px] [&>section[aria-labelledby]]:border [&>section[aria-labelledby]]:border-hairline [&>section[aria-labelledby]]:bg-card [&>section[aria-labelledby]]:p-4">
-      <Outcome text={read.outcome} />
-      <Tasks done={detail.tasksDone} tasks={read.tasks} />
-      {read.checkItems.length > 0 && <Section title="Acceptance criteria">
-        {read.checkItems.map(item => <SliceRow key={item.id} top>
-          <Mark done={met.has(item.id)} label="Met" />
-          <span className="wrap-anywhere">{inlineCode(item.text)}</span>
-        </SliceRow>)}
-      </Section>}
+    <PlanSections plan={plan ?? ''} read={read} met={met} done={detail.tasksDone}>
       {deps.length > 0 && <Section title="Depends on"><SliceRow className="flex-wrap">
         {deps.map(dep => <Button key={dep.sliceId} size="sm" onClick={() => onOpenSlice(dep.sliceId)}>
           {dep.place}<SliceStatusBadge status={dep.status} />
         </Button>)}
       </SliceRow></Section>}
-      <PlanNotes sections={read.extraSections} />
+    </PlanSections>
+  );
+}
+
+/**
+ * A plan in the owner's reading order: what changes, how it is checked, then the technical steps. Without `met` and
+ * `done` (no live slice to read them from) the rows carry no progress marks.
+ */
+export function PlanSections({ plan, read, met, done, children }: {
+  readonly plan: string;
+  readonly read: Plan;
+  readonly met?: ReadonlySet<string> | undefined;
+  readonly done?: Detail['tasksDone'] | undefined;
+  readonly children?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-4 [&>section[aria-labelledby]]:rounded-[14px] [&>section[aria-labelledby]]:border [&>section[aria-labelledby]]:border-hairline [&>section[aria-labelledby]]:bg-card [&>section[aria-labelledby]]:p-4">
+      <Outcome text={read.outcome} />
+      {read.checkItems.length > 0 && <Section title="Acceptance checks">
+        {read.checkItems.map(item => <SliceRow key={item.id} top>
+          {met && <Mark done={met.has(item.id)} label="Met" />}
+          <span className="wrap-anywhere">{inlineCode(item.text)}</span>
+        </SliceRow>)}
+      </Section>}
+      <Tasks done={done} tasks={read.tasks} />
+      {children}
+      <PlanNotes plan={plan} read={read} />
     </div>
   );
 }
@@ -220,13 +238,13 @@ function ProjectChecks({ projectId, sliceId }: { projectId: string; sliceId: Sli
 const Mark = ({ done, label }: { readonly done: boolean; readonly label: string }) =>
   done ? <span className="text-primary" aria-label={label}>✓</span> : <span aria-label="Pending">○</span>;
 
-function Tasks({ done, tasks }: { readonly done: Detail['tasksDone']; readonly tasks: Plan['tasks'] }) {
+function Tasks({ done, tasks }: { readonly done: Detail['tasksDone'] | undefined; readonly tasks: Plan['tasks'] }) {
   if (tasks.length === 0) return null;
-  const rows = tasks.map((task, at) => ({ task, position: at + 1, ticked: done.includes(at + 1) })); // the engine numbers a slice's tasks from 1
+  const rows = tasks.map((task, at) => ({ task, position: at + 1, ticked: done?.includes(at + 1) === true })); // the engine numbers a slice's tasks from 1
   return (
-    <Section title="Tasks" count={`${rows.filter(row => row.ticked).length}/${rows.length}`}>
+    <Section title="Implementation steps" count={done && `${rows.filter(row => row.ticked).length}/${rows.length}`}>
       {rows.map(({ task, position, ticked }) => <SliceRow key={position} top>
-        <Mark done={ticked} label="Done" />
+        {done && <Mark done={ticked} label="Done" />}
         <span className={cn('wrap-anywhere', ticked && 'text-muted-foreground line-through')}>{inlineCode(task)}</span>
       </SliceRow>)}
     </Section>
@@ -244,9 +262,15 @@ function Disclosure({ summary, children }: { readonly summary: string; readonly 
 
 const noCards = () => null;
 
-function PlanNotes({ sections }: { readonly sections: Plan['extraSections'] }) {
-  if (sections.length === 0) return null;
-  return <div className={cn(card, "px-4 py-1")}><Disclosure summary="Full plan notes"><ChatMarkdown text={sections.map(({ heading, body }) => `## ${heading}\n\n${body}`).join('\n\n')} streaming={false} renderCard={noCards} /></Disclosure></div>;
+/**
+ * The plan's other sections, folded. A plan that is not in the canonical shape may hold checks or steps the parser
+ * could not read, so the whole of it is offered instead.
+ */
+function PlanNotes({ plan, read }: { readonly plan: string; readonly read: Plan }) {
+  const whole = !validatePlan(plan).ok && plan.trim() !== read.outcome;
+  const text = whole ? plan : read.extraSections.map(({ heading, body }) => `## ${heading}\n\n${body}`).join('\n\n');
+  if (text.trim() === '') return null;
+  return <div className={cn(card, "px-4 py-1")}><Disclosure summary={whole ? 'Full plan' : 'Full plan notes'}><ChatMarkdown text={text} streaming={false} renderCard={noCards} /></Disclosure></div>;
 }
 
 type Said = readonly [word: string, tone: StatusTone];

@@ -19,17 +19,17 @@ interface SuggestionAction {
 }
 
 const SUGGESTION_RULES: Readonly<Record<Suggestion['kind'], SuggestionRule>> = {
-  false_economy: { title: 'False economy', tag: 'False economy', tone: 'review', priority: 100 },
-  over_provisioned: { title: 'Over-provisioned', tag: 'Over-provisioned', tone: 'review', priority: 90 },
-  cache_bleed: { title: 'Cache bleed', tag: 'Cache bleed', tone: 'review', priority: 85 },
-  merge_retest_overhead: { title: 'Merge retest overhead', tag: 'Merge retest', tone: 'needs_user', priority: 80 },
-  check_contention: { title: 'Lease contention', tag: 'Bottleneck', tone: 'needs_user', priority: 75 },
-  check_flaky_timeouts: { title: 'Flaky timeouts', tag: 'Flaky check', tone: 'failed', priority: 70 },
-  runner_abort_rate: { title: 'Runner aborts', tag: 'Runner abort', tone: 'failed', priority: 65 },
-  check_oversubscribed: { title: 'Check oversubscribed', tag: 'CPU contention', tone: 'needs_user', priority: 60 },
-  check_high_memory: { title: 'High memory', tag: 'Memory', tone: 'needs_user', priority: 55 },
-  check_slow: { title: 'Slow check', tag: 'Slow check', tone: 'needs_user', priority: 50 },
-  bottleneck: { title: 'Bottleneck', tag: 'Bottleneck', tone: 'needs_user', priority: 40 },
+  false_economy: { title: 'Cheaper model costs more after retries', tag: 'Retry cost', tone: 'review', priority: 100 },
+  over_provisioned: { title: 'A cheaper model works as well', tag: 'Model cost', tone: 'review', priority: 90 },
+  cache_bleed: { title: 'Context is paid for again each turn', tag: 'Repeat reading', tone: 'review', priority: 85 },
+  merge_retest_overhead: { title: 'Rechecking after merges takes time', tag: 'Merge recheck', tone: 'needs_user', priority: 80 },
+  check_contention: { title: 'Checks wait for a free slot', tag: 'Waiting', tone: 'needs_user', priority: 75 },
+  check_flaky_timeouts: { title: 'Checks sometimes run out of time', tag: 'Unreliable check', tone: 'failed', priority: 70 },
+  runner_abort_rate: { title: 'AI runs often stop early', tag: 'Stopped runs', tone: 'failed', priority: 65 },
+  check_oversubscribed: { title: 'Checks use more processor power than allowed', tag: 'Processor', tone: 'needs_user', priority: 60 },
+  check_high_memory: { title: 'Checks use a lot of memory', tag: 'Memory', tone: 'needs_user', priority: 55 },
+  check_slow: { title: 'Checks take a long time', tag: 'Slow check', tone: 'needs_user', priority: 50 },
+  bottleneck: { title: 'A step takes much of the time', tag: 'Slow step', tone: 'needs_user', priority: 40 },
 };
 
 const OPEN_WORKFLOWS: SuggestionAction = { label: 'Open Workflows', open: () => openSettings('workflows') };
@@ -81,17 +81,17 @@ function formatRouteBrief(route: string): string {
   return formatModelName(slug);
 }
 
+/** Plain words only: commands and route keys stay in the row's subject and detail lines. */
 function headlineOf(suggestion: Suggestion, rule: SuggestionRule): string {
-  const stepPrefix = suggestion.stepName !== null ? `${suggestion.stepName} ` : '';
-  if ((suggestion.kind === 'over_provisioned' || suggestion.kind === 'false_economy') && suggestion.route !== null && suggestion.instead !== null) {
-    return `Route ${stepPrefix}from ${formatRouteBrief(suggestion.route)} to ${formatRouteBrief(suggestion.instead)}`;
+  const { kind, route, instead, stepName } = suggestion;
+  const onStep = stepName !== null ? ` for the ${stepName} step` : '';
+  if ((kind === 'over_provisioned' || kind === 'false_economy') && route !== null && instead !== null) {
+    return `Use ${formatRouteBrief(instead)} instead of ${formatRouteBrief(route)}${onStep}`;
   }
-  if (suggestion.kind === 'cache_bleed' && suggestion.route !== null) {
-    return `${formatRouteBrief(suggestion.route)}${suggestion.stepName !== null ? ` on ${suggestion.stepName}` : ''} misses prompt cache`;
-  }
-  if (suggestion.command) return suggestion.command;
-  if (suggestion.route !== null) return formatRouteBrief(suggestion.route);
-  return [suggestion.workflowSlug, suggestion.stepName].filter(Boolean).join(' · ') || rule.title;
+  if (kind === 'cache_bleed' && route !== null) return `${formatRouteBrief(route)} pays to re-read context${onStep}`;
+  if (kind === 'runner_abort_rate' && route !== null) return `${formatRouteBrief(route)} often stops early`;
+  if (kind === 'bottleneck' && stepName !== null) return `The ${stepName} step takes much of the time`;
+  return rule.title;
 }
 
 function compareImpact(a: Suggestion, b: Suggestion): number {

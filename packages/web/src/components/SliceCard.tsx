@@ -1,5 +1,5 @@
 import { HoldHints } from './HoldHints';
-import { isDone, isInFlight, sliceStatusOf, type SliceId } from '@relay-v3/contract';
+import { isDone, isInFlight, readPlan, sliceStatusOf, type SliceId } from '@relay-v3/contract';
 import { openSettings } from '../layouts/nav';
 import { useTransport, useView } from '../transport/react';
 import { plainTitle } from './display-subject';
@@ -15,6 +15,7 @@ import { Sheet } from './relay/Templates';
 import { Button } from './relay/Button';
 import type { ChatCard } from './chat-text';
 import { CardActions, CardError, CardStatus, chatSurface, InlineCard, useCardAction } from './InlineCard';
+import { PlanSections } from './SliceTabs';
 
 type SliceCardData = Extract<ChatCard, { type: 'slice' }>;
 
@@ -175,5 +176,8 @@ function SlicePlan({ sliceId, loadPlan }: { readonly sliceId: SliceId; readonly 
   }, [sliceId, loadPlan]);
   if (state.status === 'loading') return <Skeleton className="shimmer h-16 w-full" />;
   if (state.status === 'error') return <p className="text-sm text-destructive">{state.message}</p>;
-  return <div className="text-sm leading-relaxed break-words whitespace-pre-wrap">{state.plan}</div>;
+  const read = readPlan(state.plan);
+  // A legacy plan with no readable checks or steps is shown exactly as written.
+  if (read.checkItems.length === 0 && read.tasks.length === 0) return <div className="text-sm leading-relaxed break-words whitespace-pre-wrap">{state.plan}</div>;
+  return <PlanSections plan={state.plan} read={read} />;
 }

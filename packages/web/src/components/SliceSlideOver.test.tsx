@@ -404,12 +404,25 @@ test('tasks are read-only: they show what the view says is done, and a click cha
   const screen = await open('## Tasks\n\n- [ ] Ship it\n- [x] Announce it\n');
   await screen.show(detail({ tasksDone: [1] }));
   tab('Plan');
-  const rows = () => Array.from(panel('Tasks')!.querySelectorAll<HTMLElement>('[role="listitem"]'));
+  const rows = () => Array.from(panel('Implementation steps')!.querySelectorAll<HTMLElement>('[role="listitem"]'));
   const states = () => rows().map((row) => row.querySelector('[aria-label]')?.getAttribute('aria-label'));
-  expect(panel('Tasks')!.textContent).toContain('1/2');
+  expect(panel('Implementation steps')!.textContent).toContain('1/2');
   expect(states()).toEqual(['Done', 'Pending']);
-  expect(panel('Tasks')!.querySelector('[role="checkbox"]')).toBeNull();
+  expect(panel('Implementation steps')!.querySelector('[role="checkbox"]')).toBeNull();
   act(() => rows().forEach((row) => row.querySelector<HTMLElement>('div')!.click()));
   expect(screen.calls('roadmap.tick')).toEqual([]);
   expect(states()).toEqual(['Done', 'Pending']);
+});
+
+test('the plan reads outcome, then acceptance checks, then implementation steps; a plan out of shape stays readable whole', async () => {
+  const screen = await open('## Outcome\n\nOwners see it.\n\n## Tasks\n\n- [ ] Ship it\n\n## Acceptance\n\n- [ ] It shows (proof: tests | id: shown)\n- [ ] an unreadable check\n');
+  await screen.show(detail());
+  tab('Plan');
+  const text = document.querySelector('[role="dialog"]')!.textContent!;
+  expect(text.indexOf('Owners see it.')).toBeLessThan(text.indexOf('Acceptance checks'));
+  expect(text.indexOf('Acceptance checks')).toBeLessThan(text.indexOf('Implementation steps'));
+  expect(text).toContain('Implementation steps');
+  expect(text).toContain('Full plan');
+  expect(text).toContain('an unreadable check');
+  screen.hide();
 });

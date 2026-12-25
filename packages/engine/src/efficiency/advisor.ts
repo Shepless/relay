@@ -85,7 +85,7 @@ function cacheBleed(rows: readonly StepRanking[]): Suggestion[] {
     .filter((row) => judged(row) && row.cacheHitRate !== null && row.cacheHitRate < CACHE_BLEED_BELOW)
     .map((row) => ({
       kind: 'cache_bleed', workflowSlug: row.workflowSlug, stepName: row.stepName, route: routeOf(row), instead: null,
-      detail: `Only ${percent(row.cacheHitRate ?? 0)} of prompt tokens came from cache: the prompt head is changing between turns`,
+      detail: `Only ${percent(row.cacheHitRate ?? 0)} of prompt tokens came from cache: the start of the prompt is changing between turns, so it cannot be reused`,
     }));
 }
 
@@ -186,7 +186,7 @@ const checkContention = (checks: readonly CheckStat[]): Suggestion[] => worstChe
     && check.avgLeaseWaitMs >= check.avgDurationMs * CONTENTION_SHARE,
   (check) => check.avgLeaseWaitMs ?? 0,
   (check) => aboutCheck('check_contention', check,
-    `Waits ${seconds(check.avgLeaseWaitMs ?? 0)} on average (up to ${seconds(check.maxLeaseWaitMs ?? 0)}) for a test lease before a ${seconds(check.avgDurationMs)} run${check.maxHostLoadPeak === null ? '' : `, host load peaking at ${check.maxHostLoadPeak.toFixed(1)}`}: run fewer slices at once or move it to a cheaper, narrower check`,
+    `Waits ${seconds(check.avgLeaseWaitMs ?? 0)} on average (up to ${seconds(check.maxLeaseWaitMs ?? 0)}) for a free test slot before a ${seconds(check.avgDurationMs)} run${check.maxHostLoadPeak === null ? '' : `, host load peaking at ${check.maxHostLoadPeak.toFixed(1)}`}: run fewer slices at once or move it to a cheaper, narrower check`,
     (check.avgLeaseWaitMs ?? 0) * check.measuredRuns));
 
 const timeoutShare = (check: CheckStat): number => (check.runs > 0 ? check.timedOut / check.runs : 0);
