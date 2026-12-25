@@ -78,6 +78,46 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   expect(rollbackRefs()).toBe('');
 }, 30_000);
 
+test('under milestone_branch delivery, conflict resolution and rebase repair replay onto the milestone branch, not main', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  let milestoneDir = '';
+  const engine = assembleEngine({
+    root, repo,
+    workflows: [twoFamilyFlow('feature', { review: { enabled: false } })],
+    onTurn({ cwd, prompt }) {
+      if (prompt.includes('where its tests now fail')) return writeIn(cwd, 'heal.txt', 'api v2\n');
+      if (read(cwd, 'shared.txt')?.includes('<<<<<<<')) return writeIn(cwd, 'shared.txt', 'one\nBOTH\nthree\n');
+      // A sibling lands on the milestone branch while this slice builds; main never moves.
+      milestoneDir = String((engine.conn.prepare("SELECT path FROM worktrees WHERE branch = 'relay/milestone-m1'").get() as { path: string }).path);
+      if (prompt.includes('Slice s-clash')) {
+        writeIn(cwd, 'shared.txt', 'one\nSLICE\nthree\n');
+        commit(milestoneDir, { 'shared.txt': 'one\nSIBLING\nthree\n' }, 'sibling edits shared');
+      } else {
+        writeIn(cwd, 'heal.txt', 'api v1\n');
+        commit(milestoneDir, { 'api-heal.txt': 'v2\n' }, 'sibling moves to api v2');
+      }
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, CHECK);
+  engine.conn.db.exec("UPDATE project_settings SET delivery_mode = 'milestone_branch' WHERE id = 1");
+  const main = sh(repo, 'rev-parse', 'main');
+  const run = async (id: string): Promise<unknown[]> => {
+    addPlannedSlice(engine.conn, id, 'feature');
+    await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: id as SliceId });
+    await waitUntil(() => sliceRow(engine.conn, id).state === 'completed');
+    return engine.conn.prepare(`SELECT d.step_name FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
+      WHERE r.slice_id = ? ORDER BY d.rowid`).all(id).map((row) => (row as { step_name: string }).step_name);
+  };
+
+  expect(await run('s-clash')).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
+  expect(read(milestoneDir, 'shared.txt')).toBe('one\nBOTH\nthree\n');
+  expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'rebase_repair', 'test', 'merge']);
+  expect([read(milestoneDir, 'heal.txt'), read(milestoneDir, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
+  expect(sh(repo, 'rev-parse', 'main')).toBe(main);
+}, 30_000);
+
 test('prepareRebase recovers from a crash before commit via rollback, while preserving committed edits across normal attempts', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);

@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -8,6 +9,12 @@ import type { Leased } from '../pipeline/containment';
 import { runInstall, WorktreeSetupError } from './worktree-setup';
 import { changedPaths } from './git';
 import { Worktrees } from './worktrees';
+
+// The real `rm`, watched: an ENOTEMPTY race with an exiting process cannot be staged deterministically.
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -404,4 +411,14 @@ test('an add that git refuses does not block the next add', async () => {
 
   expect(refused.status).toBe('rejected');
   expect(made.status).toBe('fulfilled');
+});
+
+test('removing a worktree has its folder delete retry a directory a stopping process is still writing in', async () => {
+  const { worktrees, runId } = setup();
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+
+  await worktrees.remove(build);
+
+  expect(rm).toHaveBeenCalledWith(build.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  expect(existsSync(build.path)).toBe(false);
 });

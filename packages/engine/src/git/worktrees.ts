@@ -275,7 +275,8 @@ export class Worktrees {
   }
 
   private async dropFolder(worktree: Worktree): Promise<void> {
-    await rm(worktree.path, { recursive: true, force: true });
+    // A stopped test or build process may still be writing here while it exits: retry ENOTEMPTY/EBUSY briefly.
+    await rm(worktree.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     await this.prune();
   }
 

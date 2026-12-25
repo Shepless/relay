@@ -426,7 +426,7 @@ const abortKind = ({ step }: Pick<StepContext, 'step'>, kind: 'no_verdict' | 'ru
   (step.step_type === 'review' ? kind : undefined);
 
 /**
- * The one merge-conflict resolution: the build squashed and replayed onto a fresh main, the Coder's turn on what
+ * The one merge-conflict resolution: the build squashed and replayed onto its fresh target (main, or its milestone branch), the Coder's turn on what
  * conflicted (none when it replays cleanly), then the result checked and committed. Any failure rolls the build back
  * to its tip before the resolution and fails as `merge_conflict`, which the runner holds as `merge_failed`.
  */
@@ -442,9 +442,9 @@ async function resolveConflict(deps: LiveDeps, context: StepContext): Promise<St
 }
 
 /**
- * A rebase repair: the build replayed onto the latest main (kept rebased across attempts, its pre-rebase tip kept for
+ * A rebase repair: the build replayed onto its latest target (main, or its milestone branch; kept rebased across attempts, its pre-rebase tip kept for
  * rollback), then the Coder's repair turn there on the failing check's output, held to what the build changed
- * (`scope-guard`), and committed. Should main have moved into a conflict meanwhile, the turn resolves it instead. A turn
+ * (`scope-guard`), and committed. Should the target have moved into a conflict meanwhile, the turn resolves it instead. A turn
  * that fails keeps the rebased build for the next attempt; a git failure or a conflict left unresolved rolls it back.
  */
 async function rebaseRepair(deps: LiveDeps, context: StepContext): Promise<StepResult> {
@@ -478,32 +478,34 @@ class RecoveryError extends Error {
 }
 
 /**
- * The shared body of a merge recovery: `prepare` replays the build onto main, then the Coder's turn resolves what
+ * The shared body of a merge recovery: `prepare` replays the build onto its target (`milestoneBase`, else main), then the Coder's turn resolves what
  * conflicted and the result is checked and committed; with nothing conflicted, a rebase repair's turn repairs the
  * rebased build (`runTurn` commits it), while a resolution needs no turn. Throws why it could not recover.
  */
 async function recover(
   deps: LiveDeps, context: StepContext, build: Worktree,
-  prepare: (worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal) => Promise<Prepared>,
+  prepare: typeof prepareResolution,
 ): Promise<StepResult> {
   const title = (deps.conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined)?.title;
   const message = sliceCommitMessage(title, context.sliceId);
-  const prepared = await prepare(deps.worktrees, build, message, context.signal);
+  const target = await milestoneBase(deps.conn, deps.worktrees, context.sliceId);
+  const onto = target === undefined ? 'main' : 'the milestone branch';
+  const prepared = await prepare(deps.worktrees, build, message, context.signal, target);
   const conflicted = prepared.conflicted.length > 0 ? prepared.conflicted : undefined;
   const repairs = context.step.step_name === REBASE_REPAIR;
-  if (!conflicted && !repairs) return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), null, 'replayed cleanly');
+  if (!conflicted && !repairs) return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, null, 'replayed cleanly');
   const routed = routeModelStep(deps, context);
   if ('outcome' in routed) throw new Error(routed.summary ?? 'No model can run the recovery now');
   const turn = await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget, conflicted), context.signal);
   // A repair turn that failed (its scope guard reverted it, or its runner failed) keeps the rebased build for the next attempt.
-  if (!conflicted) return turn.outcome === 'failed' ? turn : { ...turn, summary: `Rebased onto main at ${prepared.main.slice(0, 12)} and repaired: ${turn.summary ?? ''}`.trim() };
+  if (!conflicted) return turn.outcome === 'failed' ? turn : { ...turn, summary: `Rebased onto ${onto} at ${prepared.main.slice(0, 12)} and repaired: ${turn.summary ?? ''}`.trim() };
   if (turn.outcome === 'failed') throw new RecoveryError(turn.summary ?? 'The Coder could not resolve the conflict', routed.route);
-  return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), turn, `resolved ${conflicted.length} conflicted files`);
+  return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, turn, `resolved ${conflicted.length} conflicted files`);
 }
 
-/** A recovery's success: the build replayed onto `main` and committed at `headCommit`. */
-const recovered = (prepared: Prepared, headCommit: string, turn: StepResult | null, how: string): StepResult =>
-  ({ ...turn, outcome: 'succeeded', summary: `Squashed onto main at ${prepared.main.slice(0, 12)} and ${how}: ${headCommit.slice(0, 12)}`, headCommit, worktreeId: prepared.build.id });
+/** A recovery's success: the build replayed onto its target (named `onto`) and committed at `headCommit`. */
+const recovered = (prepared: Prepared, headCommit: string, onto: string, turn: StepResult | null, how: string): StepResult =>
+  ({ ...turn, outcome: 'succeeded', summary: `Squashed onto ${onto} at ${prepared.main.slice(0, 12)} and ${how}: ${headCommit.slice(0, 12)}`, headCommit, worktreeId: prepared.build.id });
 
 /** The step's route over its own slots, or why it cannot run now. */
 function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext): Routed | StepResult {
@@ -592,7 +594,7 @@ const DELIVERY_MODE = 'SELECT delivery_mode AS mode FROM project_settings WHERE 
 const MILESTONE_OF_SLICE = `SELECT m.id AS id, m.code AS code, m.branch_name AS branchName
   FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
 
-/** Where a slice's build starts under `milestone_branch` delivery: the tip of its milestone's branch (made on first use), so it lands on what its milestone already holds. Undefined (main) otherwise. */
+/** Where a slice's build starts (and is replayed onto when it recovers) under `milestone_branch` delivery: the tip of its milestone's branch (made on first use), so it lands on what its milestone already holds. Undefined (main) otherwise. */
 async function milestoneBase(conn: SqlConnection, worktrees: Worktrees, sliceId: string): Promise<string | undefined> {
   if ((conn.prepare(DELIVERY_MODE).get() as { mode: string }).mode !== 'milestone_branch') return undefined;
   const milestone = conn.prepare(MILESTONE_OF_SLICE).get(sliceId) as { id: string; code: string | null; branchName: string | null } | undefined;

@@ -1,5 +1,5 @@
 // The git half of a slice's merge recoveries (its one merge-conflict resolution and its rebase repairs): its build
-// squashed to a single commit and replayed onto a fresh `main` (conflicts left in the worktree for the Coder), then
+// squashed to a single commit and replayed onto a fresh target commit (`main`, or its milestone branch's tip; conflicts left in the worktree for the Coder), then
 // checked for leftover conflicts and committed.
 // Before anything moves, the branch tip and the worktree's base are kept as refs, so any failure (here, in the Coder's
 // turn, in the check after it, or a crash in between) rolls the build back to exactly what it was: nothing is lost.
@@ -9,6 +9,7 @@ import type { Worktree, Worktrees } from '../git/worktrees';
 /** What a prepared resolution left for the Coder: the paths still in conflict (none when the replay applied cleanly). */
 export interface Prepared {
   readonly build: Worktree;
+  /** The commit the build was replayed onto: `main`'s head, or the target the caller named. */
   readonly main: string;
   readonly conflicted: readonly string[];
 }
@@ -50,35 +51,35 @@ export async function clearResolution(worktrees: Worktrees, runId: string): Prom
 
 /**
  * Prepares the resolution: a resolution a crash left half-done is rolled back first, then the build is replayed onto
- * `main` (`replay`), its conflicts (if any) left in the worktree.
+ * `targetCommit`, else `main` (`replay`), its conflicts (if any) left in the worktree.
  */
-export async function prepareResolution(worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal): Promise<Prepared> {
-  return replay(worktrees, (await rollbackResolution(worktrees, build)) ?? build, message, signal);
+export async function prepareResolution(worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal, targetCommit?: string): Promise<Prepared> {
+  return replay(worktrees, (await rollbackResolution(worktrees, build)) ?? build, message, signal, targetCommit);
 }
 
 /**
- * Prepares a rebase repair: the build replayed onto `main` (`replay`) and, when it applies cleanly, committed there. A
+ * Prepares a rebase repair: the build replayed onto `targetCommit`, else `main` (`replay`), and, when it applies cleanly, committed there. A
  * rebase repair already pending keeps the refs it recorded, so every attempt rolls back to the build as it was before
  * the first one — unless a crash stopped the previous replay before anything was committed on the branch over its new
- * base, in which case we roll back to the saved pre-resolve tip first so nothing is lost. Conflicts (main moved again
- * since) are left in the worktree, unresolved and uncommitted.
+ * base, in which case we roll back to the saved pre-resolve tip first so nothing is lost. Conflicts (the target moved
+ * again since) are left in the worktree, unresolved and uncommitted.
  */
-export async function prepareRebase(worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal): Promise<Prepared> {
+export async function prepareRebase(worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal, targetCommit?: string): Promise<Prepared> {
   const crashedBeforeCommit = build.branch !== null && build.runId !== null
     && await pendingResolution(worktrees, build.runId)
     && await gitTest(build.path, ['diff', '--quiet', build.baseCommit, `refs/heads/${build.branch}`], signal);
   const from = crashedBeforeCommit ? (await rollbackResolution(worktrees, build)) ?? build : build;
-  const prepared = await replay(worktrees, from, message, signal);
+  const prepared = await replay(worktrees, from, message, signal, targetCommit);
   if (prepared.conflicted.length === 0) await finishResolution(prepared.build, prepared.main, message, signal);
   return prepared;
 }
 
 /**
- * Replays the build onto `main`: anything uncommitted is committed, the tip and base are kept (unless a pending
- * resolution already keeps them), and the build becomes a single squashed commit cherry-picked onto `main` without
+ * Replays the build onto `targetCommit`, else `main`: anything uncommitted is committed, the tip and base are kept (unless a pending
+ * resolution already keeps them), and the build becomes a single squashed commit cherry-picked onto the target without
  * committing, its conflicts (if any) left in the worktree.
  */
-async function replay(worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal): Promise<Prepared> {
+async function replay(worktrees: Worktrees, build: Worktree, message: string, signal: AbortSignal, targetCommit?: string): Promise<Prepared> {
   if (!build.branch || !build.runId) throw new Error(`Worktree ${build.id} has no branch to resolve`);
   const { path, runId } = build;
   // Never forced: uncommitted work comes along (and is committed below), or git refuses and nothing moves.
@@ -90,7 +91,7 @@ async function replay(worktrees: Worktrees, build: Worktree, message: string, si
     await runGit(path, ['update-ref', TIP_REF(runId), tip], signal);
     await runGit(path, ['update-ref', BASE_REF(runId), build.baseCommit], signal);
   }
-  const main = await worktrees.mainHead();
+  const main = targetCommit ?? await worktrees.mainHead();
   const forkPoint = (await runGit(path, ['merge-base', main, tip], signal)).trim();
   await runGit(path, ['reset', '--soft', '--quiet', forkPoint], signal);
   await runGit(path, ['commit', '--quiet', '--no-verify', '--allow-empty', '-m', message], signal);
@@ -104,7 +105,7 @@ async function replay(worktrees: Worktrees, build: Worktree, message: string, si
 
 /**
  * Checks and commits the resolved build: no conflict marker left (`git diff --check` against the new base), every
- * path staged with none still unmerged (`git ls-files -u` empty), and something left to land over `main`. Returns the
+ * path staged with none still unmerged (`git ls-files -u` empty), and something left to land over `main` (the commit it was replayed onto). Returns the
  * resolved commit, or throws why it is not resolved.
  */
 export async function finishResolution(build: Worktree, main: string, message: string, signal: AbortSignal): Promise<string> {
