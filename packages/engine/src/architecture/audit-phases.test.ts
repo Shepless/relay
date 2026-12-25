@@ -18,6 +18,10 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 const AUDIT: readonly PassKind[] = ['reader', 'reader', 'reader', 'reader', 'reader', 'seams', 'structure', 'synthesis'];
 const READERS = [0, 1, 2, 3, 4];
+/** How the runners refuse an account (claude-agent-acp, codex-acp): only the code says that a plan's allowance is used up. */
+const SIGNED_OUT = new RpcError(-32000, 'Authentication required');
+const USED_UP = new RpcError(-32003, "You've hit your session limit");
+const THROTTLED = new RpcError(-32603, 'API Error: Request rejected (429)');
 
 /** Runs the scheduler with asks that stay open until `flush` answers them all, recording each batch open at once. */
 async function run(kinds: readonly PassKind[], { limit = 8, fail = {} as Record<number, unknown>, unsaveable = -1 } = {}) {
@@ -59,7 +63,7 @@ test('a failed Reader keeps its siblings and blocks the final checks; a failed f
 });
 
 test('stops starting passes when every other one would fail the same way', async () => {
-  for (const systemic of [new RpcError(-32000, 'Sign in again'), new RpcError(-32603, '429 rate limit'), new LeaseError('Lost agent lease (denied)')]) {
+  for (const systemic of [SIGNED_OUT, USED_UP, THROTTLED, new LeaseError('Lost agent lease (denied)')]) {
     expect(await run(AUDIT, { fail: { 0: systemic } })).toMatchObject({ waves: [[0, 1, 2]], failed: [0], saved: [1, 2] });
   }
   expect(await run(AUDIT, { unsaveable: 1 })).toMatchObject({ waves: [[0, 1, 2]], failed: [1], saved: [0, 2] });
@@ -105,8 +109,9 @@ test('a real reviewer refused for its account stops the audit, however the runne
   };
   const throws = (error: Error) => () => { throw error; };
   try {
-    expect(await readersAsked('quota', throws(new RpcError(-32603, '429 rate limit')))).toBe(1);
-    expect(await readersAsked('auth', throws(new RpcError(-32000, 'Sign in again')))).toBe(1);
+    expect(await readersAsked('quota', throws(USED_UP))).toBe(1);
+    expect(await readersAsked('throttled', throws(THROTTLED))).toBe(1);
+    expect(await readersAsked('auth', throws(SIGNED_OUT))).toBe(1);
     expect(await readersAsked('provider', () => '⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted.')).toBe(1);
     expect(await readersAsked('other', throws(new Error('runner broke')))).toBe(2);
   } finally {

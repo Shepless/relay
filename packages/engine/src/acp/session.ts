@@ -95,12 +95,16 @@ const ACP_PROTOCOL_VERSION = 1;
 const READ_ONLY_KINDS = new Set(['read', 'search', 'fetch', 'think']);
 /** The ACP steering extension's request: a message taken into the turn that is running (claude-agent-acp, codex-acp). */
 const STEER_METHOD = '_session/steering';
+/** ACP's Authentication required error. */
+const AUTH_REQUIRED = -32000;
+/** ACP's Quota exceeded error: a used-up plan allowance or spend limit, its message the provider's own sentence. */
+const QUOTA_EXCEEDED = -32003;
 const AUTH_ERROR_PATTERN = /\b(auth(?:entication|orization)?\s+(?:required|failed|expired|invalid)|unauthorized|unauthenticated|invalid[_\s-]api[_\s-]key|token\s+(?:expired|revoked|invalid)|not\s+logged\s+in|login\s+required|401\b)/i;
 const RATE_LIMIT_PATTERN = /\b(429|rate[\s_-]?limit|quota|overloaded)\b/i;
 
 /** Whether `error` indicates expired or rejected authentication rather than a transient rate-limit or generic RPC failure. */
 export function isAcpAuthError(error: unknown): boolean {
-  if (error instanceof RpcError && error.code === -32000) return true;
+  if (error instanceof RpcError && error.code === AUTH_REQUIRED) return true;
   const message = error instanceof Error ? error.message : String(error);
   return AUTH_ERROR_PATTERN.test(message) && !RATE_LIMIT_PATTERN.test(message);
 }
@@ -113,7 +117,8 @@ const refusesAccount = (message: string): boolean => AUTH_ERROR_PATTERN.test(mes
 
 /** Whether the runner refused the account. Any other error is not judged by its words, which may be the model's or a parser's. */
 export const isAccountError = (error: unknown): boolean =>
-  error instanceof AccountError || (error instanceof RpcError && (error.code === -32000 || refusesAccount(error.message)));
+  error instanceof AccountError
+  || (error instanceof RpcError && (error.code === AUTH_REQUIRED || error.code === QUOTA_EXCEEDED || refusesAccount(error.message)));
 
 /** `value` when it is a whole number of at least `least`, else null. */
 const wholeAtLeast = (value: unknown, least: number): number | null =>
