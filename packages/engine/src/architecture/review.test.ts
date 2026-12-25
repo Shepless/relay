@@ -1,7 +1,8 @@
+import type { RpcOutput } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { parseBlueprintResponse, type RepoInventory } from './blueprint';
 import { parseQualityReviewResponse } from './quality-review';
-import { extractJsonObject, parseReviewResponse, sanitizePlainEnglish } from './review';
+import { boundViewSize, extractJsonObject, parseReviewResponse, sanitizePlainEnglish } from './review';
 
 const inventory: RepoInventory = { files: new Set(), dirs: new Set(), manifests: [], entrypoints: [], docs: [], patternFiles: [] };
 const reply = { findings: [{ why: 'a } brace and a \\" quote' }], approaches: [] };
@@ -41,4 +42,35 @@ test.each([
   'Edit src/coupling/AST.ts, not cohesion_score or monolithic.config.js',
 ])('sanitizing keeps identifiers, even ones that look like jargon: %s', (text) => {
   expect(sanitizePlainEnglish(text, 220, 2)).toBe(text);
+});
+
+test('a trimmed view drops whole any journey that lost a role or a flow', () => {
+  type View = RpcOutput<'architecture.get'>;
+  const roles: NonNullable<View['roles']> = Array.from({ length: 8 }, (_, i) => ({
+    id: `r${i}`, tierId: 'core', kind: 'internal', optional: false, name: `Role ${i}`, summary: '', paths: [], owns: [], staysOutOf: [],
+    flowSteps: [], patternIds: [], troubleCount: 0, watchCount: 0, tone: 'calm', statusLabel: 'Clean',
+  }));
+  const flow = (from: number, to: number) => ({ id: `r${from}->r${to}`, fromRoleId: `r${from}`, toRoleId: `r${to}`, label: 'Uses', busy: false });
+  const journey = (id: string, ...steps: NonNullable<View['journeys']>[number]['steps']) => ({ id, title: id, steps });
+  const local = (roleId: string) => ({ roleId, summary: 'Works' });
+  const hop = (from: number, to: number) => ({ roleId: `r${from}`, toRoleId: `r${to}`, flowId: `r${from}->r${to}`, summary: 'Asks' });
+  const kept = journey('kept', hop(0, 1), local('r1'));
+  const finding: View['findings'][number] = {
+    key: 'k', kind: 'fragile', label: 'Fragile', severity: 'watch', subject: 'a.ts', path: 'a.ts', partId: null, why: '', stats: '',
+    linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, note: 'x'.repeat(25_000),
+  };
+  const view: View = {
+    enabled: true, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: true, commitSha: null, reviewCommitId: null, historyUnavailable: false,
+    truncated: false, windowDays: 30, scannedAt: 1, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0, watchCount: 0,
+    cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [],
+    systemSummary: null, review: null, parts: [], links: [], coChangeGroups: [], history: [],
+    findings: Array.from({ length: 10 }, (_, i) => ({ ...finding, key: `k${i}` })),
+    checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
+    roles, flows: [flow(0, 1), flow(1, 2), flow(2, 3), flow(3, 4), flow(4, 0), flow(1, 0)],
+    journeys: [kept, journey('lost-role', local('r0'), local('r7')), journey('lost-flow', hop(1, 0), local('r0'))],
+  };
+  const bounded = boundViewSize(view);
+  expect(bounded.roles).toHaveLength(5);
+  expect(bounded.flows).toHaveLength(5);
+  expect(bounded.journeys).toEqual([kept]);
 });

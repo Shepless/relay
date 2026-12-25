@@ -454,6 +454,28 @@ test('architecture findings take optional area, support and plan fields, and old
   expect(() => input.parse({ area: 'all' })).toThrow(SchemaError);
 });
 
+test('architecture journeys are optional and bounded', () => {
+  const { output } = RPC_CATALOG['architecture.get'];
+  const view = ROUND_TRIPS.find((c) => c.name === 'architecture.get')!.output as RpcOutput<'architecture.get'>;
+  expect(output.parse(view)).not.toHaveProperty('journeys');
+  const local = { roleId: 'web', summary: 'Open the screen' };
+  const hop = { roleId: 'web', toRoleId: 'server', flowId: 'web->server', summary: 'Ask for live views' };
+  const journey = { id: 'open', title: 'Open a project', steps: [hop, local] };
+  expect(output.parse({ ...view, journeys: [journey] }).journeys).toEqual([journey]);
+  const rejected = [
+    [{ ...journey, steps: [local] }],
+    [{ ...journey, steps: Array(7).fill(local) }],
+    [{ ...journey, id: 'x'.repeat(49) }],
+    [{ ...journey, title: 'x'.repeat(49) }],
+    [{ ...journey, steps: [local, { ...local, summary: '' }] }],
+    [{ ...journey, steps: [local, { ...local, summary: 'x'.repeat(121) }] }],
+    [{ ...journey, steps: [local, { ...hop, flowId: 'x'.repeat(99) }] }],
+    [journey, journey],
+    ['a', 'b', 'c', 'd', 'e'].map((id) => ({ ...journey, id })),
+  ];
+  for (const journeys of rejected) expect(output.safeParse({ ...view, journeys }).ok, JSON.stringify(journeys)).toBe(false);
+});
+
 test('findingAreaOf prefers the recorded area and otherwise goes by kind', () => {
   expect(findingAreaOf({ kind: 'fragile', area: 'structure' })).toBe('structure');
   expect(findingAreaOf({ kind: 'poor_approach', area: 'bug' })).toBe('bug');

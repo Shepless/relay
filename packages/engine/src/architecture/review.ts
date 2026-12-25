@@ -87,6 +87,8 @@ export interface ArchitectureReviewData {
     readonly commitSha: string; readonly labels: readonly string[]; readonly startedAt?: number;
     /** Keys of the findings carried over without a verdict, which are not the answered passes' own results. */
     readonly owed?: readonly string[];
+    /** The blob holding the answered passes' saved replies; absent on older checkpoints. */
+    readonly replyHash?: string;
   } | undefined;
   /** How the quality review ran, and how many scanned files the AI opened; absent on older reviews. */
   readonly depth?: ReviewDepth;
@@ -98,6 +100,7 @@ export interface ArchitectureReviewData {
   readonly tiers?: readonly ArchitectureTier[];
   readonly roles?: readonly StoredBlueprintRole[];
   readonly flows?: readonly ArchitectureFlow[];
+  readonly journeys?: RpcOutput<'architecture.get'>['journeys'];
   readonly patterns?: readonly ArchitecturePattern[];
   readonly semanticFindings?: readonly ArchitectureSemanticFinding[];
 }
@@ -442,6 +445,16 @@ function boundLinkedFiles(linkedFiles: readonly string[], changed: ReadonlySet<s
   return [...linkedFiles].sort((a, b) => Number(changed.has(b)) - Number(changed.has(a))).slice(0, 10);
 }
 
+/** Journeys whose every step still has its roles and flow; a broken one is dropped whole, never spliced. */
+function intactJourneys(
+  journeys: NonNullable<ArchView['journeys']>, roleIds: ReadonlySet<string>, flows: readonly ArchitectureFlow[],
+): NonNullable<ArchView['journeys']> {
+  const flowIds = new Set(flows.map((flow) => flow.id));
+  return journeys.filter((journey) => journey.steps.every((step) => roleIds.has(step.roleId)
+    && (step.toRoleId === undefined || roleIds.has(step.toRoleId))
+    && (step.flowId === undefined || flowIds.has(step.flowId))));
+}
+
 function reduceView(view: ArchView, limit: number): ArchView {
   const parts = view.parts.slice(0, limit);
   const roles = (view.roles ?? []).slice(0, limit);
@@ -449,10 +462,11 @@ function reduceView(view: ArchView, limit: number): ArchView {
   const roleIds = new Set(roles.map((role) => role.id));
   const patterns = (view.patterns ?? []).slice(0, limit);
   const findings = view.findings.slice(0, limit);
+  const flows = (view.flows ?? []).filter((flow) => roleIds.has(flow.fromRoleId) && roleIds.has(flow.toRoleId)).slice(0, limit);
   return {
-    ...view, truncated: true, parts, roles,
+    ...view, truncated: true, parts, roles, flows,
+    ...(view.journeys ? { journeys: intactJourneys(view.journeys, roleIds, flows) } : {}),
     links: view.links.filter((link) => partIds.has(link.from) && partIds.has(link.to)).slice(0, limit),
-    flows: (view.flows ?? []).filter((flow) => roleIds.has(flow.fromRoleId) && roleIds.has(flow.toRoleId)).slice(0, limit),
     patterns, findings,
     cycles: view.cycles.slice(0, limit), coChangeGroups: view.coChangeGroups.slice(0, limit),
     outdatedDocs: view.outdatedDocs.slice(0, limit), changedPathsSinceReview: boundChangedPaths(view.changedPathsSinceReview, { findings, patterns }, limit),

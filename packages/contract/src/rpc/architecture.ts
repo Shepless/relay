@@ -191,6 +191,27 @@ const architectureRole = object({
   subModules: optional(array(architectureSubModule)),
 });
 
+/** A string of 1 to `max` characters. */
+const shortText = (max: number) => refine(string(1), (value) => (value.length <= max ? null : `expected at most ${max} characters`));
+
+/** Role and journey IDs are slugs of at most 48 characters; a flow ID may be two role IDs joined by `->`. */
+const slugId = shortText(48);
+
+/** One "How it works" walkthrough; a step's number is its position. A hop names the role and flow it leads to. */
+const architectureJourney = object({
+  id: slugId,
+  title: shortText(48),
+  steps: refine(
+    array(object({ roleId: slugId, toRoleId: optional(slugId), flowId: optional(shortText(98)), summary: shortText(120) })),
+    (steps) => (steps.length >= 2 && steps.length <= 6 ? null : 'expected 2 to 6 steps'),
+  ),
+});
+
+const architectureJourneys = refine(array(architectureJourney), (journeys) => {
+  if (journeys.length > 4) return 'expected at most 4 journeys';
+  return new Set(journeys.map((journey) => journey.id)).size === journeys.length ? null : 'expected unique journey IDs';
+});
+
 const architectureFlow = object({
   id: string(1),
   fromRoleId: string(1),
@@ -316,6 +337,7 @@ const architectureView = object({
   tiers: optional(array(architectureTier)),
   roles: optional(array(architectureRole)),
   flows: optional(array(architectureFlow)),
+  journeys: optional(architectureJourneys),
   patterns: optional(array(architecturePattern)),
   patternSummary: optional(architecturePatternSummary),
   coChangeGroups: array(architectureCoChangeGroup),
