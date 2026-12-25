@@ -744,7 +744,8 @@ export function QueuedBar({ queued, onEdit, onRemove, onRewind, onSteerNow }: Qu
   return (
     <section aria-label="Queued" className="small flex flex-col gap-1 rounded-lg border border-border bg-card p-2">
       <h2 className="relay-overline px-1 text-muted-foreground">Queued · {queued.length}</h2>
-      <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+      {/* The padding holds the buttons' 44px touch areas, which would otherwise make a short queue scroll; the margin cancels it. */}
+      <ul className="scrollbar-none -my-1.5 flex max-h-40 flex-col gap-1 overflow-x-hidden overflow-y-auto py-1.5">
         {queued.map((message) => {
           const draft = editing?.turnId === message.turnId ? editing : null;
           return draft !== null ? (

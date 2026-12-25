@@ -269,6 +269,8 @@ test('Return to composer on a queued message hands its turn back, and a rewound 
   const onRewind = vi.fn();
   const queued = [{ turnId: 7, text: 'Then the docs', attachments: [], at: 0, steer: false }];
   const bar = render(<QueuedBar queued={queued} onEdit={async () => undefined} onRemove={() => {}} onRewind={onRewind} onSteerNow={() => {}} />);
+  // Without these, the touch areas paint stray scrollbars on a short queue.
+  expect(bar.querySelector('ul')!.className.split(' ')).toEqual(expect.arrayContaining(['overflow-x-hidden', 'scrollbar-none']));
   act(() => bar.querySelector<HTMLButtonElement>('button[aria-label="Return to composer"]')!.click());
   expect(onRewind).toHaveBeenCalledWith(7);
   const host = render(<Composer {...BARE} onSend={async () => undefined} />);
