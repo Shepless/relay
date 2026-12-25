@@ -155,7 +155,7 @@ export async function enableAutoMerge(repoDir: string, run: RunCommand, number: 
 }
 
 /** A pull request's place in a sync: still `open`, `merged` into its base, or `closed` unmerged. */
-export interface SyncedPullRequest extends PullRequestRef {
+interface SyncedPullRequest extends PullRequestRef {
   readonly head: string;
   readonly base: string;
   readonly state: 'open' | 'merged' | 'closed';
