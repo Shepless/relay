@@ -53,12 +53,14 @@ function setupStream() {
     };
   };
   const writes: { text: string; streaming: boolean }[] = [];
-  vi.spyOn(records, 'textRun').mockImplementation((_t, _k, _kind, text, streaming) => {
+  const kinds: string[] = [];
+  vi.spyOn(records, 'textRun').mockImplementation((_t, _k, kind, text, streaming) => {
     writes.push({ text, streaming });
+    kinds.push(kind);
   });
   const stream = new TurnStream(records, turnId, clock.now, schedule);
   const chunk = (text: string) => stream.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
-  return { stream, clock, timers, writes, chunk };
+  return { stream, clock, timers, writes, kinds, chunk };
 }
 
 test('trailing flush writes buffered text as streaming after 150ms and flush() performs the final non-streaming write', () => {
@@ -165,4 +167,32 @@ test('default scheduler uses an unrefd 150ms timeout and cancels cleanly on flus
   } finally {
     vi.useRealTimers();
   }
+});
+
+function streamed(...texts: string[]) {
+  const { stream, writes, kinds, chunk } = setupStream();
+  for (const text of texts) chunk(text);
+  stream.flush();
+  return writes.flatMap(({ text, streaming }, i) => (streaming ? [] : [[kinds[i], text]]));
+}
+
+test.each([
+  'NOT_FOUND (code 404): Requested entity was not found.',
+  'UNAVAILABLE (code 503): The service is currently unavailable.',
+  'RESOURCE_EXHAUSTED (code 429): Resource has been exhausted.',
+  'INTERNAL (code 500): Internal error encountered.',
+  'DEADLINE_EXCEEDED (code 504): Deadline expired.',
+])('a provider retry warning is a reasoning note, out of the reply: %s', (detail) => {
+  expect(streamed(`⚠ ${detail}\n`, 'All done.')).toEqual([
+    ['agent_thought_chunk', `Brief provider hiccup — retrying automatically… (${detail})`],
+    ['agent_message_chunk', 'All done.'],
+  ]);
+});
+
+test.each([
+  'The API returned NOT_FOUND (code 404) ⚠ so I fixed the path.',
+  '⚠ Note: a missing page answers with code 404.',
+  '⚠ NOT_FOUND (code 404): is what you saw.\nIt means the model id is wrong.',
+])('reply prose about errors is kept verbatim: %s', (text) => {
+  expect(streamed(text)).toEqual([['agent_message_chunk', text]]);
 });

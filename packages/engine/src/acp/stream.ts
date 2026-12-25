@@ -4,6 +4,7 @@
 // when it ends, is the one that goes to `blobs/` if it is large, so a long reply is one blob, not one per revision.
 // Tool calls are one item each, revised as they progress, and each file a tool call's diff touches is counted once as a file change of the turn,
 // when the call completes: a call announced but then refused, failed or never finished changed nothing.
+// A provider's own retry warning (Antigravity prints one as reply text while it retries) is kept as a reasoning note, out of the reply.
 // The roadmap changes Lead's tools post (`roadmap_change`) are netted per entity into the turn's one `roadmap_changes` item.
 import type { SessionRecords } from './records';
 
@@ -11,6 +12,12 @@ type Update = Readonly<Record<string, unknown>>;
 
 /** The most often a text run still streaming is rewritten: each rewrite stores the whole run so far. */
 const LIVE_EVERY_MS = 150;
+
+/**
+ * A whole chunk that is one `⚠ STATUS (code N): detail` line with a retryable code. Anything more (prose around it, a
+ * second line) is the model's own reply and is kept.
+ */
+const RETRY_WARNING = /^\s*⚠\s*([A-Z][A-Z_]+ \(code (?:404|409|429|500|502|503|504)\)[^\n]*?)\s*$/;
 
 /** A run of like text chunks: its item key, the text so far, when it was last written, and how much was written. */
 interface TextRun {
@@ -117,6 +124,8 @@ export class TurnStream {
   private chunk(kind: string, update: Update): void {
     const content = update.content as { text?: unknown } | undefined;
     const text = typeof content?.text === 'string' ? content.text : '';
+    const warning = kind === 'agent_message_chunk' ? RETRY_WARNING.exec(text) : null;
+    if (warning) return this.retryNote(warning[1]!);
     if (this.buffered?.kind !== kind) {
       this.flush();
       this.buffered = { kind, key: `${kind}:${this.turnId}:${++this.segments}`, text: '', writtenAt: -Infinity, writtenLength: 0 };
@@ -125,6 +134,14 @@ export class TurnStream {
     run.text += text;
     if (this.now() - run.writtenAt >= LIVE_EVERY_MS) this.write(run, true);
     else if (this.cancelTrailing === null && run.text.length > run.writtenLength) this.scheduleTrailing(run);
+  }
+
+  /** A reasoning item of its own, so neither the reply nor the model's thinking runs into it. */
+  private retryNote(detail: string): void {
+    this.flush();
+    const kind = 'agent_thought_chunk';
+    const note = `Brief provider hiccup — retrying automatically… (${detail})`;
+    this.records.textRun(this.turnId, `${kind}:${this.turnId}:${++this.segments}`, kind, note, false);
   }
 
   private scheduleTrailing(run: TextRun): void {
