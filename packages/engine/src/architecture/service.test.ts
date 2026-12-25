@@ -2206,9 +2206,9 @@ test('Lead plans a Deep audit, starts it on one-run models and reads both back, 
   expect(summary).toMatchObject({ summaryTruncated: true, auditableFileCount: 2, review: { deepAudit }, checking: { audit, label: 'Reading web (2 of 2)…' } });
 });
 
-/** Commits enough small files that a Deep audit needs more than `groups` groups of at most 40 files. */
+/** Each top-level part needs its own Reader, so one source file per part exercises the group limits. */
 function addGroups(repoDir: string, groups: number): void {
-  writeFiles(repoDir, Object.fromEntries(Array.from({ length: groups * 40 }, (_, i) => [`packages/bulk/src/f${i}.ts`, `export const v${i} = ${i};\n`])));
+  writeFiles(repoDir, Object.fromEntries(Array.from({ length: groups }, (_, i) => [`bulk${i}/index.ts`, `export const v${i} = ${i};\n`])));
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'bulk');
 }
