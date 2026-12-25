@@ -1,9 +1,12 @@
-// The Deep audit's plan and merge: one bounded quality pass per major part, one across the seams between them, then one
-// reply for the quote verifier.
+// The Deep audit's plan and merge: one bounded quality pass per major part, one across the seams between them, one on
+// structure alone, then one reply for the quote verifier.
+import { findingAreaOf } from '@relay-v3/contract';
 import type { ArchitectureCandidate } from './candidates';
 import { isReviewVersionStale, type KeptResults } from './freshness';
+import { isTestPath } from './polyglot';
 import {
-  MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_FINDINGS, splitAccepted, type QualityReviewReply, type ReviewFocus, type Suppressions,
+  MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_FINDINGS, QUALITY_BUDGETS, splitAccepted, STRUCTURAL_CANDIDATES,
+  type QualityReviewReply, type ReviewFocus, type Suppressions,
 } from './quality-review';
 import { findingFiles, patternFiles, type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding } from './review';
 import type { StoredSnapshot } from './store';
@@ -19,13 +22,16 @@ const MAX_SEAM_GROUPS = 8;
 const MAX_SEAM_GROUP_FILES = 6;
 const MAX_SUMMARY_FINDINGS = 40;
 const MAX_SUMMARY_APPROACHES = 30;
+const STRUCTURE_LABEL = 'Structure & design';
+/** As many files as a focused prompt lists: the nominated ones, filled up with the largest. */
+const MAX_STRUCTURE_FILES = 40;
 
 export interface QualityPass {
   readonly focus: ReviewFocus | undefined;
   readonly candidates: readonly ArchitectureCandidate[];
   readonly priorReview: ArchitectureReviewData | null;
   readonly changedPaths: readonly string[];
-  /** The synthesis pass, which runs only once every part pass has answered. */
+  /** The cross-part synthesis pass, told what the part passes found. */
   readonly seams?: boolean;
 }
 
@@ -71,9 +77,11 @@ const drawsOn = (pattern: ArchitecturePattern, files: ReadonlySet<string>): bool
   [...pattern.files, ...pattern.driftingFiles].some((path) => files.has(path));
 
 /** No more findings than a pass can answer for, followed by the accepted ones it is only told about. */
-function promptFindings(findings: readonly ArchitectureSemanticFinding[], suppressions: Suppressions): ArchitectureSemanticFinding[] {
+function promptFindings(
+  findings: readonly ArchitectureSemanticFinding[], suppressions: Suppressions, slots = MAX_FINDINGS,
+): ArchitectureSemanticFinding[] {
   const { active, accepted } = splitAccepted(findings, suppressions);
-  return [...active.slice(0, MAX_FINDINGS), ...accepted];
+  return [...active.slice(0, slots), ...accepted];
 }
 
 /** The earlier results in `files` that one pass is shown. */
@@ -83,15 +91,17 @@ const askedOf = (review: ArchitectureReviewData, files: ReadonlySet<string>, sup
   patterns: (review.patterns ?? []).filter((pattern) => drawsOn(pattern, files)).slice(0, MAX_APPROACHES),
 });
 
-/** Each pass sees only its own part's candidates, earlier results and changes. A project with no parts gets one pass. */
+/** Each part pass sees only its own candidates, earlier results and changes; a project with no parts gets one. Every
+ *  audit ends on the Structure pass. */
 export function planDeepPasses(
   stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
   changedPaths: readonly string[], suppressions: Suppressions = new Map(),
 ): QualityPass[] {
   const planned = focuses(stored, priorityPaths(candidates, review, changedPaths, suppressions), review);
+  const structure = structurePass(stored, candidates, review, changedPaths, suppressions);
   if (planned.length === 0) {
     const all = new Set(stored.files.map((file) => file.path));
-    return [{ focus: undefined, candidates, priorReview: review && askedOf(review, all, suppressions), changedPaths }];
+    return [{ focus: undefined, candidates, priorReview: review && askedOf(review, all, suppressions), changedPaths }, structure];
   }
   const passes: QualityPass[] = planned.map((focus) => {
     const own = new Set(focus.files);
@@ -102,7 +112,8 @@ export function planDeepPasses(
       priorReview: review && askedOf(review, own, suppressions),
     };
   });
-  return stored.parts.length >= MIN_SEAM_PARTS ? [...passes, seamsPass(stored, candidates, review, changedPaths, suppressions)] : passes;
+  const seams = stored.parts.length >= MIN_SEAM_PARTS ? [seamsPass(stored, candidates, review, changedPaths, suppressions)] : [];
+  return [...passes, ...seams, structure];
 }
 
 /** The parts the listed links name, then the largest; a big monorepo's others are only counted. */
@@ -116,29 +127,63 @@ function partsLine(stored: StoredSnapshot, links: StoredSnapshot['links'], nameO
   return `Parts: ${shown.map((id) => nameOf.get(id)).join('; ')}${more > 0 ? `; and ${more} more` : ''}`;
 }
 
+const namesOfParts = ({ parts }: StoredSnapshot): ReadonlyMap<string, string> =>
+  new Map(parts.map((part) => [part.id, `${part.name} (${part.path})`]));
+
+/** How the parts connect: the parts themselves and the busiest imports between them. */
+function connectionLines(stored: StoredSnapshot): string[] {
+  const nameOf = namesOfParts(stored);
+  const links = [...(stored.links ?? [])].sort((a, b) => b.count - a.count).slice(0, MAX_SEAM_LINKS);
+  return [
+    partsLine(stored, links, nameOf),
+    ...(links.length > 0 ? ['Imports between parts:', ...links.map((link) => `- ${nameOf.get(link.from)} -> ${nameOf.get(link.to)}: ${link.count}`)] : []),
+  ];
+}
+
+/** Judges the design of the whole codebase from the scan's structural clues and its largest files, with no room for bugs. */
+function structurePass(
+  stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
+  changedPaths: readonly string[], suppressions: Suppressions,
+): QualityPass {
+  const clues = candidates.filter((candidate) => STRUCTURAL_CANDIDATES.has(candidate.kind));
+  const scanned = new Set(stored.files.map((file) => file.path));
+  const largest = stored.files.filter((file) => !isTestPath(file.path)).sort((a, b) => b.lines - a.lines).map((file) => file.path);
+  const files = [...new Set([...clues.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]), ...largest])]
+    .filter((path) => scanned.has(path)).slice(0, MAX_STRUCTURE_FILES);
+  const earlier = (review?.semanticFindings ?? []).filter((finding) => findingAreaOf(finding) === 'structure');
+  const brief = [
+    'This is the Structure & design pass of a deep audit, covering the whole codebase. Bugs are audited elsewhere: judge only how the code is organised and what that makes costly to change.',
+    'Read files in parallel batches, 20–30 in all: the possible design problems and largest files first, then whatever uses them.',
+    ...connectionLines(stored),
+  ];
+  return {
+    focus: { mode: 'structure_only', label: STRUCTURE_LABEL, files, brief }, candidates: clues, changedPaths,
+    priorReview: review && {
+      ...review, semanticFindings: promptFindings(earlier, suppressions, QUALITY_BUDGETS.structure.structure), patterns: [],
+    },
+  };
+}
+
 /** Asked about what already spans parts, and told how the parts connect. */
 function seamsPass(
   stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
   changedPaths: readonly string[], suppressions: Suppressions,
 ): QualityPass {
   const partOf = new Map(stored.files.map((file) => [file.path, file.partId]));
-  const nameOf = new Map(stored.parts.map((part) => [part.id, `${part.name} (${part.path})`]));
   const crosses = (paths: readonly string[]): boolean => new Set(paths.flatMap((path) => partOf.get(path) ?? [])).size > 1;
   const crossing = candidates.filter((candidate) => crosses([candidate.path, ...candidate.linkedFiles]));
   const groups = (stored.coChangeGroups ?? []).filter((group) => crosses(group.files)).slice(0, MAX_SEAM_GROUPS);
   const findings = (review?.semanticFindings ?? []).filter((finding) => crosses(findingFiles(finding)));
   const patterns = (review?.patterns ?? []).filter((pattern) => crosses(patternFiles(pattern)));
-  const links = [...(stored.links ?? [])].sort((a, b) => b.count - a.count).slice(0, MAX_SEAM_LINKS);
   const files = [...new Set([
     ...crossing.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]),
     ...groups.flatMap((group) => group.files.slice(0, MAX_SEAM_GROUP_FILES)),
     ...splitAccepted(findings, suppressions).active.flatMap(findingFiles),
   ])].filter((path) => partOf.has(path));
   const brief = [
-    'This is the last pass of a deep audit: each part has been audited on its own. Judge only what crosses parts: one job or rule built in two parts, contracts or types that have drifted apart, competing approaches to one job, and a part bypassing another.',
+    'This is the cross-part pass of a deep audit: each part has been audited on its own. Judge only what crosses parts: one job or rule built in two parts, contracts or types that have drifted apart, competing approaches to one job, and a part bypassing another.',
     'Read files on both sides of a boundary in parallel batches, 20–30 in all.',
-    partsLine(stored, links, nameOf),
-    ...(links.length > 0 ? ['Imports between parts:', ...links.map((link) => `- ${nameOf.get(link.from)} -> ${nameOf.get(link.to)}: ${link.count}`)] : []),
+    ...connectionLines(stored),
     ...(groups.length > 0 ? ['Files in different parts that change together:', ...groups.map((group) => `- ${group.files.slice(0, MAX_SEAM_GROUP_FILES).join(', ')}`)] : []),
   ];
   return {
@@ -234,8 +279,12 @@ export function mergeDeepReplies(replies: readonly QualityReviewReply[]): Qualit
     approaches.set(approach.id, known ? joinPatterns(known, approach) : approach);
   }
   return {
-    // Each reply is already cut to its pass's share of verified findings.
-    findings: interleave(replies.map((reply) => reply.findings)),
+    // Each reply is already cut to its pass's share of verified findings. The Structure pass's come first, so the part
+    // passes cannot take the structure slots from it.
+    findings: [
+      ...replies.filter((reply) => reply.structureOnly).flatMap((reply) => reply.findings),
+      ...interleave(replies.filter((reply) => !reply.structureOnly).map((reply) => reply.findings)),
+    ],
     approaches: [...approaches.values()].slice(0, MAX_DEEP_APPROACHES),
   };
 }

@@ -55,7 +55,8 @@ function git(cwd: string, ...args: string[]): string {
   }).trim();
 }
 
-const NO_QUALITY = JSON.stringify({ findings: [], approaches: [] });
+// `structure` answers the Structure pass of a Deep audit; other passes read `findings`.
+const NO_QUALITY = JSON.stringify({ findings: [], approaches: [], structure: [] });
 const webRoles = [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/src/screens/Home.ts'] }];
 
 function makeFixture() {
@@ -358,10 +359,10 @@ test('merges start at most one deep AI refresh a day, only while the toggle is o
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const refreshed = await service.get();
   expect(refreshed.lastAutoRefreshAt).toBeGreaterThan(1_000);
-  // One audit pass per part, each given only its own part's earlier findings and changes.
+  // One audit pass per part, each given only its own part's earlier findings and changes, then the Structure pass.
   expect(refreshed.review?.depth).toBe('deep');
   const passes = prompts.slice(1);
-  expect(passes).toHaveLength(2);
+  expect(passes).toHaveLength(3);
   const loginPass = passes.find((prompt) => prompt.includes('(packages/server)'))!;
   expect(loginPass).toContain(`path="${LOGIN}"`);
   expect(loginPass).not.toContain(`path="${HOME}"`);
@@ -372,40 +373,40 @@ test('merges start at most one deep AI refresh a day, only while the toggle is o
   clock.now += 60_000;
   await merge({ [LOGIN]: 'export const login = 3;\n' });
   expect((await service.get()).lastAutoRefreshAt).toBe(refreshed.lastAutoRefreshAt);
-  expect(prompts).toHaveLength(3);
+  expect(prompts).toHaveLength(4);
 });
 
 test('between daily audits, a merge touching a flagged finding starts one scoped Fast re-check per 15 minutes', async () => {
-  const audit = JSON.stringify({ approaches: [], findings: [homeClaim] });
+  const audit = JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] });
   const { service, prompts, clock, merge } = await reviewedProject(async () => audit);
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const { lastAutoRefreshAt } = await service.get();
-  expect(prompts).toHaveLength(3);
+  expect(prompts).toHaveLength(4);
 
   await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
-  expect(prompts).toHaveLength(4);
-  expect(prompts[3]).toContain('This is an incremental review');
+  expect(prompts).toHaveLength(5);
+  expect(prompts[4]).toContain('This is an incremental review');
   expect((await service.get()).lastAutoRefreshAt).toBe(lastAutoRefreshAt);
 
   clock.now += 60_000;
   await merge({ [HOME]: 'export const home = () => "ok";\n// again\n' });
   await service.get();
-  expect(prompts).toHaveLength(4);
+  expect(prompts).toHaveLength(5);
 });
 
 test('a Fast update after an audit keeps untouched findings, and keeps a later merge\'s "may be fixed" marks', async () => {
   let release!: (reply: string) => void;
   const held = new Promise<string>((resolve) => { release = resolve; });
-  const audit = JSON.stringify({ approaches: [], findings: [homeClaim] });
+  const audit = JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] });
   const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => (prompt.includes('deep audit') ? audit : held));
   await service.setAutoRefresh(false);
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep' });
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   const fast = service.analyze();
-  await vi.waitFor(() => expect(prompts).toHaveLength(4));
-  expect(prompts[3]).toContain('This is an incremental review');
+  await vi.waitFor(() => expect(prompts).toHaveLength(5));
+  expect(prompts[4]).toContain('This is an incremental review');
   await merge({ [HOME]: 'export const home = 1;\n' });
 
   release(NO_QUALITY);
@@ -431,7 +432,7 @@ test('each depth runs on its own model, and coverage counts the unique scanned f
   expect((await service.analyze()).review).toMatchObject({ depth: 'fast', filesRead: 1 });
   // Nothing changed, but a Fast review is not an audit, so asking for one still runs it.
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep', filesRead: 2 });
-  expect(depths).toEqual(['map:fast', 'quality:fast', 'quality:deep', 'quality:deep']);
+  expect(depths).toEqual(['map:fast', 'quality:fast', 'quality:deep', 'quality:deep', 'quality:deep']);
 });
 
 test('a failed daily refresh is retried once after a short wait, then waits out the day', async () => {
@@ -458,7 +459,7 @@ test('a failed daily refresh is retried once after a short wait, then waits out 
 test('audit results outlive several Fast updates, even when the audit found little', async () => {
   const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => (
     prompt.includes('deep audit') && prompt.includes('(packages/web)')
-      ? JSON.stringify({ approaches: [], findings: [homeClaim] }) : NO_QUALITY
+      ? JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] }) : NO_QUALITY
   ));
   await service.setAutoRefresh(false);
   await service.analyze(undefined, 'deep');
@@ -472,7 +473,7 @@ test('audit results outlive several Fast updates, even when the audit found litt
 
 test('a failed audit pass keeps its own part\'s earlier findings, saves the others, and a retry runs only the failed one', async () => {
   let webFails = true;
-  const serverReply = JSON.stringify({ approaches: [], findings: [{ ...homeClaim, path: LOGIN, quote: 'export const login = (x: number) => (x > 0 ? x : 0);' }] });
+  const serverReply = JSON.stringify({ approaches: [], structure: [], findings: [{ ...homeClaim, path: LOGIN, quote: 'export const login = (x: number) => (x > 0 ? x : 0);' }] });
   const { service, prompts, merge, statuses } = await reviewedProject(
     async (prompt) => {
       if (!prompt.includes('(packages/web)')) return serverReply;
@@ -493,7 +494,8 @@ test('a failed audit pass keeps its own part\'s earlier findings, saves the othe
   webFails = false;
   const asked = prompts.length;
   const complete = await service.analyze(undefined, 'deep');
-  expect(prompts.slice(asked)).toEqual([expect.stringContaining('(packages/web)')]);
+  // The Structure pass waited for every part to answer.
+  expect(prompts.slice(asked)).toEqual([expect.stringContaining('(packages/web)'), expect.stringContaining('Structure & design pass')]);
   expect(complete.checking.error).toBeNull();
   expect(complete.changedFilesSinceReview).toBe(0);
   expect(complete.review).toMatchObject({ filesRead: 2 });
@@ -506,7 +508,7 @@ test('a resumed audit joins approaches with those the finished pass saved, and k
   const approach = (id: string, status: string, files: string[]) => ({ id, title: id, status, files });
   const { service } = await reviewedProject(async (prompt) => {
     if (!prompt.includes('(packages/web)')) {
-      return JSON.stringify({ findings: [], approaches: [approach('data-access', 'rethink', [LOGIN]), approach('shared', 'good', [LOGIN, HOME])] });
+      return JSON.stringify({ structure: [], findings: [], approaches: [approach('data-access', 'rethink', [LOGIN]), approach('shared', 'good', [LOGIN, HOME])] });
     }
     if (webReply === null) throw new Error('Architecture review timed out');
     return webReply;
@@ -514,7 +516,7 @@ test('a resumed audit joins approaches with those the finished pass saved, and k
   await service.setAutoRefresh(false);
   expect((await service.analyze(undefined, 'deep')).checking.error).toContain('1 of 2 audit passes failed');
 
-  webReply = JSON.stringify({ findings: [], approaches: [approach('data-access', 'good', [HOME])] });
+  webReply = JSON.stringify({ structure: [], findings: [], approaches: [approach('data-access', 'good', [HOME])] });
   const { checking, patterns } = await service.analyze(undefined, 'deep');
   expect(checking.error).toBeNull();
   expect(patterns).toHaveLength(2);
@@ -536,7 +538,7 @@ test('a merge after a partly failed audit makes the next one ask every part agai
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   const asked = prompts.length;
   expect((await service.analyze(undefined, 'deep')).checking.error).toBeNull();
-  expect(prompts.slice(asked).map((prompt) => prompt.includes('(packages/web)')).sort()).toEqual([false, true]);
+  expect(prompts.slice(asked).map((prompt) => prompt.includes('(packages/web)')).sort()).toEqual([false, true, true]);
 });
 
 test('a Deep audit asked for during a Fast review is refused, not answered with the Fast result', async () => {
@@ -1361,7 +1363,12 @@ test('with three parts an audit ends on a seams pass, retried alone when it fail
   writeFiles(repoDir, { [CORE]: 'export const core = 1;\n' });
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'core');
-  const isSeams = (prompt: string): boolean => prompt.includes('Cross-part seams') || prompt.includes('last pass of a deep audit');
+  const isSeams = (prompt: string): boolean => prompt.includes('cross-part pass of a deep audit');
+  const isStructure = (prompt: string): boolean => prompt.includes('Structure & design pass');
+  const design = {
+    ...homeClaim, kind: 'built_twice', path: LOGIN, quote: 'export const login = (x: number) => (x > 0 ? x : 0);',
+    support: [{ path: HOME, quote: homeClaim.quote, quoteLine: 1 }], refactor: { preserve: 'Output.', firstStep: 'Share it.', check: 'Compare.' },
+  };
   let seamsFails = true;
   let fastReads: string[] | null = null;
   const asked: string[] = [];
@@ -1369,12 +1376,16 @@ test('with three parts an audit ends on a seams pass, retried alone when it fail
     conn, repoDir,
     analyzeRunner: async ({ pass, prompt }) => {
       if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
+      if (isStructure(prompt)) {
+        asked.push('structure');
+        return { model: null, text: JSON.stringify({ structure: [design] }) };
+      }
       asked.push(isSeams(prompt) ? 'seams' : 'part');
       if (isSeams(prompt) && seamsFails) throw new Error('Architecture review timed out');
       const reads = prompt.includes('(packages/web)') ? [HOME] : prompt.includes('(packages/server)') ? [LOGIN] : [CORE];
       if (isSeams(prompt)) return { model: null, text: NO_QUALITY, reads: [HOME, LOGIN] };
       const findings = prompt.includes('(packages/web)') ? [{ ...homeClaim, kind: 'built_twice', linkedFiles: [LOGIN] }] : [];
-      return { model: null, text: JSON.stringify({ findings, approaches: [] }), reads: fastReads ?? reads };
+      return { model: null, text: JSON.stringify({ findings, approaches: [], structure: [] }), reads: fastReads ?? reads };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -1387,8 +1398,11 @@ test('with three parts an audit ends on a seams pass, retried alone when it fail
   seamsFails = false;
   asked.length = 0;
   const complete = await service.analyze(undefined, 'deep');
-  expect(asked).toEqual(['seams']);
+  expect(asked).toEqual(['seams', 'structure']);
   expect(complete.checking.error).toBeNull();
+  // A design issue is listed under its stable ID and never lowers health.
+  expect(complete.findings).toContainEqual(expect.objectContaining({ path: LOGIN, area: 'structure', key: expect.stringMatching(/^structure:v1:/) }));
+  expect(complete.healthPct).toBe(100);
   // The seams pass did not repeat the web pass's finding, and re-read files that pass had already opened.
   expect(complete.findings).toContainEqual(expect.objectContaining({ kind: 'built_twice', path: HOME, linkedFiles: [LOGIN] }));
   expect(complete.review).toMatchObject({ filesRead: 3, filesAudited: 3 });
@@ -1447,9 +1461,10 @@ test('a Deep audit splits 5-95% across its passes and keeps the pass label while
 
   await service.analyze(undefined, 'deep');
   expect(seen).toEqual([
-    ['Pass 1/3 · System map', 5], ['Pass 1/3 · System map — a.ts', 32],
-    [expect.stringMatching(/^Pass 2\/3 · [^—]+$/), 35], [expect.stringMatching(/^Pass 2\/3 · .+ — a\.ts$/), 62],
-    [expect.stringMatching(/^Pass 3\/3 · [^—]+$/), 65], [expect.stringMatching(/^Pass 3\/3 · .+ — a\.ts$/), 92],
+    ['Pass 1/4 · System map', 5], ['Pass 1/4 · System map — a.ts', 26],
+    [expect.stringMatching(/^Pass 2\/4 · [^—]+$/), 28], [expect.stringMatching(/^Pass 2\/4 · .+ — a\.ts$/), 48],
+    [expect.stringMatching(/^Pass 3\/4 · [^—]+$/), 50], [expect.stringMatching(/^Pass 3\/4 · .+ — a\.ts$/), 71],
+    ['Pass 4/4 · Structure & design', 73], ['Pass 4/4 · Structure & design — a.ts', 93],
   ]);
 });
 

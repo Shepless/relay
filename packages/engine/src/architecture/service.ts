@@ -319,6 +319,9 @@ function passSlot(index: number, total: number, depth: ReviewDepth, part: string
 const passPct = ({ start, end }: PassSlot, calls: number): number =>
   start + Math.floor(((end - 1 - start) * calls) / (calls + HALFWAY_CALLS));
 
+/** The seams and Structure passes, which run only once every pass before them has answered. */
+const needsEveryEarlierPass = ({ seams, focus }: QualityPass): boolean => seams === true || focus?.mode === 'structure_only';
+
 const incompleteNote = (failed: number, ran: number, cause: unknown): string | null => (failed === 0 ? null
   : `${failed} of ${ran} audit passes failed, so their earlier results were kept: ${cause instanceof Error ? cause.message : String(cause)}`);
 
@@ -786,8 +789,9 @@ export class ArchitectureService {
     return parsed;
   }
 
-  /** One pass's failure costs only its own part; the run fails when no pass succeeds or it is cancelled. The seams pass
-   *  is left for a retry when a part pass failed, as it would judge an incomplete picture. */
+  /** One pass's failure costs only its own part; the run fails when no pass succeeds or it is cancelled. The seams and
+   *  Structure passes are left for a retry when an earlier pass failed: seams would judge an incomplete picture, and a
+   *  resumed audit keeps what a finished part pass saved only if nothing after it answered first. */
   private async runQualityPasses(
     params: AnalyzePassParams, passes: readonly QualityPass[], scoped: boolean, resumed: boolean, mapPasses: number,
   ) {
@@ -798,7 +802,7 @@ export class ArchitectureService {
     let model: string | null = null;
     let cause: unknown = null;
     for (const [index, planned] of passes.entries()) {
-      if (planned.seams && failed.length > 0) continue;
+      if (failed.length > 0 && needsEveryEarlierPass(planned)) continue;
       const pass = planned.seams ? withPartResults(planned, [...saved, ...replies]) : planned;
       ran.push(planned);
       const { focus } = pass;
@@ -806,7 +810,7 @@ export class ArchitectureService {
       try {
         const answer = await this.askQuality(params, pass, scoped, slot);
         // Before the seams pass is told about it, and before it is merged with the others.
-        replies.push(await trimToVerified(params.cwd, answer.reply, passBudget(scoped, planned.seams === true)));
+        replies.push(await trimToVerified(params.cwd, answer.reply, passBudget(scoped, planned.seams === true, planned.focus?.mode)));
         model = answer.model;
       } catch (error) {
         params.signal.throwIfAborted();
@@ -825,8 +829,9 @@ export class ArchitectureService {
       inventory, changedPaths: pass.changedPaths, scoped, candidates: pass.candidates, priorReview: pass.priorReview,
       ...(pass.focus ? { focus: pass.focus } : {}), suppressions: params.suppressions,
     });
-    const response = await this.runPass(params, 'quality', prompt, 'Checking code quality…', slot, (text) => parseQualityReviewResponse(text, inventory) !== null);
-    const reply = parseQualityReviewResponse(response.text, inventory, qualityLimits(scoped).approaches);
+    const parse = (text: string) => parseQualityReviewResponse(text, inventory, qualityLimits(scoped).approaches, pass.focus?.mode);
+    const response = await this.runPass(params, 'quality', prompt, 'Checking code quality…', slot, (text) => parse(text) !== null);
+    const reply = parse(response.text);
     if (!reply) throw new Error('Quality review returned invalid JSON.');
     return { reply, model: response.model };
   }
@@ -840,9 +845,13 @@ export class ArchitectureService {
   private async runQualityPass(params: AnalyzePassParams, { scope, pending, done }: ReturnType<ArchitectureService['planQuality']>, mapPasses: number) {
     const { stored, priorReview, signal, depth, cwd } = params;
     const { replies, model, ran, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null, done.length > 0, mapPasses);
+    // Read again: the owner may have kept a finding as-is while the AI worked, which pins its ID.
+    const choices = new Map([...params.suppressions, ...readSuppressions(this.options.conn)]);
+    const finish = (reply: QualityReviewReply, budget: Parameters<typeof finishQualityReview>[3]) =>
+      finishQualityReview(cwd, reply, priorReview?.semanticFindings, budget, choices);
     const quality = depth === 'deep'
-      ? await finishQualityReview(cwd, mergeDeepReplies(replies), priorReview?.semanticFindings, QUALITY_BUDGETS.deep)
-      : await finishQualityReview(cwd, replies[0]!, priorReview?.semanticFindings, passBudget(scope !== null, false));
+      ? await finish(mergeDeepReplies(replies), QUALITY_BUDGETS.deep)
+      : await finish(replies[0]!, passBudget(scope !== null, false));
     signal.throwIfAborted();
     // Accepted findings are carried over below, so here they neither fill the ceiling nor get dropped for not being repeated.
     const open = priorReview && {

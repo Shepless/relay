@@ -44,6 +44,11 @@ const TEST_DIR = /(?:^|\/)(?:__tests__|__mocks__|tests?|specs?|testdata)\//i;
 const DOTNET_TEST_DIR = /[^/]\.(?:Unit|Integration)?Tests?\//;
 const TEST_NAME = /^test_(?=.*\.py$)|(?:\.(?:test|spec)|_test|_spec|(?<=[a-z0-9])(?:Tests?|Spec|Suite))(?=\.[^.]+$)/;
 const stemOf = (name: string): string => name.slice(0, name.length - extname(name).length);
+/** A test or test fixture, by its folder or its name. */
+export const isTestPath = (path: string): boolean => {
+  const testNamed = TEST_NAME.test(path.slice(path.lastIndexOf('/') + 1));
+  return testNamed || TEST_DIR.test(path);
+};
 const dirOf = (path: string): string => path.slice(0, path.lastIndexOf('/') + 1);
 
 /** Whether a product file has a test named after it, beside it or in a test folder. */

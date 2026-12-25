@@ -63,12 +63,15 @@ export interface QualityBudget { readonly bug: number; readonly structure: numbe
 export const QUALITY_BUDGETS = {
   part: { bug: 5, structure: 3 },
   seams: { bug: 2, structure: 6 },
+  structure: { bug: 0, structure: 6 },
   scoped: { bug: 15, structure: 9 },
   deep: { bug: 48, structure: 16 },
 } as const satisfies Readonly<Record<string, QualityBudget>>;
 /** The share of a pass that is not the Deep aggregate. */
-export const passBudget = (scoped: boolean, seams: boolean): QualityBudget =>
-  (scoped ? QUALITY_BUDGETS.scoped : QUALITY_BUDGETS[seams ? 'seams' : 'part']);
+export function passBudget(scoped: boolean, seams: boolean, mode: ReviewMode = 'default'): QualityBudget {
+  if (scoped) return QUALITY_BUDGETS.scoped;
+  return QUALITY_BUDGETS[mode === 'structure_only' ? 'structure' : seams ? 'seams' : 'part'];
+}
 const MAX_SITE_FILES = 2;
 const MAX_REFACTOR_CHARS = 160;
 const MAX_FOCUS_FILES = 40;
@@ -102,6 +105,8 @@ interface ClaimedFinding extends Evidence {
 export interface QualityReviewReply {
   readonly findings: readonly ClaimedFinding[];
   readonly approaches: readonly ArchitecturePattern[];
+  /** The dedicated Structure pass's answer, whose findings take the Deep merge's structure slots first. */
+  readonly structureOnly?: boolean;
 }
 
 function changedPathsLine(paths: readonly string[], limit: number): string {
@@ -115,8 +120,12 @@ const patternReadingLines = ({ patternFiles }: RepoInventory, scoped = false): s
     ? [] : ['', `Likely abstraction layers, listed to help you find design patterns (read the promising ones): ${patternFiles.join(', ')}`]
 );
 
-/** One part's own pass in a deep audit. */
+/** `structure_only` asks for design problems alone, so bugs can never take their place. */
+export type ReviewMode = 'default' | 'structure_only';
+
+/** One pass of a deep audit. */
 export interface ReviewFocus {
+  readonly mode?: ReviewMode;
   readonly label: string;
   /** In the order they should be read. */
   readonly files: readonly string[];
@@ -128,7 +137,10 @@ function focusLines(focus: ReviewFocus | undefined): string[] {
   if (!focus) return ['Your time is limited. Read files in parallel batches, not one at a time. Focus on the 15–20 highest-signal files rather than opening every candidate. Return the JSON as soon as your findings are verified against the code.'];
   const omitted = focus.files.length - MAX_FOCUS_FILES;
   const listed = `${focus.files.slice(0, MAX_FOCUS_FILES).join(', ')}${omitted > 0 ? ` (and ${omitted} more)` : ''}`;
-  if (focus.brief) return [...focus.brief, ...(listed ? [`Files that touch more than one part: ${listed}`] : [])];
+  if (focus.brief) {
+    const lead = focus.mode === 'structure_only' ? 'Files to read first, in this order' : 'Files that touch more than one part';
+    return [...focus.brief, ...(listed ? [`${lead}: ${listed}`] : [])];
+  }
   return [
     `This is one pass of a deep audit, covering only this part: ${focus.label}. Judge its code; open files outside it only to confirm a problem that crosses parts.`,
     `Read files in parallel batches, not one at a time, and open 20–30 of this part's files, starting from the top of this list: ${listed}`,
@@ -145,7 +157,7 @@ const SYSTEMIC_CHECKLIST: readonly string[] = [
   '- over_complicated: unused code, or a wrapper or abstraction layer that only passes calls through (check for dynamic loading before calling a file unused)',
 ];
 
-const STRUCTURAL_CANDIDATES: ReadonlySet<ArchitectureCandidate['kind']> = new Set(['large_mixed_file', 'repeated_decision', 'boundary_reach']);
+export const STRUCTURAL_CANDIDATES: ReadonlySet<ArchitectureCandidate['kind']> = new Set(['large_mixed_file', 'repeated_decision', 'boundary_reach']);
 
 const candidateLine = (c: ArchitectureCandidate): string =>
   `- ${c.kind} ${c.path}: ${c.detail}${c.linkedFiles.length > 0 ? ` (see also ${c.linkedFiles.join(', ')})` : ''}`;
@@ -160,6 +172,22 @@ function candidateLines(candidates: readonly ArchitectureCandidate[]): string[] 
   ];
 }
 
+/** What a structure finding has to show, in any pass. */
+const STRUCTURE_RULES: readonly string[] = [
+  'structure: a concrete, costly change this code forces, for example one rule that must be edited in several places, or one file doing unrelated jobs.',
+  "- Show at least 2 places: the finding's own quote plus 1-2 entries in support. They must be in different files, except mixed_responsibilities, which may show two separate regions of one file.",
+  '- refactor is required: preserve (what must keep working), firstStep (the smallest first move) and check (one test or behaviour that proves it).',
+  '- Prefer deleting, reusing, a function or a typed table. Reject a declarative lookup table, a switch over two cases, an interface with one implementation, and any split that is intentional.',
+  '- Never report a "missing Factory", "missing Strategy" or any other missing design pattern as a problem. A pattern may be named only inside simplerAlternative, when the code clearly calls for it.',
+];
+
+const STRUCTURE_EXAMPLE = '{"kind":"built_twice","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"support":[{"path":"path","symbol":"name","quote":"exact code","quoteLine":1}],"refactor":{"preserve":"1 sentence","firstStep":"1 sentence","check":"1 sentence"},"why":"what changes together, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}';
+
+const QUOTE_RULES: readonly string[] = [
+  `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
+  'Each support quote follows the same rules as quote. costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
+];
+
 /** What each of the two issue lists asks for. */
 const bugAndStructureLines = (): string[] => [
   'Report problems in two separate lists. Either or both may be empty.',
@@ -167,11 +195,18 @@ const bugAndStructureLines = (): string[] => [
   'bugs: a specific trigger, what then fails, and what the owner sees. Read the guard or caller that might disprove it.',
   ...SYSTEMIC_CHECKLIST,
   '',
-  'structure: a concrete, costly change this code forces, for example one rule that must be edited in several places, or one file doing unrelated jobs.',
-  "- Show at least 2 places: the finding's own quote plus 1-2 entries in support. They must be in different files, except mixed_responsibilities, which may show two separate regions of one file.",
-  '- refactor is required: preserve (what must keep working), firstStep (the smallest first move) and check (one test or behaviour that proves it).',
-  '- Prefer deleting, reusing, a function or a typed table. Reject a declarative lookup table, a switch over two cases, an interface with one implementation, and any split that is intentional.',
-  '- Never report a "missing Factory", "missing Strategy" or any other missing design pattern as a problem. A pattern may be named only inside simplerAlternative, when the code clearly calls for it.',
+  ...STRUCTURE_RULES,
+];
+
+/** The opening every pass shares: its role and the context it may read. */
+const openingLines = ({ docs }: RepoInventory): string[] => [
+  'You are reviewing the quality of this codebase for its owner. Work in strict read-only mode: NEVER edit, create, or delete files.',
+  ...(docs.length > 0 ? [`Living Docs (context only, never cite them): ${docs.join(', ')}`] : []),
+];
+
+const earlierLines = (priorFindings: readonly string[], acceptedFindings: readonly string[]): string[] => [
+  ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again in its list, with the same kind, path and quote (and support), only if it still holds:', ...priorFindings] : []),
+  ...(acceptedFindings.length > 0 ? ['', 'Accepted by the owner (Keep as-is — do not re-report):', ...acceptedFindings] : []),
 ];
 
 /** Earlier findings to judge again, and apart from them the accepted ones with the owner's notes. */
@@ -190,7 +225,7 @@ function findingLists(
   return { priorFindings: active.slice(0, limit).map(listing), acceptedFindings: accepted.slice(0, MAX_ACCEPTED).map(noted) };
 }
 
-export function buildQualityReviewPrompt(input: {
+interface PromptInput {
   readonly inventory: RepoInventory; readonly candidates: readonly ArchitectureCandidate[];
   /** Scanned source files only, so docs and lockfiles never crowd code out of the list. */
   readonly changedPaths: readonly string[]; readonly priorReview?: ArchitectureReviewData | null;
@@ -198,15 +233,45 @@ export function buildQualityReviewPrompt(input: {
   readonly scoped?: boolean;
   readonly focus?: ReviewFocus;
   readonly suppressions?: Suppressions;
-}): string {
+}
+
+/** The dedicated Structure pass: one list, no bugs and no approach catalog. */
+function buildStructurePrompt(input: PromptInput): string {
+  const slots = QUALITY_BUDGETS.structure.structure;
+  const { priorFindings, acceptedFindings } = findingLists(input.priorReview, input.suppressions, slots);
+  return [
+    ...openingLines(input.inventory),
+    '',
+    ...candidateLines(input.candidates),
+    ...patternReadingLines(input.inventory),
+    '',
+    ...focusLines(input.focus),
+    ...(input.changedPaths.length > 0 ? ['', changedPathsLine(input.changedPaths, MAX_CHANGED_PATHS.full)] : []),
+    ...earlierLines(priorFindings, acceptedFindings),
+    '',
+    'Look explicitly for these, and use no other kind:',
+    ...Object.entries(CATEGORIES).filter(([kind]) => kind !== 'fragile').map(([kind, c]) => `- ${kind}: ${c.meaning}`),
+    '',
+    'Report design problems only, in one list. Do not report bugs.',
+    ...STRUCTURE_RULES,
+    '',
+    `Report 0-${slots} findings, with no minimum: an empty list is a good answer when nothing qualifies.`,
+    ...QUOTE_RULES,
+    '',
+    'Write every sentence in plain English for a product owner. Return ONLY one JSON object (no prose, no Markdown):',
+    `{"structure":[${STRUCTURE_EXAMPLE}]}`,
+  ].join('\n');
+}
+
+export function buildQualityReviewPrompt(input: PromptInput): string {
+  if (input.focus?.mode === 'structure_only') return buildStructurePrompt(input);
   const limits = qualityLimits(input.scoped);
   const { priorFindings, acceptedFindings } = findingLists(input.priorReview, input.suppressions, limits.findings);
   const budget = passBudget(input.scoped === true, input.focus?.brief !== undefined);
   const priorApproaches = (input.priorReview?.patterns ?? []).slice(0, limits.approaches)
     .map((p) => `- id="${p.id}" title="${p.title}" status="${p.status}"`);
   return [
-    'You are reviewing the quality of this codebase for its owner. Work in strict read-only mode: NEVER edit, create, or delete files.',
-    ...(input.inventory.docs.length > 0 ? [`Living Docs (context only, never cite them): ${input.inventory.docs.join(', ')}`] : []),
+    ...openingLines(input.inventory),
     ...(input.scoped ? ['This is an incremental review: report only problems in the changed files listed below or in the items listed here.'] : []),
     '',
     ...candidateLines(input.candidates),
@@ -214,8 +279,7 @@ export function buildQualityReviewPrompt(input: {
     '',
     ...focusLines(input.focus),
     ...(input.changedPaths.length > 0 ? ['', changedPathsLine(input.changedPaths, MAX_CHANGED_PATHS[input.scoped ? 'scoped' : 'full'])] : []),
-    ...(priorFindings.length > 0 ? ['', 'Earlier findings. Check each against the current code; report it again in its list, with the same kind, path and quote (and support), only if it still holds:', ...priorFindings] : []),
-    ...(acceptedFindings.length > 0 ? ['', 'Accepted by the owner (Keep as-is — do not re-report):', ...acceptedFindings] : []),
+    ...earlierLines(priorFindings, acceptedFindings),
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
     '',
     'Look explicitly for these, and use no other kind:',
@@ -229,8 +293,7 @@ export function buildQualityReviewPrompt(input: {
     'severity: reserve "trouble" for high-impact defects: security or auth bypasses, data loss or corruption, backups or rollbacks that fail silently, broken core workflows, and severe leaks or deadlocks.',
     'Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts, repeated work, and minor UX or heuristic drift. When unsure, use "watch".',
     '"trouble" is rare: expect 0-3 in this reply. Structural and duplication problems (built_twice, over_complicated, poor_approach, competing_approaches, wrong_place, mixed_responsibilities, boundary_leak) are "watch" unless they already cause one of those high-impact defects, and then they belong in bugs.',
-    `quote: 1-8 whole lines, at most ${MAX_QUOTE_CHARS} characters, copied character for character from the file at "path". quoteLine: the line number where the quote starts. A finding whose quote is longer, or not in that file, is thrown away.`,
-    'Each support quote follows the same rules as quote. costToOwner: what it costs the owner. simplerAlternative: a simpler way that fits this codebase. Both are required. symbol: the function or type concerned, if any.',
+    ...QUOTE_RULES,
     '',
     `Also catalog 0-${limits.approaches} software design patterns the code really implements (again, no minimum), then judge whether each idea is sound before whether it is followed.`,
     'Look for concrete patterns, for example:',
@@ -245,7 +308,7 @@ export function buildQualityReviewPrompt(input: {
     'interfaceFiles: the files that define the contract or entry point. implementations: the files that implement or plug into that contract. usedBy: up to 8 short names of the modules that rely on it. driftNote: 1 sentence on what the drifting places do instead (leave empty when good).',
     '',
     'Write every sentence in plain English for a product owner; pattern names stay exact. Return ONLY one JSON object (no prose, no Markdown):',
-    '{"bugs":[{"kind":"fragile","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"structure":[{"kind":"built_twice","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"support":[{"path":"path","symbol":"name","quote":"exact code","quoteLine":1}],"refactor":{"preserve":"1 sentence","firstStep":"1 sentence","check":"1 sentence"},"why":"what changes together, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"approaches":[{"id":"short-id","category":"Repository","patternKind":"Repository","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"],"interfaceFiles":["path"],"implementations":["path"],"usedBy":["name"],"driftNote":"1 sentence"}]}',
+    '{"bugs":[{"kind":"fragile","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"structure":[' + STRUCTURE_EXAMPLE + '],"approaches":[{"id":"short-id","category":"Repository","patternKind":"Repository","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"],"interfaceFiles":["path"],"implementations":["path"],"usedBy":["name"],"driftNote":"1 sentence"}]}',
   ].join('\n');
 }
 
@@ -390,10 +453,20 @@ function parseApproach(item: unknown, inventory: RepoInventory): ArchitecturePat
   };
 }
 
+const isStructureReply = (json: ReplyJson): boolean => Array.isArray(json.structure);
+
+function parseStructureReply(raw: string, inventory: RepoInventory): QualityReviewReply | null {
+  const json = extractJsonObject(raw, isStructureReply);
+  if (!json || !Array.isArray(json.structure)) return null;
+  const claims = json.structure.map((item) => parseStructureClaim(item, inventory));
+  return { findings: claims.filter((claim): claim is ClaimedFinding => claim !== null), approaches: [], structureOnly: true };
+}
+
 /** Null unless the reply is a JSON object carrying its lists; bad entries inside them are dropped one by one. */
 export function parseQualityReviewResponse(
-  raw: string, inventory: RepoInventory, maxApproaches = MAX_APPROACHES,
+  raw: string, inventory: RepoInventory, maxApproaches = MAX_APPROACHES, mode: ReviewMode = 'default',
 ): QualityReviewReply | null {
+  if (mode === 'structure_only') return parseStructureReply(raw, inventory);
   const json = extractJsonObject(raw, isQualityReply);
   if (!json || !Array.isArray(json.approaches)) return null;
   const approaches = new Map<string, ArchitecturePattern>();
@@ -510,10 +583,16 @@ function quotesSameCode(claim: VerifiedClaim, earlierQuote: string): boolean {
   return occurrencesOf(claim.content, shorter.split('\n')).length === 1;
 }
 
-/** An earlier finding about the same code keeps its ID, even when this review quoted more or less of it. */
-function priorKey(claim: VerifiedClaim, prior: readonly ArchitectureSemanticFinding[], taken: ReadonlySet<string>): string | null {
-  // A finding stored with every place proven is matched by those places alone.
-  const match = prior.find((p) => p.support === undefined && p.kind === claim.kind && p.path === claim.path && (p.symbol ?? '') === claim.symbol
+/**
+ * An earlier finding about the same code keeps its ID, even when this review quoted more or less of it. A claim proven
+ * in every place has an ID of its own, so it takes an earlier one only where the owner's "Keep as-is" hangs on it.
+ */
+function priorKey(
+  claim: VerifiedClaim, prior: readonly ArchitectureSemanticFinding[], taken: ReadonlySet<string>, suppressions: Suppressions,
+): string | null {
+  // Otherwise, a finding stored with every place proven is matched by those places alone.
+  const eligible = claim.structureKey === undefined ? prior.filter((p) => p.support === undefined) : splitAccepted(prior, suppressions).accepted;
+  const match = eligible.find((p) => p.kind === claim.kind && p.path === claim.path && (p.symbol ?? '') === claim.symbol
     && p.quote !== undefined && !taken.has(p.key) && quotesSameCode(claim, p.quote));
   return match?.key ?? null;
 }
@@ -521,11 +600,11 @@ function priorKey(claim: VerifiedClaim, prior: readonly ArchitectureSemanticFind
 /** Verifies, merges and identifies the claimed findings, most severe first. */
 export async function finishQualityReview(
   repoDir: string, reply: QualityReviewReply, priorFindings: readonly ArchitectureSemanticFinding[] = [],
-  budget: QualityBudget = QUALITY_BUDGETS.part,
+  budget: QualityBudget = QUALITY_BUDGETS.part, suppressions: Suppressions = new Map(),
 ): Promise<{ semanticFindings: ArchitectureSemanticFinding[]; patterns: readonly ArchitecturePattern[] }> {
   const taken = new Set<string>();
   const semanticFindings = (await verifiedWithin(repoDir, reply.findings, budget)).map((claim) => {
-    const key = priorKey(claim, priorFindings, taken) ?? claim.structureKey ?? findingKey(claim, taken);
+    const key = priorKey(claim, priorFindings, taken, suppressions) ?? claim.structureKey ?? findingKey(claim, taken);
     taken.add(key);
     const { kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles, area, support, refactor } = claim;
     return {

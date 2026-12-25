@@ -172,9 +172,9 @@ test('a deep audit plans a bounded set of part passes, biggest first', () => {
   const files = parts.map((part, i) => ({ partId: part.id, path: `${part.id}/a.ts`, lines: i + 1 }));
   const passes = planDeepPasses({ parts, files } as never, [], null, ['p0/a.ts']);
   expect(passes.map((pass) => pass.focus?.label)).toEqual([
-    ...[9, 8, 7, 6, 5, 4, 3].map((i) => `Part ${i} (p${i})`), 'the remaining smaller parts', 'Cross-part seams & shared contracts',
+    ...[9, 8, 7, 6, 5, 4, 3].map((i) => `Part ${i} (p${i})`), 'the remaining smaller parts', 'Cross-part seams & shared contracts', 'Structure & design',
   ]);
-  expect(passes.at(-2)).toMatchObject({ changedPaths: ['p0/a.ts'], focus: { files: ['p0/a.ts', 'p2/a.ts', 'p1/a.ts'] } });
+  expect(passes.at(-3)).toMatchObject({ changedPaths: ['p0/a.ts'], focus: { files: ['p0/a.ts', 'p2/a.ts', 'p1/a.ts'] } });
 });
 
 test('deep replies merge into one: repeats join, and the ceiling is higher than one pass', async () => {
@@ -262,7 +262,7 @@ test('the seams pass is told how parts connect and what the part passes found', 
   } as never;
   const nominated = (linked: string[]) => ({ kind: 'duplicate_logic' as const, path: 'a/x.ts', partId: 'a', detail: 'copy', linkedFiles: linked });
   const passes = planDeepPasses(stored, [nominated(['c/x.ts']), nominated([])], null, []);
-  const seams = passes.at(-1)!;
+  const seams = passes.at(-2)!;
   expect(seams.candidates).toEqual([nominated(['c/x.ts'])]);
   const told = withPartResults(seams, [{ findings: [{ kind: 'fragile', path: 'a/x.ts', why: 'Breaks.' }], approaches: [] }]);
   const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: told.candidates, changedPaths: [], focus: told.focus! });
@@ -280,7 +280,7 @@ test('the seams pass is told how parts connect and what the part passes found', 
 test('the seams pass names a bounded number of parts, those its links mention first', () => {
   const parts = Array.from({ length: 100 }, (_, i) => ({ id: `p${i}`, name: `Part ${i}`, path: `p${i}` }));
   const files = parts.map((part, i) => ({ partId: part.id, path: `${part.id}/a.ts`, lines: 100 - i }));
-  const seams = planDeepPasses({ parts, files, links: [{ from: 'p99', to: 'p0', count: 1, busy: false }] } as never, [], null, []).at(-1)!;
+  const seams = planDeepPasses({ parts, files, links: [{ from: 'p99', to: 'p0', count: 1, busy: false }] } as never, [], null, []).at(-2)!;
   const line = seams.focus!.brief!.find((text) => text.startsWith('Parts: '))!;
   expect(line).toMatch(/^Parts: Part 0 \(p0\); Part 99 \(p99\); Part 1 \(p1\); .*; and 60 more$/);
 });
@@ -380,8 +380,53 @@ test('a structure claim needs every site and a plan, is never "trouble", and no 
     design({ support: undefined }), design({ support: [{ ...site, quote: 'const gone = nothing();' }] }), design({ refactor: { preserve: 'Order.' } }),
     design({ support: [{ ...site, path: FILE, quote: 'const timer = setTimeout(() => child.kill(), 5_000);' }] }),
   ], [claim({ why: 'There is a missing Strategy pattern here.' })])).toEqual([]);
-  // A design finding stored from a single quote keeps its ID once it is proven in two places.
+  // A design finding stored from a single quote moves to its structure ID once proven in two places, unless the owner
+  // kept it as-is, which hangs on the old one.
   const [single] = await review([claim({ kind: 'built_twice' })]);
   const reply = parseQualityReviewResponse(JSON.stringify({ bugs: [], structure: [design({})], approaches: [] }), inventory())!;
-  expect((await finishQualityReview(repoDir, reply, [single!])).semanticFindings[0]!.key).toBe(single!.key);
+  const keyWith = async (keptAsIs: boolean) => (await finishQualityReview(
+    repoDir, reply, [single!], QUALITY_BUDGETS.part, new Map([[single!.key, { keptAsIs, note: null }]]),
+  )).semanticFindings[0]!.key;
+  expect(await keyWith(false)).toBe(kept!.key);
+  expect(await keyWith(true)).toBe(single!.key);
+});
+
+test('every audit ends on a structure pass fed by the structural clues and the largest product files', () => {
+  const file = (path: string, lines: number) => ({ partId: 'p', path, lines });
+  const stored = {
+    parts: [{ id: 'p', name: 'P', path: 'p' }],
+    files: [file('p/small.ts', 1), file('p/big.ts', 900), file('p/big.test.ts', 2_000), file('p/clue.ts', 5), file('p/other.ts', 2)],
+  } as never;
+  const clues = (['large_mixed_file', 'repeated_decision', 'boundary_reach', 'spot_check'] as const)
+    .map((kind) => ({ kind, path: 'p/clue.ts', partId: 'p', detail: kind, linkedFiles: ['p/other.ts'] }));
+  const design = { ...storedFinding(0), key: 'design', kind: 'built_twice' as const, area: 'structure' as const };
+  const prior = { ...reviewOf(1), semanticFindings: [storedFinding(1), design] };
+  const passes = planDeepPasses(stored, clues, prior, []);
+  expect(passes).toHaveLength(2);
+  const pass = passes.at(-1)!;
+  expect(pass.focus).toMatchObject({ mode: 'structure_only', label: 'Structure & design', files: ['p/clue.ts', 'p/other.ts', 'p/big.ts', 'p/small.ts'] });
+  expect(pass.candidates.map((candidate) => candidate.kind)).toEqual(['large_mixed_file', 'repeated_decision', 'boundary_reach']);
+  expect(pass.priorReview!.semanticFindings).toEqual([design]);
+});
+
+test('the structure pass asks only for structure, and reads only that list', async () => {
+  const focus = { mode: 'structure_only' as const, label: 'Structure & design', files: [FILE], brief: ['Whole codebase.'] };
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], focus });
+  for (const expected of ['Report 0-6 findings', 'at least 2 places', 'refactor is required', 'Never report a "missing Factory"', `Files to read first, in this order: ${FILE}`, '{"structure":[']) {
+    expect(prompt).toContain(expected);
+  }
+  for (const absent of ['"bugs"', '"approaches"', '- fragile', '"trouble']) expect(prompt).not.toContain(absent);
+
+  const parse = (reply: unknown) => parseQualityReviewResponse(JSON.stringify(reply), inventory(), undefined, 'structure_only');
+  expect(parse({ structure: [] })).toEqual({ findings: [], approaches: [], structureOnly: true });
+  expect(parse({ bugs: [], approaches: [] })).toBeNull();
+  const site = { path: 'src/guards.ts', quote: 'const item0 = build(0);', quoteLine: 1 };
+  writeFileSync(join(repoDir, 'src/guards.ts'), site.quote);
+  const design = claim({ kind: 'built_twice', support: [site], refactor: { preserve: 'Order.', firstStep: 'Extract.', check: 'Test.' } });
+  const reply = parse({ structure: [design], bugs: [claim({})] })!;
+  const { semanticFindings } = await finishQualityReview(repoDir, reply, [], QUALITY_BUDGETS.structure);
+  expect(semanticFindings).toMatchObject([{ area: 'structure', key: expect.stringMatching(/^structure:v1:/) }]);
+  // Its findings lead the merge, so the part passes cannot take the structure slots from it.
+  const part = { findings: [{ ...reply.findings[0]!, symbol: 'part' }], approaches: [] };
+  expect(mergeDeepReplies([part, reply]).findings.map((finding) => finding.symbol)).toEqual(['start', 'part']);
 });
