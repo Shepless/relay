@@ -488,9 +488,8 @@ async function recover(
 ): Promise<StepResult> {
   const title = (deps.conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined)?.title;
   const message = sliceCommitMessage(title, context.sliceId);
-  const target = await milestoneBase(deps.conn, deps.worktrees, context.sliceId);
-  const onto = target === undefined ? 'main' : 'the milestone branch';
-  const prepared = await prepare(deps.worktrees, build, message, context.signal, target);
+  const { targetCommit, onto } = await recoveryTarget(deps, context.sliceId);
+  const prepared = await prepare(deps.worktrees, build, message, context.signal, targetCommit);
   const conflicted = prepared.conflicted.length > 0 ? prepared.conflicted : undefined;
   const repairs = context.step.step_name === REBASE_REPAIR;
   if (!conflicted && !repairs) return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, null, 'replayed cleanly');
@@ -501,6 +500,12 @@ async function recover(
   if (!conflicted) return turn.outcome === 'failed' ? turn : { ...turn, summary: `Rebased onto ${onto} at ${prepared.main.slice(0, 12)} and repaired: ${turn.summary ?? ''}`.trim() };
   if (turn.outcome === 'failed') throw new RecoveryError(turn.summary ?? 'The Coder could not resolve the conflict', routed.route);
   return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, turn, `resolved ${conflicted.length} conflicted files`);
+}
+
+/** What a recovery replays the slice's build onto, and its name in the step's summary: its milestone branch's tip, else main (no commit given). */
+async function recoveryTarget({ conn, worktrees }: LiveDeps, sliceId: string): Promise<{ targetCommit: string | undefined; onto: string }> {
+  const targetCommit = await milestoneBase(conn, worktrees, sliceId);
+  return { targetCommit, onto: targetCommit === undefined ? 'main' : 'the milestone branch' };
 }
 
 /** A recovery's success: the build replayed onto its target (named `onto`) and committed at `headCommit`. */
