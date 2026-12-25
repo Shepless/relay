@@ -29,7 +29,6 @@ interface ShellOptions {
   onReload?: (() => void) | null;
   offline?: boolean;
   version?: string | null;
-  architectureEnabled?: boolean;
 }
 
 function renderShell(children: ReactNode, extra: ShellOptions = {}) {
@@ -49,7 +48,6 @@ function renderShell(children: ReactNode, extra: ShellOptions = {}) {
         updateTo={extra.updateTo ?? null}
         onReload={extra.onReload ?? null}
         offline={extra.offline ?? false}
-        architectureEnabled={extra.architectureEnabled ?? false}
       >
         {children}
       </AppShell>,
@@ -66,7 +64,7 @@ const clickButton = (el: HTMLButtonElement | undefined) => {
   act(() => el.click());
 };
 
-function openProjectDrawer(extra: ShellOptions) {
+function openProjectDrawer(extra: ShellOptions = {}) {
   setPhone(true);
   renderShell(null, extra);
   clickButton(buttonsByLabel('Open navigation', topBar())[0]);
@@ -431,13 +429,13 @@ const navRows = () => Array.from(document.querySelectorAll('nav button, nav hr')
 const BEFORE_CODE = ['Lead', 'Work'];
 const AFTER_CODE = ['Releases', 'Preview', '---', 'Documents', 'Triggers', 'Efficiency', '---', 'Project settings'];
 
-test('sidebar and drawer group the project pages between dividers, with Code only once the map is on', () => {
+test('sidebar and drawer group the project pages between dividers, with Code in every project', () => {
   setPhone(false);
   renderShell(<PageHeader title="Work" />);
-  expect(navRows()).toEqual([...BEFORE_CODE, ...AFTER_CODE]);
+  expect(navRows()).toEqual([...BEFORE_CODE, 'Code', ...AFTER_CODE]);
 
   unmountPages();
-  openProjectDrawer({ architectureEnabled: true });
+  openProjectDrawer();
   expect(navRows()).toEqual([...BEFORE_CODE, 'Code', ...AFTER_CODE]);
 });
 

@@ -20,8 +20,6 @@ interface AppShellProps {
   readonly onOpenQuickSwitcher?: ComponentProps<typeof ContextSwitcher>['onOpenQuickSwitcher'];
   /** The project screens with news the owner has not read, each marked with a dot; given by the app, like the switcher. */
   readonly unreadScreens?: ReadonlySet<ProjectScreen>;
-  /** Whether the active project has opted into the Architecture map; hides its sidebar link when not `true`. */
-  readonly architectureEnabled?: boolean;
   /** The running Relay's version, once the `host` view has it. */
   readonly version: string | null;
   /** The newer version the owner can update to, if any. */
@@ -58,11 +56,10 @@ interface NavigationProps extends Omit<AppShellProps, 'children'> {
   setDrawerOpen: (open: boolean) => void;
 }
 
-function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onOpenQuickSwitcher, unreadScreens = NONE, architectureEnabled = false, version, updateTo, onReload = null, offline, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
+function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, onReload = null, offline, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
   const close = () => setDrawerOpen(false);
   const project = location.kind === 'project' ? location : null;
-  const visibleNav = PROJECT_NAV.filter((item) => item.id !== 'architecture' || architectureEnabled);
-  const groups = PROJECT_NAV_GROUPS.map((ids) => visibleNav.filter((item) => ids.includes(item.id)).map((item): NavItem => ({
+  const groups = PROJECT_NAV_GROUPS.map((ids) => PROJECT_NAV.filter((item) => ids.includes(item.id)).map((item): NavItem => ({
     id: item.id, label: item.label, icon: NAV_ICON[item.id], unread: unreadScreens.has(item.id),
   }))).filter((items) => items.length > 0);
   const sidebar = {

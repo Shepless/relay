@@ -6,6 +6,7 @@ import { pendingLeadDraft, setPendingLeadDraft } from '../components/architectur
 import { resolveMapData, type MapData } from '../components/architecture/system-map-data';
 import { layoutMapWithElk } from '../components/architecture/system-map-layout';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
+import { navigate } from '../layouts/nav';
 import { pageRoot, renderOnWire, unmountPages } from '../transport/fake-wire';
 import { TooltipProvider } from '../ui/tooltip';
 import { Architecture } from './Architecture';
@@ -667,7 +668,8 @@ test('phone rows keep their actions inside the opened body', async () => {
 test('a review whose commit is gone never claims the whole project changed', async () => {
   const screen = renderPage(false);
   await screen.answer('architecture.get', sampleView({ reviewCommitId: 'deadbee', changedFilesSinceReview: 515 }));
-  expect(text()).toContain('Updated 4m ago · 515 files to review');
+  click(btn('Updated 4m ago'));
+  expect(text()).toContain('515 files to review');
   expect(text()).not.toMatch(/files? changed/);
 });
 
@@ -863,14 +865,14 @@ test('renders first-run, disabled and load-failure states', async () => {
   expect(firstRun.calls('architecture.act')).toEqual([{ op: 'scan' }]);
   unmountPages();
 
-  const disabled = renderPage(false);
+  const disabled = renderPage(false, '?mode=architecture');
   await disabled.answer('architecture.get', emptyView({ enabled: false }));
   expect(text()).toContain('Architecture map is off');
   expect((btn('Update') as HTMLButtonElement | undefined)?.disabled).toBe(true);
   expect(body('[role="tab"]')).toHaveLength(0);
   click(btn('Open settings'));
   expect(window.location.hash).toBe('#/p/p-a/settings?tab=general');
-  window.location.hash = '#/p/p-a/architecture';
+  act(() => navigate('#/p/p-a/architecture?mode=architecture', { replace: true }));
   click(btn('Enable architecture map'));
   expect(disabled.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }]);
   await disabled.answer('architecture.act', sampleView({ enabled: true }));
@@ -887,7 +889,9 @@ test('the header offers a Deep audit beside Update and says how much of the code
   const screen = renderPage(false);
   const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'sonnet', systemSummary: '', depth: 'fast' as const, filesRead: 19 };
   await screen.answer('architecture.get', sampleView({ review }));
-  expect(text()).toContain('Fast · 19/515 source files');
+  click(btn('Updated 4m ago'));
+  expect(text()).toContain('ModeFastSource files read19 of 515');
+  click(btn('Updated 4m ago'));
 
   const trigger = document.body.querySelector('[aria-label="Update options"]')!;
   act(() => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
@@ -895,7 +899,8 @@ test('the header offers a Deep audit beside Update and says how much of the code
   await screen.answer('architecture.act', sampleView({ review }));
   await screen.answer('architecture.act', sampleView({ auditableFileCount: 161, review: { ...review, depth: 'deep', filesRead: 94, filesAudited: 160 } }));
   expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze', depth: 'deep' }]);
-  expect(text()).toContain('Deep audit · 160/161 source files (99%)');
+  click(btn('Updated 4m ago'));
+  expect(text()).toContain('ModeDeep auditSource files read160 of 161 (99%)');
 });
 
 test.each([
@@ -915,13 +920,17 @@ test('the first review names its model on the progress card', async () => {
   expect(document.body.querySelector('[aria-label="Mapping progress"]')?.textContent).toContain('Deep audit ·GPT-6.3 Astra · High');
 });
 
-test.each([false, true])('an idle header names the last review model on desktop only (phone: %s)', async (phone) => {
+test.each([false, true])('audit details hold the model and coverage until opened (phone: %s)', async (phone) => {
   const screen = renderPage(phone);
   const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'codex/gpt-6.3-astra', systemSummary: '', depth: 'deep' as const, filesRead: 94 };
   await screen.answer('architecture.get', sampleView({ review }));
   expect(text()).toContain('94% healthy');
-  expect(text().includes('Deep audit · 94/515 source files')).toBe(!phone);
-  expect(text().includes('GPT-6.3 Astra')).toBe(!phone);
+  expect(text()).not.toContain('94 of 515');
+  expect(text()).not.toContain('GPT-6.3 Astra');
+  click(btn('Updated 4m ago'));
+  expect(text()).toContain('94 of 515');
+  expect(text()).toContain('GPT-6.3 Astra');
+  expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
 });
 
 const structural: ArchView['findings'][number] = {
@@ -967,10 +976,10 @@ test('the group toggle narrows the list and falls back to All; a Structure row s
   expect(screen.calls('chat.send')).toEqual([]);
 });
 
-test('a phone header keeps to the health alone, and the filter bars scroll without scrollbars', async () => {
+test('a phone bar shortens the structure count, and the filter bars scroll without scrollbars', async () => {
   const screen = renderPage(true, '?tab=issues');
   await screen.answer('architecture.get', sampleView({ findings: [structural] }));
-  expect(text()).toContain('94% healthy');
+  expect(text()).toContain('94% healthy · 1 structure');
   expect(text()).not.toContain('structure issue');
   const expectNoScrollbars = (label: string) => {
     const bar = document.body.querySelector(`[aria-label="${label}"]`)?.parentElement;
@@ -997,4 +1006,62 @@ test('a capped map counts the issues it left out and says so instead of calling 
   expect(group('Structure')?.getAttribute('aria-checked')).toBe('true');
   expect(text()).toContain('Showing 0 of 6 open issues');
   expect(text()).not.toContain('No open issues');
+});
+
+const sourceDiff = {
+  source: 'worktree', baseCommit: null, headCommit: null, worktree: { path: '/repo', branch: 'main' },
+  totalFiles: 0, totalAdditions: 0, totalDeletions: 0, truncatedFiles: false, slices: [], files: [], commits: [],
+  paths: ['packages/server/src/subscriptions.ts', 'views/hub.ts', 'transport/react.tsx', 'packages/engine/src/runner.ts'],
+};
+const modeSwitch = () => body('[aria-label="Code view"] [role="radio"]').map((el) => `${el.textContent}${el.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
+const fileHeading = () => document.body.querySelector('[aria-label="File"] h2')?.textContent;
+
+test.each([false, true])('the header is Code, the mode switch and one action, and switches to Source and back (phone: %s)', async (phone) => {
+  const screen = renderPage(phone, '?tab=issues');
+  await screen.answer('architecture.get', sampleView());
+  const header = document.body.querySelector('[data-slot="page-header"]')!;
+  expect(header.textContent).toBe(`CodeArchitectureSource${phone ? '' : 'Update'}`);
+  click(segment('Code view', 'Source'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=source&tab=issues');
+  await screen.show('source', sourceDiff);
+  expect(modeSwitch()).toEqual(['Architecture', 'Source*']);
+  expect(btn('Update')).toBeUndefined();
+  expect(tabLabels()).toEqual([]);
+  expect(body('[aria-label="Branch / Worktree: main"]')).toHaveLength(1);
+  click(segment('Code view', 'Architecture'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?tab=issues');
+  expect(tabLabels()).toHaveLength(3);
+});
+
+test('with Architecture off, Code opens on Source and Architecture stays a switch away', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', emptyView({ enabled: false }));
+  await screen.show('source', sourceDiff);
+  expect(modeSwitch()).toEqual(['Architecture', 'Source*']);
+  click(segment('Code view', 'Architecture'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture');
+  expect(text()).toContain('Architecture map is off');
+});
+
+test.each([
+  { from: 'Issues', query: '?tab=issues', open: () => { click(body('[data-finding-key="sub-trouble"] button[aria-expanded="false"]')[0]); technical(document.body.querySelector('[data-finding-key="sub-trouble"]')); }, path: 'packages/server/src/subscriptions.ts', line: 4, name: 'subscriptions.ts' },
+  { from: 'Design & Patterns', query: '?tab=patterns', open: () => technical(document.body.querySelector('[data-pattern-id="push-views"]')), path: 'views/hub.ts', line: undefined, name: 'hub.ts' },
+  { from: 'part details', query: '?part=server', open: () => technical(document.body.querySelector('aside[aria-label$="details"]')), path: 'packages/server/src/subscriptions.ts', line: 4, name: 'subscriptions.ts' },
+])('a file path in $from opens that file and line in Source', async ({ query, open, path, line, name }) => {
+  const screen = renderPage(false, query);
+  await screen.answer('architecture.get', sampleView({ findings: [{ ...sampleView().findings[0]!, quote: 'x', quoteLine: 4 }] }));
+  open();
+  click(body(`[data-open-path="${path}"]`)[0]);
+  const params = new URLSearchParams(window.location.hash.split('?')[1]);
+  expect([params.get('mode'), params.get('file'), params.get('line')]).toEqual(['source', path, line === undefined ? null : String(line)]);
+  await screen.show('source', sourceDiff);
+  expect(fileHeading()).toBe(name);
+});
+
+test('a folder path narrows the Source file list to that folder', async () => {
+  const screen = renderPage(false, '?mode=source&file=packages%2Fengine');
+  await screen.answer('architecture.get', sampleView());
+  await screen.show('source', sourceDiff);
+  expect((document.body.querySelector('[aria-label="Filter files"]') as HTMLInputElement).value).toBe('packages/engine/');
+  expect(text()).toContain('Pick a file');
 });

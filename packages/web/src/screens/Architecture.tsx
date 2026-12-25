@@ -1,21 +1,24 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CheckingCard, CheckingModel, isPartialAudit, ReviewedModel, reviewErrorCopy, StaleReviewBanner, UpdateFailedCard, UpdateProgress } from '../components/architecture/MapStatus';
+import { ArchitectureBar } from '../components/architecture/ArchitectureBar';
+import { CheckingCard, isPartialAudit, reviewErrorCopy, StaleReviewBanner, UpdateFailedCard, UpdateProgress } from '../components/architecture/MapStatus';
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
+import type { OpenFile } from '../components/architecture/PathLink';
 import { PatternsTab } from '../components/architecture/PatternsTab';
 import { resolveMapData } from '../components/architecture/system-map-data';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
 import { hasStaleFlags, openAreaCounts, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
-import { Icon, Spinner } from '../components/relay/Icon';
+import { Icon } from '../components/relay/Icon';
 import { Menu } from '../components/relay/Menu';
 import { EmptyState } from '../components/relay/Panel';
+import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
-import { MobileTabBar, Tabs, TabViewport } from '../components/relay/Tabs';
+import { Tabs, TabViewport } from '../components/relay/Tabs';
 import { CanvasPage, Page } from '../components/relay/Templates';
-import { ago } from '../components/work-index';
+import { SourceWorkspace } from '../components/code/SourceWorkspace';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { ExitPresence } from '../ui/presence';
@@ -50,7 +53,7 @@ const ACTION_ERRORS: Readonly<Record<SingleAction['op'], string>> = {
   setEnabled: "Couldn't turn on the architecture map.",
 };
 
-/** Architecture (`#/p/<id>/architecture`): the system map, the patterns spotted in the code and the issues worth fixing. */
+/** Code (`#/p/<id>/architecture`): the architecture map with its patterns and issues, and the source files behind it. */
 export function Architecture({ projectId }: { readonly projectId: string }) {
   return <ProjectArchitecture key={projectId} projectId={projectId} />;
 }
@@ -66,34 +69,6 @@ function ArchitectureLoading() {
   );
 }
 
-/** How much of the source code AI reviews have opened; nothing for reviews from before this was recorded. */
-function coverageOf({ review, fileCount, auditableFileCount }: ArchitectureView): string | null {
-  if (!review || review.filesRead === undefined) return null;
-  const mode = review.depth === 'deep' ? 'Deep audit' : 'Fast';
-  const total = auditableFileCount ?? fileCount;
-  // The last review's own count can include tests it opened, so it is capped at the source total.
-  if (review.filesAudited === undefined) return `${mode} · ${Math.min(review.filesRead, total)}/${total} source files`;
-  // Rounded down, so 100% means every file.
-  const percent = total === 0 ? 0 : Math.floor((review.filesAudited / total) * 100);
-  return `${mode} · ${review.filesAudited}/${total} source files (${percent}%)`;
-}
-
-/** When the map was last refreshed. The count is of files the next review covers, not files changed: when the reviewed
- *  commit is gone, the engine lists every file. */
-function freshnessOf(view: ArchitectureView, scannedAt: number): string {
-  const facts = [`Updated ${ago(scannedAt)}`];
-  const toReview = view.review ? view.changedFilesSinceReview : 0;
-  if (toReview > 0) facts.push(`${toReview} ${toReview === 1 ? 'file' : 'files'} to review`);
-  return facts.join(' · ');
-}
-
-/** Design issues leave Health % alone, so their open count stands beside it, except on a phone, where it would clip the title. */
-function healthOf(view: ArchitectureView, phone: boolean): string {
-  const { structure } = openAreaCounts(view);
-  const health = `${view.healthPct}% healthy`;
-  return phone || structure === 0 ? health : `${health} · ${structure} structure ${structure === 1 ? 'issue' : 'issues'}`;
-}
-
 const mappedOf = (view: ArchitectureView | null): ArchitectureView | null => (view?.enabled && view.hasSnapshot ? view : null);
 
 function tabItems(phone: boolean, openCount: number) {
@@ -102,34 +77,6 @@ function tabItems(phone: boolean, openCount: number) {
     { value: 'patterns', label: phone ? 'Patterns' : 'Design & Patterns' },
     { value: 'issues', label: 'Issues', count: openCount },
   ];
-}
-
-/** The running update: its mode, and the model once the engine reports which one the review is on. */
-function activeMeta(checking: ArchitectureView['checking'], phone: boolean): ReactNode {
-  const named = checking.active && Boolean(checking.model);
-  const updating = named && phone ? 'Updating' : 'Updating map & patterns…';
-  return (
-    <>
-      <Spinner size={14} className="shrink-0 text-primary" />
-      <span className={named ? 'shrink-0 text-foreground' : 'truncate text-foreground'}>{checking.active && checking.depth === 'deep' ? 'Deep audit' : updating}</span>
-      {named && <><span aria-hidden>·</span><CheckingModel checking={checking} compact={phone} /></>}
-    </>
-  );
-}
-
-function headerMeta(mapped: ArchitectureView | null, active: boolean, phone: boolean): ReactNode {
-  if (active && mapped) return activeMeta(mapped.checking, phone);
-  if (!mapped || mapped.scannedAt === null) return undefined;
-  // A phone header has room for the health alone; the review's coverage and age would only be cut off after it.
-  const rest = phone ? [] : [coverageOf(mapped), freshnessOf(mapped, mapped.scannedAt)];
-  const facts = [healthOf(mapped, phone), ...rest].filter(Boolean).join(' · ');
-  const model = phone ? null : mapped.review?.model;
-  return (
-    <>
-      {model && <><ReviewedModel stored={model} /><span aria-hidden>·</span></>}
-      <span className="truncate tabular-nums">{facts}</span>
-    </>
-  );
 }
 
 const DEEP_AUDIT_LABEL = (
@@ -212,23 +159,35 @@ function useScrollTo(focus: Focus | null, tab: ArchitectureTab) {
   }, [focus, tab]);
 }
 
-/** The tab and part the URL names, and the ways to change them. */
+/** The mode, tab, part and file the URL names, and the ways to change them. */
 function useWorkspaceLocation(projectId: string) {
   const { params } = useLocation();
   const raw = params.get('tab');
   const tab: ArchitectureTab = TAB_ORDER.find((each) => each === raw) ?? 'map';
   const part = params.get('part');
+  const asked = params.get('mode');
+  const line = Number(params.get('line'));
   const [focus, setFocus] = useState<Focus | null>(null);
   useScrollTo(focus, tab);
   // The default tab stays out of the URL, so the page the sidebar opens and the one a closed part returns to are one entry.
-  const href = (next: ArchitectureTab, nextPart: string | null) => projectHref(projectId, 'architecture', { ...(next === 'map' ? {} : { tab: next }), ...(nextPart ? { part: nextPart } : {}) });
+  const tabParam = (next: ArchitectureTab) => (next === 'map' ? undefined : next);
+  const href = (next: ArchitectureTab, nextPart: string | null) => projectHref(projectId, 'architecture', { tab: tabParam(next), part: nextPart ?? undefined });
   return {
-    tab, part, focus,
+    asked, tab, part, focus,
+    file: params.get('file') ?? undefined,
+    line: Number.isInteger(line) && line > 0 ? line : undefined,
     openTab: (next: string, to: Focus | null = null) => {
       setFocus(to);
       navigate(href(TAB_ORDER.find((each) => each === next) ?? 'map', part), { replace: true });
     },
     selectPart: (id: string | null) => navigate(href('map', id)),
+    /** `explicit` keeps Architecture open where it is off, which would otherwise land on Source. */
+    openMode: (mode: string, explicit: boolean) => navigate(projectHref(projectId, 'architecture', {
+      mode: mode === 'source' ? 'source' : explicit ? 'architecture' : undefined, tab: tabParam(tab),
+    }), { replace: true }),
+    openFile: ((path, atLine) => navigate(projectHref(projectId, 'architecture', {
+      mode: 'source', tab: tabParam(tab), file: path, line: atLine === undefined ? undefined : String(atLine),
+    }))) satisfies OpenFile,
   };
 }
 
@@ -248,7 +207,7 @@ function MapTab({ projectId, view, location, notices }: { readonly projectId: st
     <PartDetailsPanel
       projectId={projectId} view={view} data={data} role={shown} onSelectPart={location.selectPart} onClose={() => location.selectPart(null)}
       onOpenPattern={(id) => location.openTab('patterns', { attribute: 'patternId', value: id })}
-      onInspect={(key) => location.openTab('issues', { attribute: 'findingKey', value: key })}
+      onInspect={(key) => location.openTab('issues', { attribute: 'findingKey', value: key })} onOpenFile={location.openFile}
     />
   );
   return (
@@ -274,12 +233,12 @@ function WorkspaceTab(props: {
       {location.tab === 'issues' ? (
         <IssuesTab
           projectId={projectId} view={view} busyAction={props.busyAction} onKeepAsIs={props.onKeepAsIs}
-          initialExpandedKey={focused('findingKey')}
+          initialExpandedKey={focused('findingKey')} onOpenFile={location.openFile}
         />
       ) : (
         <PatternsTab
           projectId={projectId} patterns={view.patterns ?? []} changedPaths={view.review ? view.changedPathsSinceReview : []}
-          highlightedId={focused('patternId')}
+          highlightedId={focused('patternId')} onOpenFile={location.openFile}
         />
       )}
     </Page>
@@ -503,17 +462,28 @@ function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureDat
   );
 }
 
+const MODES = [{ value: 'architecture', label: 'Architecture' }, { value: 'source', label: 'Source' }];
+/** A phone's header has the switch and the action alone. */
+const TITLE = <h1 className="title m-0 shrink-0 max-md:sr-only">Code</h1>;
+
+/** Where Architecture is off, Code opens on Source unless Architecture was asked for. */
+const modeOf = (asked: string | null, off: boolean): 'source' | 'architecture' =>
+  asked === 'source' || (asked !== 'architecture' && off) ? 'source' : 'architecture';
+
 function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
   const phone = useMediaQuery(BELOW_MD);
   const location = useWorkspaceLocation(projectId);
   const data = useArchitectureData(projectId);
   const mapped = mappedOf(data.activeView);
-  const tabs = mapped && <Tabs items={tabItems(phone, openAreaCounts(mapped).all)} value={location.tab} onValueChange={(tab) => location.openTab(tab)} variant={phone ? 'touch' : 'bar'} />;
+  const off = data.activeView?.enabled === false;
+  const mode = modeOf(location.asked, off);
+  const modes = <SegmentedControl aria-label="Code view" size={phone ? 'touch' : 'md'} items={MODES} value={mode} onValueChange={(next) => location.openMode(next, off)} />;
+  if (mode === 'source') return <SourceWorkspace projectId={projectId} path={location.file} line={location.line} title={TITLE} tabs={modes} />;
   const notices = noticesOf(projectId, data, mapped !== null);
   return (
     <>
       <PageHeader
-        title="Architecture" tabs={phone ? undefined : tabs} meta={headerMeta(mapped, data.active, phone)}
+        title={TITLE} tabs={modes}
         actions={(
           <HeaderButton
             phone={phone} active={data.active} disabled={mapped === null || data.busyAction !== null} cancelling={data.busyAction === 'cancel'}
@@ -521,7 +491,12 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
           />
         )}
       />
-      {phone && tabs && <MobileTabBar>{tabs}</MobileTabBar>}
+      {mapped && (
+        <ArchitectureBar
+          view={mapped} active={data.active}
+          tabs={<Tabs items={tabItems(phone, openAreaCounts(mapped).all)} value={location.tab} onValueChange={(tab) => location.openTab(tab)} variant={phone ? 'touch' : 'bar'} />}
+        />
+      )}
       {mapped && data.active && <UpdateProgress checking={mapped.checking} />}
       {mapped ? (
         <TabViewport order={TAB_ORDER} value={location.tab} className="flex min-h-0 flex-1 flex-col">

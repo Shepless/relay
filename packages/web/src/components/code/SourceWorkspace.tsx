@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
 import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -22,6 +22,9 @@ interface SourceWorkspaceProps {
   /** A file to open, and a line in it; a new pair opens again. */
   path?: string | undefined;
   line?: number | undefined;
+  /** The page header's title and view switch, shown beside the checkout controls. */
+  title?: ReactNode;
+  tabs?: ReactNode;
 }
 
 interface Selection {
@@ -42,7 +45,7 @@ function ProjectSource(props: SourceWorkspaceProps) {
   const [selected, select] = useSelection(props);
   return (
     <LiveSource projectId={props.projectId} remember={remember} cached={last?.diff}>
-      {source => <Workspace source={source} selected={selected} select={select} />}
+      {source => <Workspace source={source} selected={selected} select={select} title={props.title} tabs={props.tabs} />}
     </LiveSource>
   );
 }
@@ -55,14 +58,14 @@ function useSelection(props: SourceWorkspaceProps) {
   return [state.selected, select] as const;
 }
 
-interface WorkspaceProps {
+interface WorkspaceProps extends Pick<SourceWorkspaceProps, 'title' | 'tabs'> {
   source: LiveSourceValue;
   selected: Selection | null;
   select: (selected: Selection | null) => void;
 }
 
 /** The open file belongs to the checkout it was opened in: any change of checkout closes it, before the new one is read for it. */
-function useCheckoutSelection({ source, selected, select }: WorkspaceProps) {
+function useCheckoutSelection({ source, selected, select }: Pick<WorkspaceProps, 'source' | 'selected' | 'select'>) {
   const checkout = targetId(source.target);
   const [openedIn, setOpenedIn] = useState(checkout);
   const moved = openedIn !== checkout;
@@ -124,6 +127,13 @@ function OpenFile({ live: { active, milestones, target, loadFullFile, projectId 
   );
 }
 
+/** The asked path when it names a folder: the list narrows to it instead of opening a file. */
+function folderOf(diff: Diff | null, selected: Selection | null): string | null {
+  if (!selected || !diff?.paths || diff.paths.includes(selected.path)) return null;
+  const folder = `${selected.path}/`;
+  return diff.paths.some(path => path.startsWith(folder)) ? folder : null;
+}
+
 /** A phone shows the open file over the list; the shell's Back closes it, or a bar of its own where there is no shell. */
 function useDrillBar(drilled: boolean, onBack: () => void) {
   const slot = useHeaderSlot();
@@ -135,8 +145,10 @@ function Workspace(props: WorkspaceProps) {
   const { source: live, select } = props;
   const { source, target, cachedWorktree, active, milestones, onTarget } = live;
   const phone = useMediaQuery(BELOW_MD);
-  const selected = useCheckoutSelection(props);
+  const picked = useCheckoutSelection(props);
   const diff = typeof source === 'string' ? null : source;
+  const folder = folderOf(diff, picked);
+  const selected = folder === null ? picked : null;
   const branch = primaryBranch(diff, target, cachedWorktree);
   const back = () => select(null);
   const drilled = phone && selected !== null;
@@ -144,14 +156,14 @@ function Workspace(props: WorkspaceProps) {
   const controls = <SourceControls diff={diff} phone={phone} active={active} milestones={milestones} target={target} branch={branch} onTarget={onTarget} />;
   return (
     <>
-      {!phone && <PageHeader actions={controls} />}
+      <PageHeader title={props.title} tabs={props.tabs} actions={phone ? undefined : controls} />
       {drillBar}
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <aside aria-label="Source files" hidden={drilled}
           className={cn('min-h-0 w-full min-w-0 flex-col md:w-70 md:shrink-0 md:border-r md:border-hairline lg:w-84', !drilled && 'flex')}>
           {phone && <div className="flex min-w-0 items-center gap-2 px-2.5 pt-2.5">{controls}</div>}
           <ListState source={source} refresh={live.refresh} fileOpen={selected !== null} />
-          {diff && <FileLists key={targetId(target)} diff={diff} sliceOnly={target.target === 'slice'} selected={selected?.path ?? null}
+          {diff && <FileLists key={`${targetId(target)}:${folder}`} folder={folder} diff={diff} sliceOnly={target.target === 'slice'} selected={selected?.path ?? null}
             onOpen={path => select({ path })} />}
         </aside>
         {(!phone || drilled) && <FilePane live={live} diff={diff} branch={branch} selected={selected} phone={phone} />}
@@ -162,14 +174,15 @@ function Workspace(props: WorkspaceProps) {
 
 interface FileListsProps {
   diff: Diff;
+  folder: string | null;
   sliceOnly: boolean;
   selected: string | null;
   onOpen: (path: string) => void;
 }
 
-function FileLists({ diff, sliceOnly, selected, onOpen }: FileListsProps) {
+function FileLists({ diff, folder, sliceOnly, selected, onOpen }: FileListsProps) {
   const [picked, setView] = useState('files');
-  const [filter, setFilter] = useState('');
+  const [filter, setFilter] = useState(folder ?? '');
   const changed = diff.files.length > 0;
   if (picked === 'changes' && !changed) setView('files');
   const byPath = useMemo(() => new Map(diff.files.map(file => [file.path, file])), [diff.files]);

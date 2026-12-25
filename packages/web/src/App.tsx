@@ -149,13 +149,12 @@ function Launcher({ host, relayHref, offline }: { readonly host: ViewValue<'host
 
 /** The title of the project `projectId` in the host's list (its id while it has none), or null while either is unknown. */
 function projectMetaOf(
-  projects: { readonly projects: readonly { readonly projectId: string; readonly summary: { readonly title: string; readonly architectureEnabled?: boolean; readonly releaseReady: number } }[] } | null,
+  projects: { readonly projects: readonly { readonly projectId: string; readonly summary: { readonly title: string; readonly releaseReady: number } }[] } | null,
   projectId: string | null,
-): { readonly title: string | null; readonly architectureEnabled: boolean; readonly releaseReady: boolean } {
+): { readonly title: string | null; readonly releaseReady: boolean } {
   const project = projects?.projects.find((each) => each.projectId === projectId);
   return {
     title: project === undefined ? null : project.summary.title || project.projectId,
-    architectureEnabled: project?.summary.architectureEnabled === true,
     releaseReady: (project?.summary.releaseReady ?? 0) > 0,
   };
 }
@@ -223,7 +222,7 @@ function Workspace({ themePreference, offline, bundleVersion, reload, hostname }
   if (host === null) return <HostPending entry={hostView} onRetry={retryHost} />;
   const updateTo = host.updateAvailable;
   const version = host.version;
-  const { title: projectTitle, architectureEnabled, releaseReady } = projectMetaOf(projects, projectId);
+  const { title: projectTitle, releaseReady } = projectMetaOf(projects, projectId);
   if (launcher) return <Launcher host={host} relayHref={relayHref} offline={offline} />;
   return (
     <FirstRunGate host={host}>
@@ -234,7 +233,6 @@ function Workspace({ themePreference, offline, bundleVersion, reload, hostname }
         projectChoices={{ projects: projects?.projects ?? null, error: projectsView.status === 'error' ? projectsView.message : null }}
         onOpenQuickSwitcher={() => setSwitcherOpen(true)}
         unreadScreens={unreadScreens}
-        architectureEnabled={architectureEnabled}
         version={version}
         updateTo={updateTo}
         onReload={bundleIsBehind(bundleVersion, version) ? reload : null}
