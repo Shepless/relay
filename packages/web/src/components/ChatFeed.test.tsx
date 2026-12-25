@@ -326,21 +326,24 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   expect(document.body.textContent).not.toContain(MILESTONE);
   act(() => root.unmount());
 });
-test("a slice card's plan sheet reads outcome, acceptance checks, then implementation steps, and keeps the plan's details in the full plan", async () => {
+test("a slice card's plan sheet reads outcome, acceptance checks, then implementation steps with their nested details, and extra sections as additional notes", async () => {
   const actions = fakeActions();
   actions.loadSlicePlan.mockResolvedValue([
     '## Outcome', 'Owners see it.', 'Simpler because: one view.',
     '## Acceptance', '- [ ] It shows (proof: tests | id: shown)',
-    '## Tasks', 'Scope: only a.ts.', '', '- [ ] Ship it', '  - keep the export in a.ts',
+    '## Tasks', '- [ ] Ship it', '  - keep the export in `a.ts`', '', '    1. then its test', '- [ ] Announce it',
+    '## Risks', 'Scope: only a.ts.',
   ].join('\n'));
   const root = render([answer(1, CARDS)], actions);
   await click(byText('Open slice'));
   const text = document.querySelector('[role="dialog"]')?.textContent ?? '';
-  const at = ['Owners see it.', 'Acceptance checks', 'Implementation steps', 'Full plan'].map((part) => text.indexOf(part));
+  const at = ['Owners see it.', 'Acceptance checks', 'Implementation steps', 'Additional notes'].map((part) => text.indexOf(part));
   expect(at).not.toContain(-1);
   expect(at).toEqual([...at].sort((a, b) => a - b));
-  const full = text.slice(at[3]);
-  for (const detail of ['Scope: only a.ts.', 'keep the export in a.ts', 'proof: tests | id: shown']) expect(full).toContain(detail);
+  expect(text).not.toContain('Full plan');
+  const steps = Array.from(document.querySelectorAll('[role="dialog"] [aria-label="Implementation steps"] [role="listitem"]'), (row) => row.textContent);
+  expect(steps).toEqual(['Ship itkeep the export in a.ts1. then its test', 'Announce it']);
+  for (const part of ['Risks', 'Scope: only a.ts.']) expect(text.slice(at[3])).toContain(part);
   act(() => root.unmount());
 });
 test('questions asked together are one wizard stepped by number keys, Back and Skip, sending every answer at once; an HTML block is a sandboxed live preview once its fence closes', async () => {

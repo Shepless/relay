@@ -414,7 +414,7 @@ test('tasks are read-only: they show what the view says is done, and a click cha
   expect(states()).toEqual(['Done', 'Pending']);
 });
 
-test('the plan reads outcome, then acceptance checks, then implementation steps; a plan out of shape stays readable whole', async () => {
+test('the plan reads outcome, then acceptance checks, then implementation steps; a standard plan shows no second copy', async () => {
   const screen = await open('## Outcome\n\nOwners see it.\n\n## Tasks\n\n- [ ] Ship it\n\n## Acceptance\n\n- [ ] It shows (proof: tests | id: shown)\n- [ ] an unreadable check\n');
   await screen.show(detail());
   tab('Plan');
@@ -422,8 +422,7 @@ test('the plan reads outcome, then acceptance checks, then implementation steps;
   expect(text).toContain('Owners see it.');
   expect(text.indexOf('Owners see it.')).toBeLessThan(text.indexOf('Acceptance checks'));
   expect(text.indexOf('Acceptance checks')).toBeLessThan(text.indexOf('Implementation steps'));
-  expect(text).toContain('Implementation steps');
-  expect(text).toContain('Full plan');
-  expect(text).toContain('an unreadable check');
+  expect(text).not.toContain('Full plan');
+  expect(text).not.toContain('Additional notes');
   screen.hide();
 });

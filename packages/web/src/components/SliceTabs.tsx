@@ -112,9 +112,9 @@ export function PlanSections({ plan, read, met, done, children }: {
           <span className="wrap-anywhere">{inlineCode(item.text)}</span>
         </SliceRow>)}
       </Section>}
-      <Tasks done={done} tasks={read.tasks} />
+      <Tasks done={done} tasks={read.tasks} plan={plan} />
       {children}
-      <FullPlan plan={plan} outcome={read.outcome} />
+      <ExtraSections sections={read.extraSections} />
     </div>
   );
 }
@@ -237,14 +237,58 @@ function ProjectChecks({ projectId, sliceId }: { projectId: string; sliceId: Sli
 const Mark = ({ done, label }: { readonly done: boolean; readonly label: string }) =>
   done ? <span className="text-primary" aria-label={label}>✓</span> : <span aria-label="Pending">○</span>;
 
-function Tasks({ done, tasks }: { readonly done: Detail['tasksDone'] | undefined; readonly tasks: Plan['tasks'] }) {
+/**
+ * The indented lines under each `## Tasks` checkbox, in the order `readPlan` numbers the tasks: any checkbox line,
+ * indented or not, is a task of its own, and the last Tasks section wins.
+ */
+function taskDetailsOf(plan: string): readonly (readonly string[])[] {
+  let details: string[][] = [];
+  let current: string[] | undefined;
+  let inTasks = false;
+  for (const line of plan.split(/\r\n?|\n/)) {
+    const heading = /^##[ \t]+(.*\S)[ \t]*$/.exec(line)?.[1];
+    if (heading !== undefined) {
+      inTasks = heading.toLowerCase() === 'tasks';
+      if (inTasks) details = [];
+      current = undefined;
+    } else if (!inTasks || line.trim() === '') continue;
+    else if (/^[ \t]*- \[[ xX]\] ./.test(line)) details.push(current = []);
+    else if (/^[ \t]/.test(line)) current?.push(line);
+    else current = undefined;
+  }
+  return details;
+}
+
+/** A step's nested lines, keeping their relative depth; a numbered marker stays as written. */
+function TaskDetails({ lines }: { readonly lines: readonly string[] }) {
+  if (lines.length === 0) return null;
+  const depth = (line: string) => line.length - line.trimStart().length;
+  const base = Math.min(...lines.map(depth));
+  return (
+    <ul className="mt-1 flex flex-col gap-0.5 pl-4 text-xs">
+      {lines.map((line, at) => {
+        const text = line.trim();
+        const bullet = /^[-*+][ \t]+/.exec(text)?.[0];
+        return <li key={at} className={bullet ? 'list-disc' : 'list-none'} style={{ marginInlineStart: `${depth(line) - base}ch` }}>
+          {inlineCode(text.slice(bullet?.length ?? 0))}
+        </li>;
+      })}
+    </ul>
+  );
+}
+
+function Tasks({ done, tasks, plan }: { readonly done: Detail['tasksDone'] | undefined; readonly tasks: Plan['tasks']; readonly plan: string }) {
+  const details = useMemo(() => taskDetailsOf(plan), [plan]);
   if (tasks.length === 0) return null;
   const rows = tasks.map((task, at) => ({ task, position: at + 1, ticked: done?.includes(at + 1) === true })); // the engine numbers a slice's tasks from 1
   return (
     <Section title="Implementation steps" count={done && `${rows.filter(row => row.ticked).length}/${rows.length}`}>
       {rows.map(({ task, position, ticked }) => <SliceRow key={position} top>
         {done && <Mark done={ticked} label="Done" />}
-        <span className={cn('wrap-anywhere', ticked && 'text-muted-foreground line-through')}>{inlineCode(task)}</span>
+        <div className={cn('min-w-0 flex-1 wrap-anywhere', ticked && 'text-muted-foreground')}>
+          <span className={cn(ticked && 'line-through')}>{inlineCode(task)}</span>
+          <TaskDetails lines={details[position - 1] ?? []} />
+        </div>
       </SliceRow>)}
     </Section>
   );
@@ -261,10 +305,19 @@ function Disclosure({ summary, children }: { readonly summary: string; readonly 
 
 const noCards = () => null;
 
-/** The plan as written, folded: the sections above leave out nested details, section prose, proofs and anything out of shape. */
-function FullPlan({ plan, outcome }: { readonly plan: string; readonly outcome: string }) {
-  if (plan.trim() === outcome) return null;
-  return <div className={cn(card, "px-4 py-1")}><Disclosure summary="Full plan"><ChatMarkdown text={plan} streaming={false} renderCard={noCards} /></Disclosure></div>;
+/** Whatever a plan says outside Outcome, Acceptance and Tasks, folded. */
+function ExtraSections({ sections }: { readonly sections: Plan['extraSections'] }) {
+  if (sections.length === 0) return null;
+  return (
+    <div className={cn(card, 'px-4 py-1')}>
+      <Disclosure summary="Additional notes">
+        {sections.map(({ heading, body }, at) => <div key={at} className="space-y-1 py-1">
+          <h4 className="text-[13px] font-medium text-muted-foreground">{heading}</h4>
+          <ChatMarkdown text={body} streaming={false} renderCard={noCards} />
+        </div>)}
+      </Disclosure>
+    </div>
+  );
 }
 
 type Said = readonly [word: string, tone: StatusTone];
