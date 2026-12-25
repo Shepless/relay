@@ -196,3 +196,25 @@ test.each([
 ])('reply prose about errors is kept verbatim: %s', (text) => {
   expect(streamed(text)).toEqual([['agent_message_chunk', text]]);
 });
+
+test('retry warnings joined in one chunk are one note, and a reply they interrupt stays one item', () => {
+  const warning = '⚠ UNAVAILABLE (code 503): The service is currently unavailable.\n';
+  expect(streamed('First part.', `\n${warning}${warning}`, 'Second part.')).toEqual([
+    ['agent_thought_chunk', 'Brief provider hiccup — retrying automatically… (UNAVAILABLE (code 503): The service is currently unavailable.)'],
+    ['agent_message_chunk', 'First part.\nSecond part.'],
+  ]);
+});
+
+test('a provider warning is the turn\'s failure until reply text or a new tool call follows it', () => {
+  const { stream, chunk } = setupStream();
+  const warn = () => chunk('⚠ UNAVAILABLE (code 503): Down.');
+  warn();
+  chunk('\n');
+  stream.update({ sessionUpdate: 'tool_call_update', toolCallId: 'earlier', status: 'completed' });
+  expect(stream.providerFailure).toContain('UNAVAILABLE (code 503): Down.');
+  stream.update({ sessionUpdate: 'tool_call', toolCallId: 't1' });
+  expect(stream.providerFailure).toBeNull();
+  warn();
+  chunk('Done.');
+  expect(stream.providerFailure).toBeNull();
+});

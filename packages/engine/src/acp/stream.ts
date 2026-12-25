@@ -13,11 +13,24 @@ type Update = Readonly<Record<string, unknown>>;
 /** The most often a text run still streaming is rewritten: each rewrite stores the whole run so far. */
 const LIVE_EVERY_MS = 150;
 
+/** One `⚠ STATUS (code N): detail` line with a retryable code. */
+const RETRY_WARNING = /^⚠\s*([A-Z][A-Z_]+ \(code (?:404|409|429|500|502|503|504)\).*)$/;
+
 /**
- * A whole chunk that is one `⚠ STATUS (code N): detail` line with a retryable code. Anything more (prose around it, a
- * second line) is the model's own reply and is kept.
+ * The distinct warnings of a chunk made only of provider retry warnings (retries can arrive joined), else null: with
+ * any other text in it, the chunk is the model's own reply and is kept.
  */
-const RETRY_WARNING = /^\s*⚠\s*([A-Z][A-Z_]+ \(code (?:404|409|429|500|502|503|504)\)[^\n]*?)\s*$/;
+function retryWarnings(text: string): string | null {
+  const details = new Set<string>();
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed === '') continue;
+    const detail = RETRY_WARNING.exec(trimmed)?.[1];
+    if (detail === undefined) return null;
+    details.add(detail);
+  }
+  return details.size === 0 ? null : [...details].join('; ');
+}
 
 /** A run of like text chunks: its item key, the text so far, when it was last written, and how much was written. */
 interface TextRun {
@@ -89,6 +102,8 @@ export class TurnStream {
   private buffered: TextRun | null = null;
   private cancelTrailing: (() => void) | null = null;
   private segments = 0;
+  /** The provider's last retry warning while nothing has followed it: no reply text and no new tool call. */
+  private unrecovered: string | null = null;
   /** The latest diff per path of each tool call not yet ended, written as file changes only if it completes. */
   private readonly pending = new Map<string, Map<string, Diff>>();
   /** Tool calls that have ended, so a diff repeated in a later update is neither held nor counted again. */
@@ -103,10 +118,16 @@ export class TurnStream {
     private readonly schedule: FlushSchedule = defaultSchedule,
   ) {}
 
+  /** Why the turn failed when the provider's error was the last thing it gave, though the runner says it ended; else null. */
+  get providerFailure(): string | null {
+    return this.unrecovered === null ? null : `The AI provider returned an error and stopped before finishing its reply: ${this.unrecovered}`;
+  }
+
   update(update: Update): void {
     const kind = String(update.sessionUpdate);
     if (kind.endsWith('_chunk')) return this.chunk(kind, update);
     this.flush();
+    if (kind === 'tool_call') this.unrecovered = null; // an update may only finish a call made before the warning
     if (kind === 'tool_call' || kind === 'tool_call_update') return this.toolCall(update);
     if (kind === 'roadmap_change') return this.roadmapChange(update as RoadmapChange);
     const key = kind === 'plan' ? `plan:${this.turnId}` : `${kind}:${this.turnId}:${++this.segments}`;
@@ -124,8 +145,11 @@ export class TurnStream {
   private chunk(kind: string, update: Update): void {
     const content = update.content as { text?: unknown } | undefined;
     const text = typeof content?.text === 'string' ? content.text : '';
-    const warning = kind === 'agent_message_chunk' ? RETRY_WARNING.exec(text) : null;
-    if (warning) return this.retryNote(warning[1]!);
+    if (kind === 'agent_message_chunk') {
+      const warning = retryWarnings(text);
+      if (warning !== null) return this.retryNote(warning, text);
+      if (text.trim() !== '') this.unrecovered = null;
+    }
     if (this.buffered?.kind !== kind) {
       this.flush();
       this.buffered = { kind, key: `${kind}:${this.turnId}:${++this.segments}`, text: '', writtenAt: -Infinity, writtenLength: 0 };
@@ -136,11 +160,15 @@ export class TurnStream {
     else if (this.cancelTrailing === null && run.text.length > run.writtenLength) this.scheduleTrailing(run);
   }
 
-  /** A reasoning item of its own, so neither the reply nor the model's thinking runs into it. */
-  private retryNote(detail: string): void {
-    this.flush();
+  /**
+   * A reasoning item of its own. The run being joined stays open, so a reply interrupted by a retry is still one item;
+   * it keeps the line break that came before the warning, so the text on either side does not run together.
+   */
+  private retryNote(warning: string, chunk: string): void {
+    this.unrecovered = warning;
+    if (this.buffered?.kind === 'agent_message_chunk') this.buffered.text += chunk.slice(0, chunk.indexOf('⚠'));
     const kind = 'agent_thought_chunk';
-    const note = `Brief provider hiccup — retrying automatically… (${detail})`;
+    const note = `Brief provider hiccup — retrying automatically… (${warning})`;
     this.records.textRun(this.turnId, `${kind}:${this.turnId}:${++this.segments}`, kind, note, false);
   }
 

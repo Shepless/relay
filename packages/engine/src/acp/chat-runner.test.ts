@@ -1040,3 +1040,27 @@ test('compact opens its turn and pending divider at once, before the runner is u
     expect(live.prompts).toEqual(['Hello']);
   }
 });
+
+/** The last text a real Antigravity turn gave before it answered `end_turn` with no reply. */
+const CAPTURED_WARNING = '\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n';
+
+test.each([
+  { ends: 'answers end_turn with nothing after it', answer: () => Promise.resolve({ stopReason: 'end_turn' }), state: 'failed',
+    notices: ['This turn could not finish: The AI provider returned an error and stopped before finishing its reply: NOT_FOUND (code 404): Requested entity was not found.'] },
+  { ends: 'rejects the prompt', answer: () => Promise.reject(new Error('Model gone')), state: 'failed',
+    notices: [expect.stringMatching(/^This turn could not finish: .*Model gone/u) as string] },
+  { ends: 'was cancelled', answer: () => Promise.resolve({ stopReason: 'cancelled' }), state: 'done', notices: [] },
+])('after a provider warning, a turn whose runner $ends is $state and says so plainly', async ({ answer, state, notices }) => {
+  const live = runners(({ update }) => {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: CAPTURED_WARNING } });
+    return answer();
+  });
+  const engine = await liveEngine(live.spawn);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Go' });
+  await engine.runner.sent(engine.lead);
+
+  expect(engine.read('SELECT state FROM turns WHERE session_id = ?')).toEqual({ state });
+  const items = (await rpc(engine, 'chat.transcript', { sessionId: engine.lead })).items ?? [];
+  expect(items.flatMap((item) => (item.kind === 'notice' ? [item.text] : []))).toEqual(notices);
+  expect(items.some((item) => item.kind === 'assistant_message')).toBe(false);
+});

@@ -283,10 +283,8 @@ export class AcpSession {
     let end: TurnEnd = { state: 'failed', stopReason: null, usage: null };
     const promptStartedAt = this.now();
     try {
-      const result = (await this.peer.request('session/prompt', { sessionId: this.threadId, prompt: [{ type: 'text', text: given }] })) as
-        { stopReason?: unknown; usage?: unknown } | null;
-      const raw = result?.usage;
-      end = { state: 'done', stopReason: String(result?.stopReason ?? 'end_turn'), usage: raw === undefined ? null : this.options.dialect.normalizeUsage(raw) };
+      const result = await this.peer.request('session/prompt', { sessionId: this.threadId, prompt: [{ type: 'text', text: given }] });
+      end = this.answered(result, stream.providerFailure);
     } catch (error) {
       this.notifyAuthFailed(error);
       end = { state: 'failed', stopReason: error instanceof Error ? error.message : String(error), usage: null };
@@ -303,6 +301,17 @@ export class AcpSession {
       }
     }
     return end;
+  }
+
+  /**
+   * How a turn whose prompt was answered with `result` ended. A runner that gave up on a provider error (`failure`) still
+   * answers `end_turn`, which is a failed turn; a cancelled one was stopped, not failed.
+   */
+  private answered(result: unknown, failure: string | null): TurnEnd {
+    const { stopReason, usage: raw } = (result ?? {}) as { stopReason?: unknown; usage?: unknown };
+    const reason = String(stopReason ?? 'end_turn');
+    const usage = raw === undefined ? null : this.options.dialect.normalizeUsage(raw);
+    return failure === null || reason === 'cancelled' ? { state: 'done', stopReason: reason, usage } : { state: 'failed', stopReason: failure, usage };
   }
 
   /**
