@@ -110,6 +110,8 @@ const PATH_PREFIX = '/preview/';
 /** At most this many hostnames are kept as Relay's own (the domain itself and the sibling hosts it is reached at). */
 const MAX_RELAY_HOSTS = 8;
 const DEFAULT_RELAY_PORT = 4170;
+/** How many previews a health check reads at once, so one slow adapter does not hold up the other projects'. */
+const CHECK_CONCURRENCY = 4;
 /** The adapter kind a config runs on; with none saved yet, a plain local `web-process`, so such a project never asks the sidecar. */
 const kindOf = (config: PreviewConfig | null): PreviewAdapterKind => config?.kind ?? 'web-process';
 
@@ -417,21 +419,27 @@ export class PreviewManager {
   }
 
   private async check(): Promise<void> {
-    for (const projectId of [...this.shown.keys()]) {
-      if (this.options.store.previews.get(projectId)?.state !== 'running') continue;
-      const writes = this.stateWrites.get(projectId) ?? 0;
-      try {
-        const adapter = this.adapterOf(projectId);
-        const read = await adapter.status(projectId);
-        // a start, stop or refresh that overtook the read is newer than it
-        if ((this.stateWrites.get(projectId) ?? 0) === writes) {
-          await this.syncLoopback(projectId, adapter, this.settle(projectId, read).state);
-          this.refreshUrl(projectId);
-        }
-        await this.noticeSource(projectId);
-      } catch (error) {
-        console.error(`relay-server: the preview of ${projectId} could not be checked:`, error);
+    const queue = [...this.shown.keys()];
+    const worker = async (): Promise<void> => {
+      for (let projectId = queue.shift(); projectId !== undefined; projectId = queue.shift()) await this.checkOne(projectId);
+    };
+    await Promise.all(Array.from({ length: Math.min(CHECK_CONCURRENCY, queue.length) }, worker));
+  }
+
+  private async checkOne(projectId: string): Promise<void> {
+    if (this.options.store.previews.get(projectId)?.state !== 'running') return;
+    const writes = this.stateWrites.get(projectId) ?? 0;
+    try {
+      const adapter = this.adapterOf(projectId);
+      const read = await adapter.status(projectId);
+      // a start, stop or refresh that overtook the read is newer than it
+      if ((this.stateWrites.get(projectId) ?? 0) === writes) {
+        await this.syncLoopback(projectId, adapter, this.settle(projectId, read).state);
+        this.refreshUrl(projectId);
       }
+      await this.noticeSource(projectId);
+    } catch (error) {
+      console.error(`relay-server: the preview of ${projectId} could not be checked:`, error);
     }
   }
 

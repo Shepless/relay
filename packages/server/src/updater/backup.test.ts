@@ -1,3 +1,4 @@
+import { rename } from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -103,4 +104,21 @@ test('a restore whose copy fails part-way leaves the live databases and their lo
 
   expect(live.map((path) => readFileSync(path, 'utf8'))).toEqual(live.map(() => 'live'));
   expect(existsSync(join(home, '.restore-staging'))).toBe(false);
+});
+
+test('a restore whose swap fails part-way puts every replaced database and its logs back', async () => {
+  const home = relayHome();
+  const backup = await backupRelay(home, scratch(), 10);
+  const live = ['global.db', join('projects', 'p-a', 'project.db'), join('projects', 'p-b', 'project.db')].flatMap((db) => [join(home, db), join(home, `${db}-wal`)]);
+  for (const path of live) writeFileSync(path, `live ${path}`);
+  // the last database's staged copy cannot be moved into place
+  const failing: typeof rename = async (from, to) => {
+    if (String(from).endsWith(join('.restore-staging', 'projects', 'p-b', 'project.db'))) throw new Error('disk failed');
+    await rename(from, to);
+  };
+
+  await expect(restoreDatabases(backup.path, home, failing)).rejects.toThrow('disk failed');
+
+  expect(live.map((path) => readFileSync(path, 'utf8'))).toEqual(live.map((path) => `live ${path}`));
+  expect(readdirSync(home).filter((name) => name.startsWith('.restore-'))).toEqual([]);
 });

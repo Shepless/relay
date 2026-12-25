@@ -188,6 +188,23 @@ describe('start and finish', () => {
     expect(store.mcpServers.oauthMeta('s1')).toMatchObject({ grantedAt: first! + 60_000, obtainedAt: first! + 60_000 });
   });
 
+  it('a disconnect during the token exchange aborts that sign-in without saving tokens', async () => {
+    const { oauth, store, state, addServer, stateOf, code } = setup();
+    addServer('s1');
+    const pending = await stateOf('s1');
+    let release!: (res: Response) => void;
+    state.token = () => new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const finishing = code(() => oauth.finish({ state: pending, code: 'c1' }));
+    await Promise.resolve();
+    oauth.disconnect('s1');
+    release(json({ access_token: 'at-revoked', refresh_token: 'rt-revoked', token_type: 'Bearer', expires_in: 3600 }));
+    expect(await finishing).toBe('notFound');
+    expect(store.mcpServers.get('s1')!.oauth).toBeNull();
+    expect(store.mcpServers.secretRows('s1')).toEqual([]);
+  });
+
   it('disconnect forgets the sign-in and any pending one', async () => {
     const { oauth, store, addServer, signIn, stateOf, code } = setup();
     addServer('s1');

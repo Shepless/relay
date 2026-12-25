@@ -41,6 +41,8 @@ const originProblem = (value: string): string | null => {
 export class McpOAuth {
   private readonly pending = new Map<string, Pending>();
   private readonly refreshing = new Map<string, Promise<string | null>>();
+  /** How many times each server was disconnected, so a token exchange a disconnect overtook saves nothing. */
+  private readonly disconnects = new Map<string, number>();
   private readonly deps: OAuthFlowDeps;
 
   constructor(
@@ -93,12 +95,13 @@ export class McpOAuth {
     if (input.error !== undefined) throw new CodedError('failed', `Sign-in was refused (${/^[a-z_]{1,40}$/.test(input.error) ? input.error : 'unknown_error'})`);
     if (!input.code) throw new CodedError('invalid', 'The sign-in response carried no code');
     const { serverId } = entry;
-    this.assertOauthServer(serverId, entry.serverUrl);
+    const assertLive = this.signInGuard(serverId, entry.serverUrl);
+    assertLive();
     try {
       const secret = entry.registration === 'manual' ? this.openSecret(serverId, 'client_secret') : null;
       const client = { clientId: entry.clientId, ...(secret === null ? {} : { clientSecret: secret }) };
       const tokens = await exchange(this.fetchDeps(entry.serverUrl), entry.endpoints, client, { code: input.code, redirectUri: entry.redirectUri, verifier: entry.verifier });
-      this.assertOauthServer(serverId, entry.serverUrl);
+      assertLive();
       const now = this.deps.now();
       const { endpoints } = entry;
       this.store.mcpServers.saveOauth(
@@ -131,6 +134,7 @@ export class McpOAuth {
 
   /** Forgets the sign-in and any pending one; false when there was nothing. */
   disconnect(serverId: string): boolean {
+    this.disconnects.set(serverId, (this.disconnects.get(serverId) ?? 0) + 1);
     this.dropFor(serverId);
     this.refreshing.delete(serverId);
     return this.store.mcpServers.clearOauth(serverId);
@@ -200,9 +204,14 @@ export class McpOAuth {
     return latest !== undefined && latest.obtainedAt === meta.obtainedAt && latest.clientId === meta.clientId;
   }
 
-  private assertOauthServer(serverId: string, expectedUrl: string): void {
-    const server = this.store.mcpServers.get(serverId);
-    if (!server || server.authMode !== 'oauth' || server.url !== expectedUrl) throw new CodedError('notFound', 'That server no longer uses OAuth sign-in');
+  /** Throws once the server stopped using OAuth at `expectedUrl`, or was disconnected after this guard was made. */
+  private signInGuard(serverId: string, expectedUrl: string): () => void {
+    const disconnects = this.disconnects.get(serverId);
+    return () => {
+      const server = this.store.mcpServers.get(serverId);
+      if (!server || server.authMode !== 'oauth' || server.url !== expectedUrl) throw new CodedError('notFound', 'That server no longer uses OAuth sign-in');
+      if (this.disconnects.get(serverId) !== disconnects) throw new CodedError('notFound', 'This sign-in was disconnected — start again');
+    };
   }
 
   private assertCapacity(serverId: string): void {

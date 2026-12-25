@@ -104,6 +104,19 @@ test('an update is refused, with nothing pulled or stopped, when the running ima
   expect(composeCalls(docker.calls)).toEqual([]);
 });
 
+test('an unwritable backup folder refuses the update with no image pulled or retagged and Relay still up', async () => {
+  const home = relayHome();
+  // a folder cannot be made under a file, whoever runs the test
+  const config = { ...testConfig(home), backupDir: join(home, 'global.db', 'backups') };
+  const docker = scriptedDocker(() => 'sha256:old');
+  const updater = new Updater({ config, run: docker.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null, latestVersion: async () => null });
+
+  updater.startApply(undefined, 'ghcr.io');
+
+  expect(await updater.settled()).toMatchObject({ ok: false, rolledBack: false, message: expect.stringContaining('Backup folder not writable') });
+  expect(composeCalls(docker.calls)).toEqual([]);
+});
+
 test('status answers the real version of the newest image, asked once per registry and digest it sees, and null digest means no version asked', async () => {
   const asked: string[] = [];
   const versions: Record<string, string | null> = { 'sha256:new': '3.13.0', 'sha256:newer': null };

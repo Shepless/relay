@@ -156,6 +156,12 @@ export class Updater {
     // without the running image there is nothing to roll back to, so nothing is pulled or stopped
     if (previous === null) return this.finish({ ok: false, rolledBack: false, message: `Update refused: the image of the ${this.service} container could not be read, so it could not be rolled back.` });
     try {
+      // an unwritable backup folder refuses the update before any image is retagged or Relay is stopped
+      await checkBackupDir(this.deps.config.backupDir);
+    } catch (error) {
+      return this.finish({ ok: false, rolledBack: false, message: `Backup folder not writable: ${describe(error)}` });
+    }
+    try {
       // pulled while Relay still runs, so a slow or failed download costs no downtime
       const pulled = `${source}/${image}:${tag}`;
       await withDockerConfig(source, auth, (extraEnv) => must(this.deps.run, 'docker', ['pull', pulled], PULL_MS, extraEnv));
@@ -164,12 +170,6 @@ export class Updater {
       if (source !== registry) await must(this.deps.run, 'docker', ['tag', pulled, `${registry}/${image}:${tag}`], INSPECT_MS);
     } catch (error) {
       return this.finish({ ok: false, rolledBack: false, message: redactSecret(describe(error), auth) });
-    }
-    try {
-      // an unwritable backup folder refuses the update before Relay is stopped, so it costs no downtime
-      await checkBackupDir(this.deps.config.backupDir);
-    } catch (error) {
-      return this.finish({ ok: false, rolledBack: false, message: `Backup folder not writable: ${describe(error)}` });
     }
     let backup: string | null = null;
     try {

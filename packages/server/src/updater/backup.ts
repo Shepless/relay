@@ -17,6 +17,8 @@ const RECORDS = 'records';
 const UPLOADS = 'uploads';
 /** Where a restore gathers its copies, inside `home` so each is moved into place by a same-filesystem rename. */
 const RESTORE_STAGING = '.restore-staging';
+/** Where a restore sets aside the databases it replaces (one new folder per restore), so a failed swap can put them back. */
+const RESTORE_ROLLBACK = '.restore-rollback-';
 const STAMP = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})$/;
 
 export interface BackupResult {
@@ -215,13 +217,58 @@ async function prune(backupDir: string, keep: number): Promise<void> {
   }
 }
 
+/** Moves `from` to `to`; false when there is nothing at `from`. */
+async function movedIfThere(move: typeof rename, from: string, to: string): Promise<boolean> {
+  try {
+    await move(from, to);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/** Runs every step of an undo, newest first, even after one fails; answers what failed. */
+async function unwind(undo: readonly (() => Promise<void>)[]): Promise<unknown[]> {
+  const failures: unknown[] = [];
+  for (const step of [...undo].reverse()) await step().catch((error: unknown) => failures.push(error));
+  return failures;
+}
+
+/**
+ * Moves each staged database into place, all or none. The live database is set aside first with its `-wal`/`-shm`, so
+ * SQLite never replays a newer log onto the older file and a failure can put all three back. The set-aside copies are
+ * removed once every swap succeeded or was undone; if undoing fails they are kept, and the error says where.
+ */
+async function swapIn(files: readonly string[], staging: string, home: string, move: typeof rename): Promise<void> {
+  const rollback = await mkdtemp(join(home, RESTORE_ROLLBACK));
+  const undo: (() => Promise<void>)[] = [];
+  try {
+    for (const file of files) {
+      const live = join(home, file);
+      const aside = join(rollback, file);
+      await mkdir(dirname(aside), { recursive: true, mode: 0o700 });
+      for (const suffix of ['-wal', '-shm', '']) {
+        if (await movedIfThere(move, live + suffix, aside + suffix)) undo.push(() => move(aside + suffix, live + suffix));
+      }
+      await move(join(staging, file), live);
+      undo.push(() => rm(live, { force: true }));
+    }
+  } catch (error) {
+    const failures = await unwind(undo);
+    if (failures.length > 0) throw new AggregateError([error, ...failures], `Restore failed and could not be undone; the replaced databases are in ${rollback}`);
+    await rm(rollback, { recursive: true, force: true });
+    throw error;
+  }
+  await rm(rollback, { recursive: true, force: true });
+}
+
 /**
  * Puts a backup's databases back over Relay's `home` after a failed update. Every copy is staged first, so one that
- * fails leaves the live databases and their logs as they were. Only then is each moved into place, after its live
- * `-wal`/`-shm` is dropped so SQLite never replays a newer log onto the older file. Blobs are content-addressed and only
- * ever added, so the live ones are kept.
+ * fails leaves the live databases and their logs as they were; so does a swap that fails part-way (see `swapIn`).
+ * Blobs are content-addressed and only ever added, so the live ones are kept.
  */
-export async function restoreDatabases(backup: string, home: string): Promise<number> {
+export async function restoreDatabases(backup: string, home: string, move: typeof rename = rename): Promise<number> {
   requireGlobalDb(backup);
   const files = await databasesIn(backup);
   const staging = join(home, RESTORE_STAGING);
@@ -233,12 +280,7 @@ export async function restoreDatabases(backup: string, home: string): Promise<nu
       await mkdir(dirname(join(home, file)), { recursive: true, mode: 0o700 });
       await copyFile(join(backup, file), join(staging, file));
     }
-    for (const file of files) {
-      const live = join(home, file);
-      await rm(`${live}-wal`, { force: true });
-      await rm(`${live}-shm`, { force: true });
-      await rename(join(staging, file), live);
-    }
+    await swapIn(files, staging, home, move);
   } finally {
     await rm(staging, { recursive: true, force: true });
   }
