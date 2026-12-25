@@ -44,11 +44,14 @@ export type LeaseAnswer =
 /** Global concurrency lease client backed by `EngineSession` IPC. */
 export interface LeaseClient {
   requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal): Promise<LeaseAnswer>;
-  renewLease(leaseId: string, kind: LeaseKind): Promise<'granted' | LeaseDenial>;
+  /** Aborting `signal` gives up on the reply: it answers `expired`, and a grant that still arrives is released. */
+  renewLease(leaseId: string, kind: LeaseKind, signal?: AbortSignal): Promise<'granted' | LeaseDenial>;
   releaseLease(leaseId: string): void;
 }
 
 const LEASE_RENEW_MS = 30_000;
+/** How long a strict lease waits for a renewal's reply before counting the lease as lost. */
+const LEASE_REPLY_MS = 15_000;
 const SUMMARY_DEBOUNCE_MS = 250;
 
 /**
@@ -56,6 +59,9 @@ const SUMMARY_DEBOUNCE_MS = 250;
  * retrying on subsequent ticks if re-acquire is transiently denied, so the supervisor never idles the engine mid-work),
  * and releases it when `work` settles. `work` is given the lease's id, the budget the server granted with it and how
  * long the request waited; with no lease client it runs at once, given no lease and no budget.
+ *
+ * A `strict` lease never re-acquires: a renewal that is denied, fails or gets no reply in time aborts the work's `lost`
+ * signal, and once the work settles this rejects with that loss, whatever the work answered.
  */
 export async function withLease<T>(
   leases: LeaseClient | undefined,
@@ -63,23 +69,46 @@ export async function withLease<T>(
   runId: string,
   work: (grant: LeaseGrant) => Promise<T>,
   signal?: AbortSignal,
-  renewMs = LEASE_RENEW_MS,
+  { strict = false, renewMs = LEASE_RENEW_MS }: { readonly strict?: boolean; readonly renewMs?: number } = {},
 ): Promise<T> {
   if (!leases) return work({ leaseId: null, budget: undefined, waitMs: 0 });
   const asked = Date.now();
   const acquired = await leases.requestLease(kind, runId, signal);
   if (!acquired.granted) throw new Error(`Could not acquire ${kind} lease (${acquired.reason})`);
-  const grant: LeaseGrant = { leaseId: acquired.leaseId, budget: acquired.resourceBudget, waitMs: Math.max(0, Date.now() - asked) };
+  const lost = new AbortController();
+  const grant: LeaseGrant = {
+    leaseId: acquired.leaseId, budget: acquired.resourceBudget, waitMs: Math.max(0, Date.now() - asked), ...(strict ? { lost: lost.signal } : {}),
+  };
   let leaseId: string | null = acquired.leaseId;
   let active = true;
   let renewing = false;
   const reacquireStop = new AbortController();
   const onCallerAbort = (): void => reacquireStop.abort();
   signal?.addEventListener('abort', onCallerAbort, { once: true });
+  const renewStop = new AbortController();
+  const lose = (why: string, cause?: unknown): void => {
+    if (!active || lost.signal.aborted) return;
+    clearInterval(timer);
+    lost.abort(new Error(`Lost ${kind} lease (${why})`, { cause }));
+    renewStop.abort();
+  };
+  const renewStrictly = async (held: string): Promise<void> => {
+    const deadline = setTimeout(() => lose('renewal timed out'), LEASE_REPLY_MS);
+    deadline.unref();
+    try {
+      const answer = await leases.renewLease(held, kind, renewStop.signal);
+      if (answer !== 'granted') lose(answer);
+    } catch (error) {
+      lose('renewal failed', error);
+    } finally {
+      clearTimeout(deadline);
+    }
+  };
   const timer = setInterval(() => {
     if (!active || renewing || signal?.aborted) return;
     renewing = true;
     const step = async (): Promise<void> => {
+      if (strict) return renewStrictly(acquired.leaseId);
       if (leaseId !== null) {
         const answer = await leases.renewLease(leaseId, kind);
         if (!active || answer === 'granted') return;
@@ -99,9 +128,11 @@ export async function withLease<T>(
   } finally {
     active = false;
     reacquireStop.abort();
+    renewStop.abort();
     signal?.removeEventListener('abort', onCallerAbort);
     clearInterval(timer);
     if (leaseId !== null) leases.releaseLease(leaseId);
+    lost.signal.throwIfAborted();
   }
 }
 
@@ -434,32 +465,18 @@ export class EngineSession {
     if (this.draining || signal?.aborted) return Promise.resolve({ granted: false, reason: 'expired' });
     const requestId = randomUUID();
     const id = isId('run', runId) ? runId : (randomUUID() as RunId);
-    return new Promise((resolve) => {
-      const onAbort = (): void => {
-        if (!this.leases.delete(requestId)) return;
-        this.abandonedLeases.add(requestId);
-        resolve({ granted: false, reason: 'expired' });
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-      this.leases.set(requestId, (answer) => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve(answer);
-      });
-      this.options.send({ type: 'lease.request', requestId, kind, runId: id });
-    });
+    return this.awaitLease(requestId, { type: 'lease.request', requestId, kind, runId: id }, signal);
   }
 
   /**
    * Asks the server to keep a lease alive; answers `granted`, or why it was refused (`expired` once it lapsed). Once
    * the engine drains no answer can arrive, so the lease is `expired`.
    */
-  renewLease(leaseId: string, kind: LeaseKind): Promise<'granted' | LeaseDenial> {
-    if (this.draining) return Promise.resolve('expired');
+  renewLease(leaseId: string, kind: LeaseKind, signal?: AbortSignal): Promise<'granted' | LeaseDenial> {
+    if (this.draining || signal?.aborted) return Promise.resolve('expired');
     const requestId = randomUUID();
-    return new Promise((resolve) => {
-      this.leases.set(requestId, (answer) => resolve(answer.granted ? 'granted' : answer.reason));
-      this.options.send({ type: 'lease.renew', requestId, leaseId, kind });
-    });
+    return this.awaitLease(requestId, { type: 'lease.renew', requestId, leaseId, kind }, signal)
+      .then((answer) => (answer.granted ? 'granted' : answer.reason));
   }
 
   /** Releases a previously granted global concurrency lease back to the server. */
@@ -525,6 +542,23 @@ export class EngineSession {
   private track(call: Promise<void>): Promise<void> {
     this.calls.add(call);
     return call.finally(() => this.calls.delete(call));
+  }
+
+  /** Sends a lease message and waits for its reply; abandoned on abort, so a late grant is released by `answerLease`. */
+  private awaitLease(requestId: string, message: EngineToServer, signal?: AbortSignal): Promise<LeaseAnswer> {
+    return new Promise((resolve) => {
+      const onAbort = (): void => {
+        if (!this.leases.delete(requestId)) return;
+        this.abandonedLeases.add(requestId);
+        resolve({ granted: false, reason: 'expired' });
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.leases.set(requestId, (answer) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(answer);
+      });
+      this.options.send(message);
+    });
   }
 
   private answerLease(requestId: string, answer: LeaseAnswer): void {

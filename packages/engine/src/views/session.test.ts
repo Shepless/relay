@@ -200,7 +200,7 @@ test('withLease acquires, renews, re-acquires after lease.deny on renewal, and r
     const { session, sent } = engine();
     let releaseWork = (): void => undefined;
     const work = new Promise<string>((resolve) => (releaseWork = () => resolve('done')));
-    const running = withLease(session, 'agent', 'run-1', () => work, undefined, 1_000);
+    const running = withLease(session, 'agent', 'run-1', () => work, undefined, { renewMs: 1_000 });
 
     await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'agent:1' });
 
@@ -304,6 +304,68 @@ test('withLease hands its work the lease, the budget granted with it and how lon
   await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'agent:1' });
   expect(await bare).toMatchObject({ leaseId: 'agent:1', budget: undefined });
   expect(await withLease(undefined, 'test', 'run-3', (given) => Promise.resolve(given))).toEqual({ leaseId: null, budget: undefined, waitMs: 0 });
+});
+
+test.each([
+  ['a denial', 'Lost agent lease (expired)'],
+  ['a failed send', 'Lost agent lease (renewal failed)'],
+  ['no reply in 15s', 'Lost agent lease (renewal timed out)'],
+] as const)('a strict lease aborts its work on %s, never re-acquires, and releases a late grant', async (how, message) => {
+  vi.useFakeTimers();
+  try {
+    const { session, sent } = engine();
+    let signal: AbortSignal | undefined;
+    let finish = (): void => undefined;
+    const running = withLease(session, 'agent', 'run-1', ({ lost }) => {
+      signal = lost;
+      return new Promise<string>((resolve) => (finish = () => resolve('ignored the loss')));
+    }, undefined, { strict: true });
+    const rejected = expect(running).rejects.toThrow(message);
+    await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'agent:1' });
+    if (how === 'a failed send') vi.spyOn(session, 'renewLease').mockRejectedValueOnce(new Error('Channel closed'));
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const renew = how === 'a failed send' ? undefined : lastRequest(sent, 'lease.renew');
+    if (how === 'a denial') await session.receive({ type: 'lease.deny', requestId: renew!, reason: 'expired' });
+    if (how === 'no reply in 15s') {
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(signal?.aborted).toBe(true);
+    if (how === 'no reply in 15s') {
+      await session.receive({ type: 'lease.grant', requestId: renew!, leaseId: 'agent:1' });
+      expect(sent.at(-1)).toEqual({ type: 'lease.release', leaseId: 'agent:1' });
+    }
+
+    const before = sent.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent.slice(before).filter(({ type }) => type.startsWith('lease.'))).toEqual([]);
+    finish();
+    await rejected;
+    expect(sent.at(-1)).toEqual({ type: 'lease.release', leaseId: 'agent:1' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a strict lease whose work finishes mid-renewal keeps the result and releases the late grant', async () => {
+  vi.useFakeTimers();
+  try {
+    const { session, sent } = engine();
+    let finish = (): void => undefined;
+    const running = withLease(session, 'agent', 'run-1', () => new Promise<string>((resolve) => (finish = () => resolve('done'))), undefined, { strict: true });
+    await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'agent:1' });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const renew = lastRequest(sent, 'lease.renew');
+    finish();
+    expect(await running).toBe('done');
+    const before = sent.length;
+    await session.receive({ type: 'lease.grant', requestId: renew, leaseId: 'agent:1' });
+    expect(sent.slice(before)).toEqual([{ type: 'lease.release', leaseId: 'agent:1' }]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 /** A slice in the canonical id form the RPCs check. */

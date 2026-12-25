@@ -12,11 +12,15 @@ import { isAbsolute, join, sep } from 'node:path';
 /** What a granted lease may use, as the server's governor sized it. */
 export type ResourceBudget = NonNullable<Extract<ServerToEngine, { type: 'lease.grant' }>['resourceBudget']>;
 
-/** What `withLease` hands its work: the lease (null when no lease client is wired), its budget, and how long it waited. */
+/**
+ * What `withLease` hands its work: the lease (null when no lease client is wired), its budget, and how long it waited.
+ * A strict lease also has `lost`, which aborts once the slot is no longer certainly held: the work must stop then.
+ */
 export interface LeaseGrant {
   readonly leaseId: string | null;
   readonly budget: ResourceBudget | undefined;
   readonly waitMs: number;
+  readonly lost?: AbortSignal;
 }
 
 /** Runs `work` under a lease of a kind fixed by whoever made it. */
