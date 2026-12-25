@@ -106,6 +106,7 @@ test('General renders the Architecture map switch and toggles architecture.act s
   await screen.answer('architecture.act', archView(true));
   expect(toggle.getAttribute('aria-checked')).toBe('true');
   const daily = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Auto-check after merges"]')!;
+  expect(defaults.textContent).toContain('Automatic daily Deep audits run on projects up to 8 code groups');
   act(() => daily.click());
   await screen.answer('architecture.act', archView(true, false));
   expect(daily.getAttribute('aria-checked')).toBe('false');

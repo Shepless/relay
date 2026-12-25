@@ -1,12 +1,14 @@
 // The built-in schedules on the Triggers page: the daily Architecture Deep audit and the reminders chats scheduled.
-import type { RpcOutput } from '@relay-v3/contract';
-import { useState } from 'react';
+import type { RpcInput, RpcOutput } from '@relay-v3/contract';
+import { useCallback, useRef, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { DeepAuditPlan, useDeepPlan, type DeepPlanState } from './architecture/DeepAuditPlan';
 import { Button } from './relay/Button';
 import { Switch } from './relay/Form';
 import { EmptyState, FlatGroup, FlatList, FlatListRow, SettingRow } from './relay/Panel';
+import { useRemote } from './SettingsPanel';
 import { describeCron, utcText } from './trigger-schedule';
 
 type Listed = RpcOutput<'triggers.list'>;
@@ -16,10 +18,13 @@ export type Reminder = Listed['reminders'][number];
 export const AUDIT_TITLE = 'Architecture Deep Audit';
 export const REMINDERS_TITLE = 'Scheduled tasks & reminders';
 
+/** Which projects the unasked daily audit covers; the engine's limit on automatic audits. */
+export const AUTO_AUDIT_COPY = 'Automatic daily Deep audits run on projects up to 8 code groups. Larger projects keep quick re-checks on flagged code, and you run full Deep audits yourself';
+
 /** When the audit runs, in one line. */
 export function auditText({ autoRefresh, active }: AuditSchedule): string {
   if (!autoRefresh) return 'Auto-refresh off';
-  return active ? 'After merges: a Deep audit at most once a day, plus a quick re-check of flagged code at most every 15 minutes' : 'Waiting for the first review';
+  return active ? 'After merges: a Deep audit at most once a day (up to 8 code groups), plus a quick re-check of flagged code at most every 15 minutes' : 'Waiting for the first review';
 }
 
 export function remindersText(reminders: readonly Reminder[]): string {
@@ -51,11 +56,27 @@ const ErrorLine = ({ error }: { readonly error: string | null }) => (error === n
 export function AuditDetail({ projectId, schedule, phone }: { readonly projectId: string; readonly schedule: AuditSchedule; readonly phone: boolean }) {
   const socket = useTransport();
   const { busy, error, run } = useAction();
-  // Scans first, as Architecture's own update does: the audit alone would judge the last scanned map, however old.
-  const runDeep = async (): Promise<void> => {
-    await socket.call('architecture.act', { op: 'scan' }, projectId);
-    await socket.call('architecture.act', { op: 'analyze', depth: 'deep' }, projectId);
+  // A saved plan is why the last automatic audit did not run.
+  const readMap = () => socket.call('architecture.get', {}, projectId);
+  const map = useRemote(readMap);
+  const act = useCallback((payload: RpcInput<'architecture.act'>) => socket.call('architecture.act', payload, projectId), [socket, projectId]);
+  const refused = useRef<(plan: DeepPlanState) => void>(() => undefined);
+  const startDeep = (planId: string) => run('deep', async () => {
+    // The engine answers with a plan only when it refused to start, such as one that changed since it was shown.
+    const { deepPlan } = await act({ op: 'analyze', depth: 'deep', planId });
+    if (deepPlan) refused.current({ status: 'shown', plan: deepPlan });
+    else void map.run(readMap, 'Could not read');
+  }, 'Deep audit failed');
+  const startRef = useRef(startDeep);
+  startRef.current = startDeep;
+  const start = useCallback((planId: string) => startRef.current(planId), []);
+  const { plan, setPlan, request, close } = useDeepPlan(act, start);
+  refused.current = setPlan;
+  const confirm = (planId: string) => {
+    close();
+    start(planId);
   };
+  const skipReason = map.value?.deepPlan?.reason;
   const reviewed = schedule.lastReviewedAt === null
     ? 'Not reviewed yet'
     : `Last reviewed ${utcText(schedule.lastReviewedAt)}${schedule.lastDepth === null ? '' : ` · ${schedule.lastDepth === 'deep' ? 'Deep audit' : 'Fast review'}`}`;
@@ -63,7 +84,7 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
     <div className="flex flex-col gap-3 px-4 py-3 tabular-nums md:px-0">
       <SettingRow
         label="Auto-refresh after merges"
-        description={auditText(schedule)}
+        description={schedule.active ? AUTO_AUDIT_COPY : `${auditText(schedule)}. ${AUTO_AUDIT_COPY}`}
         control={(
           <Switch
             touch={phone}
@@ -78,19 +99,21 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
         {reviewed}
         {schedule.lastAutoRefreshAt === null ? '' : ` · last auto-refresh ${utcText(schedule.lastAutoRefreshAt)}`}
       </p>
+      {skipReason != null && <p role="status" className="m-0 text-xs text-foreground wrap-anywhere">{skipReason}</p>}
       <div className="flex flex-wrap gap-2">
         <Button
           variant="primary"
           icon="play"
           size={phone ? 'md' : 'sm'}
-          disabled={busy === 'deep'}
-          onClick={() => run('deep', runDeep, 'Deep audit failed')}
+          disabled={busy === 'deep' || plan !== null}
+          onClick={request}
         >
           {busy === 'deep' ? 'Running…' : 'Run Deep now'}
         </Button>
         <Button variant="outline" icon="network" size={phone ? 'md' : 'sm'} onClick={() => navigate(projectHref(projectId, 'architecture'))}>Open Architecture</Button>
       </div>
-      <ErrorLine error={error} />
+      <ErrorLine error={error ?? map.error} />
+      <DeepAuditPlan state={plan} onStart={confirm} onRetry={request} onClose={close} />
     </div>
   );
 }

@@ -368,6 +368,10 @@ const SCANNED = {
   patternSummary: { goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 },
   checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: null },
 };
+const PLAN = {
+  state: 'confirm', planId: 'a'.repeat(64), reason: null, commitSha: 'abc1234', sourceBytes: 1000, files: 900, chunks: 12, savedChunks: 0, readerStarts: 12, architectStarts: 1,
+  maxParallel: 4, maxChunks: 32, automaticMaxChunks: 8, architect: null, reader: null,
+};
 const REMINDER = { reminderId: 'rem-1', sessionId: SESSION, sessionTitle: 'Ship notes', note: 'Report back', cron: null, dueAt: NOW + 3_600_000, enabled: true, fireCount: 0, lastFiredAt: null };
 
 test('the audit schedule toggles, runs Deep and links to Architecture; a pending reminder opens its chat or is cancelled', async () => {
@@ -376,10 +380,15 @@ test('the audit schedule toggles, runs Deep and links to Architecture; a pending
   await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: AUDIT, reminders: [{ ...REMINDER, note: '## **Check**\n#42 merged?' }] });
   expect(heading()).toBe('Architecture Deep Audit');
   click('Auto-refresh after merges');
+  expect(document.body.textContent).toContain('Automatic daily Deep audits run on projects up to 8 code groups');
+  await screen.answer('architecture.get', { ...SCANNED, deepPlan: { ...PLAN, planId: null, reason: 'Automatic Deep audits read at most 8 groups; this one needs 12. Start it yourself to run it.' } });
+  expect(document.body.textContent).toContain('this one needs 12');
   click('Run Deep now');
-  expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([{ op: 'setAutoRefresh', enabled: false }, { op: 'scan' }]);
-  await screen.answer('architecture.act', SCANNED);
-  expect(screen.calls('architecture.act').at(-1)?.input).toEqual({ op: 'analyze', depth: 'deep' });
+  expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([{ op: 'setAutoRefresh', enabled: false }, { op: 'planDeep' }]);
+  await screen.answer('architecture.act', { ...SCANNED, deepPlan: PLAN });
+  expect(screen.calls('architecture.act')).toHaveLength(2);
+  click('Start Deep audit', sheet() as HTMLElement);
+  expect(screen.calls('architecture.act').at(-1)?.input).toEqual({ op: 'analyze', depth: 'deep', planId: PLAN.planId });
   await press(rows()[1]);
   expect(document.body.textContent).toContain('Check\n#42 merged?');
   expect(document.body.textContent).toContain('Once · next 2026-12-10 02:00 UTC');

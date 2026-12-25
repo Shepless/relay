@@ -4,6 +4,7 @@ import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { Monogram } from '../components/relay/Badge';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
+import { AUTO_AUDIT_COPY } from '../components/ScheduledDetails';
 import { Button, IconButton } from '../components/relay/Button';
 import { Input, Switch } from '../components/relay/Form';
 import { Icon, type IconName } from '../components/relay/Icon';
@@ -126,7 +127,7 @@ function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) 
         <FlatSettingRow
           icon="refresh-cw"
           label="Auto-check after merges"
-          description="After your first Update map: a Deep audit at most once a day, plus a quick re-check at most every 15 minutes when a merge touches flagged code. Uses AI tokens"
+          description={`After your first Update map. ${AUTO_AUDIT_COPY}. Uses AI tokens`}
           control={toggle('Auto-check after merges', view.autoRefresh, 'setAutoRefresh')}
         />
       )}
