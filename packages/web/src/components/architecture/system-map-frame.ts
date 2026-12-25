@@ -6,7 +6,7 @@ interface Band {
   readonly label: string;
   readonly subtitle: string;
   readonly box: Box;
-  /** Where the layer's name sits, clear of every line. */
+  /** The layer's name and subtitle, in the band's own left column that no card or line enters. */
   readonly header: Box;
 }
 export interface MapFrame {
@@ -23,19 +23,20 @@ export const COLUMN_PAD = 10;
 /** The column's two-line heading. */
 const COLUMN_HEAD = 40;
 const CARD_GAP = 16;
-const BAND_PAD = 16;
+export const BAND_PAD = 16;
+/** The width of every band's heading column, and the room between it and the first card or line. */
+export const HEADER_W = 156;
+const HEADER_GAP = 16;
 const BAND_TOP = 34;
 const BAND_BOTTOM = 14;
-const HEADER_H = 16;
+/** Room for a name and a subtitle that both wrap: two lines of 17px and three of 16px. */
+const HEADER_H = 85;
 /** Between two rails, so a label on one stays off the next, and between two lines ending on one card. */
 const RAIL = 14;
 /** Between two lines turning beside the external column. */
 const LANE = 9;
 /** ELK already keeps this much of its own gap under a row clear, so the first rail costs next to nothing. */
 const FREE_UNDER_ROW = 10;
-/** Generous widths of one character of a layer's name (13px) and subtitle (12px). */
-const NAME_CHAR_W = 7.5;
-const SUBTITLE_CHAR_W = 6.5;
 
 const right = (box: Box) => box.x + box.width;
 const bottom = (box: Box) => box.y + box.height;
@@ -198,31 +199,20 @@ export function routeByHand(flows: readonly MapFlow[], nodes: readonly MapNode[]
   }));
 }
 
-/** The first place along the top of a band that no line runs through; failing that, left of everything drawn. */
-function headerSpot(label: string, subtitle: string, band: Box, lines: readonly (readonly Point[])[]): Box {
-  const width = Math.ceil(label.length * NAME_CHAR_W + (subtitle ? subtitle.length * SUBTITLE_CHAR_W + 10 : 0));
-  const at = (x: number): Box => ({ x, y: band.y + 9, width, height: HEADER_H });
-  const clear = (box: Box) => !lines.some((line) => lineCrosses(line, { x: box.x - 12, y: box.y - 2, width: box.width + 24, height: box.height + 4 }));
-  for (let x = band.x + BAND_PAD; x + width <= right(band) - BAND_PAD; x += 8) if (clear(at(x))) return at(x);
-  return at(band.x - width);
-}
-
 function bandsOf(data: MapData, mains: readonly MapNode[], lines: readonly (readonly Point[])[]): Band[] {
   const xs = [...mains.flatMap((node) => [node.x, right(node)]), ...lines.flatMap((line) => line.map((point) => point.x))];
-  const left = Math.min(...xs) - BAND_PAD;
+  // The heading column lies left of everything drawn, so it is the same in every band and nothing crosses it.
+  const left = Math.min(...xs) - HEADER_GAP - HEADER_W - BAND_PAD;
   const byId = new Map(mains.map((node) => [node.role.id, node]));
-  const mainRight = Math.max(...mains.map(right));
   // Lines heading for the external column leave the band; only the layered parts set its width.
-  const width = mainRight + BAND_PAD - left;
-  const bands = tierGroups(data).map(({ tier, roles }) => {
+  const width = Math.max(...mains.map(right)) + BAND_PAD - left;
+  return tierGroups(data).map(({ tier, roles }) => {
     const cards = roles.flatMap((role) => byId.get(role.id) ?? []);
     const y = Math.min(...cards.map((node) => node.y)) - BAND_TOP;
     const box = { x: left, y, width, height: Math.max(...cards.map(bottom)) + BAND_BOTTOM - y };
-    return { id: tier.id, label: tier.label, subtitle: tier.subtitle, box, header: headerSpot(tier.label, tier.subtitle, box, lines) };
+    const header = { x: left + BAND_PAD, y: y + BAND_PAD, width: HEADER_W, height: HEADER_H };
+    return { id: tier.id, label: tier.label, subtitle: tier.subtitle, box, header };
   });
-  // A heading that had to move out to the left widens every band with it, so the layers stay aligned.
-  const start = Math.min(left, ...bands.map((band) => band.header.x - BAND_PAD));
-  return bands.map((band) => ({ ...band, box: { ...band.box, x: start, width: band.box.width + left - start } }));
 }
 
 function columnOf(asides: readonly MapNode[]): Box | null {

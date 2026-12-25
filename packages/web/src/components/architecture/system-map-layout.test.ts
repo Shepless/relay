@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, walkOf, type MapData, type MapNode, type Point } from './system-map-data';
-import { headingBoxes, mapFrame, type MapFrame } from './system-map-frame';
+import { BAND_PAD, headingBoxes, HEADER_W, mapFrame, type MapFrame } from './system-map-frame';
 import { layoutMap, layoutMapWithElk, mapEdges, mapLayoutKey, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
 import type { BlueprintRole } from './tone';
 
@@ -147,6 +147,13 @@ test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE], ['realistic', 
         expect(edge.labelBox?.width ?? 0).toBeLessThanOrEqual(LABEL_MAX_W);
       }
     }
+    // One heading column at the top left of every layer, with every card and line to its right.
+    const column0 = bands[0]!.box.x + BAND_PAD;
+    const edges = routeEdges(mapEdges(data, layout.nodes, null), layout);
+    const leftmost = Math.min(...layout.nodes.map((node) => node.x), ...edges.flatMap((edge) => edge.points!.map((point) => point.x)));
+    for (const band of bands) expect(band.header).toMatchObject({ x: column0, y: band.box.y + BAND_PAD, width: HEADER_W });
+    expect(leftmost).toBeGreaterThan(column0 + HEADER_W);
+    for (const band of bands) expect(band.header.y + band.header.height).toBeLessThanOrEqual(band.box.y + band.box.height);
     // Every card sits inside its own layer or the external column, and the bands never touch.
     const inside = (node: MapNode, box: { x: number; y: number; width: number; height: number }) =>
       node.x >= box.x && node.y >= box.y && node.x + node.width <= box.x + box.width && node.y + node.height <= box.y + box.height;
