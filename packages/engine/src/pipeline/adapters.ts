@@ -1097,7 +1097,7 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
   const commitId = handler.pinsCommit(target) ? publishCommit(row.commitId, store.publishPlan(row.id)) ?? await worktrees.mainHead() : row.commitId;
   const version = await publishVersion(deps, store, row, request);
   conn.transaction(() => store.pin(row.id, { version, ...(commitId ? { commitId } : {}) }, now()));
-  const onPhase = (phase: PublishPhase): void => conn.transaction(() => store.setPhase(row.id, phase, now()));
+  const onPhase = (phase: PublishPhase, detail?: string | null): void => conn.transaction(() => store.setPhase(row.id, phase, now(), detail));
   // A release with companion images keeps each image's digest as it is pushed, so a retry after a partial push resumes from the failed one.
   const plan = store.publishPlan(row.id);
   const images = plan === null ? {} : {

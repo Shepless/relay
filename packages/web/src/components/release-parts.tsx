@@ -5,6 +5,7 @@ import { Textarea } from '../ui/textarea';
 import { messageOf } from '../transport/error';
 import type { S1StepTrack } from './StepTrack';
 import { stepLabel } from './roadmap-card-model';
+import { elapsed, useNow } from './SliceStepTrack';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { shownMilestoneCode } from './MilestoneParts';
 
@@ -38,9 +39,16 @@ const PUBLISH_PHASE_LABEL: Readonly<Record<NonNullable<Release['publishPhase']>,
   build: 'Building image…', verify: 'Verifying images…', git: 'Tagging & pushing git…', push: 'Pushing image…',
 };
 
+/** How long a running release's current step has been at it, ticking; nothing when no step is running. */
+export function StepElapsed({ release }: { readonly release: Release }) {
+  const startedAt = release.state === 'running' ? release.steps.find((step) => step.status === 'running')?.startedAt : null;
+  const now = useNow(startedAt != null);
+  return startedAt == null ? null : <span className="tabular-nums">{` · ${elapsed(now - startedAt)}`}</span>;
+}
+
 /** The publish phase line while a registry release is actively publishing, or null otherwise. */
 export const publishPhaseText = (release: Release): string | null =>
-  release.state === 'running' && release.publishPhase != null ? PUBLISH_PHASE_LABEL[release.publishPhase] : null;
+  release.state === 'running' && release.publishPhase != null ? release.publishDetail ?? PUBLISH_PHASE_LABEL[release.publishPhase] : null;
 
 /** A release's one status word and tone: being prepared and publishing both read as releasing, a held one as failed. */
 type Status = { readonly word: string; readonly tone: StatusTone };
@@ -69,7 +77,7 @@ export function milestoneName(release: Release): string {
 function noticesOf(release: Release): readonly ReactNode[] {
   const phase = publishPhaseText(release);
   return [
-    phase !== null && <p key="phase" role="status" className="text-muted-foreground">{phase}</p>,
+    phase !== null && <p key="phase" className="text-muted-foreground"><span role="status">{phase}</span><StepElapsed release={release} /></p>,
     release.state === 'held' && <p key="failed" className="text-destructive">{`Release failed: ${release.lastError?.trim() || 'no reason was recorded'}`}</p>,
     release.notYet && <p key="held" className="text-muted-foreground">{release.notYetNote === null ? 'Held back for now.' : `Held back: ${release.notYetNote}`}</p>,
   ].filter((notice) => notice !== false);

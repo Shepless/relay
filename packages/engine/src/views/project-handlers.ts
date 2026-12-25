@@ -514,6 +514,7 @@ const releaseData = (path: string): string => `CASE WHEN json_valid(r.data_json)
 const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode,
     coalesce(m.title, r.title) AS milestoneTitle, nullif(r.version, '') AS version, r.state, r.notes, coalesce(${releaseData('$.notYet')}, 0) AS notYet,
     ${releaseData('$.notYetNote')} AS notYetNote, ${releaseData('$.publishPhase')} AS publishPhase,
+    ${releaseData('$.publishDetail')} AS publishDetail,
     ${releaseData('$.publishPlan')} AS publishPlan, ${releaseData('$.publishedImages')} AS publishedImages,
     (r.state IN ('awaiting_gate', 'held') AND ${releaseData('$.publishPlan')} IS NULL
       AND CASE WHEN json_valid(r.target) THEN coalesce(json_array_length(r.target ->> '$.companions') > 0, 0) ELSE 1 END) AS imagesUnchecked,
@@ -528,7 +529,7 @@ export const RELEASES = {
   shipped: `${RELEASE_COLUMNS} WHERE r.released_at IS NOT NULL ORDER BY r.released_at DESC, r.id DESC LIMIT ${SHIPPED_PAGE}`,
 } as const;
 /** The latest attempt at each step of the open release runs, in one batch. */
-const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${statusSql()} AS status, max(attempt) AS attempt
+const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${statusSql()} AS status, created_at AS startedAt, max(attempt) AS attempt
   FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id, step_name`;
 
 /** The milestones each listed release (`?`, a JSON array of ids) carries slices of; `released` once every slice of the milestone (on any release) is out. */
@@ -587,7 +588,7 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
   const load = (): Releases => {
     const rows = [...conn.prepare(RELEASES.open).all(), ...conn.prepare(RELEASES.shipped).all()] as unknown as ReleaseRow[];
     const runIds = rows.flatMap((row) => (row.runId === null ? [] : [row.runId]));
-    const attempts = runIds.length === 0 ? [] : conn.prepare(RELEASE_ATTEMPTS).all(JSON.stringify(runIds)) as { runId: string; name: string; status: string }[];
+    const attempts = runIds.length === 0 ? [] : conn.prepare(RELEASE_ATTEMPTS).all(JSON.stringify(runIds)) as ({ runId: string; name: string } & Attempt)[];
     const releaseIds = rows.map((row) => row.releaseId);
     const tags = new Map<string, NonNullable<Release['milestones']>>();
     if (releaseIds.length > 0) {
@@ -595,8 +596,8 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
         tags.set(releaseId, [...(tags.get(releaseId) ?? []), { ...tag, released: released === 1 }]);
       }
     }
-    const byRun = new Map<string, Map<string, string>>();
-    for (const { runId, name, status } of attempts) byRun.set(runId, (byRun.get(runId) ?? new Map<string, string>()).set(name, status));
+    const byRun = new Map<string, Map<string, Attempt>>();
+    for (const { runId, name, status, startedAt } of attempts) byRun.set(runId, (byRun.get(runId) ?? new Map<string, Attempt>()).set(name, { status, startedAt }));
     // `releases.state` is the one truth (migration 014 healed every v2 state): it is shown as it is stored.
     return { train: readTrain(conn), releases: rows.map(({ runId, workflow, publishPhase, notesSource, publishPlan, publishedImages, imagesUnchecked, baseVersion, notesVersion, ...row }) => {
       const steps = workflow === null ? [] : releaseSteps(JSON.parse(workflow) as Workflow, byRun.get(runId ?? '') ?? new Map(), row.state);
@@ -619,12 +620,15 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
   return { tables: new Set(['releases', 'milestones', 'slices', 'project_settings']), load, update: (current, changes) => (shown(current, changes) ? same(current, load()) : current) };
 }
 
+/** A step's latest attempt: how it stands and when it began. */
+type Attempt = { readonly status: string; readonly startedAt: number };
+
 /** Each enabled step of the release's workflow: as its latest attempt stands, the gate it waits at, or still to come. */
-function releaseSteps(workflow: Workflow, attempts: ReadonlyMap<string, string>, state: Release['state']): ReleaseStep[] {
+function releaseSteps(workflow: Workflow, attempts: ReadonlyMap<string, Attempt>, state: Release['state']): ReleaseStep[] {
   let waiting = state === 'awaiting_gate';
   return workflow.steps.filter((step) => step.enabled).map((step) => {
-    const status = attempts.get(step.step_name);
-    if (status !== undefined) return { name: step.step_name, type: step.step_type, status: dispatchStatus(status) };
+    const attempt = attempts.get(step.step_name);
+    if (attempt !== undefined) return { name: step.step_name, type: step.step_type, status: dispatchStatus(attempt.status), startedAt: attempt.startedAt };
     const atGate = waiting && step.step_type === 'gate';
     if (atGate) waiting = false;
     return { name: step.step_name, type: step.step_type, status: atGate ? 'waiting' : 'pending' };

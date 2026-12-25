@@ -249,7 +249,7 @@ test('a registry release builds, then tags and pushes main and the tag, then pus
     ...request(), commitId: pinned, heartbeat: () => (beats += 1), onPhase: (phase) => phases.push(phase),
   });
 
-  expect(phases).toEqual(['build', 'git', 'push']);
+  expect(phases).toEqual(['build', 'build', 'git', 'push', 'push']);
   expect(calls.map((call) => (call.op === 'start' ? `start:${call.phase}:${call.commitId === pinned}` : call.op))).toEqual(['start:build:true', 'poll', 'start:push:true', 'poll']);
   expect(calls[0]).toMatchObject({ idempotencyKey: 'm1:1', registry: TARGET.registry, image: 'relay', version: 'v1.0.0' });
   expect(beats).toBe(2);
@@ -270,7 +270,7 @@ test('a failed image build leaves git untouched; a crash in the git or push phas
   const phases: PublishPhase[] = [];
   await expect(registryPublisher(broken.jobs, project, TARGET, 1).publish({ ...request(), commitId, onPhase: (phase) => phases.push(phase) }))
     .rejects.toThrow('The image build failed: docker said no');
-  expect(phases).toEqual(['build']);
+  expect(phases).toEqual(['build', 'build']);
   expect(sh(repo, 'tag', '--list')).toBe('');
   expect(sh(remote, 'tag', '--list')).toBe('');
 
@@ -522,8 +522,15 @@ test('a retry re-entering build or verify never moves the publish phase back fro
     set(entered);
     expect(phase()).toBe(recorded);
   }
+  // The detail follows what is happening now, even where the phase is frozen, and is cleared with a phase-only update.
+  const detail = (): unknown => conn.prepare("SELECT data_json ->> '$.publishDetail' AS detail FROM releases").get();
+  conn.transaction(() => store.setPhase(releaseId, 'build', 3, 'Building App (1 of 1)…'));
+  expect([phase(), detail()]).toEqual(['push', { detail: 'Building App (1 of 1)…' }]);
+  set('push');
+  expect(detail()).toEqual({ detail: null });
+  conn.transaction(() => store.setPhase(releaseId, 'push', 3, 'Pushing App (1 of 1)…'));
   set(null);
-  expect(phase()).toBeNull();
+  expect([phase(), detail()]).toEqual([null, { detail: null }]);
 });
 
 test('aborting before git unpins the slices; at git or push abort and dismiss are refused, and the owner\'s edited notes outlive the notes step', async () => {

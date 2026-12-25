@@ -137,10 +137,13 @@ const CLEAR_NOT_YET = `UPDATE releases SET data_json = json_remove(data_json, '$
  * The publish phase a release is in (`$.publishPhase`), or none once it is cleared. Past the point of no return it never
  * moves back: a retry of a release whose tag or first images are already out re-enters `build` without un-freezing it.
  */
-const SET_PHASE = `UPDATE releases SET data_json = CASE WHEN ?1 IS NULL THEN json_remove(${DATA}, '$.publishPhase')
-    WHEN (json_extract(${DATA}, '$.publishPhase') = 'push' AND ?1 <> 'push')
-      OR (json_extract(${DATA}, '$.publishPhase') = 'git' AND ?1 IN ('build', 'verify')) THEN ${DATA}
-    ELSE json_set(${DATA}, '$.publishPhase', ?1) END, updated_at = ?2 WHERE id = ?3`;
+const NEXT_PHASE = `CASE WHEN (json_extract(${DATA}, '$.publishPhase') = 'push' AND ?1 <> 'push')
+    OR (json_extract(${DATA}, '$.publishPhase') = 'git' AND ?1 IN ('build', 'verify')) THEN ${DATA}
+  ELSE json_set(${DATA}, '$.publishPhase', ?1) END`;
+/** The detail (`?4`) always says what is happening now, so it moves even where the phase stays frozen. */
+const SET_PHASE = `UPDATE releases SET data_json = CASE WHEN ?1 IS NULL THEN json_remove(${DATA}, '$.publishPhase', '$.publishDetail')
+    WHEN ?4 IS NULL THEN json_remove(${NEXT_PHASE}, '$.publishDetail')
+    ELSE json_set(${NEXT_PHASE}, '$.publishDetail', ?4) END, updated_at = ?2 WHERE id = ?3`;
 
 /** Pins what the publish ships: its version and its commit, each kept once set unless given anew. */
 const PIN = 'UPDATE releases SET version = coalesce(?1, version), commit_id = coalesce(?2, commit_id), updated_at = ?3 WHERE id = ?4';
@@ -389,9 +392,9 @@ export class ReleaseStore {
     this.conn.changed('releases', releaseId);
   }
 
-  /** Records the publish phase the release is in; null clears it. */
-  setPhase(releaseId: string, phase: string | null, at: number): void {
-    this.conn.prepare(SET_PHASE).run(phase, at, releaseId);
+  /** Records the publish phase the release is in, and what exactly it is doing; a null phase clears both. */
+  setPhase(releaseId: string, phase: string | null, at: number, detail: string | null = null): void {
+    this.conn.prepare(SET_PHASE).run(phase, at, releaseId, detail);
     this.conn.changed('releases', releaseId);
   }
 
@@ -611,7 +614,7 @@ export class ReleaseStore {
     this.conn.prepare(RELEASE_EVENTS).run(movedJson, runId, at);
     for (const id of moved) this.conn.changed('slices', id);
     this.conn.prepare(`UPDATE releases SET state = 'released', released_at = ?1, updated_at = ?1,
-      data_json = json_remove(${DATA}, '$.publishPhase') WHERE id = ?2`).run(at, release.id);
+      data_json = json_remove(${DATA}, '$.publishPhase', '$.publishDetail') WHERE id = ?2`).run(at, release.id);
     this.conn.prepare("UPDATE runs SET state = 'completed', ended_at = ?1, updated_at = ?1 WHERE id = ?2").run(at, runId);
     this.conn.changed('releases', release.id);
     return (this.conn.prepare(FINISHED_MILESTONES).all(movedJson) as { id: string }[]).map(({ id }) => id);

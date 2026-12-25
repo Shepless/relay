@@ -669,7 +669,7 @@ test('baseline, slice and releases views push their changes live, releases.state
   // a held release carries why its latest failed or timed-out step ended (newest row on a tie); any other, nothing
   expect(releases.map(({ releaseId, state, notYet, notYetNote, steps, lastError, publishPhase }) => ({ releaseId, state, notYet, notYetNote, steps, lastError, publishPhase }))).toEqual([
     { releaseId: 'r2', state: 'awaiting_gate', notYet: true, notYetNote: 'After lunch', lastError: null, publishPhase: null, steps: [
-      { name: 'release_notes', type: 'agent', status: 'succeeded' },
+      { name: 'release_notes', type: 'agent', status: 'succeeded', startedAt: 3 },
       { name: 'release_gate', type: 'gate', status: 'waiting' },
       { name: 'release_publish', type: 'adapter', status: 'pending' },
     ] },
@@ -677,12 +677,12 @@ test('baseline, slice and releases views push their changes live, releases.state
     { releaseId: 'r3', state: 'held', notYet: false, notYetNote: null, lastError: 'step timed out', publishPhase: 'push', steps: [
       { name: 'release_notes', type: 'agent', status: 'pending' },
       { name: 'release_gate', type: 'gate', status: 'pending' },
-      { name: 'release_publish', type: 'adapter', status: 'failed' },
+      { name: 'release_publish', type: 'adapter', status: 'failed', startedAt: 4 },
     ] },
     { releaseId: 'rel-2', state: 'released', notYet: false, notYetNote: null, lastError: null, publishPhase: null, steps: [
-      { name: 'release_notes', type: 'agent', status: 'succeeded' },
-      { name: 'release_gate', type: 'gate', status: 'succeeded' },
-      { name: 'release_publish', type: 'adapter', status: 'succeeded' },
+      { name: 'release_notes', type: 'agent', status: 'succeeded', startedAt: 4 },
+      { name: 'release_gate', type: 'gate', status: 'succeeded', startedAt: 4 },
+      { name: 'release_publish', type: 'adapter', status: 'succeeded', startedAt: 5 },
     ] },
     { releaseId: 'rel-0', state: 'released', notYet: false, notYetNote: null, lastError: null, publishPhase: null, steps: [] },
   ]);
@@ -693,7 +693,7 @@ test('baseline, slice and releases views push their changes live, releases.state
     conn.changed('baselines', id);
     conn.prepare("INSERT INTO check_runs (id, slice_id, acceptance_check_id, command, outcome, created_at) VALUES (2, ?, 2, 'npm test', 'failed', 16)").run(SLICE);
     conn.changed('check_runs', 2);
-    conn.prepare("UPDATE releases SET state = 'running', data_json = json_set(data_json, '$.publishPhase', 'build'), updated_at = 5 WHERE id = 'rel-1'").run();
+    conn.prepare("UPDATE releases SET state = 'running', data_json = json_set(data_json, '$.publishPhase', 'build', '$.publishDetail', 'Building App (1 of 2)…'), updated_at = 5 WHERE id = 'rel-1'").run();
     conn.changed('releases', 'rel-1');
   });
   await settle();
@@ -703,7 +703,7 @@ test('baseline, slice and releases views push their changes live, releases.state
   expect(slices.map((slice) => slice.checks.map((check) => check.status))).toEqual([['met', 'unknown'], ['met', 'not-met']]);
   const lists = patches(sent, 'releases') as RpcOutput<'release.list'>[];
   expect(lists.at(-1)?.releases.slice(0, 2)).toEqual([
-    expect.objectContaining({ releaseId: 'rel-1', state: 'running', publishPhase: 'build' }), expect.objectContaining({ releaseId: 'r2' }),
+    expect.objectContaining({ releaseId: 'rel-1', state: 'running', publishPhase: 'build', publishDetail: 'Building App (1 of 2)…' }), expect.objectContaining({ releaseId: 'r2' }),
   ]);
 
   // A reviewer's ruling and a ticked task each reach the slice view on their own.

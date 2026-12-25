@@ -14,7 +14,7 @@ import { Icon } from './relay/Icon';
 import { ReleasePublishPlan } from './ReleasePublishPlan';
 import { ReleaseVersionPicker } from './ReleaseVersionPicker';
 import { WorkTypeLabel } from './relay/Status';
-import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, isPublishStep, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, versionEditable, type Release } from './release-parts';
+import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, StepElapsed, isPublishStep, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, versionEditable, type Release } from './release-parts';
 
 /**
  * A milestone's release in Lead Chat. Given the project's release actions it follows the `releases` view itself, so it
@@ -182,7 +182,7 @@ function ReleaseCaption({ release, stage }: ProgressProps) {
   if (release.publishPhase != null) return <ReleaseNotices release={release} />;
   if (release.state === 'awaiting_gate') return null;
   const caption = { Verify: 'Checking the release branch.', Draft: 'Writing release notes.', Approval: 'Preparing the draft for review.', Publish: 'Publishing the release.' };
-  return <p role="status" className="caption text-muted-foreground">{caption[stage]}</p>;
+  return <p className="caption text-muted-foreground"><span role="status">{caption[stage]}</span><StepElapsed release={release} /></p>;
 }
 
 const PHASES = [

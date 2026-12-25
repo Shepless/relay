@@ -20,7 +20,7 @@ import { ago } from './work-index';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
 import { slicesWord } from './release-train';
 import { ReleaseVersionPicker, type VersionController } from './ReleaseVersionPicker';
-import { ReleaseNotices, ReleaseStatus, editableBeforePublish, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, versionEditable, type Release } from './release-parts';
+import { ReleaseNotices, ReleaseStatus, StepElapsed, editableBeforePublish, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, versionEditable, type Release } from './release-parts';
 
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
 export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number] & {
@@ -203,7 +203,7 @@ function FlightNotices({ release, phone }: { readonly release: Release; readonly
       {release.state === 'held'
         ? <ReleaseFailed release={release} phone={phone} />
         : hasReleaseNotice(release) && <ReleaseNotices release={release} />}
-      {isVerifying(release) && <p className="text-xs text-muted-foreground">Verifying in a clean worktree · your checkout is untouched</p>}
+      {isVerifying(release) && <p className="text-xs text-muted-foreground">Verifying in a clean worktree · your checkout is untouched<StepElapsed release={release} /></p>}
     </>
   );
 }

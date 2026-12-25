@@ -31,7 +31,11 @@ const deliveryStatus = object({
 
 /** Where a release stands: being prepared, shipping, waiting for the owner's go, held back, or out. */
 const releaseState = oneOf(['pending', 'running', 'awaiting_gate', 'held', 'released']);
-const releaseStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting']) });
+const releaseStep = object({
+  name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting']),
+  /** When the step's latest attempt began. */
+  startedAt: optional(nullable(timestamp)),
+});
 
 /** Who wrote a release's notes: the release-notes model, Relay's own fallback text, or the owner (whose edit is kept). */
 const notesSource = oneOf(['agent', 'deterministic', 'owner']);
@@ -136,6 +140,8 @@ export const RELEASE_PROCEDURES = {
           lastError: optional(nullable(string())),
           /** Which publish phase a registry release is in or stopped at: building the images, verifying them, tagging in git, or pushing. */
           publishPhase: optional(nullable(oneOf(['build', 'verify', 'git', 'push']))),
+          /** What exactly the publish is doing now, e.g. which image is being pushed. */
+          publishDetail: optional(nullable(string())),
           /** Which images the release will push, while it waits at its gate: absent for a release with no companion images. */
           publishPlan: optional(nullable(publishPlan)),
           /** Present (true) while a release at its gate or held may push companion images that no plan covers: a recipe saved or reset since dropped it, and a probe brings it back. */

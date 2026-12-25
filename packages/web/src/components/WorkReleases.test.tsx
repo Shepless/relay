@@ -369,6 +369,17 @@ test('active rail rows omit duplicate heading statuses, keep phase/held/failed c
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
+test('a running release says which image it is on and ticks the current step\'s elapsed time', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  const screen = render();
+  const steps: Release['steps'] = [{ name: 'publish', type: 'publish', status: 'running', startedAt: Date.now() - 83_000 }];
+  await screen.show('releases', { releases: [RUNNING({ publishDetail: 'Pushing Worker (2 of 2)…', steps })] });
+  const line = () => Array.from(document.querySelectorAll('p'), (each) => each.textContent).find((text) => text?.startsWith('Pushing Worker'));
+  expect(line()).toBe('Pushing Worker (2 of 2)… · 1m 23s');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(line()).toBe('Pushing Worker (2 of 2)… · 1m 24s');
+});
+
 const planItem = (over: Partial<NonNullable<Release['publishPlan']>['items'][number]> = {}): NonNullable<Release['publishPlan']>['items'][number] => ({
   id: 'primary', label: 'App', image: 'acme/app', tags: ['3.6.0'], included: true, defaultIncluded: true, reason: 'primary', defaultReason: 'primary',
   locked: true, hasVerify: false, probeStatus: 'exists', probeError: null, ...over,

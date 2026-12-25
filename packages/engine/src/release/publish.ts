@@ -25,8 +25,8 @@ export interface PublishRequest {
   readonly runId?: string;
   /** A sign of life, beaten while a long publish waits, so the idle watchdog leaves it be. */
   readonly heartbeat?: () => void;
-  /** Called as the publish enters each phase. */
-  readonly onPhase?: (phase: PublishPhase) => void;
+  /** Called as the publish enters each phase, and as it moves to each image, with a line saying what it is doing. */
+  readonly onPhase?: (phase: PublishPhase, detail?: string | null) => void;
   /** Which images a release with companions pushes; null or absent, only the primary image. */
   readonly publishPlan?: PublishPlan | null;
   /** The images an earlier attempt of this publish already recorded; the ones it pushed are not pushed again. */
@@ -314,20 +314,29 @@ type RunImage = (spec: ImageSpec, phase: StartJob['phase'], worktreePath?: strin
  * a verify command, all against the same checkout so a verify command runs in the very source its image was built from. Any
  * failure ends the publish here: nothing has reached git or the registry.
  */
-async function buildAndVerify(run: RunImage, pending: readonly ImageSpec[], onPhase: ((phase: PublishPhase) => void) | undefined, tree?: Worktree): Promise<void> {
-  for (const spec of pending) await run(spec, 'build', tree?.path);
+async function buildAndVerify(run: RunImage, pending: readonly ImageSpec[], onPhase: PublishRequest['onPhase'], tree?: Worktree): Promise<void> {
+  for (const [index, spec] of pending.entries()) {
+    onPhase?.('build', progress('Building', spec, index, pending));
+    await run(spec, 'build', tree?.path);
+  }
   const verifying = pending.filter((spec) => spec.verifyCommand !== undefined);
-  if (verifying.length > 0) onPhase?.('verify');
-  for (const spec of verifying) await run(spec, 'verify', tree?.path);
+  for (const [index, spec] of verifying.entries()) {
+    onPhase?.('verify', progress('Verifying', spec, index, verifying));
+    await run(spec, 'verify', tree?.path);
+  }
 }
+
+/** Which image a phase is on, of how many. */
+const progress = (verb: string, spec: ImageSpec, index: number, of: readonly ImageSpec[]): string => `${verb} ${spec.label} (${index + 1} of ${of.length})…`;
 
 /**
  * Records the companions left out, then pushes each `pending` image in turn, recording its digest the moment it is
  * pushed: a failure in a later image leaves the earlier ones recorded, and a retry pushes only what is not.
  */
-async function pushImages(run: RunImage, pending: readonly ImageSpec[], skipped: readonly PublishedImage[], onImagePublished: ((image: PublishedImage) => void) | undefined): Promise<void> {
+async function pushImages(run: RunImage, pending: readonly ImageSpec[], skipped: readonly PublishedImage[], { onPhase, onImagePublished }: { readonly onPhase: PublishRequest['onPhase']; readonly onImagePublished: PublishRequest['onImagePublished'] }): Promise<void> {
   for (const image of skipped) onImagePublished?.(image);
-  for (const spec of pending) {
+  for (const [index, spec] of pending.entries()) {
+    onPhase?.('push', progress('Pushing', spec, index, pending));
     const { digest } = await run(spec, 'push');
     onImagePublished?.({
       id: spec.id, label: spec.label, image: spec.image, tags: spec.tags, status: 'pushed', reason: spec.reason, digest, verified: spec.verifyCommand !== undefined,
@@ -367,12 +376,12 @@ export function registryPublisher(
         ? withCleanTree(project.worktrees, runId ?? null, commit, false, (tree) => buildAndVerify(runImage, pending, onPhase, tree))
         : buildAndVerify(runImage, pending, onPhase));
       signal.throwIfAborted();
-      onPhase?.('git');
+      onPhase?.('git', 'Tagging & pushing git…');
       const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: commit, signal });
       if (target.githubRelease) await ensureGitHubRelease(project.repoDir, run, version, notes);
       signal.throwIfAborted();
       onPhase?.('push');
-      await pushImages(runImage, pending, skipped, onImagePublished);
+      await pushImages(runImage, pending, skipped, { onPhase, onImagePublished });
       return { version, commitId: tagged };
     },
   };

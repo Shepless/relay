@@ -119,10 +119,16 @@ test('a publish with companions builds all, verifies in the same clean checkout,
     const wrapped: ReleaseJobs = (input) => { if (input.op === 'start') events.push(step(input)); return jobs(input); };
     await registryPublisher(wrapped, { repoDir: repo.repo, mainBranch: 'main', worktrees: real }, COMPANION_TARGET, 1).publish({
       idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal, publishPlan: await companionPlan(),
-      onPhase: (phase) => events.push(`phase:${phase}`), onImagePublished: (image) => recorded.push(image),
+      onPhase: (phase, detail) => events.push(`phase:${phase}${detail ? ` ${detail}` : ''}`), onImagePublished: (image) => recorded.push(image),
     });
 
-    expect(events).toEqual(['phase:build', 'build:primary', 'build:updater', 'build:signer', 'phase:verify', 'verify:updater', 'phase:git', 'phase:push', 'push:primary', 'push:updater', 'push:signer']);
+    expect(events).toEqual([
+      'phase:build',
+      'phase:build Building Primary image (1 of 3)…', 'build:primary', 'phase:build Building Updater (2 of 3)…', 'build:updater', 'phase:build Building Signer (3 of 3)…', 'build:signer',
+      'phase:verify Verifying Updater (1 of 1)…', 'verify:updater',
+      'phase:git Tagging & pushing git…', 'phase:push',
+      'phase:push Pushing Primary image (1 of 3)…', 'push:primary', 'phase:push Pushing Updater (2 of 3)…', 'push:updater', 'phase:push Pushing Signer (3 of 3)…', 'push:signer',
+    ]);
     const [build, verify] = [started.find((job) => step(job) === 'build:updater'), started.find((job) => step(job) === 'verify:updater')];
     expect(build?.worktreePath).toBeTruthy();
     expect(verify?.worktreePath).toBe(build?.worktreePath);
@@ -186,7 +192,7 @@ test.each([
       idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal, publishPlan: await companionPlan(),
       onPhase: (phase) => seen.push(phase), onImagePublished: (image) => recorded.push(image),
     })).rejects.toThrow(`The image "Updater" (acme/updater) ${fails.split(':')[0]} failed: docker said no`);
-    expect(seen).toEqual(phases);
+    expect([...new Set(seen)]).toEqual(phases);
     expect(started.some((job) => job.phase === 'push')).toBe(false);
     expect(recorded).toEqual([]);
     expect(sh(repo.repo, 'tag', '--list')).toBe('');

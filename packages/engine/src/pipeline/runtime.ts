@@ -275,7 +275,7 @@ const CLOSE_NON_CHAT_TURNS = `UPDATE turns SET state = 'stopped', stop_reason = 
  * Through `releases_open` and `runs_release`.
  */
 const RUNLESS_RELEASES = `UPDATE releases SET state = 'pending',
-    data_json = CASE WHEN json_valid(data_json) THEN json_remove(data_json, '$.publishPhase') ELSE data_json END,
+    data_json = CASE WHEN json_valid(data_json) THEN json_remove(data_json, '$.publishPhase', '$.publishDetail') ELSE data_json END,
     updated_at = ?1
   WHERE released_at IS NULL AND state IN ('running', 'awaiting_gate')
     AND NOT EXISTS (SELECT 1 FROM runs AS u WHERE u.release_id = releases.id AND u.ended_at IS NULL)
