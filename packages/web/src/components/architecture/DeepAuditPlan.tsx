@@ -7,7 +7,7 @@ import { Skeleton } from '../relay/Extras';
 import { ModelBadge } from '../relay/StepRunner';
 import type { ArchitectureView } from './tone';
 
-export type DeepPlan = NonNullable<ArchitectureView['deepPlan']>;
+type DeepPlan =NonNullable<ArchitectureView['deepPlan']>;
 export type DeepPlanState =
   | { readonly status: 'planning' }
   | { readonly status: 'failed' }
