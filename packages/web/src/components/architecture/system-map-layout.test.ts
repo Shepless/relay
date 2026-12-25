@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
-import { boxesOverlap, COMPACT_H, LABEL_MAX_W, layoutMap, layoutMapWithElk, mapEdges, roundedOrthogonalPath, routeEdges, type Box, type MapData, type MapEdge, type MapNode, type Point } from './system-map-layout';
+import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, type MapData, type MapNode } from './system-map-data';
+import { headingBoxes, mapFrame, type MapFrame } from './system-map-frame';
+import { layoutMap, layoutMapWithElk, mapEdges, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
 import type { BlueprintRole } from './tone';
 
 const role = (id: string, tierId: string, over: Partial<BlueprintRole> = {}): BlueprintRole => ({
@@ -21,25 +23,19 @@ const DATA: MapData = {
 };
 const at = (nodes: readonly MapNode[], id: string) => nodes.find((node) => node.role.id === id)!;
 
-test('tiers stack downward, externals sit aside and foundations form the footer, with no overlap in either mode', () => {
-  for (const expanded of [false, true]) {
-    const nodes = layoutMap(DATA, expanded);
-    expect(nodes).toEqual(layoutMap(DATA, expanded));
-    expect(Object.fromEntries(nodes.map((node) => [node.role.id, node.kind]))).toEqual({ web: 'main', server: 'main', docker: 'aside', storage: 'footer', contract: 'footer' });
-    expect(at(nodes, 'docker').x).toBeGreaterThan(at(nodes, 'server').x + at(nodes, 'server').width);
-    expect(at(nodes, 'storage').y).toBeGreaterThan(at(nodes, 'server').y + at(nodes, 'server').height);
-    for (const a of nodes) for (const b of nodes) if (a !== b) expect(boxesOverlap(a, b)).toBe(false);
+test('layers stack downward, externals sit in their own column and supporting parts stay off the map', () => {
+  for (const compact of [false, true]) {
+    const nodes = layoutMap(DATA, compact);
+    expect(nodes).toEqual(layoutMap(DATA, compact));
+    expect(Object.fromEntries(nodes.map((node) => [node.role.id, node.kind]))).toEqual({ web: 'main', server: 'main', storage: 'main', docker: 'aside' });
+    expect(supportingRoles(DATA).map((each) => each.id)).toEqual(['contract']);
+    expect(at(nodes, 'web').width).toBe(CARD_SIZES[compact ? 'compact' : 'full'].main.width);
+    const { bands, column } = mapFrame(DATA, nodes);
+    expect(bands.map((band) => band.label)).toEqual(['a', 'b', 'c']);
+    bands.slice(1).forEach((band, i) => expect(band.box.y).toBeGreaterThan(bands[i]!.box.y + bands[i]!.box.height));
+    expect(column!.x).toBeGreaterThan(Math.max(...bands.map((band) => band.box.x + band.box.width)));
   }
-  expect(at(layoutMap(DATA, false), 'server').height).toBe(COMPACT_H);
-  expect(at(layoutMap(DATA, true), 'server').height).toBe(136);
-});
-
-test('a shared part keeps one line, from the selected part when it uses it, labelled with its user count', () => {
-  const nodes = layoutMap(DATA, true);
-  const shared = (selected: string | null) => mapEdges(DATA, nodes, selected).filter((edge) => edge.target === 'contract');
-  expect(shared(null).map((edge) => [edge.source, edge.label, edge.note])).toEqual([['server', 'Shared types', 'used by 2']]);
-  expect(shared('web').map((edge) => [edge.source, edge.on])).toEqual([['web', true]]);
-  expect(shared('contract').map((edge) => edge.source).sort()).toEqual(['server', 'web']);
+  expect(mapEdges(DATA, layoutMap(DATA, false), null).map((edge) => edge.target)).toEqual(['server', 'docker', 'storage']);
 });
 
 // Bidirectional API <-> Worker, a sibling edge inside a tier, a tier that wraps, dashed edges skipping tiers, a cycle.
@@ -71,45 +67,68 @@ const DENSE: MapData = {
   flows: Array.from({ length: 24 }, (_, i) => [`p${(i + 5) % 24}`, `p${(i * 7 + 3) % 24}`, 'contract', 'utils'].filter((to) => to !== `p${i}`).map((to) => flow(`p${i}`, to))).flat(),
 };
 
-/** Whether a horizontal or vertical stretch of a line passes through the inside of a box. */
-const crosses = (a: Point, b: Point, box: Box) =>
-  boxesOverlap({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) },
-    { x: box.x + 0.5, y: box.y + 0.5, width: box.width - 1, height: box.height - 1 });
-
-function collisions(nodes: readonly MapNode[], edges: readonly MapEdge[]): string[] {
+function collisions(nodes: readonly MapNode[], edges: readonly MapEdge[], frame: MapFrame): string[] {
   const found: string[] = [];
   const labels = edges.flatMap((edge) => (edge.labelBox ? [{ id: edge.id, box: edge.labelBox }] : []));
+  const headings = headingBoxes(frame);
   nodes.forEach((a, i) => nodes.slice(i + 1).forEach((b) => { if (boxesOverlap(a, b)) found.push(`nodes ${a.role.id}/${b.role.id}`); }));
+  headings.forEach((heading, i) => {
+    for (const node of nodes) if (boxesOverlap(heading, node)) found.push(`heading ${i} on ${node.role.id}`);
+    for (const edge of edges) if (lineCrosses(edge.points!, heading)) found.push(`line ${edge.id} through heading ${i}`);
+  });
   for (const edge of edges) {
-    const others = nodes.filter((node) => node.role.id !== edge.source && node.role.id !== edge.target);
-    edge.points!.slice(1).forEach((point, i) => {
-      for (const node of others) if (crosses(edge.points![i]!, point, node)) found.push(`line ${edge.id} through ${node.role.id}`);
-    });
+    for (const node of nodes) {
+      if (node.role.id !== edge.source && node.role.id !== edge.target && lineCrosses(edge.points!, node)) found.push(`line ${edge.id} through ${node.role.id}`);
+    }
   }
   labels.forEach((a, i) => {
     for (const node of nodes) if (boxesOverlap(a.box, node)) found.push(`label ${a.id} on ${node.role.id}`);
+    for (const heading of headings) if (boxesOverlap(a.box, heading)) found.push(`label ${a.id} on a heading`);
     for (const b of labels.slice(i + 1)) if (boxesOverlap(a.box, b.box)) found.push(`labels ${a.id}/${b.id}`);
   });
   return found;
 }
 
-test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE]] as const)('the %s map keeps tier order with no collisions for any selection, the same every time', async (_, data) => {
-  for (const expanded of [false, true]) {
-    const layout = await layoutMapWithElk(data, expanded);
-    expect(layout).toEqual(await layoutMapWithElk(data, expanded));
+test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE]] as const)('the %s map keeps layer order with no collisions for any selection, the same every time', async (_, data) => {
+  for (const compact of [false, true]) {
+    const layout = await layoutMapWithElk(data, compact);
+    expect(layout).toEqual(await layoutMapWithElk(data, compact));
+    const { bands, column, bounds } = layout.frame;
     for (const selected of [null, ...data.roles.map((each) => each.id)]) {
-      const edges = routeEdges(mapEdges(data, layoutMap(data, expanded), selected), layout);
-      expect(collisions(layout.nodes, edges)).toEqual([]);
+      const edges = routeEdges(mapEdges(data, layoutMap(data, compact), selected), layout);
+      expect(collisions(layout.nodes, edges, layout.frame)).toEqual([]);
       for (const edge of edges) {
         expect(edge.points!.length).toBeGreaterThan(1);
         expect(Boolean(edge.labelBox)).toBe(edge.label !== '');
         expect(edge.labelBox?.width ?? 0).toBeLessThanOrEqual(LABEL_MAX_W);
       }
     }
-    const tops = data.tiers.map((each) => layout.nodes.filter((node) => node.role.tierId === each.id && node.kind === 'main').map((node) => node.y));
-    tops.slice(1).forEach((ys, i) => { if (ys.length && tops[i]!.length) expect(Math.min(...ys)).toBeGreaterThan(Math.max(...tops[i]!)); });
-    const lowest = Math.max(...layout.nodes.filter((node) => node.kind !== 'footer').map((node) => node.y));
-    for (const node of layout.nodes) if (node.kind === 'footer') expect(node.y).toBeGreaterThan(lowest);
+    // Every card sits inside its own layer or the external column, and the bands never touch.
+    const inside = (node: MapNode, box: { x: number; y: number; width: number; height: number }) =>
+      node.x >= box.x && node.y >= box.y && node.x + node.width <= box.x + box.width && node.y + node.height <= box.y + box.height;
+    for (const node of layout.nodes) {
+      expect(inside(node, node.kind === 'aside' ? column! : bands.find((band) => band.id === node.role.tierId)!.box)).toBe(true);
+    }
+    bands.slice(1).forEach((band, i) => expect(band.box.y).toBeGreaterThan(bands[i]!.box.y + bands[i]!.box.height));
+    for (const box of [...bands.flatMap((band) => [band.box, band.header]), column!]) {
+      expect(box.x >= bounds!.x && box.y >= bounds!.y && box.x + box.width <= bounds!.x + bounds!.width && box.y + box.height <= bounds!.y + bounds!.height).toBe(true);
+    }
+  }
+});
+
+test('parts of one layer sit side by side, the hub in the middle, joined by straight lines', async () => {
+  const data: MapData = {
+    tiers: [tier('a', 1)],
+    roles: [role('server', 'a'), role('signin', 'a'), role('previews', 'a')],
+    flows: [{ ...flow('server', 'signin'), label: 'Checks you' }, { ...flow('server', 'previews'), label: 'Starts' }],
+  };
+  const layout = await layoutMapWithElk(data, false);
+  expect(new Set(layout.nodes.map((node) => node.y)).size).toBe(1);
+  expect([...layout.nodes].sort((a, b) => a.x - b.x).map((node) => node.role.id)).toEqual(['signin', 'server', 'previews']);
+  for (const edge of routeEdges(mapEdges(data, layout.nodes, null), layout)) {
+    expect(edge.points).toHaveLength(2);
+    expect(edge.points![0]!.y).toBe(edge.points![1]!.y);
+    expect(edge.labelBox).toBeDefined();
   }
 });
 
@@ -119,9 +138,10 @@ test('a route keeps its exact ends, rounds corners by 12 and clamps to half of a
   expect(roundedOrthogonalPath([{ x: 0, y: 0 }, { x: 0, y: 100 }, { x: 100, y: 100 }])).toBe('M 0 0 L 0 88 Q 0 100 12 100 L 100 100');
 });
 
-test('selecting a part lights its lines and dims the rest', () => {
-  const edges = mapEdges(DATA, layoutMap(DATA, true), 'web');
-  expect(edges.filter((edge) => edge.on).map((edge) => edge.target).sort()).toEqual(['contract', 'server']);
+test('selecting a part lights its lines and dims the rest; a supporting part leaves them alone', () => {
+  const nodes = layoutMap(DATA, false);
+  const edges = mapEdges(DATA, nodes, 'web');
+  expect(edges.filter((edge) => edge.on).map((edge) => edge.target)).toEqual(['server']);
   expect(edges.every((edge) => edge.dimmed === !edge.on)).toBe(true);
-  expect(mapEdges(DATA, layoutMap(DATA, true), null).some((edge) => edge.on || edge.dimmed)).toBe(false);
+  for (const selected of [null, 'contract']) expect(mapEdges(DATA, nodes, selected).some((edge) => edge.on || edge.dimmed)).toBe(false);
 });

@@ -4,7 +4,7 @@ import { CheckingCard, CheckingModel, isPartialAudit, ReviewedModel, reviewError
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import { PatternsTab } from '../components/architecture/PatternsTab';
-import { resolveMapData } from '../components/architecture/system-map-layout';
+import { resolveMapData } from '../components/architecture/system-map-data';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
 import { hasStaleFlags, openAreaCounts, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';

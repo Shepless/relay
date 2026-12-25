@@ -1,13 +1,14 @@
 // Everything about the selected part: docked beside the map, floating over it at medium widths, a bottom sheet on phones.
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { Sheet } from '../relay/Templates';
-import type { MapData } from './system-map-layout';
+import type { MapData } from './system-map-data';
 import { draftFindingFix } from './IssuesTab';
-import { isOpenFinding, partStatusLabel, PatternTag, roleIconOf, SEVERITY, StatusPill, type ArchitectureFinding, type ArchitecturePattern, type ArchitectureView, type BlueprintRole } from './tone';
+import { TechnicalDetails } from './TechnicalDetails';
+import { isOpenFinding, PartHealth, PatternTag, roleIconOf, SEVERITY, StatusPill, type ArchitectureFinding, type ArchitecturePattern, type ArchitectureView, type BlueprintRole } from './tone';
 
 const cleanDir = (p: string): string => p.replace(/\/+$/, '');
 const isUnder = (filePath: string, dir: string): boolean => {
@@ -56,36 +57,30 @@ function Section({ title, count, children }: { readonly title: string; readonly 
   );
 }
 
-function Bounds({ title, items, muted }: { readonly title: string; readonly items: BlueprintRole['owns']; readonly muted?: boolean }) {
-  if (items.length === 0) return null;
+const PROSE = 'm-0 text-[12.5px] leading-[19px] wrap-anywhere max-md:text-[13.5px]';
+
+function Bullets({ items, muted }: { readonly items: BlueprintRole['owns']; readonly muted?: boolean }) {
   return (
-    <Section title={title}>
-      <ul className={cn('m-0 flex list-none flex-col p-0 text-[12.5px] leading-[19px] max-md:text-[13.5px]', muted && 'text-muted-foreground')}>
-        {items.map((item) => (
-          <li key={`${item.label}:${item.detail ?? ''}`} className="flex gap-2">
-            <span aria-hidden="true" className="text-muted-foreground">{muted ? '–' : '•'}</span>
-            <span className="min-w-0 wrap-anywhere">{item.detail ? `${item.label}: ${item.detail}` : item.label}</span>
-          </li>
-        ))}
-      </ul>
-    </Section>
+    <ul className={cn(PROSE, 'flex list-none flex-col p-0', muted && 'text-muted-foreground')}>
+      {items.map((item) => (
+        <li key={`${item.label}:${item.detail ?? ''}`} className="flex gap-2">
+          <span aria-hidden="true" className="text-muted-foreground">{muted ? '–' : '•'}</span>
+          <span className="min-w-0">{item.detail ? `${item.label}: ${item.detail}` : item.label}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
-const CHIP = 'inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-sm bg-foreground/6 px-1.5 text-[11.5px] leading-4';
-
-function SubModules({ role }: { readonly role: BlueprintRole }) {
-  if (!role.subModules?.length) return null;
+function About({ role }: { readonly role: BlueprintRole }) {
   return (
-    <Section title="Internal sub-modules" count="files">
-      <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
-        {role.subModules.map((sub) => (
-          <li key={sub.name} title={sub.summary ?? sub.path} className={CHIP}>
-            <span className="truncate">{sub.name}</span><span className="text-muted-foreground tabular-nums">{sub.fileCount}</span>
-          </li>
-        ))}
-      </ul>
-    </Section>
+    <>
+      <Section title="What it does">
+        <p className={PROSE}>{role.overview || role.summary}</p>
+        {role.owns.length > 0 && <Bullets items={role.owns} />}
+      </Section>
+      {role.staysOutOf.length > 0 && <Section title="Stays out of"><Bullets items={role.staysOutOf} muted /></Section>}
+    </>
   );
 }
 
@@ -94,7 +89,7 @@ const ROW = 'flex min-h-7 w-full cursor-pointer items-center gap-2 rounded-sm px
 function Patterns({ patterns, onOpenPattern }: { readonly patterns: readonly ArchitecturePattern[]; readonly onOpenPattern: (id: string) => void }) {
   if (patterns.length === 0) return null;
   return (
-    <Section title="Key interfaces & patterns">
+    <Section title="Key patterns">
       <div className="-mx-2 flex flex-col">
         {patterns.map((pattern) => (
           <button key={pattern.id} type="button" data-part-pattern={pattern.id} className={ROW} onClick={() => onOpenPattern(pattern.id)}>
@@ -107,24 +102,27 @@ function Patterns({ patterns, onOpenPattern }: { readonly patterns: readonly Arc
   );
 }
 
-function Boundaries({ data, role, onSelectPart }: Pick<PartDetailsProps, 'data' | 'role' | 'onSelectPart'>) {
-  const names = new Map(data.roles.map((each) => [each.id, each.name]));
+function Connections({ data, role, onSelectPart }: Pick<PartDetailsProps, 'data' | 'role' | 'onSelectPart'>) {
+  const roles = new Map(data.roles.map((each) => [each.id, each]));
   const flows = data.flows.filter((flow) => flow.fromRoleId === role.id || flow.toRoleId === role.id);
   if (flows.length === 0) return null;
   return (
-    <Section title="Connected boundaries">
-      <div className="flex flex-wrap gap-1.5">
+    <Section title="Connects to">
+      <div className="-mx-2 flex flex-col">
         {flows.map((flow) => {
           const out = flow.fromRoleId === role.id;
-          const other = out ? flow.toRoleId : flow.fromRoleId;
+          const other = roles.get(out ? flow.toRoleId : flow.fromRoleId)!;
           return (
             <button
-              key={flow.id} type="button" data-part-link={other} onClick={() => onSelectPart(other)}
-              aria-label={`${out ? 'Connects to' : 'Used by'} ${names.get(other)}: ${flow.label}`}
-              className={cn(CHIP, 'cursor-pointer touch-row hover:bg-foreground/12 focus-visible:outline-2 focus-visible:outline-primary')}
+              key={flow.id} type="button" data-part-link={other.id} onClick={() => onSelectPart(other.id)} className={cn(ROW, 'py-1')}
+              aria-label={`${out ? 'Connects to' : 'Used by'} ${other.name}: ${flow.label}`}
             >
-              <Icon name={out ? 'arrow-up-right' : 'arrow-down-left'} size={12} className="shrink-0 text-muted-foreground" />
-              <span className="truncate">{names.get(other)}</span><span className="truncate text-muted-foreground">{flow.label}</span>
+              <Icon name={roleIconOf(other)} size={16} className="shrink-0 text-muted-foreground" />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <b className="truncate font-medium">{other.name}</b>
+                <span className="truncate text-xs text-muted-foreground">{flow.label}</span>
+              </span>
+              <Icon name="chevron-right" size={14} className="shrink-0 text-muted-foreground" />
             </button>
           );
         })}
@@ -133,28 +131,51 @@ function Boundaries({ data, role, onSelectPart }: Pick<PartDetailsProps, 'data' 
   );
 }
 
+const TONE_OF = { trouble: 'trouble', watch: 'watch', info: 'calm' } as const;
+
 function Issues({ projectId, findings, onInspect }: { readonly projectId: string; readonly findings: readonly ArchitectureFinding[]; readonly onInspect: (key: string) => void }) {
   return (
-    <Section title="Issues in this part" count={findings.length}>
+    <Section title="Open issues here" count={findings.length || undefined}>
       {findings.length === 0 && <p className="m-0 text-[12.5px] text-muted-foreground">No open issues.</p>}
-      <ul className="m-0 flex list-none flex-col p-0">
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {findings.map((finding) => (
-          <li key={finding.key} data-part-finding={finding.key} className="flex gap-2.5 py-1">
-            <span role="img" aria-label={SEVERITY[finding.severity].label} className={cn('mt-1.5 size-[7px] shrink-0 rounded-full', SEVERITY[finding.severity].dot)} />
-            <div className="min-w-0 flex-1">
-              <b className="line-clamp-2 text-[12.5px] leading-[18px] font-medium">{finding.why}</b>
-              <div className="flex items-center gap-1">
-                <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" title={finding.path}>
-                  {finding.path.split('/').pop()}{finding.quoteLine ? `:${finding.quoteLine}` : ''}
-                </code>
-                <Button variant="ghost" size="sm" onClick={() => onInspect(finding.key)}>Inspect</Button>
-                <Button variant="ghost" size="sm" className="text-foreground" onClick={() => draftFindingFix(projectId, finding)}>{finding.actionLabel}</Button>
-              </div>
+          <li key={finding.key} data-part-finding={finding.key}>
+            <p className={PROSE}>{finding.why}</p>
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              <StatusPill tone={TONE_OF[finding.severity]} label={SEVERITY[finding.severity].label} className="mr-auto h-[18px]!" />
+              <Button variant="ghost" size="sm" onClick={() => onInspect(finding.key)}>See details</Button>
+              <Button variant="ghost" size="sm" className="text-foreground" onClick={() => draftFindingFix(projectId, finding)}>{finding.actionLabel}</Button>
             </div>
           </li>
         ))}
       </ul>
     </Section>
+  );
+}
+
+/** The exact evidence, folded away: folders, file counts, main areas and where each issue is. */
+function Evidence({ view, role, findings }: { readonly view: ArchitectureView; readonly role: BlueprintRole; readonly findings: readonly ArchitectureFinding[] }) {
+  const fileCount = view.parts.find((part) => part.id === role.partId)?.fileCount;
+  const facts = [
+    ['Folder', role.paths.join(', ')],
+    ['Files', fileCount === undefined ? '' : String(fileCount)],
+    ['Main areas', (role.subModules ?? []).map((sub) => `${sub.name} (${sub.fileCount})`).join(', ')],
+    ['Issue files', findings.map((finding) => `${finding.path}${finding.quoteLine ? `:${finding.quoteLine}` : ''}`).join(', ')],
+  ].filter(([, value]) => value !== '');
+  if (facts.length === 0) return null;
+  return (
+    <div className="px-4 py-2">
+      <TechnicalDetails>
+        <dl className="m-0 grid grid-cols-[84px_1fr] gap-x-3 gap-y-1">
+          {facts.map(([term, value]) => (
+            <Fragment key={term}>
+              <dt className="text-xs text-muted-foreground">{term}</dt>
+              <dd className="m-0 font-mono text-[11.5px] leading-[18px] wrap-anywhere">{value}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      </TechnicalDetails>
+    </div>
   );
 }
 
@@ -164,29 +185,30 @@ function PartBody({ projectId, view, data, role, onSelectPart, onOpenPattern, on
   const patterns = (view.patterns ?? []).filter((pattern) => role.patternIds.includes(pattern.id) || [...pattern.files, ...pattern.driftingFiles].some((path) => owns(path)));
   return (
     <>
-      <Bounds title="Owns" items={role.owns} />
-      <Bounds title="Stays out of" items={role.staysOutOf} muted />
-      <SubModules role={role} />
+      <About role={role} />
+      <Connections data={data} role={role} onSelectPart={onSelectPart} />
       <Patterns patterns={patterns} onOpenPattern={onOpenPattern} />
-      <Boundaries data={data} role={role} onSelectPart={onSelectPart} />
       <Issues projectId={projectId} findings={findings} onInspect={onInspect} />
+      <Evidence view={view} role={role} findings={findings} />
     </>
   );
 }
 
-const pathOf = (role: BlueprintRole): string => role.paths[0] ?? role.summary;
-
-function PartStatusPill({ role }: { readonly role: BlueprintRole }) {
-  return role.kind === 'external' ? null : <StatusPill tone={role.tone} label={partStatusLabel(role)} />;
+/** Which layer of the map a part belongs to, in the map's own words. */
+function layerOf({ tiers }: MapData, role: BlueprintRole): string {
+  if (role.kind === 'external') return 'External services';
+  if (role.kind === 'shared') return 'Behind the scenes';
+  return tiers.find((tier) => tier.id === role.tierId)?.label ?? '';
 }
 
 export function PartDetailsPanel(props: PartDetailsProps) {
-  const { role, onClose } = props;
+  const { role, data, onClose } = props;
+  const layer = layerOf(data, role);
   const phone = useMediaQuery(BELOW_MD);
   if (phone) {
     return (
       <Sheet
-        open kind="inspector" side="bottom" title={role.name} breadcrumb={pathOf(role)} badges={<PartStatusPill role={role} />}
+        open kind="inspector" side="bottom" title={role.name} breadcrumb={layer} badges={<PartHealth role={role} />}
         onOpenChange={(open) => { if (!open) onClose(); }} className="h-[82dvh]"
       >
         <PartBody {...props} />
@@ -199,9 +221,9 @@ export function PartDetailsPanel(props: PartDetailsProps) {
         <span className="grid size-8 shrink-0 place-items-center rounded-md bg-foreground/6"><Icon name={roleIconOf(role)} size={16} /></span>
         <div className="min-w-0 flex-1">
           <h3 className="m-0 truncate text-sm leading-[18px] font-semibold">{role.name}</h3>
-          <code className="block truncate font-mono text-[11px] leading-4 text-muted-foreground">{pathOf(role)}</code>
+          <span className="block truncate text-xs leading-4 text-muted-foreground">{layer}</span>
         </div>
-        <PartStatusPill role={role} />
+        <PartHealth role={role} />
         <IconButton icon="x" label="Close details" onClick={onClose} />
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto"><PartBody {...props} /></div>

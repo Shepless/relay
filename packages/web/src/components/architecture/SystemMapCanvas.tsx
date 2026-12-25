@@ -1,12 +1,14 @@
-// The System Map: the parts laid out by tier on a dotted grid that pans and zooms at every width.
-import { Background, BackgroundVariant, Panel, ReactFlow, useReactFlow, useViewport, type Edge, type EdgeTypes, type Node, type NodeTypes } from '@xyflow/react';
+// The System Map: the parts laid out in labelled layers that pan and zoom at every width, supporting parts folded below.
+import { Panel, ReactFlow, useReactFlow, useViewport, type Edge, type EdgeTypes, type Node, type NodeTypes } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { cn } from '../../ui/cn';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from '../relay/Button';
-import { Icon } from '../relay/Icon';
-import { layoutMap, layoutMapWithElk, mapEdges, mapLayoutKey, routeEdges, type ElkMapLayout, type MapData, type MapNode } from './system-map-layout';
+import { SupportingParts } from './SupportingParts';
+import { MapBands } from './SystemMapBands';
+import { supportingRoles, type Box, type MapData, type MapNode } from './system-map-data';
+import { mapFrame } from './system-map-frame';
+import { layoutMap, layoutMapWithElk, mapEdges, mapLayoutKey, routeEdges, type ElkMapLayout } from './system-map-layout';
 import { FlowEdge, MapEdgeMarkers, type MapEdgeData } from './SystemMapEdges';
 import { declaredHandles, PartNode, type PartNodeData } from './SystemMapNodes';
 
@@ -16,46 +18,58 @@ interface SystemMapCanvasProps {
   readonly onSelect: (id: string) => void;
 }
 
-type CanvasNode = Node<PartNodeData, 'part'>;
+type CanvasNode = Node<PartNodeData, 'part'> | Node<Record<string, never>, 'frame'>;
 type CanvasEdge = Edge<MapEdgeData>;
 
-const NODE_TYPES: NodeTypes = { part: PartNode };
+// An empty node at each corner of the drawing: Fit frames nodes alone, and the layer headings reach past the cards.
+const NODE_TYPES: NodeTypes = { part: PartNode, frame: () => null };
 const EDGE_TYPES: EdgeTypes = { flow: FlowEdge };
-// The controls and legend float over the bottom edge, so fitting leaves them their own strip.
-const FIT = { padding: { top: '16px', right: '16px', bottom: '60px', left: '16px' }, maxZoom: 1 } as const;
+// The controls float over the top edge, so fitting leaves them their own strip.
+const FIT = { padding: { top: '56px', right: '16px', bottom: '16px', left: '16px' }, maxZoom: 1 } as const;
 // Below this width the part's details float over the map's right edge (`PartDetailsPanel`, 360px) instead of docking beside it.
 const PANEL_DOCKS = '(min-width: 1240px)';
-const FIT_BESIDE_PANEL = { ...FIT, padding: { ...FIT.padding, right: '376px' } } as const;
+const PANEL_W = 360;
+const FIT_BESIDE_PANEL = { ...FIT, padding: { ...FIT.padding, right: `${PANEL_W + 16}px` } } as const;
+/** A map area narrower than this draws the compact cards. */
+const FULL_CARDS_FROM = 1024;
 const PRO_OPTIONS = { hideAttribution: true } as const;
 const THEME = { '--xy-background-color': 'var(--background)', '--xy-handle-background-color': 'transparent' } as CSSProperties;
-const DOT = 'color-mix(in oklab, var(--foreground) 14%, transparent)';
+const NOT_INTERACTIVE = { draggable: false, focusable: false, selectable: false, connectable: false, deletable: false } as const;
 
-function toNode(node: MapNode, data: Pick<PartNodeData, 'subModules' | 'onSelect'>, selectedId: string | null): CanvasNode {
+function toNode(node: MapNode, data: Pick<PartNodeData, 'compact' | 'onSelect'>, selectedId: string | null): CanvasNode {
   const { role, width, height } = node;
   return {
-    id: role.id, type: 'part', position: { x: node.x, y: node.y }, width, height, handles: declaredHandles(width, height),
+    ...NOT_INTERACTIVE, id: role.id, type: 'part', position: { x: node.x, y: node.y }, width, height, handles: declaredHandles(width, height),
     // Selecting rebuilds every node, and React Flow holds each later fit until a node without its measured size is resized.
     measured: { width, height },
-    draggable: false, focusable: false, selectable: false, connectable: false, deletable: false,
     // React Flow turns pointer events off for a node that can be neither dragged nor selected; its button still needs them.
     style: { pointerEvents: 'all' },
-    data: { ...data, role, short: node.kind !== 'main', selected: role.id === selectedId },
+    data: { ...data, role, selected: role.id === selectedId },
   };
 }
 
-function SubModulesToggle({ on, onToggle }: { readonly on: boolean; readonly onToggle: () => void }) {
-  return (
-    <Button variant="ghost" size="sm" aria-pressed={on} className={cn('rounded-full', on && 'bg-selected text-foreground')} onClick={onToggle}>
-      <Icon name="layers" size={14} />Sub-modules
-    </Button>
-  );
+const cornersOf = (bounds: Box | null): CanvasNode[] => (bounds === null ? [] : [[bounds.x, bounds.y], [bounds.x + bounds.width - 1, bounds.y + bounds.height - 1]].map(([x, y], index) => ({
+  ...NOT_INTERACTIVE, id: `frame:${index}`, type: 'frame', position: { x: x!, y: y! }, width: 1, height: 1, measured: { width: 1, height: 1 }, data: {},
+})));
+
+/** Whether the map area, less what a floating panel covers, is too narrow for the full cards. */
+function useCompactCards(area: RefObject<HTMLDivElement | null>, covered: number): boolean {
+  const [width, setWidth] = useState<number | null>(null);
+  useEffect(() => {
+    const node = area.current;
+    if (node === null || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { if (node.offsetWidth > 0) setWidth(node.offsetWidth); });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [area]);
+  return width !== null && width - covered < FULL_CARDS_FROM;
 }
 
 /** ELK's layout, with what it was computed from. */
 type SettledLayout = ElkMapLayout & {
   readonly key: string;
   readonly data: MapData;
-  readonly subModules: boolean;
+  readonly compact: boolean;
   readonly initial: readonly MapNode[];
 };
 
@@ -64,16 +78,16 @@ type SettledLayout = ElkMapLayout & {
  * `data` object that merely says something new on a card, and the last layout stays up until the next one is ready.
  * Every connection is already routed, so moving the selection picks and lights lines without moving a card.
  */
-function useMapLayout(data: MapData, subModules: boolean, selectedId: string | null) {
-  const key = mapLayoutKey(data, subModules);
+function useMapLayout(data: MapData, compact: boolean, selectedId: string | null) {
+  const key = mapLayoutKey(data, compact);
   const latest = useRef(data);
   useLayoutEffect(() => { latest.current = data; });
   const [settled, setSettled] = useState<SettledLayout | null>(null);
   useEffect(() => {
     let stale = false;
     const from = latest.current;
-    layoutMapWithElk(from, subModules).then(
-      (layout) => { if (!stale) setSettled({ ...layout, key, data: from, subModules, initial: layoutMap(from, subModules) }); },
+    layoutMapWithElk(from, compact).then(
+      (layout) => { if (!stale) setSettled({ ...layout, key, data: from, compact, initial: layoutMap(from, compact) }); },
       (error: unknown) => {
         console.error('System map layout failed', error);
         // An older layout would hide what changed, so the first-paint layout of this structure takes over.
@@ -81,8 +95,8 @@ function useMapLayout(data: MapData, subModules: boolean, selectedId: string | n
       },
     );
     return () => { stale = true; };
-  }, [key, subModules]);
-  const initial = useMemo(() => settled?.initial ?? layoutMap(data, subModules), [settled, data, subModules]);
+  }, [key, compact]);
+  const initial = useMemo(() => settled?.initial ?? layoutMap(data, compact), [settled, data, compact]);
   const drawn = settled?.data ?? data;
   const nodes = useMemo(() => {
     if (!settled) return initial;
@@ -93,22 +107,21 @@ function useMapLayout(data: MapData, subModules: boolean, selectedId: string | n
     const flows = mapEdges(drawn, initial, selectedId);
     return settled ? routeEdges(flows, settled) : flows;
   }, [drawn, initial, selectedId, settled]);
-  // Cards show what their boxes were sized for, so a toggle changes both together.
-  return { nodes, edges, subModules: settled?.subModules ?? subModules, settledKey: settled?.key };
+  const frame = useMemo(() => settled?.frame ?? mapFrame(drawn, initial), [settled, drawn, initial]);
+  // Cards are drawn for the boxes they were sized for, so a change of width changes both together.
+  return { nodes, edges, frame, compact: settled?.compact ?? compact, settledKey: settled?.key };
 }
 
 interface MapControlsProps {
   readonly settledKey: string | undefined;
-  readonly subModules: boolean;
-  readonly onToggle: () => void;
   readonly panelOpen: boolean;
   readonly fit: typeof FIT | typeof FIT_BESIDE_PANEL;
 }
 
-function MapControls({ settledKey, subModules, onToggle, panelOpen, fit }: MapControlsProps) {
+function MapControls({ settledKey, panelOpen, fit }: MapControlsProps) {
   const { fitView, zoomIn, zoomOut } = useReactFlow();
   const { zoom } = useViewport();
-  // A new structure (parts, connections or Sub-modules) lays the picture out again and the details panel changes the room
+  // A new structure (parts, connections or card size) lays the picture out again and the details panel changes the room
   // left for it, so each fits it again; live updates and moving between parts do not, which keeps the owner's zoom. React
   // Flow measures its new width after the first frame's callbacks, so the fit waits for the second.
   const first = useRef(true);
@@ -118,44 +131,33 @@ function MapControls({ settledKey, subModules, onToggle, panelOpen, fit }: MapCo
     return () => cancelAnimationFrame(frame);
   }, [settledKey, panelOpen, fit, fitView]);
   return (
-    <Panel position="bottom-left" role="toolbar" aria-label="Map controls" className="flex items-center gap-0.5 rounded-full border border-edge bg-composer p-1">
+    <Panel position="top-right" role="toolbar" aria-label="Map controls" className="flex items-center gap-0.5 rounded-full border border-edge bg-composer p-1">
       <IconButton icon="minus" label="Zoom out" onClick={() => void zoomOut()} />
       <span className="min-w-10 text-center text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
       <IconButton icon="plus" label="Zoom in" onClick={() => void zoomIn()} />
-      <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />
       <Button variant="ghost" size="sm" className="rounded-full" onClick={() => void fitView(fit)}>Fit</Button>
-      <SubModulesToggle on={subModules} onToggle={onToggle} />
     </Panel>
   );
 }
 
-function Legend() {
-  const items = [
-    ['Internal part', 'h-2.5 rounded-[3px] border border-foreground/40 bg-card'], ['Direct import', 'border-t-[1.5px] border-muted-foreground'],
-    ['External', 'h-2.5 rounded-[3px] border border-dashed border-muted-foreground'], ['Runtime boundary', 'border-t-[1.5px] border-dashed border-muted-foreground'],
-  ] as const;
-  return (
-    <ul aria-label="Legend" className="m-0 grid list-none grid-cols-2 gap-x-3.5 gap-y-0.5 rounded-sm bg-background px-1.5 py-0.5 text-[11px] leading-4 text-muted-foreground">
-      {items.map(([label, mark]) => (
-        <li key={label} className="flex items-center gap-2 whitespace-nowrap"><i aria-hidden="true" className={cn('w-4 shrink-0', mark)} />{label}</li>
-      ))}
-    </ul>
-  );
-}
-
 export function SystemMapCanvas({ data, selectedId, onSelect }: SystemMapCanvasProps) {
-  const [subModules, setSubModules] = useState(true);
   const phone = useMediaQuery(BELOW_MD);
   const docks = useMediaQuery(PANEL_DOCKS);
   // A phone's details are a bottom sheet over the whole map, so opening them leaves the picture as the owner left it.
   const panelOpen = !phone && selectedId !== null;
-  const fit = panelOpen && !docks ? FIT_BESIDE_PANEL : FIT;
+  const floating = panelOpen && !docks;
+  const fit = floating ? FIT_BESIDE_PANEL : FIT;
+  const area = useRef<HTMLDivElement>(null);
+  const compact = useCompactCards(area, floating ? PANEL_W : 0);
   // The screen's callback changes on every render; nodes call it through a stable wrapper.
   const latest = useRef(onSelect);
   useLayoutEffect(() => { latest.current = onSelect; });
   const select = useMemo(() => (id: string) => latest.current(id), []);
-  const layout = useMapLayout(data, subModules, selectedId);
-  const nodes = useMemo(() => layout.nodes.map((node) => toNode(node, { subModules: layout.subModules, onSelect: select }, selectedId)), [layout.nodes, layout.subModules, select, selectedId]);
+  const layout = useMapLayout(data, compact, selectedId);
+  const nodes = useMemo(
+    () => [...layout.nodes.map((node) => toNode(node, { compact: layout.compact, onSelect: select }, selectedId)), ...cornersOf(layout.frame.bounds)],
+    [layout.nodes, layout.compact, layout.frame, select, selectedId],
+  );
   const edges = useMemo<CanvasEdge[]>(
     // Highlighted lines come last so they paint over the rest; a z-index would also lift them over the labels.
     () => [...layout.edges].sort((a, b) => Number(a.on) - Number(b.on)).map((edge) => ({
@@ -165,17 +167,19 @@ export function SystemMapCanvas({ data, selectedId, onSelect }: SystemMapCanvasP
     [layout.edges],
   );
   return (
-    <div data-map-layout="canvas" role="group" aria-label="System diagram" className="relative min-h-0 min-w-0 flex-1">
-      <ReactFlow<CanvasNode, CanvasEdge>
-        proOptions={PRO_OPTIONS} nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
-        nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} deleteKeyCode={null}
-        minZoom={phone ? 0.2 : 0.3} maxZoom={2} fitView fitViewOptions={fit} className="dark" style={THEME}
-      >
-        <Background variant={BackgroundVariant.Dots} gap={20} bgColor="var(--background)" color={DOT} />
-        <MapEdgeMarkers />
-        <MapControls settledKey={layout.settledKey} subModules={subModules} onToggle={() => setSubModules((on) => !on)} panelOpen={panelOpen} fit={fit} />
-        {!phone && <Panel position="bottom-right" className="pointer-events-none"><Legend /></Panel>}
-      </ReactFlow>
+    <div data-map-layout="canvas" role="group" aria-label="System diagram" className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div ref={area} className="relative min-h-0 flex-1">
+        <ReactFlow<CanvasNode, CanvasEdge>
+          proOptions={PRO_OPTIONS} nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
+          nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} deleteKeyCode={null}
+          minZoom={phone ? 0.2 : 0.3} maxZoom={2} fitView fitViewOptions={fit} className="dark" style={THEME}
+        >
+          <MapBands {...layout.frame} />
+          <MapEdgeMarkers />
+          <MapControls settledKey={layout.settledKey} panelOpen={panelOpen} fit={fit} />
+        </ReactFlow>
+      </div>
+      <SupportingParts parts={supportingRoles(data)} selectedId={selectedId} onSelect={select} />
     </div>
   );
 }

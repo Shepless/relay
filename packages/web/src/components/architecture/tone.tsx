@@ -49,10 +49,10 @@ export const SEVERITY: Readonly<Record<ArchitectureFinding['severity'], { readon
   info: { dot: 'bg-info', label: ARCHITECTURE_SEVERITY_LABELS.info, rank: 0 },
 };
 
-/** A part's status from its counts, so saved maps read in today's words; with nothing flagged the engine's word stands. */
-export function partStatusLabel({ troubleCount, watchCount, statusLabel }: Pick<BlueprintRole, 'troubleCount' | 'watchCount' | 'statusLabel'>): string {
-  if (troubleCount > 0) return `${troubleCount} ${ARCHITECTURE_SEVERITY_LABELS.trouble}`;
-  return watchCount > 0 ? `${watchCount} ${ARCHITECTURE_SEVERITY_LABELS.watch}` : statusLabel;
+/** A part's health in the owner's words: the worst count first, else all good. */
+export function partStatusLabel({ troubleCount, watchCount }: Pick<BlueprintRole, 'troubleCount' | 'watchCount'>): string {
+  if (troubleCount > 0) return `${troubleCount} ${ARCHITECTURE_SEVERITY_LABELS.trouble.toLowerCase()}`;
+  return watchCount > 0 ? `${watchCount} ${ARCHITECTURE_SEVERITY_LABELS.watch.toLowerCase()}` : 'All good';
 }
 
 /** A filter pill bar that scrolls sideways without scrollbars; the padding keeps tap areas unclipped, and any spill past it is cut. */
@@ -129,6 +129,19 @@ export function StatusPill({ tone, label, className = '' }: {
       {label}
     </span>
   );
+}
+
+/** A part's health on its card and details: a quiet dot when all is good, a tinted pill when not. External parts have none. */
+export function PartHealth({ role }: { readonly role: BlueprintRole }) {
+  if (role.kind === 'external') return null;
+  if (role.troubleCount === 0 && role.watchCount === 0) {
+    return (
+      <span className="inline-flex h-[18px] shrink-0 items-center gap-1.5 text-[11.5px] font-medium whitespace-nowrap text-muted-foreground">
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />{partStatusLabel(role)}
+      </span>
+    );
+  }
+  return <StatusPill tone={role.troubleCount > 0 ? 'trouble' : 'watch'} label={partStatusLabel(role)} className="h-[18px]!" />;
 }
 
 const PATTERN_TAG: Readonly<Record<ArchitecturePattern['status'], { readonly className: string; readonly icon: IconName }>> = {

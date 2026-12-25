@@ -3,7 +3,8 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { pendingLeadDraft, setPendingLeadDraft } from '../components/architecture/lead-draft-handoff';
-import { layoutMapWithElk, resolveMapData, type MapData } from '../components/architecture/system-map-layout';
+import { resolveMapData, type MapData } from '../components/architecture/system-map-data';
+import { layoutMapWithElk } from '../components/architecture/system-map-layout';
 import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
 import { pageRoot, renderOnWire, unmountPages } from '../transport/fake-wire';
 import { TooltipProvider } from '../ui/tooltip';
@@ -212,7 +213,6 @@ test('three tabs follow the URL, count open issues and never show a coverage not
   expect(tabLabels()).toEqual(['System Map', 'Design & Patterns', 'Issues1']);
   expect(text()).not.toContain("What this map doesn't cover");
   expect(document.body.querySelector('[data-map-layout="canvas"]')).not.toBeNull();
-  expect(document.body.querySelector('[aria-label="Legend"]')).not.toBeNull();
   press(tab('Design'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?tab=patterns');
   expect(document.body.querySelector('[data-pattern-id="push-views"]')).not.toBeNull();
@@ -227,13 +227,12 @@ test('phones label the tabs briefly and pan the same canvas, with the part in a 
 
   expect(tabLabels()).toEqual(['Map', 'Patterns', 'Issues1']);
   expect(document.body.querySelector('[data-slot="mobile-tab-bar"]')).not.toBeNull();
-  expect(body('[data-map-layout="canvas"] [data-role-node]')).toHaveLength(7);
-  expect(document.body.querySelector('[aria-label="Map controls"]')?.textContent).toContain('FitSub-modules');
-  expect(document.body.querySelector('[aria-label="Legend"]')).toBeNull();
+  expect(body('[data-map-layout="canvas"] [data-role-node]')).toHaveLength(6);
+  expect(document.body.querySelector('[aria-label="Map controls"]')?.textContent).toContain('Fit');
   click(node('engine'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
   const sheet = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
-  expect(sheet()?.textContent).toContain('Connected boundaries');
+  expect(sheet()?.textContent).toContain('Connects to');
 
   // Stands in for the stylesheet: Radix keeps a closing dialog only while a close animation runs.
   document.body.appendChild(document.createElement('style')).textContent = '[role="dialog"][data-state="closed"] { animation-name: sheet-out; }';
@@ -294,7 +293,7 @@ test.each([['docked beside', true], ['floating over', false]])('details %s the m
     const left = Number(/translate\(([-\d.]+)px/.exec(box.style.transform)![1]);
     return x + (left + Number.parseFloat(box.style.width)) * zoom;
   };
-  const rightmost = () => Math.max(...body('.react-flow__node').map((each) => rightEdge(each.dataset.id!)));
+  const rightmost = () => Math.max(...body('.react-flow__node-part').map((each) => rightEdge(each.dataset.id!)));
 
   const screen = renderPage(false);
   if (docks) window.matchMedia = ((query: string) => ({ matches: query.includes('1240'), addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
@@ -303,18 +302,23 @@ test.each([['docked beside', true], ['floating over', false]])('details %s the m
   await screen.answer('architecture.get', { ...view, flows: [...view.flows!, ...shared] });
   await settle();
   expect(rightmost()).toBeGreaterThan(680);
-  const placed = cards();
+  expect(node('engine').dataset.compact).toBeUndefined();
 
   click(node('docker'));
   await settle();
+  // The narrower map takes the compact cards, which lay out again before the fit.
+  await act(async () => { await vi.mocked(layoutMapWithElk).mock.results.at(-1)!.value; });
+  await settle();
+  expect(node('engine').dataset.compact).toBe('true');
   expect(rightmost()).toBeLessThanOrEqual(680);
   const fitted = viewport();
+  const placed = cards();
 
   click(body('button[aria-label="Zoom out"]')[0]);
   await settle();
   const zoomed = viewport();
   expect(zoomed).not.toBe(fitted);
-  for (const id of ['engine', 'contract']) {
+  for (const id of ['engine', 'storage']) {
     click(node(id));
     await settle();
     expect(viewport()).toBe(zoomed);
@@ -349,7 +353,7 @@ test('live updates keep the layout and the owner\'s zoom; only a new structure l
   expect(elk).toHaveBeenCalledTimes(1);
   expect(cards()).toEqual(placed);
   expect(viewport()).toBe(zoomed);
-  expect(node('engine').textContent).toContain('9 High priority');
+  expect(node('engine').textContent).toContain('9 high priority');
 
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -367,20 +371,28 @@ test('live updates keep the layout and the owner\'s zoom; only a new structure l
   expect(viewport()).not.toBe(zoomed);
 });
 
-test('parts are labelled buttons, external ones dashed, and Sub-modules swaps chips for the summary', async () => {
-  const view = sampleView();
-  const roles = view.roles!.map((role) => (role.id === 'engine' ? { ...role, subModules: [{ name: 'Slice Pipeline', fileCount: 36 }] } : role));
+test('cards read as name, one job and health, with no file paths; external ones are dashed', async () => {
   const screen = renderPage(false);
-  await screen.answer('architecture.get', { ...view, roles });
+  await screen.answer('architecture.get', sampleView());
 
-  expect(node('engine').getAttribute('aria-label')).toBe('Project Engine, 3 High priority');
+  expect(node('engine').getAttribute('aria-label')).toBe('Project Engine, 3 high priority');
+  expect(node('engine').textContent).toBe('Project EngineRuns pipelines & Lead Chat3 high priority');
+  expect(node('storage').textContent).toContain('All good');
   expect(node('docker').dataset.external).toBe('true');
-  expect(node('engine').textContent).toContain('Slice Pipeline36');
-  expect(node('engine').textContent).not.toContain('Runs pipelines');
-  click(btn('Sub-modules'));
-  expect(btn('Sub-modules')?.getAttribute('aria-pressed')).toBe('false');
-  expect(node('engine').textContent).not.toContain('Slice Pipeline');
-  expect(node('engine').textContent).toContain('Runs pipelines');
+  expect(body('[data-role-node]').map((each) => each.textContent).join()).not.toContain('packages/');
+});
+
+test('supporting parts stay folded under the map until opened, and open the same details', async () => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView());
+
+  expect(text()).toContain('Behind the scenes1 part that supports everything above');
+  expect(node('contract')).toBeNull();
+  click(btn('Behind the scenes1 part that supports everything above'));
+  click(node('contract'));
+  expect(window.location.hash).toBe('#/p/p-a/architecture?part=contract');
+  expect(node('contract').getAttribute('aria-pressed')).toBe('true');
+  expect(document.body.querySelector('aside[aria-label="Shared Contract details"]')?.textContent).toContain('Behind the scenes');
 });
 
 const detailView = sampleView({
@@ -406,9 +418,12 @@ test('selecting a part opens its details; boundaries select, patterns and issues
   expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
   expect(node('engine').getAttribute('aria-pressed')).toBe('true');
   const panel = () => document.body.querySelector('aside[aria-label$="details"]')!;
-  for (const fact of ['Worktrees & merge queue', 'Sign-in: Host Server', 'Slice Pipeline36', 'One job per orchestrator', 'Inconsistent', 'Too many jobs.', 'runner.ts:12']) {
+  for (const fact of ['Worktrees & merge queue', 'Sign-in: Host Server', 'One job per orchestrator', 'Inconsistent', 'Too many jobs.']) {
     expect(panel().textContent).toContain(fact);
   }
+  expect(panel().textContent).not.toContain('packages/engine');
+  technical(panel());
+  for (const fact of ['packages/engine', 'Slice Pipeline (36)', 'packages/engine/src/runner.ts:12']) expect(panel().textContent).toContain(fact);
   expect(body('[data-part-finding]').map((el) => el.dataset.partFinding)).toEqual(['eng']);
 
   click(body('[data-part-link="storage"]')[0]);
@@ -425,7 +440,7 @@ test('selecting a part opens its details; boundaries select, patterns and issues
   expect(card.dataset.highlighted).toBe('true');
   expect(document.activeElement).toBe(card);
   press(tab('System Map'));
-  click(btn('Inspect'));
+  click(btn('See details'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?tab=issues&part=engine');
   expect(body('[data-finding-key] button[aria-expanded="true"]').map((el) => el.closest<HTMLElement>('[data-finding-key]')!.dataset.findingKey)).toContain('eng');
   expect(document.body.querySelector('[data-finding-key="sub-trouble"] button')?.getAttribute('aria-expanded')).toBe('false');
@@ -448,7 +463,7 @@ test('an update leaves the map and tabs usable under a progress bar with Cancel'
   act(() => { vi.advanceTimersByTime(1_500); });
   await screen.answer('architecture.get', sampleView({ checking: { active: true, total: 4, done: 1, files: [], startedAt: NOW, error: null } }));
   expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('25');
-  expect(body('[data-role-node]')).toHaveLength(7);
+  expect(body('[data-role-node]')).toHaveLength(6);
   expect(body('[role="tab"]')).toHaveLength(3);
   click(btn('Cancel'));
   expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'cancel' });
@@ -461,7 +476,7 @@ test('a failed AI review reads in plain words and offers the Lead model setting'
   const alert = () => document.body.querySelector('[role="alert"]');
   expect(alert()?.textContent).toContain('The AI model has hit its usage limit.');
   expect(alert()?.textContent).toContain("You're seeing the last good map.");
-  expect(body('[data-role-node]')).toHaveLength(7);
+  expect(body('[data-role-node]')).toHaveLength(6);
   expect(text()).not.toContain('req_9');
 
   click(btn('Retry'));

@@ -1,68 +1,45 @@
-// A part on the System Map: the card React Flow draws.
+// A part on the System Map: the card React Flow draws, also used by the Behind the scenes row.
 import { Handle, Position, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
 import { memo } from 'react';
 import { cn } from '../../ui/cn';
 import { Icon } from '../relay/Icon';
-import { MAX_NODE_CHIPS, type Side } from './system-map-layout';
-import { partStatusLabel, roleIconOf, StatusPill, type BlueprintRole } from './tone';
+import type { Side } from './system-map-layout';
+import { PartHealth, partStatusLabel, roleIconOf, type BlueprintRole } from './tone';
 
 export interface PartNodeData extends Record<string, unknown> {
   readonly role: BlueprintRole;
-  readonly subModules: boolean;
-  /** Foundations and externals are one line tall: no summary or sub-module chips. */
-  readonly short: boolean;
+  /** The tighter card drawn where the map area is narrow. */
+  readonly compact: boolean;
   readonly selected: boolean;
   readonly onSelect: (id: string) => void;
 }
 
-function PartStatus({ role }: { readonly role: BlueprintRole }) {
-  if (role.kind === 'external') return null;
-  if (role.tone !== 'calm') return <StatusPill tone={role.tone} label={partStatusLabel(role)} className="h-5!" />;
-  return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />{partStatusLabel(role)}
-    </span>
-  );
-}
-
-function SubModuleChips({ role }: { readonly role: BlueprintRole }) {
-  return (
-    <span data-sub-modules className="mt-2 grid w-full grid-cols-2 gap-1.5">
-      {(role.subModules ?? []).slice(0, MAX_NODE_CHIPS).map((sub) => (
-        <span key={sub.name} className="flex h-[26px] min-w-0 items-center justify-between gap-1 rounded-sm bg-foreground/5 px-2 text-xs">
-          <span className="truncate">{sub.name}</span>
-          <span className="text-[11px] text-muted-foreground tabular-nums">{sub.fileCount}</span>
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function PartCard({ role, subModules, short, selected, onSelect }: PartNodeData) {
+export function PartCard({ role, compact, selected, onSelect }: PartNodeData) {
   const external = role.kind === 'external';
-  const path = role.paths[0] ?? (external ? role.summary : '');
   return (
     <button
-      type="button" data-role-node={role.id} data-external={external || undefined} aria-pressed={selected}
+      type="button" data-role-node={role.id} data-external={external || undefined} data-compact={compact || undefined} aria-pressed={selected}
       aria-label={external ? `${role.name}, external` : `${role.name}, ${partStatusLabel(role)}`}
       onClick={() => onSelect(role.id)}
       className={cn(
-        'flex size-full min-w-0 cursor-pointer flex-col items-stretch justify-start overflow-hidden rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
-        external ? 'border-dashed border-foreground/30 bg-background hover:bg-card' : 'border-foreground/12 bg-card hover:bg-secondary',
+        'flex size-full min-w-0 cursor-pointer flex-col items-stretch overflow-hidden rounded-lg border text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',
+        compact ? 'px-2.5 py-2' : 'px-3 py-2.5',
+        external ? 'justify-center border-dashed border-hairline hover:bg-card' : 'justify-start border-edge bg-card hover:bg-secondary',
         selected && 'border-primary ring-3 ring-primary/25',
       )}
     >
-      <span className="flex h-5 items-center gap-2">
-        <Icon name={roleIconOf(role)} size={16} className="shrink-0 text-muted-foreground" />
-        <span className="truncate text-[13px] font-semibold text-foreground">{role.name}</span>
+      <span className="flex h-[18px] shrink-0 items-center gap-1.5">
+        <Icon name={roleIconOf(role)} size={compact ? 14 : 16} className="shrink-0 text-muted-foreground" />
+        <span className={cn('truncate font-semibold text-foreground', compact ? 'text-xs' : 'text-[13px]')}>{role.name}</span>
       </span>
-      <span className="mt-0.5 flex h-5 items-center justify-between gap-2">
-        <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{path}</span>
-        <PartStatus role={role} />
-      </span>
-      {!short && (subModules && role.subModules?.length
-        ? <SubModuleChips role={role} />
-        : <span data-summary className="mt-1.5 line-clamp-2 text-xs leading-[18px] text-muted-foreground">{role.summary}</span>)}
+      {external ? (
+        !compact && <span className="truncate pl-[22px] text-[11px] leading-4 text-muted-foreground">{role.summary}</span>
+      ) : (
+        <>
+          <span data-summary className={cn('mt-0.5 line-clamp-2 text-muted-foreground', compact ? 'text-[11.5px] leading-[15px]' : 'text-xs leading-4')}>{role.summary}</span>
+          <span className="mt-auto flex pt-1.5"><PartHealth role={role} /></span>
+        </>
+      )}
     </button>
   );
 }

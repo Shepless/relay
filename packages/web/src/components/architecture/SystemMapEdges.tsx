@@ -8,7 +8,7 @@ export interface MapEdgeData extends Record<string, unknown> {
   readonly edge: MapEdge;
 }
 
-const WIRE = 'color-mix(in srgb, var(--foreground) 40%, transparent)';
+const WIRE = 'color-mix(in srgb, var(--foreground) 34%, transparent)';
 const WIRE_ON = 'color-mix(in srgb, var(--primary) 85%, var(--foreground))';
 
 export function MapEdgeMarkers() {
@@ -26,10 +26,10 @@ export function MapEdgeMarkers() {
 }
 
 function FlowLabel({ edge, x, y }: { readonly edge: MapEdge; readonly x: number; readonly y: number }) {
-  const { label, note, on, dimmed, labelBox } = edge;
+  const { label, on, dimmed, labelBox } = edge;
   return (
     <span
-      title={note ? `${label} ${note}` : label}
+      title={label}
       className={cn(
         'absolute max-w-[210px] truncate rounded-sm border bg-background px-1.5 text-[11px] leading-4 transition-opacity',
         on ? 'border-primary/35 text-foreground' : 'border-transparent text-muted-foreground',
@@ -39,7 +39,6 @@ function FlowLabel({ edge, x, y }: { readonly edge: MapEdge; readonly x: number;
       style={{ maxWidth: labelBox?.width, transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`, pointerEvents: 'all' }}
     >
       {label}
-      {note && <span className="text-muted-foreground"> {note}</span>}
     </span>
   );
 }

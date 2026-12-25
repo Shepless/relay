@@ -1,0 +1,35 @@
+// The folded row under the map for the supporting parts nearly everything uses, kept off the canvas so no line crosses it.
+import { useState } from 'react';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/collapsible';
+import { Icon } from '../relay/Icon';
+import { PartCard } from './SystemMapNodes';
+import type { BlueprintRole } from './tone';
+
+interface SupportingPartsProps {
+  readonly parts: readonly BlueprintRole[];
+  readonly selectedId: string | null;
+  readonly onSelect: (id: string) => void;
+}
+
+export function SupportingParts({ parts, selectedId, onSelect }: SupportingPartsProps) {
+  // Folded until the owner says otherwise, but a link straight to a supporting part shows it.
+  const [toggled, setToggled] = useState<boolean | null>(null);
+  if (parts.length === 0) return null;
+  const count = `${parts.length} ${parts.length === 1 ? 'part that supports' : 'parts that support'} everything above`;
+  return (
+    <Collapsible open={toggled ?? parts.some((part) => part.id === selectedId)} onOpenChange={setToggled} className="shrink-0 border-t border-hairline px-4 py-1.5">
+      <CollapsibleTrigger className="group flex min-h-7 touch-target cursor-pointer items-center gap-2 rounded-sm text-left text-[13px] text-muted-foreground">
+        <Icon name="chevron-right" size={14} className="shrink-0 transition-transform duration-150 group-data-[state=open]:rotate-90" />
+        <b className="font-semibold whitespace-nowrap text-foreground">Behind the scenes</b>
+        <span className="truncate max-md:hidden">{count}</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul aria-label="Supporting parts" className="m-0 grid max-h-[35dvh] list-none grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2 overflow-y-auto p-1">
+          {parts.map((role) => (
+            <li key={role.id} className="min-h-24"><PartCard role={role} compact={false} selected={role.id === selectedId} onSelect={onSelect} /></li>
+          ))}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
