@@ -1,6 +1,13 @@
 // How much of the code an AI review actually opened, from its ACP tool calls. Both claude-agent-acp and codex-acp report a
 // file read as `kind: 'read'` with the file in `locations`; searches and listings are not reads.
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isTestPath } from './polyglot';
+
+/** The files audit coverage is measured against: all but tests, or everything in a project that is only tests. */
+export function eligiblePaths(files: readonly { readonly path: string }[]): ReadonlySet<string> {
+  const product = files.filter((file) => !isTestPath(file.path));
+  return new Set((product.length > 0 ? product : files).map((file) => file.path));
+}
 
 /** The paths one stored tool call read; none for any other kind of call, or a failed one. */
 export function toolCallReads(payload: unknown): string[] {
@@ -29,4 +36,22 @@ export function stillAudited(
 ): Record<string, number> {
   const stale = new Set(changed);
   return Object.fromEntries(Object.entries(prior ?? {}).filter(([path]) => scanned.has(path) && !stale.has(path)));
+}
+
+/**
+ * Adds what accepted Readers were each given, stamped `at`, to the reads that still hold. `changed` only voids earlier
+ * reads: a manifest is of the current revision. Every path has one Reader, so a repeat means the plan is wrong.
+ */
+export function unionReceipts(
+  prior: Readonly<Record<string, number>> | undefined, manifests: readonly (readonly string[])[], at: number,
+  scanned: ReadonlySet<string>, changed: readonly string[],
+): Record<string, number> {
+  const audited = stillAudited(prior, scanned, changed);
+  const owned = new Set<string>();
+  for (const path of manifests.flat()) {
+    if (owned.has(path)) throw new Error(`Two Readers were given the same file: ${path}`);
+    owned.add(path);
+    if (scanned.has(path)) audited[path] = at;
+  }
+  return audited;
 }

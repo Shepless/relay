@@ -347,7 +347,7 @@ test('checks doc paths outside the source inventory and reports only actual trun
   write(records, 'docs/refs.md', '---\ntitle: References\n---\nSee src/a.ts, src/z.ts and src/tokens.test.ts.');
   const options = { repoDir: repo, recordsDir: records };
   const partial = await scanProjectArchitecture({ ...options, maxFiles: 1 });
-  expect(partial).toMatchObject({ truncated: true, fileCount: 2, outdatedDocs: [] });
+  expect(partial).toMatchObject({ truncated: true, fileCount: 2, outdatedDocs: [], sourceMetrics: { skipped: 1 } });
   expect((await scanProjectArchitecture({ ...options, maxFiles: 2 })).truncated).toBe(false);
 });
 
@@ -778,6 +778,13 @@ test('strips comments before imports, ignores compile-time cycles, excludes gene
   expect(snap.hasBuildHistory).toBe(false);
   expect(byPath.has('src/huge.ts')).toBe(false);
   expect(snap.fileCount).toBe(9);
+  expect(snap.sourceMetrics).toMatchObject({ oversized: 1, vanished: 0, skipped: 0 });
+  expect(snap.sourceMetrics?.files.map((file) => file.path).sort()).toEqual([...byPath.keys()].sort());
+  // Bytes, not characters, and the digest of exactly those bytes.
+  write(repo, 'src/cm_b.ts', 'export const b = "é";\n');
+  expect((await scanProjectArchitecture({ repoDir: repo })).sourceMetrics?.files).toContainEqual({
+    path: 'src/cm_b.ts', bytes: 23, digest: 'b7d9a5547e5411be4085f71408ba5824dae7d12c74cd591ae14e242ae8472549',
+  });
   expect(snap.findings.every((f) => !f.why.includes('Changed 0 times') && f.label !== 'Mixed responsibilities')).toBe(true);
 });
 

@@ -5,6 +5,7 @@
 // supporting detail and review nominations (`candidates.ts`). All user-facing labels stay in plain human English.
 import { ARCHITECTURE_SEVERITY_LABELS, architectureKindLabel, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { createHash } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, extname, join, relative } from 'node:path';
 import { digestSource, nominateCandidates, type ArchitectureCandidate, type SourceDigest } from './candidates';
@@ -37,6 +38,17 @@ export interface ArchitectureFolderCount {
   readonly name: string; readonly path: string; readonly fileCount: number;
 }
 
+/** What the files read in full weigh and hash to, and how many listed files were not read, by reason. */
+export interface ArchitectureSourceMetrics {
+  /** `bytes` and the SHA-256 `digest` are of the file as stored on disk. */
+  readonly files: readonly { readonly path: string; readonly bytes: number; readonly digest: string }[];
+  readonly oversized: number;
+  /** Listed, then gone or no longer a file when read. */
+  readonly vanished: number;
+  /** Past the file cap. */
+  readonly skipped: number;
+}
+
 export interface ArchitectureScanSnapshot {
   readonly scannerVersion: number;
   readonly commitSha: string | null;
@@ -51,6 +63,8 @@ export interface ArchitectureScanSnapshot {
   readonly links: readonly ArchitectureLink[]; readonly files: readonly ArchitectureFileMetric[];
   /** Exact file count of every folder in every part, including files past the deep-parse cap; absent on older snapshots. */
   readonly folders?: readonly ArchitectureFolderCount[];
+  /** Internal, never part of a view; absent on older snapshots. */
+  readonly sourceMetrics?: ArchitectureSourceMetrics;
   readonly coChangeGroups: readonly ArchitectureCoChangeGroup[];
   /** Places for the quality review to inspect; never shown as problems. */
   readonly candidates: readonly ArchitectureCandidate[];
@@ -347,13 +361,17 @@ function buildFindings(
   ];
 }
 
-async function readSourceFile(fullPath: string, signal?: AbortSignal): Promise<string | null> {
+type SourceRead = { readonly content: string; readonly bytes: number; readonly digest: string } | 'oversized' | 'vanished';
+
+async function readSourceFile(fullPath: string, signal?: AbortSignal): Promise<SourceRead> {
   try {
     const info = await stat(fullPath);
-    if (!info.isFile() || info.size > MAX_FILE_BYTES) return null;
-    return await readFile(fullPath, { encoding: 'utf8', signal });
+    if (!info.isFile()) return 'vanished';
+    if (info.size > MAX_FILE_BYTES) return 'oversized';
+    const raw = await readFile(fullPath, { signal });
+    return { content: raw.toString('utf8'), bytes: raw.length, digest: createHash('sha256').update(raw).digest('hex') };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'vanished';
     throw error;
   }
 }
@@ -362,10 +380,24 @@ async function* readSourceBatches(paths: readonly string[], { repoDir, signal }:
   for (let i = 0; i < paths.length; i += SOURCE_BATCH_SIZE) {
     signal?.throwIfAborted();
     const batch = paths.slice(i, i + SOURCE_BATCH_SIZE);
-    const sources = await Promise.all(batch.map(async (filePath) => ({ filePath, content: await readSourceFile(join(repoDir, filePath), signal) })));
+    const sources = await Promise.all(batch.map(async (filePath) => ({ filePath, source: await readSourceFile(join(repoDir, filePath), signal) })));
     signal?.throwIfAborted();
     yield* sources;
   }
+}
+
+/** Tallies each read into the metrics and hands back the text of the ones that can be parsed. */
+function sourceTally(skipped: number) {
+  const files: ArchitectureSourceMetrics['files'][number][] = [];
+  const unread = { oversized: 0, vanished: 0 };
+  return {
+    take(path: string, source: SourceRead): string | null {
+      if (typeof source === 'string') { unread[source] += 1; return null; }
+      files.push({ path, bytes: source.bytes, digest: source.digest });
+      return source.content;
+    },
+    metrics: (): ArchitectureSourceMetrics => ({ files, ...unread, skipped }),
+  };
 }
 
 function computeHealthPcts(fileCount: number, watchCount: number) {
@@ -412,7 +444,9 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     for (const target of imports) importedByCounts.set(target, (importedByCounts.get(target) ?? 0) + 1);
   };
 
-  for await (const { filePath, content } of readSourceBatches(filePaths, options)) {
+  const tally = sourceTally(found.length - filePaths.length);
+  for await (const { filePath, source } of readSourceBatches(filePaths, options)) {
+    const content = tally.take(filePath, source);
     if (content === null) continue;
     lineCounts.set(filePath, countLines(content));
     const cleaned = analysableCode(content, extname(filePath));
@@ -464,7 +498,7 @@ export async function scanProjectArchitecture(options: ArchitectureScanOptions):
     truncated: skippedFolders.length > 0, skippedFolders, windowDays, scannedAt: nowMs, fileCount: counted.length,
     ...computeHealthPcts(files.length, watchCount), troubleCount: 0, watchCount,
     cycleCount: cycles.length, cycles, outdatedDocCount: outdatedDocs.length, outdatedDocs,
-    parts: buildParts(discoveredParts, files, folders), links: buildLinks(files, byFile), files, folders,
+    parts: buildParts(discoveredParts, files, folders), links: buildLinks(files, byFile), files, folders, sourceMetrics: tally.metrics(),
     coChangeGroups: git.coChangeGroups,
     candidates: [
       ...nominateCandidates(product, digests, { truncated: skippedFolders.length > 0 }),

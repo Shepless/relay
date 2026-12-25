@@ -31,12 +31,11 @@ import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
   stillQuoted,
 } from './freshness';
-import { isTestPath } from './polyglot';
 import {
   buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, passBudget, QUALITY_BUDGETS, qualityLimits, splitAccepted, trimToVerified,
   type QualityReviewReply,
 } from './quality-review';
-import { addReadPaths, stillAudited, toolCallReads } from './read-coverage';
+import { addReadPaths, eligiblePaths, stillAudited, toolCallReads } from './read-coverage';
 import { chatsWithUnreadReport, endedCard, reportReview, saveReviewCard, settleInterruptedReviews, type ReviewCardRoute, type ReviewEnd } from './review-report';
 import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
@@ -420,12 +419,6 @@ const coverageOf = (review: ArchitectureReviewData | null) => ({
   ...(review?.filesRead === undefined ? {} : { filesRead: review.filesRead }),
 });
 
-/** The files audit coverage is measured against: all but tests, or everything in a project that is only tests. */
-function auditablePaths(files: StoredSnapshot['files']): ReadonlySet<string> {
-  const product = files.filter((file) => !isTestPath(file.path));
-  return new Set((product.length > 0 ? product : files).map((file) => file.path));
-}
-
 /** A review from an older reviewer never judged quality, so it is not reported as a quality check. */
 function qualityCheckOf(
   review: ArchitectureReviewData | null, auditable: ReadonlySet<string>, changedSinceAudited: readonly string[],
@@ -446,7 +439,7 @@ function buildView(
   history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings, area?: ArchitectureFindingArea,
 ): ArchitectureView {
   const review = stored.review ?? null;
-  const auditable = auditablePaths(stored.files);
+  const auditable = eligiblePaths(stored.files);
   const findings = fuseFindings(stored.findings, review?.semanticFindings ?? [], stored.files, suppressions, review?.findings ?? {});
   const blueprint = resolveBlueprintView(stored, review, findings);
   const { parts, ...health } = foldAiFindings(stored, compactPartsView(stored.parts, stored.files, review, stored.folders), findings);
