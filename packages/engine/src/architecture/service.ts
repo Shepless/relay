@@ -53,12 +53,12 @@ type CheckingFile = CheckingProgress['files'][number];
 const DEFAULT_WINDOW_DAYS: ArchitectureWindowDays = 30;
 const DEFAULT_DEBOUNCE_MS = 250;
 const MAX_CHECKING_FILES = 24;
-const PASS_TIMEOUT_MS = { map: 300_000, quality: 600_000, reader: 600_000, synthesis: 300_000 } as const;
+const PASS_TIMEOUT_MS = 600_000;
 /** How long a Deep pass waits for a host slot, and a whole audit may run; what it saved is resumed by the next one. */
 const DEEP_SLOT_WAIT_MS = 300_000;
 const DEEP_RUN_CAP_MS = 2 * 60 * 60 * 1_000;
 /** A pass that says nothing for this long is stalled; anything it streams starts the wait again. */
-const IDLE_TIMEOUT_MS = 180_000;
+const IDLE_TIMEOUT_MS = 300_000;
 const COMMIT_SHA = /^[0-9a-f]{7,64}$/i;
 const CANCEL_REASON = 'Blueprint update cancelled.';
 /** Why `close` ends a review: nobody cancelled it, so its chats are told by the next engine's `recover`. */
@@ -73,7 +73,7 @@ type AnalyzeSnapshots = Parameters<typeof architectureRoute>[0] & {
 /** One per tool call the model makes. */
 interface AnalyzeProgressUpdate { readonly file?: string }
 interface AnalyzePromptRequest {
-  readonly pass: keyof typeof PASS_TIMEOUT_MS;
+  readonly pass: 'map' | 'quality' | 'reader' | 'synthesis';
   readonly depth: ReviewDepth;
   /** The model a Deep audit is pinned to for this pass; a Fast pass is routed at launch. */
   readonly route?: StepSlotConfig | undefined;
@@ -1532,12 +1532,12 @@ export class ArchitectureService {
     const abort = new AbortController();
     const onCallerAbort = (): void => abort.abort(request.signal.reason);
     request.signal.addEventListener('abort', onCallerAbort, { once: true });
-    const timer = setTimeout(() => abort.abort(new Error('Architecture review timed out')), PASS_TIMEOUT_MS[request.pass]);
+    const timer = setTimeout(() => abort.abort(new Error(`Architecture ${request.pass} pass timed out`)), PASS_TIMEOUT_MS);
     timer.unref();
     let idleTimer: NodeJS.Timeout | undefined;
     const onActivity = (): void => {
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => abort.abort(new Error('Architecture review stalled with no activity')), IDLE_TIMEOUT_MS);
+      idleTimer = setTimeout(() => abort.abort(new Error(`Architecture ${request.pass} pass stalled with no activity`)), IDLE_TIMEOUT_MS);
       idleTimer.unref();
     };
     onActivity();

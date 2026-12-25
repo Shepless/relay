@@ -7,6 +7,8 @@ import type { ArchitectureView } from './tone';
 const REVIEW_CAUSES: readonly (readonly [RegExp, string])[] = [
   [/usage limit|rate limit|quota|\b429\b/i, 'The AI model has hit its usage limit.'],
   [/signed-in|sign(ed)?[ -]in|unauthori[sz]ed|authentication|\b40[13]\b/i, 'No signed-in AI account could run the review.'],
+  // Ahead of the timeout wording: the host's refusal reason, `wait_timeout`, would match that too.
+  [/no reviewer slot became free|agent lease \(wait_timeout\)/i, 'Busy builds used all available agent slots. Retry once active builds finish.'],
   [/timed? ?out/i, 'The AI review took too long.'],
   [/invalid json|incomplete blueprint/i, 'The AI sent back an incomplete answer.'],
 ];

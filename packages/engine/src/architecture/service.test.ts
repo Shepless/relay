@@ -1046,21 +1046,63 @@ test('a working ACP review outlives the idle limit, a stalled one fails, and its
   cleanups.push(() => vi.useRealTimers());
   const untilHeld = async (count: number): Promise<void> => { while (held.length < count) await flush(); };
 
-  const stalled = expect(service.analyze()).rejects.toThrow('stalled');
+  const stalled = expect(service.analyze()).rejects.toThrow('Architecture quality pass stalled with no activity');
   await untilHeld(1);
-  vi.advanceTimersByTime(180_000);
+  vi.advanceTimersByTime(300_000);
   await stalled;
   expect(await service.get()).toMatchObject({ systemSummary: 'Shows pages.', reviewCommitId: null, review: null });
 
   const retry = service.analyze();
   await untilHeld(2);
   for (let i = 0; i < 2; i += 1) {
-    vi.advanceTimersByTime(170_000);
+    vi.advanceTimersByTime(290_000);
     await held[1]!.say();
   }
   held[1]!.finish();
   expect((await retry).reviewCommitId).toBe(firstCommit);
   expect(passes).toEqual(['map', 'quality', 'quality']);
+});
+
+test('a System Map pass that keeps working is given ten minutes, then its timeout names it', async () => {
+  const { root, repoDir, conn } = makeFixture();
+  let say: (() => Promise<void>) | undefined;
+  const flush = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
+  const service = new ArchitectureService({
+    conn, repoDir, blobs: new BlobStore(join(root, 'blobs')), snapshots: architectSnapshots,
+    spawn: () => {
+      const runner = mockRunner(7003, {
+        notification: () => undefined,
+        request: async (method) => {
+          if (method === 'session/new') return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
+          if (method !== 'session/prompt') return {};
+          say = async () => {
+            runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Reading.' } } });
+            await flush();
+          };
+          return new Promise<never>(() => undefined);
+        },
+      });
+      return runner.child;
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  await service.scan();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  cleanups.push(() => vi.useRealTimers());
+
+  let failure: unknown;
+  const running = service.analyze().catch((error: unknown) => { failure = error; });
+  while (!say) await flush();
+  for (let i = 0; i < 2; i += 1) {
+    vi.advanceTimersByTime(290_000);
+    await say();
+  }
+  vi.advanceTimersByTime(19_999);
+  await flush();
+  expect(failure).toBeUndefined();
+  vi.advanceTimersByTime(1);
+  await running;
+  expect(failure).toMatchObject({ message: 'Architecture map pass timed out' });
 });
 
 test('an unreadable ACP reply is asked for once more in the same session, keeping what the first turn read', async () => {

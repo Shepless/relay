@@ -653,7 +653,7 @@ test.each([
 
 test('a partly failed Deep audit says what was saved, and Retry after a reload repeats it as a Deep audit', async () => {
   const screen = renderPage(false);
-  const error = '1 of 3 audit passes failed, so their earlier results were kept: Architecture review timed out';
+  const error = '1 of 3 audit passes failed, so their earlier results were kept: Architecture synthesis pass timed out';
   const partial = sampleView({ checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error, depth: 'deep' } });
   await screen.answer('architecture.get', partial);
   openNotices();
@@ -666,6 +666,17 @@ test('a partly failed Deep audit says what was saved, and Retry after a reload r
   await screen.answer('architecture.act', sampleView({ deepPlan: deepPlan() }));
   await screen.answer('architecture.act', sampleView());
   expect(screen.calls('architecture.act')).toEqual([{ op: 'planDeep' }, { op: 'analyze', depth: 'deep', planId: PLAN_ID }]);
+});
+
+test.each([
+  'No reviewer slot became free in time.',
+  'Could not acquire agent lease (wait_timeout)',
+])('a review that busy builds kept waiting says so: %s', async (error) => {
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView({ checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error } }));
+  openNotices();
+  const alert = document.body.querySelector('[role="alert"]')?.textContent;
+  expect(alert).toContain('Busy builds used all available agent slots. Retry once active builds finish.');
 });
 
 test('a capped map that leaves out the finding just kept still offers its Undo', async () => {
