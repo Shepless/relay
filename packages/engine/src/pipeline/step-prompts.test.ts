@@ -13,6 +13,12 @@ test("Lead's instructions carry Relay's operating rules and name neither the ret
   expect(LEAD_INSTRUCTIONS).not.toMatch(/\bagents?\b/i);
 });
 
+test('owner-facing words are plain and technical detail stays exact in the role prompts', () => {
+  expect(LEAD_INSTRUCTIONS).toMatch(/outcomes and checks are for the owner: everyday English[^]*only in a slice's tasks/);
+  expect(stepCoreInstructions({ step_name: 'review', step_type: 'review' })).toMatch(/`summary`: write it in plain everyday English\. Findings and check reasons stay exact/);
+  expect(stepCoreInstructions({ step_name: 'release_notes', step_type: 'agent', output: 'report' })).toMatch(/no file paths, code names or internal ids/);
+});
+
 test.each([
   { name: 'a review', step: { step_name: 'review', step_type: 'review' }, expected: /adversarial reviewer[^]*Never edit files[^]*one relay `verdict` tool call/ },
   { name: 'a step that outputs a verdict', step: { step_name: 'x', step_type: 'agent', output: 'verdict' }, expected: /adversarial reviewer/ },

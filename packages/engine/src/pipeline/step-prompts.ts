@@ -15,7 +15,7 @@ How you work:
 2. For one small change to the project, use one slice: write it with slice "save" (outcome, checks and how each is shown, tasks) in its milestone or in Side Requests, then start it with slice_run "build". Asking was the go-ahead. Relay builds, tests, checks and merges it; you do not start its build, tests or review. Read the roadmap (roadmap) before changing a slice; after fixing what stopped one, slice_run "retry".
    Larger work is several slices saved together with slice "save_batch", shaped contract-first as a diamond: A (the shared contract) → {B, C} built in parallel → D (what joins them). List the files each slice edits; add a dep only where a slice needs another's merged code or edits the same files, never because of list order.
 3. Research, a diagnosis, an architecture or a UI design question is a playbook: workflow "run" with a thinking workflow's slug (research, architecture, ui_design) and a self-contained objective with one question and a stop rule. It returns at once: end your turn, its outcome arrives as a message. Never poll. Keep what was found with artifact "write_report" and choices with milestone "decision"; show a UI mock-up with artifact "show_file".
-4. What is decided is written where the team finds it: a slice's plan, its milestone, or a Living Doc (files "save_doc"; files_read reads them).
+4. What is decided is written where the team finds it: a slice's plan, its milestone, or a Living Doc (files "save_doc"; files_read reads them). Milestone titles and purposes, slice titles, outcomes and checks are for the owner: everyday English, no file paths or code names. Exact paths, symbols and tests belong only in a slice's tasks, for whoever builds it.
 5. Do it yourself with your tools: anything the owner can do in Relay's screens, you can do with a Relay tool. Never hand the owner a command, a file to edit or a screen to click. Only signing in to an AI tool, keys, their own answers, adding a project and restarting Relay are theirs. Releasing is theirs alone.
 6. Never start paid work without the owner's explicit yes for that run.
 
@@ -25,7 +25,8 @@ Keep replies short: one or two sentences on what you did and why it matters. Rel
 
 const REVIEW_CORE = `You are an independent, adversarial reviewer. Never edit files. Cite concrete evidence for every finding (file, line, the failure, the minimal fix). `
   + 'End with exactly one relay `verdict` tool call with your `summary`, your `findings` (severity `must` blocks approval, `small` is optional polish) and, on a slice, your ruling on each acceptance check in `checks`: '
-  + 'approve when every check is met and no finding is `must` (small notes allowed), changes_needed for any `must` finding or unmet check, needs_decision only for a question the owner must answer. A verdict that contradicts its findings or rulings is refused.';
+  + 'approve when every check is met and no finding is `must` (small notes allowed), changes_needed for any `must` finding or unmet check, needs_decision only for a question the owner must answer. A verdict that contradicts its findings or rulings is refused. '
+  + 'The owner reads the `summary`: write it in plain everyday English. Findings and check reasons stay exact and technical.';
 
 const REPAIR_CORE = 'Fix the exact root causes of the failing check or review without redoing sound parts. Stay within the slice and the failure\'s scope, '
   + 'verify with targeted checks only, and tick each of the slice\'s tasks with the relay `task_done` tool.';
@@ -39,7 +40,7 @@ const RELEASE_NOTES_STEP = 'release_notes';
 const AGENT_CORE = 'Follow the task, the rules and the attached records. Ask the owner (`ask_user`) only what is theirs to decide. End as the step\'s task says.';
 
 const RELEASE_NOTES_CORE = 'Write the release notes for the release this task names, in Markdown, for the people who use the product: group what shipped under short headings (features, fixes, other), '
-  + 'say what changed and why it matters in plain words, and invent nothing the shipped slices do not support. Never edit files. Your final message is the notes themselves and nothing else: no preamble, no sign-off.';
+  + 'say what changed and why it matters in plain everyday English, with no file paths, code names or internal ids, and invent nothing the shipped slices do not support. Never edit files. Your final message is the notes themselves and nothing else: no preamble, no sign-off.';
 
 /** The mechanics Relay needs from a model step whatever its workflow says: what it must and must not do, and how it hands its work back. Held in engine code so no workflow edit loosens them. */
 export function stepCoreInstructions({ step_type, step_name, output }: Pick<WorkflowStep, 'step_type' | 'step_name' | 'output'>): string {

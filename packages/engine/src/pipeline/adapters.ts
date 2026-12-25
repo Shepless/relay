@@ -1129,7 +1129,7 @@ export async function releaseNotes(conn: Pick<SqlConnection, 'prepare'>, repoDir
   const row = conn.prepare(RELEASE_SOURCE).get(releaseId) as
     { milestoneId: string | null; title: string; releaseKey: string; chosen: string | null; shipped: string | null } | undefined;
   if (!row) throw new Error(`No release ${releaseId}`);
-  const notes = `${row.title}\n\n${row.shipped ?? ''}`.trim();
+  const notes = row.shipped ? `${row.title}\n\nWhat changed in this release:\n\n${row.shipped}` : row.title;
   // The owner's choice stands: the notes are written for it, and nothing is suggested in its place.
   const inputs = await versionInputs(conn, repoDir, signal);
   const baseVersion = latestVersion(inputs);

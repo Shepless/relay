@@ -122,18 +122,22 @@ function actionsSchema({ fields, actions }: ActionSet, allowed: readonly string[
 const actionTool = (title: string, description: string, set: ActionSet): ToolSchema =>
   ({ title, description, inputSchema: actionsSchema(set, Object.keys(set.actions)) });
 
+/** The two voices of a plan and a report: what the owner reads is everyday words, what a Coder needs stays exact. */
+const OWNER_WORDS = 'in plain everyday English for the owner, with no file paths or code identifiers';
+const PLAN_VOICE = `Outcome and Acceptance are ${OWNER_WORDS}; exact file paths, symbols and tests go only under "## Tasks".`;
+
 const sliceId = text('The slice id.');
 const milestoneId = text('The milestone id.');
 const runId = text('The run id.');
 const dispatchId = text('The dispatch id.');
-const choiceLabel = str('One choice, as a plain string (never an object).');
+const choiceLabel = str('One choice, as a plain string (never an object), in everyday words.');
 const upload: JsonSchema = { description: 'Let the owner attach files to the answer.', ...obj({}, {
   hint: str('A short plain hint saying which files the owner may attach.'),
   accept: str('Which files may be attached, e.g. ".png,.pdf".'),
   multiple: bool('Whether several files may be attached (default true).'),
 }) };
 /** Strict: a `header`, or any other field it does not name, is refused. */
-const question = obj({ question: text('What is asked, worded differently from any other question in the same call.') }, {
+const question = obj({ question: text(`What is asked, ${OWNER_WORDS}; worded differently from any other question in the same call.`) }, {
   options: list(choiceLabel, 'Plain string choices, e.g. ["Yes", "No"]; none asks for a written answer. Never objects.'),
   multiSelect: bool('Whether several options may be picked (default: one).'),
   upload,
@@ -240,13 +244,14 @@ const SLICE_DESCRIPTION = [
   'Plan the roadmap\'s slices: save one (add it to a milestone, or change a planned one by sliceId), ask the owner to remove one, move one, '
     + 'or attach a saved record to one (or detach it) for its builders and reviewers to work from. '
     + 'Plan format (use "- [ ] " checkboxes, not plain bullets or numbers):',
+  `The title, "## Outcome" and "## Acceptance" are ${OWNER_WORDS}; exact file paths, function names and test instructions go only under "## Tasks".`,
   '## Outcome',
-  '<what changes and why>',
-  'Simpler because: <what this removes, reuses or replaces>',
+  '<what changes and why, in plain words>',
+  'Simpler because: <what this removes, reuses or replaces, in plain words>',
   '## Acceptance',
-  '- [ ] <check> (proof: tests | id: short-id)',
+  '- [ ] <what the owner can see is true> (proof: tests | id: short-id)',
   '## Tasks',
-  '- [ ] <task>',
+  '- [ ] <technical task: files, symbols, tests>',
 ].join('\n');
 
 /**
@@ -254,7 +259,7 @@ const SLICE_DESCRIPTION = [
  * shown (`roleSchema` in tools.ts), with the fields only it uses.
  */
 /** One slice of a `slice` `save_batch`: its `key` names it for the `deps` of the batch's other slices. */
-const BATCH_SLICE = obj({ title: text('The slice\'s title.'), plan: text('The plan, in Markdown.') }, {
+const BATCH_SLICE = obj({ title: text(`The slice\'s title, ${OWNER_WORDS}.`), plan: text(`The plan, in Markdown. ${PLAN_VOICE}`) }, {
   key: text('A name unique in the batch, for other slices\' deps to refer to this one.'), kind: choice(SLICE_KINDS, 'What kind of change the slice is.'),
   workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
   deps: texts('Keys of other slices in the batch, or ids of existing slices, that must be merged before this one is built: only where this one needs their merged code or edits the same files.'),
@@ -296,7 +301,7 @@ const ACTION_SETS = {
   },
   milestone: {
     fields: {
-      milestoneId, title: text('The milestone\'s title ("save").'), purpose: str('What the milestone is for, as the roadmap shows it ("save").'),
+      milestoneId, title: text(`The milestone\'s title ("save"), ${OWNER_WORDS}.`), purpose: str(`What the milestone is for, as the roadmap shows it ("save"), ${OWNER_WORDS}.`),
       sentence: text('The decision, in one sentence ("decision").'), reason: text('Why it was decided ("decision").'),
       decision: choice(['go', 'notYet', 'dismiss'], 'The release decision (default "go"): "go" asks the owner; "notYet" and "dismiss" run at once.'),
       note: str(`Why the release is put off ("release" with "notYet" only), or ${ATTACH_NOTE}.`),
@@ -315,7 +320,7 @@ const ACTION_SETS = {
   },
   slice: {
     fields: {
-      sliceId: text('The slice: the one changed ("save"; none adds one), removed, moved, or attached to.'), title: text('The slice\'s title.'), plan: text('The plan, in Markdown.'),
+      sliceId: text('The slice: the one changed ("save"; none adds one), removed, moved, or attached to.'), title: text(`The slice\'s title, ${OWNER_WORDS}.`), plan: text(`The plan, in Markdown. ${PLAN_VOICE}`),
       kind: choice(SLICE_KINDS, 'What kind of change the slice is.'),
       milestoneId: text('The milestone a new slice belongs to ("save") or new slices belong to ("save_batch"), or the one it moves to ("move").'),
       workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
@@ -355,8 +360,8 @@ const ACTION_SETS = {
   },
   artifact: {
     fields: {
-      path: text('The file, from the project\'s top folder; "path:line" opens it at that line.'), title: text('The report\'s or mock-up\'s title.'),
-      markdown: text('The report, in Markdown.'), html: text('The mock-up, as one HTML page.'),
+      path: text('The file, from the project\'s top folder; "path:line" opens it at that line.'), title: text(`The report\'s or mock-up\'s title, ${OWNER_WORDS}.`),
+      markdown: text('The report, in Markdown: open with what it means for the owner in plain everyday English; keep exact paths, code and evidence in the details below.'), html: text('The mock-up, as one HTML page, its wording in plain everyday English.'),
       target: text('What to check ("visual_qa"): a saved design ("designs/x.html", as "save_design" answers), a project .html file from the project\'s top folder, or a loopback http(s) URL such as "http://127.0.0.1:4173/".'),
       viewports: list(choice(['desktop', 'mobile'], 'One capture size: "desktop" is 1280x800, "mobile" 390x844.'), 'The sizes to capture ("visual_qa"); none is both.'),
       tints: list({ type: 'string', description: 'One tint value, 1-32 letters, digits, "-" or "_".' }, 'Tint values to cycle through, each captured at every size ("visual_qa"); at most 12 captures in all.'),
@@ -712,7 +717,7 @@ export const TOOL_SCHEMAS = {
     {},
     {
       questions: { ...list(question, 'The questions, 1 to 4 of them, shown as one stepped card.'), minItems: 1, maxItems: 4 },
-      question: text('One question alone, instead of "questions".'),
+      question: text(`One question alone, ${OWNER_WORDS}, instead of "questions".`),
       options: list(choiceLabel, 'Plain string choices for "question"; none asks for a written answer.'),
       multiSelect: bool('Whether several of "options" may be picked.'),
       upload,
@@ -748,7 +753,7 @@ export const TOOL_SCHEMAS = {
   workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, run or stop a playbook (a thinking workflow run once), A/B test a challenger model on a delivery step, or manage the triggers that run a playbook on an event or a schedule.', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, update, sign in to or probe a subscription, refresh its usage, or ask the owner to remove one.', ACTION_SETS.subscription),
   integration: actionTool('Integration', 'List the host\'s integrations and connections, add, edit or test a registry connection, or ask the owner to remove one; list, add, edit, test, switch on or ask the owner to remove external HTTP MCP servers; read, bind or unbind which integration serves each Area of this project. Access tokens, header values, OAuth sign-in and local commands are the owner\'s alone, entered in System → Integrations.', ACTION_SETS.integration),
-  command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
+  command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The exact command.'), summary: text(`What it does and why, ${OWNER_WORDS}.`) }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),
   }),
   // Git, health and efficiency

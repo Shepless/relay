@@ -62,13 +62,13 @@ function revertPlan(sliceId: string, slice: Source, paths: readonly string[]): s
   const range = slice.landedFrom && slice.landedTo ? `${slice.landedFrom}..${slice.landedTo}` : null;
   const plan = [
     `# Revert: ${slice.title}`, '', '## Outcome', '',
-    `What slice ${sliceId} ("${slice.title}") changed is undone on main, leaving everything merged since in place.`, '',
-    `Simpler because: removes what "${slice.title}" added, through the one revert path.`, '', '## Acceptance', '',
-    `- [ ] What "${slice.title}" changed is undone and everything merged since still stands (proof: tests | id: reverted)`,
-    '- [ ] The project check passes after the revert (proof: tests | id: check-passes)', '', '## Lanes', '',
+    `The changes made by "${slice.title}" are taken back out, and everything added since then stays as it is.`, '',
+    `Simpler because: it removes what "${slice.title}" added, using Relay's one way of undoing work.`, '', '## Acceptance', '',
+    `- [ ] The changes from "${slice.title}" are gone and everything added since still works (proof: tests | id: reverted)`,
+    '- [ ] The project\'s automatic checks still pass afterwards (proof: tests | id: check-passes)', '', '## Lanes', '',
     ...(range ? [`It landed on main as ${range}, changing:`] : []),
-    ...(paths.length > 0 ? paths.map((path) => `- ${path}`) : [`- The paths slice ${sliceId} changed`]), '', '## Tasks', '',
-    `- [ ] Revert ${range ?? `the commits slice ${sliceId} landed`}, keeping the work merged since`,
+    ...(paths.length > 0 ? paths.map((path) => `- ${path}`) : ['- The paths the original slice changed']), '', '## Tasks', '',
+    `- [ ] Revert ${range ?? 'the commits it landed'} (slice ${sliceId}), keeping the work merged since`,
     '- [ ] Run the project check', '',
   ].join('\n');
   const valid = validatePlan(plan);

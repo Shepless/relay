@@ -659,10 +659,13 @@ test('slice_run revert adds a valid plan with its checks and tasks, shown as a c
   expect(validatePlan(added.plan)).toEqual({ ok: true, checks: 2, tasks: 2 });
   expect(added.plan).toContain('## Lanes\n\nIt landed on main as aaa111..bbb222, changing:\n- web/board.ts');
   expect(added.lanes).toBe('["web/board.ts"]');
+  // What the owner reads is plain words: the slice's id stays with the technical tasks
+  expect(added.plan.slice(0, added.plan.indexOf('## Lanes'))).not.toContain(SLICE);
+  expect(added.plan).toContain('The changes made by "Board" are taken back out');
   expect(engine.conn.prepare('SELECT check_key AS key, proof FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all(revert))
     .toEqual([{ key: 'reverted', proof: 'tests' }, { key: 'check-passes', proof: 'tests' }]);
   expect(engine.conn.prepare('SELECT text FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(revert))
-    .toEqual([{ text: 'Revert aaa111..bbb222, keeping the work merged since' }, { text: 'Run the project check' }]);
+    .toEqual([{ text: `Revert aaa111..bbb222 (slice ${SLICE}), keeping the work merged since` }, { text: 'Run the project check' }]);
   const cards = RPC_CATALOG['chat.transcript'].output.parse(await rpc(engine, 'chat.transcript', { sessionId: engine.lead })).items?.filter((item) => item.kind === 'roadmap_changes');
   expect(cards).toEqual([expect.objectContaining({
     milestones: [], slices: [{ sliceId: revert, milestoneId: OLD, op: 'created', title: 'Revert: Board', workflowSlug: 'revert' }],

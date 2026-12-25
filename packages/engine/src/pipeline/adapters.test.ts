@@ -974,7 +974,7 @@ test('with no model that can run it, the release notes fall back to the structur
   commit(repo, { 'package.json': '{"name":"x"}' });
   conn.prepare("UPDATE releases SET data_json = '{\"notesModel\":\"stale\"}' WHERE id = 'r1'").run();
   const unrouted = releaseLive(conn, root, repo, () => { throw new Error('no sidecar'); }, []);
-  expect(await unrouted.release.notes(noteContext())).toEqual({ version: 'v0.1.0', baseVersion: 'v0.0.0', notes: 'Engine\n\n- Slice s1' });
+  expect(await unrouted.release.notes(noteContext())).toEqual({ version: 'v0.1.0', baseVersion: 'v0.0.0', notes: 'Engine\n\nWhat changed in this release:\n\n- Slice s1' });
   expect(notesMeta(conn)).toEqual({ source: 'deterministic', model: null });
 
   // An already-aborted signal on an unroutable release propagates the abort instead of falling back.
