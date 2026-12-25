@@ -56,6 +56,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 35, name: 'project_icon' },
     { version: 36, name: 'governor_max_parallel_slices' },
     { version: 37, name: 'revoked_sessions' },
+    { version: 38, name: 'architecture_reader_model' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -626,4 +627,29 @@ test('migration 032 adds settings.notify_high_load defaulting to 1 with a boolea
   expect(db.prepare('SELECT notify_high_load AS highLoad FROM settings WHERE id = 1').get()).toEqual({ highLoad: 1 });
   expect(() => db.prepare('UPDATE settings SET notify_high_load = 2 WHERE id = 1').run()).toThrow(/CHECK/);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('migration 038 keeps a host\'s settings and adds a Deep Code Reader model that is saved, kept when omitted and cleared by null', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.filter((migration) => migration.version <= 37));
+  db.exec("UPDATE settings SET theme = 'ash', architecture_deep_model_runner = 'claude', architecture_deep_model_model = 'opus'");
+  const before = db.prepare('SELECT * FROM settings').get();
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+  expect(db.prepare('SELECT * FROM settings').get()).toEqual({
+    ...before,
+    architecture_reader_model_runner: null, architecture_reader_model_model: null,
+    architecture_reader_model_effort: null, architecture_reader_model_speed: null,
+  });
+
+  const { settings } = storeAt(db, { now: 1 });
+  const legacy = settings.get();
+  expect(legacy).toMatchObject({ theme: 'ash', architectureDeepModel: { runner: 'claude', model: 'opus' }, architectureReaderModel: null });
+
+  const reader = { runner: 'codex', model: 'gpt-5', effort: 'low', speed: 'fast' } as const;
+  settings.set({ architectureReaderModel: reader });
+  settings.set({ notify: false });
+  expect(settings.get()).toEqual({ ...legacy, notify: false, architectureReaderModel: reader });
+
+  settings.set({ architectureReaderModel: null });
+  expect(settings.get()).toEqual({ ...legacy, notify: false });
 });
