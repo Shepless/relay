@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, tierGroups, type Box, type MapData, type MapNode, type Point } from './system-map-data';
 import { BAND_PAD, headingBoxes, HEADER_W, mapFrame, type MapFrame } from './system-map-frame';
-import { layoutMap, layoutMapWithElk, mapEdges, mapLayoutKey, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
+import { layoutMap, layoutMapWithElk, mapEdges, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
 import type { BlueprintRole } from './tone';
 
 const role = (id: string, tierId: string, over: Partial<BlueprintRole> = {}): BlueprintRole => ({
