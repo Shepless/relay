@@ -100,6 +100,14 @@ test('matchesWatchPath takes files, folders and globs over git\'s --no-renames p
   expect(matchesWatchPath('a/x/y/b.ts', ['a/**/b.*'])).toBe(true);
 });
 
+test('matchesWatchPath reads "." and "./" as the whole repository', () => {
+  for (const root of ['.', './']) {
+    expect(matchesWatchPath('src/app.ts', [root])).toBe(true);
+    expect(matchesWatchPath('README.md', [root])).toBe(true);
+    expect(matchesWatchPath('', [root])).toBe(false);
+  }
+});
+
 test('matchesWatchPath stays linear on crafted patterns that backtrack catastrophically in a regular expression', () => {
   const start = performance.now();
   expect(matchesWatchPath(`${'a'.repeat(200)}b`, [`${'*a'.repeat(120)}c`])).toBe(false);

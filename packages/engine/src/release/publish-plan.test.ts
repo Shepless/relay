@@ -95,6 +95,11 @@ test.each([
   expect(verdict(computed, 'u')).toEqual(expected);
 });
 
+test.each(['.', './'])('on_change: a companion watching the root as "%s" is published over an existing tag', async (root) => {
+  const { plan: computed } = await plan({ target: targetOf(companion('u', { publishPolicy: 'on_change', watchPaths: [root] })), changed: ['src/app.ts'], answers: { u: 'exists' } });
+  expect(verdict(computed, 'u')).toEqual({ included: true, reason: 'watch_paths_changed', probeStatus: 'exists' });
+});
+
 test.each([
   { name: 'missing', answer: 'missing' as const, expected: { included: true, reason: 'missing_on_registry', probeStatus: 'missing' } },
   { name: 'present', answer: 'exists' as const, expected: { included: false, reason: 'already_published', probeStatus: 'exists' } },

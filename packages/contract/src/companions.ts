@@ -238,12 +238,14 @@ function matchesGlob(pattern: readonly string[], path: readonly string[]): boole
 
 /**
  * Whether a changed path (as `git diff --name-only` prints it) falls under any of a companion's watch paths: a file, a
- * folder (`dir`, `dir/` or `dir/**`) or a glob (`*.ts`, `src/**\/*.ts`).
+ * folder (`dir`, `dir/` or `dir/**`), a glob (`*.ts`, `src/**\/*.ts`) or the repository root (`.` or `./`).
  */
 export function matchesWatchPath(filePath: string, patterns: readonly string[]): boolean {
   const file = filePath.replace(/^\.\//, '');
   return patterns.some((raw) => {
     const pattern = raw.replace(/^\.\//, '');
+    // `.` and `./` name the repository root, which no segment of a diffed path spells.
+    if (['', '.'].includes(pattern.replace(/\/+$/, ''))) return file !== '';
     if (pattern.endsWith('/')) return file.startsWith(pattern);
     return file === pattern || file.startsWith(`${pattern}/`) || matchesGlob(pattern.split('/'), file.split('/'));
   });
