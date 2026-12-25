@@ -165,6 +165,7 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
+  'global.settings.set#changes.architectureReaderModel': 'Setting the Deep Code Reader model: its Lead `set_setting` name is a slice of its own.',
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */

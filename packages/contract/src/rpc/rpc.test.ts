@@ -454,6 +454,35 @@ test('architecture findings take optional area, support and plan fields, and old
   expect(() => input.parse({ area: 'all' })).toThrow(SchemaError);
 });
 
+test('a Deep audit plan, its saved result and its live progress are optional and bounded', () => {
+  const { output } = RPC_CATALOG['architecture.get'];
+  const view = ROUND_TRIPS.find((c) => c.name === 'architecture.get')!.output as RpcOutput<'architecture.get'>;
+  const route = { runner: 'claude', model: 'opus' };
+  const deepPlan = {
+    state: 'confirm' as const, planId: 'a'.repeat(64), reason: null, commitSha: 'abc123', files: 798, sourceBytes: 7_482_146, chunks: 25, savedChunks: 0,
+    readerStarts: 25, architectStarts: 4, maxParallel: 3, maxChunks: 32, automaticMaxChunks: 8, architect: { ...route, effort: 'high' as const }, reader: null,
+  };
+  const deepAudit = {
+    version: 2 as const, commitSha: 'abc123', windowDays: 30 as const, state: 'partial' as const, files: 798, covered: 40, chunks: 25, completedChunks: 1,
+    omittedFindings: 0, architect: null, reader: route,
+  };
+  const audit = { chunks: 25, completedChunks: 1, activeReaders: 3, covered: 40, files: 798, role: 'reader' as const };
+  const review = { reviewCommitId: 'abc123', reviewedAt: 1, model: null, systemSummary: '' };
+  expect(output.parse({ ...view, review })).toEqual({ ...view, review });
+  const full = { ...view, deepPlan, review: { ...review, deepAudit }, checking: { ...view.checking, audit } };
+  expect(output.parse(full)).toEqual(full);
+  const rejected = [
+    { deepPlan: { ...deepPlan, planId: 'A'.repeat(64) } },
+    { deepPlan: { ...deepPlan, reason: 'x'.repeat(241) } },
+    { deepPlan: { ...deepPlan, files: -1 } },
+    { deepPlan: { ...deepPlan, architect: { ...route, model: 'x'.repeat(257) } } },
+    { review: { ...review, deepAudit: { ...deepAudit, version: 1 } } },
+    { review: { ...review, deepAudit: { ...deepAudit, reader: { ...route, model: 'é'.repeat(129) } } } },
+    { checking: { ...view.checking, audit: { ...audit, role: 'judge' } } },
+  ];
+  for (const change of rejected) expect(output.safeParse({ ...view, ...change }).ok, JSON.stringify(change)).toBe(false);
+});
+
 test('architecture journeys are optional and bounded', () => {
   const { output } = RPC_CATALOG['architecture.get'];
   const view = ROUND_TRIPS.find((c) => c.name === 'architecture.get')!.output as RpcOutput<'architecture.get'>;
@@ -755,6 +784,13 @@ test('settings carry no model tier, effort or background knowledge upkeep', () =
   for (const [field, value] of [['modelTiers', {}], ['checkSources', true], ['deepPerDay', 1], ['highlight', 'teal'], ['spillWatermarkPercent', 0]] as const) {
     expect(settings.safeParse({ changes: { [field]: value } }), field).toMatchObject({ ok: false, issues: [{ path: `$.changes.${field}` }] });
   }
+});
+
+test('the Deep Code Reader model is saved, cleared or left alone, and a bad model slot is refused', () => {
+  const { input } = RPC_CATALOG['global.settings.set'];
+  const slot = { runner: 'claude', model: 'haiku', effort: 'low' as const };
+  for (const changes of [{ architectureReaderModel: slot }, { architectureReaderModel: null }, {}]) expect(input.parse({ changes })).toStrictEqual({ changes });
+  expect(input.safeParse({ changes: { architectureReaderModel: { runner: 'claude', model: '' } } })).toMatchObject({ ok: false, issues: [{ path: '$.changes.architectureReaderModel.model' }] });
 });
 
 test('a preview reports its surface, capabilities, saved config and services, and starts, restarts, rebuilds, writes and pins as asked', () => {

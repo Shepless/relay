@@ -1,5 +1,5 @@
 import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer } from '../schema';
-import { count, procedure, timestamp } from './common';
+import { count, procedure, runner, stepSlotConfig, timestamp } from './common';
 
 export const ARCHITECTURE_WINDOW_DAYS = [7, 30, 90] as const;
 export type ArchitectureWindowDays = (typeof ARCHITECTURE_WINDOW_DAYS)[number];
@@ -275,6 +275,68 @@ const architectureCheckingStep = object({
 
 const reviewDepth = oneOf(['fast', 'deep']);
 
+/** A model ID of at most 256 UTF-8 bytes: an oversized one is refused, never truncated into another identity. */
+const modelId = refine(string(1), (value) => {
+  let bytes = 0;
+  for (const char of value) {
+    const point = char.codePointAt(0)!;
+    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return bytes <= 256 ? null : 'expected at most 256 bytes';
+});
+const auditSlot = refine(stepSlotConfig, (slot) => {
+  const checked = modelId.safeParse(slot.model);
+  return checked.ok ? null : checked.issues[0]!.message;
+});
+/** The model that actually ran one side of a Deep audit. */
+const auditRoute = object({ runner, model: modelId });
+const auditRole = oneOf(['architect', 'reader']);
+
+/** What a Deep audit would read and cost, answered before any model is started. */
+const architectureDeepPlan = object({
+  state: oneOf(['ready', 'confirm', 'blocked', 'current']),
+  /** What a confirmed start quotes back, so it cannot spend on a plan that has since changed. */
+  planId: nullable(refine(string(), (value) => (/^[0-9a-f]{64}$/.test(value) ? null : 'expected 64 lowercase hex digits'))),
+  reason: nullable(shortText(240)),
+  commitSha: nullable(string(1)),
+  files: count,
+  sourceBytes: count,
+  chunks: count,
+  savedChunks: count,
+  readerStarts: count,
+  architectStarts: count,
+  maxParallel: count,
+  maxChunks: count,
+  automaticMaxChunks: count,
+  architect: nullable(auditSlot),
+  reader: nullable(auditSlot),
+});
+
+/** What the last Deep audit covered at its own commit, and the two models it ran on; a role that never ran is null. */
+const architectureDeepAudit = object({
+  version: literal(2),
+  commitSha: string(1),
+  windowDays,
+  state: oneOf(['partial', 'complete']),
+  files: count,
+  covered: count,
+  chunks: count,
+  completedChunks: count,
+  omittedFindings: count,
+  architect: nullable(auditRoute),
+  reader: nullable(auditRoute),
+});
+
+/** Live progress of a Deep audit's folder groups; `role` is the model side currently working. */
+const architectureAuditProgress = object({
+  chunks: count,
+  completedChunks: count,
+  activeReaders: count,
+  covered: count,
+  files: count,
+  role: auditRole,
+});
+
 const architectureCheckingProgress = object({
   active: boolean(),
   total: count,
@@ -289,6 +351,7 @@ const architectureCheckingProgress = object({
   runner: optional(string(1)),
   model: optional(string(1)),
   effort: optional(nullable(string())),
+  audit: optional(architectureAuditProgress),
 });
 
 const architectureReviewMeta = object({
@@ -302,6 +365,7 @@ const architectureReviewMeta = object({
   filesRead: optional(count),
   /** Scanned files any review has opened and that have not changed since, so audits add up. */
   filesAudited: optional(count),
+  deepAudit: optional(architectureDeepAudit),
 });
 
 const architectureView = object({
@@ -349,6 +413,7 @@ const architectureView = object({
   structureCount: optional(count),
   history: array(architectureHistoryPoint),
   checking: architectureCheckingProgress,
+  deepPlan: optional(architectureDeepPlan),
 });
 
 /** Codebase architecture health map: cached zero-token snapshots, incremental AI plain-English review, and "Keep as-is" toggles. */

@@ -112,6 +112,8 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'lifecycle.drain', reason: 'idle' },
     { type: 'lifecycle.shutdown' },
     { type: 'snapshot.config', config: { settings: { notify: true, leadDefault: { runner: 'claude', model: 'opus', effort: 'high' }, spillWatermarkPercent: 80 } } },
+    { type: 'snapshot.config', config: { settings: { architectureReaderModel: { runner: 'claude', model: 'haiku' } } } },
+    { type: 'snapshot.config', config: { settings: { architectureReaderModel: null } } },
     { type: 'snapshot.quota', quota: { subscriptions: [] } },
     { type: 'quota.carryOn', subscriptionId: 'claude-work' },
     { type: 'quota.carryOn' },
