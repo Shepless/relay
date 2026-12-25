@@ -60,18 +60,18 @@ const UNREAD_REPORTS = `SELECT s.id ${OPEN_CHATS} WHERE s.ended_at IS NULL
   AND EXISTS (SELECT 1 FROM items AS i WHERE ${REVIEW_CARDS})`;
 const SESSION = 'SELECT 1 AS yes FROM sessions WHERE id = ?';
 
-/** `2 Bug risk, 1 Duplicate code`: how often each label occurs, in first-seen order. */
+/** `Bug risk: 2, Duplicate code: 1`: how often each label occurs, in first-seen order. */
 function tally(labels: readonly string[]): string {
   const counts = new Map<string, number>();
   for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
-  return [...counts].map(([label, n]) => `${n} ${label}`).join(', ');
+  return [...counts].map(([label, n]) => `${label}: ${n}`).join(', ');
 }
 
 function breakdownOf(open: ArchitectureView['findings'], patterns: NonNullable<ArchitectureView['patterns']>): string[] {
   const exceptions = patterns.reduce((sum, pattern) => sum + pattern.driftCount, 0);
   return [
-    ...(open.length > 0 ? [`Findings by type: ${tally(open.map((finding) => architectureKindLabel(finding.kind)))}.`] : []),
-    ...(patterns.length > 0 ? [`Approaches: ${tally(patterns.map((pattern) => ARCHITECTURE_STATUS_LABELS[pattern.status]))}.`] : []),
+    ...(open.length > 0 ? [`Findings by type — ${tally(open.map((finding) => architectureKindLabel(finding.kind)))}.`] : []),
+    ...(patterns.length > 0 ? [`Approaches — ${tally(patterns.map((pattern) => ARCHITECTURE_STATUS_LABELS[pattern.status]))}.`] : []),
     ...(exceptions > 0 ? [`${ARCHITECTURE_EXCEPTIONS_LABEL}: ${exceptions}.`] : []),
   ];
 }
@@ -107,7 +107,7 @@ function reportOf(card: ReviewCard): string {
   const { trouble: high, watch: minor } = ARCHITECTURE_SEVERITY_LABELS;
   return [
     `${name} finished.`,
-    `${findings} open findings (${trouble} ${high}, ${watch} ${minor}; ${bugs} bugs, ${structure} structure), ${patterns} approaches, ${healthPct}% healthy${filesRead === null ? '' : `, ${filesRead} files read`}.`,
+    `${findings} open findings (${high}: ${trouble}, ${minor}: ${watch}; ${bugs} bugs, ${structure} structure), ${patterns} approaches, ${healthPct}% healthy${filesRead === null ? '' : `, ${filesRead} files read`}.`,
     ...breakdown,
     ...(card.error ? [card.error] : []),
     'Read the details with architecture_read.',

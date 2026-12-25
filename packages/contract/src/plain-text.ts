@@ -6,19 +6,27 @@ const CLOSE = '\uE001';
 
 /** A code span (its ticks dropped) or a quoted span (kept whole), whichever starts first. */
 const LITERAL = /`+([^`]*)`+|("[^"\n]*"|“[^”\n]*”|(?<!\w)'(?!\s)[^'\n]*(?<!\s)'(?!\w))/g;
-/** A lone lowercase `__name__` reads as a code name, not as bold. */
-const DUNDER = /(?<![\w*])__[a-z0-9_]+__(?!\w)/g;
+/** A one-case `__name__`, or any `__Name__` folder in a path, reads as a code name, not as bold. */
+const DUNDER = /(?<!\w)__(?:[a-z0-9_]+|[A-Z0-9_]+|\w+(?=__[/\\]))__(?!\w)/g;
 /** Not `handlers[0](x)`: a link's bracket never follows a name. */
 const LINK = /(?<![\w\]])!?\[([^\]]*)\]\([^)]*\)/g;
 
 /**
- * Paired `marker`s at word boundaries. A marker touching a path separator or a file extension, as in `src/**` or
- * `*.ts`, is part of a name.
+ * A pair of single markers at word boundaries, never half of a double one. A marker touching a path separator or a
+ * file extension, as in `lib/*` or `*.ts`, is part of a name.
  */
-const paired = (marker: string): RegExp =>
-  new RegExp(`(?<![\\w*~/\\\\.])${marker}(?![\\s/\\\\.])(.+?)(?<![\\s/\\\\])${marker}(?![\\w*~/\\\\]|\\.\\w)`, 'g');
+const single = (marker: string, char: string): RegExp =>
+  new RegExp(`(?<![\\w${char}/\\\\.])${marker}(?![\\s${char}/\\\\.])(.+?)(?<![\\s${char}/\\\\])${marker}(?![\\w${char}/\\\\]|\\.\\w)`, 'g');
 
-const EMPHASIS = ['\\*\\*', '__', '~~', '\\*', '_'].map(paired);
+/** What a double marker may wrap: `/etc/hosts` but not the globs `/dist/` or `/*.ts`; `.env` or `.github/`; or prose. */
+const ROOTED = String.raw`[/\\][^\s*]+?(?<![/\\])(?!MARK[/\\])`;
+const DOTTED = String.raw`\.(?:\S+?|.*?(?<![\s/\\]))`;
+const PROSE = String.raw`(?![\s/\\.]).+?(?<!\s)`;
+/** Opens at a word boundary or right after `**one**` and a slash; a marker between two separators (`src/**` + `/x`) never closes. */
+const DOUBLE = String.raw`(?:(?<![\wCHAR/\\.])|(?<=[^\s/\\]MARK/))MARK(${ROOTED}|${DOTTED}|${PROSE})(?!(?<=[/\\])MARK[/\\])MARK(?![\wCHAR]|\.\w)`;
+const double = (marker: string, char: string): RegExp => new RegExp(DOUBLE.replaceAll('MARK', marker).replaceAll('CHAR', char), 'g');
+
+const EMPHASIS = [double('\\*\\*', '*'), double('__', '_'), double('~~', '~'), single('\\*', '*'), single('_', '_')];
 
 /**
  * `markdown` as one line of plain text. `shape` may cut or tidy the prose while every literal is still set aside, so
