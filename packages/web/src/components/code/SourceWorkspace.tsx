@@ -180,15 +180,20 @@ interface FileListsProps {
   onOpen: (path: string) => void;
 }
 
-function FileLists({ diff, folder, sliceOnly, selected, onOpen }: FileListsProps) {
-  const [picked, setView] = useState('files');
+/** A newly asked folder replaces the filter; opening a file in it (folder back to null) leaves the filter alone. */
+function useFolderFilter(folder: string | null) {
   const [filter, setFilter] = useState(folder ?? '');
-  // A newly asked folder replaces the filter; opening a file in it (folder back to null) leaves the filter alone.
   const [applied, setApplied] = useState(folder);
   if (applied !== folder) {
     setApplied(folder);
     if (folder !== null) setFilter(folder);
   }
+  return [filter, setFilter] as const;
+}
+
+function FileLists({ diff, folder, sliceOnly, selected, onOpen }: FileListsProps) {
+  const [picked, setView] = useState('files');
+  const [filter, setFilter] = useFolderFilter(folder);
   const changed = diff.files.length > 0;
   if (picked === 'changes' && !changed) setView('files');
   const byPath = useMemo(() => new Map(diff.files.map(file => [file.path, file])), [diff.files]);
