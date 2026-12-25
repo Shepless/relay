@@ -1721,11 +1721,11 @@ test('Deep progress counts verified passes, never drops and keeps one transcript
   await answerAll(audit, 3);
   const percents = audit.shown.map(({ pct }) => pct);
   expect(percents).toEqual([...percents].sort((a, b) => a - b));
-  expect(audit.shown).toContainEqual({ label: 'Drawing the system map', pct: 5, session: 'map' });
+  expect(audit.shown).toContainEqual({ label: 'Drawing the system map…', pct: 5, session: 'map' });
   // The link follows the earliest reviewer still at work.
-  const parts = audit.shown.filter(({ label }) => label.startsWith('Reviewing 3 parts'));
-  expect(parts.at(-1)).toMatchObject({ label: 'Reviewing 3 parts · 1 of 6 done', pct: 20 });
-  expect(audit.shown).toContainEqual(expect.objectContaining({ label: 'Checking connections and design', pct: 65 }));
+  const parts = audit.shown.filter(({ label, pct }) => label.startsWith('Reading ') && pct === 20);
+  expect(parts.at(-1)).toMatchObject({ label: expect.stringMatching(/^Reading .+ \(1 of 3\)…$/) });
+  expect(audit.shown).toContainEqual(expect.objectContaining({ label: 'Checking connections…', pct: 65 }));
   expect(audit.shown.every(({ label }) => !label.includes('.ts'))).toBe(true);
 });
 
@@ -1753,7 +1753,7 @@ test('a failed part blocks both final checks, and the retry asks only for what i
   audit.service.startAnalyzeAsync({ depth: 'deep', sessionId: chat.id });
   const [retried] = await audit.take(1);
   expect(retried!.name).toBe('server');
-  expect(audit.shown.at(-1)).toMatchObject({ label: 'Reviewing 1 part · 3 of 6 done', pct: 50 });
+  expect(audit.shown.at(-1)).toMatchObject({ label: expect.stringMatching(/^Reading Server .* \(2 of 3\)…$/), pct: 50 });
   retried!.answer();
   const finals = await audit.take(2);
   expect(audit.names(finals)).toEqual(['connections', 'design']);

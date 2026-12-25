@@ -19,7 +19,7 @@ import {
   baselineOf, baselineReview, passKey, readCheckpoint, rejectCheckpoint, serializeCheckpoint,
   type AuditBaseline, type PassAnswer,
 } from './audit-checkpoint';
-import { AuditProgress, type AuditPassKind } from './audit-progress';
+import { AuditProgress, type AuditPass } from './audit-progress';
 import {
   BLUEPRINT_VERSION, buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallTarget,
   countOpenAreas, foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
@@ -370,8 +370,12 @@ interface QualityPlan {
   readonly baseline: AuditBaseline;
 }
 
-const kindOf = ({ seams, focus }: QualityPass): AuditPassKind =>
-  (seams ? 'connections' : focus?.mode === 'structure_only' ? 'design' : 'part');
+/** How a quality pass counts in a Deep audit's progress. Part passes sample their files, so they claim none as covered. */
+function auditPassOf({ seams, focus }: QualityPass): AuditPass {
+  if (seams) return { kind: 'seams' };
+  if (focus?.mode === 'structure_only') return { kind: 'structure' };
+  return { kind: 'reader', folder: focus?.label ?? 'the code', files: 0 };
+}
 
 /** The saved answers of a partly finished audit, or nothing when they cannot be written. */
 function checkpointPayload(
@@ -392,9 +396,9 @@ const isMapSaved = ({ stored, priorReview }: AnalyzePassParams, drawMap: boolean
 
 /** The progress of a Deep audit: the map, when `counted`, ahead of the quality passes. */
 function auditProgressOf(plan: QualityPlan, counted: 0 | 1, mapSaved: boolean): AuditProgress {
-  const kinds: AuditPassKind[] = [...(counted ? ['map' as const] : []), ...plan.passes.map(kindOf)];
+  const passes: AuditPass[] = [...(counted ? [{ kind: 'map' as const }] : []), ...plan.passes.map(auditPassOf)];
   const saved = [...plan.restored.keys(), ...plan.skip].map((index) => index + counted);
-  return new AuditProgress(kinds, mapSaved ? [0, ...saved] : saved);
+  return new AuditProgress(passes, mapSaved ? [0, ...saved] : saved);
 }
 
 /** What one run of the quality passes came to. */
