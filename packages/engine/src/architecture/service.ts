@@ -1,5 +1,6 @@
 // ArchitectureService: cached zero-token snapshots, sparkline history, "Keep as-is" suppressions,
-// debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under one `agent` lease,
+// debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under `agent` leases (one
+// for a whole Fast review, one per pass of a Deep audit),
 // live multi-stage checking progress, cancel support, and compact RPC views.
 import { findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type ViewPatch } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
@@ -10,7 +11,7 @@ import { runnerLaunch, secretEnvFor, spawnRunner } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { runGit } from '../git/git';
 import type { Worktrees } from '../git/worktrees';
-import type { Leased } from '../pipeline/containment';
+import type { Leased, ResourceBudget } from '../pipeline/containment';
 import { architectureRoute } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
@@ -29,7 +30,7 @@ import {
   buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, passBudget, QUALITY_BUDGETS, qualityLimits, splitAccepted, trimToVerified,
   type QualityReviewReply,
 } from './quality-review';
-import { readPaths, stillAudited, toolCallReads } from './read-coverage';
+import { addReadPaths, stillAudited, toolCallReads } from './read-coverage';
 import { chatsWithUnreadReport, endedCard, reportReview, saveReviewCard, settleInterruptedReviews, type ReviewCardRoute, type ReviewEnd } from './review-report';
 import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
@@ -72,6 +73,8 @@ interface AnalyzePromptRequest {
   /** Where the model reads the code: a disposable worktree when `isolated`, else the repository itself. */
   readonly cwd: string;
   readonly isolated: boolean;
+  /** The pass's own host slot's budget, which contains its runner; a Deep audit only. */
+  readonly budget?: ResourceBudget | undefined;
   readonly signal: AbortSignal;
   readonly onProgress?: (update: AnalyzeProgressUpdate) => void;
   /** Whether a reply can be used; a live session is asked once to resend one that cannot. */
@@ -119,11 +122,15 @@ interface AnalyzePassParams {
   readonly suppressions: ReadonlyMap<string, SuppressionEntry>;
   /** Set on a Fast update after an audit, which judges only the changed code. */
   readonly scoped: boolean;
-  /** Every path read by any pass of this review so far. */
-  readonly reads: string[];
+  /** Every scanned file read by any pass of this review so far, as repo paths. */
+  readonly reads: Set<string>;
+  /** The run's clean checkout of the scanned commit: replies are verified against it, and a Fast review reads it. */
   readonly cwd: string;
   readonly isolated: boolean;
 }
+
+/** Where one AI pass's runner works. */
+type Reviewer = Pick<AnalyzePromptRequest, 'cwd' | 'isolated' | 'budget'>;
 
 /** The live review the work rail shows. */
 type ArchitectureRailState = NonNullable<Extract<ViewPatch['view'], { name: 'workRail' }>['value']['architecture']>;
@@ -281,8 +288,8 @@ const checkpointOf = (
   (commitSha ? { commitSha, labels: answered.flatMap(({ focus }) => (focus ? [focus.label] : [])), startedAt, owed } : undefined);
 
 /** What a run read, on top of the earlier run it resumes: a file both opened counts once. */
-function readCoverage({ stored, priorReview, reads, cwd }: AnalyzePassParams, resumed: boolean, at: number) {
-  const read = readPaths(reads, cwd, new Set(stored.files.map((file) => file.path)));
+function readCoverage({ stored, priorReview, reads }: AnalyzePassParams, resumed: boolean, at: number) {
+  const read = [...reads].sort();
   const earlier = priorReview?.auditedFiles ?? {};
   const auditedFiles = { ...earlier, ...Object.fromEntries(read.map((path) => [path, at])) };
   if (!resumed) return { startedAt: at, filesRead: read.length, auditedFiles };
@@ -886,24 +893,42 @@ export class ArchitectureService {
     return { ...quality, semanticFindings: [...(quality.semanticFindings ?? []), ...carried] };
   }
 
+  /**
+   * A Deep pass takes its own host slot and checkout: reviewers never share files, and none waits for a slot the run
+   * itself holds. A Fast review works in the run's.
+   */
+  private onReviewer<T>(
+    { depth, stored, signal, cwd, isolated }: AnalyzePassParams, work: (reviewer: Reviewer) => Promise<T>,
+  ): Promise<T> {
+    if (depth !== 'deep') return work({ cwd, isolated });
+    const inOwnDir = (budget: ResourceBudget | undefined) =>
+      this.withAnalysisDir(stored.commitSha, signal, (dir) => work({ ...dir, budget }));
+    return this.options.lease ? this.options.lease((grant) => inOwnDir(grant.budget), signal) : inOwnDir(undefined);
+  }
+
   private async runPass(
-    { stored, files, windowDays, signal, depth, reads, cwd, isolated }: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string,
+    params: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string,
     label: string, slot: PassSlot, validate: (text: string) => boolean,
   ): Promise<AnalyzePromptResult> {
+    const { stored, files, windowDays, signal, depth, reads } = params;
     signal.throwIfAborted();
     let calls = 0;
     let shown = slot.prefix ?? label;
     this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, slot.start);
-    const response = await this.invokeAnalyze({
-      pass, depth, prompt, files: files.map((file) => file.path), cwd, isolated, signal, validate,
-      onProgress: ({ file }) => {
-        if (!this.checking.active || signal.aborted) return;
-        if (file) shown = slot.prefix ? `${slot.prefix} — ${file}` : `Reading ${file}…`;
-        this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, passPct(slot, ++calls));
-      },
+    const response = await this.onReviewer(params, async (reviewer) => {
+      const answer = await this.invokeAnalyze({
+        ...reviewer, pass, depth, prompt, files: files.map((file) => file.path), signal, validate,
+        onProgress: ({ file }) => {
+          if (!this.checking.active || signal.aborted) return;
+          if (file) shown = slot.prefix ? `${slot.prefix} — ${file}` : `Reading ${file}…`;
+          this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, passPct(slot, ++calls));
+        },
+      });
+      // Before the checkout goes, as the paths are relative to it. An unusable answer covers nothing.
+      if (validate(answer.text)) addReadPaths(reads, answer.reads ?? [], reviewer.cwd, new Set(stored.files.map((file) => file.path)));
+      return answer;
     });
     signal.throwIfAborted();
-    reads.push(...(response.reads ?? []));
     return response;
   }
 
@@ -1008,10 +1033,11 @@ export class ArchitectureService {
       const inventory = buildRepoInventory(this.options.repoDir, stored.files, stored.parts, this.options.recordsDir);
       const files = collectCheckingFiles(targets.targetParts, targets.targetFindings, changedPaths);
       this.checking = { ...this.checking, active: true, total: files.length, done: 0, files, startedAt: this.now(), error: null, ...buildCheckingSteps({ fileCount, windowDays, stage: 'reading', readingPct: 5 }) };
-      const execute = () => this.withAnalysisDir(stored.commitSha, (dir) => this.runAnalyzePasses(
-        { rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, suppressions, reads: [], ...dir }, due.map,
+      const execute = () => this.withAnalysisDir(stored.commitSha, signal, (dir) => this.runAnalyzePasses(
+        { rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, suppressions, reads: new Set(), ...dir }, due.map,
       ));
-      return this.options.lease ? await this.options.lease(execute, signal) : await execute();
+      // A Deep audit leases per pass instead (`onReviewer`): holding a slot here too would deadlock a one-slot host.
+      return depth === 'fast' && this.options.lease ? await this.options.lease(execute, signal) : await execute();
     } catch (error) {
       if (signal.aborted) return this.get(windowDays);
       this.setAllFileStatuses('failed');
@@ -1025,11 +1051,15 @@ export class ArchitectureService {
    * A runner may need to run shell commands just to read (Codex without a sandbox), so the review gets a throwaway detached
    * checkout of the scanned commit where nothing it does reaches the repository, and merges cannot move the code under it.
    */
-  private async withAnalysisDir<T>(commitSha: string | null, work: (dir: Pick<AnalyzePassParams, 'cwd' | 'isolated'>) => Promise<T>): Promise<T> {
+  private async withAnalysisDir<T>(
+    commitSha: string | null, signal: AbortSignal, work: (dir: Pick<AnalyzePassParams, 'cwd' | 'isolated'>) => Promise<T>,
+  ): Promise<T> {
     const { worktrees, repoDir } = this.options;
+    signal.throwIfAborted();
     if (!worktrees || !commitSha) return work({ cwd: repoDir, isolated: false });
     const tree = await worktrees.createReplay(null, commitSha, { install: false });
     try {
+      signal.throwIfAborted();
       return await work({ cwd: tree.path, isolated: true });
     } finally {
       // A leftover is swept by worktree recovery, so failing to remove it must not replace the review's outcome.
@@ -1092,7 +1122,7 @@ export class ArchitectureService {
     try {
       const acp = await AcpSession.start({
         conn, blobs, spawn: this.options.spawn ?? spawnRunner, cwd: request.cwd, route, now: this.now, resume: null, deferThreadSave: true,
-        env: launch.launch.env, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', ...(request.isolated ? {} : { permissions: 'read-only' as const }), onActivity,
+        env: launch.launch.env, budget: request.budget, dialect: dialectFor(launch.providerKey), agentName: 'Architecture', ...(request.isolated ? {} : { permissions: 'read-only' as const }), onActivity,
         command: [launch.launch.command, ...launch.launch.args], caller: { role: 'chat', sessionId, dispatchId: null },
         ...(this.options.onAuthFailed ? { onAuthFailed: this.options.onAuthFailed } : {}),
         ...(this.options.onTurnUsage ? { onTurnUsage: this.options.onTurnUsage } : {}),

@@ -12,14 +12,15 @@ export function toolCallReads(payload: unknown): string[] {
   });
 }
 
-/** Unique scanned files among `reads`, as repo paths; docs, directories and anything outside the repo do not count. */
-export function readPaths(reads: readonly string[], repoDir: string, scanned: ReadonlySet<string>): string[] {
-  const covered = new Set<string>();
+/**
+ * Adds the scanned files among `reads` to `covered` as repo paths, so passes that read from different checkouts `root`
+ * count a file once. Docs, directories and anything outside the checkout do not count.
+ */
+export function addReadPaths(covered: Set<string>, reads: readonly string[], root: string, scanned: ReadonlySet<string>): void {
   for (const read of reads) {
-    const path = relative(repoDir, isAbsolute(read) ? read : resolve(repoDir, read)).split(sep).join('/');
+    const path = relative(root, isAbsolute(read) ? read : resolve(root, read)).split(sep).join('/');
     if (scanned.has(path)) covered.add(path);
   }
-  return [...covered];
 }
 
 /** The last-read times that still hold: files now gone, or changed since they were read, drop out. */

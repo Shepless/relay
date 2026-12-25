@@ -783,6 +783,80 @@ test('an ACP review runs in a disposable worktree of the scanned commit, unrestr
   }
 });
 
+test('each Deep pass holds its own host slot and checkout, on a one-slot host and however it ends', async () => {
+  const { root, repoDir, conn } = makeFixture();
+  const worktrees = testWorktrees(conn, root, repoDir);
+  const trees = () => git(repoDir, 'worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).length - 1;
+  let held = 0;
+  let grants = 0;
+  let deny = false;
+  let outcome: 'ok' | 'error' | 'hang' = 'ok';
+  const { entered, started } = runnerEntry();
+  const seen: { cwd: string; budget: unknown; held: number; trees: number }[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir, worktrees,
+    lease: async (work) => {
+      if (deny) throw new Error('No slot');
+      // One slot: asking for a second while the first is held would never be answered.
+      if (held > 0) throw new Error('Deadlock');
+      held += 1;
+      try {
+        return await work({ leaseId: 'lease', budget: { pressure: 'normal', cpuCores: 1, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, memoryMb: (grants += 1) }, waitMs: 0 });
+      } finally { held -= 1; }
+    },
+    analyzeRunner: async ({ pass, cwd, budget, signal }) => {
+      seen.push({ cwd, budget, held, trees: trees() });
+      if (outcome === 'error') throw new Error('runner broke');
+      if (outcome === 'hang') {
+        entered();
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      }
+      return {
+        model: null, reads: [join(cwd, HOME), HOME],
+        text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }),
+      };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+
+  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep', filesRead: 1 });
+  // The map and three quality passes, each beside only the run's verifying checkout.
+  expect(seen.map(({ budget }) => budget)).toMatchObject([1, 2, 3, 4].map((memoryMb) => ({ memoryMb })));
+  expect(new Set(seen.map(({ cwd }) => cwd)).size).toBe(4);
+  expect(seen.every((pass) => pass.held === 1 && pass.trees === 2)).toBe(true);
+  expect(trees()).toBe(0);
+
+  const commit = async (value: number) => {
+    writeFiles(repoDir, { [HOME]: `export const home = () => ${value};\n` });
+    git(repoDir, 'add', '.');
+    git(repoDir, 'commit', '-m', `home ${value}`);
+    await service.scan();
+  };
+  await commit(1);
+  deny = true;
+  await expect(service.analyze(undefined, 'deep')).rejects.toThrow('No slot');
+  expect(trees()).toBe(0);
+  deny = false;
+  outcome = 'error';
+  await expect(service.analyze(undefined, 'deep')).rejects.toThrow('runner broke');
+  expect([held, trees()]).toEqual([0, 0]);
+  outcome = 'hang';
+  const running = service.analyze(undefined, 'deep');
+  await started;
+  await service.cancel();
+  await running;
+  expect([held, trees()]).toEqual([0, 0]);
+
+  // A Fast review still holds one slot for the whole run, in one checkout.
+  outcome = 'ok';
+  await commit(2);
+  const [asked, granted] = [seen.length, grants];
+  await service.analyze();
+  const fast = seen.slice(asked);
+  expect(grants).toBe(granted + 1);
+  expect(fast.every((pass) => pass.budget === undefined && pass.cwd === fast[0]!.cwd && pass.trees === 1)).toBe(true);
+});
+
 test('ArchitectureService rejects invalid JSON, empty {}, and missing-role replies while preserving prior review and reviewCommitId', async () => {
   const { repoDir, recordsDir, conn, firstCommit } = makeFixture();
   let reply = 'not json at all';
