@@ -32,7 +32,7 @@ import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { ExitPresence } from '../ui/presence';
 
 /**
- * Triggers & Schedules (`#/triggers`): everything scheduled or automatic in the project. 3-level drill matching Work
+ * Triggers (`#/triggers`): everything scheduled or automatic in the project. 3-level drill matching Work
  * (`list → item → run`); the built-in Architecture audit and chat reminders are items beside the workflow triggers.
  * Desktop keeps the rail docked while drilling `?trigger=<id>&run=<runId>` inline via `MasterDetail`'s `drill`
  * prop; phones push Level 2 (`?trigger=<id>`) and Level 3 (`&run=<runId>`) `DrillPage` views with one `44px` `TopBar`.
@@ -173,7 +173,7 @@ function TriggersTopHeader({ phone, listed, showDrill, onNew }: {
 }) {
   // On mobile, Level 2 and Level 3 render their own DrillPage TopBar headers.
   if (phone && listed && showDrill) return null;
-  return <PageHeader title="Triggers & Schedules" actions={phone && listed ? <IconButton icon="plus" label="New trigger" size="md" onClick={onNew} /> : undefined} />;
+  return <PageHeader title="Triggers" actions={phone && listed ? <IconButton icon="plus" label="New trigger" size="md" onClick={onNew} /> : undefined} />;
 }
 
 function ProjectTriggersScreen({ projectId, onRetry }: { readonly projectId: string; readonly onRetry: () => void }) {
@@ -268,7 +268,7 @@ function BuiltinBrowser({ builtin, onNew, projectId, listing, selection, phone, 
     : <RemindersDetail projectId={projectId} reminders={listing.reminders} phone={phone} />;
   if (phone) {
     return (
-      <DrillPage flush title={title} backLabel="Triggers & Schedules" backTo={projectHref(projectId, 'triggers')}>
+      <DrillPage flush title={title} backLabel="Triggers" backTo={projectHref(projectId, 'triggers')}>
         {body}
       </DrillPage>
     );
@@ -317,7 +317,7 @@ function SelectedTriggerBrowser({ onNew, projectId, listing, selection, phone, w
       <DrillPage
         flush
         title={wfTitle}
-        backLabel="Triggers & Schedules"
+        backLabel="Triggers"
         backTo={projectHref(projectId, 'triggers')}
         actions={<Switch touch aria-label={`Enable ${title}`} checked={trigger.enabled} disabled={changes.toggling === trigger.triggerId} onCheckedChange={(enabled) => changes.toggle(trigger, enabled)} />}
         header={<TriggerDetailHeader trigger={trigger} title={title} workflowTitle={wfTitle} actions={actions} live={live} onEdit={edit} />}
@@ -569,7 +569,7 @@ const TriggerText = ({ trigger, title }: { readonly trigger: Trigger; readonly t
 /** Desktop rail: the built-in schedules, then each trigger's status dot, title, what fires it, and its Enable switch. */
 function TriggerRail({ onNew, listing, selectedId, titleOf, changes, onChoose }: TriggerRailProps) {
   return (
-    <Rail label="Triggers & Schedules" action={<Button variant="ghost" size="sm" icon="plus" onClick={onNew}>New trigger</Button>}>
+    <Rail label="Triggers" action={<Button variant="ghost" size="sm" icon="plus" onClick={onNew}>New trigger</Button>}>
       {builtinRows(listing).map((row) => (
         <RailItem key={row.id} selected={row.id === selectedId} onClick={() => onChoose(row.id)}>
           <StatusDot tone={row.tone} className="mt-1.5" />

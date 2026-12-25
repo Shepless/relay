@@ -38,9 +38,11 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
     <>
       {groups.map((items, index) => (
         <div key={items[0]?.id} className="flex shrink-0 flex-col gap-0.5">
-          {headings && (headings[index]
-            ? <h2 className={cn('px-2.25 pb-1.25 text-[11px] leading-4 font-medium text-muted-foreground max-md:relay-overline', index > 0 && 'mt-4.5')}>{headings[index]}</h2>
-            : <hr className="mx-2.25 mt-2.5 mb-2.25 border-hairline" />)}
+          {headings
+            ? (headings[index]
+              ? <h2 className={cn('px-2.25 pb-1.25 text-[11px] leading-4 font-medium text-muted-foreground max-md:relay-overline', index > 0 && 'mt-4.5')}>{headings[index]}</h2>
+              : <hr className="mx-2.25 mt-2.5 mb-2.25 border-hairline" />)
+            : index > 0 && <hr className="mx-2.25 my-1.5 border-hairline" />}
           {items.map((item) => {
             const on = item.id === activeId;
             return (
@@ -53,10 +55,10 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
                   'group flex shrink-0 cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 text-left font-medium transition-colors duration-100',
                   rowSize,
                   FOCUS_INSET,
-                  on ? 'bg-sidebar-accent font-semibold text-foreground' : 'hover:bg-hairline',
+                  on ? 'bg-selection font-semibold text-foreground' : 'text-muted-foreground hover:bg-hairline hover:text-foreground',
                 )}
               >
-                <Icon name={item.icon} size={18} className={on ? 'text-foreground' : 'text-muted-foreground group-hover:text-foreground'} />
+                <Icon name={item.icon} size={18} className={on ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
                 {item.unread && !on ? <StatusDot tone="primary" label={item.unreadLabel ?? 'Unread'} /> : null}
                 {touch && !compact && !headings && on ? <Icon name="check" className="text-primary" /> : null}
@@ -90,7 +92,7 @@ export function NavRail({ className, header, backAction, groups, headings, activ
   return (
     <aside data-desktop-sidebar aria-label="Sidebar" className={cn('flex w-rail-nav shrink-0 flex-col', SURFACE, className)}>
       {header ? <div className="flex h-13 shrink-0 items-center border-b border-border px-2.5">{header}</div> : null}
-      <nav aria-label={label ?? 'Navigation'} className={cn(PAGES, !headings && 'gap-4')}>
+      <nav aria-label={label ?? 'Navigation'} className={PAGES}>
         {backAction}
         <NavGroups groups={groups} headings={headings} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} />
       </nav>
@@ -122,7 +124,7 @@ export function NavDrawer({ open, onOpenChange, header, groups, headings, active
               <IconButton icon="x" label="Close navigation" size="md" className="h-11 w-11" />
             </SheetClose>
           </div>
-          <nav aria-label="Navigation" className={cn(PAGES, !headings && 'gap-4')}>
+          <nav aria-label="Navigation" className={PAGES}>
             <NavGroups groups={groups} headings={headings} activeId={activeId} onSelect={onSelect} emptyBody={emptyBody} touch />
           </nav>
           {footer ? <div className={BASE}>{footer}</div> : null}

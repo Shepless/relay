@@ -1,4 +1,4 @@
-// The built-in schedules on Triggers & Schedules: the daily Architecture Deep audit and the reminders chats scheduled.
+// The built-in schedules on the Triggers page: the daily Architecture Deep audit and the reminders chats scheduled.
 import type { RpcOutput } from '@relay-v3/contract';
 import { useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';

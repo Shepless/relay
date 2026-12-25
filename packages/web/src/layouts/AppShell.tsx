@@ -37,6 +37,13 @@ type NavItem = ComponentProps<typeof NavRail>['groups'][number][number];
 
 const NONE: ReadonlySet<ProjectScreen> = new Set();
 
+/** The sidebar's groups, each ruled off from the next: building the software, its supporting pages, then its settings. */
+const PROJECT_NAV_GROUPS: readonly (readonly ProjectScreen[])[] = [
+  ['lead', 'work', 'architecture', 'releases', 'preview'],
+  ['documents', 'triggers', 'efficiency'],
+  ['settings'],
+];
+
 /** Whether the phone's drawer is open. Its unmounting (widening to desktop) never reports a close, so losing `available` closes it; else it would reopen on return. */
 function useDrawerOpen(available: boolean): readonly [boolean, (open: boolean) => void] {
   const [open, setOpen] = useState(false);
@@ -55,9 +62,9 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
   const close = () => setDrawerOpen(false);
   const project = location.kind === 'project' ? location : null;
   const visibleNav = PROJECT_NAV.filter((item) => item.id !== 'architecture' || architectureEnabled);
-  const pages = visibleNav.map((item): NavItem => ({
+  const groups = PROJECT_NAV_GROUPS.map((ids) => visibleNav.filter((item) => ids.includes(item.id)).map((item): NavItem => ({
     id: item.id, label: item.label, icon: NAV_ICON[item.id], unread: unreadScreens.has(item.id),
-  }));
+  }))).filter((items) => items.length > 0);
   const sidebar = {
     header: sidebarHeader ?? (
       <ContextSwitcher
@@ -71,7 +78,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
     ),
     groups: [],
     activeId: '',
-    emptyBody: project && <NavGroups groups={[pages]} compact activeId={project.screen} touch={phone} onSelect={(value) => {
+    emptyBody: project && <NavGroups groups={groups} compact activeId={project.screen} touch={phone} onSelect={(value) => {
       const item = PROJECT_NAV.find(page => page.id === value);
       if (item) { close(); navigate(projectHref(project.projectId, item.id)); }
     }} />,

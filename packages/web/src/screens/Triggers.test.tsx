@@ -351,7 +351,7 @@ test('mobile renders FlatList -> Trigger DrillPage -> Run DrillPage -> Back -> B
   expect(window.location.hash).toBe(`#/p/p1/triggers?trigger=${EVENT_ID}`);
   // Pop Level 2 -> Level 1 (unwinds history via popstate)
   const popToList = new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
-  click('Back to Triggers & Schedules');
+  click('Back to Triggers');
   await act(() => popToList);
   expect(window.location.hash).toBe('#/p/p1/triggers');
   expect(document.activeElement).toBe(flatRows('Triggers')[0]);
@@ -399,7 +399,7 @@ test('mobile pushes the reminders as their own page, without the audit while Arc
   expect(document.body.textContent).toContain('Sent 2026-12-10 01:00 UTC');
   expect(() => button('Cancel')).toThrow();
   expect(document.querySelector('section[aria-label="Upcoming"]')).toBeNull();
-  expect(button('Back to Triggers & Schedules')).toBeDefined();
+  expect(button('Back to Triggers')).toBeDefined();
 });
 
 test('reminders are grouped into upcoming and recently sent; a sent one is dismissed, or all are cleared', async () => {

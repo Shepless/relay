@@ -426,15 +426,28 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
   expect(alert?.textContent).toContain('Server unreachable');
 });
 
-test('sidebar hides Architecture unless architectureEnabled is true', () => {
+/** The sidebar's rows in order, with each divider as `---`. */
+const navRows = () => Array.from(document.querySelectorAll('nav button, nav hr')).map((el) => (el.tagName === 'HR' ? '---' : el.textContent));
+const BEFORE_CODE = ['Lead', 'Work'];
+const AFTER_CODE = ['Releases', 'Preview', '---', 'Documents', 'Triggers', 'Efficiency', '---', 'Project settings'];
+
+test('sidebar and drawer group the project pages between dividers, with Code only once the map is on', () => {
   setPhone(false);
   renderShell(<PageHeader title="Work" />);
-  const navLabels = () => Array.from(document.querySelectorAll('nav button, nav a')).map((el) => el.textContent?.trim());
-  expect(navLabels()).not.toContain('Architecture');
+  expect(navRows()).toEqual([...BEFORE_CODE, ...AFTER_CODE]);
 
   unmountPages();
-  renderShell(<PageHeader title="Work" />, { architectureEnabled: true });
-  expect(navLabels()).toContain('Architecture');
+  openProjectDrawer({ architectureEnabled: true });
+  expect(navRows()).toEqual([...BEFORE_CODE, 'Code', ...AFTER_CODE]);
+});
+
+test('the open page is marked with the accent tint and icon colour', () => {
+  setPhone(false);
+  renderShell(<PageHeader title="Work" />);
+  const active = document.querySelector('nav button[aria-current="page"]')!;
+  expect(active.textContent).toBe('Work');
+  expect(active.classList).toContain('bg-selection');
+  expect(active.querySelector('svg')!.classList).toContain('text-primary');
 });
 
 test('desktop Home drops the sidebar for the command bar: settings links, connection, update and offline states', async () => {

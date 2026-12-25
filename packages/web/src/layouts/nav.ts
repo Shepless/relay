@@ -16,11 +16,11 @@ interface NavItem<Id extends string> {
 export const PROJECT_NAV = [
   { id: 'lead', label: 'Lead' },
   { id: 'work', label: 'Work' },
+  { id: 'architecture', label: 'Code' },
   { id: 'releases', label: 'Releases' },
   { id: 'preview', label: 'Preview' },
-  { id: 'triggers', label: 'Triggers & Schedules' },
   { id: 'documents', label: 'Documents' },
-  { id: 'architecture', label: 'Architecture' },
+  { id: 'triggers', label: 'Triggers' },
   { id: 'efficiency', label: 'Efficiency' },
   { id: 'settings', label: 'Project settings' },
 ] as const satisfies readonly NavItem<string>[];
