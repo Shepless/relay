@@ -4,7 +4,7 @@ import { memo } from 'react';
 import { cn } from '../../ui/cn';
 import { Icon } from '../relay/Icon';
 import { MAX_NODE_CHIPS, type Side } from './system-map-layout';
-import { roleIconOf, StatusPill, type BlueprintRole } from './tone';
+import { partStatusLabel, roleIconOf, StatusPill, type BlueprintRole } from './tone';
 
 export interface PartNodeData extends Record<string, unknown> {
   readonly role: BlueprintRole;
@@ -17,10 +17,10 @@ export interface PartNodeData extends Record<string, unknown> {
 
 function PartStatus({ role }: { readonly role: BlueprintRole }) {
   if (role.kind === 'external') return null;
-  if (role.tone !== 'calm') return <StatusPill tone={role.tone} label={role.statusLabel} className="h-5!" />;
+  if (role.tone !== 'calm') return <StatusPill tone={role.tone} label={partStatusLabel(role)} className="h-5!" />;
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-      <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />{role.statusLabel}
+      <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />{partStatusLabel(role)}
     </span>
   );
 }
@@ -44,7 +44,7 @@ function PartCard({ role, subModules, short, selected, onSelect }: PartNodeData)
   return (
     <button
       type="button" data-role-node={role.id} data-external={external || undefined} aria-pressed={selected}
-      aria-label={external ? `${role.name}, external` : `${role.name}, ${role.statusLabel}`}
+      aria-label={external ? `${role.name}, external` : `${role.name}, ${partStatusLabel(role)}`}
       onClick={() => onSelect(role.id)}
       className={cn(
         'flex size-full min-w-0 cursor-pointer flex-col items-stretch justify-start overflow-hidden rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary',

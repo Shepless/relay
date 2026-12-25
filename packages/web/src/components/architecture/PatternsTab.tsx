@@ -1,4 +1,5 @@
 // The Design & Patterns catalog: each approach the AI review spotted, how well the code follows it and where it drifts.
+import { ARCHITECTURE_EXCEPTIONS_LABEL, ARCHITECTURE_STATUS_LABELS } from '@relay-v3/contract';
 import { Fragment, useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -7,15 +8,17 @@ import { Button } from '../relay/Button';
 import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
+import { TechnicalDetails } from './TechnicalDetails';
 import { isPatternTouched, NOTE_PILL, PatternTag, type ArchitecturePattern } from './tone';
 
 const MAX_PATHS = 4;
+const SUBTITLE = 'See how the code is organised, where it follows the same rules and where it differs.';
 const INTERFACE_CATEGORY = /interface|adapter|contract|api/i;
 const FILTERS = [
   { value: 'all', label: 'All' },
-  { value: 'good', label: 'Solid' },
-  { value: 'mixed', label: 'Drifting' },
-  { value: 'rethink', label: 'Rethink' },
+  { value: 'good', label: ARCHITECTURE_STATUS_LABELS.good },
+  { value: 'mixed', label: ARCHITECTURE_STATUS_LABELS.mixed },
+  { value: 'rethink', label: ARCHITECTURE_STATUS_LABELS.rethink },
 ] as const;
 type Filter = (typeof FILTERS)[number]['value'];
 
@@ -28,7 +31,7 @@ function buildPatternBrief(pattern: ArchitecturePattern, changed: boolean): stri
   const targets = !rethink && pattern.driftingFiles.length > 0 ? pattern.driftingFiles : [...new Set([...pattern.driftingFiles, ...pattern.files])];
   const lines = rethink
     ? [
-      `The Architecture map says the "${pattern.title}" approach is worth rethinking.`,
+      `The Architecture map says the "${pattern.title}" approach ${ARCHITECTURE_STATUS_LABELS.rethink.toLowerCase()}.`,
       'First check whether a simpler or safer approach fits, then propose a small, safe slice.',
       '',
       `Approach (${pattern.category}): ${pattern.rule}`,
@@ -71,7 +74,7 @@ function Fact({ term, row, children }: { readonly term: string; readonly row?: b
   );
 }
 
-/** The pattern's engineering name and area; a category that only repeats the name would state it twice. */
+/** The pattern's exact engineering name and area; a category that only repeats the name would state it twice. */
 function Kind({ pattern }: { readonly pattern: ArchitecturePattern }) {
   const showCategory = pattern.category.toLowerCase() !== pattern.patternKind?.toLowerCase();
   return (
@@ -109,18 +112,22 @@ function Structure({ pattern }: { readonly pattern: ArchitecturePattern }) {
   );
 }
 
-function Drift({ projectId, pattern, changed }: {
+/** Where the code differs, in plain words, with the request to fix it kept in reach. */
+function Exceptions({ projectId, pattern, changed }: {
   readonly projectId: string; readonly pattern: ArchitecturePattern; readonly changed: boolean;
 }) {
+  const count = driftCountOf(pattern);
   return (
-    <Fact term="Drift">
-      <Paths paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
-      {pattern.driftNote && <span className="text-[12.5px] leading-[18px] text-muted-foreground wrap-anywhere">{pattern.driftNote}</span>}
+    <section aria-label={ARCHITECTURE_EXCEPTIONS_LABEL} className="mb-2 flex min-w-0 flex-col items-start gap-0.5 border-t border-edge pt-2">
+      <h4 className="m-0 text-xs font-normal leading-5 text-muted-foreground">
+        {ARCHITECTURE_EXCEPTIONS_LABEL}{count > 0 && ` · ${count} ${count === 1 ? 'file' : 'files'}`}
+      </h4>
+      {pattern.driftNote && <span className="text-[13px] leading-[19px] wrap-anywhere">{pattern.driftNote}</span>}
       {changed && <span className="text-[12.5px] leading-[18px] text-muted-foreground">The code may have changed since the last review, so this may already be fixed.</span>}
       <Button size="sm" icon="sparkles" className="my-1 max-md:w-full" onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern, changed))}>
         Fix with Lead
       </Button>
-    </Fact>
+    </section>
   );
 }
 
@@ -135,19 +142,28 @@ function PatternCard({ projectId, pattern, highlighted, changed }: {
         highlighted && 'border-primary ring-2 ring-primary/30',
       )}
     >
-      <div className="flex items-center justify-between gap-2">
-        <Kind pattern={pattern} />
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h3 className="m-0 min-w-0 flex-1 basis-40 text-[15px] leading-5 font-semibold tracking-[-0.015em] wrap-anywhere">{pattern.title}</h3>
         <div className="flex shrink-0 items-center gap-1.5">
           {changed && <span className={NOTE_PILL}>{pattern.status === 'good' ? 'Changed' : 'May be fixed'}</span>}
           <PatternTag status={pattern.status} />
         </div>
       </div>
-      <h3 className="m-0 mt-2 text-[15px] leading-5 font-semibold tracking-[-0.015em] wrap-anywhere">{pattern.title}</h3>
       <p className="m-0 mt-1 mb-3 text-[13px] leading-[19px] text-muted-foreground wrap-anywhere">{pattern.rule}</p>
-      <dl className="m-0 mt-auto">
-        <Structure pattern={pattern} />
-        {pattern.status !== 'good' && <Drift projectId={projectId} pattern={pattern} changed={changed} />}
-      </dl>
+      <div className="mt-auto">
+        {pattern.status !== 'good' && <Exceptions projectId={projectId} pattern={pattern} changed={changed} />}
+        <TechnicalDetails>
+          <Kind pattern={pattern} />
+          <dl className="m-0 mt-2">
+            <Structure pattern={pattern} />
+            {pattern.driftingFiles.length > 0 && (
+              <Fact term={ARCHITECTURE_EXCEPTIONS_LABEL}>
+                <Paths paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
+              </Fact>
+            )}
+          </dl>
+        </TechnicalDetails>
+      </div>
     </article>
   );
 }
@@ -162,19 +178,22 @@ export function PatternsTab({ projectId, patterns, changedPaths = [], highlighte
 }) {
   const [filter, setFilter] = useState<Filter>('all');
   const phone = useMediaQuery(BELOW_MD);
+  const subtitle = <p className="m-0 text-[13px] text-muted-foreground wrap-anywhere">{SUBTITLE}</p>;
   if (patterns.length === 0) {
-    return <EmptyState icon="layers" title="No patterns yet" description="The AI review lists the approaches it spots in your code here." />;
+    return (
+      <section aria-label="Design patterns" className="flex flex-col gap-3">
+        {subtitle}
+        <EmptyState icon="layers" title="No patterns yet" description="The AI review lists the approaches it spots in your code here." />
+      </section>
+    );
   }
   const countOf = (value: Filter) => (value === 'all' ? patterns.length : patterns.filter((pattern) => pattern.status === value).length);
   const shown = patterns.filter((pattern) => filter === 'all' || pattern.status === filter);
   const changed = new Set(changedPaths);
   return (
     <section aria-label="Design patterns" className="flex flex-col gap-3 tabular-nums">
-      <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
-        <p className="m-0 text-[13px] text-muted-foreground">
-          <span className="font-medium text-foreground">{patterns.length} design {patterns.length === 1 ? 'pattern' : 'patterns'}</span>
-          {` · ${countOf('good')} solid · ${countOf('mixed')} drifting`}
-        </p>
+      <div className="flex flex-col items-start gap-2.5">
+        {subtitle}
         <SegmentedControl
           aria-label="Filter by status" size="sm" block={phone} value={filter} onValueChange={(next) => setFilter(next as Filter)}
           items={FILTERS.map((each) => ({ ...each, count: countOf(each.value), disabled: countOf(each.value) === 0 }))}

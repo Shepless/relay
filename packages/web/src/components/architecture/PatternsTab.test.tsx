@@ -18,6 +18,7 @@ function cardText(pattern: ArchitecturePattern, changedPaths: string[] = []): st
   const root = createRoot(host);
   act(() => root.render(<PatternsTab projectId="p1" patterns={[pattern]} changedPaths={changedPaths} />));
   cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+  act(() => host.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!.click());
   return host.querySelector(`[data-pattern-id="${pattern.id}"]`)!.textContent!;
 }
 
@@ -32,7 +33,7 @@ test('a named pattern shows its kind, contract, implementations, callers and dri
   expect(text).toContain('Interface / Contractacp/dialect.ts');
   expect(text).toContain('Implementationsacp/claude.tsacp/codex.tsWhen adding another, follow these.');
   expect(text).toContain('Used byengine');
-  expect(text).toContain('Driftacp/raw.ts');
+  expect(text).toContain('Exceptionsacp/raw.ts');
 });
 
 test('an older snapshot without the new fields renders as before', () => {
@@ -45,11 +46,19 @@ test('a pattern whose files changed since the review may be fixed, or is only ma
   const drifting = cardText({ ...base, id: 'drifting' }, ['acp/raw.ts']);
   expect(drifting).toContain('May be fixed');
   expect(drifting).toContain('The code may have changed since the last review');
-  act(() => document.querySelector<HTMLButtonElement>('[data-pattern-id="drifting"] button')!.click());
+  act(() => document.querySelector<HTMLButtonElement>('[data-pattern-id="drifting"] section button')!.click());
   expect(pendingLeadDraft('p1')).toContain('first check whether this is already fixed');
   setPendingLeadDraft('p1', null);
   const solid = cardText({ ...base, id: 'solid', status: 'good', driftCount: 0, driftingFiles: [] }, ['acp/session.ts']);
   expect(solid).toContain('Changed');
   expect(solid).not.toContain('May be fixed');
   expect(cardText({ ...base, id: 'untouched' }, ['other.ts'])).not.toContain('May be fixed');
+});
+
+test('the subtitle stays above the filters, even with no patterns yet', () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  act(() => root.render(<PatternsTab projectId="p1" patterns={[]} />));
+  cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+  expect(host.textContent).toContain('See how the code is organised, where it follows the same rules and where it differs.');
 });

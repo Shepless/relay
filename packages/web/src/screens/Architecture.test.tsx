@@ -197,6 +197,8 @@ const finding = (key: string, severity: ArchView['findings'][number]['severity']
 });
 const text = () => document.body.textContent ?? '';
 
+const technical = (scope: Element | null) => click(Array.from(scope!.querySelectorAll('button')).find((el) => el.textContent === 'Technical details'));
+
 const tabLabels = () => body('[role="tab"]').map((el) => el.textContent);
 const node = (id: string) => document.body.querySelector<HTMLButtonElement>(`[data-role-node="${id}"]`)!;
 const press = (el: Element | null | undefined) => act(() => void el?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
@@ -347,7 +349,7 @@ test('live updates keep the layout and the owner\'s zoom; only a new structure l
   expect(elk).toHaveBeenCalledTimes(1);
   expect(cards()).toEqual(placed);
   expect(viewport()).toBe(zoomed);
-  expect(node('engine').textContent).toContain('9 trouble spots');
+  expect(node('engine').textContent).toContain('9 High priority');
 
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -371,7 +373,7 @@ test('parts are labelled buttons, external ones dashed, and Sub-modules swaps ch
   const screen = renderPage(false);
   await screen.answer('architecture.get', { ...view, roles });
 
-  expect(node('engine').getAttribute('aria-label')).toBe('Project Engine, 3 trouble spots');
+  expect(node('engine').getAttribute('aria-label')).toBe('Project Engine, 3 High priority');
   expect(node('docker').dataset.external).toBe('true');
   expect(node('engine').textContent).toContain('Slice Pipeline36');
   expect(node('engine').textContent).not.toContain('Runs pipelines');
@@ -404,7 +406,7 @@ test('selecting a part opens its details; boundaries select, patterns and issues
   expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
   expect(node('engine').getAttribute('aria-pressed')).toBe('true');
   const panel = () => document.body.querySelector('aside[aria-label$="details"]')!;
-  for (const fact of ['Worktrees & merge queue', 'Sign-in: Host Server', 'Slice Pipeline36', 'One job per orchestrator', 'Drifting', 'Too many jobs.', 'runner.ts:12']) {
+  for (const fact of ['Worktrees & merge queue', 'Sign-in: Host Server', 'Slice Pipeline36', 'One job per orchestrator', 'Inconsistent', 'Too many jobs.', 'runner.ts:12']) {
     expect(panel().textContent).toContain(fact);
   }
   expect(body('[data-part-finding]').map((el) => el.dataset.partFinding)).toEqual(['eng']);
@@ -533,13 +535,18 @@ test('issues rank by severity with gone code last, and a row opens to its checke
 
   expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['live', 'gone']);
   // Gone code is not counted as open.
-  expect(text()).toContain('0 trouble');
-  expect(text()).toContain('1 watch');
+  expect(text()).toContain('0 High priority');
+  expect(text()).toContain('1 Minor');
   const row = (key: string) => document.body.querySelector<HTMLElement>(`[data-finding-key="${key}"]`)!;
-  expect(row('live').textContent).toContain('packages/server/src/run.ts:41');
-  expect(row('live').querySelector('pre')).toBeNull();
+  expect(row('live').textContent).not.toContain('run.ts');
   click(row('live').querySelector('button'));
   click(row('gone').querySelector('button'));
+  // Exact evidence stays folded until asked for.
+  expect(row('live').querySelector('pre')).toBeNull();
+  expect(row('live').textContent).not.toContain('run.ts');
+  technical(row('live'));
+  technical(row('gone'));
+  expect(row('live').textContent).toContain('packages/server/src/run.ts:41');
   expect(row('live').querySelector('pre')?.textContent).toBe('41spawn(a);42spawn(b);');
   expect(row('live').textContent).toContain('Quote matches the code at abc1234');
   expect(row('live').textContent).toContain('ImpactRuns hang.');
@@ -550,23 +557,20 @@ test('issues rank by severity with gone code last, and a row opens to its checke
 });
 
 test('category pills list only what is present and narrow the rows', async () => {
-  const findings = ([
-    ['fragile', 'Fragile'], ['built_twice', 'Built twice'], ['wrong_place', 'In the wrong place'], ['over_complicated', 'More complicated'],
-    ['poor_approach', 'Poor approach'], ['competing_approaches', 'Competing'], ['outdated_doc', 'Docs'],
-  ] as const).map(([kind]) => ({ ...finding(kind, 'watch', `${kind}.ts`), kind }));
+  const findings = (['fragile', 'built_twice', 'wrong_place', 'over_complicated', 'poor_approach', 'competing_approaches', 'outdated_doc'] as const)
+    .map((kind) => ({ ...finding(kind, 'watch', `${kind}.ts`), kind }));
   const screen = renderPage(false, '?tab=issues');
   await screen.answer('architecture.get', sampleView({ findings }));
   const pills = () => body('[aria-label="Filter by category"] button');
-  expect(pills().map((el) => el.textContent)).toEqual(['All7', 'Fragile1', 'Built twice1', 'In the wrong place1', 'More complicated1', 'Poor approach1', 'Competing1', 'Docs1']);
-  click(pills().find((el) => el.textContent === 'Built twice1'));
+  expect(pills().map((el) => el.textContent)).toEqual(['All7', 'Bug risk1', 'Duplicate code1', 'Misplaced code1', 'Too complex1', 'Inefficient1', 'Conflicting ways1', 'Outdated guide1']);
+  click(pills().find((el) => el.textContent === 'Duplicate code1'));
   expect(body('[data-finding-key]').map((el) => el.dataset.findingKey)).toEqual(['built_twice']);
 });
 
-test('phone rows drop folder prefixes and keep their actions inside the opened body', async () => {
+test('phone rows keep their actions inside the opened body', async () => {
   const screen = renderPage(true, '?tab=issues');
   await screen.answer('architecture.get', sampleView());
   const row = document.body.querySelector<HTMLElement>('[data-finding-key="sub-trouble"]')!;
-  expect(row.querySelector('code')?.textContent).toBe('subscriptions.ts');
   expect(btn('Fix with Lead')).toBeUndefined();
   click(row.querySelector('button'));
   click(btn('Fix with Lead'));
@@ -657,7 +661,7 @@ test('a review whose reply drops before any progress read stays pending until a 
   expect(document.body.querySelector('[role="alert"]')).toBeNull();
 });
 
-test('pattern cards read Solid or Drifting, filter by status and draft a Lead brief', async () => {
+test('pattern cards read Consistent or Inconsistent, filter by status and draft a Lead brief', async () => {
   const screen = renderPage(false, '?tab=patterns');
   const view = sampleView();
   const [solid, drifting] = view.patterns!;
@@ -669,19 +673,22 @@ test('pattern cards read Solid or Drifting, filter by status and draft a Lead br
     ],
   });
 
-  expect(text()).toContain('2 design patterns · 1 solid · 1 drifting');
+  expect(text()).toContain('See how the code is organised, where it follows the same rules and where it differs.');
   const card = (id: string) => document.body.querySelector<HTMLElement>(`[data-pattern-id="${id}"]`);
-  expect(card('push-views')?.textContent).toContain('Solid');
+  expect(card('push-views')?.textContent).toContain('Consistent');
+  expect(card('push-views')?.textContent).not.toContain('views/hub.ts');
+  technical(card('push-views'));
+  technical(card('one-job'));
   expect(card('push-views')?.textContent).toContain('Interfaceviews/hub.ts');
   expect(card('push-views')?.textContent).toContain('Used byweb');
   expect(card('push-views')?.textContent).not.toContain('Fix with Lead');
-  expect(card('one-job')?.textContent).toContain('Drifting');
+  expect(card('one-job')?.textContent).toContain('Inconsistent');
   expect(card('one-job')?.textContent).toContain('Rulepipeline/runner.ts');
   expect(card('one-job')?.textContent).toContain('Files mix jobs.');
 
   const pill = (label: string) => body('[aria-label="Filter by status"] button').find((el) => el.textContent?.startsWith(label));
-  expect((pill('Rethink') as HTMLButtonElement).disabled).toBe(true);
-  click(pill('Drifting'));
+  expect((pill('Needs redesign') as HTMLButtonElement).disabled).toBe(true);
+  click(pill('Inconsistent'));
   expect(card('push-views')).toBeNull();
 
   click(btn('Fix with Lead'));
@@ -696,9 +703,9 @@ test('an approach worth rethinking offers a Lead draft even when nothing drifts 
   const view = sampleView();
   await screen.answer('architecture.get', { ...view, patterns: [{ ...view.patterns![0]!, status: 'rethink' }] });
 
-  expect(document.body.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Worth rethinking');
+  expect(document.body.querySelector('[data-pattern-id="push-views"]')?.textContent).toContain('Needs redesign');
   click(btn('Fix with Lead'));
-  expect(pendingLeadDraft('p-a')).toContain('worth rethinking');
+  expect(pendingLeadDraft('p-a')).toContain('needs redesign');
 });
 
 test('the first mapping shows its checklist with Cancel in the header', async () => {
@@ -757,7 +764,7 @@ test('Fix with Lead on an issue hands Lead the category, goal and details withou
   await screen.answer('architecture.get', sampleView({ findings: [leak] }));
   click(btn('Fix with Lead'));
   expect(window.location.hash).toBe('#/p/p-a/lead');
-  for (const fact of ['Boundary leak', 'owning part', '290 lines · 3 repairs']) expect(pendingLeadDraft('p-a')).toContain(fact);
+  for (const fact of ['Uses another part’s private code', 'owning part', '290 lines · 3 repairs']) expect(pendingLeadDraft('p-a')).toContain(fact);
   expect(screen.calls('chat.send')).toEqual([]);
 });
 
@@ -811,7 +818,7 @@ test.each([
   const screen = renderPage(phone);
   await screen.answer('architecture.get', sampleView({ checking: { ...sampleView().checking, active: true, total: 3, startedAt: NOW, ...run } }));
   expect(text()).toContain(header);
-  if (phone) expect(text()).not.toContain('High');
+  if (phone) expect(text()).not.toContain('· High');
 });
 
 test('the first review names its model on the progress card', async () => {
@@ -845,12 +852,13 @@ test('the group toggle narrows the list and falls back to All; a Structure row s
   expect(text()).toContain('94% healthy · 1 structure issue');
   expect(['All', 'Bugs', 'Structure'].map((label) => group(label)?.textContent)).toEqual(['All2', 'Bugs1', 'Structure1']);
 
-  click(body('[aria-label="Filter by category"] button').find((el) => el.textContent?.startsWith('Fragile')));
+  click(body('[aria-label="Filter by category"] button').find((el) => el.textContent?.startsWith('Bug risk')));
   click(group('Structure'));
   expect(listed()).toEqual(['twice']);
-  expect(body('[aria-label="Filter by category"] button').map((el) => el.textContent)).toEqual(['All1', 'Built twice1']);
+  expect(body('[aria-label="Filter by category"] button').map((el) => el.textContent)).toEqual(['All1', 'Duplicate code1']);
 
   click(body('[data-finding-key="twice"] button[aria-expanded="false"]')[0]);
+  technical(document.body.querySelector('[data-finding-key="twice"]'));
   for (const fact of ['packages/engine/src/queue.ts:31', 'const b = tally();', 'Lease order', 'Extract one counter', 'Run the lease tests']) {
     expect(text()).toContain(fact);
   }

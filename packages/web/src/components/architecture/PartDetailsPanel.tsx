@@ -7,7 +7,7 @@ import { Icon } from '../relay/Icon';
 import { Sheet } from '../relay/Templates';
 import type { MapData } from './system-map-layout';
 import { draftFindingFix } from './IssuesTab';
-import { isOpenFinding, PatternTag, roleIconOf, StatusPill, type ArchitectureFinding, type ArchitecturePattern, type ArchitectureView, type BlueprintRole } from './tone';
+import { isOpenFinding, partStatusLabel, PatternTag, roleIconOf, SEVERITY, StatusPill, type ArchitectureFinding, type ArchitecturePattern, type ArchitectureView, type BlueprintRole } from './tone';
 
 const cleanDir = (p: string): string => p.replace(/\/+$/, '');
 const isUnder = (filePath: string, dir: string): boolean => {
@@ -33,12 +33,6 @@ function ownershipOf(view: ArchitectureView, role: BlueprintRole) {
     otherPaths.some((dir) => isUnder(path, dir))
     || (wholePart !== null && (partId ?? owningPartId(view, path)) === wholePart.id);
 }
-
-const SEVERITY: Readonly<Record<ArchitectureFinding['severity'], { readonly dot: string; readonly label: string }>> = {
-  trouble: { dot: 'bg-destructive', label: 'Trouble' },
-  watch: { dot: 'bg-warning', label: 'Watch' },
-  info: { dot: 'bg-info', label: 'Minor' },
-};
 
 interface PartDetailsProps {
   readonly projectId: string;
@@ -183,7 +177,7 @@ function PartBody({ projectId, view, data, role, onSelectPart, onOpenPattern, on
 const pathOf = (role: BlueprintRole): string => role.paths[0] ?? role.summary;
 
 function PartStatusPill({ role }: { readonly role: BlueprintRole }) {
-  return role.kind === 'external' ? null : <StatusPill tone={role.tone} label={role.statusLabel} />;
+  return role.kind === 'external' ? null : <StatusPill tone={role.tone} label={partStatusLabel(role)} />;
 }
 
 export function PartDetailsPanel(props: PartDetailsProps) {

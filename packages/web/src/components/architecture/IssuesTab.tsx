@@ -1,5 +1,5 @@
 // The Issues triage list: each finding as one expandable row with its checked code quotes, impact, simpler fix and cleanup plan.
-import { findingAreaOf } from '@relay-v3/contract';
+import { architectureKindLabel, findingAreaOf } from '@relay-v3/contract';
 import { useId, useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
@@ -9,26 +9,20 @@ import { Icon } from '../relay/Icon';
 import { EmptyState, FlatList, FlatListRow } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
-import { FINDING_LABELS, isOpenFinding, NOTE_PILL, openAreaCounts, type ArchitectureFinding, type ArchitectureView } from './tone';
+import { TechnicalDetails } from './TechnicalDetails';
+import { isOpenFinding, NOTE_PILL, openAreaCounts, SEVERITY, type ArchitectureFinding, type ArchitectureView } from './tone';
 
 type Kind = ArchitectureFinding['kind'];
-type Severity = ArchitectureFinding['severity'];
 
-const SEVERITY: Readonly<Record<Severity, { readonly dot: string; readonly label: string; readonly rank: number }>> = {
-  trouble: { dot: 'bg-destructive', label: 'Trouble', rank: 2 },
-  watch: { dot: 'bg-warning', label: 'Watch', rank: 1 },
-  info: { dot: 'bg-info', label: 'Minor', rank: 0 },
-};
-
-/** The filter pills; a kind in none of them is listed under `All` only. */
-const CATEGORIES: readonly { readonly value: string; readonly label: string; readonly short?: string; readonly kinds: readonly Kind[] }[] = [
-  { value: 'fragile', label: 'Fragile', kinds: ['fragile'] },
-  { value: 'twice', label: 'Built twice', kinds: ['built_twice', 'duplicated_logic'] },
-  { value: 'place', label: 'In the wrong place', short: 'Wrong place', kinds: ['wrong_place', 'boundary_leak'] },
-  { value: 'complicated', label: 'More complicated', kinds: ['over_complicated'] },
-  { value: 'approach', label: 'Poor approach', kinds: ['poor_approach'] },
-  { value: 'competing', label: 'Competing', kinds: ['competing_approaches'] },
-  { value: 'docs', label: 'Docs', kinds: ['outdated_doc'] },
+/** The filter pills, each named for its first kind; a kind in none of them is listed under `All` only. */
+const CATEGORIES: readonly { readonly value: string; readonly kinds: readonly [Kind, ...Kind[]] }[] = [
+  { value: 'fragile', kinds: ['fragile'] },
+  { value: 'twice', kinds: ['built_twice', 'duplicated_logic'] },
+  { value: 'place', kinds: ['wrong_place', 'boundary_leak'] },
+  { value: 'complicated', kinds: ['over_complicated'] },
+  { value: 'approach', kinds: ['poor_approach'] },
+  { value: 'competing', kinds: ['competing_approaches'] },
+  { value: 'docs', kinds: ['outdated_doc'] },
 ];
 
 const AREAS = [
@@ -45,7 +39,6 @@ const SEMANTIC_GUIDANCE: Readonly<Partial<Record<Kind, string>>> = {
   boundary_leak: 'Route this through the owning part instead of reaching across internals.',
 };
 
-const labelOf = (finding: ArchitectureFinding): string => FINDING_LABELS[finding.kind] ?? finding.label;
 const fixOf = (finding: ArchitectureFinding): string | undefined => finding.simplerAlternative ?? SEMANTIC_GUIDANCE[finding.kind];
 const isGone = (finding: ArchitectureFinding): number => Number(finding.status === 'may_be_fixed');
 
@@ -64,7 +57,7 @@ function evidenceLines({ quote, quoteLine, support = [], refactor }: Architectur
 
 /** Builds a concise, plain-English brief handed to Lead Chat's composer without auto-sending. */
 function buildFindingBrief(finding: ArchitectureFinding): string {
-  const category = labelOf(finding);
+  const category = architectureKindLabel(finding.kind);
   const guidance = fixOf(finding);
   const lead = finding.actionLabel === 'Update with Lead'
     ? `Please refresh ${finding.subject} (${finding.path}) to match the current code.`
@@ -127,28 +120,34 @@ function Fact({ term, children }: { readonly term: string; readonly children: st
   return <div className="min-w-0"><dt className="text-xs text-muted-foreground">{term}</dt><dd className="m-0 mt-0.5 leading-[19px] wrap-anywhere">{children}</dd></div>;
 }
 
+/** The plain explanation and impact up top; the exact place, code and cleanup steps folded under Technical details. */
 function Details({ finding, commitSha }: { readonly finding: ArchitectureFinding; readonly commitSha: string | null }) {
   const fix = fixOf(finding);
   const impact = finding.costToOwner || finding.stats.trim();
   const plan = finding.refactor;
   return (
     <>
-      <Quote finding={finding} commitSha={commitSha} />
-      {finding.support && <Support sites={finding.support} />}
-      <dl className="m-0 mt-3 grid grid-cols-1 text-[13px] gap-2.5 first:mt-1 md:grid-cols-2 md:gap-6">
+      <dl className="m-0 mt-1 mb-2 grid grid-cols-1 gap-2.5 text-[13px] md:grid-cols-2 md:gap-6">
         {impact && <Fact term="Impact">{impact}</Fact>}
         {fix && <Fact term="Simpler fix">{fix}</Fact>}
       </dl>
-      {plan && (
-        <section aria-label="Cleanup plan" className="mt-3">
-          <h4 className="m-0 text-[11px] font-semibold text-muted-foreground">Cleanup plan</h4>
-          <dl className="m-0 mt-1.5 grid grid-cols-1 gap-2.5 text-[13px] md:grid-cols-3 md:gap-6">
-            <Fact term="Preserve">{plan.preserve}</Fact>
-            <Fact term="First step">{plan.firstStep}</Fact>
-            <Fact term="Check">{plan.check}</Fact>
-          </dl>
-        </section>
-      )}
+      <TechnicalDetails>
+        <p className="m-0 mb-2 text-xs text-muted-foreground">
+          <code className="font-mono wrap-anywhere">{finding.path}{finding.quoteLine ? `:${finding.quoteLine}` : ''}</code>
+        </p>
+        <Quote finding={finding} commitSha={commitSha} />
+        {finding.support && <Support sites={finding.support} />}
+        {plan && (
+          <section aria-label="Cleanup plan" className="mt-3">
+            <h4 className="m-0 text-[11px] font-semibold text-muted-foreground">Cleanup plan</h4>
+            <dl className="m-0 mt-1.5 grid grid-cols-1 gap-2.5 text-[13px] md:grid-cols-3 md:gap-6">
+              <Fact term="Preserve">{plan.preserve}</Fact>
+              <Fact term="First step">{plan.firstStep}</Fact>
+              <Fact term="Check">{plan.check}</Fact>
+            </dl>
+          </section>
+        )}
+      </TechnicalDetails>
     </>
   );
 }
@@ -175,19 +174,17 @@ function Actions({ projectId, finding, phone, busyAction, onKeepAsIs }: RowProps
   );
 }
 
-/** Dot, headline, category and place: what a closed row reads as. */
-function Heading({ finding, phone }: Pick<RowProps, 'finding' | 'phone'>) {
+/** Dot, headline and category: what a closed row reads as. */
+function Heading({ finding }: Pick<RowProps, 'finding'>) {
   const severity = SEVERITY[finding.severity];
-  const path = phone ? finding.path.split('/').pop() : finding.path;
   return (
     <>
       <span role="img" aria-label={severity.label} className={cn('mt-1.5 size-2 shrink-0 rounded-full', severity.dot)} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className={cn('text-[13.5px] leading-5 font-medium wrap-anywhere', finding.keptAsIs && 'text-muted-foreground')}>{finding.why}</span>
         <span className="flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground">
-          <span className={NOTE_PILL}>{labelOf(finding)}</span>
+          <span className={NOTE_PILL}>{architectureKindLabel(finding.kind)}</span>
           {finding.status === 'may_be_fixed' && <span className={NOTE_PILL}>May be fixed</span>}
-          <code className="min-w-0 truncate font-mono text-xs" title={finding.path}>{path}{finding.quoteLine ? `:${finding.quoteLine}` : ''}</code>
         </span>
       </span>
     </>
@@ -204,7 +201,7 @@ function FindingRow(props: RowProps) {
           type="button" aria-expanded={expanded} aria-controls={expanded ? bodyId : undefined} onClick={onToggle}
           className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-md px-3 py-2.5 text-left touch-row focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         >
-          <Heading finding={finding} phone={phone} />
+          <Heading finding={finding} />
           {phone && <Icon name="chevron-down" size={14} className={cn('mt-1 shrink-0 text-muted-foreground transition-transform duration-150', expanded && 'rotate-180')} />}
         </button>
         {!phone && (
@@ -242,9 +239,9 @@ function byArea(view: ArchitectureView, area: string) {
 function Summary({ open }: { readonly open: readonly ArchitectureFinding[] }) {
   const docs = open.filter((finding) => finding.kind === 'outdated_doc').length;
   const facts = [
-    { dot: SEVERITY.trouble.dot, count: open.filter((finding) => finding.severity === 'trouble').length, label: 'trouble' },
-    { dot: SEVERITY.watch.dot, count: open.filter((finding) => finding.severity === 'watch').length, label: 'watch' },
-    { dot: SEVERITY.info.dot, count: docs, label: docs === 1 ? 'outdated doc' : 'outdated docs' },
+    { dot: SEVERITY.trouble.dot, count: open.filter((finding) => finding.severity === 'trouble').length, label: SEVERITY.trouble.label },
+    { dot: SEVERITY.watch.dot, count: open.filter((finding) => finding.severity === 'watch').length, label: SEVERITY.watch.label },
+    { dot: SEVERITY.info.dot, count: docs, label: docs === 1 ? architectureKindLabel('outdated_doc') : `${architectureKindLabel('outdated_doc')}s` },
   ];
   return (
     <p className="m-0 flex flex-wrap items-center gap-x-3.5 text-[13px] text-muted-foreground">
@@ -261,14 +258,14 @@ function Summary({ open }: { readonly open: readonly ArchitectureFinding[] }) {
 /** The categories the listed findings fall in, each with its open count. */
 const presentCategories = (listed: readonly ArchitectureFinding[]) => CATEGORIES.map((each) => {
   const members = listed.filter((finding) => each.kinds.includes(finding.kind));
-  return { ...each, listed: members.length, count: members.filter(isOpenFinding).length };
+  return { value: each.value, label: architectureKindLabel(each.kinds[0]), kinds: each.kinds, listed: members.length, count: members.filter(isOpenFinding).length };
 }).filter((each) => each.listed > 0);
 
 function CategoryFilter({ present, total, value, phone, onChange }: {
   readonly present: ReturnType<typeof presentCategories>; readonly total: number; readonly value: string;
   readonly phone: boolean; readonly onChange: (value: string) => void;
 }) {
-  const items = [{ value: 'all', label: 'All', short: undefined, count: total }, ...present];
+  const items = [{ value: 'all', label: 'All', count: total }, ...present];
   return (
     // Scrolls sideways when the pills don't fit; the padding keeps their tap area unclipped.
     <div className="-my-1.5 max-w-full overflow-x-auto py-1.5">
@@ -276,7 +273,7 @@ function CategoryFilter({ present, total, value, phone, onChange }: {
         aria-label="Filter by category" size="sm" value={value} onValueChange={onChange}
         items={items.map((each) => ({
           value: each.value,
-          label: phone ? each.short ?? each.label : each.label,
+          label: each.label,
           ...(phone ? {} : { count: each.count }),
         }))}
       />

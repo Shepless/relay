@@ -1,4 +1,6 @@
-import { findingAreaOf, type ArchitectureFindingArea, type RpcOutput } from '@relay-v3/contract';
+import {
+  ARCHITECTURE_SEVERITY_LABELS, ARCHITECTURE_STATUS_LABELS, findingAreaOf, type ArchitectureFindingArea, type RpcOutput,
+} from '@relay-v3/contract';
 import type { CSSProperties } from 'react';
 import { Icon, type IconName } from '../relay/Icon';
 
@@ -9,20 +11,6 @@ export type ArchitectureFinding = ArchitectureView['findings'][number];
 type ArchitectureTone = ArchitecturePart['tone'];
 export type BlueprintRole = NonNullable<ArchitectureView['roles']>[number];
 export type ArchitecturePattern = NonNullable<ArchitectureView['patterns']>[number];
-
-/** Plain-English names of the AI finding categories; scan findings keep the engine's own label. */
-export const FINDING_LABELS: Readonly<Partial<Record<ArchitectureFinding['kind'], string>>> = {
-  built_twice: 'Built twice',
-  over_complicated: 'More complicated than needed',
-  poor_approach: 'Poor approach',
-  competing_approaches: 'Competing approaches',
-  wrong_place: 'In the wrong place',
-  fragile: 'Fragile',
-  pattern_drift: 'Pattern drift',
-  mixed_responsibilities: 'Mixed responsibilities',
-  duplicated_logic: 'Duplicated logic',
-  boundary_leak: 'Boundary leak',
-};
 
 /** Open means still to do: not kept, and its quoted code has not gone. */
 export const isOpenFinding = (finding: ArchitectureFinding): boolean => !finding.keptAsIs && finding.status !== 'may_be_fixed';
@@ -52,6 +40,19 @@ export function hasStaleFlags({ review, changedFilesSinceReview, changedPathsSin
   const changed = new Set(changedPathsSinceReview);
   return findings.some((finding) => !finding.keptAsIs && (finding.status === 'may_be_fixed' || touches([finding.path, ...finding.linkedFiles], changed)))
     || patterns.some((pattern) => pattern.status !== 'good' && isPatternTouched(pattern, changed));
+}
+
+/** A severity's dot and owner words, the same in the Issues list and the part details. */
+export const SEVERITY: Readonly<Record<ArchitectureFinding['severity'], { readonly dot: string; readonly label: string; readonly rank: number }>> = {
+  trouble: { dot: 'bg-destructive', label: ARCHITECTURE_SEVERITY_LABELS.trouble, rank: 2 },
+  watch: { dot: 'bg-warning', label: ARCHITECTURE_SEVERITY_LABELS.watch, rank: 1 },
+  info: { dot: 'bg-info', label: ARCHITECTURE_SEVERITY_LABELS.info, rank: 0 },
+};
+
+/** A part's status from its counts, so saved maps read in today's words; with nothing flagged the engine's word stands. */
+export function partStatusLabel({ troubleCount, watchCount, statusLabel }: Pick<BlueprintRole, 'troubleCount' | 'watchCount' | 'statusLabel'>): string {
+  if (troubleCount > 0) return `${troubleCount} ${ARCHITECTURE_SEVERITY_LABELS.trouble}`;
+  return watchCount > 0 ? `${watchCount} ${ARCHITECTURE_SEVERITY_LABELS.watch}` : statusLabel;
 }
 
 /** A quiet neutral pill for a fact about an item, not its verdict. */
@@ -127,10 +128,10 @@ export function StatusPill({ tone, label, className = '' }: {
   );
 }
 
-const PATTERN_TAG: Readonly<Record<ArchitecturePattern['status'], { readonly label: string; readonly className: string; readonly icon: IconName }>> = {
-  good: { label: 'Solid', className: 'bg-success/13 text-success', icon: 'check' },
-  mixed: { label: 'Drifting', className: 'bg-warning/13 text-warning', icon: 'triangle-alert' },
-  rethink: { label: 'Worth rethinking', className: 'bg-destructive/13 text-destructive', icon: 'rotate-ccw' },
+const PATTERN_TAG: Readonly<Record<ArchitecturePattern['status'], { readonly className: string; readonly icon: IconName }>> = {
+  good: { className: 'bg-success/13 text-success', icon: 'check' },
+  mixed: { className: 'bg-warning/13 text-warning', icon: 'triangle-alert' },
+  rethink: { className: 'bg-destructive/13 text-destructive', icon: 'rotate-ccw' },
 };
 
 /** A pattern's verdict, the same pill in the catalog and on the map's details. */
@@ -138,7 +139,7 @@ export function PatternTag({ status }: { readonly status: ArchitecturePattern['s
   const tag = PATTERN_TAG[status];
   return (
     <span className={`inline-flex h-5 shrink-0 items-center gap-1 rounded-full pr-2 pl-1.5 text-[11px] font-medium whitespace-nowrap ${tag.className}`}>
-      <Icon name={tag.icon} size={12} />{tag.label}
+      <Icon name={tag.icon} size={12} />{ARCHITECTURE_STATUS_LABELS[status]}
     </span>
   );
 }

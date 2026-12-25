@@ -1,3 +1,4 @@
+import { ARCHITECTURE_SEVERITY_LABELS } from '@relay-v3/contract';
 import type { ArchitectureReview } from './chat-exchanges';
 import { CardActions, CardError, CardStatus, InlineCard, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
@@ -24,7 +25,7 @@ const STATE: Readonly<Record<ArchitectureReview['state'], { readonly tone: Statu
 };
 
 function statsLine({ findings, trouble, watch, patterns, filesRead, healthPct }: NonNullable<ArchitectureReview['stats']>): string {
-  return `${findings} open findings (${trouble} trouble, ${watch} watch) · ${patterns} approaches · ${healthPct}% healthy${filesRead === null ? '' : ` · ${filesRead} files read`}`;
+  return `${findings} open findings (${ARCHITECTURE_SEVERITY_LABELS.trouble}: ${trouble}, ${ARCHITECTURE_SEVERITY_LABELS.watch}: ${watch}) · ${patterns} approaches · ${healthPct}% healthy${filesRead === null ? '' : ` · ${filesRead} files read`}`;
 }
 
 function OpenArchitecture({ onOpen }: { readonly onOpen: () => void }) {

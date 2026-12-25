@@ -43,7 +43,7 @@ test('a finished review settles with its results and no Cancel', () => {
   const stats = { findings: 3, trouble: 1, watch: 2, patterns: 4, filesRead: 12, healthPct: 90 };
   const { button } = render(read({ ...RUNNING, state: 'completed', endedAt: 65_000, stats }));
   expect(document.body.textContent).toContain('Fast architecture review · 1:05');
-  expect(document.body.textContent).toContain('3 open findings (1 trouble, 2 watch)');
+  expect(document.body.textContent).toContain('3 open findings (High priority: 1, Minor: 2)');
   expect(button('Cancel')).toBeUndefined();
 });
 
