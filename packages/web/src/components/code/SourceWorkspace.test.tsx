@@ -110,6 +110,18 @@ test('a given file and line open raw, highlighted and scrolled to, with the tree
   expect(query('[aria-label="File"]')!.textContent).not.toContain('old');
 });
 
+test('a folder asked from Architecture filters the tree and stays filtered when a file in it is opened', async () => {
+  const wire = renderOnWire(<SourceWorkspace projectId="p" path="web" />);
+  await wire.show('source', clean);
+  const filter = () => (query('[aria-label="Filter files"]') as HTMLInputElement).value;
+  expect(filter()).toBe('web/');
+  expect(query('[aria-label="docs"]')).toBeNull();
+  await click('[aria-label$="web/src/file.ts"]');
+  expect(query('[aria-label="File"] h2')).not.toBeNull();
+  expect(filter()).toBe('web/');
+  expect(query('[aria-label="docs"]')).toBeNull();
+});
+
 test('switching from clean main to a changed worktree reveals Changes and reads files from it', async () => {
   const wire = renderOnWire(<SourceWorkspace projectId="p" />);
   await wire.show('source', { ...clean, milestoneWorktrees });

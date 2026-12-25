@@ -163,7 +163,7 @@ function Workspace(props: WorkspaceProps) {
           className={cn('min-h-0 w-full min-w-0 flex-col md:w-70 md:shrink-0 md:border-r md:border-hairline lg:w-84', !drilled && 'flex')}>
           {phone && <div className="flex min-w-0 items-center gap-2 px-2.5 pt-2.5">{controls}</div>}
           <ListState source={source} refresh={live.refresh} fileOpen={selected !== null} />
-          {diff && <FileLists key={`${targetId(target)}:${folder}`} folder={folder} diff={diff} sliceOnly={target.target === 'slice'} selected={selected?.path ?? null}
+          {diff && <FileLists key={targetId(target)} folder={folder} diff={diff} sliceOnly={target.target === 'slice'} selected={selected?.path ?? null}
             onOpen={path => select({ path })} />}
         </aside>
         {(!phone || drilled) && <FilePane live={live} diff={diff} branch={branch} selected={selected} phone={phone} />}
@@ -183,6 +183,12 @@ interface FileListsProps {
 function FileLists({ diff, folder, sliceOnly, selected, onOpen }: FileListsProps) {
   const [picked, setView] = useState('files');
   const [filter, setFilter] = useState(folder ?? '');
+  // A newly asked folder replaces the filter; opening a file in it (folder back to null) leaves the filter alone.
+  const [applied, setApplied] = useState(folder);
+  if (applied !== folder) {
+    setApplied(folder);
+    if (folder !== null) setFilter(folder);
+  }
   const changed = diff.files.length > 0;
   if (picked === 'changes' && !changed) setView('files');
   const byPath = useMemo(() => new Map(diff.files.map(file => [file.path, file])), [diff.files]);

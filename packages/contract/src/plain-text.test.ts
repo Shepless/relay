@@ -33,3 +33,8 @@ test.each([
 ])('removes whole emphasis around and next to paths: %s', (markdown, text) => {
   expect(cleanPlainText(markdown)).toBe(text);
 });
+
+test('keeps Python snake-case names, leading underscores included', () => {
+  const text = 'Call _commit_replacements, update_fast_tracking, worker_control and notify_dispatch';
+  expect(cleanPlainText(text)).toBe(text);
+});
