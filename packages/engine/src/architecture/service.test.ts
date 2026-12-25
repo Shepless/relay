@@ -297,6 +297,50 @@ test('one map pass saves its journeys, and a quality-only review keeps them', as
   expect(passes).toEqual(['map', 'quality', 'quality']);
 });
 
+test('a Deep audit redraws a map never checked for journeys once; a Fast review does not', async () => {
+  const { repoDir, conn } = makeFixture();
+  const commit = async (text: string): Promise<void> => {
+    writeFiles(repoDir, { 'packages/web/src/screens/Home.ts': `export const home = () => "${text}";\n` });
+    git(repoDir, 'add', '.');
+    git(repoDir, 'commit', '-m', text);
+    await service.scan(30);
+  };
+  let passes: string[] = [];
+  let tick = 1_000;
+  const service = new ArchitectureService({
+    conn, repoDir, now: () => (tick += 1_000),
+    analyzeRunner: async ({ pass }) => {
+      passes.push(pass);
+      return { model: null, text: pass === 'map' ? JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) : NO_QUALITY };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  const storedJourneys = () => conn.prepare(
+    "SELECT json_extract(snapshot_json, '$.review.journeys') AS journeys FROM architecture_snapshots ORDER BY scanned_at DESC LIMIT 1",
+  ).get() as { journeys: string | null };
+
+  await service.analyze(30);
+  // A map saved before journeys existed has no list at all.
+  conn.prepare("UPDATE architecture_snapshots SET snapshot_json = json_remove(snapshot_json, '$.review.journeys')").run();
+
+  await commit('fast');
+  passes = [];
+  await service.analyze(30);
+  expect(passes).toEqual(['quality']);
+  expect(storedJourneys()).toEqual({ journeys: null });
+
+  passes = [];
+  await service.analyze(30, 'deep');
+  expect(passes).toContain('map');
+  expect(storedJourneys()).toEqual({ journeys: '[]' });
+
+  await commit('again');
+  passes = [];
+  await service.analyze(30, 'deep');
+  expect(passes).not.toHaveLength(0);
+  expect(passes).not.toContain('map');
+});
+
 test('PipelineCoordinator schedules a scan on a merged slice without losing an in-flight review', async () => {
   const { root, repoDir, conn, firstCommit } = makeFixture();
   const worktrees = testWorktrees(conn, root, repoDir);

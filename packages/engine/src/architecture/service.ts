@@ -253,9 +253,10 @@ const isMapDue = (stored: StoredSnapshot, review: ArchitectureReviewData | null)
 /** What a map saved before any quality review carries in place of quality results. */
 const NO_QUALITY_YET = { patterns: [], semanticFindings: [], reviewCommitId: null, reviewedAt: 0, model: null, blueprintVersion: 0, includesAudit: false };
 
-/** The map is redrawn only when it is missing or the parts or their links changed; quality follows any code change. */
+/** The map is redrawn only when it is missing or the parts or their links changed, plus once by an audit of a map
+ *  never checked for journeys (an empty list counts as checked); quality follows any code change. */
 function duePasses(stored: StoredSnapshot, review: ArchitectureReviewData | null, changedPaths: readonly string[], depth: ReviewDepth) {
-  const map = isMapDue(stored, review);
+  const map = isMapDue(stored, review) || (depth === 'deep' && review?.journeys === undefined);
   // Reviews from before quote verification are redone once.
   const quality = map || Boolean(review?.qualityPending) || isReviewVersionStale(review) || changedPaths.length > 0
     || (depth === 'deep' && review?.depth !== 'deep');
