@@ -2,6 +2,7 @@
 // `EngineSession`, runs its chats live through the installed AI tools (each given relay-mcp, which reaches this
 // engine's ToolServer and every Lead tool on loopback), builds and releases its slices live through one `PipelineCoordinator`, and exits once the session has drained, ended every runner, closed the
 // database and stopped listening.
+import { randomUUID } from 'node:crypto';
 import type { EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { basename, join } from 'node:path';
@@ -28,7 +29,7 @@ import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
 import { wakeDelivery } from './views/chat-writes';
-import { leasedBy, parallelSlicesOf, type LeaseClient } from './views/session';
+import { leasedBy, parallelSlicesOf, withLease, type LeaseClient } from './views/session';
 import { settingsHandlers } from './views/settings-handlers';
 import { ENGINE_VERSION } from './version';
 
@@ -125,6 +126,8 @@ const architecture = new ArchitectureService({
   conn, blobs, repoDir, recordsDir, worktrees,
   snapshots: () => session.snapshots,
   lease: leasedBy(leases, 'agent'),
+  // A Deep audit's passes stop as soon as their slot is no longer certainly held.
+  strictLease: (work, signal) => withLease(leases, 'agent', randomUUID(), work, signal, { strict: true }),
   parallelism: () => parallelSlicesOf(session.snapshots),
   onAuthFailed,
   onTurnUsage,

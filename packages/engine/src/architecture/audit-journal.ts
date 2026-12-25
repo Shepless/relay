@@ -60,20 +60,32 @@ export class AuditJournal {
     return new AuditJournal(store, planId, header, header.passes.map(() => undefined));
   }
 
+  /** The window's pending audit as `restore` would resume it, or null; reads only. */
+  static peek(store: JournalStore, current: AuditHeader): AuditJournal | null {
+    return AuditJournal.read(store, current).journal;
+  }
+
   /**
    * The window's pending audit with every answer that still holds, or null when `current` would ask something else; a
    * plan that cannot be resumed is cleared. A damaged answer, and each one built on it, is dropped to be asked again.
    */
   static restore(store: JournalStore, current: AuditHeader): AuditJournal | null {
     const { conn, blobs } = store;
+    const { journal, unused } = AuditJournal.read(store, current);
+    const dropped = conn.transaction(() => (journal
+      ? unused.flatMap((key) => (conn.prepare(DELETE_ROW).all(current.windowDays, key) as { hash: string }[]).map((row) => row.hash))
+      : deleteWindow(conn, current.windowDays)));
+    sweepOrphanBlobs(conn, blobs, dropped);
+    return journal;
+  }
+
+  private static read(store: JournalStore, current: AuditHeader): { journal: AuditJournal | null; unused: string[] } {
+    const { conn, blobs } = store;
     const rows = new Map((conn.prepare(ROWS).all(current.windowDays) as unknown as Row[]).map((row) => [row.key, row]));
     const head = rows.get(HEADER_KEY);
-    if (rows.size === 0) return null;
+    if (rows.size === 0) return { journal: null, unused: [] };
     const header = head ? readHeader(blobs, head.hash, head.planId) : rejectCheckpoint('the header is gone');
-    if (!head || !header || resumeIdentity(header) !== resumeIdentity(current)) {
-      sweepOrphanBlobs(conn, blobs, conn.transaction(() => deleteWindow(conn, current.windowDays)));
-      return null;
-    }
+    if (!head || !header || resumeIdentity(header) !== resumeIdentity(current)) return { journal: null, unused: [] };
     rows.delete(HEADER_KEY);
     const saved: (SlotAnswer | undefined)[] = header.passes.map(() => undefined);
     header.passes.forEach((_, index) => {
@@ -86,10 +98,7 @@ export class AuditJournal {
       rows.delete(key);
     });
     // What is left is damaged, or built on an answer that is.
-    const dropped = conn.transaction(() => [...rows.keys()].flatMap((key) =>
-      (conn.prepare(DELETE_ROW).all(current.windowDays, key) as { hash: string }[]).map((row) => row.hash)));
-    sweepOrphanBlobs(conn, blobs, dropped);
-    return new AuditJournal(store, head.planId, header, saved);
+    return { journal: new AuditJournal(store, head.planId, header, saved), unused: [...rows.keys()] };
   }
 
   /** The saved answer of the pass at `index`. */

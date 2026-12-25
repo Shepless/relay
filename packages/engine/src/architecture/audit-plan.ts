@@ -11,7 +11,7 @@ export const HARD_MAX_CHUNKS = 32;
 /** Readers plus the map, seams, structure and synthesis sessions. */
 export const HARD_MAX_SESSIONS = HARD_MAX_CHUNKS + 4;
 /** With fewer parts, the Readers already see across what few seams there are. */
-export const MIN_SEAM_PARTS = 3;
+const MIN_SEAM_PARTS = 3;
 
 interface PlanFile { readonly path: string; readonly partId?: string | null; readonly bytes: number }
 

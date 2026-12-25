@@ -47,8 +47,8 @@ export interface AcpSessionOptions {
   /** The model, effort and speed the session runs with: locked for its life. */
   readonly route: StepSlotConfig;
   readonly agentName: string;
-  /** Restrict ACP approvals to individual read-only calls. Other sessions retain automatic approval. */
-  readonly permissions?: 'read-only';
+  /** Restrict ACP approvals to individual read-only calls, or refuse every call. Other sessions retain automatic approval. */
+  readonly permissions?: 'read-only' | 'none';
   /** Who the session is to the ToolServer; `dispatchId` stamps every turn it runs. */
   readonly caller: ToolCaller;
   readonly cwd: string;
@@ -559,8 +559,9 @@ export class AcpSession {
     const { options = [], toolCall } = (params ?? {}) as {
       options?: { optionId: string; kind: string }[]; toolCall?: { kind?: string };
     };
-    const readOnly = this.options.permissions === 'read-only';
-    if (readOnly && !READ_ONLY_KINDS.has(toolCall?.kind ?? '')) {
+    const { permissions } = this.options;
+    const readOnly = permissions === 'read-only';
+    if (permissions === 'none' || (readOnly && !READ_ONLY_KINDS.has(toolCall?.kind ?? ''))) {
       // A rejection lets the turn carry on without the call; `cancelled` ends it.
       const reject = options.find((option) => option.kind === 'reject_once');
       return { outcome: reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' } };

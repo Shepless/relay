@@ -1,10 +1,12 @@
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
 import { RpcError } from '../acp/rpc';
+import { testWorktrees } from '../git/fixture';
 import { LeaseError } from '../pipeline/containment';
 import { testProject } from '../pipeline/fixture';
 import type { AuditHeader, SlotAnswer } from './audit-checkpoint';
@@ -76,14 +78,21 @@ test('a real reviewer refused for its account stops the audit, however the runne
     mkdirSync(join(repoDir, 'packages', part), { recursive: true });
     writeFileSync(join(repoDir, 'packages', part, 'main.ts'), 'export const main = 1;\n');
   }
+  const git = (...args: string[]): void => { execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: repoDir }); };
+  git('init', '-b', 'main');
+  git('add', '.');
+  git('commit', '-m', 'init');
   const map = JSON.stringify({ systemSummary: 'Shows pages.', roles: [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/main.ts'] }] });
   /** How many Readers are asked when each is answered by `refuse`: an error thrown, or text said before the turn ends. */
   const readersAsked = async (name: string, refuse: () => string): Promise<number> => {
     const conn = testProject(join(root, `${name}.db`));
     conn.db.exec('UPDATE project_settings SET architecture_enabled = 1 WHERE id = 1');
+    // The window the model reported before, without which a Reader cannot be sized.
+    conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('seed', 'Seed', 'claude', 'opus', 'closed', 1, 1);
+      INSERT INTO turns (session_id, ordinal, source, state, runner_kind, model_id, context_size, created_at) VALUES ('seed', 1, 'system', 'done', 'claude', 'opus', 200000, 1)`);
     let prompts = 0;
     const service = new ArchitectureService({
-      conn, repoDir, blobs: new BlobStore(join(root, 'blobs')),
+      conn, repoDir, blobs: new BlobStore(join(root, 'blobs')), worktrees: testWorktrees(conn, root, repoDir),
       snapshots: () => ({ config: { settings: { leadDefault: { runner: 'claude', model: 'opus' } } }, workflows: null, quota: null }),
       spawn: () => {
         const runner = mockRunner(7100, {

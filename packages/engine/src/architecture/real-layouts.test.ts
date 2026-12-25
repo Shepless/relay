@@ -129,7 +129,7 @@ test('Android: Gradle modules get unique ids, JNI headers resolve, and generated
   expect(snap.files.map((f) => f.path)).not.toContain('app/src/main/cpp/schema_generated.h');
 });
 
-function serviceFor(files: Readonly<Record<string, string>>, analyzeRunner?: (request: { readonly pass: 'map' | 'quality' }) => Promise<{ model: string; text: string }>) {
+function serviceFor(files: Readonly<Record<string, string>>, analyzeRunner?: (request: { readonly pass: string }) => Promise<{ model: string; text: string }>) {
   const root = tempDir();
   const repoDir = join(root, 'repo');
   write(repoDir, files);

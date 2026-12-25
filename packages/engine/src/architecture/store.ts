@@ -32,6 +32,8 @@ const OTHER_REVIEW_TARGETS = `SELECT id, json_extract(snapshot_json, '$.findings
 const UPDATE_REVIEW_WITH_COUNT = `UPDATE architecture_snapshots AS snapshot
   SET snapshot_json = json_set(snapshot_json, '$.review', json(?)), finding_count = counts.value
   FROM json_each(?) AS counts WHERE snapshot.id = counts.key RETURNING id`;
+const SET_DEEP_PLAN = "UPDATE architecture_snapshots SET snapshot_json = json_set(snapshot_json, '$.deepPlan', json(?)) WHERE id = ?";
+const CLEAR_DEEP_PLAN = "UPDATE architecture_snapshots SET snapshot_json = json_remove(snapshot_json, '$.deepPlan') WHERE id = ?";
 const LATEST_VERSION_BY_WINDOW = `SELECT coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) AS version ${LATEST_BY_WINDOW}`;
 const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
   WHERE window_days = ? AND coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ?
@@ -66,6 +68,8 @@ export interface SnapshotRow {
 export interface StoredSnapshot extends Omit<ArchitectureScanSnapshot, 'scannerVersion'> {
   readonly scannerVersion?: number;
   readonly review?: ArchitectureReviewData | null;
+  /** Why the last automatic Deep audit was skipped; carried across scans until an audit completes. */
+  readonly deepPlan?: RpcOutput<'architecture.get'>['deepPlan'];
 }
 
 export interface SuppressionEntry {
@@ -110,11 +114,15 @@ function remapReviewParts(review: ArchitectureReviewData, before: StoredSnapshot
   };
 }
 
-const readLatestReview = (conn: Pick<SqlConnection, 'prepare'>, parts: StoredSnapshot['parts']): ArchitectureReviewData | null => {
+/** What a new scan takes over from the latest snapshot: the paid review and the note of a skipped audit. */
+const readCarried = (conn: Pick<SqlConnection, 'prepare'>, parts: StoredSnapshot['parts']) => {
   const row = latestAnySnapshotRow(conn);
   const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
-  if (!stored?.review) return null;
-  return (stored.scannerVersion ?? 0) < SCANNER_VERSION ? remapReviewParts(stored.review, stored.parts, parts) : stored.review;
+  const review = stored?.review ?? null;
+  return {
+    deepPlan: stored?.deepPlan,
+    review: review && (stored!.scannerVersion ?? 0) < SCANNER_VERSION ? remapReviewParts(review, stored!.parts, parts) : review,
+  };
 };
 
 export const readHistory = (conn: Pick<SqlConnection, 'prepare'>, windowDays: number): HistoryPoint[] =>
@@ -181,8 +189,8 @@ export function saveSnapshotRow(
   const dropped: DeletedRow[] = [];
   conn.transaction(() => {
     const previousVersion = latestScannerVersion(conn, scan.windowDays);
-    const carried = readLatestReview(conn, scan.parts);
-    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: carried ? refreshReview(carried) : null };
+    const { review: carried, deepPlan } = readCarried(conn, scan.parts);
+    const payload = { ...scan, scannerVersion: SCANNER_VERSION, review: carried ? refreshReview(carried) : null, ...(deepPlan ? { deepPlan } : {}) };
     conn.prepare(INSERT_SNAPSHOT).run(
       id, payload.commitSha, payload.windowDays, payload.fileCount, payload.healthPct, payload.watchPct,
       payload.troublePct, payload.troubleCount, payload.watchCount, listedFindingCount(payload.findings, payload.review), payload.cycleCount,
@@ -198,6 +206,32 @@ export function saveSnapshotRow(
   return dropped.flatMap((row) => row.replyHash ?? []);
 }
 
+/** The write of {@link updateSnapshotReview}, for a caller already inside a transaction. */
+export function writeSnapshotReview(
+  conn: SqlConnection,
+  id: string,
+  windowDays: ArchitectureWindowDays,
+  review: ArchitectureReviewData,
+  findingCount: number,
+  auditPublished = false,
+): void {
+  // A scan can finish during analysis. Propagate the review, but count against each target's own evidence.
+  const others = conn.prepare(OTHER_REVIEW_TARGETS).all(id, windowDays) as { id: string; findings: string | null }[];
+  const counts = new Map([[id, findingCount]]);
+  for (const row of others) {
+    const findings = JSON.parse(row.findings ?? '[]') as StoredSnapshot['findings'];
+    counts.set(row.id, listedFindingCount(findings, review));
+  }
+  const rows = conn.prepare(UPDATE_REVIEW_WITH_COUNT).all(JSON.stringify(review), JSON.stringify(Object.fromEntries(counts)));
+  for (const row of rows as { id: string }[]) {
+    conn.changed('architecture_snapshots', row.id);
+  }
+  // Only publishing a complete audit answers an earlier note that one was skipped; a later Fast review leaves it.
+  if (auditPublished) {
+    for (const row of rows as { id: string }[]) conn.prepare(CLEAR_DEEP_PLAN).run(row.id);
+  }
+}
+
 export function updateSnapshotReview(
   conn: SqlConnection,
   id: string,
@@ -205,17 +239,13 @@ export function updateSnapshotReview(
   review: ArchitectureReviewData,
   findingCount: number,
 ): void {
+  conn.transaction(() => writeSnapshotReview(conn, id, windowDays, review, findingCount));
+}
+
+/** Notes on the window's latest snapshot why no automatic Deep audit ran. */
+export function saveSkippedAudit(conn: SqlConnection, id: string, plan: NonNullable<StoredSnapshot['deepPlan']>): void {
   conn.transaction(() => {
-    // A scan can finish during analysis. Propagate the review, but count against each target's own evidence.
-    const others = conn.prepare(OTHER_REVIEW_TARGETS).all(id, windowDays) as { id: string; findings: string | null }[];
-    const counts = new Map([[id, findingCount]]);
-    for (const row of others) {
-      const findings = JSON.parse(row.findings ?? '[]') as StoredSnapshot['findings'];
-      counts.set(row.id, listedFindingCount(findings, review));
-    }
-    const rows = conn.prepare(UPDATE_REVIEW_WITH_COUNT).all(JSON.stringify(review), JSON.stringify(Object.fromEntries(counts)));
-    for (const row of rows as { id: string }[]) {
-      conn.changed('architecture_snapshots', row.id);
-    }
+    conn.prepare(SET_DEEP_PLAN).run(JSON.stringify(plan), id);
+    conn.changed('architecture_snapshots', id);
   });
 }

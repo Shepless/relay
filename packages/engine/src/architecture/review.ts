@@ -81,15 +81,10 @@ export interface ArchitectureReviewData {
   readonly mapSignature?: string;
   /** Set on a map saved ahead of its quality review, so the review stays due until one finishes. */
   readonly qualityPending?: boolean;
-  /** The Deep audit passes already answered for a commit, so a retry of a partly failed audit runs only the others.
-   *  Files read since `startedAt` were read by this audit; absent on older reviews. */
-  readonly completedPasses?: {
-    readonly commitSha: string; readonly labels: readonly string[]; readonly startedAt?: number;
-    /** Keys of the findings carried over without a verdict, which are not the answered passes' own results. */
-    readonly owed?: readonly string[];
-    /** The blob holding the answered passes' saved replies; absent on older checkpoints. */
-    readonly replyHash?: string;
-  } | undefined;
+  /** Left by an older engine's partly finished Deep audit: the blob of its saved answers, kept until the review is rewritten. */
+  readonly completedPasses?: { readonly commitSha: string; readonly replyHash?: string } | undefined;
+  /** What the last Deep audit covered, at its own commit; carried across Fast reviews and map redraws. */
+  readonly deepAudit?: NonNullable<NonNullable<RpcOutput<'architecture.get'>['review']>['deepAudit']> | undefined;
   /** How the quality review ran, and how many scanned files the AI opened; absent on older reviews. */
   readonly depth?: ReviewDepth;
   readonly filesRead?: number;

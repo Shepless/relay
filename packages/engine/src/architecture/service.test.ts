@@ -1,6 +1,6 @@
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';;
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -58,6 +58,52 @@ function git(cwd: string, ...args: string[]): string {
 // `structure` answers the Structure pass of a Deep audit; other passes read `findings`.
 const NO_QUALITY = JSON.stringify({ findings: [], approaches: [], structure: [] });
 const webRoles = [{ id: 'web', name: 'Web', partId: 'packages/web', paths: ['packages/web/src/screens/Home.ts'] }];
+const DRAWN_MAP = JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles });
+/** How a Reader's prompt names a file of the web part. */
+const OF_WEB = '=== file "packages/web/';
+
+/** The complete envelope a Reader owes: every receipt, the claims about its own files and a verdict per earlier finding. */
+function readerReply(prompt: string, text = NO_QUALITY, status = 'still_present'): string {
+  let json: { findings?: { path: string }[]; approaches?: { files: string[] }[] };
+  try { json = JSON.parse(text) as typeof json; } catch { return text; }
+  const owns = (path: string): boolean => prompt.includes(`=== file ${JSON.stringify(path)}`);
+  const earlier = prompt.split('\nEarlier findings:\n')[1]?.split(/\n(?!- id=)/)[0] ?? '';
+  return JSON.stringify({
+    receipts: [...prompt.matchAll(/^receipt: (\S+)$/gm)].map((match) => match[1]),
+    bugs: (json.findings ?? []).filter(({ path }) => owns(path)),
+    structure: [],
+    approaches: (json.approaches ?? []).filter(({ files }) => files.every(owns)),
+    priorVerdicts: [...earlier.matchAll(/^- id="([^"]+)"/gm)].map((match) => ({ id: match[1], status })),
+  });
+}
+
+/** Keeps everything the synthesis pass was offered. */
+const synthesisReply = (prompt: string): string => JSON.stringify({
+  keepFindings: [...prompt.matchAll(/^(F\d+) /gm)].map((match) => match[1]),
+  keepApproaches: [...prompt.matchAll(/^(A\d+) /gm)].map((match) => match[1]),
+  duplicates: [], reject: [],
+});
+
+/** The reply of any pass of a clean audit. */
+const cleanReply = ({ pass, prompt }: { readonly pass: string; readonly prompt: string }): string => {
+  if (pass === 'map') return DRAWN_MAP;
+  if (pass === 'reader') return readerReply(prompt);
+  return pass === 'synthesis' ? synthesisReply(prompt) : NO_QUALITY;
+};
+
+/** The context window `model` reported in an earlier turn; a Deep audit cannot size a Reader without one. */
+function knownWindow(conn: ReturnType<typeof testProject>, runner = 'claude', model = 'opus', size = 200_000): void {
+  conn.db.prepare(`INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at)
+    VALUES ('window-seed', 'Seed', 'claude', 'opus', 'closed', 1, 1)`).run();
+  conn.db.prepare(`INSERT INTO turns (session_id, ordinal, source, state, runner_kind, model_id, context_size, created_at)
+    VALUES ('window-seed', (SELECT count(*) + 1 FROM turns), 'system', 'done', ?, ?, ?, 1)`).run(runner, model, size);
+}
+
+/** What a Deep audit needs that a Fast review does not: saved answers, a checkout of its own, and a sized model. */
+function deepDeps({ root, repoDir, conn }: { root: string; repoDir: string; conn: ReturnType<typeof testProject> }) {
+  knownWindow(conn);
+  return { blobs: new BlobStore(join(root, 'blobs')), worktrees: testWorktrees(conn, root, repoDir), snapshots: architectSnapshots };
+}
 
 function makeFixture() {
   const root = mkdtempSync(join(tmpdir(), 'relay-arch-service-'));
@@ -298,7 +344,8 @@ test('one map pass saves its journeys, and a quality-only review keeps them', as
 });
 
 test('a Deep audit redraws a map never checked for journeys once; a Fast review does not', async () => {
-  const { repoDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { repoDir, conn } = fixture;
   const commit = async (text: string): Promise<void> => {
     writeFiles(repoDir, { 'packages/web/src/screens/Home.ts': `export const home = () => "${text}";\n` });
     git(repoDir, 'add', '.');
@@ -308,10 +355,10 @@ test('a Deep audit redraws a map never checked for journeys once; a Fast review 
   let passes: string[] = [];
   let tick = 1_000;
   const service = new ArchitectureService({
-    conn, repoDir, now: () => (tick += 1_000),
-    analyzeRunner: async ({ pass }) => {
-      passes.push(pass);
-      return { model: null, text: pass === 'map' ? JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) : NO_QUALITY };
+    conn, repoDir, now: () => (tick += 1_000), ...deepDeps(fixture),
+    analyzeRunner: async (request) => {
+      passes.push(request.pass);
+      return { model: null, text: cleanReply(request) };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -391,8 +438,11 @@ const homeClaim = {
 };
 
 /** A project already reviewed once, with one open finding on HOME and one on LOGIN; `reply` answers later quality passes. */
-async function reviewedProject(reply: (prompt: string) => Promise<string>, reads: (prompt: string) => string[] = () => []) {
-  const { repoDir, conn } = makeFixture();
+async function reviewedProject(
+  reply: (prompt: string) => Promise<string>, reads: (prompt: string) => string[] = () => [], verdict = 'still_present',
+) {
+  const fixture = makeFixture();
+  const { repoDir, conn } = fixture;
   const claim = (path: string, quote: string) => ({
     kind: 'fragile', path, quote, quoteLine: 1, why: 'Breaks easily.', costToOwner: 'Bugs.', simplerAlternative: 'Simplify it.',
   });
@@ -402,11 +452,13 @@ async function reviewedProject(reply: (prompt: string) => Promise<string>, reads
   const prompts: string[] = [];
   const clock = { now: 1_000 };
   const service = new ArchitectureService({
-    conn, repoDir, now: () => ++clock.now, debounceMs: 0,
+    conn, repoDir, now: () => ++clock.now, debounceMs: 0, ...deepDeps(fixture),
     analyzeRunner: async ({ pass, prompt }) => {
-      if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
+      if (pass === 'map') return { model: null, text: DRAWN_MAP };
       prompts.push(prompt);
-      return { model: null, text: prompts.length > 1 ? await reply(prompt) : firstReply, reads: reads(prompt) };
+      if (pass === 'synthesis') return { model: null, text: synthesisReply(prompt) };
+      const text = prompts.length > 1 ? await reply(prompt) : firstReply;
+      return { model: null, text: pass === 'reader' ? readerReply(prompt, text, verdict) : text, reads: reads(prompt) };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -424,7 +476,7 @@ async function reviewedProject(reply: (prompt: string) => Promise<string>, reads
 }
 
 test('merges start at most one deep AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
-  const { service, prompts, clock, merge, statuses } = await reviewedProject(async () => NO_QUALITY);
+  const { service, prompts, clock, merge, statuses } = await reviewedProject(async () => NO_QUALITY, () => [], 'resolved');
 
   await service.setAutoRefresh(false);
   await merge({ [LOGIN]: 'export const login = 1;\n' });
@@ -438,21 +490,21 @@ test('merges start at most one deep AI refresh a day, only while the toggle is o
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const refreshed = await service.get();
   expect(refreshed.lastAutoRefreshAt).toBeGreaterThan(1_000);
-  // One audit pass per part, each given only its own part's earlier findings and changes, then the Structure pass.
+  // One Reader per part, each given only its own files and their earlier findings, then the design check and synthesis.
   expect(refreshed.review?.depth).toBe('deep');
   const passes = prompts.slice(1);
-  expect(passes).toHaveLength(3);
-  const loginPass = passes.find((prompt) => prompt.includes('(packages/server)'))!;
+  expect(passes).toHaveLength(4);
+  const loginPass = passes.find((prompt) => prompt.includes('=== file "packages/server/'))!;
   expect(loginPass).toContain(`path="${LOGIN}"`);
   expect(loginPass).not.toContain(`path="${HOME}"`);
-  // Only scanned source is listed as changed.
-  expect(loginPass).toContain(`Changed since the last review: ${LOGIN}\n`);
-  expect(refreshed.findings).toEqual([]);
+  // Only the finding whose code is gone is retired; the other stays until a Reader shows it fixed.
+  expect(refreshed.findings.map(({ path }) => path)).toEqual([HOME]);
+  expect(refreshed.review?.deepAudit).toMatchObject({ state: 'complete', files: 2, covered: 2, chunks: 2, completedChunks: 2 });
 
   clock.now += 60_000;
   await merge({ [LOGIN]: 'export const login = 3;\n' });
   expect((await service.get()).lastAutoRefreshAt).toBe(refreshed.lastAutoRefreshAt);
-  expect(prompts).toHaveLength(4);
+  expect(prompts).toHaveLength(5);
 });
 
 test('between daily audits, a merge touching a flagged finding starts one scoped Fast re-check per 15 minutes', async () => {
@@ -462,18 +514,18 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const { lastAutoRefreshAt } = await service.get();
-  expect(prompts).toHaveLength(4);
+  expect(prompts).toHaveLength(5);
 
   await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
-  expect(prompts).toHaveLength(5);
-  expect(prompts[4]).toContain('This is an incremental review');
+  expect(prompts).toHaveLength(6);
+  expect(prompts[5]).toContain('This is an incremental review');
   expect((await service.get()).lastAutoRefreshAt).toBe(lastAutoRefreshAt);
 
   clock.now += 60_000;
   await merge({ [HOME]: 'export const home = () => "ok";\n// again\n' });
   await service.get();
-  expect(prompts).toHaveLength(5);
+  expect(prompts).toHaveLength(6);
   // Neither automatic review told the Lead chat.
   expect(chat.cards()).toEqual([]);
   expect(chat.reports()).toEqual([]);
@@ -483,13 +535,13 @@ test('a Fast update after an audit keeps untouched findings, and keeps a later m
   let release!: (reply: string) => void;
   const held = new Promise<string>((resolve) => { release = resolve; });
   const audit = JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] });
-  const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => (prompt.includes('deep audit') ? audit : held));
+  const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => (prompt.includes('Code Reader') || prompt.includes('deep audit') ? audit : held));
   await service.setAutoRefresh(false);
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep' });
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   const fast = service.analyze();
-  await vi.waitFor(() => expect(prompts).toHaveLength(5));
-  expect(prompts[4]).toContain('This is an incremental review');
+  await vi.waitFor(() => expect(prompts).toHaveLength(6));
+  expect(prompts[5]).toContain('This is an incremental review');
   await merge({ [HOME]: 'export const home = 1;\n' });
 
   release(NO_QUALITY);
@@ -499,23 +551,21 @@ test('a Fast update after an audit keeps untouched findings, and keeps a later m
 });
 
 test('each depth runs on its own model, and coverage counts the unique scanned files the AI read', async () => {
-  const { repoDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { repoDir, conn } = fixture;
   const depths: string[] = [];
   const service = new ArchitectureService({
-    conn, repoDir,
-    analyzeRunner: async ({ pass, depth }) => {
-      depths.push(`${pass}:${depth}`);
-      return {
-        model: null, reads: [HOME, join(repoDir, HOME), 'README.md', '../outside.ts', ...(depths.length > 2 ? [LOGIN] : [])],
-        text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }),
-      };
+    conn, repoDir, ...deepDeps(fixture),
+    analyzeRunner: async (request) => {
+      depths.push(`${request.pass}:${request.depth}`);
+      return { model: null, reads: [HOME, join(repoDir, HOME), 'README.md', '../outside.ts'], text: cleanReply(request) };
     },
   });
   cleanups.push(() => { void service.close(); });
   expect((await service.analyze()).review).toMatchObject({ depth: 'fast', filesRead: 1 });
   // Nothing changed, but a Fast review is not an audit, so asking for one still runs it.
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep', filesRead: 2 });
-  expect(depths).toEqual(['map:fast', 'quality:fast', 'quality:deep', 'quality:deep', 'quality:deep']);
+  expect(depths).toEqual(['map:fast', 'quality:fast', 'reader:deep', 'reader:deep', 'quality:deep', 'synthesis:deep']);
 });
 
 test('a failed daily refresh is retried once after a short wait, then waits out the day', async () => {
@@ -541,7 +591,7 @@ test('a failed daily refresh is retried once after a short wait, then waits out 
 
 test('audit results outlive several Fast updates, even when the audit found little', async () => {
   const { service, prompts, merge, statuses } = await reviewedProject(async (prompt) => (
-    prompt.includes('deep audit') && prompt.includes('(packages/web)')
+    prompt.includes('Code Reader') && prompt.includes(OF_WEB)
       ? JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] }) : NO_QUALITY
   ));
   await service.setAutoRefresh(false);
@@ -559,39 +609,40 @@ test('a failed audit pass keeps its own part\'s earlier findings, saves the othe
   const serverReply = JSON.stringify({ approaches: [], structure: [], findings: [{ ...homeClaim, path: LOGIN, quote: 'export const login = (x: number) => (x > 0 ? x : 0);' }] });
   const { service, prompts, merge, statuses } = await reviewedProject(
     async (prompt) => {
-      if (!prompt.includes('(packages/web)')) return serverReply;
+      if (!prompt.includes(OF_WEB)) return serverReply;
       if (webFails) throw new Error('Architecture review timed out');
       return NO_QUALITY;
     },
-    (prompt) => [prompt.includes('(packages/web)') ? HOME : LOGIN],
+    undefined,
   );
   await service.setAutoRefresh(false);
   const before = (await service.get()).reviewCommitId;
   await merge({ 'packages/server/src/more.ts': 'export const more = 1;\n' });
   const partial = await service.analyze(undefined, 'deep');
   expect(partial.checking).toMatchObject({ active: false, error: expect.stringContaining('1 of 2 audit passes failed') });
-  expect(partial.review).toMatchObject({ filesRead: 1 });
+  expect(partial.review).toMatchObject({ filesRead: 2 });
   expect(await statuses()).toEqual([[LOGIN, 'open'], [HOME, 'open']]);
+  expect(partial.review?.deepAudit).toMatchObject({ state: 'partial', files: 3, covered: 2, chunks: 2, completedChunks: 1 });
   expect(partial.reviewCommitId).toBe(before);
 
   webFails = false;
   const asked = prompts.length;
   const complete = await service.analyze(undefined, 'deep');
-  // The Structure pass waited for every part to answer.
-  expect(prompts.slice(asked)).toEqual([expect.stringContaining('(packages/web)'), expect.stringContaining('Structure & design pass')]);
+  // The finished Reader is not asked again, and the checks waited for every Reader.
+  expect(prompts.slice(asked)).toEqual([expect.stringContaining(OF_WEB), expect.stringContaining('Structure & design pass'), expect.stringContaining('Deep Architect')]);
   expect(complete.checking.error).toBeNull();
   expect(complete.changedFilesSinceReview).toBe(0);
-  expect(complete.review).toMatchObject({ filesRead: 2 });
-  // The finished pass's finding survives; HOME's pass answered this time and did not repeat its own.
-  expect(await statuses()).toEqual([[LOGIN, 'open']]);
+  expect(complete.review).toMatchObject({ filesRead: 3, deepAudit: { state: 'complete', covered: 3 } });
+  // A Reader that does not repeat an earlier finding does not clear it.
+  expect(await statuses()).toEqual([[LOGIN, 'open'], [HOME, 'open']]);
 });
 
 test('a resumed audit joins approaches with those the finished pass saved, and keeps the ones not repeated', async () => {
   let webReply: string | null = null;
   const approach = (id: string, status: string, files: string[]) => ({ id, title: id, status, files });
   const { service } = await reviewedProject(async (prompt) => {
-    if (!prompt.includes('(packages/web)')) {
-      return JSON.stringify({ structure: [], findings: [], approaches: [approach('data-access', 'rethink', [LOGIN]), approach('shared', 'good', [LOGIN, HOME])] });
+    if (!prompt.includes(OF_WEB)) {
+      return JSON.stringify({ structure: [], findings: [], approaches: [approach('data-access', 'rethink', [LOGIN]), approach('shared', 'good', [LOGIN])] });
     }
     if (webReply === null) throw new Error('Architecture review timed out');
     return webReply;
@@ -605,14 +656,14 @@ test('a resumed audit joins approaches with those the finished pass saved, and k
   expect(patterns).toHaveLength(2);
   expect(patterns).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: 'data-access', status: 'rethink', files: [LOGIN, HOME] }),
-    expect.objectContaining({ id: 'shared', files: [LOGIN, HOME] }),
+    expect.objectContaining({ id: 'shared', files: [LOGIN] }),
   ]));
 });
 
 test('a merge after a partly failed audit makes the next one ask every part again', async () => {
   let webFails = true;
   const { service, prompts, merge } = await reviewedProject(async (prompt) => {
-    if (webFails && prompt.includes('(packages/web)')) throw new Error('Architecture review timed out');
+    if (webFails && prompt.includes(OF_WEB)) throw new Error('Architecture review timed out');
     return NO_QUALITY;
   });
   await service.setAutoRefresh(false);
@@ -621,7 +672,7 @@ test('a merge after a partly failed audit makes the next one ask every part agai
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   const asked = prompts.length;
   expect((await service.analyze(undefined, 'deep')).checking.error).toBeNull();
-  expect(prompts.slice(asked).map((prompt) => prompt.includes('(packages/web)')).sort()).toEqual([false, true, true]);
+  expect(prompts.slice(asked).map((prompt) => prompt.includes(OF_WEB)).sort()).toEqual([false, false, false, true]);
 });
 
 test('a Deep audit asked for during a Fast review is refused, not answered with the Fast result', async () => {
@@ -867,17 +918,17 @@ test('an ACP review runs in a disposable worktree of the scanned commit, unrestr
 });
 
 test('each Deep pass holds its own host slot and checkout, on a one-slot host and however it ends', async () => {
-  const { root, repoDir, conn } = makeFixture();
-  const worktrees = testWorktrees(conn, root, repoDir);
+  const fixture = makeFixture();
+  const { repoDir, conn } = fixture;
   const trees = () => git(repoDir, 'worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).length - 1;
   let held = 0;
   let grants = 0;
   let deny = false;
   let outcome: 'ok' | 'error' | 'hang' = 'ok';
   const { entered, started } = runnerEntry();
-  const seen: { cwd: string; budget: unknown; held: number; trees: number }[] = [];
+  const seen: { cwd: string; budget: unknown; held: number; trees: number; tools: boolean }[] = [];
   const service = new ArchitectureService({
-    conn, repoDir, worktrees,
+    conn, repoDir, ...deepDeps(fixture),
     lease: async (work) => {
       if (deny) throw new Error('No slot');
       // One slot: asking for a second while the first is held would never be answered.
@@ -887,26 +938,26 @@ test('each Deep pass holds its own host slot and checkout, on a one-slot host an
         return await work({ leaseId: 'lease', budget: { pressure: 'normal', cpuCores: 1, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, memoryMb: (grants += 1) }, waitMs: 0 });
       } finally { held -= 1; }
     },
-    analyzeRunner: async ({ pass, cwd, budget, signal }) => {
-      seen.push({ cwd, budget, held, trees: trees() });
+    analyzeRunner: async (request) => {
+      const { cwd, budget, signal, tools = true } = request;
+      seen.push({ cwd, budget, held, trees: trees(), tools });
       if (outcome === 'error') throw new Error('runner broke');
       if (outcome === 'hang') {
         entered();
         await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
       }
-      return {
-        model: null, reads: [join(cwd, HOME), HOME],
-        text: pass === 'quality' ? NO_QUALITY : JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }),
-      };
+      return { model: null, reads: [join(cwd, HOME), HOME], text: cleanReply(request) };
     },
   });
   cleanups.push(() => { void service.close(); });
 
-  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep', filesRead: 1 });
-  // The map and three quality passes, each beside only the run's verifying checkout.
-  expect(seen.map(({ budget }) => budget)).toMatchObject([1, 2, 3, 4].map((memoryMb) => ({ memoryMb })));
-  expect(new Set(seen.map(({ cwd }) => cwd)).size).toBe(4);
-  expect(seen.every((pass) => pass.held === 1 && pass.trees === 2)).toBe(true);
+  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep', filesRead: 2 });
+  // The map, two Readers, the design check and synthesis, each in its own directory beside the run's verifying checkout.
+  // Only a pass that may use tools is given a checkout.
+  expect(seen.map(({ budget }) => budget)).toMatchObject([1, 2, 3, 4, 5].map((memoryMb) => ({ memoryMb })));
+  expect(new Set(seen.map(({ cwd }) => cwd)).size).toBe(5);
+  expect(seen.map(({ tools }) => tools)).toEqual([true, false, false, true, false]);
+  expect(seen.every((pass) => pass.held === 1 && pass.trees === (pass.tools ? 2 : 1))).toBe(true);
   expect(trees()).toBe(0);
 
   const commit = async (value: number) => {
@@ -1442,11 +1493,13 @@ test('cancel prevents a queued Architect launch and terminates a running ACP pro
 });
 
 test('checking names the depth and routed model from the start of a review and through its progress', async () => {
-  const { repoDir, recordsDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { repoDir, recordsDir, conn } = fixture;
   const { entered, started } = runnerEntry();
   const deep = { runner: 'codex', model: 'gpt-6.3-astra', effort: 'high' } as const;
+  knownWindow(conn, deep.runner, deep.model);
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir,
+    conn, repoDir, recordsDir, ...deepDeps(fixture),
     snapshots: () => ({ ...architectSnapshots(), config: { settings: { ...architectSnapshots().config.settings, architectureDeepModel: deep } } }),
     analyzeRunner: ({ signal }) => new Promise((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
@@ -1517,7 +1570,8 @@ test('setEnabled(true) auto-starts initial blueprint, streams checking steps, su
 });
 
 test('with three parts an audit ends on the final checks, a failed one retried alone, and coverage adds up until files change', async () => {
-  const { root, repoDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { repoDir, conn } = fixture;
   const CORE = 'packages/core/src/core.ts';
   writeFiles(repoDir, { [CORE]: 'export const core = 1;\n' });
   git(repoDir, 'add', '.');
@@ -1532,19 +1586,23 @@ test('with three parts an audit ends on the final checks, a failed one retried a
   let fastReads: string[] | null = null;
   const asked: string[] = [];
   const service = new ArchitectureService({
-    conn, repoDir, blobs: new BlobStore(join(root, 'blobs')),
+    conn, repoDir, ...deepDeps(fixture),
     analyzeRunner: async ({ pass, prompt }) => {
-      if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
+      if (pass === 'map') return { model: null, text: DRAWN_MAP };
+      if (pass === 'synthesis') {
+        asked.push('synthesis');
+        return { model: null, text: synthesisReply(prompt) };
+      }
       if (isStructure(prompt)) {
         asked.push('structure');
         return { model: null, text: JSON.stringify({ structure: [design] }) };
       }
       asked.push(isSeams(prompt) ? 'seams' : 'part');
       if (isSeams(prompt) && seamsFails) throw new Error('Architecture review timed out');
-      const reads = prompt.includes('(packages/web)') ? [HOME] : prompt.includes('(packages/server)') ? [LOGIN] : [CORE];
-      if (isSeams(prompt)) return { model: null, text: NO_QUALITY, reads: [HOME, LOGIN] };
-      const findings = prompt.includes('(packages/web)') ? [{ ...homeClaim, kind: 'built_twice', linkedFiles: [LOGIN] }] : [];
-      return { model: null, text: JSON.stringify({ findings, approaches: [], structure: [] }), reads: fastReads ?? reads };
+      if (isSeams(prompt)) return { model: null, text: NO_QUALITY };
+      const findings = prompt.includes(OF_WEB) ? [{ ...homeClaim, kind: 'built_twice', linkedFiles: [LOGIN] }] : [];
+      const text = JSON.stringify({ findings, approaches: [], structure: [] });
+      return { model: null, text: pass === 'reader' ? readerReply(prompt, text) : text, reads: fastReads ?? [] };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -1552,20 +1610,19 @@ test('with three parts an audit ends on the final checks, a failed one retried a
   const partial = await service.analyze(undefined, 'deep');
   // A failed connections check still lets the design check finish.
   expect(asked).toEqual(['part', 'part', 'part', 'seams', 'structure']);
+  expect(partial.review?.deepAudit).toMatchObject({ state: 'partial', covered: 3 });
   expect(partial.checking.error).toContain('1 of 5 audit passes failed');
   expect(partial.review).toMatchObject({ filesRead: 3, filesAudited: 3 });
 
   seamsFails = false;
   asked.length = 0;
   const complete = await service.analyze(undefined, 'deep');
-  expect(asked).toEqual(['seams']);
+  expect(asked).toEqual(['seams', 'synthesis']);
   expect(complete.checking.error).toBeNull();
   // A design issue is listed under its stable ID and never lowers health.
   expect(complete.findings).toContainEqual(expect.objectContaining({ path: LOGIN, area: 'structure', key: expect.stringMatching(/^structure:v1:/) }));
-  expect(complete.healthPct).toBe(100);
-  // The seams pass did not repeat the web pass's finding, and re-read files that pass had already opened.
   expect(complete.findings).toContainEqual(expect.objectContaining({ kind: 'built_twice', path: HOME, linkedFiles: [LOGIN] }));
-  expect(complete.review).toMatchObject({ filesRead: 3, filesAudited: 3 });
+  expect(complete.review).toMatchObject({ filesRead: 3, filesAudited: 3, deepAudit: { state: 'complete', chunks: 3 } });
 
   // A Fast review skips the seams pass; the changed file is no longer counted as audited unless it is read again.
   writeFiles(repoDir, { [CORE]: 'export const core = 2;\n' });
@@ -1580,14 +1637,14 @@ test('with three parts an audit ends on the final checks, a failed one retried a
 });
 
 test('a file changed after a partly failed first audit is no longer counted as audited', async () => {
-  const { repoDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { repoDir, conn } = fixture;
   let serverFails = true;
   const service = new ArchitectureService({
-    conn, repoDir,
-    analyzeRunner: async ({ pass, prompt }) => {
-      if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
-      if (serverFails && prompt.includes('(packages/server)')) throw new Error('Architecture review timed out');
-      return { model: null, text: NO_QUALITY, reads: serverFails ? [HOME] : [LOGIN] };
+    conn, repoDir, ...deepDeps(fixture),
+    analyzeRunner: async (request) => {
+      if (serverFails && request.prompt.includes('=== file "packages/server/')) throw new Error('Architecture review timed out');
+      return { model: null, text: cleanReply(request) };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -1598,25 +1655,24 @@ test('a file changed after a partly failed first audit is no longer counted as a
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'change home');
   expect((await service.scan()).review).toMatchObject({ filesAudited: 0 });
-  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ filesRead: 1, filesAudited: 1 });
+  expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ filesRead: 2, filesAudited: 2 });
 });
 
 test('audit coverage counts source files only, leaving tests out of both sides', async () => {
-  const { repoDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { repoDir, conn } = fixture;
   const helper = 'packages/web/test/helpers.ts';
   writeFiles(repoDir, { [helper]: 'export const helper = 1;\n' });
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'add test helper');
   const service = new ArchitectureService({
-    conn, repoDir,
-    analyzeRunner: async ({ pass }) => (pass === 'map'
-      ? { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) }
-      : { model: null, text: NO_QUALITY, reads: [HOME, LOGIN, helper] }),
+    conn, repoDir, ...deepDeps(fixture),
+    analyzeRunner: async (request) => ({ model: null, text: cleanReply(request) }),
   });
   cleanups.push(() => { void service.close(); });
 
   const view = await service.analyze(undefined, 'deep');
-  expect(view).toMatchObject({ fileCount: 3, auditableFileCount: 2, review: { filesRead: 3, filesAudited: 2 } });
+  expect(view).toMatchObject({ fileCount: 3, auditableFileCount: 2, review: { filesRead: 2, filesAudited: 2, deepAudit: { files: 2, covered: 2 } } });
 });
 
 const CORE = 'packages/core/src/core.ts';
@@ -1632,7 +1688,8 @@ interface HeldPass {
 
 /** A three-part project whose every reviewer waits for the test to answer it. */
 function parallelAudit(width: number) {
-  const { root, repoDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { root, repoDir, conn } = fixture;
   writeFiles(repoDir, { [CORE]: 'export const core = 1;\n' });
   git(repoDir, 'add', '.');
   git(repoDir, 'commit', '-m', 'core');
@@ -1641,22 +1698,25 @@ function parallelAudit(width: number) {
   const asked: string[] = [];
   let arrived = (): void => undefined;
   const nameOf = (pass: string, prompt: string): string => {
-    if (pass === 'map') return 'map';
+    if (pass === 'map' || pass === 'synthesis') return pass;
     if (prompt.includes('Structure & design pass')) return 'design';
     if (prompt.includes('cross-part pass of a deep audit')) return 'connections';
-    return AUDIT_PARTS.find((part) => prompt.includes(`(packages/${part})`))!;
+    return AUDIT_PARTS.find((part) => prompt.includes(`=== file "packages/${part}/`))!;
   };
-  const textOf = (name: string): string => {
-    if (name === 'map') return JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles });
+  const textOf = (name: string, prompt: string): string => {
+    if (name === 'map') return DRAWN_MAP;
+    if (name === 'synthesis') return synthesisReply(prompt);
     const part = AUDIT_PARTS.find((each) => each === name);
-    const findings = part ? [{ ...homeClaim, path: AUDIT_FILES[part], quote: lines[part] }] : [];
-    const approaches = part ? [{ id: 'access', title: `Access in ${part}`, status: part === 'core' ? 'rethink' : 'good', files: [AUDIT_FILES[part]] }] : [];
-    return JSON.stringify({ findings, approaches, structure: [] });
+    if (!part) return NO_QUALITY;
+    const findings = [{ ...homeClaim, path: AUDIT_FILES[part], quote: lines[part] }];
+    const approaches = [{ id: 'access', title: `Access in ${part}`, status: part === 'core' ? 'rethink' : 'good', files: [AUDIT_FILES[part]] }];
+    return readerReply(prompt, JSON.stringify({ findings, approaches, structure: [] }));
   };
-  const blobs = new BlobStore(join(root, 'blobs'));
+  const deps = deepDeps(fixture);
+  const { blobs } = deps;
   let clock = 1_000;
   const service = new ArchitectureService({
-    conn, repoDir, blobs, worktrees: testWorktrees(conn, root, repoDir), parallelism: () => width, now: () => ++clock,
+    conn, repoDir, ...deps, parallelism: () => width, now: () => ++clock,
     analyzeRunner: ({ pass, prompt, signal, onSession }) => new Promise((resolve, reject) => {
       const name = nameOf(pass, prompt);
       asked.push(name);
@@ -1665,7 +1725,7 @@ function parallelAudit(width: number) {
       signal.addEventListener('abort', end(() => reject(signal.reason)), { once: true });
       held.push({
         name, signal, fail: end(() => reject(new Error(`${name} broke`))),
-        answer: end(() => resolve({ model: null, text: textOf(name), reads: [] })),
+        answer: end(() => resolve({ model: null, text: textOf(name, prompt) })),
       });
       arrived();
     }),
@@ -1674,7 +1734,7 @@ function parallelAudit(width: number) {
   /** The next `count` reviewers to start, in plan order. */
   const take = async (count: number): Promise<HeldPass[]> => {
     while (held.length < count) await new Promise<void>((resolve) => { arrived = resolve; });
-    const order = ['map', ...AUDIT_PARTS, 'connections', 'design'];
+    const order = ['map', 'core', 'server', 'web', 'connections', 'design', 'synthesis'];
     return held.splice(0).sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
   };
   const shown: { label: string; pct: number; session: string | null }[] = [];
@@ -1684,14 +1744,15 @@ function parallelAudit(width: number) {
   }));
   const run = () => service.analyze(undefined, 'deep');
   const names = (passes: readonly HeldPass[]): string[] => passes.map(({ name }) => name);
-  return { root, repoDir, conn, blobs, service, run, take, names, asked, held, shown };
+  const savedRows = (): number => (conn.db.prepare('SELECT count(*) AS n FROM architecture_audit_slots').get() as { n: number }).n;
+  return { root, repoDir, conn, blobs, service, run, take, names, asked, held, shown, savedRows };
 }
 
 /** Answers every reviewer of one clean audit, `width` at a time, the last of each group first. */
 async function answerAll(audit: ReturnType<typeof parallelAudit>, width: number) {
   const running = audit.run();
   const groups: string[][] = [];
-  for (const phase of [1, 3, 2]) {
+  for (const phase of [1, 3, 2, 1]) {
     for (let left = phase; left > 0; left -= width) {
       const passes = await audit.take(Math.min(width, left));
       groups.push(audit.names(passes));
@@ -1701,13 +1762,13 @@ async function answerAll(audit: ReturnType<typeof parallelAudit>, width: number)
   return { view: await running, groups };
 }
 
-test('Deep passes run side by side in two phases and merge like a serial run, whichever finishes first', async () => {
+test('Deep passes run side by side in phases and merge like a serial run, whichever finishes first', async () => {
   const results = [];
   for (const width of [1, 2, 3]) {
     const audit = parallelAudit(width);
     const { view, groups } = await answerAll(audit, width);
-    expect(groups.flat()).toHaveLength(6);
-    if (width === 3) expect(groups).toEqual([['map'], expect.arrayContaining([...AUDIT_PARTS]), ['connections', 'design']]);
+    expect(groups.flat()).toHaveLength(7);
+    if (width === 3) expect(groups).toEqual([['map'], [...AUDIT_PARTS].sort(), ['connections', 'design'], ['synthesis']]);
     expect(view.checking).toMatchObject({ error: null, progressPct: 100 });
     results.push({ findings: view.findings, patterns: view.patterns });
   }
@@ -1723,9 +1784,9 @@ test('Deep progress counts verified passes, never drops and keeps one transcript
   expect(percents).toEqual([...percents].sort((a, b) => a - b));
   expect(audit.shown).toContainEqual({ label: 'Drawing the system map…', pct: 5, session: 'map' });
   // The link follows the earliest reviewer still at work.
-  const parts = audit.shown.filter(({ label, pct }) => label.startsWith('Reading ') && pct === 20);
-  expect(parts.at(-1)).toMatchObject({ label: expect.stringMatching(/^Reading .+ \(1 of 3\)…$/) });
-  expect(audit.shown).toContainEqual(expect.objectContaining({ label: 'Checking connections…', pct: 65 }));
+  expect(audit.shown).toContainEqual(expect.objectContaining({ label: expect.stringMatching(/^Reading .+ \(1 of 3\)…$/), pct: 17 }));
+  expect(audit.shown).toContainEqual(expect.objectContaining({ label: 'Checking connections…', pct: 56 }));
+  expect(audit.shown).toContainEqual(expect.objectContaining({ label: 'Combining findings…', pct: 82 }));
   expect(audit.shown.every(({ label }) => !label.includes('.ts'))).toBe(true);
 });
 
@@ -1734,35 +1795,35 @@ test('a failed part blocks both final checks, and the retry asks only for what i
   const chat = leadChat(audit.conn);
   const failedRun = audit.run();
   (await audit.take(1))[0]!.answer();
-  const [web, server, core] = await audit.take(3);
+  const [core, server, web] = await audit.take(3);
   server!.fail();
-  web!.answer();
   core!.answer();
+  web!.answer();
   const partial = await failedRun;
   expect(audit.asked).toHaveLength(4);
-  expect(partial.checking).toMatchObject({ error: expect.stringContaining('1 of 3 audit passes failed'), progressPct: 50 });
-
-  const saved = () => (JSON.parse((audit.conn.db.prepare('SELECT snapshot_json AS json FROM architecture_snapshots ORDER BY rowid DESC').get() as { json: string }).json) as
-    { review: { completedPasses?: { replyHash?: string } } }).review.completedPasses?.replyHash;
-  const hash = saved()!;
-  // Claims only: nothing of the files the verifier read.
-  expect(audit.blobs.read(hash)).not.toContain('"content"');
+  expect(partial.checking).toMatchObject({ error: expect.stringContaining('1 of 3 audit passes failed'), progressPct: 43 });
+  expect(partial.checking.files.every((file) => file.status === 'pending')).toBe(true);
+  expect(partial.reviewCommitId).toBeNull();
+  // The header, the map and the two answered Readers, which hold claims and no source.
+  expect(audit.savedRows()).toBe(4);
+  expect(audit.blobs.list().every((hash) => !audit.blobs.read(hash).includes('"content"'))).toBe(true);
 
   audit.asked.length = 0;
   audit.shown.length = 0;
   audit.service.startAnalyzeAsync({ depth: 'deep', sessionId: chat.id });
   const [retried] = await audit.take(1);
   expect(retried!.name).toBe('server');
-  expect(audit.shown.at(-1)).toMatchObject({ label: expect.stringMatching(/^Reading Server .* \(2 of 3\)…$/), pct: 50 });
+  expect(audit.shown.at(-1)).toMatchObject({ label: expect.stringMatching(/^Reading server.* \(2 of 3\)…$/), pct: 43 });
   retried!.answer();
   const finals = await audit.take(2);
   expect(audit.names(finals)).toEqual(['connections', 'design']);
   const running = audit.run();
   for (const pass of finals) pass.answer();
+  (await audit.take(1))[0]!.answer();
   const complete = await running;
   expect(complete.checking.error).toBeNull();
   expect(complete.findings.map(({ path }) => path).sort()).toEqual([CORE, LOGIN, HOME]);
-  expect(saved()).toBeUndefined();
+  expect(audit.savedRows()).toBe(0);
 });
 
 test.each(['connections', 'design'])('a failed %s check lets the other finish and is retried alone', async (broken) => {
@@ -1775,12 +1836,13 @@ test.each(['connections', 'design'])('a failed %s check lets the other finish an
   for (const pass of await audit.take(2)) (pass.name === broken ? pass.fail : pass.answer)();
   expect((await running).checking.error).toContain('1 of 5 audit passes failed');
   // A partly failed audit's card keeps the share it got through.
-  expect(chat.cards().at(-1)).toMatchObject({ state: 'completed', progressPct: 80 });
+  expect(chat.cards().at(-1)).toMatchObject({ state: 'completed', progressPct: 69 });
 
   const retry = audit.run();
   const [only] = await audit.take(1);
   expect(only!.name).toBe(broken);
   only!.answer();
+  (await audit.take(1))[0]!.answer();
   expect((await retry).checking.error).toBeNull();
 });
 
@@ -1796,7 +1858,7 @@ test('cancel stops the working and queued reviewers and keeps the answers alread
   expect([working!.signal.aborted, next!.signal.aborted]).toEqual([true, true]);
   // The final checks were still queued.
   expect(audit.asked).toHaveLength(4);
-  expect(audit.blobs.list()).toHaveLength(1);
+  expect(audit.savedRows()).toBe(3);
   expect(cancelled).toMatchObject({ checking: { active: false, error: null }, findings: [] });
   expect(git(audit.repoDir, 'worktree', 'list').split('\n')).toHaveLength(1);
 
@@ -1804,37 +1866,40 @@ test('cancel stops the working and queued reviewers and keeps the answers alread
   const retry = audit.run();
   for (const pass of await audit.take(2)) pass.answer();
   for (const pass of await audit.take(2)) pass.answer();
+  (await audit.take(1))[0]!.answer();
   expect((await retry).findings).toHaveLength(3);
-  expect([...audit.asked].sort()).toEqual([working!.name, next!.name, 'connections', 'design'].sort());
+  expect([...audit.asked].sort()).toEqual([working!.name, next!.name, 'connections', 'design', 'synthesis'].sort());
   // The finished audit leaves no saved answers behind.
+  expect(audit.savedRows()).toBe(0);
   expect(audit.blobs.list()).toEqual([]);
 });
 
-test('lost saved answers make the retry ask every pass again', async () => {
+test('lost saved answers make the retry ask every Reader and check again', async () => {
   const audit = parallelAudit(3);
   const failedRun = audit.run();
   (await audit.take(1))[0]!.answer();
-  const [web, server, core] = await audit.take(3);
-  web!.answer();
-  server!.fail();
+  const [core, server, web] = await audit.take(3);
   core!.answer();
+  server!.fail();
+  web!.answer();
   await failedRun;
   for (const hash of audit.blobs.list()) new BlobStore(join(audit.root, 'blobs')).remove(hash);
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   cleanups.push(() => warn.mockRestore());
 
-  // A fresh store, as after a restart: nothing is cached.
+  // A fresh store, as after a restart: nothing is cached. The map was saved with its own answer, so it is not redrawn.
   const asked: string[] = [];
   const restarted = new ArchitectureService({
     conn: audit.conn, repoDir: audit.repoDir, blobs: new BlobStore(join(audit.root, 'blobs')),
-    analyzeRunner: async ({ prompt }) => {
-      asked.push(prompt);
-      return { model: null, text: NO_QUALITY };
+    worktrees: testWorktrees(audit.conn, audit.root, audit.repoDir), snapshots: architectSnapshots,
+    analyzeRunner: async (request) => {
+      asked.push(request.pass);
+      return { model: null, text: cleanReply(request) };
     },
   });
   cleanups.push(() => { void restarted.close(); });
   expect((await restarted.analyze(undefined, 'deep')).checking.error).toBeNull();
-  expect(asked).toHaveLength(5);
+  expect(asked).toEqual(['reader', 'reader', 'reader', 'quality', 'quality', 'synthesis']);
 });
 
 /** A Lead chat that asks for background reviews, and the card and reports it is given. */
@@ -1937,18 +2002,19 @@ test('a background review that fails or is cancelled says so in the card and the
 });
 
 test('a Deep audit started from the UI gives the primary Lead chat one card and report, also when Lead joins it', async () => {
-  const { repoDir, recordsDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { repoDir, recordsDir, conn } = fixture;
   const chat = leadChat(conn);
   conn.db.prepare('UPDATE sessions SET is_primary_lead = 1 WHERE id = ?').run(chat.id);
   let release = (): void => undefined;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const { entered, started } = runnerEntry();
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir, onMail: chat.onMail,
-    analyzeRunner: async ({ pass }) => {
+    conn, repoDir, recordsDir, onMail: chat.onMail, ...deepDeps(fixture),
+    analyzeRunner: async (request) => {
       entered();
       await gate;
-      return { model: null, text: pass === 'map' ? JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) : NO_QUALITY };
+      return { model: null, text: cleanReply(request) };
     },
   });
   cleanups.push(() => { void service.close(); });
@@ -1966,11 +2032,12 @@ test('a Deep audit started from the UI gives the primary Lead chat one card and 
 });
 
 test.each(['crash', 'drain'])('a review cut short by an engine %s is settled, reported and woken for once by the next engine', async (stop) => {
-  const { root, repoDir, recordsDir, conn } = makeFixture();
+  const fixture = makeFixture();
+  const { root, repoDir, recordsDir, conn } = fixture;
   const chat = leadChat(conn);
   const { entered, started } = runnerEntry();
   const service = new ArchitectureService({
-    conn, repoDir, recordsDir,
+    conn, repoDir, recordsDir, ...deepDeps(fixture),
     analyzeRunner: ({ signal }) => new Promise((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       entered();
@@ -2032,7 +2099,7 @@ test('a review that waited for another window shows as under way as soon as it t
 });
 
 test('a finding kept as-is stays listed without being repeated, until its code goes', async () => {
-  const { service, prompts, merge } = await reviewedProject(async () => NO_QUALITY);
+  const { service, prompts, merge } = await reviewedProject(async () => NO_QUALITY, () => [], 'resolved');
   await service.setAutoRefresh(false);
   const home = (await service.get()).findings.find((finding) => finding.path === HOME)!;
   await service.keepAsIs({ findingKey: home.key, keptAsIs: true, note: 'On purpose.' });
@@ -2046,4 +2113,169 @@ test('a finding kept as-is stays listed without being repeated, until its code g
 
   await merge({ [HOME]: 'export const home = 1;\n' });
   expect((await service.analyze()).findings).toEqual([]);
+});
+
+/** A fixture whose Deep audit is answered at once, recording what each pass was launched with. */
+function auditedFixture(extra: Partial<ConstructorParameters<typeof ArchitectureService>[0]> = {}) {
+  const fixture = makeFixture();
+  const { repoDir, conn } = fixture;
+  const deps = deepDeps(fixture);
+  const asked: { pass: string; tools: boolean; model: string | undefined; signal: AbortSignal }[] = [];
+  const restart = (overrides: Partial<ConstructorParameters<typeof ArchitectureService>[0]> = {}) => {
+    const service = new ArchitectureService({
+      conn, repoDir, ...deps,
+      analyzeRunner: async (request) => {
+        asked.push({ pass: request.pass, tools: request.tools !== false, model: request.route?.model, signal: request.signal });
+        return { model: null, text: cleanReply(request) };
+      },
+      ...extra, ...overrides,
+    });
+    cleanups.push(() => { void service.close(); });
+    return service;
+  };
+  return { ...fixture, ...deps, asked, restart, service: restart() };
+}
+
+/** Commits enough small files that a Deep audit needs more than `groups` groups of at most 40 files. */
+function addGroups(repoDir: string, groups: number): void {
+  writeFiles(repoDir, Object.fromEntries(Array.from({ length: groups * 40 }, (_, i) => [`packages/bulk/src/f${i}.ts`, `export const v${i} = ${i};\n`])));
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'bulk');
+}
+
+test('a Deep plan counts the files and names both models without asking any model, then reads as current once audited', async () => {
+  const readerModel = { runner: 'codex', model: 'small-reader' } as const;
+  const snapshots = () => ({
+    config: { settings: { leadDefault: { runner: 'claude', model: 'opus' }, architectureReaderModel: readerModel } }, workflows: null, quota: null,
+  } as const);
+  const { service, conn, repoDir, asked } = auditedFixture({ snapshots });
+  knownWindow(conn, readerModel.runner, readerModel.model);
+  const sourceBytes = [HOME, LOGIN].reduce((sum, path) => sum + statSync(join(repoDir, path)).size, 0);
+
+  const plan = await service.planDeep();
+  expect(plan).toMatchObject({
+    state: 'ready', files: 2, sourceBytes, chunks: 2, savedChunks: 0, readerStarts: 2, architectStarts: 3,
+    architect: { runner: 'claude', model: 'opus' }, reader: readerModel, maxChunks: 32, automaticMaxChunks: 8,
+  });
+  expect(plan.planId).toEqual(expect.any(String));
+  expect(asked).toEqual([]);
+
+  const stale = await service.analyze(undefined, 'deep', { planId: 'an-older-plan' });
+  expect(stale.checking.error).toContain('The plan has changed');
+  expect(asked).toEqual([]);
+
+  const done = await service.analyze(undefined, 'deep', { planId: plan.planId! });
+  expect(done.checking.error).toBeNull();
+  // Readers run on their own model with no tools; the Architect's passes run on its model, and synthesis gets no tools.
+  expect(asked.map(({ pass, model, tools }) => [pass, model, tools])).toEqual([
+    ['map', 'opus', true], ['reader', 'small-reader', false], ['reader', 'small-reader', false],
+    ['quality', 'opus', true], ['synthesis', 'opus', false],
+  ]);
+  expect(await service.planDeep()).toMatchObject({ state: 'current', planId: null, chunks: 2, savedChunks: 2 });
+  await service.analyze(undefined, 'deep');
+  expect(asked).toHaveLength(5);
+  expect(await service.planDeep(undefined, { readerModel: { runner: 'claude', model: 'opus' } })).toMatchObject({ state: 'ready' });
+});
+
+test('a Deep audit of more than 8 groups waits for its plan to be confirmed, and one of more than 32 never starts', async () => {
+  const { service, repoDir, asked } = auditedFixture();
+  addGroups(repoDir, 9);
+  const plan = await service.planDeep();
+  expect(plan.state).toBe('confirm');
+  expect(plan.chunks).toBeGreaterThan(8);
+  expect((await service.analyze(undefined, 'deep')).checking.error).toContain('Confirm the plan');
+  expect(asked).toEqual([]);
+  expect((await service.analyze(undefined, 'deep', { planId: plan.planId! })).checking.error).toBeNull();
+  expect(asked.filter(({ pass }) => pass === 'reader')).toHaveLength(plan.chunks);
+
+  asked.length = 0;
+  addGroups(repoDir, 34);
+  const huge = await service.planDeep();
+  expect(huge).toMatchObject({ state: 'blocked', planId: null, reason: expect.any(String) });
+  expect((await service.analyze(undefined, 'deep', { planId: plan.planId! })).checking.error).toBe(huge.reason);
+  expect(asked).toEqual([]);
+});
+
+test('an automatic audit of more than 8 groups is skipped with its reason, while flagged items are still re-checked', async () => {
+  const audit = JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] });
+  const { service, prompts, merge } = await reviewedProject(async () => audit);
+  await service.analyze(undefined, 'deep');
+  const audited = prompts.length;
+  // Added inside a known part, so the system map stays as drawn.
+  const bulk = Object.fromEntries(Array.from({ length: 360 }, (_, i) => [`packages/web/src/bulk/f${i}.ts`, `export const v${i} = ${i};\n`]));
+  await merge({ ...bulk, [HOME]: 'export const home = () => "ok";\n// touched\n' });
+  await vi.waitFor(async () => expect((await service.get()).deepPlan).toBeDefined());
+  await vi.waitFor(async () => expect(prompts.length).toBeGreaterThan(audited));
+  const view = await service.get();
+  expect(view.deepPlan).toMatchObject({ state: 'confirm', reason: expect.stringContaining('at most 8 groups') });
+  expect(view.lastAutoRefreshAt).toBeNull();
+  // The only new question is the Fast re-check of the flagged file.
+  expect(prompts.slice(audited)).toEqual([expect.stringContaining('This is an incremental review')]);
+});
+
+test('only a Reader and synthesis are refused every tool by a real runner', async () => {
+  const answers: [string, unknown][] = [];
+  const { root, repoDir, conn } = makeFixture();
+  const deps = deepDeps({ root, repoDir, conn });
+  const service = new ArchitectureService({
+    conn, repoDir, ...deps,
+    spawn: () => {
+      const runner = mockRunner(7005, {
+        notification: () => undefined,
+        request: async (method, params) => {
+          if (method === 'session/new') return { sessionId: 'review', configOptions: [{ id: 'model', category: 'model' }] };
+          if (method !== 'session/prompt') return {};
+          const prompt = (params as { prompt: { text: string }[] }).prompt.map(({ text }) => text).join('');
+          const pass = /^receipt: /m.test(prompt) ? 'reader' : prompt.includes('keepFindings') ? 'synthesis'
+            : prompt.includes('Structure & design pass') ? 'quality' : 'map';
+          answers.push([pass, await runner.peer.request('session/request_permission', {
+            sessionId: 'review', toolCall: { toolCallId: 'read', kind: 'read' }, options: [{ optionId: 'once', kind: 'allow_once' }],
+          })]);
+          runner.peer.notify('session/update', { sessionId: 'review', update: {
+            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: cleanReply({ pass, prompt }) },
+          } });
+          return CAPTURED.claude.promptResult;
+        },
+      });
+      return runner.child;
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  expect((await service.analyze(undefined, 'deep')).checking.error).toBeNull();
+  const allowed = { outcome: { outcome: 'selected', optionId: 'once' } };
+  const denied = { outcome: { outcome: 'cancelled' } };
+  expect(answers).toEqual([['map', allowed], ['reader', denied], ['reader', denied], ['quality', allowed], ['synthesis', denied]]);
+});
+
+test('a lost lease stops the reviewer that held it and nothing is published', async () => {
+  const lost = new AbortController();
+  const { service } = auditedFixture({
+    strictLease: (work) => work({ leaseId: null, budget: undefined, waitMs: 0, lost: lost.signal }),
+    analyzeRunner: async ({ pass, signal }) => {
+      if (pass === 'map') return { model: null, text: DRAWN_MAP };
+      lost.abort(new Error('Lost agent lease (renewal timed out)'));
+      signal.throwIfAborted();
+      return { model: null, text: NO_QUALITY };
+    },
+  });
+  await expect(service.analyze(undefined, 'deep')).rejects.toThrow('Lost agent lease');
+  expect(await service.get()).toMatchObject({ reviewCommitId: null, checking: { active: false } });
+});
+
+test('a failed final save keeps every answer, so the next engine publishes without asking any model again', async () => {
+  const { service, conn, asked, restart } = auditedFixture();
+  const fail = `CREATE TRIGGER disk_full BEFORE UPDATE ON architecture_snapshots
+    WHEN (SELECT count(*) FROM architecture_audit_slots) >= 6 BEGIN SELECT RAISE(ABORT, 'disk full'); END`;
+  conn.db.exec(fail);
+  await expect(service.analyze(undefined, 'deep')).rejects.toThrow('disk full');
+  expect((await service.get()).reviewCommitId).toBeNull();
+  expect(asked).toHaveLength(5);
+
+  conn.db.exec('DROP TRIGGER disk_full');
+  asked.length = 0;
+  const published = await restart().analyze(undefined, 'deep');
+  expect(published.checking.error).toBeNull();
+  expect(published.review?.deepAudit).toMatchObject({ state: 'complete', covered: 2 });
+  expect(asked).toEqual([]);
+  expect((conn.db.prepare('SELECT count(*) AS n FROM architecture_audit_slots').get() as { n: number }).n).toBe(0);
 });

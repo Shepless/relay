@@ -1,11 +1,10 @@
-// The Deep audit's plan and merge: one bounded quality pass per major part, one across the seams between them, one on
-// structure alone, then one reply for the quote verifier.
+// The Deep audit's two Architect checks (across the seams between parts, and on structure alone), the order its phases
+// run in, and the merge of verified replies into one.
 import { findingAreaOf } from '@relay-v3/contract';
 import { isAccountError } from '../acp/session';
 import { LeaseError } from '../pipeline/containment';
-import { MIN_SEAM_PARTS, type PassKind } from './audit-plan';
+import type { PassKind } from './audit-plan';
 import type { ArchitectureCandidate } from './candidates';
-import { isReviewVersionStale, type KeptResults } from './freshness';
 import { isTestPath } from './polyglot';
 import {
   MAX_APPROACHES, MAX_DEEP_APPROACHES, MAX_FINDINGS, QUALITY_BUDGETS, splitAccepted, STRUCTURAL_CANDIDATES,
@@ -14,8 +13,6 @@ import {
 import { findingFiles, patternFiles, type ArchitecturePattern, type ArchitectureReviewData, type ArchitectureSemanticFinding } from './review';
 import type { StoredSnapshot } from './store';
 
-/** Parts audited on their own; all smaller ones share one last pass, so the number of passes stays bounded. */
-const MAX_SOLO_PARTS = 7;
 const SEAMS_LABEL = 'Cross-part seams & shared contracts';
 const MAX_SEAM_LINKS = 30;
 const MAX_SEAM_PARTS = 40;
@@ -27,7 +24,7 @@ const STRUCTURE_LABEL = 'Structure & design';
 /** As many files as a focused prompt lists: the nominated ones, filled up with the largest. */
 const MAX_STRUCTURE_FILES = 40;
 
-export interface QualityPass {
+interface QualityPass {
   readonly focus: ReviewFocus | undefined;
   readonly candidates: readonly ArchitectureCandidate[];
   readonly priorReview: ArchitectureReviewData | null;
@@ -36,46 +33,9 @@ export interface QualityPass {
   readonly seams?: boolean;
 }
 
-type File = StoredSnapshot['files'][number];
-const linesOf = (files: readonly File[]): number => files.reduce((sum, file) => sum + file.lines, 0);
-
 /** Takes the first of each list, then the second of each, so a ceiling never cuts off whole parts. */
 export const interleave = <T>(lists: readonly (readonly T[])[]): T[] =>
   Array.from({ length: Math.max(0, ...lists.map((list) => list.length)) }, (_, at) => lists.flatMap((list) => list.slice(at, at + 1))).flat();
-
-/** Files a pass should open first: changed since the last review, nominated by the scan, or flagged and not kept as-is. */
-const priorityPaths = (
-  candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null, changedPaths: readonly string[],
-  suppressions: Suppressions,
-): Set<string> => new Set([
-  ...changedPaths,
-  ...candidates.flatMap((candidate) => [candidate.path, ...candidate.linkedFiles]),
-  ...splitAccepted(review?.semanticFindings ?? [], suppressions).active.flatMap(findingFiles),
-  ...(review?.patterns ?? []).filter((pattern) => pattern.status !== 'good').flatMap(patternFiles),
-]);
-
-/** Priority files, then unread and longest-unread ones, so successive audits work through the whole part. */
-function readingOrder(
-  files: readonly File[], priority: ReadonlySet<string>, auditedFiles: Readonly<Record<string, number>> = {},
-): string[] {
-  const rank = ({ path }: File): number => (priority.has(path) ? -1 : auditedFiles[path] ?? 0);
-  return [...files].sort((a, b) => rank(a) - rank(b) || b.lines - a.lines).map((file) => file.path);
-}
-
-function focuses(stored: StoredSnapshot, priority: ReadonlySet<string>, review: ArchitectureReviewData | null): ReviewFocus[] {
-  const groups = stored.parts
-    .map((part) => ({ label: `${part.name} (${part.path})`, files: stored.files.filter((file) => file.partId === part.id) }))
-    .filter((group) => group.files.length > 0)
-    .sort((a, b) => linesOf(b.files) - linesOf(a.files));
-  const rest = groups.slice(MAX_SOLO_PARTS);
-  const shown = rest.length > 0
-    ? [...groups.slice(0, MAX_SOLO_PARTS), { label: 'the remaining smaller parts', files: rest.flatMap((group) => group.files) }]
-    : groups;
-  return shown.map(({ label, files }) => ({ label, files: readingOrder(files, priority, review?.auditedFiles) }));
-}
-
-const drawsOn = (pattern: ArchitecturePattern, files: ReadonlySet<string>): boolean =>
-  [...pattern.files, ...pattern.driftingFiles].some((path) => files.has(path));
 
 /** No more findings than a pass can answer for, followed by the accepted ones it is only told about. */
 function promptFindings(
@@ -85,36 +45,15 @@ function promptFindings(
   return [...active.slice(0, slots), ...accepted];
 }
 
-/** The earlier results in `files` that one pass is shown. */
-const askedOf = (review: ArchitectureReviewData, files: ReadonlySet<string>, suppressions: Suppressions): ArchitectureReviewData => ({
-  ...review,
-  semanticFindings: promptFindings((review.semanticFindings ?? []).filter((finding) => files.has(finding.path)), suppressions),
-  patterns: (review.patterns ?? []).filter((pattern) => drawsOn(pattern, files)).slice(0, MAX_APPROACHES),
-});
-
-/** Each part pass sees only its own candidates, earlier results and changes; a project with no parts gets one. Every
- *  audit ends on the Structure pass. */
-export function planDeepPasses(
+/** The connections and design checks, each shown the candidates, earlier results and changes it judges. */
+export function architectPasses(
   stored: StoredSnapshot, candidates: readonly ArchitectureCandidate[], review: ArchitectureReviewData | null,
-  changedPaths: readonly string[], suppressions: Suppressions = new Map(),
-): QualityPass[] {
-  const planned = focuses(stored, priorityPaths(candidates, review, changedPaths, suppressions), review);
-  const structure = structurePass(stored, candidates, review, changedPaths, suppressions);
-  if (planned.length === 0) {
-    const all = new Set(stored.files.map((file) => file.path));
-    return [{ focus: undefined, candidates, priorReview: review && askedOf(review, all, suppressions), changedPaths }, structure];
-  }
-  const passes: QualityPass[] = planned.map((focus) => {
-    const own = new Set(focus.files);
-    return {
-      focus,
-      candidates: candidates.filter((candidate) => own.has(candidate.path)),
-      changedPaths: changedPaths.filter((path) => own.has(path)),
-      priorReview: review && askedOf(review, own, suppressions),
-    };
-  });
-  const seams = stored.parts.length >= MIN_SEAM_PARTS ? [seamsPass(stored, candidates, review, changedPaths, suppressions)] : [];
-  return [...passes, ...seams, structure];
+  changedPaths: readonly string[], suppressions: Suppressions,
+): { readonly seams: QualityPass; readonly structure: QualityPass } {
+  return {
+    seams: seamsPass(stored, candidates, review, changedPaths, suppressions),
+    structure: structurePass(stored, candidates, review, changedPaths, suppressions),
+  };
 }
 
 /** The parts the listed links name, then the largest; a big monorepo's others are only counted. */
@@ -210,43 +149,6 @@ export function withPartResults(pass: QualityPass, results: readonly Results[]):
   return { ...pass, focus: { ...pass.focus, brief } };
 }
 
-/** The passes of a partly failed audit still to run. All of them when nothing was saved for this commit by this reviewer. */
-export function resumablePasses(passes: readonly QualityPass[], review: ArchitectureReviewData | null, commitSha: string | null) {
-  const saved = review?.qualityPending && !isReviewVersionStale(review) ? review.completedPasses : undefined;
-  const answered = new Set(saved && saved.commitSha === commitSha ? saved.labels : []);
-  const isDone = ({ focus }: QualityPass): boolean => focus !== undefined && answered.has(focus.label);
-  const pending = passes.filter((pass) => !isDone(pass));
-  return pending.length === 0 ? { pending: passes, done: [] } : { pending, done: passes.filter(isDone) };
-}
-
-/** Earlier results no finished pass was asked about, or that a failed pass still owes a verdict on. Those whose files are
- *  gone from the project are left out. */
-export function unjudgedResults(
-  stored: StoredSnapshot, review: ArchitectureReviewData | null, passes: readonly QualityPass[], failed: readonly QualityPass[],
-): KeptResults {
-  const askedIn = (some: readonly QualityPass[]): Set<unknown> =>
-    new Set(some.flatMap(({ priorReview }) => [...(priorReview?.semanticFindings ?? []), ...(priorReview?.patterns ?? [])]));
-  const asked = askedIn(passes);
-  const owed = askedIn(failed);
-  const unjudged = (item: unknown): boolean => !asked.has(item) || owed.has(item);
-  const scanned = new Set(stored.files.map((file) => file.path));
-  return {
-    keptFindings: (review?.semanticFindings ?? []).filter((finding) => scanned.has(finding.path) && unjudged(finding)),
-    keptPatterns: (review?.patterns ?? []).filter((pattern) => drawsOn(pattern, scanned) && unjudged(pattern)),
-  };
-}
-
-/** The keys of carried-over findings that still need a verdict. In a resumed audit only those owed before can be: the rest
- *  are what its finished passes reported. */
-export function owedKeys(
-  review: ArchitectureReviewData | null, done: readonly QualityPass[], { keptFindings }: KeptResults,
-  reported: readonly ArchitectureSemanticFinding[],
-): string[] {
-  const before = done.length > 0 ? new Set(review?.completedPasses?.owed) : null;
-  const answered = new Set(reported.map(({ key }) => key));
-  return keptFindings.map(({ key }) => key).filter((key) => !answered.has(key) && (before?.has(key) ?? true));
-}
-
 const union = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])];
 
 /** The same approach seen in two parts is one: its files add up, and the less favourable verdict wins. */
@@ -256,31 +158,6 @@ export function joinPatterns(first: ArchitecturePattern, next: ArchitecturePatte
   return {
     ...first, status: worse.status, ...(worse.driftNote ? { driftNote: worse.driftNote } : {}),
     files: union(first.files, next.files), driftingFiles, driftCount: driftingFiles.length,
-  };
-}
-
-/** What a finished part pass saved is that pass's answer, so a resumed audit keeps it even when the seams pass was asked about
- *  it too and did not repeat it. A finding it only carried over is no answer, so a later pass may still clear it. Approaches found again are joined as in a full run, and come first, so the ceiling never
- *  cuts off a saved answer. */
-export function joinSavedResults<Q extends { readonly patterns: readonly ArchitecturePattern[] }>(
-  review: ArchitectureReviewData | null, done: readonly QualityPass[], kept: KeptResults, quality: Q,
-): { kept: KeptResults; quality: Q } {
-  const doneFiles = new Set(done.flatMap(({ focus, seams }) => (seams ? [] : focus?.files ?? [])));
-  const owed = new Set(review?.completedPasses?.owed);
-  const savedFindings = (review?.semanticFindings ?? []).filter((finding) => doneFiles.has(finding.path) && !owed.has(finding.key));
-  const saved = (review?.patterns ?? []).filter((pattern) => drawsOn(pattern, doneFiles));
-  const savedIds = new Set(saved.map((pattern) => pattern.id));
-  const found = new Map(quality.patterns.map((pattern) => [pattern.id, pattern]));
-  const joined = saved.flatMap((pattern) => {
-    const next = found.get(pattern.id);
-    return next ? [joinPatterns(pattern, next)] : [];
-  });
-  return {
-    kept: {
-      keptFindings: [...new Set([...savedFindings, ...kept.keptFindings])],
-      keptPatterns: [...saved.filter(({ id }) => !found.has(id)), ...kept.keptPatterns.filter(({ id }) => !savedIds.has(id))],
-    },
-    quality: { ...quality, patterns: [...joined, ...quality.patterns.filter(({ id }) => !savedIds.has(id))] },
   };
 }
 
@@ -381,45 +258,4 @@ export async function scheduleAudit<A>({ kinds, slots, limit, signal, ask }: Aud
     if (failures.size > 0) break;
   }
   return failures;
-}
-
-const kindOf = ({ seams, focus }: QualityPass): PassKind => {
-  if (seams) return 'seams';
-  return focus?.mode === 'structure_only' ? 'structure' : 'reader';
-};
-
-interface AuditPhases<A extends { readonly reply: QualityReviewReply }> {
-  readonly passes: readonly QualityPass[];
-  /** By place in the plan: saved answers on the way in, joined by each new one as it arrives. */
-  readonly answers: Map<number, A>;
-  /** Passes an earlier run answered without saving the reply. */
-  readonly skip: ReadonlySet<number>;
-  /** How many reviewers the project lets run at once. */
-  readonly limit: number;
-  readonly signal: AbortSignal;
-  /** What earlier runs saved, for the seams pass to connect. */
-  readonly earlier: readonly Results[];
-  readonly ask: (pass: QualityPass, index: number) => Promise<A>;
-}
-
-/** {@link scheduleAudit} over quality passes: the part passes, then the connections and design checks. */
-export function runAuditPhases<A extends { readonly reply: QualityReviewReply }>(
-  { passes, answers, skip, limit, signal, earlier, ask }: AuditPhases<A>,
-): Promise<Map<number, unknown>> {
-  const kinds = passes.map(kindOf);
-  const partReplies = (): QualityReviewReply[] => kinds.flatMap((kind, index) => {
-    const answer = kind === 'reader' ? answers.get(index) : undefined;
-    return answer ? [answer.reply] : [];
-  });
-  return scheduleAudit<A>({
-    kinds, limit, signal,
-    slots: {
-      answer: (index) => answers.get(index) ?? (skip.has(index) ? true : undefined),
-      save: (index, answer) => { answers.set(index, answer); },
-    },
-    ask: (index) => {
-      const pass = passes[index]!;
-      return ask(pass.seams ? withPartResults(pass, [...earlier, ...partReplies()]) : pass, index);
-    },
-  });
 }

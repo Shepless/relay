@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { OWNER_VOICE_RULE } from '@relay-v3/contract';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { buildRepoInventory, computePatternSummary, PLAIN_ENGLISH_FIELDS, resolveBlueprintView } from './blueprint';
-import { joinSavedResults, mergeDeepReplies, owedKeys, planDeepPasses, unjudgedResults, withPartResults } from './deep-review';
+import { architectPasses, mergeDeepReplies, withPartResults } from './deep-review';
 import { mergeScopedQuality, scopeReview } from './freshness';
 import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, QUALITY_BUDGETS, trimToVerified } from './quality-review';
 
@@ -170,16 +170,6 @@ test('the prompt keeps "trouble" for high-impact defects', () => {
   expect(prompt).toContain('speculative multi-tab collisions and unlikely edge cases without realistic production impact are "watch"');
 });
 
-test('a deep audit plans a bounded set of part passes, biggest first', () => {
-  const parts = Array.from({ length: 10 }, (_, i) => ({ id: `p${i}`, name: `Part ${i}`, path: `p${i}` }));
-  const files = parts.map((part, i) => ({ partId: part.id, path: `${part.id}/a.ts`, lines: i + 1 }));
-  const passes = planDeepPasses({ parts, files } as never, [], null, ['p0/a.ts']);
-  expect(passes.map((pass) => pass.focus?.label)).toEqual([
-    ...[9, 8, 7, 6, 5, 4, 3].map((i) => `Part ${i} (p${i})`), 'the remaining smaller parts', 'Cross-part seams & shared contracts', 'Structure & design',
-  ]);
-  expect(passes.at(-3)).toMatchObject({ changedPaths: ['p0/a.ts'], focus: { files: ['p0/a.ts', 'p2/a.ts', 'p1/a.ts'] } });
-});
-
 test('deep replies merge into one: repeats join, and the ceiling is higher than one pass', async () => {
   const lines = Array.from({ length: 30 }, (_, i) => `const value${i} = compute(${i});`);
   writeFileSync(join(repoDir, 'src/guards.ts'), lines.join('\n'));
@@ -196,7 +186,7 @@ test('deep replies merge into one: repeats join, and the ceiling is higher than 
   expect(new Set(semanticFindings.map((finding) => finding.quote)).size).toBe(24);
 });
 
-test('results beyond what one pass can be asked about are kept, not dropped, by a Fast update and by an audit', () => {
+test('results beyond what one pass can be asked about are kept, not dropped, by a Fast update', () => {
   const paths = Array.from({ length: 20 }, (_, i) => `p/f${i}.ts`);
   const semanticFindings = paths.map((path, i) => ({
     key: `k${i}`, kind: 'fragile' as const, label: 'Fragile', severity: 'watch' as const, subject: path, path, why: 'why', linkedFiles: [], status: 'open' as const,
@@ -205,26 +195,20 @@ test('results beyond what one pass can be asked about are kept, not dropped, by 
     { id: `a${i}`, category: 'Adapter', title: `A${i}`, rule: '', files: [path], status: 'good' as const, driftCount: 0, driftingFiles: [] }
   ));
   const prior = { reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, semanticFindings, patterns };
-  const stored = { parts: [{ id: 'p', name: 'P', path: 'p' }], files: paths.map((path) => ({ partId: 'p', path, lines: 1 })) } as never;
 
   const scope = scopeReview(prior, [], paths.slice(0, 12));
-  const passes = planDeepPasses(stored, [], prior, paths);
-  // A scoped update is asked about all 12 it touched; an audit pass about one pass's worth.
-  for (const [asked, kept, scoped, keptFindings, keptPatterns] of [
-    [scope.promptReview, scope, true, 8, 4], [passes[0]!.priorReview!, unjudgedResults(stored, prior, passes, []), false, 12, 6],
-  ] as const) {
-    const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], priorReview: asked, scoped });
-    for (const { key } of asked.semanticFindings!) expect(prompt).toContain(`id="${key}"`);
-    for (const { id } of asked.patterns!) expect(prompt).toContain(`id="${id}"`);
-    // The AI confirms everything it was shown, so nothing may go missing.
-    const all = mergeScopedQuality(kept, { semanticFindings: asked.semanticFindings!, patterns: asked.patterns! });
-    expect(all.semanticFindings).toHaveLength(20);
-    expect(all.patterns).toHaveLength(16);
-    // It repeats nothing, so only what it was shown goes.
-    const rest = mergeScopedQuality(kept, { semanticFindings: [], patterns: [] });
-    expect(rest.semanticFindings).toHaveLength(keptFindings);
-    expect(rest.patterns).toHaveLength(keptPatterns);
-  }
+  const asked = scope.promptReview;
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], priorReview: asked, scoped: true });
+  for (const { key } of asked.semanticFindings!) expect(prompt).toContain(`id="${key}"`);
+  for (const { id } of asked.patterns!) expect(prompt).toContain(`id="${id}"`);
+  // The AI confirms everything it was shown, so nothing may go missing.
+  const all = mergeScopedQuality(scope, { semanticFindings: asked.semanticFindings!, patterns: asked.patterns! });
+  expect(all.semanticFindings).toHaveLength(20);
+  expect(all.patterns).toHaveLength(16);
+  // It repeats nothing, so only what it was shown goes.
+  const rest = mergeScopedQuality(scope, { semanticFindings: [], patterns: [] });
+  expect(rest.semanticFindings).toHaveLength(8);
+  expect(rest.patterns).toHaveLength(4);
 });
 
 test('one scoped re-check can be asked about, and can confirm, more flagged items than a full Fast review reports', () => {
@@ -241,21 +225,6 @@ test('one scoped re-check can be asked about, and can confirm, more flagged item
   expect(mergeScopedQuality(scope, { semanticFindings: [], patterns: [] }).semanticFindings).toEqual([]);
 });
 
-test('an audit reads changed, nominated and flagged files first, then unread and longest-unread ones', () => {
-  const stored = {
-    parts: [{ id: 'p', name: 'P', path: 'p' }],
-    files: ['recent', 'old', 'unread', 'changed', 'nominated', 'flagged'].map((name) => ({ partId: 'p', path: `p/${name}.ts`, lines: 1 })),
-  } as never;
-  const review = {
-    reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {},
-    auditedFiles: { 'p/recent.ts': 20, 'p/old.ts': 10, 'p/changed.ts': 20, 'p/nominated.ts': 20, 'p/flagged.ts': 20 },
-    patterns: [{ id: 'a', category: 'Adapter', title: 'A', rule: '', files: ['p/flagged.ts'], status: 'mixed' as const, driftCount: 0, driftingFiles: [] }],
-  };
-  const candidate = { kind: 'spot_check' as const, path: 'p/nominated.ts', partId: 'p', detail: '', linkedFiles: [] };
-  const [pass] = planDeepPasses(stored, [candidate], review, ['p/changed.ts']);
-  expect(pass!.focus!.files.slice(3)).toEqual(['p/unread.ts', 'p/old.ts', 'p/recent.ts']);
-});
-
 test('the seams pass is told how parts connect and what the part passes found', () => {
   const parts = ['a', 'b', 'c'].map((id) => ({ id, name: id.toUpperCase(), path: id }));
   const files = parts.map((part) => ({ partId: part.id, path: `${part.id}/x.ts`, lines: 1 }));
@@ -264,8 +233,7 @@ test('the seams pass is told how parts connect and what the part passes found', 
     coChangeGroups: [{ files: ['b/x.ts', 'c/x.ts'] }, { files: ['a/x.ts'] }],
   } as never;
   const nominated = (linked: string[]) => ({ kind: 'duplicate_logic' as const, path: 'a/x.ts', partId: 'a', detail: 'copy', linkedFiles: linked });
-  const passes = planDeepPasses(stored, [nominated(['c/x.ts']), nominated([])], null, []);
-  const seams = passes.at(-2)!;
+  const { seams } = architectPasses(stored, [nominated(['c/x.ts']), nominated([])], null, [], new Map());
   expect(seams.candidates).toEqual([nominated(['c/x.ts'])]);
   const told = withPartResults(seams, [{ findings: [{ kind: 'fragile', path: 'a/x.ts', why: 'Breaks.' }], approaches: [] }]);
   const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: told.candidates, changedPaths: [], focus: told.focus! });
@@ -283,7 +251,8 @@ test('the seams pass is told how parts connect and what the part passes found', 
 test('the seams pass names a bounded number of parts, those its links mention first', () => {
   const parts = Array.from({ length: 100 }, (_, i) => ({ id: `p${i}`, name: `Part ${i}`, path: `p${i}` }));
   const files = parts.map((part, i) => ({ partId: part.id, path: `${part.id}/a.ts`, lines: 100 - i }));
-  const seams = planDeepPasses({ parts, files, links: [{ from: 'p99', to: 'p0', count: 1, busy: false }] } as never, [], null, []).at(-2)!;
+  const stored = { parts, files, links: [{ from: 'p99', to: 'p0', count: 1, busy: false }] } as never;
+  const { seams } = architectPasses(stored, [], null, [], new Map());
   const line = seams.focus!.brief!.find((text) => text.startsWith('Parts: '))!;
   expect(line).toMatch(/^Parts: Part 0 \(p0\); Part 99 \(p99\); Part 1 \(p1\); .*; and 60 more$/);
 });
@@ -295,13 +264,6 @@ const storedFinding = (i: number) => ({
 const reviewOf = (count: number) => ({
   reviewCommitId: 'abc1234', reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {},
   semanticFindings: Array.from({ length: count }, (_, i) => storedFinding(i)),
-});
-
-test('a finding kept as-is no longer pins its file to the top of an audit', () => {
-  const stored = { parts: [{ id: 'p', name: 'P', path: 'p' }], files: ['f0', 'f1'].map((name) => ({ partId: 'p', path: `p/${name}.ts`, lines: 1 })) } as never;
-  const prior = { ...reviewOf(1), auditedFiles: { 'p/f0.ts': 20 } };
-  expect(planDeepPasses(stored, [], prior, [])[0]!.focus!.files).toEqual(['p/f0.ts', 'p/f1.ts']);
-  expect(planDeepPasses(stored, [], prior, [], accepted)[0]!.focus!.files).toEqual(['p/f1.ts', 'p/f0.ts']);
 });
 
 test('accepted findings are listed apart with the owner\'s note and take no finding slot', () => {
@@ -417,27 +379,6 @@ test('"Keep as-is" on a structure finding follows its own places, not another fi
   expect((await keys([withC, swapped], older)).map(({ key }) => key)).toEqual([other!.key, 'quality:older']);
 });
 
-test('a resumed audit clears a carried-over finding its last pass drops, and keeps what finished passes reported', () => {
-  const stored = { parts: [{ id: 'p', name: 'P', path: 'p' }], files: [{ partId: 'p', path: 'p/a.ts', lines: 9 }] } as never;
-  const design = (key: string) => ({ ...storedFinding(0), key, path: 'p/a.ts', kind: 'built_twice' as const, area: 'structure' as const });
-  const [old, fresh] = [design('old'), design('fresh')];
-  const first = { ...reviewOf(0), semanticFindings: [old] };
-  const [part, structure] = planDeepPasses(stored, [], first, []);
-  const owed = owedKeys(first, [], unjudgedResults(stored, first, [part!, structure!], [structure!]), [fresh]);
-  expect(owed).toEqual(['old']);
-
-  const saved = { ...first, semanticFindings: [fresh, old], completedPasses: { commitSha: 'a', labels: [part!.focus!.label], owed } };
-  const [done, retried] = planDeepPasses(stored, [], saved, []);
-  const resume = (failed: NonNullable<typeof retried>[]) => {
-    const unjudged = unjudgedResults(stored, saved, [retried!], failed);
-    return {
-      kept: joinSavedResults(saved, [done!], unjudged, { patterns: [] }).kept.keptFindings, owed: owedKeys(saved, [done!], unjudged, []),
-    };
-  };
-  expect(resume([])).toEqual({ kept: [fresh], owed: [] });
-  expect(resume([retried!])).toEqual({ kept: [fresh, old], owed: ['old'] });
-});
-
 test('every audit ends on a structure pass fed by the structural clues and the largest product files', () => {
   const file = (path: string, lines: number) => ({ partId: 'p', path, lines });
   const stored = {
@@ -448,9 +389,7 @@ test('every audit ends on a structure pass fed by the structural clues and the l
     .map((kind) => ({ kind, path: 'p/clue.ts', partId: 'p', detail: kind, linkedFiles: ['p/other.ts'] }));
   const design = { ...storedFinding(0), key: 'design', kind: 'built_twice' as const, area: 'structure' as const };
   const prior = { ...reviewOf(1), semanticFindings: [storedFinding(1), design] };
-  const passes = planDeepPasses(stored, clues, prior, []);
-  expect(passes).toHaveLength(2);
-  const pass = passes.at(-1)!;
+  const { structure: pass } = architectPasses(stored, clues, prior, [], new Map());
   expect(pass.focus).toMatchObject({ mode: 'structure_only', label: 'Structure & design', files: ['p/clue.ts', 'p/other.ts', 'p/big.ts', 'p/small.ts'] });
   expect(pass.candidates.map((candidate) => candidate.kind)).toEqual(['large_mixed_file', 'repeated_decision', 'boundary_reach']);
   expect(pass.priorReview!.semanticFindings).toEqual([design]);
