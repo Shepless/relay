@@ -419,6 +419,7 @@ test('the plan reads outcome, then acceptance checks, then implementation steps;
   await screen.show(detail());
   tab('Plan');
   const text = document.querySelector('[role="dialog"]')!.textContent!;
+  expect(text).toContain('Owners see it.');
   expect(text.indexOf('Owners see it.')).toBeLessThan(text.indexOf('Acceptance checks'));
   expect(text.indexOf('Acceptance checks')).toBeLessThan(text.indexOf('Implementation steps'));
   expect(text).toContain('Implementation steps');

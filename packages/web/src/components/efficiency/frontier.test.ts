@@ -112,7 +112,7 @@ test('advisor ranks window savings, then time, without treating prices, active t
   expect(groupAndRankSuggestions(suggestions).items.map((item) => [item.suggestion.kind, item.impactLabel, item.impactSub])).toEqual([
     ['over_provisioned', '$3.00', 'est. saving'],
     ['check_slow', '1.1h', 'total runtime'],
-    ['check_contention', '7m 30s', 'est. lease wait'],
+    ['check_contention', '7m 30s', 'est. slot wait'],
     ['bottleneck', '30s', 'waiting & held'],
     ['false_economy', null, null],
   ]);

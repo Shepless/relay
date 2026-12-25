@@ -105,7 +105,7 @@ function formatImpact({ kind, savingUsd, impactMs }: Suggestion) {
   if (!impactMs) return { impactLabel: null, impactSub: null };
   const impactLabel = compactHours(impactMs);
   switch (kind) {
-    case 'check_contention': return { impactLabel, impactSub: 'est. lease wait' };
+    case 'check_contention': return { impactLabel, impactSub: 'est. slot wait' };
     case 'bottleneck': return { impactLabel, impactSub: 'waiting & held' };
     case 'merge_retest_overhead': return { impactLabel, impactSub: 'retest time' };
     default: return { impactLabel, impactSub: 'total runtime' };

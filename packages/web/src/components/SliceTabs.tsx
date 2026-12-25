@@ -1,4 +1,4 @@
-import { readPlan, validatePlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useMemo, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
@@ -114,7 +114,7 @@ export function PlanSections({ plan, read, met, done, children }: {
       </Section>}
       <Tasks done={done} tasks={read.tasks} />
       {children}
-      <PlanNotes plan={plan} read={read} />
+      <FullPlan plan={plan} outcome={read.outcome} />
     </div>
   );
 }
@@ -261,15 +261,10 @@ function Disclosure({ summary, children }: { readonly summary: string; readonly 
 
 const noCards = () => null;
 
-/**
- * The plan's other sections, folded. A plan that is not in the canonical shape may hold checks or steps the parser
- * could not read, so the whole of it is offered instead.
- */
-function PlanNotes({ plan, read }: { readonly plan: string; readonly read: Plan }) {
-  const whole = !validatePlan(plan).ok && plan.trim() !== read.outcome;
-  const text = whole ? plan : read.extraSections.map(({ heading, body }) => `## ${heading}\n\n${body}`).join('\n\n');
-  if (text.trim() === '') return null;
-  return <div className={cn(card, "px-4 py-1")}><Disclosure summary={whole ? 'Full plan' : 'Full plan notes'}><ChatMarkdown text={text} streaming={false} renderCard={noCards} /></Disclosure></div>;
+/** The plan as written, folded: the sections above leave out nested details, section prose, proofs and anything out of shape. */
+function FullPlan({ plan, outcome }: { readonly plan: string; readonly outcome: string }) {
+  if (plan.trim() === outcome) return null;
+  return <div className={cn(card, "px-4 py-1")}><Disclosure summary="Full plan"><ChatMarkdown text={plan} streaming={false} renderCard={noCards} /></Disclosure></div>;
 }
 
 type Said = readonly [word: string, tone: StatusTone];
