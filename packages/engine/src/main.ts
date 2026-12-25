@@ -75,7 +75,7 @@ const external = externalMcp({
 });
 const leases: LeaseClient = {
   requestLease: (kind, runId, signal) => session.requestLease(kind, runId, signal),
-  renewLease: (leaseId, kind) => session.renewLease(leaseId, kind),
+  renewLease: (leaseId, kind, signal) => session.renewLease(leaseId, kind, signal),
   releaseLease: (leaseId) => session.releaseLease(leaseId),
 };
 const onAuthFailed = (subscriptionId: string, reason: string): void => {
