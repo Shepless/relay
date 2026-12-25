@@ -16,7 +16,8 @@ export const TINT_ATTRS = ['data-tint', 'data-theme'] as const;
 export type TintAttr = (typeof TINT_ATTRS)[number];
 
 export const QA_ISSUE_KINDS = [
-  'horizontal_overflow', 'zero_height_container', 'clipped_overlay', 'broken_image', 'page_error', 'console_error',
+  'horizontal_overflow', 'zero_height_container', 'clipped_overlay', 'fixed_vh_overlay', 'broken_image',
+  'page_error', 'console_error',
 ] as const;
 type QaIssueKind = (typeof QA_ISSUE_KINDS)[number];
 

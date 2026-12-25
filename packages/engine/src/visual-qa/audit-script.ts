@@ -95,6 +95,47 @@ export const AUDIT_SCRIPT = `(() => {
     }
   };
 
+  // the declarations that apply to el; the CSSOM already drops the 100vh half of a same-block "100vh; 100dvh" fallback
+  const declaredStyles = (el) => {
+    const found = [el.style];
+    const visit = (rules, matched) => {
+      for (const rule of rules) {
+        if (rule.media && !matchMedia(rule.media.mediaText).matches) continue;
+        if (rule instanceof CSSSupportsRule && !CSS.supports(rule.conditionText)) continue;
+        if (rule.styleSheet) { visitSheet(rule.styleSheet); continue; }
+        let applies = matched;
+        if (rule.selectorText !== undefined) {
+          try { applies = el.matches(rule.selectorText); } catch (e) { applies = false; }
+        }
+        // a rule without a selector here is a declaration block nested in a style rule, e.g. under @media
+        if (applies && rule.style) found.push(rule.style);
+        if (rule.cssRules) visit(rule.cssRules, applies);
+      }
+    };
+    const visitSheet = (sheet) => {
+      if (sheet.disabled || (sheet.media.mediaText && !matchMedia(sheet.media.mediaText).matches)) return;
+      // a cross-origin sheet throws on cssRules
+      try { visit(sheet.cssRules, false); } catch (e) {}
+    };
+    for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) visitSheet(sheet);
+    return found;
+  };
+
+  const checkFixedHeight = (el, style, rect) => {
+    if (vw > 500 || style.position !== 'fixed' || rect.width === 0 || rect.height < vh - 2) return;
+    const styles = declaredStyles(el);
+    const values = (name) => styles.map((s) => s.getPropertyValue(name).trim()).filter(Boolean);
+    const heights = values('height');
+    const minHeights = values('min-height');
+    const rigid = (value) => /^[0-9.]+vh$/.test(value) && parseFloat(value) >= 100;
+    if (!heights.some(rigid) && !minHeights.some(rigid)) return;
+    if (heights.concat(minHeights, values('max-height')).some((value) => /[0-9](dvh|svh)/.test(value))) return;
+    const zero = (value) => parseFloat(value) === 0;
+    const anchored = values('top').some(zero) && values('bottom').some(zero) && heights.every((value) => value === 'auto');
+    if (anchored) return;
+    add('fixed_vh_overlay', el, 'fixed overlay uses 100vh, which can clip behind mobile browser bars; prefer 100dvh or inset: 0');
+  };
+
   const checkImage = (el) => {
     const src = el.getAttribute('src');
     if (el.localName !== 'img' || !src || !el.complete || el.naturalWidth !== 0) return;
@@ -118,6 +159,7 @@ export const AUDIT_SCRIPT = `(() => {
     if (shown) {
       checkZeroHeight(el, style, rect);
       checkOverlay(el, style, rect);
+      checkFixedHeight(el, style, rect);
       checkImage(el);
     }
     if (el.localName === 'svg') return;
