@@ -160,7 +160,7 @@ function freshRepairs(rt: SliceRuntime, resumedStep: string | null): Pick<SliceR
   return { checkRepairs: lane === 'check' ? 1 : 0, reviewRepairs: lane === 'review' ? 1 : 0, repairLane: lane };
 }
 const REPAIR_REASON = 'Repairs ran out: a fresh repair of what failed';
-const REBASE_REPAIR_REASON = 'The rebased build failed its tests: a fresh rebase repair on the latest main';
+const REBASE_REPAIR_REASON = 'The rebased build failed its tests: a fresh rebase repair on the latest target branch';
 /** The run's latest settled dispatch: what its held merge last failed on. */
 const LAST_SETTLED_DISPATCH = `SELECT step_name AS step, failure_kind AS failureKind FROM step_dispatches
   WHERE run_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT 1`;

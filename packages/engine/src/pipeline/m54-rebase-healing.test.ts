@@ -82,12 +82,15 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   let milestoneDir = '';
+  const recoveries: string[] = [];
   const engine = assembleEngine({
     root, repo,
     workflows: [twoFamilyFlow('feature', { review: { enabled: false } })],
     onTurn({ cwd, prompt }) {
+      const conflicts = read(cwd, 'shared.txt')?.includes('<<<<<<<');
+      if (conflicts || prompt.includes('where its tests now fail')) recoveries.push(prompt);
       if (prompt.includes('where its tests now fail')) return writeIn(cwd, 'heal.txt', 'api v2\n');
-      if (read(cwd, 'shared.txt')?.includes('<<<<<<<')) return writeIn(cwd, 'shared.txt', 'one\nBOTH\nthree\n');
+      if (conflicts) return writeIn(cwd, 'shared.txt', 'one\nBOTH\nthree\n');
       // A sibling lands on the milestone branch while this slice builds; main never moves.
       milestoneDir = String((engine.conn.prepare("SELECT path FROM worktrees WHERE branch = 'relay/milestone-m1'").get() as { path: string }).path);
       if (prompt.includes('Slice s-clash')) {
@@ -113,9 +116,17 @@ test('under milestone_branch delivery, conflict resolution and rebase repair rep
 
   expect(await run('s-clash')).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
   expect(read(milestoneDir, 'shared.txt')).toBe('one\nBOTH\nthree\n');
+  expect(engine.conn.prepare("SELECT last_error AS why FROM step_dispatches WHERE failure_kind = 'merge_conflict'").get())
+    .toEqual({ why: expect.stringContaining('conflicts with relay/milestone-m1 at') });
   expect(await run('s-heal')).toEqual(['build', 'test', 'merge', 'rebase_repair', 'test', 'merge']);
   expect([read(milestoneDir, 'heal.txt'), read(milestoneDir, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(sh(repo, 'rev-parse', 'main')).toBe(main);
+  // Each Coder is told the other side is its milestone branch's, never main's.
+  expect(recoveries).toEqual([
+    expect.stringMatching(/replayed onto the latest milestone branch, and it conflicts there.*keeping both that branch's changes/),
+    expect.stringContaining('replayed onto the latest milestone branch, where its tests now fail'),
+  ]);
+  expect(recoveries.join('\n')).not.toMatch(/latest main|main's changes/);
 }, 30_000);
 
 test('prepareRebase recovers from a crash before commit via rollback, while preserving committed edits across normal attempts', async () => {

@@ -495,21 +495,30 @@ async function recover(
   if (!conflicted && !repairs) return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, null, 'replayed cleanly');
   const routed = routeModelStep(deps, context);
   if ('outcome' in routed) throw new Error(routed.summary ?? 'No model can run the recovery now');
-  const turn = await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget, conflicted), context.signal);
+  const turn = await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget, { onto, conflicted }), context.signal);
   // A repair turn that failed (its scope guard reverted it, or its runner failed) keeps the rebased build for the next attempt.
   if (!conflicted) return turn.outcome === 'failed' ? turn : { ...turn, summary: `Rebased onto ${onto} at ${prepared.main.slice(0, 12)} and repaired: ${turn.summary ?? ''}`.trim() };
   if (turn.outcome === 'failed') throw new RecoveryError(turn.summary ?? 'The Coder could not resolve the conflict', routed.route);
   return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, turn, `resolved ${conflicted.length} conflicted files`);
 }
 
-/** What a recovery replays the slice's build onto, and its name in the step's summary: its milestone branch's tip, else main (no commit given). */
-async function recoveryTarget({ conn, worktrees }: LiveDeps, sliceId: string): Promise<{ targetCommit: string | undefined; onto: string }> {
+/** A recovery target's name, in the step's summary and its Coder's prompt. */
+type RecoveryOnto = 'main' | 'the milestone branch';
+
+/** What a recovery's turn is told: what its build was replayed onto, and the files that conflicted there (none for a repair of the rebased build). */
+interface RecoveryTurn {
+  readonly onto: RecoveryOnto;
+  readonly conflicted?: readonly string[] | undefined;
+}
+
+/** What a recovery replays the slice's build onto, and its name: its milestone branch's tip, else main (no commit given). */
+async function recoveryTarget({ conn, worktrees }: LiveDeps, sliceId: string): Promise<{ targetCommit: string | undefined; onto: RecoveryOnto }> {
   const targetCommit = await milestoneBase(conn, worktrees, sliceId);
   return { targetCommit, onto: targetCommit === undefined ? 'main' : 'the milestone branch' };
 }
 
 /** A recovery's success: the build replayed onto its target (named `onto`) and committed at `headCommit`. */
-const recovered = (prepared: Prepared, headCommit: string, onto: string, turn: StepResult | null, how: string): StepResult =>
+const recovered = (prepared: Prepared, headCommit: string, onto: RecoveryOnto, turn: StepResult | null, how: string): StepResult =>
   ({ ...turn, outcome: 'succeeded', summary: `Squashed onto ${onto} at ${prepared.main.slice(0, 12)} and ${how}: ${headCommit.slice(0, 12)}`, headCommit, worktreeId: prepared.build.id });
 
 /** The step's route over its own slots, or why it cannot run now. */
@@ -539,7 +548,8 @@ function sessionHooks({ onAuthFailed, onTurnUsage }: LiveDeps): Pick<AcpSessionO
 }
 
 /** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a worktree build step is contained by `budget`. */
-async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget, conflicted?: readonly string[]): Promise<StepResult> {
+async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget, recovery?: RecoveryTurn): Promise<StepResult> {
+  const conflicted = recovery?.conflicted;
   const place = await workplace(deps, context, source);
   const agent = stepIdentity(context.step);
   const sessionId = randomUUID();
@@ -556,7 +566,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const builds = source.workflowKind === 'delivery' && place.writable && place.build
       ? { ...place.build, preTurnHead: await revParse(place.build.path, 'HEAD') } : undefined;
     const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
-    const ask = conflicted ? resolveTask(conflicted) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed);
+    const ask = recovery && conflicted ? resolveTask(conflicted, recovery.onto) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed, recovery?.onto);
     if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
     const task = await buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build', ask);
     const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, task }), 'step');
@@ -683,8 +693,10 @@ function doneLine(output: StepOutputKind | undefined, builds: boolean): string {
 /** A step's playbook brief, as a section of its task; '' when it has none. */
 export const briefOf = (step: Pick<WorkflowStep, 'brief'>): string => (step.brief === undefined ? '' : `\n\nThis step's brief:\n${step.brief}`);
 
-/** What a model step is asked to do, with its playbook brief, ending with how it says it is done: a `verdict`, or what its output names. */
-export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepContext, builds: boolean, buildFiles: readonly string[] = [], reviewed?: ReviewScope): string {
+/** What a model step is asked to do, with its playbook brief, ending with how it says it is done: a `verdict`, or what its output names. `onto` is what a rebase repair's build was replayed onto. */
+export function stepTask(
+  deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepContext, builds: boolean, buildFiles: readonly string[] = [], reviewed?: ReviewScope, onto?: RecoveryOnto,
+): string {
   const { conn } = deps;
   const { step } = context;
   const brief = briefOf(step);
@@ -705,7 +717,7 @@ export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepCo
   const feedback = ownerFeedback(conn, context.runId);
   const asked = ownerAsk(feedback);
   if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${brief}${asked}${notes}${boundary}\n\n${done}`;
-  return repairTask(deps, context, feedback, buildFiles, { brief, asked, notes, boundary, done });
+  return repairTask(deps, context, feedback, buildFiles, { rebased: onto ? `It was replayed onto the latest ${branchWords(onto).branch}, where its tests now fail: fix it there. ` : '', brief, asked, notes, boundary, done });
 }
 
 type OwnerFeedback = { kind: 'gate_changes_requested' | 'owner_feedback'; note: string };
@@ -713,7 +725,7 @@ type OwnerFeedback = { kind: 'gate_changes_requested' | 'owner_feedback'; note: 
 /** Prompt for a repair step: gate change requests stand on the owner's note alone, without stale pre-gate failure context. */
 function repairTask(
   deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepContext, feedback: OwnerFeedback | null, buildFiles: readonly string[],
-  sections: { brief: string; asked: string; notes: string; boundary: string; done: string },
+  sections: { rebased: string; brief: string; asked: string; notes: string; boundary: string; done: string },
 ): string {
   const { why, findings } = feedback?.kind === 'gate_changes_requested' ? { why: '', findings: [] } : lastFailure(deps, context.runId);
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
@@ -721,9 +733,8 @@ function repairTask(
     ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure or the owner's feedback names. `
       + 'Do not edit unrelated tests to make them pass: timeout/flaky or unreviewed test edits are reverted, and any out-of-scope edit is flagged for the reviewer.'
     : '';
-  const rebased = context.step.step_name === REBASE_REPAIR ? 'It was replayed onto the latest main branch, where its tests now fail: fix it there. ' : '';
+  const { rebased, brief, asked, notes, boundary, done } = sections;
   const lead = `${rebased}${why}`.trimEnd();
-  const { brief, asked, notes, boundary, done } = sections;
   return `Repair this slice's work in this folder.${lead ? ` ${lead}` : ''}${brief}${apply}${asked}${scope}${notes}${boundary}\n\n${done}`;
 }
 
@@ -805,10 +816,15 @@ function failingExcerpt(output: string, shown: string, room: number): string {
   return lines.join('\n');
 }
 
-/** What a Coder resolving a merge conflict is asked to do. */
-function resolveTask(conflicted: readonly string[]): string {
-  return 'This slice\'s work was squashed and replayed onto the latest main branch, and it conflicts there. Resolve the conflicts in these files, '
-    + `keeping both main's changes and this slice's intent:\n${conflicted.map((file) => `- ${file}`).join('\n')}\n\n`
+/** A recovery target as its Coder's prompt names it, and the changes already there that the Coder must keep. */
+const branchWords = (onto: RecoveryOnto): { branch: string; changes: string } =>
+  (onto === 'main' ? { branch: 'main branch', changes: 'main\'s changes' } : { branch: 'milestone branch', changes: 'that branch\'s changes (work from sibling slices)' });
+
+/** What a Coder resolving a merge conflict with what its build was replayed `onto` is asked to do. */
+function resolveTask(conflicted: readonly string[], onto: RecoveryOnto): string {
+  const { branch, changes } = branchWords(onto);
+  return `This slice's work was squashed and replayed onto the latest ${branch}, and it conflicts there. Resolve the conflicts in these files, `
+    + `keeping both ${changes} and this slice's intent:\n${conflicted.map((file) => `- ${file}`).join('\n')}\n\n`
     + 'Remove every conflict marker. Change nothing else, and do not commit: Relay checks for leftover conflicts, commits and tests what you leave, '
     + 'and rolls everything back if it is not resolved.';
 }

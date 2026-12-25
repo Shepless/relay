@@ -181,7 +181,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   private async landRebased(context: StepContext, build: Worktree, branch: string, lane: Lane): Promise<StepResult> {
     const { signal } = context;
     const main = lane.base;
-    const conflict = await this.rebase(build, branch, main, signal);
+    const conflict = await this.rebase(build, branch, lane, signal);
     if (conflict) return failed(`Gave way in the merge queue: ${conflict.why}`, 'merge_conflict', conflict.files);
     const retest = await this.options.retest({ ...build, baseCommit: main }, context);
     if (!retest.passed) {
@@ -217,15 +217,15 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   }
 
   /**
-   * Rebases the build onto `main` on a detached HEAD, so its branch keeps the tested commits until the rebased tree
+   * Rebases the build onto its lane's base on a detached HEAD, so its branch keeps the tested commits until the rebased tree
    * passes. On a conflict it notes the conflicted paths, puts the branch back and says why.
    */
-  private async rebase(build: Worktree, branch: string, main: string, signal: AbortSignal): Promise<{ why: string; files: string[] } | null> {
+  private async rebase(build: Worktree, branch: string, { base, branch: lands, target }: Lane, signal: AbortSignal): Promise<{ why: string; files: string[] } | null> {
     await runGit(build.path, ['checkout', '--detach', '--quiet'], signal);
-    if (await gitTest(build.path, ['rebase', '--quiet', main], signal)) return null;
+    if (await gitTest(build.path, ['rebase', '--quiet', base], signal)) return null;
     const files = (await runGit(build.path, ['diff', '--name-only', '-z', '--diff-filter=U'], signal)).split('\0').filter(Boolean);
     await backToBranch(build.path, branch, signal);
-    return { why: `${branch} conflicts with main at ${main.slice(0, 12)}`, files };
+    return { why: `${branch} conflicts with ${lands ?? target} at ${base.slice(0, 12)}`, files };
   }
 
   /**
