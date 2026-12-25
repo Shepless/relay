@@ -26,7 +26,7 @@ const INSERT_SNAPSHOT = `INSERT INTO architecture_snapshots
 const PRUNE_OLD_SNAPSHOTS = `DELETE FROM architecture_snapshots
   WHERE window_days = ?1 AND id NOT IN (
     SELECT id FROM architecture_snapshots WHERE window_days = ?1 ORDER BY scanned_at DESC, id DESC LIMIT ${MAX_SNAPSHOTS_PER_WINDOW}
-  ) RETURNING id`;
+  ) RETURNING id, json_extract(snapshot_json, '$.review.completedPasses.replyHash') AS replyHash`;
 const OTHER_REVIEW_TARGETS = `SELECT id, json_extract(snapshot_json, '$.findings') AS findings
   FROM architecture_snapshots WHERE id <> ? AND id IN ((SELECT id ${LATEST_BY_WINDOW}), (SELECT id ${LATEST_ANY}))`;
 const UPDATE_REVIEW_WITH_COUNT = `UPDATE architecture_snapshots AS snapshot
@@ -34,7 +34,8 @@ const UPDATE_REVIEW_WITH_COUNT = `UPDATE architecture_snapshots AS snapshot
   FROM json_each(?) AS counts WHERE snapshot.id = counts.key RETURNING id`;
 const LATEST_VERSION_BY_WINDOW = `SELECT coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) AS version ${LATEST_BY_WINDOW}`;
 const DELETE_LEGACY_SNAPSHOTS = `DELETE FROM architecture_snapshots
-  WHERE window_days = ? AND coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ? RETURNING id`;
+  WHERE window_days = ? AND coalesce(json_extract(snapshot_json, '$.scannerVersion'), 0) < ?
+  RETURNING id, json_extract(snapshot_json, '$.review.completedPasses.replyHash') AS replyHash`;
 const LATEST_REVIEW_META = `SELECT json_extract(snapshot_json, '$.review.reviewedAt') AS reviewedAt,
   json_extract(snapshot_json, '$.review.depth') AS depth, json_extract(snapshot_json, '$.review.reviewCommitId') AS commitId ${LATEST_ANY}`;
 const SUPPRESSIONS_QUERY = 'SELECT finding_key AS key, kept_as_is AS keptAsIs, note FROM architecture_suppressions';
@@ -169,11 +170,15 @@ export function listedFindingCount(findings: StoredSnapshot['findings'], review:
   return findings.length + (review?.semanticFindings?.filter((finding) => finding.status !== 'may_be_fixed').length ?? 0);
 }
 
-/** `refreshReview` re-marks the carried-over review against the files just scanned. */
+type DeletedRow = { readonly id: string; readonly replyHash: string | null };
+
+/** `refreshReview` re-marks the carried-over review against the files just scanned. Returns the saved Deep audit answers
+ *  the dropped rows named, for the caller to sweep once nothing else does. */
 export function saveSnapshotRow(
   conn: SqlConnection, scan: ArchitectureScanSnapshot, refreshReview: (review: ArchitectureReviewData) => ArchitectureReviewData = (review) => review,
-): void {
+): string[] {
   const id = randomUUID();
+  const dropped: DeletedRow[] = [];
   conn.transaction(() => {
     const previousVersion = latestScannerVersion(conn, scan.windowDays);
     const carried = readLatestReview(conn, scan.parts);
@@ -185,14 +190,12 @@ export function saveSnapshotRow(
     );
     conn.changed('architecture_snapshots', id);
     if (previousVersion !== null && previousVersion < SCANNER_VERSION) {
-      for (const row of conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(scan.windowDays, SCANNER_VERSION) as { id: string }[]) {
-        conn.changed('architecture_snapshots', row.id);
-      }
+      dropped.push(...conn.prepare(DELETE_LEGACY_SNAPSHOTS).all(scan.windowDays, SCANNER_VERSION) as DeletedRow[]);
     }
-    for (const row of conn.prepare(PRUNE_OLD_SNAPSHOTS).all(scan.windowDays) as { id: string }[]) {
-      conn.changed('architecture_snapshots', row.id);
-    }
+    dropped.push(...conn.prepare(PRUNE_OLD_SNAPSHOTS).all(scan.windowDays) as DeletedRow[]);
+    for (const row of dropped) conn.changed('architecture_snapshots', row.id);
   });
+  return dropped.flatMap((row) => row.replyHash ?? []);
 }
 
 export function updateSnapshotReview(

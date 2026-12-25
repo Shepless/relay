@@ -28,7 +28,7 @@ import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
 import { wakeDelivery } from './views/chat-writes';
-import { leasedBy, type LeaseClient } from './views/session';
+import { leasedBy, parallelSlicesOf, type LeaseClient } from './views/session';
 import { settingsHandlers } from './views/settings-handlers';
 import { ENGINE_VERSION } from './version';
 
@@ -125,6 +125,7 @@ const architecture = new ArchitectureService({
   conn, blobs, repoDir, recordsDir, worktrees,
   snapshots: () => session.snapshots,
   lease: leasedBy(leases, 'agent'),
+  parallelism: () => parallelSlicesOf(session.snapshots),
   onAuthFailed,
   onTurnUsage,
   onMail: (sessionId) => scheduler.notify(sessionId),

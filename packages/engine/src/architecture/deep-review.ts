@@ -300,3 +300,67 @@ export function mergeDeepReplies(replies: readonly QualityReviewReply[]): Qualit
     approaches: [...approaches.values()].slice(0, MAX_DEEP_APPROACHES),
   };
 }
+
+/** The seams and Structure passes, which run only once every pass before them has answered. */
+const isFinalCheck = ({ seams, focus }: QualityPass): boolean => seams === true || focus?.mode === 'structure_only';
+
+const PART_WIDTH = 3;
+const FINAL_WIDTH = 2;
+
+/** Runs `work` over `indices`, at most `width` at a time. A cancel stops new ones and waits for those under way. */
+async function runBounded(
+  indices: readonly number[], width: number, signal: AbortSignal, work: (index: number) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < indices.length && !signal.aborted) await work(indices[next++]!);
+  };
+  const settled = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(width, indices.length)) }, worker));
+  signal.throwIfAborted();
+  const broken = settled.find((result) => result.status === 'rejected');
+  if (broken) throw broken.reason;
+}
+
+interface AuditPhases<A extends { readonly reply: QualityReviewReply }> {
+  readonly passes: readonly QualityPass[];
+  /** By place in the plan: saved answers on the way in, joined by each new one as it arrives. */
+  readonly answers: Map<number, A>;
+  /** Passes an earlier run answered without saving the reply. */
+  readonly skip: ReadonlySet<number>;
+  /** How many reviewers the project lets run at once. */
+  readonly limit: number;
+  readonly signal: AbortSignal;
+  /** What earlier runs saved, for the seams pass to connect. */
+  readonly earlier: readonly Results[];
+  readonly ask: (pass: QualityPass, index: number) => Promise<A>;
+}
+
+/**
+ * The part passes side by side, then, only if all of them answered, the connections and design checks side by side. One
+ * pass failing leaves the others running. Returns the failures by place in the plan.
+ */
+export async function runAuditPhases<A extends { readonly reply: QualityReviewReply }>(
+  { passes, answers, skip, limit, signal, earlier, ask }: AuditPhases<A>,
+): Promise<Map<number, unknown>> {
+  const failures = new Map<number, unknown>();
+  const owed = (final: boolean): number[] => passes.flatMap((pass, index) =>
+    (isFinalCheck(pass) === final && !answers.has(index) && !skip.has(index) ? [index] : []));
+  const run = (seamsInput: readonly Results[]) => async (index: number): Promise<void> => {
+    const pass = passes[index]!;
+    try {
+      answers.set(index, await ask(pass.seams ? withPartResults(pass, seamsInput) : pass, index));
+    } catch (error) {
+      signal.throwIfAborted();
+      if (passes.length > 1) console.warn(`relay-engine: architecture audit pass ${index + 1} of ${passes.length} failed`, error);
+      failures.set(index, error);
+    }
+  };
+  await runBounded(owed(false), Math.min(PART_WIDTH, limit), signal, run(earlier));
+  if (failures.size > 0) return failures;
+  const parts = passes.flatMap((pass, index) => {
+    const answer = isFinalCheck(pass) ? undefined : answers.get(index);
+    return answer ? [answer.reply] : [];
+  });
+  await runBounded(owed(true), Math.min(FINAL_WIDTH, limit), signal, run([...earlier, ...parts]));
+  return failures;
+}

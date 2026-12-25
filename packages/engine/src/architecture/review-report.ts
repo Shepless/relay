@@ -96,7 +96,9 @@ export function endedCard(card: Omit<ReviewCard, 'state' | 'endedAt'>, end: Revi
   if (end.state === 'failed') return { ...card, state: 'failed', endedAt, error: end.error };
   if (end.state === 'cancelled') return { ...card, state: 'cancelled', endedAt, label: 'Cancelled' };
   const note = noteOf(end.view, card.startedAt);
-  return { ...card, state: 'completed', endedAt, progressPct: 100, label: 'Finished', stats: statsOf(end.view), ...(note ? { error: note } : {}) };
+  // A partly failed audit keeps the share it got through.
+  const progressPct = end.view.checking.error ? card.progressPct : 100;
+  return { ...card, state: 'completed', endedAt, progressPct, label: 'Finished', stats: statsOf(end.view), ...(note ? { error: note } : {}) };
 }
 
 function reportOf(card: ReviewCard): string {

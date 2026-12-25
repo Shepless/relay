@@ -1431,8 +1431,8 @@ test('setEnabled(true) auto-starts initial blueprint, streams checking steps, su
   expect(failed.roles?.length).toBeGreaterThan(0);
 });
 
-test('with three parts an audit ends on a seams pass, retried alone when it fails, and coverage adds up until files change', async () => {
-  const { repoDir, conn } = makeFixture();
+test('with three parts an audit ends on the final checks, a failed one retried alone, and coverage adds up until files change', async () => {
+  const { root, repoDir, conn } = makeFixture();
   const CORE = 'packages/core/src/core.ts';
   writeFiles(repoDir, { [CORE]: 'export const core = 1;\n' });
   git(repoDir, 'add', '.');
@@ -1447,7 +1447,7 @@ test('with three parts an audit ends on a seams pass, retried alone when it fail
   let fastReads: string[] | null = null;
   const asked: string[] = [];
   const service = new ArchitectureService({
-    conn, repoDir,
+    conn, repoDir, blobs: new BlobStore(join(root, 'blobs')),
     analyzeRunner: async ({ pass, prompt }) => {
       if (pass === 'map') return { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) };
       if (isStructure(prompt)) {
@@ -1465,14 +1465,15 @@ test('with three parts an audit ends on a seams pass, retried alone when it fail
   cleanups.push(() => { void service.close(); });
 
   const partial = await service.analyze(undefined, 'deep');
-  expect(asked).toEqual(['part', 'part', 'part', 'seams']);
-  expect(partial.checking.error).toContain('1 of 4 audit passes failed');
+  // A failed connections check still lets the design check finish.
+  expect(asked).toEqual(['part', 'part', 'part', 'seams', 'structure']);
+  expect(partial.checking.error).toContain('1 of 5 audit passes failed');
   expect(partial.review).toMatchObject({ filesRead: 3, filesAudited: 3 });
 
   seamsFails = false;
   asked.length = 0;
   const complete = await service.analyze(undefined, 'deep');
-  expect(asked).toEqual(['seams', 'structure']);
+  expect(asked).toEqual(['seams']);
   expect(complete.checking.error).toBeNull();
   // A design issue is listed under its stable ID and never lowers health.
   expect(complete.findings).toContainEqual(expect.objectContaining({ path: LOGIN, area: 'structure', key: expect.stringMatching(/^structure:v1:/) }));
@@ -1515,31 +1516,222 @@ test('a file changed after a partly failed first audit is no longer counted as a
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ filesRead: 1, filesAudited: 1 });
 });
 
-test('a Deep audit splits 5-95% across its passes and keeps the pass label while files are read', async () => {
-  const { repoDir, conn } = makeFixture();
-  const seen: (readonly [string | undefined, number | undefined])[] = [];
+const CORE = 'packages/core/src/core.ts';
+const AUDIT_PARTS = ['web', 'server', 'core'] as const;
+const AUDIT_FILES = { web: HOME, server: LOGIN, core: CORE } as const;
+
+interface HeldPass {
+  readonly name: string;
+  readonly signal: AbortSignal;
+  readonly answer: () => void;
+  readonly fail: () => void;
+}
+
+/** A three-part project whose every reviewer waits for the test to answer it. */
+function parallelAudit(width: number) {
+  const { root, repoDir, conn } = makeFixture();
+  writeFiles(repoDir, { [CORE]: 'export const core = 1;\n' });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'core');
+  const lines = { web: homeClaim.quote, server: 'export const login = (x: number) => (x > 0 ? x : 0);', core: 'export const core = 1;' };
+  const held: HeldPass[] = [];
+  const asked: string[] = [];
+  let arrived = (): void => undefined;
+  const nameOf = (pass: string, prompt: string): string => {
+    if (pass === 'map') return 'map';
+    if (prompt.includes('Structure & design pass')) return 'design';
+    if (prompt.includes('cross-part pass of a deep audit')) return 'connections';
+    return AUDIT_PARTS.find((part) => prompt.includes(`(packages/${part})`))!;
+  };
+  const textOf = (name: string): string => {
+    if (name === 'map') return JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles });
+    const part = AUDIT_PARTS.find((each) => each === name);
+    const findings = part ? [{ ...homeClaim, path: AUDIT_FILES[part], quote: lines[part] }] : [];
+    const approaches = part ? [{ id: 'access', title: `Access in ${part}`, status: part === 'core' ? 'rethink' : 'good', files: [AUDIT_FILES[part]] }] : [];
+    return JSON.stringify({ findings, approaches, structure: [] });
+  };
+  const blobs = new BlobStore(join(root, 'blobs'));
+  let clock = 1_000;
   const service = new ArchitectureService({
-    conn, repoDir,
-    analyzeRunner: async ({ pass, onProgress }) => {
-      const read = async () => {
-        const { steps, progressPct } = (await service.get()).checking;
-        seen.push([steps?.find((step) => step.id === 'read')?.label, progressPct]);
-      };
-      await read();
-      for (let call = 0; call < 200; call += 1) onProgress?.({ file: 'a.ts' });
-      await read();
-      return { model: null, text: pass === 'map' ? JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) : NO_QUALITY };
-    },
+    conn, repoDir, blobs, worktrees: testWorktrees(conn, root, repoDir), parallelism: () => width, now: () => ++clock,
+    analyzeRunner: ({ pass, prompt, signal, onSession }) => new Promise((resolve, reject) => {
+      const name = nameOf(pass, prompt);
+      asked.push(name);
+      onSession?.(name);
+      const end = (settle: () => void) => () => { onSession?.(null); settle(); };
+      signal.addEventListener('abort', end(() => reject(signal.reason)), { once: true });
+      held.push({
+        name, signal, fail: end(() => reject(new Error(`${name} broke`))),
+        answer: end(() => resolve({ model: null, text: textOf(name), reads: [] })),
+      });
+      arrived();
+    }),
   });
   cleanups.push(() => { void service.close(); });
+  /** The next `count` reviewers to start, in plan order. */
+  const take = async (count: number): Promise<HeldPass[]> => {
+    while (held.length < count) await new Promise<void>((resolve) => { arrived = resolve; });
+    const order = ['map', ...AUDIT_PARTS, 'connections', 'design'];
+    return held.splice(0).sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+  };
+  const shown: { label: string; pct: number; session: string | null }[] = [];
+  cleanups.push(conn.onChange(({ table }) => {
+    const rail = table === 'architecture_checking' ? service.railState() : null;
+    if (rail) shown.push({ label: rail.label, pct: rail.progressPct, session: rail.sessionId });
+  }));
+  const run = () => service.analyze(undefined, 'deep');
+  const names = (passes: readonly HeldPass[]): string[] => passes.map(({ name }) => name);
+  return { root, repoDir, conn, blobs, service, run, take, names, asked, held, shown };
+}
 
-  await service.analyze(undefined, 'deep');
-  expect(seen).toEqual([
-    ['Pass 1/4 · System map', 5], ['Pass 1/4 · System map — a.ts', 26],
-    [expect.stringMatching(/^Pass 2\/4 · [^—]+$/), 28], [expect.stringMatching(/^Pass 2\/4 · .+ — a\.ts$/), 48],
-    [expect.stringMatching(/^Pass 3\/4 · [^—]+$/), 50], [expect.stringMatching(/^Pass 3\/4 · .+ — a\.ts$/), 71],
-    ['Pass 4/4 · Structure & design', 73], ['Pass 4/4 · Structure & design — a.ts', 93],
-  ]);
+/** Answers every reviewer of one clean audit, `width` at a time, the last of each group first. */
+async function answerAll(audit: ReturnType<typeof parallelAudit>, width: number) {
+  const running = audit.run();
+  const groups: string[][] = [];
+  for (const phase of [1, 3, 2]) {
+    for (let left = phase; left > 0; left -= width) {
+      const passes = await audit.take(Math.min(width, left));
+      groups.push(audit.names(passes));
+      for (const pass of passes.reverse()) pass.answer();
+    }
+  }
+  return { view: await running, groups };
+}
+
+test('Deep passes run side by side in two phases and merge like a serial run, whichever finishes first', async () => {
+  const results = [];
+  for (const width of [1, 2, 3]) {
+    const audit = parallelAudit(width);
+    const { view, groups } = await answerAll(audit, width);
+    expect(groups.flat()).toHaveLength(6);
+    if (width === 3) expect(groups).toEqual([['map'], expect.arrayContaining([...AUDIT_PARTS]), ['connections', 'design']]);
+    expect(view.checking).toMatchObject({ error: null, progressPct: 100 });
+    results.push({ findings: view.findings, patterns: view.patterns });
+  }
+  expect(results[0]!.findings).toHaveLength(3);
+  expect(results[1]).toEqual(results[0]);
+  expect(results[2]).toEqual(results[0]);
+});
+
+test('Deep progress counts verified passes, never drops and keeps one transcript link', async () => {
+  const audit = parallelAudit(3);
+  await answerAll(audit, 3);
+  const percents = audit.shown.map(({ pct }) => pct);
+  expect(percents).toEqual([...percents].sort((a, b) => a - b));
+  expect(audit.shown).toContainEqual({ label: 'Drawing the system map', pct: 5, session: 'map' });
+  // The link follows the earliest reviewer still at work.
+  const parts = audit.shown.filter(({ label }) => label.startsWith('Reviewing 3 parts'));
+  expect(parts.at(-1)).toMatchObject({ label: 'Reviewing 3 parts · 1 of 6 done', pct: 20 });
+  expect(audit.shown).toContainEqual(expect.objectContaining({ label: 'Checking connections and design', pct: 65 }));
+  expect(audit.shown.every(({ label }) => !label.includes('.ts'))).toBe(true);
+});
+
+test('a failed part blocks both final checks, and the retry asks only for what is missing without losing progress', async () => {
+  const audit = parallelAudit(3);
+  const chat = leadChat(audit.conn);
+  const failedRun = audit.run();
+  (await audit.take(1))[0]!.answer();
+  const [web, server, core] = await audit.take(3);
+  server!.fail();
+  web!.answer();
+  core!.answer();
+  const partial = await failedRun;
+  expect(audit.asked).toHaveLength(4);
+  expect(partial.checking).toMatchObject({ error: expect.stringContaining('1 of 3 audit passes failed'), progressPct: 50 });
+
+  const saved = () => (JSON.parse((audit.conn.db.prepare('SELECT snapshot_json AS json FROM architecture_snapshots ORDER BY rowid DESC').get() as { json: string }).json) as
+    { review: { completedPasses?: { replyHash?: string } } }).review.completedPasses?.replyHash;
+  const hash = saved()!;
+  // Claims only: nothing of the files the verifier read.
+  expect(audit.blobs.read(hash)).not.toContain('"content"');
+
+  audit.asked.length = 0;
+  audit.shown.length = 0;
+  audit.service.startAnalyzeAsync({ depth: 'deep', sessionId: chat.id });
+  const [retried] = await audit.take(1);
+  expect(retried!.name).toBe('server');
+  expect(audit.shown.at(-1)).toMatchObject({ label: 'Reviewing 1 part · 3 of 6 done', pct: 50 });
+  retried!.answer();
+  const finals = await audit.take(2);
+  expect(audit.names(finals)).toEqual(['connections', 'design']);
+  const running = audit.run();
+  for (const pass of finals) pass.answer();
+  const complete = await running;
+  expect(complete.checking.error).toBeNull();
+  expect(complete.findings.map(({ path }) => path).sort()).toEqual([CORE, LOGIN, HOME]);
+  expect(saved()).toBeUndefined();
+});
+
+test.each(['connections', 'design'])('a failed %s check lets the other finish and is retried alone', async (broken) => {
+  const audit = parallelAudit(3);
+  const chat = leadChat(audit.conn);
+  audit.service.startAnalyzeAsync({ depth: 'deep', sessionId: chat.id });
+  const running = audit.run();
+  (await audit.take(1))[0]!.answer();
+  for (const pass of await audit.take(3)) pass.answer();
+  for (const pass of await audit.take(2)) (pass.name === broken ? pass.fail : pass.answer)();
+  expect((await running).checking.error).toContain('1 of 5 audit passes failed');
+  // A partly failed audit's card keeps the share it got through.
+  expect(chat.cards().at(-1)).toMatchObject({ state: 'completed', progressPct: 80 });
+
+  const retry = audit.run();
+  const [only] = await audit.take(1);
+  expect(only!.name).toBe(broken);
+  only!.answer();
+  expect((await retry).checking.error).toBeNull();
+});
+
+test('cancel stops the working and queued reviewers and keeps the answers already verified', async () => {
+  const audit = parallelAudit(2);
+  const first = audit.run();
+  (await audit.take(1))[0]!.answer();
+  const [finished, working] = await audit.take(2);
+  finished!.answer();
+  const [next] = await audit.take(1);
+  await audit.service.cancel();
+  const cancelled = await first;
+  expect([working!.signal.aborted, next!.signal.aborted]).toEqual([true, true]);
+  // The final checks were still queued.
+  expect(audit.asked).toHaveLength(4);
+  expect(audit.blobs.list()).toHaveLength(1);
+  expect(cancelled).toMatchObject({ checking: { active: false, error: null }, findings: [] });
+  expect(git(audit.repoDir, 'worktree', 'list').split('\n')).toHaveLength(1);
+
+  audit.asked.length = 0;
+  const retry = audit.run();
+  for (const pass of await audit.take(2)) pass.answer();
+  for (const pass of await audit.take(2)) pass.answer();
+  expect((await retry).findings).toHaveLength(3);
+  expect([...audit.asked].sort()).toEqual([working!.name, next!.name, 'connections', 'design'].sort());
+  // The finished audit leaves no saved answers behind.
+  expect(audit.blobs.list()).toEqual([]);
+});
+
+test('lost saved answers make the retry ask every pass again', async () => {
+  const audit = parallelAudit(3);
+  const failedRun = audit.run();
+  (await audit.take(1))[0]!.answer();
+  const [web, server, core] = await audit.take(3);
+  web!.answer();
+  server!.fail();
+  core!.answer();
+  await failedRun;
+  for (const hash of audit.blobs.list()) new BlobStore(join(audit.root, 'blobs')).remove(hash);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  cleanups.push(() => warn.mockRestore());
+
+  // A fresh store, as after a restart: nothing is cached.
+  const asked: string[] = [];
+  const restarted = new ArchitectureService({
+    conn: audit.conn, repoDir: audit.repoDir, blobs: new BlobStore(join(audit.root, 'blobs')),
+    analyzeRunner: async ({ prompt }) => {
+      asked.push(prompt);
+      return { model: null, text: NO_QUALITY };
+    },
+  });
+  cleanups.push(() => { void restarted.close(); });
+  expect((await restarted.analyze(undefined, 'deep')).checking.error).toBeNull();
+  expect(asked).toHaveLength(5);
 });
 
 /** A Lead chat that asks for background reviews, and the card and reports it is given. */

@@ -1,9 +1,9 @@
 // ArchitectureService: cached zero-token snapshots, sparkline history, "Keep as-is" suppressions,
 // debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under `agent` leases (one
-// for a whole Fast review, one per pass of a Deep audit),
+// for a whole Fast review, one per pass of a Deep audit, whose passes run side by side),
 // live multi-stage checking progress, cancel support, and compact RPC views.
 import { findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type ViewPatch } from '@relay-v3/contract';
-import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { AcpSession, type AcpSessionOptions } from '../acp/session';
@@ -16,11 +16,16 @@ import { architectureRoute } from '../routing/router';
 import { messageOf, payloadOf } from '../views/chat-items';
 import { BACKGROUND_OWNER } from '../views/chat-reads';
 import {
-  buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallTarget,
+  baselineOf, baselineReview, passKey, readCheckpoint, rejectCheckpoint, serializeCheckpoint,
+  type AuditBaseline, type PassAnswer,
+} from './audit-checkpoint';
+import { AuditProgress, type AuditPassKind } from './audit-progress';
+import {
+  BLUEPRINT_VERSION, buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallTarget,
   countOpenAreas, foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import {
-  joinSavedResults, mergeDeepReplies, owedKeys, planDeepPasses, resumablePasses, unjudgedResults, withPartResults, type QualityPass,
+  joinSavedResults, mergeDeepReplies, owedKeys, planDeepPasses, resumablePasses, runAuditPhases, unjudgedResults, type QualityPass,
 } from './deep-review';
 import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
@@ -77,6 +82,8 @@ interface AnalyzePromptRequest {
   readonly budget?: ResourceBudget | undefined;
   readonly signal: AbortSignal;
   readonly onProgress?: (update: AnalyzeProgressUpdate) => void;
+  /** Names the session the pass runs in, and null once it has ended. */
+  readonly onSession?: (sessionId: string | null) => void;
   /** Whether a reply can be used; a live session is asked once to resend one that cannot. */
   readonly validate?: (text: string) => boolean;
 }
@@ -100,6 +107,8 @@ interface ArchitectureServiceOptions {
   readonly blobs?: BlobStore;
   readonly snapshots?: () => AnalyzeSnapshots;
   readonly lease?: Leased;
+  /** How many Deep reviewers may run at once; one when unset. The host still grants each its slot. */
+  readonly parallelism?: () => number;
   readonly spawn?: AcpSessionOptions['spawn'];
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
@@ -298,38 +307,96 @@ function readCoverage({ stored, priorReview, reads }: AnalyzePassParams, resumed
   return { startedAt, filesRead: Math.min(stored.fileCount, (priorReview?.filesRead ?? 0) + added.length), auditedFiles };
 }
 
-/** The passes this run makes; a Deep audit leaves out those already answered for the commit. */
-function planRun(params: AnalyzePassParams, scope: ReturnType<typeof scopeReview> | null) {
-  const planned = planPasses(params, scope);
-  return params.depth === 'deep' ? resumablePasses(planned, params.priorReview, params.stored.commitSha) : { pending: planned, done: [] };
+/** A resumed audit's finished passes answered in an earlier run, and only their saved results remain; what they were
+ *  still owed a verdict on is no answer of theirs. */
+function savedResults(review: ArchitectureReviewData | null, resumed: boolean) {
+  if (!resumed) return [];
+  const owed = new Set(review?.completedPasses?.owed);
+  return [{ findings: (review?.semanticFindings ?? []).filter(({ key }) => !owed.has(key)), approaches: review?.patterns ?? [] }];
 }
 
-/** A resumed audit's finished passes answered in an earlier run, and only their saved results remain. */
-const savedResults = (review: ArchitectureReviewData | null, resumed: boolean) =>
-  (resumed ? [{ findings: review?.semanticFindings ?? [], approaches: review?.patterns ?? [] }] : []);
-
-/** Where one AI pass sits in the progress bar. */
+/** Where one Fast pass sits in the progress bar. */
 interface PassSlot {
   readonly start: number;
   readonly end: number;
-  /** `Pass X/Y · <part>` on a multi-pass Deep audit, kept while files are read. */
-  readonly prefix: string | null;
 }
 
 /** Tool calls after which a pass shows half of its share: a pass's length is unknown, so it only ever nears the end. */
 const HALFWAY_CALLS = 8;
 
 /** The passes split 5-95% evenly. */
-function passSlot(index: number, total: number, depth: ReviewDepth, part: string): PassSlot {
+function passSlot(index: number, total: number): PassSlot {
   const at = (pass: number): number => 5 + Math.round((90 * pass) / total);
-  return { start: at(index), end: at(index + 1), prefix: depth === 'deep' && total > 1 ? `Pass ${index + 1}/${total} · ${part}` : null };
+  return { start: at(index), end: at(index + 1) };
 }
 
 const passPct = ({ start, end }: PassSlot, calls: number): number =>
   start + Math.floor(((end - 1 - start) * calls) / (calls + HALFWAY_CALLS));
 
-/** The seams and Structure passes, which run only once every pass before them has answered. */
-const needsEveryEarlierPass = ({ seams, focus }: QualityPass): boolean => seams === true || focus?.mode === 'structure_only';
+/** How one running pass shows in the progress. */
+interface PassReporter {
+  /** The pass has its host slot. */
+  readonly granted: () => void;
+  readonly session: (sessionId: string | null) => void;
+  /** Absent on a Deep audit, which counts finished passes and not what each one reads. */
+  readonly read?: (file: string | undefined) => void;
+  /** The pass is over, with or without a verified answer. */
+  readonly settle: (succeeded: boolean) => void;
+}
+
+/** The passes of one quality review, and what an earlier run of the same audit already answered. */
+interface QualityPlan {
+  readonly scope: ReturnType<typeof scopeReview> | null;
+  readonly passes: readonly QualityPass[];
+  /** Saved answers, re-verified, by place in the plan. */
+  readonly restored: ReadonlyMap<number, PassAnswer>;
+  /** Places whose answer survives only as saved results, from a run that kept no reply. */
+  readonly skip: ReadonlySet<number>;
+  /** What the passes are asked about and merged against. */
+  readonly priorReview: ArchitectureReviewData | null;
+  /** The quality results from before the audit began, kept with its saved answers. */
+  readonly baseline: AuditBaseline;
+}
+
+const kindOf = ({ seams, focus }: QualityPass): AuditPassKind =>
+  (seams ? 'connections' : focus?.mode === 'structure_only' ? 'design' : 'part');
+
+/** The saved answers of a partly finished audit, or nothing when they cannot be written. */
+function checkpointPayload(
+  { stored, windowDays }: AnalyzePassParams, plan: QualityPlan, answers: ReadonlyMap<number, PassAnswer>,
+): string | null {
+  // A run resumed from labels alone has no reply for what it skipped, so it stays on labels.
+  if (plan.passes.length === 0 || plan.skip.size > 0 || !stored.commitSha) return null;
+  return serializeCheckpoint({
+    commitSha: stored.commitSha, windowDays, scannerVersion: SCANNER_VERSION, blueprintVersion: BLUEPRINT_VERSION,
+    plan: plan.passes.map(passKey), baseline: plan.baseline,
+    slots: [...answers].map(([index, answer]) => ({ index, ...answer })),
+  });
+}
+
+/** A map already saved for this commit by the audit being retried, which its progress keeps counting. */
+const isMapSaved = ({ stored, priorReview }: AnalyzePassParams, drawMap: boolean): boolean =>
+  !drawMap && priorReview?.qualityPending === true && priorReview.mapCommitId === stored.commitSha;
+
+/** The progress of a Deep audit: the map, when `counted`, ahead of the quality passes. */
+function auditProgressOf(plan: QualityPlan, counted: 0 | 1, mapSaved: boolean): AuditProgress {
+  const kinds: AuditPassKind[] = [...(counted ? ['map' as const] : []), ...plan.passes.map(kindOf)];
+  const saved = [...plan.restored.keys(), ...plan.skip].map((index) => index + counted);
+  return new AuditProgress(kinds, mapSaved ? [0, ...saved] : saved);
+}
+
+/** What one run of the quality passes came to. */
+interface QualityOutcome {
+  readonly replies: readonly QualityReviewReply[];
+  readonly model: string | null;
+  /** Passes of earlier runs, known only by their labels. */
+  readonly done: readonly QualityPass[];
+  /** Passes whose answers this review holds or failed to get. */
+  readonly judged: readonly QualityPass[];
+  readonly failed: readonly QualityPass[];
+  readonly answers: ReadonlyMap<number, PassAnswer>;
+  readonly incomplete: string | null;
+}
 
 const incompleteNote = (failed: number, ran: number, cause: unknown): string | null => (failed === 0 ? null
   : `${failed} of ${ran} audit passes failed, so their earlier results were kept: ${cause instanceof Error ? cause.message : String(cause)}`);
@@ -375,6 +442,27 @@ function buildView(
     // Filtered after health and the map are worked out, and before the size limit, so the chosen group keeps its room.
     findings: area ? findings.filter((f) => findingAreaOf(f) === area) : findings, ...countOpenAreas(findings), history, checking,
   });
+}
+
+/** What the passes came to, in plan order whichever finished first. A run no new pass answered fails with its first cause. */
+function outcomeOf(
+  { passes, restored, skip }: QualityPlan, answers: ReadonlyMap<number, PassAnswer>, failures: ReadonlyMap<number, unknown>,
+): QualityOutcome {
+  const order = passes.map((_, index) => index);
+  const firstFailed = order.find((index) => failures.has(index));
+  const cause = firstFailed === undefined ? null : failures.get(firstFailed);
+  if (answers.size === restored.size && firstFailed !== undefined) throw cause;
+  const attempted = order.filter((index) => failures.has(index) || (answers.has(index) && !restored.has(index)));
+  const ordered = order.flatMap((index) => answers.get(index) ?? []);
+  return {
+    replies: ordered.map((answer) => answer.reply),
+    model: ordered.at(-1)?.model ?? null,
+    done: passes.filter((_, index) => skip.has(index)),
+    judged: passes.filter((_, index) => answers.has(index) || failures.has(index)),
+    failed: passes.filter((_, index) => failures.has(index)),
+    answers,
+    incomplete: incompleteNote(failures.size, attempted.length, cause),
+  };
 }
 
 /** Manages architecture snapshots, post-merge auto-scans, suppressions, and code-reading AI Architect passes. */
@@ -763,7 +851,10 @@ export class ArchitectureService {
     });
     if (this.closed || !this.options.conn.db.isOpen) return;
     const refresh = await reverifyStoredReviewQuotes(this.options.repoDir, latestReview(this.options.conn));
-    if (!this.closed && this.options.conn.db.isOpen) saveSnapshotRow(this.options.conn, scan, refresh);
+    const { conn, blobs } = this.options;
+    if (this.closed || !conn.db.isOpen) return;
+    const freed = saveSnapshotRow(conn, scan, refresh);
+    if (blobs) sweepOrphanBlobs(conn, blobs, freed);
   }
 
   private async ensureSnapshotRow(windowDays: ArchitectureWindowDays, rescan: boolean): Promise<{ rowId: string; stored: StoredSnapshot } | null> {
@@ -774,7 +865,7 @@ export class ArchitectureService {
     return targetRow && stored ? { rowId: targetRow.id, stored } : null;
   }
 
-  private async runMapPass(params: AnalyzePassParams, total: number) {
+  private async runMapPass(params: AnalyzePassParams, reporterFor: (label: string) => PassReporter) {
     const { stored, priorReview, targets, inventory, signal } = params;
     const readingLabel = targets.targetParts[0] ? `Reading ${targets.targetParts[0].path}…` : 'Reading codebase…';
     const prompt = buildBlueprintPrompt({
@@ -785,7 +876,7 @@ export class ArchitectureService {
     const parse = (text: string) => parseBlueprintResponse(
       text, new Set(stored.parts.map((part) => part.id)), new Set(stored.findings.map((finding) => finding.key)), inventory,
     );
-    const response = await this.runPass(params, 'map', prompt, readingLabel, passSlot(0, total, params.depth, 'System map'), (text) => {
+    const response = await this.runPass(params, 'map', prompt, reporterFor(readingLabel), (text) => {
       const reply = parse(text);
       return Boolean(reply?.systemSummary.trim()) && reply!.roles.length > 0;
     });
@@ -798,62 +889,111 @@ export class ArchitectureService {
     return parsed;
   }
 
-  /** One pass's failure costs only its own part; the run fails when no pass succeeds or it is cancelled. The seams and
-   *  Structure passes are left for a retry when an earlier pass failed: seams would judge an incomplete picture, and a
-   *  resumed audit keeps what a finished part pass saved only if nothing after it answered first. */
-  private async runQualityPasses(
-    params: AnalyzePassParams, passes: readonly QualityPass[], scoped: boolean, resumed: boolean, mapPasses: number,
-  ) {
-    const replies: QualityReviewReply[] = [];
-    const ran: QualityPass[] = [];
-    const failed: QualityPass[] = [];
-    const saved = savedResults(params.priorReview, resumed);
-    let model: string | null = null;
-    let cause: unknown = null;
-    for (const [index, planned] of passes.entries()) {
-      if (failed.length > 0 && needsEveryEarlierPass(planned)) continue;
-      const pass = planned.seams ? withPartResults(planned, [...saved, ...replies]) : planned;
-      ran.push(planned);
-      const { focus } = pass;
-      const slot = passSlot(mapPasses + index, mapPasses + passes.length, params.depth, focus?.label ?? 'Code quality');
-      try {
-        const answer = await this.askQuality(params, pass, scoped, slot);
-        // Before the seams pass is told about it, and before it is merged with the others.
-        replies.push(await trimToVerified(params.cwd, answer.reply, passBudget(scoped, planned.seams === true, planned.focus?.mode)));
-        model = answer.model;
-      } catch (error) {
-        params.signal.throwIfAborted();
-        if (passes.length > 1) console.warn(`relay-engine: architecture audit pass ${index + 1} of ${passes.length} failed`, error);
-        failed.push(planned);
-        cause ??= error;
-      }
-    }
-    if (replies.length === 0) throw cause;
-    return { replies, model, ran, failed, incomplete: incompleteNote(failed.length, ran.length, cause) };
+  /** Draws the map and saves it at once, before any quality pass runs. */
+  private async drawMap(params: AnalyzePassParams, reporterFor: (label: string) => PassReporter) {
+    let reporter: PassReporter | undefined;
+    const map = await this.runMapPass(params, (label) => (reporter = reporterFor(label)));
+    await this.checkpointMap(params, map);
+    reporter!.settle(true);
+    return map;
   }
 
-  private async askQuality(params: AnalyzePassParams, pass: QualityPass, scoped: boolean, slot: PassSlot) {
+  /** One pass's failure costs only its own part; the run fails when no pass succeeds or it is cancelled, and a
+   *  cancelled audit still keeps what had already been answered. */
+  private async runQualityPasses(
+    params: AnalyzePassParams, plan: QualityPlan, reporterOf: (index: number) => PassReporter,
+  ): Promise<QualityOutcome> {
+    const { passes, restored, skip } = plan;
+    const answers = new Map(restored);
+    const scoped = plan.scope !== null;
+    // Without a checkout of its own a reviewer reads the repository itself, so they take turns.
+    const limit = params.depth === 'deep' && params.isolated ? this.options.parallelism?.() ?? 1 : 1;
+    const ask = async (pass: QualityPass, index: number): Promise<PassAnswer> => {
+      const reporter = reporterOf(index);
+      try {
+        const answer = await this.askQuality(params, pass, scoped, reporter);
+        // Before the seams pass is told about it, and before it is merged with the others.
+        const reply = await trimToVerified(params.cwd, answer.reply, passBudget(scoped, pass.seams === true, pass.focus?.mode));
+        reporter.settle(true);
+        return { reply, model: answer.model };
+      } catch (error) {
+        reporter.settle(false);
+        throw error;
+      }
+    };
+    let failures: Map<number, unknown>;
+    try {
+      failures = await runAuditPhases({
+        passes, answers, skip, limit, signal: params.signal, ask, earlier: savedResults(plan.priorReview, skip.size > 0),
+      });
+    } catch (error) {
+      if (params.signal.aborted && params.depth === 'deep' && answers.size > restored.size) this.keepAnswers(params, plan, answers);
+      throw error;
+    }
+    return outcomeOf(plan, answers, failures);
+  }
+
+  private async askQuality(params: AnalyzePassParams, pass: QualityPass, scoped: boolean, reporter: PassReporter) {
     const { inventory } = params;
     const prompt = buildQualityReviewPrompt({
       inventory, changedPaths: pass.changedPaths, scoped, candidates: pass.candidates, priorReview: pass.priorReview,
       ...(pass.focus ? { focus: pass.focus } : {}), suppressions: params.suppressions,
     });
     const parse = (text: string) => parseQualityReviewResponse(text, inventory, qualityLimits(scoped).approaches, pass.focus?.mode);
-    const response = await this.runPass(params, 'quality', prompt, 'Checking code quality…', slot, (text) => parse(text) !== null);
+    const response = await this.runPass(params, 'quality', prompt, reporter, (text) => parse(text) !== null);
     const reply = parse(response.text);
     if (!reply) throw new Error('Quality review returned invalid JSON.');
     return { reply, model: response.model };
   }
 
-  private planQuality(params: AnalyzePassParams) {
-    const { stored, priorReview } = params;
-    const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths, params.suppressions) : null;
-    return { scope, ...planRun(params, scope) };
+  /** A Deep audit reuses what an earlier run of it saved for this commit, and plans afresh when that cannot be trusted. */
+  private async planQuality(params: AnalyzePassParams): Promise<QualityPlan> {
+    const { stored, priorReview, suppressions } = params;
+    const scope = params.scoped && priorReview ? scopeReview(priorReview, stored.candidates ?? [], params.changedPaths, suppressions) : null;
+    const fresh: QualityPlan = {
+      scope, passes: planPasses(params, scope), restored: new Map(), skip: new Set(), priorReview, baseline: baselineOf(priorReview),
+    };
+    if (params.depth !== 'deep' || !priorReview?.qualityPending) return fresh;
+    const saved = priorReview.completedPasses;
+    if (saved?.commitSha !== stored.commitSha) return fresh;
+    if (saved?.replyHash !== undefined) return (await this.restorePlan(params, saved.replyHash, priorReview)) ?? fresh;
+    const done = new Set(resumablePasses(fresh.passes, priorReview, stored.commitSha).done);
+    return { ...fresh, skip: new Set(fresh.passes.flatMap((pass, index) => (done.has(pass) ? [index] : []))) };
   }
 
-  private async runQualityPass(params: AnalyzePassParams, { scope, pending, done }: ReturnType<ArchitectureService['planQuality']>, mapPasses: number) {
+  private async restorePlan(
+    params: AnalyzePassParams, hash: string, current: ArchitectureReviewData,
+  ): Promise<QualityPlan | null> {
+    const { stored, windowDays, cwd } = params;
+    const { blobs } = this.options;
+    if (!blobs || !stored.commitSha) return null;
+    const checkpoint = readCheckpoint(blobs, hash, {
+      commitSha: stored.commitSha, windowDays, scannerVersion: SCANNER_VERSION, blueprintVersion: BLUEPRINT_VERSION,
+    });
+    if (!checkpoint) return null;
+    const priorReview = baselineReview(current, checkpoint.baseline, params.suppressions);
+    const passes = planPasses({ ...params, priorReview }, null);
+    const keys = passes.map(passKey);
+    if (JSON.stringify(keys) !== JSON.stringify(checkpoint.plan)) return rejectCheckpoint('the planned passes changed');
+    const restored = new Map<number, PassAnswer>();
+    try {
+      for (const { index, reply, model } of checkpoint.slots) {
+        const pass = passes[index]!;
+        restored.set(index, { model, reply: await trimToVerified(cwd, reply, passBudget(false, pass.seams === true, pass.focus?.mode)) });
+      }
+    } catch (error) {
+      return rejectCheckpoint(error);
+    }
+    // Every pass answered leaves nothing to retry, so the audit is run whole.
+    if (restored.size === passes.length) return null;
+    return { scope: null, passes, restored, skip: new Set(), priorReview, baseline: checkpoint.baseline };
+  }
+
+  private async runQualityPass(params: AnalyzePassParams, plan: QualityPlan, reporterOf: (index: number) => PassReporter) {
     const { stored, priorReview, signal, depth, cwd } = params;
-    const { replies, model, ran, failed, incomplete } = await this.runQualityPasses(params, pending, scope !== null, done.length > 0, mapPasses);
+    const { scope } = plan;
+    const outcome = await this.runQualityPasses(params, plan, reporterOf);
+    const { replies, model, done, judged: asked, failed, incomplete } = outcome;
     // Read again: the owner may have kept a finding as-is while the AI worked, which pins its ID.
     const choices = new Map([...params.suppressions, ...readSuppressions(this.options.conn)]);
     const finish = (reply: QualityReviewReply, budget: Parameters<typeof finishQualityReview>[3]) =>
@@ -866,18 +1006,39 @@ export class ArchitectureService {
     const open = priorReview && {
       ...priorReview, semanticFindings: splitAccepted(priorReview.semanticFindings ?? [], params.suppressions).active,
     };
-    const unjudged = unjudgedResults(stored, open, ran, failed);
+    const unjudged = unjudgedResults(stored, open, asked, failed);
     const merged = depth === 'deep' ? joinSavedResults(open, done, unjudged, quality) : { kept: scope, quality };
-    const { startedAt, ...coverage } = readCoverage(params, done.length > 0, this.now());
-    const answered = [...done, ...ran.filter((pass) => !failed.includes(pass))];
-    const judged = merged.kept ? mergeScopedQuality(merged.kept, merged.quality) : merged.quality;
+    const { startedAt, ...coverage } = readCoverage(params, done.length + plan.restored.size > 0, this.now());
+    const answered = [...done, ...asked.filter((pass) => !failed.includes(pass))];
+    const result = merged.kept ? mergeScopedQuality(merged.kept, merged.quality) : merged.quality;
     return {
-      quality: await this.withAccepted(params, judged), model, incomplete,
+      quality: await this.withAccepted(params, result), model, incomplete,
       completedPasses: incomplete === null ? undefined : checkpointOf(
         stored.commitSha, answered, startedAt, owedKeys(open, done, unjudged, quality.semanticFindings),
       ),
       coverage,
+      payload: incomplete === null || depth !== 'deep' ? null : checkpointPayload(params, plan, outcome.answers),
     };
+  }
+
+  /** Saves a cancelled audit's answers and leaves the listed results as they were, so a retry asks only the rest. */
+  private keepAnswers(params: AnalyzePassParams, plan: QualityPlan, answers: ReadonlyMap<number, PassAnswer>): void {
+    const { conn, blobs } = this.options;
+    if (!blobs || !conn.db.isOpen) return;
+    const payload = checkpointPayload(params, plan, answers);
+    const current = latestReview(conn);
+    if (!payload || !current) return;
+    const { startedAt, ...coverage } = readCoverage(params, plan.restored.size > 0, this.now());
+    const answered = plan.passes.filter((_, index) => answers.has(index));
+    try {
+      this.writeReview(params, {
+        ...current, ...coverage, qualityPending: true,
+        completedPasses: checkpointOf(params.stored.commitSha, answered, startedAt, current.completedPasses?.owed ?? []),
+      }, payload);
+    } catch (error) {
+      // The cancel still ends the run; only the retry's head start is lost.
+      console.warn('relay-engine: saving a cancelled Deep audit\'s answers failed', error);
+    }
   }
 
   /** Keeps what the owner accepted listed, so it can be undone, for as long as its code is there. */
@@ -903,31 +1064,27 @@ export class ArchitectureService {
    * itself holds. A Fast review works in the run's.
    */
   private onReviewer<T>(
-    { depth, stored, signal, cwd, isolated }: AnalyzePassParams, work: (reviewer: Reviewer) => Promise<T>,
+    { depth, stored, signal, cwd, isolated }: AnalyzePassParams, granted: () => void, work: (reviewer: Reviewer) => Promise<T>,
   ): Promise<T> {
     if (depth !== 'deep') return work({ cwd, isolated });
-    const inOwnDir = (budget: ResourceBudget | undefined) =>
-      this.withAnalysisDir(stored.commitSha, signal, (dir) => work({ ...dir, budget }));
+    const inOwnDir = (budget: ResourceBudget | undefined) => {
+      granted();
+      return this.withAnalysisDir(stored.commitSha, signal, (dir) => work({ ...dir, budget }));
+    };
     return this.options.lease ? this.options.lease((grant) => inOwnDir(grant.budget), signal) : inOwnDir(undefined);
   }
 
   private async runPass(
     params: AnalyzePassParams, pass: AnalyzePromptRequest['pass'], prompt: string,
-    label: string, slot: PassSlot, validate: (text: string) => boolean,
+    reporter: PassReporter, validate: (text: string) => boolean,
   ): Promise<AnalyzePromptResult> {
-    const { stored, files, windowDays, signal, depth, reads } = params;
+    const { stored, files, signal, depth, reads } = params;
     signal.throwIfAborted();
-    let calls = 0;
-    let shown = slot.prefix ?? label;
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, slot.start);
-    const response = await this.onReviewer(params, async (reviewer) => {
+    const { read } = reporter;
+    const response = await this.onReviewer(params, reporter.granted, async (reviewer) => {
       const answer = await this.invokeAnalyze({
-        ...reviewer, pass, depth, prompt, files: files.map((file) => file.path), signal, validate,
-        onProgress: ({ file }) => {
-          if (!this.checking.active || signal.aborted) return;
-          if (file) shown = slot.prefix ? `${slot.prefix} — ${file}` : `Reading ${file}…`;
-          this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, passPct(slot, ++calls));
-        },
+        ...reviewer, pass, depth, prompt, files: files.map((file) => file.path), signal, validate, onSession: reporter.session,
+        ...(read ? { onProgress: ({ file }: AnalyzeProgressUpdate) => read(file) } : {}),
       });
       // Before the checkout goes, as the paths are relative to it. An unusable answer covers nothing.
       if (validate(answer.text)) addReadPaths(reads, answer.reads ?? [], reviewer.cwd, new Set(stored.files.map((file) => file.path)));
@@ -935,6 +1092,41 @@ export class ArchitectureService {
     });
     signal.throwIfAborted();
     return response;
+  }
+
+  private fastReporter({ stored, windowDays, signal }: AnalyzePassParams, label: string, slot: PassSlot): PassReporter {
+    let calls = 0;
+    let shown = label;
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, slot.start);
+    return {
+      granted: () => undefined,
+      settle: () => undefined,
+      session: (sessionId) => { this.passSessionId = sessionId; this.publish(); },
+      read: (file) => {
+        if (!this.checking.active || signal.aborted) return;
+        if (file) shown = `Reading ${file}…`;
+        this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', shown, passPct(slot, ++calls));
+      },
+    };
+  }
+
+  private deepReporter(params: AnalyzePassParams, audit: AuditProgress, index: number): PassReporter {
+    audit.waiting(index);
+    this.showAudit(params, audit);
+    return {
+      granted: () => { audit.granted(index); this.showAudit(params, audit); },
+      session: (sessionId) => { audit.session(index, sessionId); this.showAudit(params, audit); },
+      settle: (succeeded) => { audit.finish(index, succeeded); this.showAudit(params, audit); },
+    };
+  }
+
+  /** Publishes only a visible change, and nothing once the run is cancelled. */
+  private showAudit({ stored, windowDays, signal }: AnalyzePassParams, audit: AuditProgress): void {
+    if (!this.checking.active || signal.aborted) return;
+    const { label, percent, sessionId } = audit;
+    if (sessionId === this.passSessionId && label === this.progressLabel() && percent === this.checking.progressPct) return;
+    this.passSessionId = sessionId;
+    this.updateCheckingSteps(stored.fileCount, windowDays, 'reading', label, percent);
   }
 
   private mergePasses(
@@ -951,14 +1143,23 @@ export class ArchitectureService {
     });
   }
 
-  private async saveReview({ rowId, stored, windowDays, signal }: AnalyzePassParams, merged: ArchitectureReviewData): Promise<void> {
+  private async saveReview(params: AnalyzePassParams, merged: ArchitectureReviewData, payload: string | null = null): Promise<void> {
     // Merges may have landed while the AI worked, so findings carried over from before are checked against today's files.
     const refresh = await reverifyStoredReviewQuotes(this.options.repoDir, merged);
-    signal.throwIfAborted();
-    const review = refresh(merged);
-    if (!this.closed && this.options.conn.db.isOpen) {
-      updateSnapshotReview(this.options.conn, rowId, windowDays, review, listedFindingCount(stored.findings, review));
-    }
+    params.signal.throwIfAborted();
+    if (!this.closed && this.options.conn.db.isOpen) this.writeReview(params, refresh(merged), payload);
+  }
+
+  /** Stores the review and, with `payload`, its saved answers; then drops the saved answers nothing names any more. */
+  private writeReview({ rowId, stored, windowDays }: AnalyzePassParams, review: ArchitectureReviewData, payload: string | null): void {
+    const { conn, blobs } = this.options;
+    const displaced = latestReview(conn)?.completedPasses?.replyHash;
+    const { completedPasses } = review;
+    const next = payload && blobs && completedPasses
+      ? { ...review, completedPasses: { ...completedPasses, replyHash: blobs.put(payload).hash } }
+      : review;
+    updateSnapshotReview(conn, rowId, windowDays, next, listedFindingCount(stored.findings, next));
+    if (blobs && displaced && displaced !== next.completedPasses?.replyHash) sweepOrphanBlobs(conn, blobs, [displaced]);
   }
 
   /** Saves a new map at once, so a quality review that fails or is cancelled cannot discard it. The earlier quality
@@ -975,19 +1176,32 @@ export class ArchitectureService {
   private async runAnalyzePasses(params: AnalyzePassParams, drawMap: boolean): Promise<ArchitectureView> {
     const { stored, windowDays, depth, scoped, priorReview } = params;
     this.setAllFileStatuses('checking');
-    const plan = this.planQuality(params);
+    const plan = await this.planQuality(params);
+    const mapSaved = isMapSaved(params, drawMap);
+    const counted = drawMap || mapSaved ? 1 : 0;
+    const audit = depth === 'deep' ? auditProgressOf(plan, counted, mapSaved) : null;
     const mapPasses = drawMap ? 1 : 0;
-    const map = drawMap ? await this.runMapPass(params, mapPasses + plan.pending.length) : null;
-    if (map) await this.checkpointMap(params, map);
-    const { quality, model, incomplete, completedPasses, coverage } = await this.runQualityPass(params, plan, mapPasses);
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'writing');
+    const total = mapPasses + plan.passes.length;
+    const reporterOf = (label: string, fastIndex: number, auditIndex: number): PassReporter => (audit
+      ? this.deepReporter(params, audit, auditIndex)
+      : this.fastReporter(params, label, passSlot(fastIndex, total)));
+    const map = drawMap ? await this.drawMap(params, (label) => reporterOf(label, 0, 0)) : null;
+    const { quality, model, incomplete, completedPasses, coverage, payload } = await this.runQualityPass(
+      { ...params, priorReview: plan.priorReview }, plan,
+      (index) => reporterOf('Checking code quality…', mapPasses + index, counted + index),
+    );
+    // A partly failed audit never moves on to saving, so its bar stays where the verified passes left it.
+    const reached = this.checking.progressPct;
+    const complete = incomplete === null;
+    if (complete) this.updateCheckingSteps(stored.fileCount, windowDays, 'writing');
     await this.saveReview(params, {
       ...this.mergePasses(params, map, quality, model), depth, ...coverage, includesAudit: depth === 'deep' || scoped, completedPasses,
       // Parts still owed a verdict keep the review due, measured from the last commit that was judged in full.
-      ...(incomplete === null ? {} : { qualityPending: true, reviewCommitId: priorReview?.reviewCommitId ?? null }),
-    });
+      ...(complete ? {} : { qualityPending: true, reviewCommitId: priorReview?.reviewCommitId ?? null }),
+    }, payload);
     this.setAllFileStatuses('done');
-    this.updateCheckingSteps(stored.fileCount, windowDays, 'done', undefined, 100);
+    const end = complete ? { stage: 'done' as const, pct: 100 } : { stage: 'failed' as const, pct: reached };
+    this.updateCheckingSteps(stored.fileCount, windowDays, end.stage, undefined, end.pct);
     this.checking = { ...this.checking, active: false, done: this.checking.total, error: incomplete };
     return this.get(windowDays);
   }
@@ -1041,11 +1255,11 @@ export class ArchitectureService {
       const execute = () => this.withAnalysisDir(stored.commitSha, signal, (dir) => this.runAnalyzePasses(
         { rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, suppressions, reads: new Set(), ...dir }, due.map,
       ));
-      return await this.withRunSlot(depth, signal, execute);
+      return await this.withRunSlot(depth, signal, execute).finally(() => { this.passSessionId = null; });
     } catch (error) {
       if (signal.aborted) return this.get(windowDays);
       this.setAllFileStatuses('failed');
-      this.updateCheckingSteps(fileCount, windowDays, 'failed');
+      this.updateCheckingSteps(fileCount, windowDays, 'failed', undefined, this.checking.progressPct);
       this.checking = { ...this.checking, active: false, error: error instanceof Error ? error.message : String(error) };
       throw error;
     }
@@ -1100,8 +1314,7 @@ export class ArchitectureService {
       conn.prepare(ADD_REVIEW_SESSION).run(sessionId, route.runner, route.model, route.effort ?? null, BACKGROUND_OWNER, at, at);
       conn.changed('sessions', sessionId);
     });
-    this.passSessionId = sessionId;
-    this.publish();
+    request.onSession?.(sessionId);
     const abort = new AbortController();
     const onCallerAbort = (): void => abort.abort(request.signal.reason);
     request.signal.addEventListener('abort', onCallerAbort, { once: true });
@@ -1115,14 +1328,15 @@ export class ArchitectureService {
     };
     onActivity();
     let lastCallId: number | null = null;
-    const offItems = conn.onChange?.(({ table }) => {
-      if (table !== 'items' || !request.onProgress) return;
+    const { onProgress } = request;
+    const offItems = (onProgress && conn.onChange?.(({ table }) => {
+      if (table !== 'items') return;
       const callRow = conn.prepare(LAST_TOOL_CALL_ITEM).get(sessionId) as { id: number } | undefined;
       if (!callRow || callRow.id === lastCallId) return;
       lastCallId = callRow.id;
       const file = extractToolCallTarget(payloadOf(new ItemPayloads(conn, blobs).read(callRow.id)), request.cwd);
-      request.onProgress(file ? { file } : {});
-    }) ?? (() => undefined);
+      onProgress(file ? { file } : {});
+    })) ?? (() => undefined);
     try {
       const acp = await AcpSession.start({
         conn, blobs, spawn: this.options.spawn ?? spawnRunner, cwd: request.cwd, route, now: this.now, resume: null, deferThreadSave: true,
@@ -1158,8 +1372,7 @@ export class ArchitectureService {
       clearTimeout(idleTimer);
       request.signal.removeEventListener('abort', onCallerAbort);
       conn.transaction(() => { conn.prepare(CLOSE_REVIEW_SESSION).run(this.now(), sessionId); conn.changed('sessions', sessionId); });
-      this.passSessionId = null;
-      this.publish();
+      request.onSession?.(null);
     }
   }
 }
