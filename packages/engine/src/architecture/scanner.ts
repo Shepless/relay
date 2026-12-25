@@ -39,7 +39,7 @@ export interface ArchitectureFolderCount {
 }
 
 /** What the files read in full weigh and hash to, and how many listed files were not read, by reason. */
-export interface ArchitectureSourceMetrics {
+interface ArchitectureSourceMetrics {
   /** `bytes` and the SHA-256 `digest` are of the file as stored on disk. */
   readonly files: readonly { readonly path: string; readonly bytes: number; readonly digest: string }[];
   readonly oversized: number;
