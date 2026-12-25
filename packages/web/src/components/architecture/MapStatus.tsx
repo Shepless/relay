@@ -1,8 +1,5 @@
-// What the Architecture page says about the map itself: mapping progress and a failed update.
-import { openSettings } from '../../layouts/nav';
+// What the Architecture page says about the map itself: mapping progress and why a review failed.
 import { cn } from '../../ui/cn';
-import { Button } from '../relay/Button';
-import { Callout } from '../relay/Extras';
 import { Icon, Spinner } from '../relay/Icon';
 import { ModelBadge } from '../relay/StepRunner';
 import type { ArchitectureView } from './tone';
@@ -147,36 +144,5 @@ export function CheckingCard({ checking }: { readonly checking: ArchitectureView
           ))}
       </ul>
     </section>
-  );
-}
-
-/** A failed or partly finished update over a map that is still good: what stopped it, and the two ways on. */
-export function UpdateFailedCard({ cause, partial, onRetry }: { readonly cause: string; readonly partial: boolean; readonly onRetry: () => void }) {
-  return (
-    <div role="alert" aria-label="Update failed">
-      <Callout
-        icon="triangle-alert" title={partial ? 'Deep audit partly finished' : "Couldn't finish the update"}
-        description={partial ? cause : `${cause} You're seeing the last good map.`}
-        actions={(
-          <>
-            <Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>
-            <Button variant="ghost" size="sm" onClick={() => openSettings('general', 'lead')}>Use another model</Button>
-          </>
-        )}
-      />
-    </div>
-  );
-}
-
-/** Newer commits may have reached something flagged (every file is listed when the reviewed commit is gone): one click
- *  re-checks just that. */
-export function StaleReviewBanner({ onRecheck }: { readonly onRecheck: () => void }) {
-  return (
-    <div role="status" aria-label="Review out of date">
-      <Callout
-        icon="refresh-cw" title="Flagged code may have changed" description="Some items may already be fixed."
-        actions={<Button size="sm" icon="refresh-cw" onClick={onRecheck}>Re-check changed</Button>}
-      />
-    </div>
   );
 }

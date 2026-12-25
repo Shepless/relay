@@ -1,8 +1,9 @@
 import type { RpcInput } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArchitectureBar } from '../components/architecture/ArchitectureBar';
+import { ArchitectureNoticesButton, NoticeList, type ArchitectureNotice } from '../components/architecture/ArchitectureNotices';
 import { DeepAuditPlan, useDeepPlan, type DeepPlanState } from '../components/architecture/DeepAuditPlan';
-import { CheckingCard, isPartialAudit, reviewErrorCopy, StaleReviewBanner, UpdateFailedCard, UpdateProgress } from '../components/architecture/MapStatus';
+import { CheckingCard, isPartialAudit, reviewErrorCopy, UpdateProgress } from '../components/architecture/MapStatus';
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import type { OpenFile } from '../components/architecture/PathLink';
@@ -12,7 +13,6 @@ import { SystemMapCanvas } from '../components/architecture/SystemMapCanvas';
 import { hasStaleFlags, openAreaCounts, type ArchitectureFinding, type ArchitectureView } from '../components/architecture/tone';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
-import { Icon } from '../components/relay/Icon';
 import { Menu } from '../components/relay/Menu';
 import { EmptyState } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
@@ -112,14 +112,6 @@ function HeaderButton({ phone, active, disabled, cancelling, onUpdate, onCancel 
   );
 }
 
-const FailureNotice = ({ message, onRetry }: { readonly message: string; readonly onRetry: (() => void) | undefined }) => (
-  <div role="alert" className="flex items-center gap-2 rounded-[var(--radius-md)] border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
-    <Icon name="triangle-alert" size={14} />
-    <span className="min-w-0 flex-1 wrap-anywhere">{message}</span>
-    {onRetry && <Button variant="ghost" size="sm" onClick={onRetry}>Try again</Button>}
-  </div>
-);
-
 /** What stands in for the workspace until there is a map. */
 function ArchitectureStart({ projectId, loaded, busyAction, onRetryLoad, onEnable, onScan, onAskLead }: {
   readonly projectId: string; readonly loaded: Loaded; readonly busyAction: BusyAction | null;
@@ -207,7 +199,7 @@ function roleNamed({ roles }: ReturnType<typeof resolveMapData>, id: string | nu
   return roles.find((each) => each.id === id) ?? roles.find((each) => each.partId === id) ?? null;
 }
 
-function MapTab({ projectId, view, location, notices }: { readonly projectId: string; readonly view: ArchitectureView; readonly location: Workspace; readonly notices: ReactNode }) {
+function MapTab({ projectId, view, location }: { readonly projectId: string; readonly view: ArchitectureView; readonly location: Workspace }) {
   const data = useMemo(() => resolveMapData(view), [view]);
   const role = roleNamed(data, location.part);
   const phone = useMediaQuery(BELOW_MD);
@@ -219,7 +211,7 @@ function MapTab({ projectId, view, location, notices }: { readonly projectId: st
     />
   );
   return (
-    <CanvasPage toolbar={notices}>
+    <CanvasPage>
       <div className="relative flex h-full min-h-0 flex-col md:flex-row">
         <SystemMapCanvas data={data} selectedId={role?.id ?? null} summary={view.systemSummary} onSelect={location.selectPart} />
         {phone ? <ExitPresence value={role}>{details}</ExitPresence> : role && details(role)}
@@ -229,15 +221,14 @@ function MapTab({ projectId, view, location, notices }: { readonly projectId: st
 }
 
 function WorkspaceTab(props: {
-  readonly projectId: string; readonly view: ArchitectureView; readonly location: Workspace; readonly notices: ReactNode;
+  readonly projectId: string; readonly view: ArchitectureView; readonly location: Workspace;
   readonly busyAction: boolean; readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
 }) {
-  const { projectId, view, location, notices } = props;
-  if (location.tab === 'map') return <MapTab projectId={projectId} view={view} location={location} notices={notices} />;
+  const { projectId, view, location } = props;
+  if (location.tab === 'map') return <MapTab projectId={projectId} view={view} location={location} />;
   const focused = (attribute: Focus['attribute']) => (location.focus?.attribute === attribute ? location.focus.value : null);
   return (
     <Page>
-      {notices}
       {location.tab === 'issues' ? (
         <IssuesTab
           projectId={projectId} view={view} busyAction={props.busyAction} onKeepAsIs={props.onKeepAsIs}
@@ -495,23 +486,46 @@ function isStale(data: ReturnType<typeof useArchitectureData>, mapped: boolean):
   return mapped && !data.active && updateFailureOf(data) === null && data.activeView !== null && hasStaleFlags(data.activeView);
 }
 
-function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureData>, mapped: boolean): ReactNode {
+/** A failed or partly finished update over a map that is still good: what stopped it, and the two ways on. */
+function updateFailedNotice({ cause, partial }: { readonly cause: string; readonly partial: boolean }, onRetry: () => void): ArchitectureNotice {
+  return {
+    id: 'update', tone: 'error', label: 'Update failed',
+    title: partial ? 'Deep audit partly finished' : "Couldn't finish the update",
+    detail: partial ? cause : `${cause} You're seeing the last good map.`,
+    actions: [
+      { label: 'Retry', icon: 'refresh-cw', onSelect: onRetry },
+      { label: 'Use another model', quiet: true, onSelect: () => openSettings('general', 'lead') },
+    ],
+  };
+}
+
+/** Newer commits may have reached something flagged (every file is listed when the reviewed commit is gone): one click
+ *  re-checks just that. */
+const staleNotice = (onRecheck: () => void): ArchitectureNotice => ({
+  id: 'stale', tone: 'warning', label: 'Review out of date', title: 'Flagged code may have changed', detail: 'Some items may already be fixed.',
+  actions: [{ label: 'Re-check changed', icon: 'refresh-cw', onSelect: onRecheck }],
+});
+
+const failureNotice = (id: string, title: string, onRetry: (() => void) | undefined): ArchitectureNotice =>
+  ({ id, tone: 'error', title, ...(onRetry && { actions: [{ label: 'Try again', onSelect: onRetry }] }) });
+
+function leadNotice(projectId: string, data: ReturnType<typeof useArchitectureData>): ArchitectureNotice | null {
+  const { lead } = data;
+  if (lead.phase === 'failed') return failureNotice('lead', "Couldn't send that to Lead.", data.loaded.status === 'failed' ? undefined : () => data.askLead(lead.text));
+  if (lead.phase !== 'sent') return null;
+  return { id: 'lead', tone: 'info', title: 'Sent to Lead', link: { label: 'Open Lead chat', href: projectHref(projectId, 'lead') } };
+}
+
+function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureData>, mapped: boolean): readonly ArchitectureNotice[] {
   const failure = failureOf(data, mapped);
   const updateFailure = mapped ? updateFailureOf(data) : null;
-  const { retryPoll, lead } = data;
-  const quiet = lead.phase === 'idle' || lead.phase === 'sending';
-  const stale = isStale(data, mapped);
-  if (![failure, updateFailure, retryPoll, stale].some(Boolean) && quiet) return null;
-  return (
-    <div className="flex shrink-0 flex-col gap-2 has-[+*]:px-4 has-[+*]:pt-3">
-      {updateFailure !== null && <UpdateFailedCard {...updateFailure} onRetry={() => data.updateMap()} />}
-      {stale && <StaleReviewBanner onRecheck={() => data.updateMap('fast')} />}
-      {retryPoll && <FailureNotice message="Couldn't follow the update's progress." onRetry={retryPoll} />}
-      {failure && <FailureNotice message={failure.message} onRetry={failure.retry} />}
-      {lead.phase === 'failed' && <FailureNotice message="Couldn't send that to Lead." onRetry={data.loaded.status === 'failed' ? undefined : () => data.askLead(lead.text)} />}
-      {lead.phase === 'sent' && <p role="status" className="m-0 text-xs text-muted-foreground">Sent to Lead · <a className="text-foreground underline underline-offset-4" href={projectHref(projectId, 'lead')}>Open Lead chat</a></p>}
-    </div>
-  );
+  return [
+    updateFailure && updateFailedNotice(updateFailure, () => data.updateMap()),
+    isStale(data, mapped) ? staleNotice(() => data.updateMap('fast')) : null,
+    data.retryPoll && failureNotice('poll', "Couldn't follow the update's progress.", data.retryPoll),
+    failure && failureNotice('action', failure.message, failure.retry),
+    leadNotice(projectId, data),
+  ].filter((notice): notice is ArchitectureNotice => notice !== null);
 }
 
 const MODES = [{ value: 'architecture', label: 'Architecture' }, { value: 'source', label: 'Source' }];
@@ -537,10 +551,13 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
       <PageHeader
         title={TITLE} tabs={modes}
         actions={(
-          <HeaderButton
-            phone={phone} active={data.active} disabled={mapped === null || data.busyAction !== null} cancelling={data.busyAction === 'cancel'}
-            onUpdate={data.updateMap} onCancel={data.cancel}
-          />
+          <>
+            {mapped && <ArchitectureNoticesButton notices={notices} />}
+            <HeaderButton
+              phone={phone} active={data.active} disabled={mapped === null || data.busyAction !== null} cancelling={data.busyAction === 'cancel'}
+              onUpdate={data.updateMap} onCancel={data.cancel}
+            />
+          </>
         )}
       />
       {mapped && (
@@ -552,11 +569,11 @@ function ProjectArchitecture({ projectId }: { readonly projectId: string }) {
       {mapped && data.active && <UpdateProgress checking={mapped.checking} />}
       {mapped ? (
         <TabViewport order={TAB_ORDER} value={location.tab} className="flex min-h-0 flex-1 flex-col">
-          <WorkspaceTab projectId={projectId} view={mapped} location={location} notices={notices} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />
+          <WorkspaceTab projectId={projectId} view={mapped} location={location} busyAction={data.busyAction !== null} onKeepAsIs={data.handleKeepAsIs} />
         </TabViewport>
       ) : (
         <Page>
-          {notices}
+          {notices.length > 0 && <NoticeList notices={notices} className="rounded-lg border border-hairline bg-card" />}
           <ArchitectureStart
             projectId={projectId} loaded={data.loaded} busyAction={data.busyAction}
             onRetryLoad={() => void data.loadView()} onEnable={() => data.runAct({ op: 'setEnabled', enabled: true })}

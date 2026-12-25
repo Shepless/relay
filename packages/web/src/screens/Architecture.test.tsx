@@ -199,6 +199,8 @@ const finding = (key: string, severity: ArchView['findings'][number]['severity']
 });
 const text = () => document.body.textContent ?? '';
 
+const noticesButton = () => document.body.querySelector('[aria-label="Architecture notices"]');
+const openNotices = () => click(noticesButton());
 const technical = (scope: Element | null) => click(Array.from(scope!.querySelectorAll('button')).find((el) => el.textContent === 'Technical details'));
 
 const tabLabels = () => body('[role="tab"]').map((el) => el.textContent);
@@ -547,21 +549,26 @@ test('a failed AI review reads in plain words and offers the Lead model setting'
   const failed = sampleView({ checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error: '429 usage limit reached {"request_id":"req_9"}' } });
   await screen.answer('architecture.get', failed);
   const alert = () => document.body.querySelector('[role="alert"]');
+  expect(alert()).toBeNull();
+  openNotices();
   expect(alert()?.textContent).toContain('The AI model has hit its usage limit.');
   expect(alert()?.textContent).toContain("You're seeing the last good map.");
   expect(body('[data-role-node]')).toHaveLength(6);
   expect(text()).not.toContain('req_9');
 
   click(btn('Retry'));
+  expect(dialog()).toBeNull();
   await screen.answer('architecture.act', sampleView());
-  expect(alert()).toBeNull();
+  expect(noticesButton()).toBeNull();
   await screen.fail('architecture.act', 'Architecture review returned invalid JSON.');
   await screen.answer('architecture.get', sampleView());
+  openNotices();
   expect(alert()?.textContent).toContain('The AI sent back an incomplete answer.');
 
   click(btn('Retry'));
   await screen.answer('architecture.act', failed);
   await screen.answer('architecture.act', failed);
+  openNotices();
   click(btn('Use another model'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?settings=general.lead');
 });
@@ -686,6 +693,7 @@ test('a partly failed Deep audit says what was saved, and Retry after a reload r
   const error = '1 of 3 audit passes failed, so their earlier results were kept: Architecture review timed out';
   const partial = sampleView({ checking: { active: false, total: 0, done: 0, files: [], startedAt: null, error, depth: 'deep' } });
   await screen.answer('architecture.get', partial);
+  openNotices();
   const alert = document.body.querySelector('[role="alert"]')?.textContent;
   expect(alert).toContain('Deep audit partly finished');
   expect(alert).toContain('1 of 3 audit passes failed. The AI review took too long. The other passes were saved, and Retry runs only the missing ones');
@@ -788,14 +796,20 @@ test('a review whose commit is gone never claims the whole project changed', asy
   expect(text()).not.toMatch(/files? changed/);
 });
 
-test('code changed under a flagged issue offers a one-click Fast re-check', async () => {
-  const screen = renderPage(false);
+test.each([false, true])('code changed under a flagged issue waits behind the header alert with a one-click Fast re-check (phone: %s)', async (phone) => {
+  const screen = renderPage(phone);
   await screen.answer('architecture.get', sampleView({ changedPathsSinceReview: ['packages/server/src/subscriptions.ts'] }));
+  expect(text()).not.toContain('Flagged code may have changed');
+  expect(noticesButton()?.parentElement?.querySelector('[data-tone="needs_user"]')).not.toBeNull();
+  openNotices();
+  expect(dialog()?.textContent).toContain('Flagged code may have changed');
+  expect(dialog()?.getAttribute('data-slot')).toBe(phone ? 'sheet-content' : 'popover-content');
   click(btn('Re-check changed'));
+  expect(btn('Re-check changed')).toBeUndefined();
   await screen.answer('architecture.act', sampleView({ changedFilesSinceReview: 0, changedPathsSinceReview: [] }));
   await screen.answer('architecture.act', sampleView({ changedFilesSinceReview: 0, changedPathsSinceReview: [] }));
   expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze' }]);
-  expect(btn('Re-check changed')).toBeUndefined();
+  expect(noticesButton()).toBeNull();
 });
 
 test('a slow progress read is never doubled up, and its finished answer brings back Update', async () => {
@@ -831,6 +845,8 @@ test('after a dropped local analysis, retry resumes progress reads without start
   }
   act(() => { vi.advanceTimersByTime(120_000); });
   expect(screen.calls('architecture.get')).toHaveLength(7);
+  expect(noticesButton()?.parentElement?.querySelector('[data-tone="failed"]')).not.toBeNull();
+  openNotices();
   expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("Couldn't follow the update's progress.");
 
   click(btn('Try again'));
@@ -937,6 +953,7 @@ test('a checking poll cannot hide a failed Keep as-is request or change its retr
   expect(screen.calls('architecture.get')).toHaveLength(2);
   await screen.fail('architecture.act', 'SQLITE_BUSY');
   await screen.answer('architecture.get', { ...view, checking: { ...checking, done: 1 } });
+  openNotices();
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("Couldn't save that choice.");
   click(btn('Try again'));
   const actions = screen.calls('architecture.act');
