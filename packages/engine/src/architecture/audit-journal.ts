@@ -1,0 +1,133 @@
+// The Deep audit's journal in `architecture_audit_slots`: one pending plan per window, its header row and one row per
+// answered slot. Every answer's blob is written before the row that names it, so a crash loses only what was in flight.
+import { sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import {
+  planIdOf, readHeader, readSlot, rejectCheckpoint, resumeIdentity, serializeHeader, serializeSlot, slotKey,
+  type AuditHeader, type SlotAnswer,
+} from './audit-checkpoint';
+
+const HEADER_KEY = 'header';
+const ROWS = 'SELECT slot_key AS key, plan_id AS planId, blob_hash AS hash FROM architecture_audit_slots WHERE window_days = ?';
+const ONE_ROW = 'SELECT plan_id AS planId, blob_hash AS hash FROM architecture_audit_slots WHERE window_days = ? AND slot_key = ?';
+const UPSERT = `INSERT INTO architecture_audit_slots (window_days, slot_key, plan_id, blob_hash) VALUES (?, ?, ?, ?)
+  ON CONFLICT (window_days, slot_key) DO UPDATE SET plan_id = excluded.plan_id, blob_hash = excluded.blob_hash`;
+const DELETE_ROW = 'DELETE FROM architecture_audit_slots WHERE window_days = ? AND slot_key = ? RETURNING blob_hash AS hash';
+const DELETE_WINDOW = 'DELETE FROM architecture_audit_slots WHERE window_days = ? RETURNING blob_hash AS hash';
+
+export interface JournalStore {
+  readonly conn: SqlConnection;
+  readonly blobs: BlobStore;
+}
+
+interface Row { readonly key: string; readonly planId: string; readonly hash: string }
+type WindowDays = AuditHeader['windowDays'];
+
+const rowOf = (conn: SqlConnection, windowDays: WindowDays, key: string) =>
+  conn.prepare(ONE_ROW).get(windowDays, key) as Omit<Row, 'key'> | undefined;
+
+const deleteWindow = (conn: SqlConnection, windowDays: WindowDays): string[] =>
+  (conn.prepare(DELETE_WINDOW).all(windowDays) as { hash: string }[]).map((row) => row.hash);
+
+/** Writes `content`, then lets `commit` name it in one transaction. Whatever ends up unnamed, old or new, is swept. */
+function commitBlob({ conn, blobs }: JournalStore, content: string, commit: (hash: string) => readonly string[]): void {
+  const { hash } = blobs.put(content);
+  let displaced: readonly string[] = [hash];
+  try {
+    displaced = conn.transaction(() => commit(hash));
+  } finally {
+    sweepOrphanBlobs(conn, blobs, displaced);
+  }
+}
+
+export class AuditJournal {
+  private constructor(
+    private readonly store: JournalStore,
+    readonly planId: string,
+    /** As frozen when the audit started. */
+    readonly header: AuditHeader,
+    /** Aligned with `header.passes`; a hole is a slot still to be asked. */
+    private readonly saved: (SlotAnswer | undefined)[],
+  ) {}
+
+  /** Replaces whatever the window had pending with a new plan and no answers. */
+  static start(store: JournalStore, header: AuditHeader): AuditJournal {
+    const planId = planIdOf(header);
+    commitBlob(store, serializeHeader(header), (hash) => {
+      const displaced = deleteWindow(store.conn, header.windowDays);
+      store.conn.prepare(UPSERT).run(header.windowDays, HEADER_KEY, planId, hash);
+      return displaced;
+    });
+    return new AuditJournal(store, planId, header, header.passes.map(() => undefined));
+  }
+
+  /**
+   * The window's pending audit with every answer that still holds, or null when `current` would ask something else; a
+   * plan that cannot be resumed is cleared. A damaged answer, and each one built on it, is dropped to be asked again.
+   */
+  static restore(store: JournalStore, current: AuditHeader): AuditJournal | null {
+    const { conn, blobs } = store;
+    const rows = new Map((conn.prepare(ROWS).all(current.windowDays) as unknown as Row[]).map((row) => [row.key, row]));
+    const head = rows.get(HEADER_KEY);
+    if (rows.size === 0) return null;
+    const header = head ? readHeader(blobs, head.hash, head.planId) : rejectCheckpoint('the header is gone');
+    if (!head || !header || resumeIdentity(header) !== resumeIdentity(current)) {
+      sweepOrphanBlobs(conn, blobs, conn.transaction(() => deleteWindow(conn, current.windowDays)));
+      return null;
+    }
+    rows.delete(HEADER_KEY);
+    const saved: (SlotAnswer | undefined)[] = header.passes.map(() => undefined);
+    header.passes.forEach((_, index) => {
+      const key = slotKey(header, index, saved);
+      const row = key === null ? undefined : rows.get(key);
+      if (key === null || row?.planId !== head.planId) return;
+      const answer = readSlot(blobs, row.hash, { header, planId: head.planId, index, key });
+      if (!answer) return;
+      saved[index] = answer;
+      rows.delete(key);
+    });
+    // What is left is damaged, or built on an answer that is.
+    const dropped = conn.transaction(() => [...rows.keys()].flatMap((key) =>
+      (conn.prepare(DELETE_ROW).all(current.windowDays, key) as { hash: string }[]).map((row) => row.hash)));
+    sweepOrphanBlobs(conn, blobs, dropped);
+    return new AuditJournal(store, head.planId, header, saved);
+  }
+
+  /** The saved answer of the pass at `index`. */
+  answer(index: number): SlotAnswer | undefined {
+    return this.saved[index];
+  }
+
+  /** Returns only once the answer is durable; throws, leaving nothing behind, if it cannot be or the run is over. */
+  save(index: number, answer: SlotAnswer, signal: AbortSignal): void {
+    const { header, planId, store: { conn } } = this;
+    const key = slotKey(header, index, this.saved);
+    if (key === null) throw new Error('A Deep audit answer cannot be saved before the answers it builds on.');
+    const slot = serializeSlot({ header, planId, index, key }, answer);
+    signal.throwIfAborted();
+    commitBlob(this.store, slot.content, (hash) => {
+      this.assertCurrent();
+      const previous = rowOf(conn, header.windowDays, key)?.hash;
+      conn.prepare(UPSERT).run(header.windowDays, key, planId, hash);
+      return previous ? [previous] : [];
+    });
+    this.saved[index] = slot.answer;
+  }
+
+  /** Runs `write` and clears the journal in one transaction, so `write` must not open its own. */
+  publish(write: () => void): void {
+    const { header, store: { conn, blobs } } = this;
+    const displaced = conn.transaction(() => {
+      this.assertCurrent();
+      write();
+      return deleteWindow(conn, header.windowDays);
+    });
+    sweepOrphanBlobs(conn, blobs, displaced);
+  }
+
+  /** Inside a transaction: another plan may have replaced this one. */
+  private assertCurrent(): void {
+    if (rowOf(this.store.conn, this.header.windowDays, HEADER_KEY)?.planId !== this.planId) {
+      throw new Error('This Deep audit plan is no longer the pending one.');
+    }
+  }
+}
