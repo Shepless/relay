@@ -89,6 +89,23 @@ test('summary groups by subscription, model, project, role and zero-filled day, 
   });
 });
 
+test('a summary read for one project folds every other into one anonymous row, summed from the raw counts', () => {
+  const { db, store } = setup();
+  for (const [id, position] of [['p2', 2], ['p3', 3]] as const) {
+    db.prepare('INSERT INTO projects (id, name, title, path, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)').run(id, id, id, `/w/${id}`, position);
+  }
+  store.tokenUsage.recordTurn('p1', { turnId: 1, minActiveTurnId: null, bucket: bucket() });
+  // a zero hit rate with cache figures, and a turn that reported none
+  store.tokenUsage.recordTurn('p2', { turnId: 1, minActiveTurnId: null, bucket: bucket({ cacheReadTokens: 0, cacheDenomTokens: 100 }) });
+  store.tokenUsage.recordTurn('p2', { turnId: 2, minActiveTurnId: null, bucket: bucket({ dayUtc: '2026-12-13', cacheReadTokens: 0, cacheDenomTokens: 0, partialTurns: 1 }) });
+  store.tokenUsage.recordTurn('p3', { turnId: 1, minActiveTurnId: null, bucket: bucket() });
+
+  expect(store.tokenUsage.summary(7, 'p1').byProject).toEqual([
+    expect.objectContaining({ projectId: 'p1', projectName: 'Alpha', turns: 1 }),
+    { projectId: '__other__', projectName: 'Other projects', turns: 3, inputTokens: 300, cacheReadTokens: 300, cacheWriteTokens: 0, outputTokens: 150, costUsd: 1.5, partialTurns: 1, cacheHitRate: 0.6 },
+  ]);
+});
+
 test('prune drops days older than 95 days and removing a project cascades its ledger without a scan', async () => {
   const { db, store } = setup();
   store.tokenUsage.recordTurn('p1', { turnId: 1, minActiveTurnId: 1, bucket: bucket({ dayUtc: '2026-09-01' }) });

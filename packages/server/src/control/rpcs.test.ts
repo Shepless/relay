@@ -232,7 +232,7 @@ test("projects.browse 'list' resolves ~ to the host user's home folder", async (
 function probeRoutes(resolveRegistryAuth: HostRoutes['integrations']['resolveRegistryAuth'], registryFetch: typeof fetch, releases: Partial<HostRoutes['releases']> = {}): HostRoutes {
   return {
     handlers: {} as HostRoutes['handlers'], project: { rpcs: {}, views: {}, streams: {} }, releases: releases as HostRoutes['releases'], mcp: { resolve: () => Promise.resolve([]) },
-    integrations: { resolveRegistryAuth }, registryFetch,
+    integrations: { resolveRegistryAuth }, registryFetch, tokenUsage: {} as HostRoutes['tokenUsage'],
   };
 }
 const callOf = (name: string, input: unknown) => engineToServer.parse({ type: 'host.call', callId: 1, call: { name, input } }) as Extract<EngineToServer, { type: 'host.call' }>;

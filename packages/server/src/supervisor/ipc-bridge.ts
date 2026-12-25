@@ -62,6 +62,12 @@ export class EngineLink {
    * so every further chunk on this link is ignored and the gate stays shut; the next wake backfills from the watermark.
    */
   private backfillFailed = false;
+  /**
+   * The oldest live turn the ledger failed to take (`null` when none). The watermark stays below it for the rest of this
+   * link, so the next wake's backfill replays it; later turns are still counted, as inflight ones the backfill skips.
+   * Memory is enough: a crash before then leaves the watermark where it is, still below the turn.
+   */
+  private uncountedFrom: number | null = null;
 
   constructor(
     private readonly projectId: string,
@@ -147,19 +153,33 @@ export class EngineLink {
   }
 
   private recordTurn(turn: UsageTurn): void {
-    if (this.heldTurns === null) {
-      this.options.store.tokenUsage.recordTurn(this.projectId, turn);
-      return;
-    }
+    if (this.heldTurns === null) this.countTurn(turn);
     // past the bound the turn is dropped, never counted: counting it would bury what the backfill has yet to count,
     // while `project.db` keeps it for the next wake's backfill
-    if (this.heldTurns.length < MAX_HELD_TURNS) this.heldTurns.push(turn);
+    else if (this.heldTurns.length < MAX_HELD_TURNS) this.heldTurns.push(turn);
+    else this.holdCutoffBelow(turn.turnId);
+  }
+
+  /** Writes one live turn to the ledger; a failed write is logged and holds the recovery cutoff below that turn. */
+  private countTurn(turn: UsageTurn): void {
+    const floor = this.uncountedFrom;
+    const minActiveTurnId = floor === null ? turn.minActiveTurnId : Math.min(floor, turn.minActiveTurnId ?? floor);
+    try {
+      this.options.store.tokenUsage.recordTurn(this.projectId, { ...turn, minActiveTurnId });
+    } catch (error) {
+      this.holdCutoffBelow(turn.turnId);
+      console.error(`relay-server: could not count turn ${turn.turnId} of ${this.projectId}; the next wake replays it:`, error);
+    }
+  }
+
+  private holdCutoffBelow(turnId: number): void {
+    this.uncountedFrom = Math.min(turnId, this.uncountedFrom ?? turnId);
   }
 
   private endBackfill(): void {
     const turns = this.heldTurns ?? [];
     this.heldTurns = null;
-    for (const turn of turns) this.options.store.tokenUsage.recordTurn(this.projectId, turn);
+    for (const turn of turns) this.countTurn(turn);
   }
 
   private granted(requestId: string, leaseId: string): void {

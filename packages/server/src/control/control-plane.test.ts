@@ -52,6 +52,7 @@ const noIntegrations = {
 
 /** MCP servers, for a test whose engine resolves none. */
 const noMcp = { resolve: () => Promise.resolve([]) };
+const noUsage = {} as HostRoutes['tokenUsage'];
 
 const sentTypes = (engines: ReturnType<typeof fakeEngines>) => engines.sent.map(([projectId, message]) => [projectId, message.type]);
 const customTool = { command: 'opencode', args: ['acp'], env: {} };
@@ -61,18 +62,21 @@ test('global.usage.summary is read from global.db with no engine woken, and an e
   const bucket = { dayUtc: '1970-01-01', subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'lead', turns: 1, inputTokens: 10, cacheReadTokens: 30, cacheWriteTokens: 0, cacheDenomTokens: 40, outputTokens: 5, costUsd: 0.25, partialTurns: 0 } as const;
   for (const [turnId, projectId] of [[1, 'p-a'], [1, 'p-b'], [2, 'p-b']] as const) store.tokenUsage.recordTurn(projectId, { turnId, minActiveTurnId: null, bucket });
 
+  // a turn with no cache figures counts in the totals but not in the cache-hit denominator
+  store.tokenUsage.recordTurn('p-b', { turnId: 3, minActiveTurnId: null, bucket: { ...bucket, cacheReadTokens: 0, cacheDenomTokens: 0, partialTurns: 1 } });
+
   const owner = await rpc['global.usage.summary']({ days: 7 });
-  expect(owner.totals).toMatchObject({ turns: 3, inputTokens: 30, cacheHitRate: 0.75 });
+  expect(owner.totals).toMatchObject({ turns: 4, inputTokens: 40, cacheHitRate: 0.75 });
   expect(owner.byProject.map((row) => row.projectId).sort()).toEqual(['p-a', 'p-b']);
   expect(engines.sent).toEqual([]);
 
-  const routes = { handlers: { ...rpc }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp } as unknown as HostRoutes;
+  const routes = { handlers: { ...rpc }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, tokenUsage: store.tokenUsage } as unknown as HostRoutes;
   const message = engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'global.usage.summary', input: { days: 7 } } }) as Extract<EngineToServer, { type: 'host.call' }>;
   const reply = await answerHostCall(routes, 'p-a', message);
   expect(serverToEngine.parse(reply)).toEqual(reply);
   const seen = (reply as { answer: { output: typeof owner } }).answer.output;
   expect(seen.totals).toEqual(owner.totals);
-  expect(seen.byProject).toMatchObject([{ projectId: 'p-a', turns: 1 }, { projectId: '__other__', projectName: 'Other projects', turns: 2, inputTokens: 20, cacheHitRate: 0.75 }]);
+  expect(seen.byProject).toMatchObject([{ projectId: 'p-a', turns: 1 }, { projectId: '__other__', projectName: 'Other projects', turns: 3, inputTokens: 30, partialTurns: 1, cacheHitRate: 0.75 }]);
 });
 
 test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool, pushing quota, workflows and carryOn to active engines only', async () => {
@@ -667,7 +671,7 @@ test('integrations.connections answers its listing on every op, from the window 
   expect([added.connection?.id, added.catalog.map((each) => each.key), labels(got.at(-1))]).toEqual(['c1', ['relay', 'local-docker', 'docker-registry'], [['Hub', true]]]);
 
   // an engine reaches it over host.call, as Lead's integration tool does
-  const routes = { handlers: rpc as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
+  const routes = { handlers: rpc as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage };
   const message = engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'integrations.connections', input: { op: 'edit', id: 'c1', label: 'Docker Hub' } } });
   expect(await answerHostCall(routes, 'p-a', message as Extract<EngineToServer, { type: 'host.call' }>)).toMatchObject({ type: 'host.answer', answer: { output: { connection: { label: 'Docker Hub' } } } });
   await settle();
@@ -765,7 +769,7 @@ test("an engine's host calls reach only its own project: its preview is configur
   };
   const configure = vi.fn(async () => ({ ok: true as const }));
   const setBinding = vi.fn(async () => ({ bindings: [] }));
-  const routes = { handlers, project: { rpcs: { 'preview.configure': configure, 'integrations.mcpBindings': setBinding }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
+  const routes = { handlers, project: { rpcs: { 'preview.configure': configure, 'integrations.mcpBindings': setBinding }, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
   const answerOf = async (call: unknown) => {
@@ -922,7 +926,7 @@ test('server status names the configured local registry, and leaves it out when 
 
 test("an engine's global.server.status shows only its own project's governor line; the owner's sees every project", async () => {
   const h = host();
-  const routes = { handlers: { ...h.rpc } as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
+  const routes = { handlers: { ...h.rpc } as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage };
   for (const [projectId, kind] of [['p-a', 'agent'], ['p-b', 'chat']] as const) {
     h.leases.receive(projectId, { type: 'lease.request', requestId: `${projectId}-1`, kind, runId: 'run-1' as RunId });
   }
@@ -962,7 +966,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
     throw new Error('not reached by a workflow change');
   };
   const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere, 'global.host.access': notHere, 'global.host.environment': notHere };
-  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp };
+  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */
   const hostCall = async (call: unknown) => {
@@ -1027,7 +1031,7 @@ test("an engine's host.release.job reaches the updater for its own project only,
     throw new Error('not reached by a release job');
   };
   const handlers = new Proxy({}, { get: () => notHere }) as HostRoutes['handlers'];
-  const routes: HostRoutes = { handlers, project: { rpcs: {}, views: {}, streams: {} }, releases, integrations: noIntegrations, mcp: noMcp };
+  const routes: HostRoutes = { handlers, project: { rpcs: {}, views: {}, streams: {} }, releases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage };
   let callId = 0;
   const answerOf = async (input: unknown, to: HostRoutes = routes) => {
     const message = engineToServer.parse({ type: 'host.call', callId: ++callId, call: { name: 'host.release.job', input } }) as Extract<EngineToServer, { type: 'host.call' }>;
@@ -1063,7 +1067,7 @@ test('a succeeded push job fires onReleasePushed once; build jobs and push jobs 
   const releases = { startReleaseJob: vi.fn(), pollReleaseJob: poll, cancelReleaseJob: vi.fn() } as unknown as HostRoutes['releases'];
   const onReleasePushed = vi.fn();
   const routes: HostRoutes = {
-    handlers: {} as HostRoutes['handlers'], project: { rpcs: {}, views: {}, streams: {} }, releases, integrations: noIntegrations, mcp: noMcp, onReleasePushed,
+    handlers: {} as HostRoutes['handlers'], project: { rpcs: {}, views: {}, streams: {} }, releases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage, onReleasePushed,
   };
   let callId = 0;
   const pollWith = async (output: Partial<ReleaseJobOutput>) => {
@@ -1264,7 +1268,7 @@ test('host.mcp.resolve answers the calling engine\'s own project only, and pushM
   store.mcpServers.setBinding('p-b', 'both', 'all_agents');
 
   const mcp = { resolve: (projectId: string, ids: readonly string[]) => resolveForProject({ store, box, ensureFresh: async () => null }, projectId, ids) };
-  const routes: HostRoutes = { handlers: {} as HostRoutes['handlers'], project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp };
+  const routes: HostRoutes = { handlers: {} as HostRoutes['handlers'], project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp, tokenUsage: noUsage };
   const resolveAs = async (projectId: string, serverIds: string[]) => {
     const message = engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'host.mcp.resolve', input: { serverIds } } }) as Extract<EngineToServer, { type: 'host.call' }>;
     return answerHostCall(routes, projectId, message);

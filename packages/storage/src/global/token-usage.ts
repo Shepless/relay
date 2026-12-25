@@ -2,6 +2,8 @@ import type { SqlConnection } from '../migrations/runner';
 
 const DAY_MS = 86_400_000;
 const RETENTION_DAYS = 95;
+/** The one anonymous project row every project but the reader's own folds into. */
+const OTHER_PROJECTS = { projectId: '__other__', projectName: 'Other projects' };
 
 type UsageRole = 'lead' | 'delivery' | 'playbook' | 'other';
 
@@ -81,6 +83,16 @@ function group(rows: readonly UsageRow[], keyOf: (row: UsageRow) => string): Map
   return out;
 }
 
+/** One row per project; with `ownProjectId`, that project's row and then every other project's counts summed as one. */
+function byProject(rows: readonly UsageRow[], ownProjectId: string | undefined) {
+  const named = ownProjectId === undefined ? rows : rows.filter((r) => r.projectId === ownProjectId);
+  const others = ownProjectId === undefined ? [] : rows.filter((r) => r.projectId !== ownProjectId);
+  const names = new Map(named.map((r) => [r.projectId, r.projectName ?? r.projectId]));
+  const out = [...group(named, (r) => r.projectId)].map(([projectId, acc]) => ({ projectId, projectName: names.get(projectId) ?? projectId, ...counters(acc) }));
+  if (others.length > 0) out.push({ ...OTHER_PROJECTS, ...counters(others.reduce(add, emptyAcc())) });
+  return out;
+}
+
 function dayOf(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -157,8 +169,12 @@ export class TokenUsageStore {
     });
   }
 
-  /** The last `days` UTC days (today included), host-wide, with every day present even when it burned nothing. */
-  summary(days: 7 | 30 | 90) {
+  /**
+   * The last `days` UTC days (today included), host-wide, with every day present even when it burned nothing. With
+   * `ownProjectId`, `byProject` names that project alone and folds the rest into one row, so its reader learns no other
+   * project's name or id.
+   */
+  summary(days: 7 | 30 | 90 = 30, ownProjectId?: string) {
     const untilMs = this.now();
     const sinceDayUtc = dayOf(untilMs - (days - 1) * DAY_MS);
     const rows = this.conn
@@ -183,7 +199,6 @@ export class TokenUsageStore {
         byModel: [...group(mine, (r) => r.model)].map(([model, modelAcc]) => ({ model: model === '' ? null : model, ...counters(modelAcc) })),
       };
     });
-    const projectNames = new Map(rows.map((r) => [r.projectId, r.projectName ?? r.projectId]));
     const dayGroups = group(rows, (r) => r.dayUtc);
     const daily = Array.from({ length: days }, (_, i) => {
       const dayUtc = dayOf(untilMs - (days - 1 - i) * DAY_MS);
@@ -202,7 +217,7 @@ export class TokenUsageStore {
       untilDayUtc: dayOf(untilMs),
       totals: counters(rows.reduce(add, emptyAcc())),
       bySubscription,
-      byProject: [...group(rows, (r) => r.projectId)].map(([projectId, acc]) => ({ projectId, projectName: projectNames.get(projectId) ?? projectId, ...counters(acc) })),
+      byProject: byProject(rows, ownProjectId),
       byRole: [...group(rows, (r) => r.role)].map(([role, acc]) => ({ role: role as UsageRole, ...counters(acc) })),
       daily,
     };

@@ -515,7 +515,7 @@ export function mcpHandlers(mcp: McpServersService, oauth: McpOAuth): { readonly
 function settingsHandlers({ store, engines, governor }: ControlPlane) {
   return {
     'global.settings.get': async () => ({ settings: store.settings.get() }),
-    'global.usage.summary': async ({ days }: RpcInput<'global.usage.summary'>) => store.tokenUsage.summary(days ?? 30),
+    'global.usage.summary': async ({ days }: RpcInput<'global.usage.summary'>) => store.tokenUsage.summary(days),
     'global.settings.set': async ({ changes }: RpcInput<'global.settings.set'>) => {
       store.settings.set(changes);
       const settings = store.settings.get();
@@ -571,6 +571,8 @@ export interface HostRoutes {
   readonly integrations: Pick<IntegrationsService, 'resolveRegistryAuth'>;
   /** Unseals MCP servers for an engine about to open a session, here alone: plaintext never rests in an engine. */
   readonly mcp: { resolve(projectId: string, serverIds: readonly string[]): Promise<ResolvedMcpServer[]> };
+  /** The host's usage ledger, read for an engine as its own project may see it. */
+  readonly tokenUsage: Pick<GlobalStore['tokenUsage'], 'summary'>;
   /** The `fetch` registry tag probes use; the platform's own when omitted. */
   readonly registryFetch?: typeof fetch;
   /** Called whenever a push job is seen succeeded: a newly published image makes the update status cache stale. */
@@ -690,7 +692,8 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       assertEngineAccessOp(call.input);
       return { name: call.name, output: await routes.handlers[call.name](call.input) };
     case 'global.usage.summary':
-      return { name: call.name, output: ownUsageSummary(projectId, await routes.handlers[call.name](call.input)) };
+      // an engine learns no other project's name or id: storage folds their rows into one
+      return { name: call.name, output: routes.tokenUsage.summary(call.input.days, projectId) };
     default:
       assertEngineGlobalCall(projectId, call);
       return answerGlobal(routes, call);
@@ -733,37 +736,6 @@ async function ownStatus(routes: HostRoutes, projectId: string, input: RpcInput<
   const status = await routes.handlers['global.server.status'](input);
   if (status.governor === undefined) return status;
   return { ...status, governor: { ...status.governor, projects: status.governor.projects.filter((entry) => entry.projectId === projectId) } };
-}
-
-const OTHER_PROJECTS_ID = '__other__';
-
-/**
- * Host-wide token usage as an engine sees it: every total, subscription, role and day exact, but of the per-project rows
- * only its own; every other project folds into one anonymous row, so an engine learns no other project's name or id.
- */
-function ownUsageSummary(projectId: string, summary: RpcOutput<'global.usage.summary'>): RpcOutput<'global.usage.summary'> {
-  const others = summary.byProject.filter((row) => row.projectId !== projectId);
-  const own = summary.byProject.filter((row) => row.projectId === projectId);
-  if (others.length === 0) return summary;
-  const sum = (key: 'turns' | 'inputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'outputTokens' | 'costUsd' | 'partialTurns') => others.reduce((total, row) => total + row[key], 0);
-  // A row's cache denominator is not carried, so it is read back from its hit rate (none reported adds nothing). A row
-  // with a zero hit rate gives no ratio to invert, so its full input stands in, which over-counts the partial turns that
-  // reported no cache figures: the folded row's hit rate is then an approximation (only ever low), while every total stays exact.
-  const denominator = others.reduce((total, row) => total + (row.cacheHitRate === null ? 0 : row.cacheHitRate > 0 ? row.cacheReadTokens / row.cacheHitRate : row.inputTokens + row.cacheReadTokens + row.cacheWriteTokens), 0);
-  const cacheReadTokens = sum('cacheReadTokens');
-  const aggregate = {
-    projectId: OTHER_PROJECTS_ID,
-    projectName: 'Other projects',
-    turns: sum('turns'),
-    inputTokens: sum('inputTokens'),
-    cacheReadTokens,
-    cacheWriteTokens: sum('cacheWriteTokens'),
-    outputTokens: sum('outputTokens'),
-    costUsd: sum('costUsd'),
-    partialTurns: sum('partialTurns'),
-    cacheHitRate: denominator === 0 ? null : Math.min(1, cacheReadTokens / denominator),
-  };
-  return { ...summary, byProject: [...own, aggregate] };
 }
 
 /** A host procedure that names no project, answered by its handler as the owner's screens are. */

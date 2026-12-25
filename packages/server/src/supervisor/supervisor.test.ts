@@ -123,6 +123,24 @@ test('live turns wait for the wake backfill to end, so none buries what it is to
   expect(store.tokenUsage.watermark('p-a').lastTurnId).toBe(21);
 });
 
+test('a failed live usage write holds the recovery cutoff below the lost turn, so the next wake replays it', async () => {
+  const { store, engine, holdReady } = host();
+  const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  await holdReady('p-a');
+  vi.spyOn(store.tokenUsage, 'recordTurn').mockImplementationOnce(() => {
+    throw new Error('database is locked');
+  });
+  // turn 5 fails as the held turns are replayed; neither the held turn after it nor a later live one moves past it
+  engine('p-a').say({ type: 'usage.turn', turnId: 5, minActiveTurnId: null, bucket });
+  engine('p-a').say({ type: 'usage.turn', turnId: 6, minActiveTurnId: null, bucket });
+  engine('p-a').say({ type: 'usage.backfill', upToTurnId: 0, buckets: [], final: true });
+  engine('p-a').say({ type: 'usage.turn', turnId: 7, minActiveTurnId: null, bucket });
+
+  expect(store.tokenUsage.watermark('p-a')).toEqual({ lastTurnId: 4, alreadyCountedTurnIds: [6, 7] });
+  expect(store.tokenUsage.summary(7).totals).toMatchObject({ turns: 2 });
+  refused.mockRestore();
+});
+
 test('a refused backfill chunk stops the rest, and live turns stay held (bounded) so none buries what it missed', async () => {
   const { store, engine, holdReady } = host();
   const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
