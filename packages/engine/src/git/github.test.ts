@@ -83,14 +83,28 @@ test('enableAutoMerge: auto, repository auto-merge off, and nothing left to wait
 test('listPullRequestsForSync maps states and refuses output it cannot read', async () => {
   const json = '[{"baseRefName":"main","headRefName":"relay/slice-ab12cd34","headRefOid":"9f8e7d","mergeCommit":{"oid":"0a1b2c"},"number":42,"state":"MERGED","url":"https://github.com/octo/widgets/pull/42"},{"baseRefName":"main","headRefName":"feature","headRefOid":"6c5b4a","mergeCommit":null,"number":43,"state":"OPEN","url":"https://github.com/octo/widgets/pull/43"}]';
   const { run, calls } = fake(out(json));
-  expect(await listPullRequestsForSync('/r', run)).toEqual({
+  expect(await listPullRequestsForSync('/r', run, [42])).toEqual({
     ok: true,
-    value: [
+    value: { unresolved: [], pulls: [
       { number: 42, url: 'https://github.com/octo/widgets/pull/42', head: 'relay/slice-ab12cd34', base: 'main', state: 'merged', mergeCommit: '0a1b2c', headCommit: '9f8e7d' },
       { number: 43, url: 'https://github.com/octo/widgets/pull/43', head: 'feature', base: 'main', state: 'open', mergeCommit: null, headCommit: '6c5b4a' },
-    ],
+    ] },
   });
   expect(calls[0]!.args.slice(0, 4)).toEqual(['pr', 'list', '--state', 'all']);
-  expect((await listPullRequestsForSync('/r', fake(out('not json')).run)).ok).toBe(false);
-  expect((await listPullRequestsForSync('/r', fake(out('[{"number":1,"state":"DRAFT"}]')).run)).ok).toBe(false);
+  expect((await listPullRequestsForSync('/r', fake(out('not json')).run, [])).ok).toBe(false);
+  expect((await listPullRequestsForSync('/r', fake(out('[{"number":1,"state":"DRAFT"}]')).run, [])).ok).toBe(false);
+});
+
+test('listPullRequestsForSync reads tracked pull requests older than the list by number, and reports the ones it cannot', async () => {
+  const view = '{"baseRefName":"main","headRefName":"old","headRefOid":"9f8e7d","mergeCommit":null,"number":3,"state":"CLOSED","url":"https://github.com/octo/widgets/pull/3"}';
+  const missing = 'GraphQL: Could not resolve to a PullRequest with the number of 4. (repository.pullRequest)';
+  const { run, calls } = fake(out('[]'), out(view), err(missing), out('not json'));
+  expect(await listPullRequestsForSync('/r', run, [3, 4, 3, 5])).toEqual({
+    ok: true,
+    value: {
+      pulls: [{ number: 3, url: 'https://github.com/octo/widgets/pull/3', head: 'old', base: 'main', state: 'closed', mergeCommit: null, headCommit: '9f8e7d' }],
+      unresolved: [{ number: 4, reason: missing }, { number: 5, reason: 'The GitHub CLI described the pull request in a form Relay cannot read' }],
+    },
+  });
+  expect(calls.slice(1).map((call) => call.args.slice(0, 3))).toEqual([['pr', 'view', '3'], ['pr', 'view', '4'], ['pr', 'view', '5']]);
 });

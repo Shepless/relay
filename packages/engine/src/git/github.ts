@@ -167,7 +167,7 @@ export interface SyncedPullRequest extends PullRequestRef {
 
 const STATES: Record<string, SyncedPullRequest['state']> = { OPEN: 'open', MERGED: 'merged', CLOSED: 'closed' };
 
-/** One `gh pr list --json` row as a synced pull request, or null when any field is missing or unknown. */
+/** One `gh pr list`/`gh pr view` `--json` row as a synced pull request, or null when any field is missing or unknown. */
 function syncedPullRequestOf(row: unknown): SyncedPullRequest | null {
   if (!isRecord(row)) return null;
   const state = typeof row.state === 'string' ? STATES[row.state] : undefined;
@@ -178,13 +178,36 @@ function syncedPullRequestOf(row: unknown): SyncedPullRequest | null {
   return { number: row.number, url: row.url, head: row.headRefName, base: row.baseRefName, state, mergeCommit, headCommit };
 }
 
-/** The most recent pull requests in any state, for settling which of Relay's open ones have merged. */
-export async function listPullRequestsForSync(repoDir: string, run: RunCommand): Promise<Outcome<SyncedPullRequest[]>> {
-  const list = await run('gh', ['pr', 'list', '--state', 'all', '--json', 'number,url,state,headRefName,baseRefName,mergeCommit,headRefOid', '--limit', String(SYNC_LIMIT)], repoDir);
+const SYNC_FIELDS = 'number,url,state,headRefName,baseRefName,mergeCommit,headRefOid';
+const UNREADABLE_PULL = 'The GitHub CLI described the pull request in a form Relay cannot read';
+
+/** The pull requests a sync read, and the tracked ones it could not look up, each with why. */
+interface PullRequestsForSync {
+  readonly pulls: readonly SyncedPullRequest[];
+  readonly unresolved: readonly { readonly number: number; readonly reason: string }[];
+}
+
+/**
+ * The most recent pull requests in any state, for settling which of Relay's open ones have merged, plus each `tracked`
+ * one too old to be among them, read by number. A tracked one that cannot be read comes back in `unresolved`, so it
+ * neither goes unnoticed nor holds back the others.
+ */
+export async function listPullRequestsForSync(repoDir: string, run: RunCommand, tracked: readonly number[]): Promise<Outcome<PullRequestsForSync>> {
+  const list = await run('gh', ['pr', 'list', '--state', 'all', '--json', SYNC_FIELDS, '--limit', String(SYNC_LIMIT)], repoDir);
   if (!list.ok) return list;
   const rows = parseJson(list.stdout);
-  const pulls = Array.isArray(rows) ? rows.map(syncedPullRequestOf) : [null];
-  return pulls.every((pull) => pull !== null)
-    ? { ok: true, value: pulls }
-    : failed('The GitHub CLI listed pull requests in a form Relay cannot read');
+  const listed = Array.isArray(rows) ? rows.map(syncedPullRequestOf) : [null];
+  if (!listed.every((pull) => pull !== null)) return failed('The GitHub CLI listed pull requests in a form Relay cannot read');
+  const pulls = [...listed];
+  const unresolved: { number: number; reason: string }[] = [];
+  const seen = new Set(listed.map((pull) => pull.number));
+  // One at a time: only tracked pull requests older than the list get here, and each call is bounded by the timeout.
+  for (const number of new Set(tracked)) {
+    if (seen.has(number)) continue;
+    const view = await run('gh', ['pr', 'view', String(number), '--json', SYNC_FIELDS], repoDir);
+    const pull = view.ok ? syncedPullRequestOf(parseJson(view.stdout)) : null;
+    if (pull?.number === number) pulls.push(pull);
+    else unresolved.push({ number, reason: view.ok ? UNREADABLE_PULL : view.reason });
+  }
+  return { ok: true, value: { pulls, unresolved } };
 }

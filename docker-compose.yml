@@ -8,6 +8,10 @@
 
 name: relay
 
+# The one port Relay listens on (`RELAY_PORT`, else `PORT`, else 8080), handed to the server, the image's health check
+# and the updater. Keep `RELAY_DOCKER_HEALTH_URL` below on the same expression.
+x-relay-port: &relay-port ${RELAY_PORT:-${PORT:-8080}}
+
 services:
   relay:
     image: ${RELAY_REGISTRY:-docker.io}/shepless/relay:latest
@@ -23,7 +27,8 @@ services:
     environment:
       HOME: /home/relay
       RELAY_GLOBAL_DB: /home/relay/.relay-v3/global.db
-      PORT: ${PORT:-8080}
+      PORT: *relay-port
+      RELAY_PORT: *relay-port
       RELAY_DOCKER_URL: http://127.0.0.1:4179
       RELAY_DOCKER_TOKEN: ${RELAY_DOCKER_TOKEN:-${RELAY_UPDATER_TOKEN:?Set RELAY_DOCKER_TOKEN in .env (e.g. openssl rand -hex 32)}}
     volumes:
@@ -50,7 +55,8 @@ services:
     # Every interpolated Compose variable is forwarded here so in-app updates preserve the stack's exact configuration.
     environment:
       DOCKER_GID: ${DOCKER_GID:-999}
-      PORT: ${PORT:-8080}
+      PORT: *relay-port
+      RELAY_PORT: *relay-port
       RELAY_REGISTRY: ${RELAY_REGISTRY:-docker.io}
       RELAY_DOCKER_TOKEN: ${RELAY_DOCKER_TOKEN:-${RELAY_UPDATER_TOKEN:?Set RELAY_DOCKER_TOKEN in .env (e.g. openssl rand -hex 32)}}
       RELAY_UPDATER_TOKEN: ${RELAY_UPDATER_TOKEN:-}
@@ -68,7 +74,7 @@ services:
       RELAY_DOCKER_COMPOSE_FILE: ${RELAY_COMPOSE_DIR:-/opt/relay}/docker-compose.yml
       RELAY_DOCKER_SERVICE: relay
       RELAY_DOCKER_SELF_SERVICE: relay-docker
-      RELAY_DOCKER_HEALTH_URL: http://127.0.0.1:${PORT:-8080}/api/health
+      RELAY_DOCKER_HEALTH_URL: http://127.0.0.1:${RELAY_PORT:-${PORT:-8080}}/api/health
       RELAY_DOCKER_RELAY_HOME: /home/relay/.relay-v3
       RELAY_DOCKER_BACKUP_DIR: /backups
       RELAY_DOCKER_BACKUP_KEEP: "10"

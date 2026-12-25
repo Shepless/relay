@@ -280,6 +280,24 @@ test('a slice landed on the milestone branch after its pull request was opened s
   expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject({ ok: true, paths: ['s2.txt'] });
 });
 
+test('a sync looks up a tracked pull request older than the list, and keeps the one it cannot look up open, saying why', async () => {
+  addOrigin(repo.root, repo.repo);
+  const { conn, worktrees } = await milestone(fakeGitHub(() => undefined).run);
+  addSlice(conn, 's2', 'completed');
+  addSlice(conn, 's3', 'completed');
+  conn.db.exec("UPDATE slices SET pr_number = 3, pr_state = 'open' WHERE id = 's2'; UPDATE slices SET pr_number = 4, pr_state = 'open' WHERE id = 's3'");
+  const old = { number: 3, url: 'u3', state: 'CLOSED', headRefName: 'h3', baseRefName: 'main', mergeCommit: null };
+  const github = fakeGitHub((args) => {
+    if (args.startsWith('pr list --state all')) return { ok: true, stdout: '[]' };
+    if (args.startsWith('pr view 3 ')) return { ok: true, stdout: JSON.stringify(old) };
+    return args.startsWith('pr view 4 ') ? { ok: false, reason: 'HTTP 502' } : undefined;
+  });
+  expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({
+    ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: [] }, waiting: [{ id: 's3', reason: 'Pull request #4 could not be looked up on GitHub: HTTP 502' }],
+  });
+  expect(conn.prepare("SELECT id, pr_state AS state FROM slices WHERE id IN ('s2', 's3') ORDER BY id").all()).toEqual([{ id: 's2', state: 'closed' }, { id: 's3', state: 'open' }]);
+});
+
 test('a sync asked to always fast-forward brings a target left behind up to origin with no pull request open', async () => {
   const origin = addOrigin(repo.root, repo.repo);
   const { deps } = await milestone(fakeGitHub(() => undefined).run);

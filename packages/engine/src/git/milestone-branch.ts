@@ -250,7 +250,7 @@ export interface MergedPullRequests {
   readonly milestoneIds: readonly string[];
 }
 
-/** A pull request GitHub merged that a sync had to leave open: its slice's or milestone's id, and why, for the owner to act on. */
+/** A pull request a sync had to leave open although it is, or may be, merged: its slice's or milestone's id, and why, for the owner to act on. */
 export interface WaitingPullRequest {
   readonly id: string;
   readonly reason: string;
@@ -286,8 +286,8 @@ export function syncOpenPrStates(deps: PrSyncDeps, alwaysFastForward = false): P
  * branch (the local target is fast-forwarded to origin's, and each slice keeps the commits its pull request landed; a
  * merged milestone's branch is tidied away, unless slices landed on it that the pull request did not hold), a closed one
  * is only marked. A merged one stays open until the local target holds its merge commit, as what has landed is eligible
- * for release. Returns how many it settled, which merged, for the caller to tell the releases, and which merged ones
- * still wait; with no open pull request it never calls GitHub.
+ * for release. Returns how many it settled, which merged, for the caller to tell the releases, and which merged or
+ * unreadable ones still wait; with no open pull request it never calls GitHub.
  */
 async function settleOpenPrs(deps: PrSyncDeps): Promise<PrSync> {
   const { conn, worktrees, run } = deps;
@@ -296,10 +296,10 @@ async function settleOpenPrs(deps: PrSyncDeps): Promise<PrSync> {
   if (slices.length + milestones.length === 0) return { ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] }, waiting: [] };
   const repo = worktrees.project.repoDir;
   const target = worktrees.project.mainBranch;
-  const listed = await listPullRequestsForSync(repo, run);
+  const listed = await listPullRequestsForSync(repo, run, [...slices, ...milestones].map((row) => row.number));
   if (!listed.ok) return listed;
   const settle = (rows: readonly { id: string; number: number }[]) => rows.flatMap(({ id, number }) => {
-    const pull = listed.value.find((each) => each.number === number);
+    const pull = listed.value.pulls.find((each) => each.number === number);
     return pull && pull.state !== 'open' ? [{ id, number, state: pull.state, mergeCommit: pull.mergeCommit, headCommit: pull.headCommit }] : [];
   });
   const gone = { slices: settle(slices), milestones: settle(milestones) };
@@ -331,12 +331,18 @@ async function settleOpenPrs(deps: PrSyncDeps): Promise<PrSync> {
   return {
     ok: true, settled: settledSlices.length + settledMilestones.length,
     merged: { sliceIds: settledSlices.filter((row) => row.state === 'merged').map((row) => row.id), milestoneIds: settledMilestones.filter((row) => row.state === 'merged').map((row) => row.id) },
-    waiting: [...waiting, ...unread],
+    waiting: [...waiting, ...unread, ...unresolvedOf([...slices, ...milestones], listed.value.unresolved)],
   };
 }
 
 const stillWaiting = ({ id, number }: { readonly id: string; readonly number: number }, why: string): WaitingPullRequest =>
   ({ id, reason: `Pull request #${number} is merged on GitHub, but ${why}` });
+
+/** The tracked rows whose pull request could not be looked up: each stays open, and says why, as it may have merged. */
+const unresolvedOf = (
+  rows: readonly { readonly id: string; readonly number: number }[], unresolved: readonly { readonly number: number; readonly reason: string }[],
+): WaitingPullRequest[] => unresolved.flatMap(({ number, reason }) =>
+  rows.filter((row) => row.number === number).map(({ id }) => ({ id, reason: `Pull request #${number} could not be looked up on GitHub: ${reason}` })));
 
 /** Brings the local target up to origin's, then reads what each merged pull request landed there; one it does not hold yet waits for the next sync. */
 async function landingsOf(

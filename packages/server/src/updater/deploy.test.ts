@@ -80,3 +80,16 @@ test.skipIf(compose.status !== 0).each([['RELAY_DOCKER_TOKEN'], ['RELAY_UPDATER_
   expect(checked.stderr).toBe('');
   expect(checked.status).toBe(0);
 });
+
+test.skipIf(compose.status !== 0).each<[Record<string, string>, string]>([
+  [{}, '8080'],
+  [{ PORT: '7070' }, '7070'],
+  [{ RELAY_PORT: '6060', PORT: '7070' }, '6060'],
+])('Docker Compose hands the server, its health check and the updater one port: %o', (set, port) => {
+  const env = { ...process.env, RELAY_DOCKER_TOKEN: 'token', RELAY_PORT: '', PORT: '', ...set };
+  const resolved = spawnSync('docker', ['compose', '--env-file', '/dev/null', '-f', 'docker-compose.yml', 'config', '--format', 'json'], { cwd: ROOT, encoding: 'utf8', env });
+  const { services } = JSON.parse(resolved.stdout) as { services: Record<string, { environment: Record<string, string> }> };
+  // the server prefers RELAY_PORT and the image's health check reads PORT, so both must say the same
+  for (const name of ['relay', 'relay-docker']) expect(services[name]?.environment).toMatchObject({ PORT: port, RELAY_PORT: port });
+  expect(services['relay-docker']?.environment['RELAY_DOCKER_HEALTH_URL']).toBe(`http://127.0.0.1:${port}/api/health`);
+});
