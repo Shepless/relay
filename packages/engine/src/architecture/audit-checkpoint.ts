@@ -3,6 +3,7 @@
 import type { StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
+import type { PassKind } from './audit-plan';
 import type { ParsedBlueprintResponse } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
 import { splitAccepted, type QualityReviewReply, type Suppressions } from './quality-review';
@@ -108,11 +109,9 @@ const JOURNAL_VERSION = 2;
 const MAX_HEADER_BYTES = 2 * 1024 * 1024;
 const MAX_SLOT_BYTES = 128 * 1024;
 
-type SlotKind = 'map' | 'reader' | 'seams' | 'structure' | 'synthesis';
-
 type PlannedSlot =
   | { readonly kind: 'reader'; readonly partId: string | null; readonly files: readonly { readonly path: string; readonly digest: string }[] }
-  | { readonly kind: Exclude<SlotKind, 'reader'> };
+  | { readonly kind: Exclude<PassKind, 'reader'> };
 
 /** Everything a Deep audit is asked with, frozen when it starts so that a retry asks the same. */
 export interface AuditHeader {
@@ -178,7 +177,7 @@ export const resumeIdentity = (header: AuditHeader): string => {
   return canonical({ commitSha, windowDays, versions, routes, profile, planned: plannedNames(header).filter((name) => name !== 'map') });
 };
 
-const UPSTREAM: Readonly<Record<Exclude<SlotKind, 'reader'>, readonly SlotKind[]>> = {
+const UPSTREAM: Readonly<Record<Exclude<PassKind, 'reader'>, readonly PassKind[]>> = {
   map: [], seams: ['map', 'reader'], structure: ['map', 'reader'], synthesis: ['map', 'reader', 'seams', 'structure'],
 };
 
@@ -200,7 +199,7 @@ const approachOf = (approach: Approach): Approach => {
 };
 
 /** Only the named fields of a reply: never source or anything a verifier cached on it. */
-function sanitized(kind: SlotKind, reply: SlotReply): SlotReply {
+function sanitized(kind: PassKind, reply: SlotReply): SlotReply {
   if (kind === 'map') {
     const { systemSummary, parts, findings, tiers, roles, flows, journeys } = reply as ParsedBlueprintResponse;
     return { systemSummary, parts, findings, tiers, roles, flows, journeys };
@@ -217,7 +216,7 @@ function sanitized(kind: SlotKind, reply: SlotReply): SlotReply {
   };
 }
 
-const LISTS: Readonly<Record<SlotKind, readonly string[]>> = {
+const LISTS: Readonly<Record<PassKind, readonly string[]>> = {
   map: ['tiers', 'roles', 'flows', 'journeys'],
   reader: ['findings', 'approaches'], seams: ['findings', 'approaches'], structure: ['findings', 'approaches'],
   synthesis: ['keepFindings', 'keepApproaches', 'duplicates', 'reject'],
@@ -231,7 +230,7 @@ export interface SlotPlace {
   readonly key: string;
 }
 
-const routeFor = ({ routes }: AuditHeader, kind: SlotKind): StepSlotConfig => (kind === 'reader' ? routes.reader : routes.architect);
+const routeFor = ({ routes }: AuditHeader, kind: PassKind): StepSlotConfig => (kind === 'reader' ? routes.reader : routes.architect);
 const ownedBy = (pass: PlannedSlot): string[] => (pass.kind === 'reader' ? pass.files.map((file) => file.path) : []);
 
 function slotProblem({ route, reply }: SlotAnswer, { header, index }: SlotPlace): string | null {
@@ -274,7 +273,7 @@ function journalBlob(blobs: BlobStore, hash: string, limit: number): unknown {
 export function readSlot(blobs: BlobStore, hash: string, place: SlotPlace): SlotAnswer | null {
   try {
     const saved = journalBlob(blobs, hash, MAX_SLOT_BYTES) as SlotAnswer & {
-      version: number; planId: string; key: string; kind: SlotKind; coveredPaths: string[];
+      version: number; planId: string; key: string; kind: PassKind; coveredPaths: string[];
     };
     const pass = place.header.passes[place.index]!;
     const expected = [JOURNAL_VERSION, place.planId, place.key, pass.kind, ownedBy(pass)];

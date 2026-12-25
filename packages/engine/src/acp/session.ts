@@ -105,6 +105,9 @@ export function isAcpAuthError(error: unknown): boolean {
   return AUTH_ERROR_PATTERN.test(message) && !RATE_LIMIT_PATTERN.test(message);
 }
 
+/** Whether the runner's own error reply says the account is out of quota or being throttled. */
+export const isAcpRateLimitError = (error: unknown): boolean => error instanceof RpcError && RATE_LIMIT_PATTERN.test(error.message);
+
 /** `value` when it is a whole number of at least `least`, else null. */
 const wholeAtLeast = (value: unknown, least: number): number | null =>
   (Number.isInteger(value) && (value as number) >= least ? (value as number) : null);

@@ -1,7 +1,9 @@
 // The Deep audit's plan and merge: one bounded quality pass per major part, one across the seams between them, one on
 // structure alone, then one reply for the quote verifier.
 import { findingAreaOf } from '@relay-v3/contract';
-import { MIN_SEAM_PARTS } from './audit-plan';
+import { isAcpAuthError, isAcpRateLimitError } from '../acp/session';
+import { LeaseError } from '../pipeline/containment';
+import { MIN_SEAM_PARTS, type PassKind } from './audit-plan';
 import type { ArchitectureCandidate } from './candidates';
 import { isReviewVersionStale, type KeptResults } from './freshness';
 import { isTestPath } from './polyglot';
@@ -38,7 +40,7 @@ type File = StoredSnapshot['files'][number];
 const linesOf = (files: readonly File[]): number => files.reduce((sum, file) => sum + file.lines, 0);
 
 /** Takes the first of each list, then the second of each, so a ceiling never cuts off whole parts. */
-const interleave = <T>(lists: readonly (readonly T[])[]): T[] =>
+export const interleave = <T>(lists: readonly (readonly T[])[]): T[] =>
   Array.from({ length: Math.max(0, ...lists.map((list) => list.length)) }, (_, at) => lists.flatMap((list) => list.slice(at, at + 1))).flat();
 
 /** Files a pass should open first: changed since the last review, nominated by the scan, or flagged and not kept as-is. */
@@ -248,7 +250,7 @@ export function owedKeys(
 const union = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])];
 
 /** The same approach seen in two parts is one: its files add up, and the less favourable verdict wins. */
-function joinPatterns(first: ArchitecturePattern, next: ArchitecturePattern): ArchitecturePattern {
+export function joinPatterns(first: ArchitecturePattern, next: ArchitecturePattern): ArchitecturePattern {
   const worse = first.status === 'good' || next.status === 'rethink' ? next : first;
   const driftingFiles = union(first.driftingFiles, next.driftingFiles);
   return {
@@ -300,25 +302,91 @@ export function mergeDeepReplies(replies: readonly QualityReviewReply[]): Qualit
   };
 }
 
-/** The seams and Structure passes, which run only once every pass before them has answered. */
-const isFinalCheck = ({ seams, focus }: QualityPass): boolean => seams === true || focus?.mode === 'structure_only';
+/** The phases of a Deep audit in order, and how many of a phase's passes may run at once. */
+const PHASES: readonly { readonly kinds: readonly PassKind[]; readonly width: number }[] = [
+  { kinds: ['map'], width: 1 },
+  { kinds: ['reader'], width: 3 },
+  { kinds: ['seams', 'structure'], width: 2 },
+  { kinds: ['synthesis'], width: 1 },
+];
 
-const PART_WIDTH = 3;
-const FINAL_WIDTH = 2;
+/** A failure every other pass would meet too: signed out, out of quota, or no slot to run in. */
+const isSystemic = (error: unknown): boolean => error instanceof LeaseError || isAcpAuthError(error) || isAcpRateLimitError(error);
 
-/** Runs `work` over `indices`, at most `width` at a time. A cancel stops new ones and waits for those under way. */
+/** Runs `work` over `indices`, at most `width` at a time. A cancel or `stopped` starts no new ones and waits for those
+ *  under way. */
 async function runBounded(
-  indices: readonly number[], width: number, signal: AbortSignal, work: (index: number) => Promise<void>,
+  indices: readonly number[], width: number, signal: AbortSignal, stopped: () => boolean, work: (index: number) => Promise<void>,
 ): Promise<void> {
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (next < indices.length && !signal.aborted) await work(indices[next++]!);
+    while (next < indices.length && !signal.aborted && !stopped()) await work(indices[next++]!);
   };
   const settled = await Promise.allSettled(Array.from({ length: Math.max(1, Math.min(width, indices.length)) }, worker));
   signal.throwIfAborted();
   const broken = settled.find((result) => result.status === 'rejected');
   if (broken) throw broken.reason;
 }
+
+/** Where a run's answers are kept; the Deep audit journal is one, which restores each answer by its slot key. */
+interface AuditSlots<A> {
+  /** Defined when the pass at `index` needs no asking. */
+  readonly answer: (index: number) => unknown;
+  /** Returns once the answer is kept. */
+  readonly save: (index: number, answer: A, signal: AbortSignal) => void;
+}
+
+interface AuditSchedule<A> {
+  /** The kind of each pass, by place in the plan. */
+  readonly kinds: readonly PassKind[];
+  readonly slots: AuditSlots<A>;
+  /** How many reviewers the project lets run at once. */
+  readonly limit: number;
+  readonly signal: AbortSignal;
+  readonly ask: (index: number) => Promise<A>;
+}
+
+/**
+ * Asks every pass that has no answer yet, phase by phase, each phase only once all before it answered. One pass failing
+ * leaves the others of its phase running; a systemic failure, or an answer that cannot be saved, starts no more. Returns
+ * the failures by place in the plan.
+ */
+export async function scheduleAudit<A>({ kinds, slots, limit, signal, ask }: AuditSchedule<A>): Promise<Map<number, unknown>> {
+  const failures = new Map<number, unknown>();
+  let stopped = false;
+  const fail = (index: number, error: unknown): void => {
+    signal.throwIfAborted();
+    if (kinds.length > 1) console.warn(`relay-engine: architecture audit pass ${index + 1} of ${kinds.length} failed`, error);
+    failures.set(index, error);
+  };
+  const run = async (index: number): Promise<void> => {
+    let answer: A;
+    try {
+      answer = await ask(index);
+    } catch (error) {
+      stopped ||= isSystemic(error);
+      fail(index, error);
+      return;
+    }
+    try {
+      slots.save(index, answer, signal);
+    } catch (error) {
+      stopped = true;
+      fail(index, error);
+    }
+  };
+  for (const phase of PHASES) {
+    const owed = kinds.flatMap((kind, index) => (phase.kinds.includes(kind) && slots.answer(index) === undefined ? [index] : []));
+    await runBounded(owed, Math.min(phase.width, limit), signal, () => stopped, run);
+    if (failures.size > 0) break;
+  }
+  return failures;
+}
+
+const kindOf = ({ seams, focus }: QualityPass): PassKind => {
+  if (seams) return 'seams';
+  return focus?.mode === 'structure_only' ? 'structure' : 'reader';
+};
 
 interface AuditPhases<A extends { readonly reply: QualityReviewReply }> {
   readonly passes: readonly QualityPass[];
@@ -334,32 +402,24 @@ interface AuditPhases<A extends { readonly reply: QualityReviewReply }> {
   readonly ask: (pass: QualityPass, index: number) => Promise<A>;
 }
 
-/**
- * The part passes side by side, then, only if all of them answered, the connections and design checks side by side. One
- * pass failing leaves the others running. Returns the failures by place in the plan.
- */
-export async function runAuditPhases<A extends { readonly reply: QualityReviewReply }>(
+/** {@link scheduleAudit} over quality passes: the part passes, then the connections and design checks. */
+export function runAuditPhases<A extends { readonly reply: QualityReviewReply }>(
   { passes, answers, skip, limit, signal, earlier, ask }: AuditPhases<A>,
 ): Promise<Map<number, unknown>> {
-  const failures = new Map<number, unknown>();
-  const owed = (final: boolean): number[] => passes.flatMap((pass, index) =>
-    (isFinalCheck(pass) === final && !answers.has(index) && !skip.has(index) ? [index] : []));
-  const run = (seamsInput: readonly Results[]) => async (index: number): Promise<void> => {
-    const pass = passes[index]!;
-    try {
-      answers.set(index, await ask(pass.seams ? withPartResults(pass, seamsInput) : pass, index));
-    } catch (error) {
-      signal.throwIfAborted();
-      if (passes.length > 1) console.warn(`relay-engine: architecture audit pass ${index + 1} of ${passes.length} failed`, error);
-      failures.set(index, error);
-    }
-  };
-  await runBounded(owed(false), Math.min(PART_WIDTH, limit), signal, run(earlier));
-  if (failures.size > 0) return failures;
-  const parts = passes.flatMap((pass, index) => {
-    const answer = isFinalCheck(pass) ? undefined : answers.get(index);
+  const kinds = passes.map(kindOf);
+  const partReplies = (): QualityReviewReply[] => kinds.flatMap((kind, index) => {
+    const answer = kind === 'reader' ? answers.get(index) : undefined;
     return answer ? [answer.reply] : [];
   });
-  await runBounded(owed(true), Math.min(FINAL_WIDTH, limit), signal, run([...earlier, ...parts]));
-  return failures;
+  return scheduleAudit<A>({
+    kinds, limit, signal,
+    slots: {
+      answer: (index) => answers.get(index) ?? (skip.has(index) ? true : undefined),
+      save: (index, answer) => { answers.set(index, answer); },
+    },
+    ask: (index) => {
+      const pass = passes[index]!;
+      return ask(pass.seams ? withPartResults(pass, [...earlier, ...partReplies()]) : pass, index);
+    },
+  });
 }

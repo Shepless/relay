@@ -23,6 +23,9 @@ export interface LeaseGrant {
   readonly lost?: AbortSignal;
 }
 
+/** A slot that was refused, or held and then lost. */
+export class LeaseError extends Error {}
+
 /** Runs `work` under a lease of a kind fixed by whoever made it. */
 export type Leased = <T>(work: (grant: LeaseGrant) => Promise<T>, signal?: AbortSignal) => Promise<T>;
 

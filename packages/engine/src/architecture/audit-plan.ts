@@ -29,6 +29,8 @@ type AuditPass =
   | { readonly kind: 'reader'; readonly label: string; readonly partId: string | null; readonly files: readonly string[] }
   | { readonly kind: 'map' | 'seams' | 'structure' | 'synthesis' };
 
+export type PassKind = AuditPass['kind'];
+
 /** `chunks` is the Reader count, or for a plan refused early the least it could be. Only `ready` and `confirm` launch. */
 type AuditPlan =
   | { readonly state: 'ready' | 'confirm'; readonly chunks: number; readonly passes: readonly AuditPass[] }

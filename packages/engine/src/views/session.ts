@@ -3,7 +3,7 @@
 import { isId, serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import type { LeaseGrant, Leased, ResourceBudget } from '../pipeline/containment';
+import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
 import { CardReconciler } from './card-reconciler';
 import { AutoCleanupScheduler } from '../files/cleanup';
 import { architectureHandlers, type ArchitectureService } from '../architecture/service';
@@ -74,7 +74,7 @@ export async function withLease<T>(
   if (!leases) return work({ leaseId: null, budget: undefined, waitMs: 0 });
   const asked = Date.now();
   const acquired = await leases.requestLease(kind, runId, signal);
-  if (!acquired.granted) throw new Error(`Could not acquire ${kind} lease (${acquired.reason})`);
+  if (!acquired.granted) throw new LeaseError(`Could not acquire ${kind} lease (${acquired.reason})`);
   const lost = new AbortController();
   const grant: LeaseGrant = {
     leaseId: acquired.leaseId, budget: acquired.resourceBudget, waitMs: Math.max(0, Date.now() - asked), ...(strict ? { lost: lost.signal } : {}),
@@ -89,7 +89,7 @@ export async function withLease<T>(
   const lose = (why: string, cause?: unknown): void => {
     if (!active || lost.signal.aborted) return;
     clearInterval(timer);
-    lost.abort(new Error(`Lost ${kind} lease (${why})`, { cause }));
+    lost.abort(new LeaseError(`Lost ${kind} lease (${why})`, { cause }));
     renewStop.abort();
   };
   const renewStrictly = async (held: string): Promise<void> => {

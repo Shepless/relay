@@ -541,18 +541,22 @@ async function verifyClaim(repoDir: string, claim: ClaimedFinding, contents: Con
   };
 }
 
-/** Keeps the most severe of any claims of one kind about overlapping lines, or resting on the same places. */
+type ClaimPlace = Pick<VerifiedClaim, 'kind' | 'path' | 'quoteLine' | 'endLine' | 'structureKey'>;
+
+/** One problem claimed twice: resting on the same places, or one kind about overlapping lines of a file. */
+export const sameProblem = (a: ClaimPlace, b: ClaimPlace): boolean => (b.structureKey !== undefined && a.structureKey === b.structureKey)
+  || (a.kind === b.kind && a.path === b.path && a.quoteLine <= b.endLine && b.quoteLine <= a.endLine);
+
+/** Keeps the most severe of any claims of one problem. */
 function mergeOverlaps(claims: readonly VerifiedClaim[]): VerifiedClaim[] {
   const kept: VerifiedClaim[] = [];
   for (const claim of [...claims].sort((a, b) => Number(b.severity === 'trouble') - Number(a.severity === 'trouble'))) {
-    const repeats = kept.some((k) => (claim.structureKey !== undefined && k.structureKey === claim.structureKey)
-      || (k.kind === claim.kind && k.path === claim.path && k.quoteLine <= claim.endLine && claim.quoteLine <= k.endLine));
-    if (!repeats) kept.push(claim);
+    if (!kept.some((k) => sameProblem(k, claim))) kept.push(claim);
   }
   return kept;
 }
 
-const areaOf = (claim: ClaimedFinding): ArchitectureFindingArea => claim.area ?? findingAreaOf(claim) ?? 'bug';
+export const areaOf = (claim: QualityReviewReply['findings'][number]): ArchitectureFindingArea => claim.area ?? findingAreaOf(claim) ?? 'bug';
 
 /** Fills the slots: every "trouble" bug, other "trouble", then each area's share, then whatever is left. */
 function selectWithin<C extends ClaimedFinding>(claims: readonly C[], budget: QualityBudget): C[] {

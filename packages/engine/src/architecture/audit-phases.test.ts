@@ -1,0 +1,101 @@
+import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { RpcError } from '../acp/rpc';
+import { LeaseError } from '../pipeline/containment';
+import type { AuditHeader, SlotAnswer } from './audit-checkpoint';
+import { AuditJournal } from './audit-journal';
+import type { PassKind } from './audit-plan';
+import { scheduleAudit } from './deep-review';
+
+beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => undefined); });
+afterEach(() => { vi.restoreAllMocks(); });
+
+const AUDIT: readonly PassKind[] = ['reader', 'reader', 'reader', 'reader', 'reader', 'seams', 'structure', 'synthesis'];
+const READERS = [0, 1, 2, 3, 4];
+
+/** Runs the scheduler with asks that stay open until `flush` answers them all, recording each batch open at once. */
+async function run(kinds: readonly PassKind[], { limit = 8, fail = {} as Record<number, unknown>, unsaveable = -1 } = {}) {
+  const answers = new Map<number, string>();
+  const open: { index: number; settle: () => void }[] = [];
+  const waves: number[][] = [];
+  let done = false;
+  const scheduled = scheduleAudit<string>({
+    kinds, limit, signal: new AbortController().signal,
+    slots: {
+      answer: (index) => answers.get(index),
+      save: (index, answer) => {
+        if (index === unsaveable) throw new Error('disk full');
+        answers.set(index, answer);
+      },
+    },
+    ask: (index) => new Promise((resolve, reject) => {
+      open.push({ index, settle: () => (index in fail ? reject(fail[index]) : resolve(`answer ${index}`)) });
+    }),
+  }).finally(() => { done = true; });
+  while (!done) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (open.length === 0) continue;
+    waves.push(open.map((ask) => ask.index));
+    for (const ask of open.splice(0)) ask.settle();
+  }
+  const failures = await scheduled;
+  return { waves, failed: [...failures.keys()], saved: [...answers.keys()].sort((a, b) => a - b) };
+}
+
+test('Readers run three wide, then the two final checks together, then synthesis alone', async () => {
+  expect((await run(AUDIT)).waves).toEqual([[0, 1, 2], [3, 4], [5, 6], [7]]);
+  expect((await run(AUDIT, { limit: 1 })).waves).toEqual([...AUDIT.keys()].map((index) => [index]));
+});
+
+test('a failed Reader keeps its siblings and blocks the final checks; a failed final check blocks synthesis', async () => {
+  expect(await run(AUDIT, { fail: { 1: new Error('bad reply') } })).toMatchObject({ failed: [1], saved: [0, 2, 3, 4] });
+  expect(await run(AUDIT, { fail: { 5: new Error('bad reply') } })).toMatchObject({ failed: [5], saved: [...READERS, 6] });
+});
+
+test('stops starting passes when every other one would fail the same way', async () => {
+  for (const systemic of [new RpcError(-32000, 'Sign in again'), new RpcError(-32603, '429 rate limit'), new LeaseError('Lost agent lease (denied)')]) {
+    expect(await run(AUDIT, { fail: { 0: systemic } })).toMatchObject({ waves: [[0, 1, 2]], failed: [0], saved: [1, 2] });
+  }
+  expect(await run(AUDIT, { unsaveable: 1 })).toMatchObject({ waves: [[0, 1, 2]], failed: [1], saved: [0, 2] });
+});
+
+test('a restarted audit asks only what the journal lost, and only synthesis when that is all', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-phases-'));
+  const conn = openProjectDatabase(join(root, 'project.db'));
+  const store = { conn, blobs: new BlobStore(join(root, 'blobs')) };
+  const route = { runner: 'work', model: 'opus' } as const;
+  const reader = (path: string) => ({ kind: 'reader' as const, partId: null, files: [{ path, digest: path }] });
+  const header: AuditHeader = {
+    commitSha: 'a'.repeat(40), windowDays: 30, versions: { scanner: 1, blueprint: 1, planner: 1, prompt: 1, verifier: 1 },
+    routes: { architect: route, reader: route }, profile: { sourceBytes: 1, promptBytes: 2 },
+    passes: [reader('a.ts'), reader('b.ts'), { kind: 'structure' }, { kind: 'synthesis' }],
+    baseline: { findings: [], patterns: [] }, priorIds: [], changedPaths: [], candidates: [],
+  };
+  const claims: SlotAnswer = { route, reply: { findings: [], approaches: [] } };
+  const selection: SlotAnswer = { route, reply: { keepFindings: [], keepApproaches: [], duplicates: [], reject: [] } };
+  const signal = new AbortController().signal;
+  const resume = async (journal: AuditJournal, failing: number | null) => {
+    const asked: number[] = [];
+    await scheduleAudit<SlotAnswer>({
+      kinds: header.passes.map((pass) => pass.kind), slots: journal, limit: 3, signal,
+      ask: async (index) => {
+        asked.push(index);
+        if (index === failing) throw new Error('bad reply');
+        return index === 3 ? selection : claims;
+      },
+    });
+    return asked;
+  };
+  try {
+    expect(await resume(AuditJournal.start(store, header), 1)).toEqual([0, 1]);
+    expect(await resume(AuditJournal.restore(store, header)!, 3)).toEqual([1, 2, 3]);
+    expect(await resume(AuditJournal.restore(store, header)!, null)).toEqual([3]);
+    expect(await resume(AuditJournal.restore(store, header)!, null)).toEqual([]);
+  } finally {
+    conn.db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
