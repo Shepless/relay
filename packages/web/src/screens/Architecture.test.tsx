@@ -887,15 +887,15 @@ test('the header offers a Deep audit beside Update and says how much of the code
   const screen = renderPage(false);
   const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'sonnet', systemSummary: '', depth: 'fast' as const, filesRead: 19 };
   await screen.answer('architecture.get', sampleView({ review }));
-  expect(text()).toContain('Fast · 19/515 files read');
+  expect(text()).toContain('Fast · 19/515 source files');
 
   const trigger = document.body.querySelector('[aria-label="Update options"]')!;
   act(() => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
   click(body('[role="menuitem"]')[0] as HTMLElement);
   await screen.answer('architecture.act', sampleView({ review }));
-  await screen.answer('architecture.act', sampleView({ review: { ...review, depth: 'deep', filesRead: 94, filesAudited: 240 } }));
+  await screen.answer('architecture.act', sampleView({ auditableFileCount: 161, review: { ...review, depth: 'deep', filesRead: 94, filesAudited: 160 } }));
   expect(screen.calls('architecture.act')).toEqual([{ op: 'scan' }, { op: 'analyze', depth: 'deep' }]);
-  expect(text()).toContain('Deep audit · 94/515 files read · 240 in all');
+  expect(text()).toContain('Deep audit · 160/161 source files (99%)');
 });
 
 test.each([
@@ -920,7 +920,7 @@ test.each([false, true])('an idle header names the last review model on desktop 
   const review = { reviewCommitId: 'abc1234', reviewedAt: NOW, model: 'codex/gpt-6.3-astra', systemSummary: '', depth: 'deep' as const, filesRead: 94 };
   await screen.answer('architecture.get', sampleView({ review }));
   expect(text()).toContain('94% healthy');
-  expect(text().includes('Deep audit · 94/515 files read')).toBe(!phone);
+  expect(text().includes('Deep audit · 94/515 source files')).toBe(!phone);
   expect(text().includes('GPT-6.3 Astra')).toBe(!phone);
 });
 

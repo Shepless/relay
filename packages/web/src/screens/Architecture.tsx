@@ -66,12 +66,16 @@ function ArchitectureLoading() {
   );
 }
 
-/** How much of the code the last AI review opened, and all reviews together; nothing for reviews from before this was recorded. */
-function coverageOf({ review, fileCount }: ArchitectureView): string | null {
+/** How much of the source code AI reviews have opened; nothing for reviews from before this was recorded. */
+function coverageOf({ review, fileCount, auditableFileCount }: ArchitectureView): string | null {
   if (!review || review.filesRead === undefined) return null;
-  const latest = `${review.depth === 'deep' ? 'Deep audit' : 'Fast'} · ${review.filesRead}/${fileCount} files read`;
-  const total = review.filesAudited ?? 0;
-  return total > review.filesRead ? `${latest} · ${total} in all` : latest;
+  const mode = review.depth === 'deep' ? 'Deep audit' : 'Fast';
+  const total = auditableFileCount ?? fileCount;
+  // The last review's own count can include tests it opened, so it is capped at the source total.
+  if (review.filesAudited === undefined) return `${mode} · ${Math.min(review.filesRead, total)}/${total} source files`;
+  // Rounded down, so 100% means every file.
+  const percent = total === 0 ? 0 : Math.floor((review.filesAudited / total) * 100);
+  return `${mode} · ${review.filesAudited}/${total} source files (${percent}%)`;
 }
 
 /** When the map was last refreshed. The count is of files the next review covers, not files changed: when the reviewed

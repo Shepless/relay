@@ -297,6 +297,8 @@ export function buildQualityReviewPrompt(input: PromptInput): string {
     'A finding must name a specific bug, repeated work or blocked change, in code the owner maintains (not vendored, generated or test code).',
     'severity: reserve "trouble" for high-impact defects: security or auth bypasses, data loss or corruption, backups or rollbacks that fail silently, broken core workflows, and severe leaks or deadlocks.',
     'Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts, repeated work, and minor UX or heuristic drift. When unsure, use "watch".',
+    'Zero "trouble" findings is a valid and ideal result on a healthy codebase.',
+    'Theoretical millisecond timing races, speculative multi-tab collisions and unlikely edge cases without realistic production impact are "watch", not "trouble".',
     '"trouble" is rare: expect 0-3 in this reply. Structural and duplication problems (built_twice, over_complicated, poor_approach, competing_approaches, wrong_place, mixed_responsibilities, boundary_leak) are "watch" unless they already cause one of those high-impact defects, and then they belong in bugs.',
     ...QUOTE_RULES,
     '',

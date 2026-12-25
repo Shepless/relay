@@ -166,6 +166,8 @@ test('the prompt keeps "trouble" for high-impact defects', () => {
   expect(prompt).toContain('reserve "trouble" for high-impact defects: security or auth bypasses, data loss');
   expect(prompt).toMatch(/Everything else is "watch", including lower-impact edge cases, problems in dev or fixture scripts/);
   expect(prompt).toContain('"trouble" is rare: expect 0-3 in this reply.');
+  expect(prompt).toContain('Zero "trouble" findings is a valid and ideal result');
+  expect(prompt).toContain('speculative multi-tab collisions and unlikely edge cases without realistic production impact are "watch"');
 });
 
 test('a deep audit plans a bounded set of part passes, biggest first', () => {

@@ -31,6 +31,7 @@ import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
   stillQuoted,
 } from './freshness';
+import { isTestPath } from './polyglot';
 import {
   buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, passBudget, QUALITY_BUDGETS, qualityLimits, splitAccepted, trimToVerified,
   type QualityReviewReply,
@@ -408,16 +409,22 @@ const coverageOf = (review: ArchitectureReviewData | null) => ({
   ...(review?.filesRead === undefined ? {} : { filesRead: review.filesRead }),
 });
 
+/** The files audit coverage is measured against: all but tests, or everything in a project that is only tests. */
+function auditablePaths(files: StoredSnapshot['files']): ReadonlySet<string> {
+  const product = files.filter((file) => !isTestPath(file.path));
+  return new Set((product.length > 0 ? product : files).map((file) => file.path));
+}
+
 /** A review from an older reviewer never judged quality, so it is not reported as a quality check. */
 function qualityCheckOf(
-  review: ArchitectureReviewData | null, files: StoredSnapshot['files'], changedSinceAudited: readonly string[],
+  review: ArchitectureReviewData | null, auditable: ReadonlySet<string>, changedSinceAudited: readonly string[],
 ): ArchitectureView['review'] {
   if (!review || isReviewVersionStale(review)) return null;
   return {
     reviewCommitId: review.reviewCommitId, reviewedAt: review.reviewedAt, model: review.model, systemSummary: review.systemSummary,
     ...coverageOf(review),
     ...(review.auditedFiles === undefined ? {} : {
-      filesAudited: Object.keys(stillAudited(review.auditedFiles, new Set(files.map((file) => file.path)), changedSinceAudited)).length,
+      filesAudited: Object.keys(stillAudited(review.auditedFiles, auditable, changedSinceAudited)).length,
     }),
   };
 }
@@ -428,17 +435,18 @@ function buildView(
   history: ArchitectureView['history'], checking: CheckingProgress, settings: Settings, area?: ArchitectureFindingArea,
 ): ArchitectureView {
   const review = stored.review ?? null;
+  const auditable = auditablePaths(stored.files);
   const findings = fuseFindings(stored.findings, review?.semanticFindings ?? [], stored.files, suppressions, review?.findings ?? {});
   const blueprint = resolveBlueprintView(stored, review, findings);
   const { parts, ...health } = foldAiFindings(stored, compactPartsView(stored.parts, stored.files, review, stored.folders), findings);
   return boundViewSize({
     ...settings, hasSnapshot: true, commitSha: stored.commitSha, reviewCommitId: review?.reviewCommitId ?? null,
     historyUnavailable: stored.historyUnavailable, hasBuildHistory: stored.hasBuildHistory ?? stored.files.some((f) => f.failedBuilds > 0), truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
-    fileCount: stored.fileCount, ...health, cycleCount: stored.cycleCount, cycles: stored.cycles,
+    fileCount: stored.fileCount, auditableFileCount: auditable.size, ...health, cycleCount: stored.cycleCount, cycles: stored.cycles,
     outdatedDocCount: stored.outdatedDocCount, outdatedDocs: stored.outdatedDocs, changedFiles: stored.changedFiles,
     changedFilesSinceReview: changed.sinceReview.length, changedPathsSinceReview: [...changed.sinceReview],
     systemSummary: review?.systemSummary || null,
-    review: qualityCheckOf(review, stored.files, changed.sinceAudited),
+    review: qualityCheckOf(review, auditable, changed.sinceAudited),
     parts, links: stored.links, ...blueprint, coChangeGroups: stored.coChangeGroups,
     // Filtered after health and the map are worked out, and before the size limit, so the chosen group keeps its room.
     findings: area ? findings.filter((f) => findingAreaOf(f) === area) : findings, ...countOpenAreas(findings), history, checking,

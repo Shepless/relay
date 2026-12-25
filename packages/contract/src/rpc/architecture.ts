@@ -318,6 +318,8 @@ const architectureView = object({
   windowDays,
   scannedAt: nullable(timestamp),
   fileCount: count,
+  /** Scanned files that are not tests: what audit coverage is measured against. */
+  auditableFileCount: optional(count),
   healthPct: number({ integer: true, min: 0, max: 100 }),
   watchPct: number({ integer: true, min: 0, max: 100 }),
   troublePct: number({ integer: true, min: 0, max: 100 }),

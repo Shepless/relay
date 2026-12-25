@@ -1595,6 +1595,24 @@ test('a file changed after a partly failed first audit is no longer counted as a
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ filesRead: 1, filesAudited: 1 });
 });
 
+test('audit coverage counts source files only, leaving tests out of both sides', async () => {
+  const { repoDir, conn } = makeFixture();
+  const helper = 'packages/web/test/helpers.ts';
+  writeFiles(repoDir, { [helper]: 'export const helper = 1;\n' });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'add test helper');
+  const service = new ArchitectureService({
+    conn, repoDir,
+    analyzeRunner: async ({ pass }) => (pass === 'map'
+      ? { model: null, text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) }
+      : { model: null, text: NO_QUALITY, reads: [HOME, LOGIN, helper] }),
+  });
+  cleanups.push(() => { void service.close(); });
+
+  const view = await service.analyze(undefined, 'deep');
+  expect(view).toMatchObject({ fileCount: 3, auditableFileCount: 2, review: { filesRead: 3, filesAudited: 2 } });
+});
+
 const CORE = 'packages/core/src/core.ts';
 const AUDIT_PARTS = ['web', 'server', 'core'] as const;
 const AUDIT_FILES = { web: HOME, server: LOGIN, core: CORE } as const;
