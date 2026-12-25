@@ -49,6 +49,22 @@ function StepIcon({ status }: { readonly status: 'pending' | 'running' | 'done' 
   return <Icon name="circle-dashed" size={14} className="text-muted-foreground" />;
 }
 
+/** A thin bar under the header while the map updates, with a Deep audit's current step in words; the tabs stay usable. */
+export function UpdateProgress({ checking }: { readonly checking: ArchitectureView['checking'] }) {
+  // The scan reports no progress of its own (what is left over is the last review's), so it shows a short stub.
+  const pct = !checking.active ? 10 : Math.min(100, checking.progressPct ?? (checking.total > 0 ? Math.round((checking.done / checking.total) * 100) : 10));
+  // A Fast review's percentage is a guess and its step names files, so only its bar shows.
+  const step = checking.active && checking.depth === 'deep' ? checking.steps?.find((each) => each.status === 'running')?.label : undefined;
+  return (
+    <div className="shrink-0">
+      {step && <p role="status" className="m-0 truncate px-4 py-1.5 text-xs text-muted-foreground tabular-nums">{`${step} · ${pct}%`}</p>}
+      <div role="progressbar" aria-label="Update progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-0.5 bg-track">
+        <i className="block h-full bg-primary transition-[width] duration-200" style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
 /** What is being checked, by which model and how far along; `pct` is null while the review only counts files. */
 function CheckingHeader({ checking, pct }: { readonly checking: ArchitectureView['checking']; readonly pct: number | null }) {
   // A Fast review's percentage is a guess, so only its bar shows it.

@@ -21,7 +21,7 @@ const NOW = Date.now();
 
 const setPhone = (matches: boolean) => {
   window.matchMedia = ((query: string) => ({
-    matches: query.includes('767') || query.includes('639') ? matches : false,
+    matches: query.includes('767') || query.includes('655') || query.includes('639') ? matches : false,
     media: query,
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
@@ -221,14 +221,13 @@ test('three tabs follow the URL, count open issues and never show a coverage not
   expect(document.body.querySelector('[data-finding-key="sub-trouble"]')).not.toBeNull();
 });
 
-test('phones label the tabs briefly and pan the same canvas, with the part in a bottom sheet', async () => {
+test('phones label the tabs briefly, list the parts by layer and open one in a bottom sheet', async () => {
   const screen = renderPage(true);
   await screen.answer('architecture.get', sampleView());
 
   expect(tabLabels()).toEqual(['Map', 'Patterns', 'Issues1']);
   expect(document.body.querySelector('[data-slot="mobile-tab-bar"]')).not.toBeNull();
-  expect(body('[data-map-layout="canvas"] [data-role-node]')).toHaveLength(6);
-  expect(document.body.querySelector('[aria-label="Map controls"]')?.textContent).toContain('Fit');
+  expect(body('[data-map-layers] [data-role-node]')).toHaveLength(6);
   click(node('engine'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?part=engine');
   const sheet = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
@@ -240,6 +239,72 @@ test('phones label the tabs briefly and pan the same canvas, with the part in a 
   await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture')));
   // Still mounted, playing its exit.
   expect(sheet()?.dataset.state).toBe('closed');
+});
+
+const journeys: NonNullable<ArchView['journeys']> = [{
+  id: 'chat', title: 'Chatting with Lead',
+  steps: [
+    { roleId: 'web', toRoleId: 'server', flowId: 'web->server', summary: 'You send a message' },
+    { roleId: 'server', toRoleId: 'engine', summary: 'Host server routes it' },
+    { roleId: 'engine', summary: 'Lead writes the reply' },
+  ],
+}];
+const walked = () => Object.fromEntries(body('[data-role-node]').map((each) => [each.dataset.roleNode!, `${each.dataset.walk ?? '-'} ${each.querySelector('[data-step-numbers]')?.textContent ?? ''}`.trim()]));
+const segment = (group: string, label: string) => body(`[aria-label="${group}"] button`).find((el) => el.textContent === label);
+
+test('a walkthrough numbers and lights its parts without a new layout, step by step, and clears to the overview', async () => {
+  const elk = vi.mocked(layoutMapWithElk);
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView({ journeys }));
+  const lines = () => resolveMapData(sampleView({ journeys }));
+  expect(lines().journeys).toHaveLength(1);
+  const layouts = elk.mock.calls.length;
+  expect(text()).toContain('Web App talks to Host Server over one live connection.');
+
+  click(segment('How it works', 'Chatting with Lead'));
+  expect(body('ol[aria-label="Chatting with Lead, step by step"] li')).toHaveLength(3);
+  expect(walked()).toMatchObject({ web: 'on 1', server: 'on 2', engine: 'on 3', storage: 'off', docker: 'off' });
+
+  click(btn('1You send a message'));
+  expect(walked()).toMatchObject({ web: 'on 1', server: 'on 2', engine: 'off 3' });
+  click(btn('1You send a message'));
+  expect(walked().engine).toBe('on 3');
+
+  click(segment('How it works', 'Overview'));
+  expect(walked().web).toBe('-');
+  expect(document.body.querySelector('[data-step-numbers]')).toBeNull();
+  expect(elk.mock.calls).toHaveLength(layouts);
+});
+
+test('a map with no walkthroughs, or one naming a missing part, shows no choice; a refresh that drops the chosen one clears it', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const screen = renderPage(false);
+  await screen.answer('architecture.get', sampleView({ journeys }));
+  click(segment('How it works', 'Chatting with Lead'));
+  click(btn('Update'));
+  await screen.answer('architecture.act', sampleView({ journeys: [{ ...journeys[0]!, steps: [...journeys[0]!.steps, { roleId: 'gone', summary: 'x' }] }] }));
+  expect(document.body.querySelector('[aria-label="How it works"]')).toBeNull();
+  expect(document.body.querySelector('[data-walk]')).toBeNull();
+});
+
+test('a narrow phone lists the layers with the flow between them, and switches to the full diagram with zoom', async () => {
+  const screen = renderPage(true);
+  await screen.answer('architecture.get', sampleView({ journeys }));
+  expect(document.body.querySelector('.react-flow')).toBeNull();
+  expect(document.body.querySelector('[aria-label="Map controls"]')).toBeNull();
+  expect(body('[data-map-layers] section').map((each) => each.getAttribute('aria-label')))
+    .toEqual(['Client', 'Host control plane', 'Project execution', 'Storage & shared contract', 'External services']);
+  expect(body('[data-map-hop]').map((each) => each.textContent)).toEqual(['↓Live Views & RPCs (/ws)', '↓Supervised IPC + leases', '↓WAL + >2 KB blobs']);
+  expect(text()).toContain('Behind the scenes');
+
+  click(segment('How it works', 'Chatting with Lead'));
+  expect(walked()).toMatchObject({ web: 'on 1', engine: 'on 3', storage: 'off' });
+
+  click(segment('Map view', 'Full diagram'));
+  expect(document.body.querySelector('[data-map-layers]')).toBeNull();
+  expect(document.body.querySelector('.react-flow')).not.toBeNull();
+  expect(document.body.querySelector('[aria-label="Map controls"]')?.textContent).toContain('100%Fit');
+  expect(walked().engine).toBe('on 3');
 });
 
 /** jsdom has no layout: the canvas is 1040px wide, less the details panel's 360px when that docks. */
@@ -465,6 +530,13 @@ test('an update leaves the map and tabs usable under a progress bar with Cancel'
   expect(document.body.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('25');
   expect(body('[data-role-node]')).toHaveLength(6);
   expect(body('[role="tab"]')).toHaveLength(3);
+  expect(document.body.querySelector('[role="status"]')).toBeNull();
+
+  const steps = [{ id: 'read', label: 'Reviewing 3 parts · 4 of 9 done', status: 'running' as const, detail: '55%' }];
+  act(() => { vi.advanceTimersByTime(1_500); });
+  await screen.answer('architecture.get', sampleView({ checking: { active: true, depth: 'deep', total: 4, done: 1, files: [], startedAt: NOW, error: null, steps, progressPct: 55 } }));
+  expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Reviewing 3 parts · 4 of 9 done · 55%');
+  expect(body('[data-role-node]')).toHaveLength(6);
   click(btn('Cancel'));
   expect(screen.calls('architecture.act').at(-1)).toEqual({ op: 'cancel' });
 });

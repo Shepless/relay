@@ -1,6 +1,6 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CheckingCard, CheckingModel, isPartialAudit, ReviewedModel, reviewErrorCopy, StaleReviewBanner, UpdateFailedCard } from '../components/architecture/MapStatus';
+import { CheckingCard, CheckingModel, isPartialAudit, ReviewedModel, reviewErrorCopy, StaleReviewBanner, UpdateFailedCard, UpdateProgress } from '../components/architecture/MapStatus';
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
 import { PatternsTab } from '../components/architecture/PatternsTab';
@@ -131,7 +131,7 @@ function headerMeta(mapped: ArchitectureView | null, active: boolean, phone: boo
 const DEEP_AUDIT_LABEL = (
   <span className="flex flex-col">
     <span>Deep audit</span>
-    <span className="text-xs text-muted-foreground">Reads each major part in turn. Takes longer and uses more AI.</span>
+    <span className="text-xs text-muted-foreground">Reads every major part closely. Takes longer and uses more AI.</span>
   </span>
 );
 
@@ -150,17 +150,6 @@ function HeaderButton({ phone, active, disabled, cancelling, onUpdate, onCancel 
         trigger={<IconButton icon="chevron-down" label="Update options" size="sm" disabled={disabled} />}
       />
     </ButtonGroup>
-  );
-}
-
-/** A thin bar under the header while the map updates; the tabs beneath stay usable. */
-function UpdateProgress({ checking }: { readonly checking: ArchitectureView['checking'] }) {
-  // The scan reports no progress of its own, so it shows a short stub until the review does.
-  const pct = checking.progressPct ?? (checking.total > 0 ? Math.round((checking.done / checking.total) * 100) : 10);
-  return (
-    <div role="progressbar" aria-label="Update progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} className="h-0.5 shrink-0 bg-track">
-      <i className="block h-full bg-primary transition-[width] duration-200" style={{ width: `${Math.min(100, pct)}%` }} />
-    </div>
   );
 }
 
@@ -261,7 +250,7 @@ function MapTab({ projectId, view, location, notices }: { readonly projectId: st
   return (
     <CanvasPage toolbar={notices}>
       <div className="relative flex h-full min-h-0 flex-col md:flex-row">
-        <SystemMapCanvas data={data} selectedId={role?.id ?? null} onSelect={location.selectPart} />
+        <SystemMapCanvas data={data} selectedId={role?.id ?? null} summary={view.systemSummary} onSelect={location.selectPart} />
         {phone ? <ExitPresence value={role}>{details}</ExitPresence> : role && details(role)}
       </div>
     </CanvasPage>

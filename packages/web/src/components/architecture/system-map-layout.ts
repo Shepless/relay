@@ -2,7 +2,7 @@
 import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js';
 import {
   boxesOverlap, CARD_SIZES, COL_GAP, labelWidth, lineCrosses, ROW_SIZE, tierGroups,
-  type Box, type MapData, type MapFlow, type MapNode, type Point,
+  type Box, type MapData, type MapFlow, type MapNode, type Point, type Walk,
 } from './system-map-data';
 import { headingBoxes, mapFrame, placeExternals, planRails, routeByHand, type MapFrame, type Rails } from './system-map-frame';
 
@@ -16,9 +16,9 @@ export interface MapEdge {
   readonly targetSide: Side;
   readonly label: string;
   readonly runtime: boolean;
-  /** Touches the selected part. */
+  /** On the chosen walkthrough, else touches the selected part. */
   readonly on: boolean;
-  /** Another part is selected and this line does not touch it. */
+  /** Something else is lit. */
   readonly dimmed: boolean;
   /** ELK's orthogonal route, start to end. */
   readonly points?: readonly Point[];
@@ -79,7 +79,7 @@ function sidesOf(from: MapNode, to: MapNode): readonly [Side, Side] {
   return to.x > from.x ? ['right', 'left'] : ['left', 'right'];
 }
 
-export function mapEdges(data: MapData, nodes: readonly MapNode[], selectedId: string | null): MapEdge[] {
+export function mapEdges(data: MapData, nodes: readonly MapNode[], selectedId: string | null, walk: Walk | null = null): MapEdge[] {
   const byId = new Map(nodes.map((node) => [node.role.id, node]));
   // A selected supporting part has no lines, so it lights and dims none.
   const selected = selectedId !== null && byId.has(selectedId) ? selectedId : null;
@@ -88,10 +88,10 @@ export function mapEdges(data: MapData, nodes: readonly MapNode[], selectedId: s
     const to = byId.get(flow.toRoleId);
     if (!from || !to) return [];
     const [sourceSide, targetSide] = sidesOf(from, to);
-    const on = selected !== null && (flow.fromRoleId === selected || flow.toRoleId === selected);
+    const on = walk ? walk.flows.has(flow.id) : selected !== null && (flow.fromRoleId === selected || flow.toRoleId === selected);
     return [{
       id: flow.id, source: flow.fromRoleId, target: flow.toRoleId, sourceSide, targetSide, label: flow.label,
-      runtime: flow.runtime, on, dimmed: selected !== null && !on,
+      runtime: flow.runtime, on, dimmed: (walk !== null || selected !== null) && !on,
     }];
   });
 }

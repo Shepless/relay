@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
-import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, type MapData, type MapNode, type Point } from './system-map-data';
+import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, walkOf, type MapData, type MapNode, type Point } from './system-map-data';
 import { headingBoxes, mapFrame, type MapFrame } from './system-map-frame';
-import { layoutMap, layoutMapWithElk, mapEdges, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
+import { layoutMap, layoutMapWithElk, mapEdges, mapLayoutKey, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
 import type { BlueprintRole } from './tone';
 
 const role = (id: string, tierId: string, over: Partial<BlueprintRole> = {}): BlueprintRole => ({
@@ -36,6 +36,14 @@ test('layers stack downward, externals sit in their own column and supporting pa
     expect(column!.x).toBeGreaterThan(Math.max(...bands.map((band) => band.box.x + band.box.width)));
   }
   expect(mapEdges(DATA, layoutMap(DATA, false), null).map((edge) => edge.target)).toEqual(['server', 'docker', 'storage']);
+});
+
+test('a walkthrough lights its own lines whatever is selected, one step at a time, and never changes the layout', () => {
+  const journey = { id: 'j', title: 'J', steps: [{ roleId: 'web', toRoleId: 'server', summary: 'a' }, { roleId: 'server', toRoleId: 'storage', flowId: 'server->storage', summary: 'b' }] };
+  const lit = (step: number | null) => mapEdges(DATA, layoutMap(DATA, false), 'docker', walkOf(journey, DATA, step)).filter((edge) => edge.on && !edge.dimmed).map((edge) => edge.id);
+  expect(lit(null)).toEqual(['web->server', 'server->storage']);
+  expect(lit(1)).toEqual(['server->storage']);
+  expect(mapLayoutKey({ ...DATA, journeys: [journey] }, false)).toBe(mapLayoutKey(DATA, false));
 });
 
 // Bidirectional API <-> Worker, a sibling edge inside a tier, a tier that wraps, dashed edges skipping tiers, a cycle.
