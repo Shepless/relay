@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from './fixture';
-import { backToBranch, currentBranch, gitTest } from './git';
+import { backToBranch, currentBranch, gitTest, runGit } from './git';
 
 test('backToBranch drops a conflicted rebase and leftovers, unless its signal is already aborted', async () => {
   const { repo, cleanup } = tempRepo();
@@ -22,6 +22,16 @@ test('backToBranch drops a conflicted rebase and leftovers, unless its signal is
     expect([await currentBranch(repo), sh(repo, 'rev-parse', 'HEAD'), sh(repo, 'status', '--porcelain'), read(repo, 'left.txt')])
       .toEqual(['refs/heads/side', tip, '', null]);
     expect(existsSync(join(repo, '.git', 'rebase-merge'))).toBe(false);
+  } finally {
+    cleanup();
+  }
+});
+
+test('a stopped git command rejects with the reason it was stopped for', async () => {
+  const { repo, cleanup } = tempRepo();
+  try {
+    const reason = new Error('reaped');
+    await expect(runGit(repo, ['status'], AbortSignal.abort(reason))).rejects.toBe(reason);
   } finally {
     cleanup();
   }

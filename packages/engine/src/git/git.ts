@@ -135,7 +135,7 @@ async function gitCommand(cwd: string, args: readonly string[]) {
   return { argv: [...SAFE_ARGS, ...location, ...withNoExtDiff(args)], env };
 }
 
-/** Runs `git args` in `cwd`, never through a shell, never prompting for credentials; `signal` kills it (and rejects). */
+/** Runs `git args` in `cwd`, never through a shell, never prompting for credentials; `signal` kills it (and rejects with its reason). */
 async function exec(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitExit> {
   const { argv, env } = await gitCommand(cwd, args);
   return new Promise((done, reject) => {
@@ -143,7 +143,7 @@ async function exec(cwd: string, args: readonly string[], signal?: AbortSignal):
     execFile('git', argv, options, (error, stdout, stderr) => {
       if (!error) return done({ code: 0, stdout, stderr });
       if (typeof error.code === 'number') return done({ code: error.code, stdout, stderr });
-      reject(error);
+      reject(signal?.aborted ? signal.reason : error); // Node's own AbortError hides why the caller stopped it
     });
   });
 }
@@ -201,8 +201,8 @@ export async function gitRecords(
     });
     // Wait for process exit and both pipes even on cancellation or deliberate early stop.
     child.once('close', (code, killedBy) => {
-      if (error) return reject(error);
       if (signal.aborted) return reject(signal.reason);
+      if (error) return reject(error);
       if (code !== 0 && !(!countAll && count === limit && killedBy === 'SIGKILL')) {
         return reject(failure(args, { code: code ?? -1, stdout: '', stderr }));
       }
