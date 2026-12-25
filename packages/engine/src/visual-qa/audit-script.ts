@@ -98,24 +98,29 @@ export const AUDIT_SCRIPT = `(() => {
   // the declarations that apply to el; the CSSOM already drops the 100vh half of a same-block "100vh; 100dvh" fallback
   const declaredStyles = (el) => {
     const found = [el.style];
-    const visit = (rules, matched) => {
+    // the CSSOM writes the implied "&" out, so every nested selector has one; an escaped or quoted "&" is literal text
+    const resolve = (selector, parent) => parent === '' ? selector
+      : selector.replace(/\\\\.|"(?:\\\\.|[^"])*"|&/g, (token) => token === '&' ? ':is(' + parent + ')' : token);
+    const visit = (rules, matched, parent) => {
       for (const rule of rules) {
         if (rule.media && !matchMedia(rule.media.mediaText).matches) continue;
         if (rule instanceof CSSSupportsRule && !CSS.supports(rule.conditionText)) continue;
         if (rule.styleSheet) { visitSheet(rule.styleSheet); continue; }
         let applies = matched;
+        let selector = parent;
         if (rule.selectorText !== undefined) {
-          try { applies = el.matches(rule.selectorText); } catch (e) { applies = false; }
+          selector = resolve(rule.selectorText, parent);
+          try { applies = el.matches(selector); } catch (e) { applies = false; }
         }
         // a rule without a selector here is a declaration block nested in a style rule, e.g. under @media
         if (applies && rule.style) found.push(rule.style);
-        if (rule.cssRules) visit(rule.cssRules, applies);
+        if (rule.cssRules) visit(rule.cssRules, applies, selector);
       }
     };
     const visitSheet = (sheet) => {
       if (sheet.disabled || (sheet.media.mediaText && !matchMedia(sheet.media.mediaText).matches)) return;
       // a cross-origin sheet throws on cssRules
-      try { visit(sheet.cssRules, false); } catch (e) {}
+      try { visit(sheet.cssRules, false, ''); } catch (e) {}
     };
     for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets]) visitSheet(sheet);
     return found;
@@ -123,16 +128,17 @@ export const AUDIT_SCRIPT = `(() => {
 
   const checkFixedHeight = (el, style, rect) => {
     if (vw > 500 || style.position !== 'fixed' || rect.width === 0 || rect.height < vh - 2) return;
+    // the winning value: vh computes to px, while auto and percentages (which follow the visible viewport) stay as written
+    const computed = el.computedStyleMap();
+    const fills = (name) => computed.get(name).unit === 'px' && computed.get(name).value >= vh - 2;
+    if (!fills('height') && !fills('min-height')) return;
     const styles = declaredStyles(el);
     const values = (name) => styles.map((s) => s.getPropertyValue(name).trim()).filter(Boolean);
-    const heights = values('height');
-    const minHeights = values('min-height');
-    const rigid = (value) => /^[0-9.]+vh$/.test(value) && parseFloat(value) >= 100;
-    if (!heights.some(rigid) && !minHeights.some(rigid)) return;
-    if (heights.concat(minHeights, values('max-height')).some((value) => /[0-9](dvh|svh)/.test(value))) return;
-    const zero = (value) => parseFloat(value) === 0;
-    const anchored = values('top').some(zero) && values('bottom').some(zero) && heights.every((value) => value === 'auto');
-    if (anchored) return;
+    const dynamic = (name) => values(name).some((value) => /[0-9](dvh|svh)/.test(value));
+    const rigid = (name) => fills(name) && !dynamic(name)
+      && values(name).some((value) => /^[0-9.]+vh$/.test(value) && parseFloat(value) >= 100);
+    // min-height beats height, max-height and insets, so none of them makes a rigid min-height safe
+    if (!rigid('min-height') && (!rigid('height') || dynamic('max-height'))) return;
     add('fixed_vh_overlay', el, 'fixed overlay uses 100vh, which can clip behind mobile browser bars; prefer 100dvh or inset: 0');
   };
 

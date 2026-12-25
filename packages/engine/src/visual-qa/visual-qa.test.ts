@@ -318,18 +318,24 @@ test.skipIf(!findChromiumBinary().path)('real Chromium: reduced motion is emulat
 
 test.skipIf(!findChromiumBinary().path)('real Chromium: flags rigid 100vh fixed overlays on mobile only, and no safe pattern', async () => {
   const head = '<meta name="viewport" content="width=device-width"><style>body{margin:0}div{position:fixed;left:0;width:200px}';
-  writeFileSync(join(root, 'designs', 'rigid.html'), head + '.drawer{top:0;height:100vh}.nested{@media (max-width:500px){min-height:100vh}}</style>'
-    + '<div class="drawer"></div><div class="nested"></div><div class="inline" style="top:0;bottom:0;height:100vh"></div>');
+  writeFileSync(join(root, 'designs', 'rigid.html'), head + '.drawer{top:0;height:100vh}.nested{@media (max-width:500px){min-height:100vh}}'
+    + '.par{& .kid{top:0;height:100vh}}.x\\&y{& .esc{top:0;height:100vh}}.min-dvh{height:100dvh;min-height:100vh}.min-inset{inset:0;min-height:100vh}</style>'
+    + '<div class="drawer"></div><div class="nested"></div><div class="inline" style="top:0;bottom:0;height:100vh"></div>'
+    + '<main class="par"><div class="kid"></div></main><main class="x&amp;y"><div class="esc"></div></main><div class="min-dvh"></div><div class="min-inset"></div>');
   writeFileSync(join(root, 'designs', 'safe.html'), head
     + '.fallback{height:100vh;height:100dvh}.layered{height:100vh}@supports (height:100dvh){.layered{height:100dvh}}'
-    + '.inset{inset:0}.anchored{top:0;bottom:0;min-height:100vh}.wide{top:0;bottom:0}@media (min-width:768px){.wide{height:100vh}}'
-    + '.page{position:static;min-height:100vh}</style>'
+    + '.inset{inset:0}.anchored{top:0;bottom:0}.wide{top:0;bottom:0}@media (min-width:768px){.wide{height:100vh}}'
+    + '.reset{height:100vh}.reset.sheet{height:auto;top:0;bottom:0}.percent{top:0;height:100vh}@media (max-width:500px){.percent{height:100%}}'
+    + '.forced{height:100vh}.forced.fix{inset:0;height:auto!important}.other{&[data-state=open]{height:100vh}}'
+    + '.unset{inset:0;min-height:100vh}.unset.min{min-height:0}.page{position:static;min-height:100vh}</style>'
     + '<main class="page"><div class="fallback"></div><div class="layered"></div><div class="inset"></div>'
-    + '<div class="anchored"></div><div class="wide"></div></main>');
+    + '<div class="anchored"></div><div class="wide"></div>'
+    + '<div class="reset sheet"></div><div class="percent"></div><div class="unset min"></div><div class="forced fix"></div><div class="inset" data-state="open"></div></main>');
 
   const rigid = await runVisualQa({ target: 'designs/rigid.html', root, outDir: out });
   expect(rigid.ok ? rigid.issues.map(({ kind, viewport, selector }) => [kind, viewport, selector]) : rigid).toEqual(
-    ['div.drawer', 'div.nested', 'div.inline'].map((name) => ['fixed_vh_overlay', 'mobile', `body > ${name}`]),
+    ['div.drawer', 'div.nested', 'div.inline', 'main.par > div.kid', 'main.x\\&y > div.esc', 'div.min-dvh', 'div.min-inset']
+      .map((name) => ['fixed_vh_overlay', 'mobile', `body > ${name}`]),
   );
   const safe = await runVisualQa({ target: 'designs/safe.html', root, outDir: out, viewports: ['mobile'] });
   expect(safe.ok ? safe.issues : safe).toEqual([]);
