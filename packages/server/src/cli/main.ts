@@ -25,11 +25,12 @@ const SCRIPT = fileURLToPath(import.meta.url);
 const HELP = `relay [start] [path] [--no-open] | serve | service install [--no-open]|status|uninstall | uninstall [--purge] [--yes] | update [--check] [--version <v>] | auth token|reset | --version`;
 const env = process.env;
 const layout = layoutOf(env);
+const globalDbPath = join(layout.dataHome, layout.globalDbName);
 const out = (line: string): void => void process.stdout.write(`${line}\n`);
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 const mode = (): InstallMode => detectInstallMode(realProbe(SCRIPT));
-/** Read when a command needs it, not at load: the UI can move the port (saved in `global.db`) at any time. */
-const localPort = (): number => portOf(env, () => storedPort(layout.dataHome));
+/** Read when a command needs it, not at load: the UI can move the port (saved in the host database) at any time. */
+const localPort = (): number => portOf(env, () => storedPort(layout.dataHome, globalDbPath));
 
 const serviceContext = () => serviceContextOf(layout, SCRIPT);
 
@@ -179,12 +180,12 @@ async function applyDetached(argv: readonly string[]): Promise<number> {
 
 async function auth(action: string | undefined): Promise<number> {
   if (action === 'token') {
-    const result = await readToken(layout.dataHome);
+    const result = await readToken(layout.dataHome, globalDbPath);
     out('token' in result ? result.token : result.message);
     return 'token' in result ? 0 : 1;
   }
   if (action !== 'reset') return out('usage: relay auth token|reset'), 1;
-  const was = resetAccess(layout.dataHome);
+  const was = resetAccess(layout.dataHome, globalDbPath);
   if (was === null) return out(noDataMessage(layout.dataHome)), 1;
   out(`Access reset to local-only (was: ${was}); the token and Cloudflare settings are cleared.`);
   const ctx = serviceContext();

@@ -6,10 +6,9 @@ import { expect, test } from 'vitest';
 import { SecretBox, loadIntegrationKey } from '../control/secret-box';
 import { readToken, resetAccess, storedPort } from './auth-cli';
 
-/** A data home holding a real `global.db` and `integrations.key`, with the token sealed as the server seals it. */
-async function homeWithToken(token: string | null) {
-  const home = mkdtempSync(join(tmpdir(), 'relay-auth-'));
-  const { conn, store } = openGlobalStore(join(home, 'global.db'));
+/** A data home holding a real database and `integrations.key`, with the token sealed as the server seals it. */
+async function homeWithToken(token: string | null, home = mkdtempSync(join(tmpdir(), 'relay-auth-')), dbName = 'global.db') {
+  const { conn, store } = openGlobalStore(join(home, dbName));
   if (token) {
     const sealed = new SecretBox(await loadIntegrationKey(home), 1, 'host_access').seal('token', token);
     store.hostAccess.save({ listenMode: 'network', authMode: 'token', tokenBlob: sealed.blob, tokenKeyVersion: 1, tokenHint: sealed.hint });
@@ -47,4 +46,23 @@ test('without a `global.db` reset and the saved port report null and create noth
   expect(storedPort(empty)).toBeNull();
   expect(existsSync(join(empty, 'global.db'))).toBe(false);
   expect(storedPort(await homeWithToken(null))).toBe(4170);
+});
+
+test('a custom database file is the only one read or reset when an older `global.db` sits beside it', async () => {
+  const home = await homeWithToken('rly_old');
+  await homeWithToken('rly_custom', home, 'custom.db');
+  const custom = join(home, 'custom.db');
+  const older = openGlobalStore(join(home, 'global.db'));
+  older.store.hostAccess.save({ port: 4001 });
+  const before = older.store.hostAccess.get();
+  older.conn.db.close();
+
+  expect(await readToken(home, custom)).toEqual({ token: 'rly_custom' });
+  expect(storedPort(home, custom)).toBe(4170);
+  expect(resetAccess(home, custom)).toBe('token');
+  expect(await readToken(home, custom)).toMatchObject({ message: expect.stringContaining('not using token access') });
+
+  const after = openGlobalStore(join(home, 'global.db'));
+  expect(after.store.hostAccess.get()).toEqual(before);
+  after.conn.db.close();
 });
