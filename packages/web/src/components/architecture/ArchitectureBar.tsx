@@ -106,15 +106,18 @@ function AuditFacts({ view, scannedAt }: { readonly view: ArchitectureView; read
   const partial = partialOf(audit);
   const { updated, toReview } = freshnessOf(view, scannedAt);
   return (
-    <dl className="m-0 grid grid-cols-[112px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[12.5px] leading-[18px] tabular-nums">
-      {depth && <Fact term="Mode">{depth}</Fact>}
-      <ModelFacts view={view} />
-      <CoverageFacts view={view} />
-      {partial && <Fact term="Status"><span className="text-warning">{partial}</span></Fact>}
-      {audit && view.commitSha !== null && audit.commitSha !== view.commitSha && <Fact term="Audited">An earlier version of the code</Fact>}
-      <Fact term="Map updated">{updated}</Fact>
-      {toReview && <Fact term="Changed since">{toReview}</Fact>}
-    </dl>
+    <>
+      {view.systemSummary && <p className="m-0 mb-3 text-[12.5px] leading-[18px] text-muted-foreground wrap-anywhere">{view.systemSummary}</p>}
+      <dl className="m-0 grid grid-cols-[112px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[12.5px] leading-[18px] tabular-nums">
+        {depth && <Fact term="Mode">{depth}</Fact>}
+        <ModelFacts view={view} />
+        <CoverageFacts view={view} />
+        {partial && <Fact term="Status"><span className="text-warning">{partial}</span></Fact>}
+        {audit && view.commitSha !== null && audit.commitSha !== view.commitSha && <Fact term="Audited">An earlier version of the code</Fact>}
+        <Fact term="Map updated">{updated}</Fact>
+        {toReview && <Fact term="Changed since">{toReview}</Fact>}
+      </dl>
+    </>
   );
 }
 

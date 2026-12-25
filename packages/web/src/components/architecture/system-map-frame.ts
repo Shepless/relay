@@ -49,7 +49,8 @@ const contentRight = (mains: readonly MapNode[], lines: readonly (readonly Point
 /** External parts in one column on the right, each as level with the parts it talks to as the others allow. */
 export function placeExternals(data: MapData, mains: readonly MapNode[], lines: readonly (readonly Point[])[], compact: boolean): MapNode[] {
   const size = CARD_SIZES[compact ? 'compact' : 'full'].aside;
-  const byId = new Map(mains.map((node) => [node.role.id, node]));
+  // Common modules have no drawn lines, so they pull no external part down to their layer.
+  const byId = new Map(mains.filter((node) => node.role.kind !== 'shared').map((node) => [node.role.id, node]));
   const top = Math.min(...mains.map((node) => node.y), 0);
   const wanted = data.roles.filter((role) => role.kind === 'external').map((role) => {
     const linked = data.flows.flatMap((flow) => {

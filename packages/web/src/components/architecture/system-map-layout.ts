@@ -2,7 +2,7 @@
 import ELK, { type ElkExtendedEdge, type ElkNode } from 'elkjs/lib/elk.bundled.js';
 import {
   boxesOverlap, CARD_SIZES, COL_GAP, labelWidth, lineCrosses, ROW_SIZE, tierGroups,
-  type Box, type MapData, type MapFlow, type MapNode, type Point, type Walk,
+  type Box, type MapData, type MapFlow, type MapNode, type Point,
 } from './system-map-data';
 import { headingBoxes, mapFrame, placeExternals, planRails, routeByHand, type MapFrame, type Rails } from './system-map-frame';
 
@@ -16,7 +16,7 @@ export interface MapEdge {
   readonly targetSide: Side;
   readonly label: string;
   readonly runtime: boolean;
-  /** On the chosen walkthrough, else touches the selected part. */
+  /** Touches the selected part. */
   readonly on: boolean;
   /** Something else is lit. */
   readonly dimmed: boolean;
@@ -47,7 +47,7 @@ export function mapLayoutKey({ tiers, roles, flows }: MapData, compact: boolean)
   ]);
 }
 
-/** The connections drawn: a supporting part is used by nearly everything, so its lines stay off the map. */
+/** The connections drawn: a common module is used by nearly everything, so its lines stay off the map. */
 function drawnFlows({ roles, flows }: MapData): MapFlow[] {
   const shared = new Set(roles.filter((role) => role.kind === 'shared').map((role) => role.id));
   return flows.filter((flow) => !shared.has(flow.fromRoleId) && !shared.has(flow.toRoleId));
@@ -79,19 +79,19 @@ function sidesOf(from: MapNode, to: MapNode): readonly [Side, Side] {
   return to.x > from.x ? ['right', 'left'] : ['left', 'right'];
 }
 
-export function mapEdges(data: MapData, nodes: readonly MapNode[], selectedId: string | null, walk: Walk | null = null): MapEdge[] {
+export function mapEdges(data: MapData, nodes: readonly MapNode[], selectedId: string | null): MapEdge[] {
   const byId = new Map(nodes.map((node) => [node.role.id, node]));
-  // A selected supporting part has no lines, so it lights and dims none.
-  const selected = selectedId !== null && byId.has(selectedId) ? selectedId : null;
+  // A selected common module has no lines, so it lights and dims none.
+  const selected = selectedId !== null && byId.get(selectedId)?.role.kind !== 'shared' ? selectedId : null;
   return drawnFlows(data).flatMap((flow) => {
     const from = byId.get(flow.fromRoleId);
     const to = byId.get(flow.toRoleId);
     if (!from || !to) return [];
     const [sourceSide, targetSide] = sidesOf(from, to);
-    const on = walk ? walk.flows.has(flow.id) : selected !== null && (flow.fromRoleId === selected || flow.toRoleId === selected);
+    const on = selected !== null && (flow.fromRoleId === selected || flow.toRoleId === selected);
     return [{
       id: flow.id, source: flow.fromRoleId, target: flow.toRoleId, sourceSide, targetSide, label: flow.label,
-      runtime: flow.runtime, on, dimmed: (walk !== null || selected !== null) && !on,
+      runtime: flow.runtime, on, dimmed: selected !== null && !on,
     }];
   });
 }
@@ -171,6 +171,15 @@ function toElkGraph(rows: readonly (readonly MapNode[])[], edges: readonly MapEd
   };
 }
 
+/** ELK has no line to place a common module by, so each of their rows is centred under the layers above. */
+function centreCommon(mains: readonly MapNode[]): MapNode[] {
+  const layered = mains.filter((node) => node.role.kind !== 'shared');
+  if (layered.length === 0) return [...mains];
+  const middle = (cards: readonly MapNode[]) => (Math.min(...cards.map((node) => node.x)) + Math.max(...cards.map((node) => node.x + node.width))) / 2;
+  const centre = middle(layered);
+  return mains.map((node) => (node.role.kind === 'shared' ? { ...node, x: node.x + centre - middle(mains.filter((each) => each.role.kind === 'shared' && each.y === node.y)) } : node));
+}
+
 /** ELK's route between two cards, its ends drawn up through the strip under a row to the card itself. */
 function routeOf(edge: ElkExtendedEdge | undefined, from: MapNode, to: MapNode): Point[] | undefined {
   const section = edge?.sections?.[0];
@@ -229,10 +238,10 @@ export async function layoutMapWithElk(data: MapData, compact: boolean): Promise
   elk ??= new ELK();
   const graph = await elk.layout(toElkGraph(rows, resting, rails));
   const placed = new Map(graph.children?.map((child) => [child.id, child]));
-  const mains = rows.flatMap((row, index) => {
+  const mains = centreCommon(rows.flatMap((row, index) => {
     const at = placed.get(`row:${index}`);
     return row.map((node) => ({ ...node, x: (at?.x ?? 0) + node.x - row[0]!.x, y: at?.y ?? node.y }));
-  });
+  }));
   const cards = new Map(mains.map((node) => [node.role.id, node]));
   const elkEdges = new Map((graph.edges ?? []).map((edge) => [edge.id, edge]));
   const inner = new Map(resting.flatMap((edge) => {

@@ -213,7 +213,7 @@ function MapTab({ projectId, view, location }: { readonly projectId: string; rea
   return (
     <CanvasPage>
       <div className="relative flex h-full min-h-0 flex-col md:flex-row">
-        <SystemMapCanvas data={data} selectedId={role?.id ?? null} summary={view.systemSummary} onSelect={location.selectPart} />
+        <SystemMapCanvas data={data} selectedId={role?.id ?? null} onSelect={location.selectPart} />
         {phone ? <ExitPresence value={role}>{details}</ExitPresence> : role && details(role)}
       </div>
     </CanvasPage>

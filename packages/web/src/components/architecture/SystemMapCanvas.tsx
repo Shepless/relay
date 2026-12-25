@@ -1,4 +1,4 @@
-// The System Map: the parts in labelled layers that pan and zoom (a layered list first on a phone), with its walkthroughs.
+// The System Map: the parts in labelled layers that pan and zoom (a layered list first on a phone).
 import { ReactFlow, ReactFlowProvider, useReactFlow, useViewport, type Edge, type EdgeTypes, type Node, type NodeTypes } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
@@ -7,11 +7,9 @@ import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Button, IconButton } from '../relay/Button';
 import { Icon } from '../relay/Icon';
 import { SegmentedControl } from '../relay/SegmentedControl';
-import { JourneyPicker, JourneySteps } from './MapJourneys';
 import { MobileLayerList } from './MobileLayerList';
-import { SupportingParts } from './SupportingParts';
 import { MapBands } from './SystemMapBands';
-import { markOf, supportingRoles, walkOf, type Box, type MapData, type MapNode, type Walk } from './system-map-data';
+import type { Box, MapData, MapNode } from './system-map-data';
 import { mapFrame } from './system-map-frame';
 import { layoutMap, layoutMapWithElk, mapEdges, mapLayoutKey, routeEdges, type ElkMapLayout } from './system-map-layout';
 import { FlowEdge, MapEdgeMarkers, type MapEdgeData } from './SystemMapEdges';
@@ -20,8 +18,6 @@ import { declaredHandles, PartNode, type PartNodeData } from './SystemMapNodes';
 interface SystemMapCanvasProps {
   readonly data: MapData;
   readonly selectedId: string | null;
-  /** The map in one or two plain sentences, shown under the walkthrough choices. */
-  readonly summary?: string | null;
   readonly onSelect: (id: string) => void;
 }
 
@@ -48,7 +44,7 @@ const PRO_OPTIONS = { hideAttribution: true } as const;
 const THEME = { '--xy-background-color': 'var(--background)', '--xy-handle-background-color': 'transparent' } as CSSProperties;
 const NOT_INTERACTIVE = { draggable: false, focusable: false, selectable: false, connectable: false, deletable: false } as const;
 
-function toNode(node: MapNode, data: Pick<PartNodeData, 'compact' | 'onSelect'>, selectedId: string | null, walk: Walk | null): CanvasNode {
+function toNode(node: MapNode, data: Pick<PartNodeData, 'compact' | 'onSelect'>, selectedId: string | null): CanvasNode {
   const { role, width, height } = node;
   return {
     ...NOT_INTERACTIVE, id: role.id, type: 'part', position: { x: node.x, y: node.y }, width, height, handles: declaredHandles(width, height),
@@ -56,7 +52,7 @@ function toNode(node: MapNode, data: Pick<PartNodeData, 'compact' | 'onSelect'>,
     measured: { width, height },
     // React Flow turns pointer events off for a node that can be neither dragged nor selected; its button still needs them.
     style: { pointerEvents: 'all' },
-    data: { ...data, role, selected: role.id === selectedId, mark: markOf(walk, role.id) },
+    data: { ...data, role, selected: role.id === selectedId },
   };
 }
 
@@ -88,9 +84,9 @@ type SettledLayout = ElkMapLayout & {
 /**
  * ELK's layout and the lines to draw. ELK runs again only when the structure changes (`mapLayoutKey`), never for a new
  * `data` object that merely says something new on a card, and the last layout stays up until the next one is ready.
- * Every connection is already routed, so a selection or walkthrough picks and lights lines without moving a card.
+ * Every connection is already routed, so a selection picks and lights lines without moving a card.
  */
-function useMapLayout(data: MapData, compact: boolean, selectedId: string | null, walk: Walk | null) {
+function useMapLayout(data: MapData, compact: boolean, selectedId: string | null) {
   const key = mapLayoutKey(data, compact);
   const latest = useRef(data);
   useLayoutEffect(() => { latest.current = data; });
@@ -116,9 +112,9 @@ function useMapLayout(data: MapData, compact: boolean, selectedId: string | null
     return settled.nodes.map((node) => ({ ...node, role: roles.get(node.role.id) ?? node.role }));
   }, [settled, initial, data]);
   const edges = useMemo(() => {
-    const flows = mapEdges(drawn, initial, selectedId, walk);
+    const flows = mapEdges(drawn, initial, selectedId);
     return settled ? routeEdges(flows, settled) : flows;
-  }, [drawn, initial, selectedId, walk, settled]);
+  }, [drawn, initial, selectedId, settled]);
   const frame = useMemo(() => settled?.frame ?? mapFrame(drawn, initial), [settled, drawn, initial]);
   // Cards are drawn for the boxes they were sized for, so a change of width changes both together.
   return { nodes, edges, frame, compact: settled?.compact ?? compact, settledKey: settled?.key };
@@ -142,7 +138,7 @@ function ZoomControls({ fit }: { readonly fit: FitOptions }) {
 
 /**
  * A new structure (parts, connections or card size) lays the picture out again and the details panel changes the room
- * left for it, so each fits it again; live updates, walkthroughs and moving between parts do not, which keeps the owner's
+ * left for it, so each fits it again; live updates and moving between parts do not, which keeps the owner's
  * zoom. React Flow measures its new width after the first frame's callbacks, so the fit waits for the second.
  */
 function useRefit(settledKey: string | undefined, panelOpen: boolean, fit: FitOptions) {
@@ -158,22 +154,21 @@ function useRefit(settledKey: string | undefined, panelOpen: boolean, fit: FitOp
 interface DiagramProps {
   readonly data: MapData;
   readonly selectedId: string | null;
-  readonly walk: Walk | null;
   readonly phone: boolean;
   readonly panelOpen: boolean;
   readonly floating: boolean;
   readonly onSelect: (id: string) => void;
 }
 
-function Diagram({ data, selectedId, walk, phone, panelOpen, floating, onSelect }: DiagramProps) {
+function Diagram({ data, selectedId, phone, panelOpen, floating, onSelect }: DiagramProps) {
   const fit = floating ? FIT_BESIDE_PANEL : FIT;
   const area = useRef<HTMLDivElement>(null);
   const compact = useCompactCards(area, floating ? PANEL_W : 0);
-  const layout = useMapLayout(data, compact, selectedId, walk);
+  const layout = useMapLayout(data, compact, selectedId);
   useRefit(layout.settledKey, panelOpen, fit);
   const nodes = useMemo(
-    () => [...layout.nodes.map((node) => toNode(node, { compact: layout.compact, onSelect }, selectedId, walk)), ...cornersOf(layout.frame.bounds)],
-    [layout.nodes, layout.compact, layout.frame, onSelect, selectedId, walk],
+    () => [...layout.nodes.map((node) => toNode(node, { compact: layout.compact, onSelect }, selectedId)), ...cornersOf(layout.frame.bounds)],
+    [layout.nodes, layout.compact, layout.frame, onSelect, selectedId],
   );
   const edges = useMemo<CanvasEdge[]>(
     // Highlighted lines come last so they paint over the rest; a z-index would also lift them over the labels.
@@ -197,23 +192,7 @@ function Diagram({ data, selectedId, walk, phone, panelOpen, floating, onSelect 
   );
 }
 
-/** The chosen walkthrough and lit step; one a newer map no longer has falls back to the overview. */
-function useWalk(data: MapData) {
-  const [picked, setPicked] = useState<{ readonly id: string; readonly step: number | null } | null>(null);
-  const chosen = data.journeys?.find((journey) => journey.id === picked?.id) ?? null;
-  const step = chosen && picked && picked.step !== null && picked.step < chosen.steps.length ? picked.step : null;
-  const walk = useMemo(() => (chosen ? walkOf(chosen, data, step) : null), [chosen, data, step]);
-  return {
-    chosen, step, walk,
-    choose: (id: string | null) => setPicked(id === null ? null : { id, step: null }),
-    light: (next: number | null) => setPicked(chosen && { id: chosen.id, step: next }),
-  };
-}
-
 interface MapToolbarProps {
-  readonly journeys: NonNullable<MapData['journeys']>;
-  readonly walking: ReturnType<typeof useWalk>;
-  readonly summary: string | null;
   readonly narrow: boolean;
   readonly floating: boolean;
   /** Whether the diagram is showing, so its zoom buttons have something to drive. */
@@ -222,36 +201,17 @@ interface MapToolbarProps {
   readonly onView: (view: string) => void;
 }
 
-/** Above the map: the walkthrough choices and steps, the zoom buttons and, on a phone, the Layers or Full diagram switch. */
-function MapToolbar({ journeys, walking, summary, narrow, floating, diagram, view, onView }: MapToolbarProps) {
-  const { chosen, step, choose, light } = walking;
-  const zoom = diagram && <ZoomControls fit={floating ? FIT_BESIDE_PANEL : FIT} />;
-  const picker = journeys.length > 0 && <JourneyPicker journeys={journeys} chosen={chosen} narrow={narrow} onChoose={choose} />;
-  const steps = journeys.length > 0 && <JourneySteps chosen={chosen} summary={summary} step={step} narrow={narrow} onStep={light} />;
-  if (narrow) {
-    return (
-      <div className="flex shrink-0 flex-col gap-3 py-3">
-        {picker}
-        {steps}
-        <div className="flex flex-wrap items-center gap-2 px-3">
-          <SegmentedControl aria-label="Map view" items={VIEWS} value={view} onValueChange={onView} />
-          {zoom}
-        </div>
-      </div>
-    );
-  }
+/** Above the map: the zoom buttons and, on a phone, the Layers or Full diagram switch. */
+function MapToolbar({ narrow, floating, diagram, view, onView }: MapToolbarProps) {
   return (
-    <div className={cn('flex shrink-0 flex-col gap-2 border-b border-hairline py-2', floating && 'pr-90')}>
-      <div className="flex items-center gap-3 px-4">
-        {picker}
-        {zoom}
-      </div>
-      {steps}
+    <div className={cn('flex shrink-0 flex-wrap items-center gap-2', narrow ? 'px-3 py-3' : 'border-b border-hairline px-4 py-2', floating && 'pr-90')}>
+      {narrow && <SegmentedControl aria-label="Map view" items={VIEWS} value={view} onValueChange={onView} />}
+      {diagram && <ZoomControls fit={floating ? FIT_BESIDE_PANEL : FIT} />}
     </div>
   );
 }
 
-function SystemMap({ data, selectedId, summary = null, onSelect }: SystemMapCanvasProps) {
+function SystemMap({ data, selectedId, onSelect }: SystemMapCanvasProps) {
   const phone = useMediaQuery(BELOW_MD);
   const narrow = useMediaQuery(BELOW_DIAGRAM);
   const docks = useMediaQuery(PANEL_DOCKS);
@@ -264,21 +224,15 @@ function SystemMap({ data, selectedId, summary = null, onSelect }: SystemMapCanv
   const latest = useRef(onSelect);
   useLayoutEffect(() => { latest.current = onSelect; });
   const select = useMemo(() => (id: string) => latest.current(id), []);
-  const walking = useWalk(data);
-  const { walk } = walking;
   return (
     <div
       data-map-layout="canvas" role="group" aria-label="System diagram"
       className={cn('flex min-h-0 min-w-0 flex-1 flex-col', narrow && 'overflow-x-hidden overflow-y-auto scrollbar-none')}
     >
-      <MapToolbar
-        journeys={data.journeys ?? []} walking={walking} summary={summary} narrow={narrow} floating={floating}
-        diagram={diagram} view={view} onView={setView}
-      />
+      <MapToolbar narrow={narrow} floating={floating} diagram={diagram} view={view} onView={setView} />
       {diagram
-        ? <Diagram data={data} selectedId={selectedId} walk={walk} phone={phone} panelOpen={panelOpen} floating={floating} onSelect={select} />
-        : <MobileLayerList data={data} selectedId={selectedId} walk={walk} onSelect={select} />}
-      {diagram && <SupportingParts parts={supportingRoles(data)} selectedId={selectedId} besidePanel={floating} walk={walk} onSelect={select} />}
+        ? <Diagram data={data} selectedId={selectedId} phone={phone} panelOpen={panelOpen} floating={floating} onSelect={select} />
+        : <MobileLayerList data={data} selectedId={selectedId} onSelect={select} />}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, walkOf, type Box, type MapData, type MapNode, type Point } from './system-map-data';
+import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, tierGroups, type Box, type MapData, type MapNode, type Point } from './system-map-data';
 import { BAND_PAD, headingBoxes, HEADER_W, mapFrame, type MapFrame } from './system-map-frame';
 import { layoutMap, layoutMapWithElk, mapEdges, mapLayoutKey, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
 import type { BlueprintRole } from './tone';
@@ -23,27 +23,18 @@ const DATA: MapData = {
 };
 const at = (nodes: readonly MapNode[], id: string) => nodes.find((node) => node.role.id === id)!;
 
-test('layers stack downward, externals sit in their own column and supporting parts stay off the map', () => {
+test('layers stack downward with Common modules last and unwired, and externals in their own column', () => {
   for (const compact of [false, true]) {
     const nodes = layoutMap(DATA, compact);
     expect(nodes).toEqual(layoutMap(DATA, compact));
-    expect(Object.fromEntries(nodes.map((node) => [node.role.id, node.kind]))).toEqual({ web: 'main', server: 'main', storage: 'main', docker: 'aside' });
-    expect(supportingRoles(DATA).map((each) => each.id)).toEqual(['contract']);
+    expect(Object.fromEntries(nodes.map((node) => [node.role.id, node.kind]))).toEqual({ web: 'main', server: 'main', storage: 'main', contract: 'main', docker: 'aside' });
     expect(at(nodes, 'web').width).toBe(CARD_SIZES[compact ? 'compact' : 'full'].main.width);
     const { bands, column } = mapFrame(DATA, nodes);
-    expect(bands.map((band) => band.label)).toEqual(['a', 'b', 'c']);
+    expect(bands.map((band) => band.label)).toEqual(['a', 'b', 'c', 'Common modules']);
     bands.slice(1).forEach((band, i) => expect(band.box.y).toBeGreaterThan(bands[i]!.box.y + bands[i]!.box.height));
     expect(column!.x).toBeGreaterThan(Math.max(...bands.map((band) => band.box.x + band.box.width)));
   }
   expect(mapEdges(DATA, layoutMap(DATA, false), null).map((edge) => edge.target)).toEqual(['server', 'docker', 'storage']);
-});
-
-test('a walkthrough lights its own lines whatever is selected, one step at a time, and never changes the layout', () => {
-  const journey = { id: 'j', title: 'J', steps: [{ roleId: 'web', toRoleId: 'server', summary: 'a' }, { roleId: 'server', toRoleId: 'storage', flowId: 'server->storage', summary: 'b' }] };
-  const lit = (step: number | null) => mapEdges(DATA, layoutMap(DATA, false), 'docker', walkOf(journey, DATA, step)).filter((edge) => edge.on && !edge.dimmed).map((edge) => edge.id);
-  expect(lit(null)).toEqual(['web->server', 'server->storage']);
-  expect(lit(1)).toEqual(['server->storage']);
-  expect(mapLayoutKey({ ...DATA, journeys: [journey] }, false)).toBe(mapLayoutKey(DATA, false));
 });
 
 // Bidirectional API <-> Worker, a sibling edge inside a tier, a tier that wraps, dashed edges skipping tiers, a cycle.
@@ -163,8 +154,16 @@ test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE], ['realistic', 
     }
     expectHeadingColumn(layout.nodes, routeEdges(mapEdges(data, layout.nodes, null), layout), bands);
     // Every card sits inside its own layer or the external column, and the bands never touch.
+    const layerOf = new Map(tierGroups(data).flatMap((group) => group.roles.map((each) => [each.id, group.tier.id] as const)));
     for (const node of layout.nodes) {
-      expect(inside(node, node.kind === 'aside' ? column! : bands.find((band) => band.id === node.role.tierId)!.box)).toBe(true);
+      expect(inside(node, node.kind === 'aside' ? column! : bands.find((band) => band.id === layerOf.get(node.role.id))!.box)).toBe(true);
+    }
+    // Each row of common modules is centred under the layers above, never off to one side.
+    const mains = layout.nodes.filter((node) => node.kind === 'main');
+    const middle = (cards: readonly MapNode[]) => (Math.min(...cards.map((node) => node.x)) + Math.max(...cards.map((node) => node.x + node.width))) / 2;
+    const layered = mains.filter((node) => node.role.kind !== 'shared');
+    for (const common of mains.filter((node) => node.role.kind === 'shared')) {
+      expect(middle(mains.filter((node) => node.y === common.y))).toBeCloseTo(middle(layered));
     }
     bands.slice(1).forEach((band, i) => expect(band.box.y).toBeGreaterThan(bands[i]!.box.y + bands[i]!.box.height));
     for (const box of [...bands.flatMap((band) => [band.box, band.header]), column!]) {
@@ -195,7 +194,7 @@ test('a route keeps its exact ends, rounds corners by 12 and clamps to half of a
   expect(roundedOrthogonalPath([{ x: 0, y: 0 }, { x: 0, y: 100 }, { x: 100, y: 100 }])).toBe('M 0 0 L 0 88 Q 0 100 12 100 L 100 100');
 });
 
-test('selecting a part lights its lines and dims the rest; a supporting part leaves them alone', () => {
+test('selecting a part lights its lines and dims the rest; a common module leaves them alone', () => {
   const nodes = layoutMap(DATA, false);
   const edges = mapEdges(DATA, nodes, 'web');
   expect(edges.filter((edge) => edge.on).map((edge) => edge.target)).toEqual(['server']);

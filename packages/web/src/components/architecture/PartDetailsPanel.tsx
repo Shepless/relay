@@ -208,7 +208,7 @@ function PartBody({ projectId, view, data, role, onSelectPart, onOpenPattern, on
 /** Which layer of the map a part belongs to, in the map's own words. */
 function layerOf({ tiers }: MapData, role: BlueprintRole): string {
   if (role.kind === 'external') return 'External services';
-  if (role.kind === 'shared') return 'Behind the scenes';
+  if (role.kind === 'shared') return 'Common modules';
   return tiers.find((tier) => tier.id === role.tierId)?.label ?? '';
 }
 
