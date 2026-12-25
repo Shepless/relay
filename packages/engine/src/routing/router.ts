@@ -268,10 +268,24 @@ export type DeepRoutes =
   | { readonly kind: 'pinned'; readonly architect: Readonly<StepSlotConfig>; readonly reader: Readonly<StepSlotConfig> }
   | { readonly kind: 'unavailable'; readonly reason: string };
 
+/** What a Deep audit's pair is read from; `now` tells whether a named override is over quota. */
+type DeepSources = ArchitectureSources & { readonly now: number };
+
 /** One-run picks for a Deep audit; an omitted one inherits. */
 interface DeepOverrides {
   readonly architectModel?: StepSlotConfig | undefined;
   readonly readerModel?: StepSlotConfig | undefined;
+}
+
+/** Why a named Deep override cannot run now, or null; nothing can be told until the host has pushed its catalog and subscriptions. */
+function deepOverridesProblem({ workflows, quota, now }: DeepSources, { architectModel, readerModel }: DeepOverrides): string | null {
+  if (!workflows || !quota) return null;
+  const availability = { catalog: workflows.catalog, subscriptions: quota.subscriptions, now };
+  for (const [role, slot] of [['Deep Architect', architectModel], ['Deep Code Reader', readerModel]] as const) {
+    const problem = slot && overrideProblem(slot, availability);
+    if (problem) return `${role}: ${problem}`;
+  }
+  return null;
 }
 
 /**
@@ -280,20 +294,13 @@ interface DeepOverrides {
  * else the resolved Architect, always a whole slot. A named override that cannot run now (over quota included) fails
  * the audit with why, rather than run on another model.
  */
-export function architectureDeepRoutes(sources: ArchitectureSources & { readonly now: number }, overrides: DeepOverrides = {}): DeepRoutes {
-  const { config, workflows, quota, now } = sources;
-  const { architectModel, readerModel } = overrides;
-  if (workflows && quota) {
-    const availability = { catalog: workflows.catalog, subscriptions: quota.subscriptions, now };
-    for (const [role, slot] of [['Deep Architect', architectModel], ['Deep Code Reader', readerModel]] as const) {
-      const problem = slot && overrideProblem(slot, availability);
-      if (problem) return { kind: 'unavailable', reason: `${role}: ${problem}` };
-    }
-  }
-  const architect = architectModel ?? architectureRoute(sources, 'deep');
+export function architectureDeepRoutes(sources: DeepSources, overrides: DeepOverrides = {}): DeepRoutes {
+  const reason = deepOverridesProblem(sources, overrides);
+  if (reason) return { kind: 'unavailable', reason };
+  const architect = overrides.architectModel ?? architectureRoute(sources, 'deep');
   if (!architect) return { kind: 'unavailable', reason: 'No signed-in AI model is available for a Deep audit.' };
-  const saved = config?.settings.architectureReaderModel;
-  const reader = readerModel ?? (saved && savedPickStands(saved, sources) ? saved : architect);
+  const saved = sources.config?.settings.architectureReaderModel;
+  const reader = overrides.readerModel ?? (saved && savedPickStands(saved, sources) ? saved : architect);
   return Object.freeze({ kind: 'pinned', architect: Object.freeze({ ...architect }), reader: Object.freeze({ ...reader }) });
 }
 
