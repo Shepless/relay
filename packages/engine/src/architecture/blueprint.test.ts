@@ -57,7 +57,7 @@ test('buildFallbackBlueprint synthesizes ordered tiers, roles, and verified boun
 
   // Health counts the findings on the part, whatever the scan's own part totals say.
   const finding = { kind: 'fragile', label: 'Fragile', severity: 'trouble', subject: 'main.ts', path: 'packages/server/src/main.ts', partId: 'server', why: '', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, keptNote: null, source: 'architect' } as const;
-  const view = resolveBlueprintView({ parts: SAMPLE_PARTS, links: SAMPLE_LINKS }, null, [{ ...finding, key: 'a', linkedFiles: [] }]);
+  const view = resolveBlueprintView({ parts: SAMPLE_PARTS, links: SAMPLE_LINKS, files: SAMPLE_FILES }, null, [{ ...finding, key: 'a', linkedFiles: [] }]);
   expect(view.roles.find((r) => r.id === 'server')).toMatchObject({ troubleCount: 1, watchCount: 0, tone: 'trouble', statusLabel: 'High priority: 1' });
   expect(view.roles.find((r) => r.id === 'web')).toMatchObject({ watchCount: 0, tone: 'calm', statusLabel: 'Clean' });
   expect(view.patternSummary).toEqual({ goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 });
@@ -69,7 +69,7 @@ test('the map carries counted sub-modules, linked patterns, typed flows and the 
     { partId: 'web', name: '.', path: 'packages/web', fileCount: 2 },
     { partId: 'web', name: 'src', path: 'packages/web/src', fileCount: 10 },
   ];
-  const stored = { parts: SAMPLE_PARTS, links: SAMPLE_LINKS, folders };
+  const stored = { parts: SAMPLE_PARTS, links: SAMPLE_LINKS, files: SAMPLE_FILES, folders };
   const pattern = { id: 'screens', category: 'UI', title: 'Screens', rule: '', files: ['packages/web/src/App.tsx'], status: 'good' as const, driftCount: 0, driftingFiles: [] };
   const base = { reviewCommitId: null, reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, patterns: [pattern] };
   const watch = { key: 'w', kind: 'fragile', label: 'Fragile', severity: 'watch', subject: 'App.tsx', path: 'packages/web/src/App.tsx', partId: 'web', why: '', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false } as const;
@@ -117,7 +117,7 @@ test('design findings are counted apart and never lower health or a part tone, w
   expect(foldAiFindings(stored, parts, [design, judged])).toEqual({ troubleCount: 0, watchCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, parts });
   expect(foldAiFindings(stored, parts, [bug, design, judged])).toEqual(foldAiFindings(stored, parts, [bug]));
   expect(foldAiFindings(stored, parts, [bug]).healthPct).toBe(67);
-  expect(resolveBlueprintView({ parts, links: SAMPLE_LINKS }, null, [design]).roles.find((r) => r.id === 'web')?.tone).toBe('calm');
+  expect(resolveBlueprintView({ parts, links: SAMPLE_LINKS, files: SAMPLE_FILES }, null, [design]).roles.find((r) => r.id === 'web')?.tone).toBe('calm');
   expect(countOpenAreas([bug, design, judged, { ...design, key: 'kept', keptAsIs: true }])).toEqual({ bugCount: 1, structureCount: 2 });
 });
 
@@ -126,7 +126,7 @@ test('a part leaves the patterns and findings of a part nested inside it to that
   const pattern = { id: 'sign-in', category: 'Security', title: 'Sign-in', rule: '', files: ['src/auth/token.ts'], status: 'good' as const, driftCount: 0, driftingFiles: [] };
   const finding = { key: 'f', kind: 'fragile' as const, label: 'Fragile', severity: 'trouble' as const, subject: 'token.ts', path: 'src/auth/token.ts', partId: 'src/auth', why: '', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead' as const, keptAsIs: false };
   const review = { reviewCommitId: null, reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, patterns: [pattern] };
-  const view = resolveBlueprintView({ parts: [part('src'), part('src/auth')], links: [] }, review, [finding]);
+  const view = resolveBlueprintView({ parts: [part('src'), part('src/auth')], links: [], files: [] }, review, [finding]);
   expect(view.roles.map((r) => [r.id, r.patternIds, r.tone])).toEqual([['src', [], 'calm'], ['src/auth', ['sign-in'], 'trouble']]);
 });
 
@@ -151,6 +151,8 @@ test('buildBlueprintPrompt is domain-neutral, only draws the map, and includes c
     },
   });
   expect(prompt).toContain(OWNER_VOICE_RULE);
+  expect(prompt).toContain('journeys: 2 to 4 end-to-end');
+  expect(prompt).toContain('starts with a verb');
   expect(prompt).toContain('strict read-only mode');
   expect(prompt).toContain('atomically replaces prior lists');
   expect(prompt).toContain('role id="ui-role" name="UI"');
@@ -201,9 +203,10 @@ test('mergeBlueprintData atomically replaces the map and quality lists, and keep
       { id: 'a', fromRoleId: `${id}-web`, toRoleId: `${id}-srv`, label: 'Verified link', busy: false },
       { id: 'b', fromRoleId: `${id}-srv`, toRoleId: `${id}-web`, label: 'Unverified link', busy: false },
     ],
+    journeys: [],
   });
   const quality = (key: string) => ({ patterns: [], semanticFindings: [{ key, kind: 'fragile' as const, label: 'Fragile', severity: 'watch' as const, subject: 's', path: 'p', why: 'w', linkedFiles: [] }] });
-  const shared = { model: null, unchangedPartIds: new Set<string>(), unchangedFindingKeys: new Set<string>(), parts: SAMPLE_PARTS, links: SAMPLE_LINKS };
+  const shared = { model: null, unchangedPartIds: new Set<string>(), unchangedFindingKeys: new Set<string>(), parts: SAMPLE_PARTS, links: SAMPLE_LINKS, files: SAMPLE_FILES };
 
   const first = mergeBlueprintData({ ...shared, prior: null, map: map('old'), quality: quality('q-old'), nextCommitSha: 'aaa1111', reviewedAt: 10 });
   const redrawn = mergeBlueprintData({ ...shared, prior: first, map: map('new'), quality: quality('q-new'), nextCommitSha: 'bbb2222', reviewedAt: 20 });
@@ -218,6 +221,89 @@ test('mergeBlueprintData atomically replaces the map and quality lists, and keep
   const rechecked = mergeBlueprintData({ ...shared, prior: redrawn, map: null, quality: quality('q-later'), nextCommitSha: 'ccc3333', reviewedAt: 30 });
   expect(rechecked).toMatchObject({ systemSummary: 'new summary.', roles: redrawn.roles, reviewCommitId: 'ccc3333', mapSignature: redrawn.mapSignature });
   expect(rechecked.semanticFindings?.map((f) => f.key)).toEqual(['q-later']);
+});
+
+/** Screens import the server, which imports the shared types; nothing else is linked. */
+function journeyMap(journeys: unknown[]) {
+  const { inventory } = makeInventory();
+  const imports: Record<string, string[]> = {
+    web: ['packages/server/src/main.ts'], server: ['packages/contract/src/index.ts'], contract: [],
+  };
+  const files = SAMPLE_FILES.map((file) => ({ ...file, imports: imports[file.partId]! }));
+  const map = parseBlueprintResponse(JSON.stringify({
+    systemSummary: 'Shows pages.',
+    roles: [
+      ...SAMPLE_PARTS.map((part) => ({ id: part.id, partId: part.id, name: part.name })),
+      { id: 'vendor', kind: 'external', name: 'Payment vendor' },
+    ],
+    flows: [
+      { fromRoleId: 'web', toRoleId: 'server', label: 'Sends' },
+      { fromRoleId: 'server', toRoleId: 'contract', label: 'Uses' },
+      { id: 'again', fromRoleId: 'server', toRoleId: 'contract', label: 'Uses again' },
+      { fromRoleId: 'server', toRoleId: 'web', label: 'Pushes', kind: 'runtime' },
+      { fromRoleId: 'server', toRoleId: 'vendor', label: 'Charges', kind: 'runtime' },
+      { fromRoleId: 'web', toRoleId: 'web', label: 'Redraws', kind: 'runtime' },
+    ],
+    journeys,
+  }), new Set(SAMPLE_PARTS.map((part) => part.id)), new Set(), inventory)!;
+  const merged = mergeBlueprintData({
+    prior: null, map, quality: { patterns: [], semanticFindings: [] }, nextCommitSha: 'aaa1111', reviewedAt: 1, model: null,
+    unchangedPartIds: new Set(), unchangedFindingKeys: new Set(), parts: SAMPLE_PARTS, links: SAMPLE_LINKS, files,
+  });
+  return { map, merged, files };
+}
+
+const local = (roleId: string, summary = 'You see the result') => ({ roleId, summary });
+const save = { roleId: 'web', toRoleId: 'server', summary: 'You press save' };
+const journey = (id: string, ...steps: object[]) => ({ id, title: `Journey ${id}`, steps });
+
+test('a journey keeps only handovers that a verified flow and a scanned import both support, and names them in full', () => {
+  const { merged, files } = journeyMap([
+    journey('good', save, { roleId: 'server', flowId: 'again', summary: 'It is checked' }, local('contract')),
+    journey('by-flow', { roleId: 'web', flowId: 'web->server', summary: 'You ask' }, local('server'), local('server')),
+  ]);
+  expect(merged.journeys).toEqual([
+    journey('good', { ...save, flowId: 'web->server' }, { roleId: 'server', toRoleId: 'contract', flowId: 'again', summary: 'It is checked' }, local('contract')),
+    journey('by-flow', { roleId: 'web', toRoleId: 'server', flowId: 'web->server', summary: 'You ask' }, local('server'), local('server')),
+  ]);
+
+  // The import goes: the story and the stale count go with it, and the map stays.
+  const unlinked = resolveBlueprintView({ parts: SAMPLE_PARTS, links: [], files: files.map((file) => ({ ...file, imports: [] })) }, merged, []);
+  expect(unlinked.journeys).toEqual([]);
+  expect(unlinked.flows).toHaveLength(6);
+  expect(unlinked.flows.filter((flow) => 'count' in flow)).toEqual([]);
+});
+
+test.each<[string, object]>([
+  ['reversed', journey('bad', { roleId: 'server', toRoleId: 'web', summary: 'Back' }, local('web'))],
+  ['runtime only', journey('bad', { roleId: 'server', toRoleId: 'vendor', summary: 'Pay' }, local('vendor'))],
+  ['self', journey('bad', { roleId: 'web', flowId: 'web->web', summary: 'Again' }, local('web'))],
+  ['ambiguous target', journey('bad', { roleId: 'server', toRoleId: 'contract', summary: 'Check' }, local('contract'))],
+  ['disagreeing', journey('bad', { ...save, flowId: 'again' }, local('server'))],
+  ['missing role', journey('bad', local('ghost'), local('ghost'))],
+  ['missing flow', journey('bad', { roleId: 'web', flowId: 'nope', summary: 'Go' }, local('server'))],
+  ['skipped role', journey('bad', save, local('contract'))],
+  ['ends on a handover', journey('bad', local('web'), save)],
+  ['one step', journey('bad', local('web'))],
+  ['too many steps', journey('bad', ...Array.from({ length: 7 }, () => local('web')))],
+  ['long step', journey('bad', local('web'), local('web', 'x'.repeat(121)))],
+  ['empty text', journey('bad', local('web'), local('web', ' '))],
+  ['long title', { ...journey('bad', local('web'), local('web')), title: 'x'.repeat(49) }],
+  ['long reference', journey('bad', local('web'.padEnd(49, 'b')), local('web'))],
+  ['shared ID', journey('Good!', local('web'), local('web'))],
+])('a %s journey is dropped whole without touching the map', (name, bad) => {
+  const good = journey('good', local('web'), local('web'));
+  const other = journey('other', local('server'), local('server'));
+  const { merged } = journeyMap([good, bad, other]);
+  expect(merged.journeys).toEqual(name === 'shared ID' ? [other] : [good, other]);
+  expect(merged.roles).toHaveLength(4);
+});
+
+test('journeys past four, or past 4 KB together, are left off the end', () => {
+  const short = ['a', 'b', 'c', 'd', 'e'].map((id) => journey(id, local('web'), local('web')));
+  expect(journeyMap(short).merged.journeys?.map((j) => j.id)).toEqual(['a', 'b', 'c', 'd']);
+  const long = ['a', 'b', 'c', 'd'].map((id) => journey(id, ...Array.from({ length: 6 }, () => local('web', 'é'.repeat(120)))));
+  expect(journeyMap(long).merged.journeys?.map((j) => j.id)).toEqual(['a', 'b']);
 });
 
 test('fusion ranks every Architect finding ahead of static ones, re-grades neither, and keeps only the chosen one as-is', () => {

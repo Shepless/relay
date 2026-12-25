@@ -262,6 +262,41 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(prompts[4]).toContain('Changed since the last review: packages/tools/src/pack.ts');
 });
 
+test('one map pass saves its journeys, and a quality-only review keeps them', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  const commit = (message: string, files: Record<string, string>): void => {
+    writeFiles(repoDir, files);
+    git(repoDir, 'add', '.');
+    git(repoDir, 'commit', '-m', message);
+  };
+  const home = (text: string) => `import { login } from '../../../server/src/auth/login';\nexport const home = () => login(${text});\n`;
+  commit('link', { 'packages/web/src/screens/Home.ts': home('1') });
+  const passes: string[] = [];
+  const roles = ['web', 'server'].map((id) => ({ id, name: id, partId: `packages/${id}` }));
+  const journeys = [{ id: 'sign-in', title: 'Sign in', steps: [
+    { roleId: 'web', toRoleId: 'server', summary: 'You sign in' }, { roleId: 'server', summary: 'You are let in' },
+  ] }];
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir,
+    analyzeRunner: async ({ pass }) => {
+      passes.push(pass);
+      return { model: null, text: pass === 'quality' ? NO_QUALITY : JSON.stringify({
+        systemSummary: 'Shows pages.', roles, flows: [{ fromRoleId: 'web', toRoleId: 'server', label: 'Signs in' }], journeys,
+      }) };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+
+  const saved = [{ ...journeys[0]!, steps: [{ ...journeys[0]!.steps[0], flowId: 'web->server' }, journeys[0]!.steps[1]] }];
+  await service.scan(30);
+  expect((await service.analyze(30)).journeys).toEqual(saved);
+
+  commit('tweak', { 'packages/web/src/screens/Home.ts': home('2') });
+  await service.scan(30);
+  expect((await service.analyze(30)).journeys).toEqual(saved);
+  expect(passes).toEqual(['map', 'quality', 'quality']);
+});
+
 test('PipelineCoordinator schedules a scan on a merged slice without losing an in-flight review', async () => {
   const { root, repoDir, conn, firstCommit } = makeFixture();
   const worktrees = testWorktrees(conn, root, repoDir);

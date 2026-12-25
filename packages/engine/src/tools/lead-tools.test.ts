@@ -1208,3 +1208,24 @@ test('a cut summary keeps both areas and counts each over the whole project', as
   expect(summary).toMatchObject({ bugCount: 30, structureCount: 2 });
   expect((summary.findings as { area: string }[]).filter(({ area }) => area === 'structure')).toHaveLength(2);
 });
+
+test('the architecture summary names journeys and the running check only where they fit beside the core facts', async () => {
+  const journeys = [{ id: 'save', title: 'Save a page', steps: [{ roleId: 'web', summary: 'You press save' }, { roleId: 'web', summary: 'Saved' }] }];
+  const view = {
+    checking: { active: true, steps: [{ status: 'done', label: 'Counted' }, { status: 'running', label: 'Reviewing 3 parts · 4 of 9 done' }] },
+    parts: [], links: [], history: [], findings: [], journeys,
+  };
+  expect(await architectureSummaryOf(view)).toMatchObject({
+    journeys: [{ id: 'save', title: 'Save a page' }], checking: { active: true, label: 'Reviewing 3 parts · 4 of 9 done' },
+  });
+  expect((await architectureSummaryOf(view)).journeys).toEqual([{ id: 'save', title: 'Save a page' }]);
+
+  // Filled to within a few bytes of the budget, the core facts stay whole and the extras go.
+  const filled = async (length: number) => architectureSummaryOf({ ...view, systemSummary: 'x'.repeat(length) });
+  const bare = Buffer.byteLength(JSON.stringify(await architectureSummaryOf({ ...view, checking: { active: false }, journeys: [] })));
+  // 30 bytes short of the gap: room for the field's own name, and for neither extra.
+  const full = await filled(15_500 - bare - 30);
+  expect(full).not.toHaveProperty('journeys');
+  expect(full).not.toHaveProperty('summaryTruncated');
+  expect(Buffer.byteLength(JSON.stringify(full))).toBeLessThanOrEqual(15_500);
+});

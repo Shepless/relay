@@ -101,7 +101,7 @@ test('a bad approach used everywhere is flagged, unverified drift leaves a good 
   expect(parseQualityReviewResponse('{"findings":[]}', inventory())).toBeNull();
 
   const stored = ['consistent', 'drifting'].map((status) => ({ ...reply!.approaches[0]!, id: status, status: status as 'good' }));
-  const view = resolveBlueprintView({ parts: [], links: [] }, { reviewCommitId: null, reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, patterns: stored }, []);
+  const view = resolveBlueprintView({ parts: [], links: [], files: [] }, { reviewCommitId: null, reviewedAt: 1, model: null, systemSummary: '', parts: {}, findings: {}, patterns: stored }, []);
   expect(view.patterns.map((p) => p.status)).toEqual(['good', 'mixed']);
 });
 

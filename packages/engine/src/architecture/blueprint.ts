@@ -20,6 +20,8 @@ type StaticFinding = ArchitectureScanSnapshot['findings'][number];
 type ViewFinding = RpcOutput<'architecture.get'>['findings'][number];
 type PatternSummary = NonNullable<RpcOutput<'architecture.get'>['patternSummary']>;
 type CheckingStep = NonNullable<RpcOutput<'architecture.get'>['checking']['steps']>[number];
+type Journey = NonNullable<RpcOutput<'architecture.get'>['journeys']>[number];
+type JourneyStep = Journey['steps'][number];
 
 export const BLUEPRINT_VERSION = 7;
 const MAX_TIERS = 4;
@@ -29,6 +31,15 @@ const MAX_BOUNDS = 6;
 const MAX_ROLE_STEPS = 6;
 const MAX_LIST_PATHS = 8;
 const MAX_SUB_MODULES = 8;
+const MAX_JOURNEYS = 4;
+const MIN_JOURNEY_STEPS = 2;
+const MAX_JOURNEY_STEPS = 6;
+const MAX_JOURNEY_TITLE_CHARS = 48;
+const MAX_JOURNEY_STEP_CHARS = 120;
+const MAX_SLUG_CHARS = 48;
+/** Two role IDs joined by `->`. */
+const MAX_FLOW_REF_CHARS = 98;
+const MAX_JOURNEYS_BYTES = 4096;
 const ROLE_KINDS = new Set<ArchitectureRole['kind']>(['internal', 'external', 'shared']);
 const SEVERITY_RANK: Readonly<Record<ViewFinding['severity'], number>> = { trouble: 2, watch: 1, info: 0 };
 const MANIFEST_NAMES = new Set([
@@ -65,11 +76,13 @@ export interface ParsedBlueprintResponse {
   readonly findings: Record<string, string>;
   readonly tiers: ArchitectureTier[]; readonly roles: StoredBlueprintRole[];
   readonly flows: ArchitectureFlow[];
+  /** As the reply told them; only those the finished map and the scan support are stored. */
+  readonly journeys: Journey[];
 }
 
 const toPosix = (p: string): string => p.replaceAll('\\', '/').trim();
 const slugifyId = (raw: unknown): string =>
-  typeof raw === 'string' ? raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) : '';
+  typeof raw === 'string' ? raw.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, MAX_SLUG_CHARS) : '';
 const safeReaddir = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
 const addParentDirs = (filePath: string, dirs: Set<string>): void => {
   const segs = filePath.split('/');
@@ -242,9 +255,13 @@ export function buildBlueprintPrompt(input: {
     '- Cite ONLY real repository paths that you inspected or that appear below.',
     OWNER_VOICE_RULE,
     PLAIN_ENGLISH_FIELDS,
+    '- Tiers are the layers of the product: a short everyday label (at most 48 characters) and a one-line purpose as subtitle (at most 64), like "Screens" and "Where you start work".',
+    '- Each role summary is its card: one line of at most 80 characters that starts with a verb, like "Shows what needs your approval".',
+    `- journeys: 2 to ${MAX_JOURNEYS} end-to-end "How it works" walkthroughs of different things a person does, ${MIN_JOURNEY_STEPS} to ${MAX_JOURNEY_STEPS} steps each, in order. Title at most ${MAX_JOURNEY_TITLE_CHARS} characters, each step summary at most ${MAX_JOURNEY_STEP_CHARS}; all journeys together under ${MAX_JOURNEYS_BYTES / 1024} KB.`,
+    '- A journey step happens inside its roleId. To hand over to another role, also give toRoleId and the flowId of one of your flows from roleId to it, and only where the code of roleId imports code of toRoleId; the next step then starts at toRoleId. Without a handover, the next step stays in the same role. The last step has no handover and says what the person ends up with. A journey that breaks these rules is thrown away; leave journeys out rather than guess.',
     `- subModules: up to ${MAX_SUB_MODULES} real folders or files inside the role, each with a short name and what it does.`,
     '- Flow kind: "import" when one side imports the other\'s code; "runtime" for HTTP, sockets, processes, queues, files, databases or outside services.',
-    `- Return a non-empty systemSummary and at least 1 valid role. Return the COMPLETE current set of tiers, roles, and flows — your reply atomically replaces prior lists so renamed or obsolete items are removed.`,
+    `- Return a non-empty systemSummary and at least 1 valid role. Return the COMPLETE current set of tiers, roles, flows, and journeys — your reply atomically replaces prior lists so renamed or obsolete items are removed.`,
     ...(input.isIncremental ? ['- Reuse existing role IDs from "Current blueprint" where the concept is unchanged.'] : []),
     ...priorBlueprintLines(input.priorReview),
     '',
@@ -254,7 +271,7 @@ export function buildBlueprintPrompt(input: {
     ...(input.targetParts.length > 0 ? ['', 'Parts to describe:', ...input.targetParts.map((p) => `- id="${p.id}" path="${p.path}" top=[${p.topFiles.slice(0, 4).map((f) => f.path).join(', ')}]`)] : []),
     ...(input.targetFindings.length > 0 ? ['', 'Findings to explain (1 sentence each):', ...input.targetFindings.slice(0, 16).map((f) => `- key="${f.key}" path="${f.path}" label="${f.label}" stats="${f.stats}"`)] : []),
     '',
-    'JSON shape (example names only; every partId and "parts" key must be an id from "Discovered parts"): {"systemSummary":"<=2 plain sentences","tiers":[{"id":"ui","order":1,"label":"Interface","subtitle":"What people use"}],"roles":[{"id":"storefront","tierId":"ui","kind":"internal|external|shared","optional":false,"name":"Storefront","summary":"1 short phrase","overview":"1-2 sentences","paths":["apps/storefront"],"owns":[{"label":"Checkout pages","detail":"optional note"}],"staysOutOf":[{"label":"Payment rules","detail":"Billing module"}],"flowSteps":[{"order":1,"title":"Step","summary":"1 short phrase","file":"path"}],"partId":"apps/storefront","subModules":[{"name":"Cart","path":"apps/storefront/cart","summary":"1 short phrase"}]}],"flows":[{"id":"storefront->billing","fromRoleId":"storefront","toRoleId":"billing","label":"Submits orders","kind":"import|runtime","busy":false,"dashed":false}],"parts":{"apps/storefront":{"summary":"","overview":""}},"findings":{"findingKey":"1 plain sentence"}}',
+    'JSON shape (example names only; every partId and "parts" key must be an id from "Discovered parts"): {"systemSummary":"<=2 plain sentences","tiers":[{"id":"ui","order":1,"label":"Screens","subtitle":"Where you start work"}],"roles":[{"id":"storefront","tierId":"ui","kind":"internal|external|shared","optional":false,"name":"Storefront","summary":"1 short phrase","overview":"1-2 sentences","paths":["apps/storefront"],"owns":[{"label":"Checkout pages","detail":"optional note"}],"staysOutOf":[{"label":"Payment rules","detail":"Billing module"}],"flowSteps":[{"order":1,"title":"Step","summary":"1 short phrase","file":"path"}],"partId":"apps/storefront","subModules":[{"name":"Cart","path":"apps/storefront/cart","summary":"1 short phrase"}]}],"flows":[{"id":"storefront->billing","fromRoleId":"storefront","toRoleId":"billing","label":"Submits orders","kind":"import|runtime","busy":false,"dashed":false}],"journeys":[{"id":"place-order","title":"Place an order","steps":[{"roleId":"storefront","toRoleId":"billing","flowId":"storefront->billing","summary":"You check out and the order goes to payment"},{"roleId":"billing","summary":"You get a receipt"}]}],"parts":{"apps/storefront":{"summary":"","overview":""}},"findings":{"findingKey":"1 plain sentence"}}',
   ];
   return lines.join('\n');
 }
@@ -372,6 +389,50 @@ function parseFlows(raw: unknown): ArchitectureFlow[] {
   return out;
 }
 
+/** Plain journey text, or null when it is empty or too long: a walkthrough is never shown cut off. */
+function journeyText(raw: unknown, maxChars: number): string | null {
+  if (typeof raw !== 'string' || raw.length > maxChars * 4) return null;
+  const text = sanitizePlainEnglish(raw, Number.MAX_SAFE_INTEGER);
+  return text && text.length <= maxChars ? text : null;
+}
+
+/** A role or journey reference slugged as their IDs are; null when too long to match without cutting it. */
+const slugRef = (raw: unknown): string | null =>
+  (typeof raw === 'string' && raw.length <= MAX_SLUG_CHARS ? slugifyId(raw) || null : null);
+
+/** Generated `a->b` flow IDs are kept exactly; named ones are slugged like every other ID. */
+const flowRef = (raw: unknown): string | null =>
+  (typeof raw === 'string' && raw.includes('->') && raw.length <= MAX_FLOW_REF_CHARS ? raw : slugRef(raw));
+
+function parseJourneyStep(item: unknown): JourneyStep | null {
+  if (!item || typeof item !== 'object') return null;
+  const entry = item as Record<string, unknown>;
+  const roleId = slugRef(entry.roleId);
+  const summary = journeyText(entry.summary, MAX_JOURNEY_STEP_CHARS);
+  const toRoleId = entry.toRoleId == null ? undefined : slugRef(entry.toRoleId);
+  const flowId = entry.flowId == null ? undefined : flowRef(entry.flowId);
+  if (!roleId || !summary || toRoleId === null || flowId === null) return null;
+  return { roleId, summary, ...(toRoleId ? { toRoleId } : {}), ...(flowId ? { flowId } : {}) };
+}
+
+function parseJourney(item: unknown): Journey | null {
+  if (!item || typeof item !== 'object') return null;
+  const entry = item as Record<string, unknown>;
+  const title = journeyText(entry.title, MAX_JOURNEY_TITLE_CHARS);
+  const id = slugRef(entry.id ?? title);
+  const raw = entry.steps;
+  if (!title || !id || !Array.isArray(raw) || raw.length < MIN_JOURNEY_STEPS || raw.length > MAX_JOURNEY_STEPS) return null;
+  const steps = raw.map(parseJourneyStep);
+  return steps.every((step) => step !== null) ? { id, title, steps } : null;
+}
+
+/** Each well-formed journey on its own; journeys sharing an ID cannot be told apart, so none of them is kept. */
+function parseJourneys(raw: unknown): Journey[] {
+  if (!Array.isArray(raw)) return [];
+  const parsed = raw.slice(0, MAX_JOURNEYS).flatMap((item) => parseJourney(item) ?? []);
+  return parsed.filter((journey) => parsed.every((other) => other === journey || other.id !== journey.id));
+}
+
 /** Parses and sanitizes the Architect JSON response, dropping any cited paths absent from the real repo inventory. */
 export function parseBlueprintResponse(raw: string, validPartIds: ReadonlySet<string>, validFindingKeys: ReadonlySet<string>, inventory: RepoInventory): ParsedBlueprintResponse | null {
   // Only a reply that is nothing but `{}` reads as an incomplete blueprint; one beside other text is not the reply.
@@ -383,7 +444,7 @@ export function parseBlueprintResponse(raw: string, validPartIds: ReadonlySet<st
   const tiers = parseTiers(json.tiers);
   const roles = parseRoles(json.roles, inventory, validPartIds);
   const flows = parseFlows(json.flows);
-  return { ...legacy, tiers, roles, flows };
+  return { ...legacy, tiers, roles, flows, journeys: parseJourneys(json.journeys) };
 }
 
 function mergeRecord<T>(prior: Readonly<Record<string, T>> | undefined, next: Readonly<Record<string, T>>, validKeys: ReadonlySet<string>): Record<string, T> {
@@ -400,7 +461,9 @@ const isOutsideRepo = (role: StoredBlueprintRole): boolean => role.kind === 'ext
 function verifyFlow(flow: ArchitectureFlow, from: StoredBlueprintRole, to: StoredBlueprintRole, linkCount: number | undefined): ArchitectureFlow {
   if (linkCount !== undefined) return { ...flow, kind: flow.kind ?? 'import', verified: true, count: linkCount };
   const kind = isOutsideRepo(from) || isOutsideRepo(to) ? 'runtime' : flow.kind ?? 'runtime';
-  return { ...flow, kind, verified: kind === 'runtime' || from.partId === to.partId };
+  // A stored flow still carries the count of a link that has since gone.
+  const { id, fromRoleId, toRoleId, label, busy, dashed } = flow;
+  return { id, fromRoleId, toRoleId, label, busy, ...(dashed === undefined ? {} : { dashed }), kind, verified: kind === 'runtime' || from.partId === to.partId };
 }
 
 function verifyFlows(flows: readonly ArchitectureFlow[], roles: readonly StoredBlueprintRole[], links: readonly LinkInput[]): ArchitectureFlow[] {
@@ -433,14 +496,16 @@ export function mergeBlueprintData(params: {
   readonly quality: { readonly patterns: readonly ArchitecturePattern[]; readonly semanticFindings: readonly ArchitectureSemanticFinding[] };
   readonly nextCommitSha: string | null; readonly reviewedAt: number; readonly model: string | null;
   readonly unchangedPartIds: ReadonlySet<string>; readonly unchangedFindingKeys: ReadonlySet<string>;
-  readonly parts: readonly PartInput[]; readonly links: readonly LinkInput[];
+  readonly parts: readonly PartInput[]; readonly links: readonly LinkInput[]; readonly files: readonly FileInput[];
 }): ArchitectureReviewData {
   const { prior, map, quality } = params;
+  const flows = map ? verifyFlows(map.flows, map.roles, params.links) : [];
   const drawn = map ? {
     systemSummary: map.systemSummary,
     parts: mergeRecord(prior?.parts, map.parts, params.unchangedPartIds),
     findings: mergeRecord(prior?.findings, map.findings, params.unchangedFindingKeys),
-    tiers: map.tiers, roles: map.roles, flows: verifyFlows(map.flows, map.roles, params.links),
+    tiers: map.tiers, roles: map.roles, flows,
+    journeys: verifyJourneys(map.journeys, map.roles, flows, params.parts, params.files),
     mapSignature: mapSignature(params.parts, params.links), mapCommitId: keep(params.nextCommitSha, mapBaseline(prior), null),
   } : { systemSummary: '', parts: {}, findings: {}, ...prior, mapCommitId: mapBaseline(prior) };
   return {
@@ -503,6 +568,61 @@ function roleCovers(role: StoredBlueprintRole, part: PartInput | undefined, part
   ));
 }
 
+/** `from\0to` for every pair of roles where a scanned file of one imports a file of the other. A file two roles cover
+ *  is evidence for neither. */
+function importedPairs(
+  roles: readonly StoredBlueprintRole[], parts: readonly PartInput[], files: readonly FileInput[],
+): ReadonlySet<string> {
+  const partById = new Map(parts.map((p) => [p.id, p]));
+  const scopes = roles.map((role) => ({ id: role.id, covers: roleCovers(role, role.partId ? partById.get(role.partId) : undefined, parts) }));
+  const owners = new Map<string, string>();
+  for (const { path } of files) {
+    const [owner, second] = scopes.filter((scope) => scope.covers(path));
+    if (owner && !second) owners.set(path, owner.id);
+  }
+  return new Set(files.flatMap((file) => {
+    const from = owners.get(file.path);
+    return from ? file.imports.flatMap((target) => (owners.has(target) ? `${from}\0${owners.get(target)!}` : [])) : [];
+  }));
+}
+
+/** The journey with each handover naming both its role and flow, or null when any step does not hold. */
+function resolveJourney(journey: Journey, roleIds: ReadonlySet<string>, hops: readonly ArchitectureFlow[]): Journey | null {
+  const steps: JourneyStep[] = [];
+  let at: string | undefined;
+  for (const step of journey.steps) {
+    if (!roleIds.has(step.roleId) || (at !== undefined && step.roleId !== at)) return null;
+    if (step.toRoleId === undefined && step.flowId === undefined) {
+      steps.push(step);
+      at = step.roleId;
+      continue;
+    }
+    const [hop, second] = hops.filter((flow) => flow.fromRoleId === step.roleId
+      && (step.toRoleId === undefined || flow.toRoleId === step.toRoleId)
+      && (step.flowId === undefined || flow.id === step.flowId));
+    if (!hop || second) return null;
+    steps.push({ ...step, toRoleId: hop.toRoleId, flowId: hop.id });
+    at = hop.toRoleId;
+  }
+  // It ends on an outcome, not on a handover nobody picks up.
+  return steps.at(-1)?.toRoleId === undefined ? { ...journey, steps } : null;
+}
+
+/** The journeys whose every step the map and the current scan support. A broken one is dropped whole, never spliced,
+ *  and trailing ones go when together they are too long. */
+function verifyJourneys(
+  journeys: readonly Journey[], roles: readonly StoredBlueprintRole[], flows: readonly ArchitectureFlow[],
+  parts: readonly PartInput[], files: readonly FileInput[],
+): Journey[] {
+  if (journeys.length === 0) return [];
+  const roleIds = new Set(roles.map((r) => r.id));
+  const imported = importedPairs(roles, parts, files);
+  const hops = flows.filter((f) => f.verified === true && f.fromRoleId !== f.toRoleId && imported.has(`${f.fromRoleId}\0${f.toRoleId}`));
+  const kept = journeys.flatMap((journey) => resolveJourney(journey, roleIds, hops) ?? []);
+  while (Buffer.byteLength(JSON.stringify(kept)) > MAX_JOURNEYS_BYTES) kept.pop();
+  return kept;
+}
+
 const isOpen = (f: ViewFinding): boolean => !f.keptAsIs && f.status !== 'may_be_fixed';
 
 /** A finding that still counts against health: open, more than a note, and not a design issue, which never lowers it. */
@@ -561,11 +681,11 @@ function roleHealth(role: StoredBlueprintRole, part: PartInput | undefined, cove
   return { troubleCount, watchCount, tone, statusLabel: statusLabelFor(troubleCount, watchCount, role.optional, role.kind) };
 }
 
-type MapSource = Pick<ArchitectureScanSnapshot, 'parts' | 'links' | 'folders'>;
+type MapSource = Pick<ArchitectureScanSnapshot, 'parts' | 'links' | 'folders' | 'files'>;
 
 const blueprintSource = (stored: MapSource, review: ArchitectureReviewData | null) => {
-  if (!review?.roles?.length) return buildFallbackBlueprint(stored.parts, stored.links, review?.parts ?? {}, stored.folders);
-  return { tiers: review.tiers ?? [], roles: review.roles, flows: review.flows ?? [] };
+  if (!review?.roles?.length) return { ...buildFallbackBlueprint(stored.parts, stored.links, review?.parts ?? {}, stored.folders), journeys: [] };
+  return { tiers: review.tiers ?? [], roles: review.roles, flows: review.flows ?? [], journeys: review.journeys ?? [] };
 };
 
 /** The Architect's labels with this scan's counts, or the scanned folders when it named none. */
@@ -581,7 +701,10 @@ const rolePatternIds = (covers: (file: string) => boolean, patterns: readonly Ar
 /** Resolves the unified v3 blueprint view (falling back deterministically to discovered parts+links when no AI blueprint exists). */
 export function resolveBlueprintView(
   stored: MapSource, review: ArchitectureReviewData | null, findings: readonly ViewFinding[],
-): { tiers: ArchitectureTier[]; roles: ArchitectureRole[]; flows: ArchitectureFlow[]; patterns: ArchitecturePattern[]; patternSummary: PatternSummary } {
+): {
+  tiers: ArchitectureTier[]; roles: ArchitectureRole[]; flows: ArchitectureFlow[]; journeys: Journey[];
+  patterns: ArchitecturePattern[]; patternSummary: PatternSummary;
+} {
   const base = blueprintSource(stored, review);
   const partById = new Map(stored.parts.map((p) => [p.id, p]));
   const patterns = (review?.patterns ?? []).map((p) => ({ ...p, status: normalizePatternStatus(p.status) ?? 'mixed' }));
@@ -597,7 +720,8 @@ export function resolveBlueprintView(
     };
   });
   const flows = verifyFlows(base.flows, base.roles, stored.links);
-  return { tiers: tiers.sort((a, b) => a.order - b.order), roles, flows, patterns, patternSummary: computePatternSummary(patterns) };
+  const journeys = verifyJourneys(base.journeys, base.roles, flows, stored.parts, stored.files);
+  return { tiers: tiers.sort((a, b) => a.order - b.order), roles, flows, journeys, patterns, patternSummary: computePatternSummary(patterns) };
 }
 
 const PCT_FOR_STAGE = { done: 100, writing: 96 } as const;

@@ -340,7 +340,7 @@ function leanArchitectureSummary(base: ReturnType<typeof baseArchitectureSummary
   };
 }
 
-function compactArchitectureSummary(view: ArchitectureView) {
+function coreArchitectureSummary(view: ArchitectureView) {
   const base = baseArchitectureSummary(view);
   if (fitsSummary(base)) return base;
   const lean = leanArchitectureSummary(base);
@@ -359,6 +359,17 @@ function compactArchitectureSummary(view: ArchitectureView) {
     cycleCount: view.cycleCount, outdatedDocCount: view.outdatedDocCount, checking: { active: view.checking.active },
     parts: [], roles: [], links: [], flows: [], patterns: [], findings: [],
   };
+}
+
+/** The core summary, plus what the running review is doing and the walkthroughs' names where they fit: neither ever
+ *  costs a core fact its room. */
+function compactArchitectureSummary(view: ArchitectureView) {
+  const summary = coreArchitectureSummary(view);
+  const label = view.checking.active ? view.checking.steps?.find((step) => step.status === 'running')?.label : undefined;
+  const labelled = label ? { ...summary, checking: { ...summary.checking, label: clip(label, 120) } } : summary;
+  const journeys = view.journeys?.map(({ id, title }) => ({ id, title }));
+  const named = journeys?.length ? { ...labelled, journeys } : labelled;
+  return [named, labelled].find(fitsSummary) ?? summary;
 }
 
 /** The `architecture_read` and `architecture` tools: compact codebase architecture summary by default, full per-part files on demand, zero-token scan, atomic AI review, and "Keep as-is" toggles. */

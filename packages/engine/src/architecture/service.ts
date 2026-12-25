@@ -1139,7 +1139,7 @@ export class ArchitectureService {
       prior: priorReview, map, quality, nextCommitSha: stored.commitSha, reviewedAt: this.now(), model,
       unchangedPartIds: new Set(stored.parts.map((part) => part.id).filter((id) => !targetPartIds.has(id))),
       unchangedFindingKeys: new Set(stored.findings.map((finding) => finding.key).filter((key) => !targetFindingKeys.has(key))),
-      parts: stored.parts, links: stored.links,
+      parts: stored.parts, links: stored.links, files: stored.files,
     });
   }
 
