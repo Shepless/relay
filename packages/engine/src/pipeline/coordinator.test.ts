@@ -989,9 +989,9 @@ describe('liveAdapters', () => {
     expect(e.mailed).toEqual([]);
   });
 
-  /** GitHub reporting pull request 5 merged, with the milestone branch as it stands in `at.repo`. */
+  /** GitHub reporting pull request 5 merged, as the `main` and the milestone branch in `at.repo` stand. */
   const merged5 = (at: { repo?: string } = {}) => fakeGitHub((args) => (args.startsWith('pr list --state all')
-    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main', ...(at.repo ? { headRefOid: sh(at.repo, 'rev-parse', 'relay/milestone-M1') } : {}) }]) } : undefined));
+    ? { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: 'h', baseRefName: 'main', ...(at.repo ? { headRefOid: sh(at.repo, 'rev-parse', 'relay/milestone-M1'), mergeCommit: { oid: sh(at.repo, 'rev-parse', 'main') } } : {}) }]) } : undefined));
   const openPr = (e: Engine): void => void e.conn.prepare("UPDATE milestones SET pr_number = 5, pr_url = 'u5', pr_state = 'open' WHERE id = ?").run(M1);
 
   test('landing a milestone whose pull request GitHub already merged settles it without testing again', async () => {
@@ -1008,7 +1008,9 @@ describe('liveAdapters', () => {
 
   test('cutting a train first settles the pull requests GitHub has merged', async () => {
     // A second slice still to build keeps the sync from completing the milestone, which would prepare its release itself.
-    const { e } = await milestoneToLand('false', merged5().run, { s1: 'docs', s2: 'docs' });
+    const at: { repo?: string } = {};
+    const { e } = await milestoneToLand('false', merged5(at).run, { s1: 'docs', s2: 'docs' });
+    at.repo = e.repo;
     e.conn.prepare("UPDATE slices SET pr_number = 5, pr_state = 'open' WHERE id = ?").run(ids.s1);
 
     await rpc(e, 'release.cut', {});

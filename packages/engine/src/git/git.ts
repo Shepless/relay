@@ -233,14 +233,15 @@ export async function currentBranch(cwd: string, signal?: AbortSignal): Promise<
 }
 
 /**
- * Drops a rebase in progress and checks `branch` out again exactly, keeping ignored installs. Takes no signal: it is the
- * recovery that must still run after a landing was aborted, or when a crashed one is found on restart.
+ * Drops a rebase in progress, checks `branch` out again exactly and removes untracked files; ignored installs stay.
+ * Pass `signal` only where a stop may cut it short: the recovery after an aborted landing, or of a crashed one found on
+ * restart, must still run.
  */
-export async function backToBranch(cwd: string, branch: string): Promise<void> {
-  const rebaseDir = (await runGit(cwd, ['rev-parse', '--git-path', 'rebase-merge'])).trim();
-  if (existsSync(resolve(cwd, rebaseDir))) await runGit(cwd, ['rebase', '--quit']);
-  await runGit(cwd, ['checkout', '--force', '--quiet', branch]);
-  await runGit(cwd, ['clean', '-fd', '--quiet']);
+export async function backToBranch(cwd: string, branch: string, signal?: AbortSignal): Promise<void> {
+  const rebaseDir = (await runGit(cwd, ['rev-parse', '--git-path', 'rebase-merge'], signal)).trim();
+  if (existsSync(resolve(cwd, rebaseDir))) await runGit(cwd, ['rebase', '--quit'], signal);
+  await runGit(cwd, ['checkout', '--force', '--quiet', branch], signal);
+  await runGit(cwd, ['clean', '-fd', '--quiet'], signal);
 }
 
 /** The commit `ref` names in `cwd`. */

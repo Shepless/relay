@@ -203,11 +203,14 @@ function retargetSlices(
   }
 }
 
-/** What a merged pull request changed on the target: its merge commit against that commit's first parent, once the local target holds it. */
-async function mergedRange(repo: string, target: string, mergeCommit: string | null): Promise<LandingRange | null> {
-  if (!mergeCommit) return null;
+/**
+ * What a merged pull request changed on the target: its merge commit against that commit's first parent (null for a commit
+ * with none). Undefined while the local target does not hold the merge commit, so nothing may count it as landed.
+ */
+async function mergedRange(repo: string, target: string, mergeCommit: string | null): Promise<LandingRange | null | undefined> {
+  if (!mergeCommit) return undefined;
   // Not yet fetched (the sync's fetch is best effort) or not on the local target: exit 1 or 128, never a failure here.
-  if ((await gitStatus(repo, ['merge-base', '--is-ancestor', mergeCommit, `refs/heads/${target}`])).code !== 0) return null;
+  if ((await gitStatus(repo, ['merge-base', '--is-ancestor', mergeCommit, `refs/heads/${target}`])).code !== 0) return undefined;
   const parent = await gitStatus(repo, ['rev-parse', '--verify', '--quiet', `${mergeCommit}^`]);
   if (parent.code !== 0) return null;
   const from = parent.output.trim();
@@ -262,7 +265,8 @@ export function syncOpenPrStates(deps: PrSyncDeps, alwaysFastForward = false): R
  * Settles Relay's open slice and milestone pull requests against GitHub: a merged one lands its slices on the target
  * branch (the local target is fast-forwarded to origin's, and each slice keeps the commits its pull request landed; a
  * merged milestone's branch is tidied away, unless slices landed on it that the pull request did not hold), a closed one
- * is only marked. Returns how many it settled and which merged,
+ * is only marked. A merged one stays open until the local target holds its merge commit, as what has landed is eligible
+ * for release. Returns how many it settled and which merged,
  * for the caller to tell the releases; with no open pull request it never calls GitHub.
  */
 async function settleOpenPrs(
@@ -281,14 +285,19 @@ async function settleOpenPrs(
     const pull = listed.value.find((each) => each.number === number);
     return pull && pull.state !== 'open' ? [{ id, number, state: pull.state, mergeCommit: pull.mergeCommit, headCommit: pull.headCommit }] : [];
   });
-  const settledSlices = settle(slices);
-  const closedOrMerged = settle(milestones);
-  if (settledSlices.length + closedOrMerged.length === 0) return none;
-  const merged = [...settledSlices, ...closedOrMerged].filter((row) => row.state === 'merged');
-  // Best effort: a failed fetch leaves the local target behind, which the next sync or release corrects.
+  const gone = { slices: settle(slices), milestones: settle(milestones) };
+  const merged = [...gone.slices, ...gone.milestones].filter((row) => row.state === 'merged');
+  // Best effort: a failed fetch or fast-forward leaves those pull requests open for the next sync.
   if (merged.length > 0) await syncTargetBranch(repo, run, target);
   const landings = new Map<string, LandingRange | null>();
-  for (const row of merged) landings.set(row.id, await mergedRange(repo, target, row.mergeCommit));
+  for (const row of merged) {
+    const landing = await mergedRange(repo, target, row.mergeCommit);
+    if (landing !== undefined) landings.set(row.id, landing);
+  }
+  const settleable = (row: { readonly id: string; readonly state: string }): boolean => row.state !== 'merged' || landings.has(row.id);
+  const settledSlices = gone.slices.filter(settleable);
+  const closedOrMerged = gone.milestones.filter(settleable);
+  if (settledSlices.length + closedOrMerged.length === 0) return none;
   // Branch and worktree go first and idempotently: a crash after them leaves `pr_state = 'open'`, so the next sync redoes it.
   const tidied = new Map<string, TidiedBranch>();
   for (const row of closedOrMerged) if (row.state === 'merged') tidied.set(row.id, await tidyMergedBranch(deps, row));

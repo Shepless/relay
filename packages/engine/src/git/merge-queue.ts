@@ -3,12 +3,10 @@
 // position and wakes the next head by event. A position is in `project.db`, so a crash keeps the order; nothing polls.
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import type { FailureKind } from '../pipeline/policy';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
-import { changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
+import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { ensureMilestoneBranch, fastForwardBranch, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
@@ -176,7 +174,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     if (conflict) return failed(`Gave way in the merge queue: ${conflict.why}`, 'merge_conflict', conflict.files);
     const retest = await this.options.retest({ ...build, baseCommit: main }, context);
     if (!retest.passed) {
-      await this.backToBranch(build, branch, signal);
+      await backToBranch(build.path, branch, signal);
       return failed(`Tests failed when re-tested before merging: ${retest.summary}`, retest.failureKind ?? 'tests_failed');
     }
     // The rebased tree passed: drop what the test run left (keeping ignored installs) and move the branch onto it, so a
@@ -202,7 +200,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       }
       await this.options.worktrees.commitPending(build, sliceCommitMessage(this.sliceRow(context.sliceId).title, context.sliceId));
     } else {
-      await this.backToBranch(build, branch, context.signal);
+      await backToBranch(build.path, branch, context.signal);
     }
     return revParse(build.path, `refs/heads/${branch}`);
   }
@@ -215,19 +213,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     await runGit(build.path, ['checkout', '--detach', '--quiet'], signal);
     if (await gitTest(build.path, ['rebase', '--quiet', main], signal)) return null;
     const files = (await runGit(build.path, ['diff', '--name-only', '-z', '--diff-filter=U'], signal)).split('\0').filter(Boolean);
-    await this.backToBranch(build, branch, signal);
+    await backToBranch(build.path, branch, signal);
     return { why: `${branch} conflicts with main at ${main.slice(0, 12)}`, files };
-  }
-
-  /**
-   * Puts the build back on its branch exactly: any rebase in progress dropped, untracked files removed. Ignored files
-   * (the installed dependencies) stay, so a retry re-tests without reinstalling.
-   */
-  private async backToBranch(build: Worktree, branch: string, signal: AbortSignal): Promise<void> {
-    const rebaseDir = (await runGit(build.path, ['rev-parse', '--git-path', 'rebase-merge'], signal)).trim();
-    if (existsSync(resolve(build.path, rebaseDir))) await runGit(build.path, ['rebase', '--quit'], signal);
-    await runGit(build.path, ['checkout', '--force', '--quiet', branch], signal);
-    await runGit(build.path, ['clean', '-fd', '--quiet'], signal);
   }
 
   /**

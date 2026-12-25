@@ -1,0 +1,28 @@
+import { existsSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import { commit, read, sh, tempRepo } from './fixture';
+import { backToBranch, currentBranch, gitTest } from './git';
+
+test('backToBranch drops a conflicted rebase and leftovers, unless its signal is already aborted', async () => {
+  const { repo, cleanup } = tempRepo();
+  try {
+    sh(repo, 'checkout', '--quiet', '-b', 'side');
+    const tip = commit(repo, { 'shared.txt': 'mine\n' });
+    sh(repo, 'checkout', '--quiet', 'main');
+    commit(repo, { 'shared.txt': 'theirs\n' });
+    sh(repo, 'checkout', '--quiet', 'side');
+    expect(await gitTest(repo, ['rebase', '--quiet', 'main'])).toBe(false);
+    writeFileSync(join(repo, 'left.txt'), 'left');
+
+    await expect(backToBranch(repo, 'side', AbortSignal.abort())).rejects.toThrow('aborted');
+    expect([await currentBranch(repo), existsSync(join(repo, 'left.txt'))]).toEqual([null, true]);
+
+    await backToBranch(repo, 'side');
+    expect([await currentBranch(repo), sh(repo, 'rev-parse', 'HEAD'), sh(repo, 'status', '--porcelain'), read(repo, 'left.txt')])
+      .toEqual(['refs/heads/side', tip, '', null]);
+    expect(existsSync(join(repo, '.git', 'rebase-merge'))).toBe(false);
+  } finally {
+    cleanup();
+  }
+});

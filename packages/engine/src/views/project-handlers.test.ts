@@ -436,7 +436,7 @@ test('release.pullRequests settles open pull requests GitHub merged or closed, r
     UPDATE slices SET delivery_branch = 'relay/chats', pr_number = 11, pr_url = 'u11', pr_state = 'open' WHERE id = '${SLICE}';
     UPDATE slices SET pr_number = 12, pr_url = 'u12', pr_state = 'open' WHERE id = '${SPARE}';
     UPDATE milestones SET branch_name = 'relay/milestone-m1', pr_number = 13, pr_url = 'u13', pr_state = 'open' WHERE id = 'm1'`);
-  const row = (number: number, state: string) => ({ number, url: `u${number}`, state, headRefName: `h${number}`, baseRefName: 'main' });
+  const row = (number: number, state: string) => ({ number, url: `u${number}`, state, headRefName: `h${number}`, baseRefName: 'main', mergeCommit: state === 'MERGED' ? { oid: sh(repo, 'rev-parse', 'main') } : null });
   let listed: Awaited<ReturnType<RunCommand>> = { ok: true, stdout: JSON.stringify([row(11, 'MERGED'), row(12, 'CLOSED'), row(13, 'OPEN')]) };
   const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' }
     : args.startsWith('pr list --state open') ? { ok: true, stdout: '[]' } : args.startsWith('pr list --state all') ? listed : undefined));

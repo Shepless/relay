@@ -180,6 +180,8 @@ test('a build with no commits is refused, and a shutdown mid-merge keeps the sli
   await Promise.allSettled(merging.mock.results.map(({ value }) => value as unknown));
   expect(runtimeRow(conn, 's2')).toMatchObject({ merge_queue_seq: expect.any(Number) });
   expect(landed.map(({ sliceId }) => sliceId)).toEqual(['s1']);
+  // The stop cancels putting the build back on its branch too: the next engine's run does that.
+  expect(sh(worktrees.buildFor(String(runtimeRow(conn, 's2').run_id))!.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
 });
 
 test('work left uncommitted in a build is tested before it lands, again after a failed run, under the slice\'s title', async () => {
