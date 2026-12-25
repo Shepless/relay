@@ -2,7 +2,7 @@
 // debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under `agent` leases (one
 // for a whole Fast review, one per pass of a Deep audit, whose passes run side by side and save each answer),
 // live multi-stage checking progress, cancel support, and compact RPC views.
-import { findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type StepSlotConfig, type ViewPatch } from '@relay-v3/contract';
+import { deepOptionsProblem, findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type StepSlotConfig, type ViewPatch } from '@relay-v3/contract';
 import { ItemPayloads, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -208,6 +208,14 @@ function refusalOf(plan: DeepPlan, confirmed: string | undefined): string | null
   return plan.state === 'ready' ? null
     : `This Deep audit reads ${plan.chunks} groups, more than the ${plan.automaticMaxChunks} that start on their own. Confirm the plan to start it.`;
 }
+
+function assertDeepOptions(asked: Parameters<typeof deepOptionsProblem>[0]): void {
+  const problem = deepOptionsProblem(asked);
+  if (problem) throw new Error(problem);
+}
+
+/** A plan as it is shown once refused: with why, cut to the reason's bound. */
+const refusedPlan = (plan: DeepPlan, refusal: string): DeepPlan => ({ ...plan, reason: refusal.slice(0, 240) });
 
 /** What the schedule shows for an automatic audit that did not run. */
 const skipReason = (plan: DeepPlan): string => (plan.state === 'confirm'
@@ -574,13 +582,29 @@ export class ArchitectureService {
   /** A review the owner starts: the Lead chat watches it. Automatic reviews call `startAnalysis` and stay quiet. */
   async analyze(requestedWindow?: ArchitectureWindowDays, depth: ReviewDepth = 'fast', request: DeepRequest = {}): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
+    assertDeepOptions({ depth, ...request });
     const work = this.startAnalysis(windowDays, depth, false, request);
     const analysis = this.analyses.get(windowDays);
-    // A refused Deep audit leaves the running Fast review as it was.
-    const refused = depth === 'deep' && analysis?.run.depth === 'fast';
+    // A refused Deep audit leaves the running review as it was.
+    const refused = depth === 'deep' && analysis !== undefined && (analysis.run.depth === 'fast' || conflicts(analysis.run.request, request));
     const sessionId = liveLeadSession(this.options.conn);
     if (analysis && !refused && sessionId !== undefined && !analysis.run.watchers.has(sessionId)) this.watch(analysis, sessionId);
     return work;
+  }
+
+  /**
+   * What a Deep audit would do, asked before any card is shown or model started: \`start\` is false when it is blocked,
+   * already current or unconfirmed. Null when a review is already running, which \`startAnalyzeAsync\` joins or refuses.
+   */
+  async checkDeep(
+    requestedWindow?: ArchitectureWindowDays, request: DeepRequest = {},
+  ): Promise<{ readonly start: boolean; readonly plan: DeepPlan } | null> {
+    const windowDays = normalizeWindowDays(requestedWindow);
+    const active = this.analyses.get(windowDays);
+    if (active && !active.controller.signal.aborted) return null;
+    const plan = await this.planDeep(windowDays, request);
+    const refusal = refusalOf(plan, request.planId);
+    return { start: refusal === null && plan.state !== 'current', plan: refusal === null ? plan : refusedPlan(plan, refusal) };
   }
 
   /**
@@ -591,6 +615,7 @@ export class ArchitectureService {
     { windowDays: requested, depth = 'fast', sessionId, ...request }: DeepRequest & { readonly windowDays?: ArchitectureWindowDays | undefined; readonly depth?: ReviewDepth | undefined; readonly sessionId?: string | undefined },
   ): AsyncAnalyzeStart {
     const windowDays = normalizeWindowDays(requested);
+    assertDeepOptions({ depth, ...request });
     const active = this.analyses.get(windowDays);
     const alreadyRunning = active !== undefined && !active.controller.signal.aborted;
     if (alreadyRunning && depth === 'deep' && active.run.depth === 'fast') throw new Error(FAST_RUNNING);
@@ -1283,7 +1308,9 @@ export class ArchitectureService {
     const covered = manifests.reduce((sum, files) => sum + files.length, 0);
     const scanned = new Set(stored.files.map((file) => file.path));
     return {
-      ...this.mergePasses(run, outcome.map, quality, architect ? `${architect.runner}/${architect.model}` : null),
+      ...this.mergePasses(run, outcome.map, quality, null),
+      // Only what answered this audit: the merge would otherwise keep an earlier review's model.
+      model: architect ? `${architect.runner}/${architect.model}` : null,
       depth: 'deep', includesAudit: true, filesRead: covered,
       auditedFiles: unionReceipts(priorReview?.auditedFiles, manifests, this.now(), scanned, []),
       deepAudit: {
@@ -1394,7 +1421,7 @@ export class ArchitectureService {
         if (refusal !== null) run.refusal = refusal;
         this.checking = { ...this.checking, active: false, error: refusal };
         const view = await this.get(windowDays);
-        return refusal === null ? view : { ...view, deepPlan: { ...plan, reason: refusal.slice(0, 240) } };
+        return refusal === null ? view : { ...view, deepPlan: refusedPlan(plan, refusal) };
       }
       const { stored, changedPaths } = at;
       const suppressions = readSuppressions(this.options.conn);
@@ -1542,14 +1569,22 @@ export class ArchitectureService {
 type ArchitectureHandlers = Pick<RpcHandlerMap, 'architecture.get' | 'architecture.act'>;
 
 /** Registers `architecture.get` and `architecture.act` on `EngineSession`. */
-export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh'>): ArchitectureHandlers {
+export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'planDeep' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh'>): ArchitectureHandlers {
   return {
     'architecture.get': ({ windowDays, area }) => service.get(windowDays, area),
     'architecture.act': (input) => {
       if (input.op === 'setEnabled') return service.setEnabled(input.enabled, input.windowDays);
       if (input.op === 'setAutoRefresh') return service.setAutoRefresh(input.enabled, input.windowDays);
       if (input.op === 'scan') return service.scan(input.windowDays);
-      if (input.op === 'analyze') return service.analyze(input.windowDays, input.depth);
+      if (input.op === 'analyze') {
+        const { architectModel, readerModel, planId } = input;
+        return service.analyze(input.windowDays, input.depth, { architectModel, readerModel, planId });
+      }
+      if (input.op === 'planDeep') {
+        const { windowDays, architectModel, readerModel } = input;
+        return service.planDeep(windowDays, { architectModel, readerModel })
+          .then(async (deepPlan) => ({ ...await service.get(windowDays), deepPlan }));
+      }
       if (input.op === 'cancel') return service.cancel(input.windowDays);
       return service.keepAsIs(input);
     },

@@ -185,6 +185,10 @@ const PLAYBOOK_RUN = '00000000-0000-4000-8000-0000000000e1';
 const WORKER_RUN = '00000000-0000-4000-8000-0000000000e2';
 const TRIGGER = '00000000-0000-4000-8000-0000000000f1';
 const SLOT = { runner: 'claude', model: 'opus' } as const;
+const DEEP_PLAN = {
+  state: 'ready', planId: 'a'.repeat(64), reason: null, commitSha: 'abc123', files: 2, sourceBytes: 20, chunks: 1, savedChunks: 0,
+  readerStarts: 1, architectStarts: 1, maxParallel: 1, maxChunks: 32, automaticMaxChunks: 8, architect: SLOT, reader: SLOT,
+} as const;
 /** The project's effective Research workflow as the host pushes it, its investigate step given the model a refresh runs on. */
 const RESEARCH: Workflow = {
   id: 'research', ...DEFAULT_WORKFLOW_TEMPLATES.research,
@@ -302,8 +306,10 @@ function leadParity() {
     reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
     // the background starter is `architecture.act` `analyze`, reached from the engine itself
     architecture: {
-      startAnalyzeAsync: ({ windowDays, depth }) => {
-        reached.push({ name: 'architecture.act', input: { op: 'analyze', ...(windowDays ? { windowDays } : {}), ...(depth ? { depth } : {}) } });
+      checkDeep: () => Promise.resolve({ start: true, plan: DEEP_PLAN }),
+      startAnalyzeAsync: ({ windowDays, depth, architectModel, readerModel, planId }) => {
+        const asked = Object.entries({ windowDays, depth, architectModel, readerModel, planId }).filter(([, value]) => value !== undefined);
+        reached.push({ name: 'architecture.act', input: { op: 'analyze', ...Object.fromEntries(asked) } });
         return { started: true, alreadyRunning: false, runId: 'run', depth: depth ?? 'fast', runner: null, model: null, effort: null };
       },
     },
@@ -648,7 +654,8 @@ const PLAN: readonly Plan[] = [
       { action: 'set_enabled', enabled: true, windowDays: 30 },
       { action: 'set_auto_refresh', enabled: false, windowDays: 30 },
       { action: 'scan', windowDays: 30 },
-      { action: 'analyze', depth: 'deep', windowDays: 30 },
+      { action: 'plan_deep', windowDays: 30, architectModel: SLOT, readerModel: SLOT },
+      { action: 'analyze', depth: 'deep', windowDays: 30, architectModel: SLOT, readerModel: SLOT, planId: 'a'.repeat(64) },
       { action: 'cancel', windowDays: 30 },
       { action: 'keep_as_is', findingKey: 'file:src/a.ts', keptAsIs: true, note: 'Intentional', windowDays: 30 },
     ],

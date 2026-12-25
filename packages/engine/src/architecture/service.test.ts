@@ -1310,12 +1310,14 @@ test('ArchitectureService gates scheduleScan when disabled, scans on enable and 
   expect(disabled.enabled).toBe(false);
 });
 
-function architectureReader({ root, repoDir, recordsDir, conn }: ReturnType<typeof makeFixture>, service: ArchitectureService) {
+function architectureReader(
+  { root, repoDir, recordsDir, conn }: ReturnType<typeof makeFixture>, service: ArchitectureService, tool = 'architecture_read',
+) {
   conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1)");
   const handlers = architectureHandlers(service);
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs: new BlobStore(join(root, 'blobs')), onMail: () => undefined, now: () => 1 }),
-    architecture: { startAnalyzeAsync: () => { throw new Error('unused'); } },
+    architecture: service,
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir, recordsDir, post: () => true,
     snapshots: () => ({ workflows: null, quota: null, config: null }), now: () => 1,
     bridge: new HostBridge(() => undefined), projectId: 'p1',
@@ -1325,7 +1327,7 @@ function architectureReader({ root, repoDir, recordsDir, conn }: ReturnType<type
   const server = new ToolServer(assembled.handlers);
   const token = server.grant({ role: 'lead', sessionId: 'lead', dispatchId: null });
   return async (args: Record<string, unknown>) => {
-    const result = await server.call(token, 'architecture_read', args);
+    const result = await server.call(token, tool, args);
     if (!result.ok) throw new Error(JSON.stringify(result));
     return result.value;
   };
@@ -1861,7 +1863,11 @@ test.each(['connections', 'design'])('a failed %s check lets the other finish an
   for (const pass of await audit.take(2)) (pass.name === broken ? pass.fail : pass.answer)();
   expect((await running).checking.error).toContain('1 of 5 audit passes failed');
   // A partly failed audit's card keeps the share it got through.
-  expect(chat.cards().at(-1)).toMatchObject({ state: 'completed', progressPct: 69 });
+  expect(chat.cards().at(-1)).toMatchObject({ state: 'completed', progressPct: 69, label: 'Incomplete' });
+  const [report] = chat.reports().map(({ body }) => body);
+  expect(report).toContain('Architecture Deep audit is incomplete');
+  expect(report).toContain('Read 3 of 3 files (3 of 3 folder groups). Architect: claude/opus. Code Reader: claude/opus.');
+  expect(report).not.toContain('finished');
 
   const retry = audit.run();
   const [only] = await audit.take(1);
@@ -2160,6 +2166,45 @@ function auditedFixture(extra: Partial<ConstructorParameters<typeof Architecture
   };
   return { ...fixture, ...deps, asked, restart, service: restart() };
 }
+
+test('Lead plans a Deep audit, starts it on one-run models and reads both back, leaving settings alone', async () => {
+  const settings = { leadDefault: { runner: 'claude', model: 'opus' } } as const;
+  const fixture = auditedFixture({ snapshots: () => ({ config: { settings }, workflows: null, quota: null }) });
+  const { service, conn, asked } = fixture;
+  const readerModel = { runner: 'codex', model: 'small-reader' } as const;
+  knownWindow(conn, readerModel.runner, readerModel.model);
+  const lead = architectureReader(fixture, service, 'architecture');
+  const read = architectureReader({ ...fixture, conn: testProject() }, service);
+
+  const plan = await lead({ action: 'plan_deep', readerModel }) as { planId: string };
+  expect(plan).toMatchObject({ state: 'ready', reader: readerModel, architect: settings.leadDefault });
+  await expect(lead({ action: 'analyze', readerModel })).rejects.toThrow('only a Deep audit');
+  await expect(service.analyze(undefined, 'fast', { planId: plan.planId })).rejects.toThrow('only a Deep audit');
+  expect(await lead({ action: 'analyze', depth: 'deep', readerModel, planId: 'f'.repeat(64) }))
+    .toMatchObject({ started: false, plan: { reason: expect.stringContaining('plan has changed') } });
+  expect(asked).toEqual([]);
+
+  expect(await lead({ action: 'analyze', depth: 'deep', readerModel, planId: plan.planId }))
+    .toMatchObject({ started: true, depth: 'deep', reader: readerModel, files: 2, chunks: 2 });
+  await service.analyze(undefined, 'deep', { readerModel });
+  expect(asked.filter(({ pass }) => pass === 'reader').map(({ model }) => model)).toEqual(['small-reader', 'small-reader']);
+  expect(settings).toEqual({ leadDefault: { runner: 'claude', model: 'opus' } });
+  const deepAudit = { state: 'complete', files: 2, covered: 2, architect: settings.leadDefault, reader: readerModel };
+  expect(await read({})).toMatchObject({ auditableFileCount: 2, review: { deepAudit } });
+  expect(await lead({ action: 'analyze', depth: 'deep' })).toMatchObject({ started: false, plan: { state: 'current' } });
+
+  // Even the smallest summary keeps both models and the counts.
+  const view = await service.get();
+  const audit = { chunks: 2, completedChunks: 1, activeReaders: 1, covered: 1, files: 2, role: 'reader' as const };
+  const crowded = {
+    ...view, tiers: [{ id: 't', order: 0, label: 'x'.repeat(20_000), subtitle: '' }],
+    checking: { ...view.checking, active: true, audit, steps: [{ id: 'read', label: 'Reading web (2 of 2)…', status: 'running' as const }] },
+  };
+  const small = architectureReader({ ...fixture, conn: testProject() }, { ...service, get: () => Promise.resolve(crowded) } as unknown as ArchitectureService);
+  const summary = await small({});
+  expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(16 * 1024);
+  expect(summary).toMatchObject({ summaryTruncated: true, auditableFileCount: 2, review: { deepAudit }, checking: { audit, label: 'Reading web (2 of 2)…' } });
+});
 
 /** Commits enough small files that a Deep audit needs more than `groups` groups of at most 40 files. */
 function addGroups(repoDir: string, groups: number): void {

@@ -293,18 +293,33 @@ function balancedFindings(findings: ArchitectureView['findings']): ArchitectureV
   return [...findings.filter((f) => f.severity === 'trouble'), ...turns.flat()];
 }
 
+/** What the running review is doing now, such as the folder a Deep audit is reading. */
+function runningLabel({ active, steps }: ArchitectureView['checking']): string | undefined {
+  const label = active ? steps?.find((step) => step.status === 'running')?.label : undefined;
+  return label && clip(label, 120);
+}
+
+/** The review's counts and model. A Deep audit's folder progress is a core fact; another review's label is an extra. */
+function checkingSummary(checking: ArchitectureView['checking']) {
+  const { active, done, total, progressPct, depth, runner, model, effort, error, audit } = checking;
+  const label = audit ? runningLabel(checking) : undefined;
+  return {
+    active, done, total, progressPct, depth, runner, model, effort, error: error && clip(error, 512),
+    ...(audit ? { audit } : {}), ...(label ? { label } : {}),
+  };
+}
+
 function baseArchitectureSummary(view: ArchitectureView) {
-  const { active, done, total, progressPct, depth, runner, model, effort, error } = view.checking;
   return {
     enabled: view.enabled, autoRefresh: view.autoRefresh, lastAutoRefreshAt: view.lastAutoRefreshAt, hasSnapshot: view.hasSnapshot, commitSha: view.commitSha, reviewCommitId: view.reviewCommitId,
     historyUnavailable: view.historyUnavailable, hasBuildHistory: view.hasBuildHistory ?? false, truncated: view.truncated,
-    windowDays: view.windowDays, scannedAt: view.scannedAt, fileCount: view.fileCount,
+    windowDays: view.windowDays, scannedAt: view.scannedAt, fileCount: view.fileCount, auditableFileCount: view.auditableFileCount,
     healthPct: view.healthPct, watchPct: view.watchPct, troublePct: view.troublePct,
     troubleCount: view.troubleCount, watchCount: view.watchCount, cycleCount: view.cycleCount,
     outdatedDocCount: view.outdatedDocCount, changedFiles: view.changedFiles, changedFilesSinceReview: view.changedFilesSinceReview,
     systemSummary: view.systemSummary, review: view.review, patternSummary: view.patternSummary, findingCounts: findingCountsOf(view.findings),
     bugCount: view.bugCount, structureCount: view.structureCount,
-    checking: { active, done, total, progressPct, depth, runner, model, effort, error: error && clip(error, 512) },
+    checking: checkingSummary(view.checking),
     parts: view.parts.map(({ id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }) => (
       { id, name, path, fileCount, totalLines, troubleCount, watchCount, tone, statusLabel, summary }
     )),
@@ -354,9 +369,11 @@ function coreArchitectureSummary(view: ArchitectureView) {
   }
   return {
     enabled: view.enabled, hasSnapshot: view.hasSnapshot, truncated: view.truncated, summaryTruncated: true, windowDays: view.windowDays,
-    fileCount: view.fileCount, troubleCount: view.troubleCount, watchCount: view.watchCount, findingCounts: base.findingCounts,
+    fileCount: view.fileCount, auditableFileCount: view.auditableFileCount, troubleCount: view.troubleCount, watchCount: view.watchCount, findingCounts: base.findingCounts,
+    // Which models audited how much, and what is running now, are bounded and always kept.
+    review: view.review && { ...view.review, systemSummary: clip(view.review.systemSummary, 200) },
     bugCount: view.bugCount, structureCount: view.structureCount,
-    cycleCount: view.cycleCount, outdatedDocCount: view.outdatedDocCount, checking: { active: view.checking.active },
+    cycleCount: view.cycleCount, outdatedDocCount: view.outdatedDocCount, checking: base.checking,
     parts: [], roles: [], links: [], flows: [], patterns: [], findings: [],
   };
 }
@@ -365,8 +382,8 @@ function coreArchitectureSummary(view: ArchitectureView) {
  *  costs a core fact its room. */
 function compactArchitectureSummary(view: ArchitectureView) {
   const summary = coreArchitectureSummary(view);
-  const label = view.checking.active ? view.checking.steps?.find((step) => step.status === 'running')?.label : undefined;
-  const labelled = label ? { ...summary, checking: { ...summary.checking, label: clip(label, 120) } } : summary;
+  const label = runningLabel(view.checking);
+  const labelled = label ? { ...summary, checking: { ...summary.checking, label } } : summary;
   const journeys = view.journeys?.map(({ id, title }) => ({ id, title }));
   const named = journeys?.length ? { ...labelled, journeys } : labelled;
   return [named, labelled].find(fitsSummary) ?? summary;
@@ -383,10 +400,17 @@ function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'ar
       set_enabled: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setEnabled', ...args })),
       set_auto_refresh: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setAutoRefresh', ...args })),
       scan: (args) => procedures['architecture.act'](input('architecture.act', { op: 'scan', ...args })),
+      plan_deep: async (args) => (await procedures['architecture.act'](input('architecture.act', { op: 'planDeep', ...args }))).deepPlan,
       // In the background: the review reports back to the calling chat, so its turn is never held.
-      analyze: (args, caller) => {
-        const asked = input('architecture.act', { op: 'analyze', ...args }) as Extract<RpcInput<'architecture.act'>, { op: 'analyze' }>;
-        return architecture.startAnalyzeAsync({ windowDays: asked.windowDays, depth: asked.depth, sessionId: caller.sessionId });
+      analyze: async (args, caller) => {
+        const { windowDays, depth, architectModel, readerModel, planId } = input('architecture.act', { op: 'analyze', ...args }) as Extract<RpcInput<'architecture.act'>, { op: 'analyze' }>;
+        const asked = { windowDays, depth, architectModel, readerModel, planId };
+        const checked = asked.depth === 'deep' ? await architecture.checkDeep(asked.windowDays, asked) : null;
+        if (checked && !checked.start) return { started: false, plan: checked.plan };
+        const started = architecture.startAnalyzeAsync({ ...asked, sessionId: caller.sessionId });
+        if (!checked) return started;
+        const { architect, reader, files, chunks, savedChunks, readerStarts, architectStarts } = checked.plan;
+        return { ...started, architect, reader, files, chunks, savedChunks, readerStarts, architectStarts };
       },
       cancel: (args) => procedures['architecture.act'](input('architecture.act', { op: 'cancel', ...args })),
       keep_as_is: (args) => procedures['architecture.act'](input('architecture.act', { op: 'keepAsIs', ...args })),
@@ -637,7 +661,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   /** Global concurrency leases `tests_run` runs the project check under. */
   readonly leases?: LeaseClient;
   readonly reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel' | 'clearSent'>;
-  readonly architecture: Pick<ArchitectureService, 'startAnalyzeAsync'>;
+  readonly architecture: Pick<ArchitectureService, 'startAnalyzeAsync' | 'checkDeep'>;
 }
 
 /** Every Lead tool, the drain that ends the project checks they started, and the run of approved cards. */

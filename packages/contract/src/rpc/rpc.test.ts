@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { ADAPTER_CAPABILITIES, clientPing, clientWatching, engineToServer, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
+import { ADAPTER_CAPABILITIES, clientPing, clientWatching, engineToServer, deepOptionsProblem, findingAreaOf, HTTP_ROUTES, isAllowedAuthUrl, LEAD_PARITY_EXCEPTIONS, PROVIDER_AUTH_SPECS, providerAuthSpec, RPC_CATALOG, SchemaError, serverToClient, serverToEngine, SUBSCRIPTION_AUTH_PHASES, TOOL_BRIDGES, TOOL_REGISTRY, TRIGGER_EVENT_KINDS, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SubscriptionAuthFlow, type SubscriptionAuthInteraction, type SubscriptionAuthPhase, type TriggerEventKind, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
@@ -481,6 +481,22 @@ test('a Deep audit plan, its saved result and its live progress are optional and
     { checking: { ...view.checking, audit: { ...audit, role: 'judge' } } },
   ];
   for (const change of rejected) expect(output.safeParse({ ...view, ...change }).ok, JSON.stringify(change)).toBe(false);
+});
+
+test('architecture model picks and a plan id belong to a Deep audit and are never null', () => {
+  const { input } = RPC_CATALOG['architecture.act'];
+  const slot = { runner: 'claude', model: 'opus', effort: 'high' };
+  const planId = 'a'.repeat(64);
+  for (const asked of [{ op: 'planDeep', windowDays: 7, architectModel: slot, readerModel: slot }, { op: 'analyze', depth: 'deep', readerModel: slot, planId }]) {
+    expect(input.parse(asked)).toEqual(asked);
+  }
+  for (const bad of [{ readerModel: null }, { architectModel: { runner: 'claude', model: '' } }, { planId: 'A'.repeat(64) }, { depth: 'thorough' }]) {
+    expect(input.safeParse({ op: 'analyze', depth: 'deep', ...bad }).ok, JSON.stringify(bad)).toBe(false);
+  }
+  expect(input.safeParse({ op: 'planDeep', planId }).ok).toBe(false);
+  expect(deepOptionsProblem({ depth: 'deep', architectModel: slot, planId })).toBeNull();
+  expect(deepOptionsProblem({ depth: 'fast' })).toBeNull();
+  for (const depth of ['fast', undefined] as const) expect(deepOptionsProblem({ depth, readerModel: slot, planId })).toMatch(/^readerModel, planId: only a Deep audit/);
 });
 
 test('architecture journeys are optional and bounded', () => {

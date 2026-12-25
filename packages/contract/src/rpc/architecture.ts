@@ -292,11 +292,24 @@ const auditSlot = refine(stepSlotConfig, (slot) => {
 const auditRoute = object({ runner, model: modelId });
 const auditRole = oneOf(['architect', 'reader']);
 
+const planId = refine(string(), (value) => (/^[0-9a-f]{64}$/.test(value) ? null : 'expected 64 lowercase hex digits'));
+/** One-run model picks for a Deep audit; omitted ones inherit, so null is refused. */
+const deepModels = { architectModel: optional(auditSlot), readerModel: optional(auditSlot) };
+
+/** Why the fields of an `analyze` do not go together, or null: model picks and a plan belong to a Deep audit alone. */
+export function deepOptionsProblem(asked: {
+  readonly depth?: 'fast' | 'deep' | undefined; readonly architectModel?: unknown; readonly readerModel?: unknown; readonly planId?: unknown;
+}): string | null {
+  if (asked.depth === 'deep') return null;
+  const given = (['architectModel', 'readerModel', 'planId'] as const).filter((field) => asked[field] !== undefined);
+  return given.length === 0 ? null : `${given.join(', ')}: only a Deep audit (depth "deep") takes ${given.length === 1 ? 'this' : 'these'}.`;
+}
+
 /** What a Deep audit would read and cost, answered before any model is started. */
 const architectureDeepPlan = object({
   state: oneOf(['ready', 'confirm', 'blocked', 'current']),
   /** What a confirmed start quotes back, so it cannot spend on a plan that has since changed. */
-  planId: nullable(refine(string(), (value) => (/^[0-9a-f]{64}$/.test(value) ? null : 'expected 64 lowercase hex digits'))),
+  planId: nullable(planId),
   reason: nullable(shortText(240)),
   commitSha: nullable(string(1)),
   files: count,
@@ -426,7 +439,9 @@ export const ARCHITECTURE_PROCEDURES = {
     discriminated(
       'op',
       object({ op: literal('scan'), windowDays: optional(windowDays) }),
-      object({ op: literal('analyze'), depth: optional(reviewDepth), windowDays: optional(windowDays) }),
+      // What a Deep audit would read and cost, answered in `deepPlan` without starting a model.
+      object({ op: literal('planDeep'), windowDays: optional(windowDays), ...deepModels }),
+      object({ op: literal('analyze'), depth: optional(reviewDepth), windowDays: optional(windowDays), ...deepModels, planId: optional(planId) }),
       object({ op: literal('cancel'), windowDays: optional(windowDays) }),
       object({ op: literal('keepAsIs'), findingKey: string(1), keptAsIs: boolean(), note: optional(nullable(string())), windowDays: optional(windowDays) }),
       object({ op: literal('setEnabled'), enabled: boolean(), windowDays: optional(windowDays) }),

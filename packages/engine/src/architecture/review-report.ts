@@ -40,6 +40,9 @@ interface ReviewCard extends ReviewCardRoute {
   readonly stats?: ReviewStats;
   /** Why it failed, or what a finished review left out. */
   readonly error?: string;
+  /** Set when some passes failed, with how far the audit got. */
+  readonly incomplete?: boolean;
+  readonly reached?: string;
 }
 
 /** How one review ended: with the view it left, or with why it did not. */
@@ -91,14 +94,33 @@ function noteOf(view: ArchitectureView, startedAt: number): string | undefined {
   return view.review && view.review.reviewedAt >= startedAt ? undefined : 'Nothing changed since the last review, so no AI pass ran.';
 }
 
+type AuditRoute = NonNullable<ArchitectureView['review']>['deepAudit'];
+
+const routeName = (route: { readonly runner: string; readonly model: string } | null): string =>
+  (route ? `${route.runner}/${route.model}` : 'not run');
+
+/** How far a partly finished audit got, from what it saved itself; nothing when it saved no record, as an earlier audit's
+ *  record (and its models) says nothing about this run. */
+function reachedOf(view: ArchitectureView, startedAt: number): string | undefined {
+  const review = view.review;
+  const audit: AuditRoute = review && review.reviewedAt >= startedAt ? review.deepAudit : undefined;
+  if (audit?.state !== 'partial') return undefined;
+  return `Read ${audit.covered} of ${audit.files} files (${audit.completedChunks} of ${audit.chunks} folder groups). `
+    + `Architect: ${routeName(audit.architect)}. Code Reader: ${routeName(audit.reader)}.`;
+}
+
 /** The card of a review as it ended. */
 export function endedCard(card: Omit<ReviewCard, 'state' | 'endedAt'>, end: ReviewEnd, endedAt: number): ReviewCard {
   if (end.state === 'failed') return { ...card, state: 'failed', endedAt, error: end.error };
   if (end.state === 'cancelled') return { ...card, state: 'cancelled', endedAt, label: 'Cancelled' };
   const note = noteOf(end.view, card.startedAt);
-  // A partly failed audit keeps the share it got through.
-  const progressPct = end.view.checking.error ? card.progressPct : 100;
-  return { ...card, state: 'completed', endedAt, progressPct, label: 'Finished', stats: statsOf(end.view), ...(note ? { error: note } : {}) };
+  // A partly failed audit keeps the share it got through, and is never called finished.
+  const incomplete = end.view.checking.error !== null;
+  const reached = incomplete ? reachedOf(end.view, card.startedAt) : undefined;
+  return {
+    ...card, state: 'completed', endedAt, progressPct: incomplete ? card.progressPct : 100, label: incomplete ? 'Incomplete' : 'Finished',
+    stats: statsOf(end.view), ...(note ? { error: note } : {}), ...(incomplete ? { incomplete: true, ...(reached ? { reached } : {}) } : {}),
+  };
 }
 
 function reportOf(card: ReviewCard): string {
@@ -108,7 +130,8 @@ function reportOf(card: ReviewCard): string {
   const { findings, trouble, watch, bugs, structure, patterns, filesRead, healthPct, breakdown } = card.stats!;
   const { trouble: high, watch: minor } = ARCHITECTURE_SEVERITY_LABELS;
   return [
-    `${name} finished.`,
+    card.incomplete ? `${name} is incomplete: what is below is partial.` : `${name} finished.`,
+    ...(card.reached ? [card.reached] : []),
     `${findings} open findings (${high}: ${trouble}, ${minor}: ${watch}; ${bugs} bugs, ${structure} structure), ${patterns} approaches, ${healthPct}% healthy${filesRead === null ? '' : `, ${filesRead} files read`}.`,
     ...breakdown,
     ...(card.error ? [card.error] : []),
