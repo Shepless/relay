@@ -9,6 +9,7 @@ import { controlStore, fakeEngines, fakeTools } from './fixture';
 import { McpOAuth } from '../mcp/oauth-flows';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import { McpServersService } from './mcp-servers';
+import { projectOpsHandlers } from './project-ops';
 import { CodedError } from '../ws/project-served';
 import { answerHostCall, hostInfoReader, mcpBindingServices, mcpHandlers, serverHandlers, type HostRoutes } from './rpcs';
 import { engineToServer, type EngineToServer } from '@relay-v3/contract';
@@ -103,6 +104,29 @@ test('global.server.status resolves while updater.status() is pending and shares
   expect(settledStatus.updateInfo?.checkedAt).toBeTypeOf('number');
   expect(settledStatus.updateInfo?.checkedAt).toBe(settledHost.updateInfo?.checkedAt);
   expect(updater.status).toHaveBeenCalledTimes(2);
+});
+
+test('project handlers need only project dependencies, and remove unregisters while the engine is stopped', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'rpcs-'));
+  const store = controlStore({ now: 0 });
+  const log: string[] = [];
+  const rpc = projectOpsHandlers({
+    store,
+    engines: {
+      restart: async () => undefined,
+      whileStopped: async (_id, work) => {
+        log.push('stopped');
+        const result = await work();
+        log.push(store.projects.get('p-a') ? 'still registered' : 'unregistered');
+        return result;
+      },
+    },
+    backups: {} as never,
+    home: dir,
+    onProjectRemoved: async () => void log.push('preview removed'),
+  });
+  await rpc['global.projects.remove']({ projectId: 'p-a', deleteFiles: false });
+  expect(log).toEqual(['stopped', 'preview removed', 'unregistered']);
 });
 
 test('integrations.mcp adds, lists masked, tests and removes a server, and the integrations view follows every MCP table', async () => {

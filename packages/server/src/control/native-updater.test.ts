@@ -87,6 +87,16 @@ test('the version already running is refused cleanly and frees the next attempt'
   await expect(native.apply()).rejects.toThrow('already running');
 });
 
+test('a latest release that went backwards after the check is never applied', async () => {
+  const exec = vi.fn(async () => ({ code: 0, stdout: '' }));
+  const { native, fetchFn } = updater({ exec });
+  mkdirSync(join(dir, 'install', 'current'), { recursive: true });
+  expect((await native.status())?.updateAvailable).toBe(true);
+  fetchFn.mockImplementation(async () => Response.json(release('v3.1.0')));
+  await expect(native.apply()).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('not newer') });
+  expect(exec).not.toHaveBeenCalled();
+});
+
 test('overlapping backups run one after another, so neither clears the other\'s working folder, and a failed one frees the next', async () => {
   const home = relayHome();
   const backupsDir = scratch();

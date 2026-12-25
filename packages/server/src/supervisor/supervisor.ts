@@ -111,17 +111,21 @@ export class EngineSupervisor implements ActiveEngines {
 
   /**
    * Stops the project's engine and keeps it stopped while `work` runs (a wake meanwhile waits), so the engine never
-   * sees its files half-changed. One barrier per project at a time: a second waits for the first.
+   * sees its files half-changed. Calls on one project run one at a time, in the order they were made.
    */
   async whileStopped<T>(projectId: string, work: () => Promise<T>): Promise<T> {
-    await this.untilUnbarred(projectId);
+    const previous = this.barriers.get(projectId);
     let lift = (): void => undefined;
-    this.barriers.set(projectId, new Promise<void>((done) => (lift = done)));
+    const barrier = new Promise<void>((done) => (lift = done));
+    // chained before any await, so no two waiting callers can follow the same barrier
+    this.barriers.set(projectId, barrier);
+    await previous;
     try {
       await this.stop(projectId);
       return await work();
     } finally {
-      this.barriers.delete(projectId);
+      // a later caller's barrier stays in place
+      if (this.barriers.get(projectId) === barrier) this.barriers.delete(projectId);
       lift();
     }
   }
@@ -133,10 +137,6 @@ export class EngineSupervisor implements ActiveEngines {
     this.restartTimers.clear();
     this.crashes.clear();
     await Promise.all([...this.running.keys()].map((projectId) => this.drain(projectId, { type: 'lifecycle.shutdown' })));
-  }
-
-  private async untilUnbarred(projectId: string): Promise<void> {
-    for (let barrier = this.barriers.get(projectId); barrier; barrier = this.barriers.get(projectId)) await barrier;
   }
 
   private start(projectId: string): Promise<void> {

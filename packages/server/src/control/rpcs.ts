@@ -3,10 +3,10 @@ import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
 import { addProjectHandlers } from './add-project';
-import { projectIconHandlers, removeProjectIconFile } from './project-icon';
+import { projectIconHandlers } from './project-icon';
+import { projectOpsHandlers, type ProjectOpsName, type ProjectOpsPlane } from './project-ops';
 import { integrationsListing } from '../ws/system-views';
 import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushTo, pushWorkflows, type ActiveEngines, configSnapshot } from './engines';
@@ -18,7 +18,7 @@ import type { McpOAuth } from '../mcp/oauth-flows';
 import type { IntegrationsService } from './integrations';
 import type { McpServersService } from './mcp-servers';
 import { probeRegistryTags } from '../updater/registry';
-import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
+import { MediaToolProbe, type MediaToolsStatus, type UpdateSource, type UpdaterClient, type UpdaterStatus } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
 
 /** The `global.*` procedures this server answers straight from `global.db`, without waking an engine. */
@@ -54,19 +54,12 @@ interface ControlPlane {
 
 const DONE = { ok: true } as const;
 
-/** The `global.*` procedures that run the host itself: its sidecar, its engines' processes and their files. */
-type ServerName = 'global.server.status' | 'global.server.act' | 'global.projects.remove' | 'global.projects.restartEngine' | 'global.projects.backups' | 'global.rules';
+/** The `global.*` procedures about the host itself: its updates, rules and telemetry. */
+type HostName = 'global.server.status' | 'global.server.act' | 'global.rules';
 
-/** What `serverHandlers` needs of the engine supervisor. */
-interface EngineControl {
-  active(): readonly string[];
-  restart(projectId: string): Promise<void>;
-  whileStopped<T>(projectId: string, work: () => Promise<T>): Promise<T>;
-}
-
-interface ServerPlane {
+interface ServerPlane extends ProjectOpsPlane {
   readonly store: GlobalStore;
-  readonly engines: EngineControl;
+  readonly engines: ProjectOpsPlane['engines'] & { active(): readonly string[] };
   readonly updater: Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply'> & { readonly assertCanApply?: () => void };
   /** Shared host info reader (update-check state and host facts); defaults to a private `hostInfoReader(plane)` for isolated unit tests. */
   readonly hostInfo?: HostInfoReader;
@@ -74,9 +67,6 @@ interface ServerPlane {
   readonly onUpdateChecked?: () => void;
   /** The registry and credentials of the chosen update connection (`settings.updateConnectionId`); undefined for the configured registry, anonymously. Throws when they cannot be had. */
   readonly updateAuth: () => UpdateSource | undefined;
-  readonly backups: ProjectBackups;
-  /** Relay's home: each project's data under `projects/<id>/`, its snapshots under `project-backups/<id>/`. */
-  readonly home: string;
   readonly version: string;
   /** How this host is installed and what it can reach (see {@link hostEnvironmentReader}); left out where it cannot tell. */
   readonly hostFacts?: () => Promise<HostFacts>;
@@ -100,8 +90,6 @@ interface ServerPlane {
   readonly governor?: () => GovernorStatus;
   /** Restarts this server: through the sidecar when there is one, else by stopping (its supervisor starts it again). */
   readonly restart: () => Promise<void>;
-  /** Stops what the server holds for a project about to be unregistered (its running preview and that preview's proxy port). */
-  readonly onProjectRemoved?: (projectId: string) => Promise<void>;
 }
 
 /** Every `global.*` handler over one control plane. A change pushes the matching snapshot to the engines it affects. */
@@ -222,19 +210,14 @@ function availableUpdate(sidecar: UpdaterStatus | null, version: string): string
   return sidecar?.updateAvailable && isNewerVersion(sidecar.latestVersion, version, true) ? targetOf(sidecar) || sidecar.image || null : null;
 }
 
-/** The host's own operations; nothing here reads more than the one project it names. */
-export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
-  const { store, engines, updater, backups, home } = plane;
+/** The host's own operations and, from {@link projectOpsHandlers}, those on one project's engine and files. */
+export function serverHandlers(plane: ServerPlane): { readonly [N in HostName | ProjectOpsName]: RpcHandler<N> } {
+  const { store, engines, updater, home } = plane;
   const cpuPercent = cpuSampler();
   const hostInfo = plane.hostInfo ?? hostInfoReader(plane);
   const mediaProbe = plane.mediaTools ? null : new MediaToolProbe();
   const announce = (mode: ServerLifecycle['mode'], toVersion: string): void =>
     plane.announce({ type: 'server.lifecycle', mode, fromVersion: plane.version, toVersion, startedAt: plane.now(), fromBootId: plane.bootId });
-  const projectOf = (projectId: string) => {
-    const project = store.projects.get(projectId);
-    if (!project) throw new CodedError('notFound', `No project ${projectId}`);
-    return project;
-  };
   return {
     'global.server.status': async () => {
       const [info, mediaTools] = await Promise.all([
@@ -282,36 +265,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
       }
       return DONE;
     },
-    /** The engine is stopped and kept stopped while the project is unregistered, so nothing wakes it half-removed. */
-    'global.projects.remove': async ({ projectId, deleteFiles }: RpcInput<'global.projects.remove'>) => {
-      const project = projectOf(projectId);
-      await engines.whileStopped(projectId, async () => {
-        await plane.onProjectRemoved?.(projectId);
-        store.projects.remove(projectId);
-      });
-      await Promise.all([
-        rm(projectDataDir(home, projectId), { recursive: true, force: true }),
-        rm(join(home, 'project-backups', projectId), { recursive: true, force: true }),
-        removeProjectIconFile(home, projectId),
-        deleteFiles ? rm(project.path, { recursive: true, force: true }) : undefined,
-      ]);
-      return DONE;
-    },
-    'global.projects.restartEngine': async ({ projectId }: RpcInput<'global.projects.restartEngine'>) => {
-      projectOf(projectId);
-      await engines.restart(projectId);
-      return DONE;
-    },
-    'global.projects.backups': async (input: RpcInput<'global.projects.backups'>) => {
-      projectOf(input.projectId);
-      if (input.op === 'list') return { backups: await backups.list(input.projectId) };
-      if (input.op === 'create') return { backups: await backups.create(input.projectId) };
-      return { backups: await backups.restore(input.projectId, input.backupId, (install) => engines.whileStopped(input.projectId, async () => {
-        await install();
-        // the restored turns' ids no longer follow the ledger's watermark; the engine stays down until this is reset
-        store.tokenUsage.resetWatermark(input.projectId);
-      })) };
-    },
+    ...projectOpsHandlers(plane),
   };
 }
 

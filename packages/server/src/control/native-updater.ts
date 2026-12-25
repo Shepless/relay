@@ -95,7 +95,11 @@ export class NativeSelfUpdater implements HostUpdater {
       const found = await latestRelease(this.deps.fetchFn, this.deps.version);
       if (!found) throw new CodedError('failed', 'No installable Relay release was found.');
       const { release } = found;
-      if (release.version === this.deps.version) throw new CodedError('conflict', `Relay v${release.version} is already running.`);
+      // the latest release can change after the caller's check (a pulled or re-tagged release): never go back
+      if (!found.newer) {
+        const why = release.version === this.deps.version ? 'is already running' : `is not newer than the running v${this.deps.version}`;
+        throw new CodedError('conflict', `Relay v${release.version} ${why}.`);
+      }
       await stageRelease({ fetchFn: this.deps.fetchFn, run: this.deps.exec, layout: this.deps.layout }, release);
       await spawnApply(this.deps.nodePath, this.deps.cliPath, { from: this.deps.version, to: release.version, port: this.deps.port(), mode: this.deps.mode }, () => {
         this.applying = false;

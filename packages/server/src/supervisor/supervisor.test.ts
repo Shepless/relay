@@ -234,6 +234,26 @@ test('concurrent restarts drain the engine once and share one fresh engine, whic
   expect(spawn).toHaveBeenCalledTimes(2);
 });
 
+test('work that needs the engine stopped runs one caller at a time, and a wake waits for all of it', async () => {
+  const { spawn, supervisor, engine } = host();
+  const log: string[] = [];
+  const work = (name: string) => supervisor.whileStopped('p-a', async () => {
+    log.push(`${name} in`);
+    await new Promise<void>((done) => setTimeout(done, 10));
+    log.push(`${name} out`);
+  });
+
+  const all = [work('a'), work('b'), work('c')];
+  const woken = supervisor.wake('p-a');
+  await vi.advanceTimersByTimeAsync(20);
+  expect(spawn).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(10);
+  await Promise.all(all);
+  expect(log).toEqual(['a in', 'a out', 'b in', 'b out', 'c in', 'c out']);
+  engine('p-a').say({ type: 'lifecycle.ready', version: '3.0.0' });
+  await woken;
+});
+
 test('unexpectedly crashed engines restart with bounded backoff while active work exists, and stop after the cap', async () => {
   const { store, spawn, supervisor, engine, holdReady } = host();
   store.projects.setSummary('p-a', { ...summary, title: 'A' });
