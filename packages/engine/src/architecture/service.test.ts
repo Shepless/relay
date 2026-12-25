@@ -420,7 +420,7 @@ async function reviewedProject(reply: (prompt: string) => Promise<string>, reads
     await saved;
   };
   const statuses = async () => (await service.get()).findings.map((f) => [f.path, f.status]).sort();
-  return { service, prompts, clock, merge, statuses };
+  return { service, conn, prompts, clock, merge, statuses };
 }
 
 test('merges start at most one deep AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
@@ -457,7 +457,8 @@ test('merges start at most one deep AI refresh a day, only while the toggle is o
 
 test('between daily audits, a merge touching a flagged finding starts one scoped Fast re-check per 15 minutes', async () => {
   const audit = JSON.stringify({ approaches: [], findings: [homeClaim], structure: [] });
-  const { service, prompts, clock, merge } = await reviewedProject(async () => audit);
+  const { service, conn, prompts, clock, merge } = await reviewedProject(async () => audit);
+  const chat = leadChat(conn);
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const { lastAutoRefreshAt } = await service.get();
@@ -473,6 +474,9 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
   await merge({ [HOME]: 'export const home = () => "ok";\n// again\n' });
   await service.get();
   expect(prompts).toHaveLength(5);
+  // Neither automatic review told the Lead chat.
+  expect(chat.cards()).toEqual([]);
+  expect(chat.reports()).toEqual([]);
 });
 
 test('a Fast update after an audit keeps untouched findings, and keeps a later merge\'s "may be fixed" marks', async () => {
@@ -1464,6 +1468,7 @@ test('checking names the depth and routed model from the start of a review and t
 test('setEnabled(true) auto-starts initial blueprint, streams checking steps, supports cancel, and keeps vital signs on quota failure', async () => {
   const { repoDir, recordsDir, conn } = makeFixture();
   conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
+  const chat = leadChat(conn);
 
   const { entered, started } = runnerEntry();
   let aborted = false;
@@ -1492,6 +1497,7 @@ test('setEnabled(true) auto-starts initial blueprint, streams checking steps, su
   expect(enabled.tiers?.length).toBeGreaterThan(0);
 
   await started;
+  expect(chat.cards()).toEqual([]);
   const running = await service.get(30);
   expect(running.checking.active).toBe(true);
   expect(running.checking.steps?.some((s) => s.id === 'read' && s.label === 'Reading packages/web…')).toBe(true);
@@ -1885,7 +1891,7 @@ test('startAnalyzeAsync returns at once, keeps one live card in the calling chat
   expect(view).toMatchObject({ bugCount: 1, structureCount: 1, findings: [{ area: 'structure', support: [{ path: LOGIN, quoteLine: 1 }], refactor: { check: 'Compare.' } }] });
 });
 
-test('a background review that fails or is cancelled says so in the card and the report; one nobody asked for mails nobody', async () => {
+test('a background review that fails or is cancelled says so in the card and the report; a UI-started one reports to the Lead chat', async () => {
   const { repoDir, recordsDir, conn } = makeFixture();
   const chat = leadChat(conn);
   let fail = true;
@@ -1918,11 +1924,45 @@ test('a background review that fails or is cancelled says so in the card and the
   expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
 
   entry = runnerEntry();
-  const silent = service.analyze();
+  woken = chat.woken();
+  const fromUi = service.analyze();
   await entry.started;
+  // A refused Deep audit adds no card.
+  await expect(service.analyze(undefined, 'deep')).rejects.toThrow('A Fast review is already running');
   await service.cancel();
-  await silent;
-  expect(chat.reports()).toHaveLength(2);
+  await Promise.all([fromUi, woken]);
+  expect(chat.cards()).toHaveLength(3);
+  expect(chat.reports()).toHaveLength(3);
+  expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
+});
+
+test('a Deep audit started from the UI gives the primary Lead chat one card and report, also when Lead joins it', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  const chat = leadChat(conn);
+  conn.db.prepare('UPDATE sessions SET is_primary_lead = 1 WHERE id = ?').run(chat.id);
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { entered, started } = runnerEntry();
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir, onMail: chat.onMail,
+    analyzeRunner: async ({ pass }) => {
+      entered();
+      await gate;
+      return { model: null, text: pass === 'map' ? JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles }) : NO_QUALITY };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+
+  const woken = chat.woken();
+  const fromUi = service.analyze(30, 'deep');
+  expect(chat.cards()).toEqual([expect.objectContaining({ depth: 'deep', state: 'running' })]);
+  await started;
+  expect(service.startAnalyzeAsync({ sessionId: chat.id })).toMatchObject({ alreadyRunning: true, depth: 'deep' });
+
+  release();
+  await Promise.all([fromUi, woken]);
+  expect(chat.cards()).toEqual([expect.objectContaining({ state: 'completed' })]);
+  expect(chat.reports()).toEqual([{ kind: 'report', body: expect.stringContaining('Architecture Deep audit finished.') }]);
 });
 
 test.each(['crash', 'drain'])('a review cut short by an engine %s is settled, reported and woken for once by the next engine', async (stop) => {
@@ -1974,7 +2014,7 @@ test('a review that waited for another window shows as under way as soon as it t
   const first = service.analyze(30);
   await started;
   const { runId } = service.startAnalyzeAsync({ windowDays: 7, sessionId: chat.id });
-  expect(chat.cards()).toEqual([expect.objectContaining({ label: 'Waiting for another review to finish…' })]);
+  expect(chat.cards().at(-1)).toMatchObject({ runId, label: 'Waiting for another review to finish…' });
 
   // The first change seen once the queued review is current comes before its rescan is saved.
   const takeover = new Promise<unknown>((resolve) => {
@@ -1982,7 +2022,7 @@ test('a review that waited for another window shows as under way as soon as it t
       const rail = service.railState();
       if (table !== 'architecture_checking' || rail?.runId !== runId) return;
       off();
-      resolve({ label: rail.label, card: chat.cards()[0]!['label'], scanned: conn.prepare('SELECT count(*) AS n FROM architecture_snapshots WHERE window_days = 7').get() });
+      resolve({ label: rail.label, card: chat.cards().at(-1)!['label'], scanned: conn.prepare('SELECT count(*) AS n FROM architecture_snapshots WHERE window_days = 7').get() });
     });
     cleanups.push(off);
   });

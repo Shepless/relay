@@ -177,6 +177,17 @@ const normalizeWindowDays = (value: number | undefined): ArchitectureWindowDays 
 
 type Settings = Pick<ArchitectureView, 'enabled' | 'autoRefresh' | 'lastAutoRefreshAt'>;
 
+const PRIMARY_LEAD = 'SELECT id FROM sessions WHERE is_primary_lead = 1 AND ended_at IS NULL AND archived_at IS NULL';
+const NEWEST_LEAD = `SELECT id FROM sessions INDEXED BY sessions_top_active
+  WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL AND lower(agent_name) = 'lead'
+  ORDER BY updated_at DESC LIMIT 1`;
+
+/** The open Lead chat to tell about a review the owner started; never creates one. */
+function liveLeadSession(conn: SqlConnection): string | undefined {
+  const found = (conn.prepare(PRIMARY_LEAD).get() ?? conn.prepare(NEWEST_LEAD).get()) as { id: string } | undefined;
+  return found?.id;
+}
+
 function emptyView(windowDays: ArchitectureWindowDays, checking: CheckingProgress, settings: Settings): ArchitectureView {
   return boundViewSize({
     ...settings, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: false, truncated: false,
@@ -580,8 +591,16 @@ export class ArchitectureService {
     return this.get(windowDays);
   }
 
+  /** A review the owner starts: the Lead chat watches it. Automatic reviews call `startAnalysis` and stay quiet. */
   async analyze(requestedWindow?: ArchitectureWindowDays, depth: ReviewDepth = 'fast'): Promise<ArchitectureView> {
-    return this.startAnalysis(requestedWindow, depth);
+    const windowDays = normalizeWindowDays(requestedWindow);
+    const work = this.startAnalysis(windowDays, depth);
+    const analysis = this.analyses.get(windowDays);
+    // A refused Deep audit leaves the running Fast review as it was.
+    const refused = depth === 'deep' && analysis?.run.depth === 'fast';
+    const sessionId = liveLeadSession(this.options.conn);
+    if (analysis && !refused && sessionId !== undefined && !analysis.run.watchers.has(sessionId)) this.watch(analysis, sessionId);
+    return work;
   }
 
   /**
@@ -749,7 +768,7 @@ export class ArchitectureService {
     const row = latestSnapshotRow(this.options.conn, windowDays);
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
     if (!stored || stored.review?.reviewCommitId || (stored.review?.roles?.length ?? 0) > 0) return;
-    void this.analyze(windowDays).catch((error: unknown) => {
+    void this.startAnalysis(windowDays, 'fast').catch((error: unknown) => {
       if (!this.closed) console.warn('relay-engine: initial architecture blueprint failed', error);
     });
   }
