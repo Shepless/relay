@@ -3,7 +3,7 @@
 // runs bounded git history via `git-history.ts`, correlates project.db repair runs, finds circular imports via Tarjan SCC,
 // and checks Living Docs (`records/docs/*.md`) for freshness. Only loops and stale docs are findings; everything else is
 // supporting detail and review nominations (`candidates.ts`). All user-facing labels stay in plain human English.
-import type { RpcOutput } from '@relay-v3/contract';
+import { ARCHITECTURE_SEVERITY_LABELS, architectureKindLabel, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { basename, extname, join, relative } from 'node:path';
@@ -309,7 +309,7 @@ function buildParts(
     const fileCount = folders.reduce((sum, f) => (f.partId === part.id ? sum + f.fileCount : sum), 0);
     if (fileCount === 0) return [];
     const watchCount = owned.filter((f) => f.tone === 'watch').length;
-    const statusLabel = watchCount > 0 ? `${watchCount} worth a look` : 'Clean';
+    const statusLabel = watchCount > 0 ? `${ARCHITECTURE_SEVERITY_LABELS.watch}: ${watchCount}` : 'Clean';
     const topFiles = [...owned].sort((a, b) => toneRank(b.tone) - toneRank(a.tone) || b.lines - a.lines || a.path.localeCompare(b.path)).slice(0, 6);
     return [{
       id: part.id, name: part.name, path: part.path, fileCount,
@@ -324,7 +324,7 @@ function buildParts(
 const cycleFindingOf = (c: readonly string[], map: ReadonlyMap<string, ArchitectureFileMetric>): ArchitectureFinding => {
   const first = c[0] ?? '';
   return {
-    key: `cycle:${c.join(',')}`, kind: 'circular_imports', label: 'Circular imports', severity: 'watch',
+    key: `cycle:${c.join(',')}`, kind: 'circular_imports', label: architectureKindLabel('circular_imports'), severity: 'watch',
     subject: `${basename(first)} + ${c.length - 1} more`, path: first, partId: map.get(first)?.partId ?? null,
     why: `These ${c.length} files import each other in a loop, making changes harder to isolate.`, stats: `${c.length} files in loop`,
     linkedFiles: [...c], actionLabel: 'Fix with Lead',
@@ -332,7 +332,7 @@ const cycleFindingOf = (c: readonly string[], map: ReadonlyMap<string, Architect
 };
 
 const docFindingOf = (d: ArchitectureOutdatedDoc): ArchitectureFinding => ({
-  key: `doc:${d.path}`, kind: 'outdated_doc', label: 'Outdated doc', severity: 'info',
+  key: `doc:${d.path}`, kind: 'outdated_doc', label: architectureKindLabel('outdated_doc'), severity: 'info',
   subject: d.path, path: d.path, partId: null, why: d.reason, stats: d.detail, linkedFiles: [], actionLabel: 'Update with Lead',
 });
 

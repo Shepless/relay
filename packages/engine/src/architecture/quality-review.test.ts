@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { OWNER_VOICE_RULE } from '@relay-v3/contract';
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { buildRepoInventory, computePatternSummary, resolveBlueprintView } from './blueprint';
+import { buildRepoInventory, computePatternSummary, PLAIN_ENGLISH_FIELDS, resolveBlueprintView } from './blueprint';
 import { joinSavedResults, mergeDeepReplies, owedKeys, planDeepPasses, unjudgedResults, withPartResults } from './deep-review';
 import { mergeScopedQuality, scopeReview } from './freshness';
 import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, QUALITY_BUDGETS, trimToVerified } from './quality-review';
@@ -50,7 +51,7 @@ test('only quoted, complete findings of a known kind survive, and every distinct
     claim({ quote: '}' }),
   ]);
   expect(found.map((f) => [f.label, f.severity, f.quoteLine])).toEqual([
-    ['Fragile', 'trouble', 3], ['Fragile', 'watch', 2], ['More complicated than needed', 'watch', 1],
+    ['Bug risk', 'trouble', 3], ['Bug risk', 'watch', 2], ['Too complex', 'watch', 1],
   ]);
   expect(new Set(found.map((f) => f.key)).size).toBe(3);
 });
@@ -473,4 +474,15 @@ test('the structure pass asks only for structure, and reads only that list', asy
   // Its findings lead the merge, so the part passes cannot take the structure slots from it.
   const part = { findings: [{ ...reply.findings[0]!, symbol: 'part' }], approaches: [] };
   expect(mergeDeepReplies([part, reply]).findings.map((finding) => finding.symbol)).toEqual(['start', 'part']);
+});
+
+test.each(['default', 'structure_only'] as const)('the %s prompt carries the shared plain-English rule', (mode) => {
+  const prompt = buildQualityReviewPrompt({ inventory: inventory(), candidates: [], changedPaths: [], focus: { mode, label: 'Web', files: [] } });
+  expect(prompt).toContain(`${OWNER_VOICE_RULE}\n${PLAIN_ENGLISH_FIELDS}`);
+});
+
+test('pattern and module names keep their symbols', () => {
+  const approach = { id: 'a', title: 'A', files: [FILE], status: 'good', patternKind: '**Repository**', usedBy: ['C#', '__init__.py'] };
+  const reply = parseQualityReviewResponse(JSON.stringify({ findings: [], approaches: [approach] }), inventory());
+  expect(reply?.approaches[0]).toMatchObject({ patternKind: 'Repository', usedBy: ['C#', '__init__.py'] });
 });

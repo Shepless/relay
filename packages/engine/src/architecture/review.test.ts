@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { parseBlueprintResponse, type RepoInventory } from './blueprint';
 import { parseQualityReviewResponse } from './quality-review';
-import { extractJsonObject, parseReviewResponse } from './review';
+import { extractJsonObject, parseReviewResponse, sanitizePlainEnglish } from './review';
 
 const inventory: RepoInventory = { files: new Set(), dirs: new Set(), manifests: [], entrypoints: [], docs: [], patternFiles: [] };
 const reply = { findings: [{ why: 'a } brace and a \\" quote' }], approaches: [] };
@@ -33,4 +33,12 @@ test('each parser picks its own reply over inner objects and unrelated blocks', 
   expect(parseReviewResponse(quoted, new Set(), new Set())).toMatchObject({ systemSummary: 'Shows pages.' });
   // A cut-off reply holds only inner objects, none of which is the reply.
   expect(parseQualityReviewResponse('{"findings":[{"why":"a"}],"approaches":[', inventory)).toBeNull();
+});
+
+test.each([
+  'Set RELAY_INSTALL_DIR in src/user_profile.ts',
+  '__init__.py loads the C# bridge',
+  'Edit src/coupling/AST.ts, not cohesion_score or monolithic.config.js',
+])('sanitizing keeps identifiers, even ones that look like jargon: %s', (text) => {
+  expect(sanitizePlainEnglish(text, 220, 2)).toBe(text);
 });

@@ -2,8 +2,10 @@
 // file is stored unless its quote is found in that file, and finding IDs are computed here, not taken from the reply.
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
-import { findingAreaOf, type ArchitectureFindingArea } from '@relay-v3/contract';
-import { normalizeRepoPath, type RepoInventory } from './blueprint';
+import {
+  architectureKindLabel, cleanPlainText, findingAreaOf, OWNER_VOICE_RULE, type ArchitectureFindingArea,
+} from '@relay-v3/contract';
+import { normalizeRepoPath, PLAIN_ENGLISH_FIELDS, type RepoInventory } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
 import {
   extractJsonObject, normalizePatternStatus, sanitizePlainEnglish,
@@ -27,15 +29,16 @@ export function splitAccepted<F extends { readonly key: string }>(
 type QualityKind = 'built_twice' | 'over_complicated' | 'poor_approach' | 'competing_approaches' | 'wrong_place' | 'fragile'
   | 'mixed_responsibilities' | 'boundary_leak';
 
-const CATEGORIES: Readonly<Record<QualityKind, { readonly label: string; readonly meaning: string }>> = {
-  built_twice: { label: 'Built twice', meaning: 'one job or rule has two implementations' },
-  over_complicated: { label: 'More complicated than needed', meaning: 'layers, options or state the job does not need' },
-  poor_approach: { label: 'Poor approach', meaning: 'used consistently, but a bad fit' },
-  competing_approaches: { label: 'Competing approaches', meaning: 'two ways of doing one job' },
-  wrong_place: { label: 'In the wrong place', meaning: "a part does another part's job or bypasses it" },
-  fragile: { label: 'Fragile', meaning: 'hidden failures, or timing, state or clean-up that can go wrong' },
-  mixed_responsibilities: { label: 'Mixed responsibilities', meaning: 'one file holds unrelated jobs that change for different reasons' },
-  boundary_leak: { label: 'Boundary leak', meaning: "a part's private detail is relied on from outside it" },
+/** What each kind means to the reviewer; the words the owner sees come from the contract. */
+const CATEGORIES: Readonly<Record<QualityKind, string>> = {
+  built_twice: 'one job or rule has two implementations',
+  over_complicated: 'layers, options or state the job does not need',
+  poor_approach: 'used consistently, but a bad fit',
+  competing_approaches: 'two ways of doing one job',
+  wrong_place: "a part does another part's job or bypasses it",
+  fragile: 'hidden failures, or timing, state or clean-up that can go wrong',
+  mixed_responsibilities: 'one file holds unrelated jobs that change for different reasons',
+  boundary_leak: "a part's private detail is relied on from outside it",
 };
 /** Kinds that only mean something with every place shown, so the older single list cannot claim them. */
 const PROOF_ONLY_KINDS: ReadonlySet<QualityKind> = new Set(['mixed_responsibilities', 'boundary_leak']);
@@ -250,7 +253,7 @@ function buildStructurePrompt(input: PromptInput): string {
     ...earlierLines(priorFindings, acceptedFindings),
     '',
     'Look explicitly for these, and use no other kind:',
-    ...Object.entries(CATEGORIES).filter(([kind]) => kind !== 'fragile').map(([kind, c]) => `- ${kind}: ${c.meaning}`),
+    ...Object.entries(CATEGORIES).filter(([kind]) => kind !== 'fragile').map(([kind, meaning]) => `- ${kind}: ${meaning}`),
     '',
     'Report design problems only, in one list. Do not report bugs.',
     ...STRUCTURE_RULES,
@@ -258,7 +261,9 @@ function buildStructurePrompt(input: PromptInput): string {
     `Report 0-${slots} findings, with no minimum: an empty list is a good answer when nothing qualifies.`,
     ...QUOTE_RULES,
     '',
-    'Write every sentence in plain English for a product owner. Return ONLY one JSON object (no prose, no Markdown):',
+    OWNER_VOICE_RULE,
+    PLAIN_ENGLISH_FIELDS,
+    'Return ONLY one JSON object (no prose, no Markdown):',
     `{"structure":[${STRUCTURE_EXAMPLE}]}`,
   ].join('\n');
 }
@@ -283,7 +288,7 @@ export function buildQualityReviewPrompt(input: PromptInput): string {
     ...(priorApproaches.length > 0 ? ['', 'Earlier approaches (reuse an id where the approach is unchanged):', ...priorApproaches] : []),
     '',
     'Look explicitly for these, and use no other kind:',
-    ...Object.entries(CATEGORIES).map(([kind, c]) => `- ${kind}: ${c.meaning}`),
+    ...Object.entries(CATEGORIES).map(([kind, meaning]) => `- ${kind}: ${meaning}`),
     '',
     ...bugAndStructureLines(),
     '',
@@ -307,7 +312,9 @@ export function buildQualityReviewPrompt(input: PromptInput): string {
     '- mixed: a sound idea that some places do differently (list them in driftingFiles)',
     'interfaceFiles: the files that define the contract or entry point. implementations: the files that implement or plug into that contract. usedBy: up to 8 short names of the modules that rely on it. driftNote: 1 sentence on what the drifting places do instead (leave empty when good).',
     '',
-    'Write every sentence in plain English for a product owner; pattern names stay exact. Return ONLY one JSON object (no prose, no Markdown):',
+    OWNER_VOICE_RULE,
+    PLAIN_ENGLISH_FIELDS,
+    'Return ONLY one JSON object (no prose, no Markdown):',
     '{"bugs":[{"kind":"fragile","severity":"trouble|watch","path":"path","symbol":"name","quote":"exact code","quoteLine":1,"why":"what is wrong, 1 sentence","costToOwner":"1 sentence","simplerAlternative":"1 sentence","linkedFiles":["path"]}],"structure":[' + STRUCTURE_EXAMPLE + '],"approaches":[{"id":"short-id","category":"Repository","patternKind":"Repository","title":"Short title","rule":"1 plain sentence","files":["path"],"status":"good|rethink|mixed","driftingFiles":["path"],"interfaceFiles":["path"],"implementations":["path"],"usedBy":["name"],"driftNote":"1 sentence"}]}',
   ].join('\n');
 }
@@ -411,9 +418,9 @@ function claimsOf(json: ReplyJson, inventory: RepoInventory): ClaimedFinding[] {
 const slug = (raw: unknown): string =>
   typeof raw === 'string' ? raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) : '';
 
-/** A code or pattern name kept exactly as written: underscores are part of it, so only Markdown marks are removed. */
+/** A code or pattern name kept exactly as written, such as `relay_engine` or C#: only Markdown around it is removed. */
 const nameOf = (raw: unknown, maxChars: number): string =>
-  (typeof raw === 'string' ? raw.replace(/[`*#]+/g, '').replace(/\s+/g, ' ').trim().slice(0, maxChars).trim() : '');
+  (typeof raw === 'string' ? cleanPlainText(raw).slice(0, maxChars).trim() : '');
 
 /** Short module names shown as chips. */
 function namesOf(raw: unknown): string[] {
@@ -612,7 +619,7 @@ export async function finishQualityReview(
     return {
       key, kind, severity, path, symbol, quote, quoteLine, why, costToOwner, simplerAlternative, linkedFiles,
       ...(area ? { area } : {}), ...(support ? { support } : {}), ...(refactor ? { refactor } : {}),
-      label: CATEGORIES[kind].label, subject: symbol || basename(path), status: 'open' as const,
+      label: architectureKindLabel(kind), subject: symbol || basename(path), status: 'open' as const,
     };
   });
   return { semanticFindings, patterns: reply.approaches };

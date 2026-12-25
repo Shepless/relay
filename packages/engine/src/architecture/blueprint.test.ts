@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { RpcOutput } from '@relay-v3/contract';
+import { OWNER_VOICE_RULE, type RpcOutput } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import {
   buildBlueprintPrompt, buildCheckingSteps, buildFallbackBlueprint, buildRepoInventory, countOpenAreas,
@@ -58,7 +58,7 @@ test('buildFallbackBlueprint synthesizes ordered tiers, roles, and verified boun
   // Health counts the findings on the part, whatever the scan's own part totals say.
   const finding = { kind: 'fragile', label: 'Fragile', severity: 'trouble', subject: 'main.ts', path: 'packages/server/src/main.ts', partId: 'server', why: '', stats: '', linkedFiles: [], actionLabel: 'Fix with Lead', keptAsIs: false, keptNote: null, source: 'architect' } as const;
   const view = resolveBlueprintView({ parts: SAMPLE_PARTS, links: SAMPLE_LINKS }, null, [{ ...finding, key: 'a', linkedFiles: [] }]);
-  expect(view.roles.find((r) => r.id === 'server')).toMatchObject({ troubleCount: 1, watchCount: 0, tone: 'trouble', statusLabel: '1 trouble spot' });
+  expect(view.roles.find((r) => r.id === 'server')).toMatchObject({ troubleCount: 1, watchCount: 0, tone: 'trouble', statusLabel: 'High priority: 1' });
   expect(view.roles.find((r) => r.id === 'web')).toMatchObject({ watchCount: 0, tone: 'calm', statusLabel: 'Clean' });
   expect(view.patternSummary).toEqual({ goodCount: 0, rethinkCount: 0, mixedCount: 0, totalCount: 0 });
 });
@@ -150,6 +150,7 @@ test('buildBlueprintPrompt is domain-neutral, only draws the map, and includes c
       roles: [{ id: 'ui-role', tierId: 'ui', kind: 'internal', optional: false, name: 'UI', summary: 'Views', paths: ['packages/web'], owns: [], staysOutOf: [], flowSteps: [], patternIds: [], partId: 'web' }],
     },
   });
+  expect(prompt).toContain(OWNER_VOICE_RULE);
   expect(prompt).toContain('strict read-only mode');
   expect(prompt).toContain('atomically replaces prior lists');
   expect(prompt).toContain('role id="ui-role" name="UI"');

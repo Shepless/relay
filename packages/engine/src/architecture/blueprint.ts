@@ -2,7 +2,7 @@
 // grounded read-only ACP prompt construction, strict JSON parsing with jargon stripping and repo-path verification,
 // atomic full-replacement blueprint merges with flow verification against scanned links, and finding ranking.
 // This pass only draws the map; code quality and approaches are judged by `quality-review.ts`.
-import { findingAreaOf, type RpcOutput } from '@relay-v3/contract';
+import { ARCHITECTURE_SEVERITY_LABELS, findingAreaOf, OWNER_VOICE_RULE, type RpcOutput } from '@relay-v3/contract';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
@@ -154,8 +154,8 @@ const classifyTier = (part: PartInput): ArchitectureTier => {
 const isSharedPart = (part: PartInput): boolean =>
   /(?:^|[\s\-_/])(contract|shared|common|types)(?:$|[\s\-_/])/i.test(`${part.id} ${part.path}`);
 const statusLabelFor = (trouble: number, watch: number, optional: boolean, kind: ArchitectureRole['kind']): string =>
-  trouble > 0 ? `${trouble} ${trouble === 1 ? 'trouble spot' : 'trouble spots'}`
-    : watch > 0 ? `${watch} worth a look`
+  trouble > 0 ? `${ARCHITECTURE_SEVERITY_LABELS.trouble}: ${trouble}`
+    : watch > 0 ? `${ARCHITECTURE_SEVERITY_LABELS.watch}: ${watch}`
       : kind === 'external' ? 'External tools' : optional ? 'Optional' : 'Clean';
 
 type SubModule = NonNullable<ArchitectureRole['subModules']>[number];
@@ -214,6 +214,10 @@ function priorBlueprintLines(prior: ArchitectureReviewData | null | undefined): 
   return all.length > 0 ? ['', 'Current blueprint (keep stable IDs for unchanged items; omit removed ones):', ...all] : [];
 }
 
+/** Where the voice rule applies in an Architecture reply, shared by the map and quality prompts. */
+export const PLAIN_ENGLISH_FIELDS = 'In every headline, summary, title, rule, reason, cost and suggested fix, lead with what goes wrong for the person using the product and how to fix it, '
+  + 'in everyday words with no raw variable names or file paths. Keep quotes, paths, symbols and engineering pattern names exact, in their own fields.';
+
 /** Builds a domain-neutral prompt instructing the read-only Architect ACP session to inspect real code before emitting JSON. */
 export function buildBlueprintPrompt(input: {
   readonly inventory: RepoInventory; readonly repoParts: readonly PartInput[];
@@ -236,7 +240,8 @@ export function buildBlueprintPrompt(input: {
     '',
     'Step 2 — Return ONLY one valid JSON object (no prose outside JSON, no Markdown formatting, no CS jargon like AST, cyclomatic, SCC, Tarjan, coupling, cohesion, fan-in, fan-out, monolithic, or heuristic).',
     '- Cite ONLY real repository paths that you inspected or that appear below.',
-    '- Keep every summary and rule in crisp plain English for a product owner.',
+    OWNER_VOICE_RULE,
+    PLAIN_ENGLISH_FIELDS,
     `- subModules: up to ${MAX_SUB_MODULES} real folders or files inside the role, each with a short name and what it does.`,
     '- Flow kind: "import" when one side imports the other\'s code; "runtime" for HTTP, sockets, processes, queues, files, databases or outside services.',
     `- Return a non-empty systemSummary and at least 1 valid role. Return the COMPLETE current set of tiers, roles, and flows — your reply atomically replaces prior lists so renamed or obsolete items are removed.`,

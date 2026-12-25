@@ -1,6 +1,6 @@
 // Pure helpers for incremental plain-English architecture review: JSON parsing, jargon/markdown sanitization,
 // and the byte-bounded view projection.
-import type { RpcOutput } from '@relay-v3/contract';
+import { cleanPlainText, type RpcOutput } from '@relay-v3/contract';
 import type { ArchitectureFolderCount, ArchitectureScanSnapshot } from './scanner';
 
 type ArchitectureTone = 'calm' | 'watch' | 'trouble';
@@ -107,35 +107,34 @@ const MAX_PART_SUMMARY_CHARS = 120;
 const MAX_PART_OVERVIEW_CHARS = 360;
 const MAX_FINDING_WHY_CHARS = 220;
 
+/** A jargon word standing alone in prose: never part of a path, file name, identifier or call. */
+const jargon = (words: string, flags = 'gi'): RegExp => new RegExp(`(?<![\\w$#./\\\\-])(?:${words})(?![\\w$#/\\\\(-]|\\.\\w)`, flags);
+
 const JARGON_REPLACEMENTS: readonly (readonly [RegExp, string])[] = [
-  [/\bcyclomatic complexity\b/gi, 'branching logic'],
-  [/\bstrongly connected components?\b/gi, 'import loops'],
-  [/\b(?:SCC|Tarjan)\b/g, 'import loop'],
-  [/\bAST\b/g, 'code structure'],
-  [/\bhigh coupling\b/gi, 'tight links'],
-  [/\btightly coupled\b/gi, 'closely linked'],
-  [/\blow cohesion\b/gi, 'mixed jobs'],
-  [/\bcoupling\b/gi, 'links'],
-  [/\bcohesion\b/gi, 'focus'],
-  [/\bmonolithic\b/gi, 'oversized'],
-  [/\bfan-in\b/gi, 'callers'],
-  [/\bfan-out\b/gi, 'dependencies'],
-  [/\bheuristics?\b/gi, 'checks'],
+  [jargon('cyclomatic complexity'), 'branching logic'],
+  [jargon('strongly connected components?'), 'import loops'],
+  [jargon('SCC|Tarjan', 'g'), 'import loop'],
+  [jargon('AST', 'g'), 'code structure'],
+  [jargon('high coupling'), 'tight links'],
+  [jargon('tightly coupled'), 'closely linked'],
+  [jargon('low cohesion'), 'mixed jobs'],
+  [jargon('coupling'), 'links'],
+  [jargon('cohesion'), 'focus'],
+  [jargon('monolithic'), 'oversized'],
+  [jargon('fan-in'), 'callers'],
+  [jargon('fan-out'), 'dependencies'],
+  [jargon('heuristics?'), 'checks'],
 ];
 
 const toneRank = (tone: ArchitectureTone): number => (tone === 'trouble' ? 2 : tone === 'watch' ? 1 : 0);
 
-/** Strips Markdown syntax, replaces architecture jargon with plain English, collapses whitespace, and caps length. */
+/** Plain text with architecture jargon reworded and length capped; code, quotes, paths and identifiers stay as written. */
 export function sanitizePlainEnglish(raw: unknown, maxChars: number, maxSentences?: number): string {
   if (typeof raw !== 'string') return '';
-  let text = raw
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/[*_`#]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  for (const [pattern, replacement] of JARGON_REPLACEMENTS) text = text.replace(pattern, replacement);
-  text = text.replace(/\s+/g, ' ').trim();
-  if (maxSentences !== undefined && maxSentences > 0) text = capSentences(text, maxSentences);
+  const text = cleanPlainText(raw, (prose) => {
+    const reworded = JARGON_REPLACEMENTS.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), prose);
+    return maxSentences !== undefined && maxSentences > 0 ? capSentences(reworded, maxSentences) : reworded;
+  });
   if (text.length <= maxChars) return text;
   const sliced = text.slice(0, maxChars - 1).replace(/\s+\S*$/, '').trim();
   return `${sliced || text.slice(0, maxChars - 1)}…`;

@@ -619,7 +619,7 @@ test('history counts fused findings after review and rescan, using each windowâ€
   expect(await service.get(30, 'structure')).toMatchObject({ findings: [], bugCount: 1, structureCount: 0, healthPct });
   // The open AI finding shows on its part and in the totals, until it is kept as-is.
   const web = (view: typeof reviewed) => view.parts.find((part) => part.id === 'packages/web');
-  expect(web(reviewed)).toMatchObject({ troubleCount: 0, watchCount: 1, tone: 'watch', statusLabel: '1 worth a look' });
+  expect(web(reviewed)).toMatchObject({ troubleCount: 0, watchCount: 1, tone: 'watch', statusLabel: 'Minor: 1' });
   expect(reviewed).toMatchObject({ troubleCount: 0, watchCount: 1 });
   expect(reviewed.healthPct).toBeLessThan(100);
   expect(reviewed.healthPct + reviewed.watchPct + reviewed.troublePct).toBe(100);

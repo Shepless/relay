@@ -181,7 +181,7 @@ test('detects circular imports via Tarjan SCC and surfaces plain-English finding
   expect(snap.cycles).toEqual([['src/a.ts', 'src/b.ts', 'src/c.ts']]);
   expect(snap.files.find((f) => f.path === 'src/a.ts')?.tone).toBe('watch');
   expect(snap.files.find((f) => f.path === 'src/clean.ts')?.tone).toBe('calm');
-  expect(snap.findings.some((f) => f.kind === 'circular_imports' && f.label === 'Circular imports')).toBe(true);
+  expect(snap.findings.some((f) => f.kind === 'circular_imports' && f.label === 'Files depend on each other')).toBe(true);
   expectNoJargon(snap);
 });
 
@@ -392,7 +392,7 @@ test('flags outdated Living Docs for nested prefixes and polyglot extensions whi
   expect(byPath.get('docs/cpp.md')?.reason).toBe('References 1 file no longer in the code.');
   expect(byPath.get('docs/stale.md')?.reason).toBe('Describes 1 file updated more recently than this doc.');
   expect(byPath.has('docs/fresh.md')).toBe(false);
-  expect(snap.findings.filter((f) => f.kind === 'outdated_doc' && f.label === 'Outdated doc')).toHaveLength(3);
+  expect(snap.findings.filter((f) => f.kind === 'outdated_doc' && f.label === 'Outdated guide')).toHaveLength(3);
   expectNoJargon(snap);
 });
 
