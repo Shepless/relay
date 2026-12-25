@@ -11,7 +11,7 @@ import {
 } from './review';
 import type { SuppressionEntry } from './store';
 import {
-  MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, occurrencesOf, readQuotableLines, trimmedLines, verifyStructureEvidence,
+  MAX_QUOTE_CHARS, MIN_QUOTE_CHARS, occurrencesOf, readQuotableLines, structureKey, trimmedLines, verifyStructureEvidence,
 } from './structure-evidence';
 
 export type Suppressions = ReadonlyMap<string, SuppressionEntry>;
@@ -491,12 +491,12 @@ type Contents = Map<string, string[] | null>;
 /** Null unless every quote a claim rests on is in its file; `quoteLine` is corrected to where the quote really starts. */
 async function verifyClaim(repoDir: string, claim: ClaimedFinding, contents: Contents): Promise<VerifiedClaim | null> {
   let found = claim;
-  let structureKey: string | undefined;
+  let provenKey: string | undefined;
   if (claim.support) {
     const files = new Set([claim.path, ...claim.support.map((site) => site.path)]);
     const proof = await verifyStructureEvidence(repoDir, { ...claim, support: claim.support }, { files });
     if (!proof) return null;
-    structureKey = proof.key;
+    provenKey = proof.key;
     found = { ...claim, quote: proof.quote, quoteLine: proof.quoteLine, support: proof.support };
   }
   const quote = trimmedLines(found.quote.trim());
@@ -507,7 +507,7 @@ async function verifyClaim(repoDir: string, claim: ClaimedFinding, contents: Con
   if (!content || starts.length === 0) return null;
   const start = starts.reduce((best, at) => (Math.abs(at - found.quoteLine) < Math.abs(best - found.quoteLine) ? at : best));
   return {
-    ...found, content, quote: found.quote.replace(/^\s*\n|\s+$/g, ''), ...(structureKey ? { structureKey } : {}),
+    ...found, content, quote: found.quote.replace(/^\s*\n|\s+$/g, ''), ...(provenKey ? { structureKey: provenKey } : {}),
     quoteLine: start, endLine: start + quote.length - 1, occurrence: starts.indexOf(start) + 1,
   };
 }
@@ -585,15 +585,17 @@ function quotesSameCode(claim: VerifiedClaim, earlierQuote: string): boolean {
 
 /**
  * An earlier finding about the same code keeps its ID, even when this review quoted more or less of it. A claim proven
- * in every place has an ID of its own, so it takes an earlier one only where the owner's "Keep as-is" hangs on it.
+ * in every place has an ID of its own, so it takes an earlier one only where the owner's "Keep as-is" hangs on it. An
+ * earlier finding stored with all its places is matched by those alone: sharing one place does not make two the same.
  */
 function priorKey(
   claim: VerifiedClaim, prior: readonly ArchitectureSemanticFinding[], taken: ReadonlySet<string>, suppressions: Suppressions,
 ): string | null {
-  // Otherwise, a finding stored with every place proven is matched by those places alone.
-  const eligible = claim.structureKey === undefined ? prior.filter((p) => p.support === undefined) : splitAccepted(prior, suppressions).accepted;
-  const match = eligible.find((p) => p.kind === claim.kind && p.path === claim.path && (p.symbol ?? '') === claim.symbol
-    && p.quote !== undefined && !taken.has(p.key) && quotesSameCode(claim, p.quote));
+  const eligible = claim.structureKey === undefined ? prior : splitAccepted(prior, suppressions).accepted;
+  const isSame = (p: ArchitectureSemanticFinding): boolean => (p.support
+    ? structureKey(p.kind, [p, ...p.support]) === claim.structureKey
+    : p.kind === claim.kind && p.path === claim.path && (p.symbol ?? '') === claim.symbol && p.quote !== undefined && quotesSameCode(claim, p.quote));
+  const match = eligible.find((p) => !taken.has(p.key) && isSame(p));
   return match?.key ?? null;
 }
 

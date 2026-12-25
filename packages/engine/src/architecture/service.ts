@@ -19,7 +19,7 @@ import {
   countOpenAreas, foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import {
-  joinSavedResults, mergeDeepReplies, planDeepPasses, resumablePasses, unjudgedResults, withPartResults, type QualityPass,
+  joinSavedResults, mergeDeepReplies, owedKeys, planDeepPasses, resumablePasses, unjudgedResults, withPartResults, type QualityPass,
 } from './deep-review';
 import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
@@ -275,8 +275,10 @@ function planPasses(
   return depth === 'deep' ? planDeepPasses(stored, pass.candidates, pass.priorReview, pass.changedPaths, suppressions) : [pass];
 }
 
-const checkpointOf = (commitSha: string | null, answered: readonly QualityPass[], startedAt: number): ArchitectureReviewData['completedPasses'] =>
-  (commitSha ? { commitSha, labels: answered.flatMap(({ focus }) => (focus ? [focus.label] : [])), startedAt } : undefined);
+const checkpointOf = (
+  commitSha: string | null, answered: readonly QualityPass[], startedAt: number, owed: readonly string[],
+): ArchitectureReviewData['completedPasses'] =>
+  (commitSha ? { commitSha, labels: answered.flatMap(({ focus }) => (focus ? [focus.label] : [])), startedAt, owed } : undefined);
 
 /** What a run read, on top of the earlier run it resumes: a file both opened counts once. */
 function readCoverage({ stored, priorReview, reads, cwd }: AnalyzePassParams, resumed: boolean, at: number) {
@@ -857,14 +859,16 @@ export class ArchitectureService {
     const open = priorReview && {
       ...priorReview, semanticFindings: splitAccepted(priorReview.semanticFindings ?? [], params.suppressions).active,
     };
-    const merged = depth === 'deep'
-      ? joinSavedResults(open, done, unjudgedResults(stored, open, ran, failed), quality) : { kept: scope, quality };
+    const unjudged = unjudgedResults(stored, open, ran, failed);
+    const merged = depth === 'deep' ? joinSavedResults(open, done, unjudged, quality) : { kept: scope, quality };
     const { startedAt, ...coverage } = readCoverage(params, done.length > 0, this.now());
     const answered = [...done, ...ran.filter((pass) => !failed.includes(pass))];
     const judged = merged.kept ? mergeScopedQuality(merged.kept, merged.quality) : merged.quality;
     return {
       quality: await this.withAccepted(params, judged), model, incomplete,
-      completedPasses: incomplete === null ? undefined : checkpointOf(stored.commitSha, answered, startedAt),
+      completedPasses: incomplete === null ? undefined : checkpointOf(
+        stored.commitSha, answered, startedAt, owedKeys(open, done, unjudged, quality.semanticFindings),
+      ),
       coverage,
     };
   }

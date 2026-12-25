@@ -83,7 +83,11 @@ export interface ArchitectureReviewData {
   readonly qualityPending?: boolean;
   /** The Deep audit passes already answered for a commit, so a retry of a partly failed audit runs only the others.
    *  Files read since `startedAt` were read by this audit; absent on older reviews. */
-  readonly completedPasses?: { readonly commitSha: string; readonly labels: readonly string[]; readonly startedAt?: number } | undefined;
+  readonly completedPasses?: {
+    readonly commitSha: string; readonly labels: readonly string[]; readonly startedAt?: number;
+    /** Keys of the findings carried over without a verdict, which are not the answered passes' own results. */
+    readonly owed?: readonly string[];
+  } | undefined;
   /** How the quality review ran, and how many scanned files the AI opened; absent on older reviews. */
   readonly depth?: ReviewDepth;
   readonly filesRead?: number;

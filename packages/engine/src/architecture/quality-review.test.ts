@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { buildRepoInventory, computePatternSummary, resolveBlueprintView } from './blueprint';
-import { mergeDeepReplies, planDeepPasses, unjudgedResults, withPartResults } from './deep-review';
+import { joinSavedResults, mergeDeepReplies, owedKeys, planDeepPasses, unjudgedResults, withPartResults } from './deep-review';
 import { mergeScopedQuality, scopeReview } from './freshness';
 import { buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, QUALITY_BUDGETS, trimToVerified } from './quality-review';
 
@@ -389,6 +389,50 @@ test('a structure claim needs every site and a plan, is never "trouble", and no 
   )).semanticFindings[0]!.key;
   expect(await keyWith(false)).toBe(kept!.key);
   expect(await keyWith(true)).toBe(single!.key);
+});
+
+test('"Keep as-is" on a structure finding follows its own places, not another finding that shares one of them', async () => {
+  const [b, c] = ['src/b.ts', 'src/c.ts'].map((path) => ({ path, quote: 'const item0 = build(0);', quoteLine: 1 }));
+  for (const site of [b!, c!]) writeFileSync(join(repoDir, site.path), site.quote);
+  const files = buildRepoInventory(repoDir, [FILE, b!.path, c!.path].map((path) => ({ path }) as never), []);
+  const refactor = { preserve: 'Order.', firstStep: 'Extract.', check: 'Test.' };
+  const withB = claim({ kind: 'built_twice', support: [b], refactor });
+  const withC = { ...withB, support: [c] };
+  const { quote, quoteLine, symbol } = claim({});
+  const swapped = { ...withB, ...b, symbol: '', support: [{ path: FILE, quote, quoteLine, symbol }] };
+  const keys = async (structure: unknown[], prior: Parameters<typeof finishQualityReview>[2] = []) => {
+    const reply = parseQualityReviewResponse(JSON.stringify({ structure }), files, undefined, 'structure_only')!;
+    const kept = new Map(prior!.map(({ key }) => [key, { keptAsIs: true, note: null }]));
+    return (await finishQualityReview(repoDir, reply, prior, QUALITY_BUDGETS.structure, kept)).semanticFindings;
+  };
+  const accepted = await keys([withB]);
+  const [other] = await keys([withC]);
+  expect(other!.key).not.toBe(accepted[0]!.key);
+  expect((await keys([withC, swapped], accepted)).map(({ key }) => key)).toEqual([other!.key, accepted[0]!.key]);
+  // An ID from before structure IDs, already stored with its places, still holds for those places and no others.
+  const older = [{ ...accepted[0]!, key: 'quality:older' }];
+  expect((await keys([withC, swapped], older)).map(({ key }) => key)).toEqual([other!.key, 'quality:older']);
+});
+
+test('a resumed audit clears a carried-over finding its last pass drops, and keeps what finished passes reported', () => {
+  const stored = { parts: [{ id: 'p', name: 'P', path: 'p' }], files: [{ partId: 'p', path: 'p/a.ts', lines: 9 }] } as never;
+  const design = (key: string) => ({ ...storedFinding(0), key, path: 'p/a.ts', kind: 'built_twice' as const, area: 'structure' as const });
+  const [old, fresh] = [design('old'), design('fresh')];
+  const first = { ...reviewOf(0), semanticFindings: [old] };
+  const [part, structure] = planDeepPasses(stored, [], first, []);
+  const owed = owedKeys(first, [], unjudgedResults(stored, first, [part!, structure!], [structure!]), [fresh]);
+  expect(owed).toEqual(['old']);
+
+  const saved = { ...first, semanticFindings: [fresh, old], completedPasses: { commitSha: 'a', labels: [part!.focus!.label], owed } };
+  const [done, retried] = planDeepPasses(stored, [], saved, []);
+  const resume = (failed: NonNullable<typeof retried>[]) => {
+    const unjudged = unjudgedResults(stored, saved, [retried!], failed);
+    return {
+      kept: joinSavedResults(saved, [done!], unjudged, { patterns: [] }).kept.keptFindings, owed: owedKeys(saved, [done!], unjudged, []),
+    };
+  };
+  expect(resume([])).toEqual({ kept: [fresh], owed: [] });
+  expect(resume([retried!])).toEqual({ kept: [fresh, old], owed: ['old'] });
 });
 
 test('every audit ends on a structure pass fed by the structural clues and the largest product files', () => {

@@ -235,6 +235,17 @@ export function unjudgedResults(
   };
 }
 
+/** The keys of carried-over findings that still need a verdict. In a resumed audit only those owed before can be: the rest
+ *  are what its finished passes reported. */
+export function owedKeys(
+  review: ArchitectureReviewData | null, done: readonly QualityPass[], { keptFindings }: KeptResults,
+  reported: readonly ArchitectureSemanticFinding[],
+): string[] {
+  const before = done.length > 0 ? new Set(review?.completedPasses?.owed) : null;
+  const answered = new Set(reported.map(({ key }) => key));
+  return keptFindings.map(({ key }) => key).filter((key) => !answered.has(key) && (before?.has(key) ?? true));
+}
+
 const union = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])];
 
 /** The same approach seen in two parts is one: its files add up, and the less favourable verdict wins. */
@@ -248,13 +259,14 @@ function joinPatterns(first: ArchitecturePattern, next: ArchitecturePattern): Ar
 }
 
 /** What a finished part pass saved is that pass's answer, so a resumed audit keeps it even when the seams pass was asked about
- *  it too and did not repeat it. Approaches found again are joined as in a full run, and come first, so the ceiling never
+ *  it too and did not repeat it. A finding it only carried over is no answer, so a later pass may still clear it. Approaches found again are joined as in a full run, and come first, so the ceiling never
  *  cuts off a saved answer. */
 export function joinSavedResults<Q extends { readonly patterns: readonly ArchitecturePattern[] }>(
   review: ArchitectureReviewData | null, done: readonly QualityPass[], kept: KeptResults, quality: Q,
 ): { kept: KeptResults; quality: Q } {
   const doneFiles = new Set(done.flatMap(({ focus, seams }) => (seams ? [] : focus?.files ?? [])));
-  const savedFindings = (review?.semanticFindings ?? []).filter((finding) => doneFiles.has(finding.path));
+  const owed = new Set(review?.completedPasses?.owed);
+  const savedFindings = (review?.semanticFindings ?? []).filter((finding) => doneFiles.has(finding.path) && !owed.has(finding.key));
   const saved = (review?.patterns ?? []).filter((pattern) => drawsOn(pattern, doneFiles));
   const savedIds = new Set(saved.map((pattern) => pattern.id));
   const found = new Map(quality.patterns.map((pattern) => [pattern.id, pattern]));
