@@ -27,7 +27,7 @@ const claim = (path: string, why = 'Twice.') => ({
 });
 const claims = (path?: string, why?: string): ClaimsReply => ({ findings: path ? [claim(path, why)] : [], approaches: [] });
 const answers: readonly SlotAnswer[] = [
-  { route: architect, reply: { systemSummary: 'S', parts: {}, findings: {}, tiers: [], roles: [], flows: [], journeys: [] } },
+  { route: architect, reply: { systemSummary: 'S', parts: {}, findings: {}, tiers: [], roles: [], flows: [] } },
   { route: reader, reply: claims('a.ts') }, { route: reader, reply: claims('b.ts') },
   { route: architect, reply: claims() },
   { route: architect, reply: { keepFindings: [], keepApproaches: [], duplicates: [], reject: [] } },

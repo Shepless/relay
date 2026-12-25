@@ -87,9 +87,9 @@ const isCurrent = ({ review, scan, overrides }: PreflightInput): boolean =>
   !overrides.architectModel && !overrides.readerModel && review?.deepAudit?.state === 'complete'
   && review.deepAudit.commitSha === scan.commitSha && !isReviewVersionStale(review);
 
-/** The map is drawn when it is missing, out of date or was never checked for journeys. */
+/** The map is drawn when it is missing, or out of date. */
 const isDeepMapDue = (scan: Pick<ArchitectureScanSnapshot, 'parts' | 'links'>, review: ArchitectureReviewData | null): boolean =>
-  !review?.systemSummary || !review.roles?.length || review.journeys === undefined || review.mapSignature !== mapSignature(scan.parts, scan.links);
+  !review?.systemSummary || !review.roles?.length || review.mapSignature !== mapSignature(scan.parts, scan.links);
 
 /** The header of a new audit of this scan. */
 function newHeader(

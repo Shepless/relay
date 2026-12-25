@@ -145,8 +145,8 @@ const approachOf = (approach: Approach): Approach => {
 /** Only the named fields of a reply: never source or anything a verifier cached on it. */
 function sanitized(kind: PassKind, reply: SlotReply): SlotReply {
   if (kind === 'map') {
-    const { systemSummary, parts, findings, tiers, roles, flows, journeys } = reply as ParsedBlueprintResponse;
-    return { systemSummary, parts, findings, tiers, roles, flows, journeys };
+    const { systemSummary, parts, findings, tiers, roles, flows } = reply as ParsedBlueprintResponse;
+    return { systemSummary, parts, findings, tiers, roles, flows };
   }
   if (kind === 'synthesis') {
     const { keepFindings, keepApproaches, duplicates, reject } = reply as SelectionReply;
@@ -161,7 +161,7 @@ function sanitized(kind: PassKind, reply: SlotReply): SlotReply {
 }
 
 const LISTS: Readonly<Record<PassKind, readonly string[]>> = {
-  map: ['tiers', 'roles', 'flows', 'journeys'],
+  map: ['tiers', 'roles', 'flows'],
   reader: ['findings', 'approaches'], seams: ['findings', 'approaches'], structure: ['findings', 'approaches'],
   synthesis: ['keepFindings', 'keepApproaches', 'duplicates', 'reject'],
 };

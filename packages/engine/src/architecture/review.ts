@@ -95,7 +95,6 @@ export interface ArchitectureReviewData {
   readonly tiers?: readonly ArchitectureTier[];
   readonly roles?: readonly StoredBlueprintRole[];
   readonly flows?: readonly ArchitectureFlow[];
-  readonly journeys?: RpcOutput<'architecture.get'>['journeys'];
   readonly patterns?: readonly ArchitecturePattern[];
   readonly semanticFindings?: readonly ArchitectureSemanticFinding[];
 }
@@ -440,16 +439,6 @@ function boundLinkedFiles(linkedFiles: readonly string[], changed: ReadonlySet<s
   return [...linkedFiles].sort((a, b) => Number(changed.has(b)) - Number(changed.has(a))).slice(0, 10);
 }
 
-/** Journeys whose every step still has its roles and flow; a broken one is dropped whole, never spliced. */
-function intactJourneys(
-  journeys: NonNullable<ArchView['journeys']>, roleIds: ReadonlySet<string>, flows: readonly ArchitectureFlow[],
-): NonNullable<ArchView['journeys']> {
-  const flowIds = new Set(flows.map((flow) => flow.id));
-  return journeys.filter((journey) => journey.steps.every((step) => roleIds.has(step.roleId)
-    && (step.toRoleId === undefined || roleIds.has(step.toRoleId))
-    && (step.flowId === undefined || flowIds.has(step.flowId))));
-}
-
 function reduceView(view: ArchView, limit: number): ArchView {
   const parts = view.parts.slice(0, limit);
   const roles = (view.roles ?? []).slice(0, limit);
@@ -460,7 +449,6 @@ function reduceView(view: ArchView, limit: number): ArchView {
   const flows = (view.flows ?? []).filter((flow) => roleIds.has(flow.fromRoleId) && roleIds.has(flow.toRoleId)).slice(0, limit);
   return {
     ...view, truncated: true, parts, roles, flows,
-    ...(view.journeys ? { journeys: intactJourneys(view.journeys, roleIds, flows) } : {}),
     links: view.links.filter((link) => partIds.has(link.from) && partIds.has(link.to)).slice(0, limit),
     patterns, findings,
     cycles: view.cycles.slice(0, limit), coChangeGroups: view.coChangeGroups.slice(0, limit),

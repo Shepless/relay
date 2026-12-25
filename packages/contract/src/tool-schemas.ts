@@ -784,10 +784,10 @@ export const TOOL_SCHEMAS = {
     runId: str('With `sliceId`: the run whose steps to show (default the newest).'),
     limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
-  architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map. Returns a compact summary (< 16 KB) by default, with the titles of its "How it works" journeys and, while a review runs, its progress; pass detail: "full" or includeFiles: true for each journey\'s steps and per-part keyFiles and folderSummaries.', {}, {
+  architecture_read: tool('Read architecture', 'Read the project\'s codebase architecture map. Returns a compact summary (< 16 KB) by default, with a running review\'s progress; pass detail: "full" or includeFiles: true for per-part keyFiles and folderSummaries.', {}, {
     windowDays,
     area: choice(ARCHITECTURE_FINDING_AREAS, 'Only the findings of one area: "bug" (reliability defects) or "structure" (design issues, which never lower health). Default: all findings.'),
-    detail: choice(['summary', 'full'], 'Default "summary" returns a compact overview (< 16 KB). "full" includes journey steps and per-part keyFiles and folderSummaries.'),
+    detail: choice(['summary', 'full'], 'Default "summary" returns a compact overview (< 16 KB). "full" includes per-part keyFiles and folderSummaries.'),
     includeFiles: bool('Include per-part keyFiles and folderSummaries (equivalent to detail: "full").'),
   }),
   architecture: actionTool('Architecture', 'Enable or disable the Architecture map, scan the codebase (zero tokens), run incremental plain-English AI review on changed parts, or toggle "Keep as-is" on a finding.', ACTION_SETS.architecture),

@@ -309,50 +309,9 @@ test('ArchitectureService runs incremental AI review under an agent lease only o
   expect(prompts[4]).toContain('Changed since the last review: packages/tools/src/pack.ts');
 });
 
-test('one map pass saves its journeys, and a quality-only review keeps them', async () => {
-  const { repoDir, recordsDir, conn } = makeFixture();
-  const commit = (message: string, files: Record<string, string>): void => {
-    writeFiles(repoDir, files);
-    git(repoDir, 'add', '.');
-    git(repoDir, 'commit', '-m', message);
-  };
-  const home = (text: string) => `import { login } from '../../../server/src/auth/login';\nexport const home = () => login(${text});\n`;
-  commit('link', { 'packages/web/src/screens/Home.ts': home('1') });
-  const passes: string[] = [];
-  const roles = ['web', 'server'].map((id) => ({ id, name: id, partId: `packages/${id}` }));
-  const journeys = [{ id: 'sign-in', title: 'Sign in', steps: [
-    { roleId: 'web', toRoleId: 'server', summary: 'You sign in' }, { roleId: 'server', summary: 'You are let in' },
-  ] }];
-  const service = new ArchitectureService({
-    conn, repoDir, recordsDir,
-    analyzeRunner: async ({ pass }) => {
-      passes.push(pass);
-      return { model: null, text: pass === 'quality' ? NO_QUALITY : JSON.stringify({
-        systemSummary: 'Shows pages.', roles, flows: [{ fromRoleId: 'web', toRoleId: 'server', label: 'Signs in' }], journeys,
-      }) };
-    },
-  });
-  cleanups.push(() => { void service.close(); });
-
-  const saved = [{ ...journeys[0]!, steps: [{ ...journeys[0]!.steps[0], flowId: 'web->server' }, journeys[0]!.steps[1]] }];
-  await service.scan(30);
-  expect((await service.analyze(30)).journeys).toEqual(saved);
-
-  commit('tweak', { 'packages/web/src/screens/Home.ts': home('2') });
-  await service.scan(30);
-  expect((await service.analyze(30)).journeys).toEqual(saved);
-  expect(passes).toEqual(['map', 'quality', 'quality']);
-});
-
-test('a Deep audit redraws a map never checked for journeys once; a Fast review does not', async () => {
+test('a Deep audit does not redraw an unchanged map that holds no journeys', async () => {
   const fixture = makeFixture();
   const { repoDir, conn } = fixture;
-  const commit = async (text: string): Promise<void> => {
-    writeFiles(repoDir, { 'packages/web/src/screens/Home.ts': `export const home = () => "${text}";\n` });
-    git(repoDir, 'add', '.');
-    git(repoDir, 'commit', '-m', text);
-    await service.scan(30);
-  };
   let passes: string[] = [];
   let tick = 1_000;
   const service = new ArchitectureService({
@@ -363,26 +322,13 @@ test('a Deep audit redraws a map never checked for journeys once; a Fast review 
     },
   });
   cleanups.push(() => { void service.close(); });
-  const storedJourneys = () => conn.prepare(
-    "SELECT json_extract(snapshot_json, '$.review.journeys') AS journeys FROM architecture_snapshots ORDER BY scanned_at DESC LIMIT 1",
-  ).get() as { journeys: string | null };
 
+  await service.scan(30);
   await service.analyze(30);
-  // A map saved before journeys existed has no list at all.
-  conn.prepare("UPDATE architecture_snapshots SET snapshot_json = json_remove(snapshot_json, '$.review.journeys')").run();
-
-  await commit('fast');
-  passes = [];
-  await service.analyze(30);
-  expect(passes).toEqual(['quality']);
-  expect(storedJourneys()).toEqual({ journeys: null });
-
-  passes = [];
-  await service.analyze(30, 'deep');
-  expect(passes).toContain('map');
-  expect(storedJourneys()).toEqual({ journeys: '[]' });
-
-  await commit('again');
+  writeFiles(repoDir, { 'packages/web/src/screens/Home.ts': 'export const home = () => "next";\n' });
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'next');
+  await service.scan(30);
   passes = [];
   await service.analyze(30, 'deep');
   expect(passes).not.toHaveLength(0);

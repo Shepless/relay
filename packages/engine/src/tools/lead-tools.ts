@@ -378,15 +378,13 @@ function coreArchitectureSummary(view: ArchitectureView) {
   };
 }
 
-/** The core summary, plus what the running review is doing and the walkthroughs' names where they fit: neither ever
- *  costs a core fact its room. */
+/** The core summary, plus what the running review is doing where it fits: it never costs a core fact its room. */
 function compactArchitectureSummary(view: ArchitectureView) {
   const summary = coreArchitectureSummary(view);
   const label = runningLabel(view.checking);
-  const labelled = label ? { ...summary, checking: { ...summary.checking, label } } : summary;
-  const journeys = view.journeys?.map(({ id, title }) => ({ id, title }));
-  const named = journeys?.length ? { ...labelled, journeys } : labelled;
-  return [named, labelled].find(fitsSummary) ?? summary;
+  if (!label) return summary;
+  const labelled = { ...summary, checking: { ...summary.checking, label } };
+  return fitsSummary(labelled) ? labelled : summary;
 }
 
 /** The `architecture_read` and `architecture` tools: compact codebase architecture summary by default, full per-part files on demand, zero-token scan, atomic AI review, and "Keep as-is" toggles. */
