@@ -893,6 +893,11 @@ export class ArchitectureService {
     return { ...quality, semanticFindings: [...(quality.semanticFindings ?? []), ...carried] };
   }
 
+  /** A Deep audit leases per pass instead (`onReviewer`): holding a slot for the run too would deadlock a one-slot host. */
+  private withRunSlot<T>(depth: ReviewDepth, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    return depth === 'fast' && this.options.lease ? this.options.lease(work, signal) : work();
+  }
+
   /**
    * A Deep pass takes its own host slot and checkout: reviewers never share files, and none waits for a slot the run
    * itself holds. A Fast review works in the run's.
@@ -1036,8 +1041,7 @@ export class ArchitectureService {
       const execute = () => this.withAnalysisDir(stored.commitSha, signal, (dir) => this.runAnalyzePasses(
         { rowId, stored, priorReview: currentReview, targets, changedPaths, inventory, files, windowDays, signal, depth, scoped, suppressions, reads: new Set(), ...dir }, due.map,
       ));
-      // A Deep audit leases per pass instead (`onReviewer`): holding a slot here too would deadlock a one-slot host.
-      return depth === 'fast' && this.options.lease ? await this.options.lease(execute, signal) : await execute();
+      return await this.withRunSlot(depth, signal, execute);
     } catch (error) {
       if (signal.aborted) return this.get(windowDays);
       this.setAllFileStatuses('failed');
