@@ -366,7 +366,11 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   const views = await asLead(engine, 'milestone', { action: 'save', title: 'Views', purpose: 'Show the plan' });
   const board = await asLead(engine, 'milestone', { action: 'save', title: 'Board' });
   expect([views.code, board.code]).toEqual(['M8', 'M9']);
-  expect(await asLead(engine, 'milestone', { action: 'save', milestoneId: views.milestoneId, title: 'Views', purpose: 'Show all of it' })).toEqual({ milestoneId: views.milestoneId });
+  const edit = (args: Record<string, unknown>) => asLead(engine, 'milestone', { action: 'save', milestoneId: views.milestoneId, title: 'Views', ...args });
+  const read = await asLead(engine, 'roadmap', { action: 'milestone', milestoneId: views.milestoneId });
+  await expect(edit({ purpose: 'Blind' })).rejects.toThrow('needs its revision');
+  expect(await edit({ purpose: 'Show all of it', revision: read.revision })).toEqual({ milestoneId: views.milestoneId });
+  await expect(edit({ purpose: 'Stale', revision: read.revision })).rejects.toThrow(/revision/i);
 
   const { sliceId: a } = await save({ title: 'A', milestoneId: views.milestoneId });
   const { sliceId: b } = await save({ title: 'B', milestoneId: views.milestoneId, deps: [a] });
@@ -606,11 +610,12 @@ test('milestone save and slice save post one roadmap_changes item per turn: crea
     const call = async (name: string, args: Readonly<Record<string, unknown>>) => {
       const outcome = await tools.call(token, name, args);
       if (!outcome.ok) throw new Error(outcome.error);
-      return outcome.value as { milestoneId?: string; sliceId?: string };
+      return outcome.value as { milestoneId?: string; sliceId?: string; revision?: number };
     };
     ids.views = (await call('milestone', { action: 'save', title: 'Views' })).milestoneId ?? '';
-    await call('milestone', { action: 'save', milestoneId: ids.views, title: 'Views v2' });
-    await call('milestone', { action: 'save', milestoneId: OLD, title: 'Old renamed' });
+    await call('milestone', { action: 'save', milestoneId: ids.views, revision: 1, title: 'Views v2' });
+    const { revision } = await call('roadmap', { action: 'milestone', milestoneId: OLD });
+    await call('milestone', { action: 'save', milestoneId: OLD, revision, title: 'Old renamed' });
     ids.a = (await call('slice', { action: 'save', title: 'A', milestoneId: ids.views, plan: PLAN })).sliceId ?? '';
     await call('slice', { action: 'save', sliceId: ids.a, revision: 1, title: 'A2', kind: 'docs', plan: PLAN });
     await call('slice', { action: 'save', sliceId: SLICE, revision: 1, title: 'Board v2', plan: PLAN });
@@ -1203,7 +1208,7 @@ test('a Relay-sized architecture summary keeps roles, flows, patterns and findin
     history: many(30, (i) => ({ scannedAt: i, healthPct: 90 })),
   });
   expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThanOrEqual(15_500);
-  expect(summary).toMatchObject({ truncated: false, summaryTruncated: true, findingCounts: { total: 22, open: 20, trouble: 5, watch: 15, keptAsIs: 2 } });
+  expect(summary).toMatchObject({ truncated: false, summaryTruncated: true, findingCounts: { total: 22, open: 20, mayBeFixed: 0, trouble: 5, watch: 15, keptAsIs: 2 } });
   expect([summary.roles, summary.flows, summary.patterns, summary.findings].map((list) => list.length)).toEqual([10, 16, 16, 20]);
   expect(summary.checking).not.toHaveProperty('files');
   expect(summary.checking).not.toHaveProperty('steps');
@@ -1217,6 +1222,20 @@ test('a cut summary keeps both areas and counts each over the whole project', as
   });
   expect(summary).toMatchObject({ bugCount: 30, structureCount: 2 });
   expect((summary.findings as { area: string }[]).filter(({ area }) => area === 'structure')).toHaveLength(2);
+});
+
+test('the architecture summary lists open findings before may-be-fixed ones and its counts add up', async () => {
+  const finding = (key: string, extra: Record<string, unknown>) => ({ key, kind: 'fragile', label: 'Fragile', severity: 'watch', path: `src/${key}.ts`, why: 'why', stats: '', keptAsIs: false, ...extra });
+  const summary = await architectureSummaryOf({
+    checking: { active: false }, parts: [], links: [], history: [],
+    findings: [
+      finding('gone', { severity: 'trouble', status: 'may_be_fixed' }),
+      ...Array.from({ length: 20 }, (_, i) => finding(`open${i}`, { status: 'open' })),
+      finding('kept', { keptAsIs: true }),
+    ],
+  });
+  expect(summary.findingCounts).toMatchObject({ total: 22, open: 20, mayBeFixed: 1, keptAsIs: 1 });
+  expect((summary.findings as { key: string }[]).map(({ key }) => key)).toEqual(Array.from({ length: 20 }, (_, i) => `open${i}`));
 });
 
 test('the architecture summary names the running check only where it fits beside the core facts, and no journeys', async () => {

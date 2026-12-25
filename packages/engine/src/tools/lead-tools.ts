@@ -277,12 +277,19 @@ const fitsSummary = (summary: object): boolean => Buffer.byteLength(JSON.stringi
 const clip = (value: string, max: number): string => (value.length <= max ? value : `${value.slice(0, max - 1)}…`);
 
 function findingCountsOf(findings: ArchitectureView['findings']) {
-  const open = findings.filter((f) => !f.keptAsIs && f.status !== 'may_be_fixed');
+  const active = findings.filter((f) => !f.keptAsIs);
+  const open = active.filter((f) => f.status !== 'may_be_fixed');
   return {
-    total: findings.length, open: open.length,
+    total: findings.length, open: open.length, mayBeFixed: active.length - open.length,
     trouble: open.filter((f) => f.severity === 'trouble').length, watch: open.filter((f) => f.severity === 'watch').length,
     keptAsIs: findings.filter((f) => f.keptAsIs).length,
   };
+}
+
+/** Open findings ahead of may-be-fixed ones, so a cut drops the doubtful first. */
+function openFirst(findings: ArchitectureView['findings']): ArchitectureView['findings'] {
+  const fixed = (f: ArchitectureView['findings'][number]): boolean => f.status === 'may_be_fixed';
+  return [...balancedFindings(findings.filter((f) => !fixed(f))), ...balancedFindings(findings.filter(fixed))];
 }
 
 /** "Trouble" first, then the two areas and the unclassified in turn, so a cut never drops a whole group. */
@@ -332,7 +339,7 @@ function baseArchitectureSummary(view: ArchitectureView) {
     patterns: (view.patterns ?? []).slice(0, 16).map((p) => ({
       id: p.id, category: p.category, patternKind: p.patternKind, title: p.title, status: p.status, driftCount: p.driftCount, driftingFiles: p.driftingFiles.slice(0, 3),
     })),
-    findings: balancedFindings(view.findings.filter((f) => !f.keptAsIs && Buffer.byteLength(f.key) < MAX_ARCH_SUMMARY_BYTES)).slice(0, 20)
+    findings: openFirst(view.findings.filter((f) => !f.keptAsIs && Buffer.byteLength(f.key) < MAX_ARCH_SUMMARY_BYTES)).slice(0, 20)
       .map((f) => {
         const { key, kind, label, severity, path, partId, why, stats, source } = f;
         return { key, kind, area: findingAreaOf(f) ?? undefined, label, severity, path, partId, why, stats, source };
@@ -538,12 +545,12 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
       },
       /** The releases, open and shipped, and the slices ready for the next train (the `releases` view, read straight from project.db). */
       releases: () => releasesSource(conn).load(),
-      /** A milestone with its code, purpose, status, slices and decisions. */
+      /** A milestone with the revision a `milestone` "save" names, its code, purpose, status, slices and decisions. */
       milestone: (args) => {
         const { milestoneId } = input('roadmap.item', { target: 'milestone', milestoneId: args.milestoneId }) as { milestoneId: string };
         const found = roadmapMilestone(conn, milestoneId);
         if (!found) throw new Error(`No milestone ${milestoneId}`);
-        return { ...found, parallelism: milestoneParallelism(found), decisions: conn.prepare(DECISIONS).all(milestoneId) };
+        return { ...found, revision: current('milestone', milestoneId).revision, parallelism: milestoneParallelism(found), decisions: conn.prepare(DECISIONS).all(milestoneId) };
       },
     },
     milestone: {
@@ -554,7 +561,9 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         const milestoneId = existing ?? randomUUID();
         const was = existing === undefined ? undefined : current('milestone', existing);
         const code = was ? was.code : `M${count(NEXT_CODE)}`;
-        if (was) roadmap.updateMilestone(milestoneId, was.revision, { title, ...(goal === undefined ? {} : { goal }) });
+        const { revision } = args;
+        if (was && typeof revision !== 'number') throw new Error('changing a milestone needs its revision: read it with `roadmap` "milestone" first, then pass the revision shown');
+        if (was) roadmap.updateMilestone(milestoneId, revision as number, { title, ...(goal === undefined ? {} : { goal }) });
         else roadmap.addMilestone({ id: milestoneId, ...(code === null ? {} : { code }), title, position: count(NEXT_MILESTONE), ...(goal === undefined ? {} : { goal }) });
         changed(caller, { sessionUpdate: 'roadmap_change', entity: 'milestone', milestoneId, op: was ? 'edited' : 'created', code, title });
         return was ? { milestoneId } : { milestoneId, code };

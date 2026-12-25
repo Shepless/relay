@@ -276,7 +276,7 @@ const ACTION_SETS = {
     actions: {
       status: { does: 'Every unreleased milestone with its slice counts and its unfinished or held slices (with the running step\'s elapsed time); finished slices too when a state or milestoneId is set; outcome lines and full details only with verbose.', takes: ['milestoneId', 'state', 'includeShipped', 'includeArchived', 'verbose'] },
       slice: { does: 'One slice in full: its plan and where it stands.', needs: ['sliceId'] },
-      milestone: { does: 'One milestone in full: its code, purpose, status, slices and decisions.', needs: ['milestoneId'] },
+      milestone: { does: 'One milestone in full: its revision, code, purpose, status, slices and decisions.', needs: ['milestoneId'] },
       releases: { does: 'The releases, open and shipped, newest first, with the slices ready for the next one.' },
     },
   },
@@ -302,13 +302,14 @@ const ACTION_SETS = {
   milestone: {
     fields: {
       milestoneId, title: text(`The milestone\'s title ("save"), ${OWNER_WORDS}.`), purpose: str(`What the milestone is for, as the roadmap shows it ("save"), ${OWNER_WORDS}.`),
+      revision: int('The revision `roadmap` "milestone" showed when it was read (required by "save" with milestoneId): the save is refused if the milestone changed since.', 1),
       sentence: text('The decision, in one sentence ("decision").'), reason: text('Why it was decided ("decision").'),
       decision: choice(['go', 'notYet', 'dismiss'], 'The release decision (default "go"): "go" asks the owner; "notYet" and "dismiss" run at once.'),
       note: str(`Why the release is put off ("release" with "notYet" only), or ${ATTACH_NOTE}.`),
       path: recordPath,
     },
     actions: {
-      save: { does: 'Add a milestone, or change one by milestoneId.', needs: ['title'], takes: ['milestoneId', 'purpose'] },
+      save: { does: 'Add a milestone, or change one by milestoneId; to change one, its revision is required, so a newer edit is not overwritten.', needs: ['title'], takes: ['milestoneId', 'revision', 'purpose'] },
       remove: { does: 'Ask the owner to remove a milestone and its planned slices.', needs: ['milestoneId'] },
       archive: { does: 'Archive a milestone with no work in flight: it leaves the roadmap but keeps its history.', needs: ['milestoneId'] },
       unarchive: { does: 'Bring an archived milestone back onto the roadmap.', needs: ['milestoneId'] },
