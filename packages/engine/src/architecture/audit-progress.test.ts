@@ -70,11 +70,24 @@ test('a failed pass or a halted run holds the percentage and ignores late news',
   audit.finish(1, true);
   expect([audit.percent, audit.sessionId]).toEqual([27, null]);
 
-  run(audit, 2);
+  audit.granted(2);
+  run(audit, 3);
   audit.halt();
+  expect(audit.label).toBe('Reading server (3 of 3)…');
   audit.finish(2, true);
   audit.session(3, 'late');
   audit.granted(3);
   audit.publishing();
   expect([audit.percent, audit.sessionId, audit.audit.completedChunks]).toEqual([27, null, 0]);
+});
+
+test('a run halted while saving holds 96 and its label, and never commits', () => {
+  const audit = new AuditProgress([{ kind: 'map' }, reader('web')], [0]);
+  run(audit, 1);
+  audit.finish(1, true);
+  audit.publishing();
+  audit.halt();
+  audit.committed();
+  audit.finish(1, false);
+  expect([audit.percent, audit.label, audit.audit.role]).toEqual([96, 'Saving review…', 'architect']);
 });

@@ -27,7 +27,9 @@ const ARCHITECT_LABELS: Record<Exclude<AuditPassKind, 'reader'>, string> = {
 export class AuditProgress {
   private readonly states: SlotState[];
   private readonly sessions = new Map<number, string>();
-  private stage: 'running' | 'publishing' | 'committed' | 'halted' = 'running';
+  private stage: 'running' | 'publishing' | 'committed' = 'running';
+  /** Apart from `stage`, so a run halted while saving still shows the stage it reached. */
+  private halted = false;
 
   /** `saved` are the passes an earlier run already answered, counted from the very first frame. */
   constructor(private readonly passes: readonly AuditPass[], saved: Iterable<number> = []) {
@@ -46,32 +48,30 @@ export class AuditProgress {
   }
 
   session(index: number, sessionId: string | null): void {
-    if (this.stage === 'halted') return;
+    if (this.halted) return;
     if (sessionId === null) this.sessions.delete(index);
     else if (!this.isSettled(index)) this.sessions.set(index, sessionId);
   }
 
   finish(index: number, succeeded: boolean): void {
-    if (this.stage === 'halted') return;
+    if (this.halted) return;
     this.move(index, succeeded ? 'done' : 'failed');
     this.sessions.delete(index);
   }
 
   /** Every pass is in and the review is being saved. */
   publishing(): void {
-    if (this.stage === 'running') this.stage = 'publishing';
+    if (!this.halted && this.stage === 'running') this.stage = 'publishing';
   }
 
   /** The review is saved. */
   committed(): void {
-    if (this.stage === 'publishing') this.stage = 'committed';
+    if (!this.halted && this.stage === 'publishing') this.stage = 'committed';
   }
 
-  /** The run failed or was cancelled: progress holds where it is and later news is ignored. */
+  /** The run failed or was cancelled: progress holds where it is, no transcript is live and later news is ignored. */
   halt(): void {
-    if (this.stage === 'committed') return;
-    this.stage = 'halted';
-    this.sessions.clear();
+    this.halted = true;
   }
 
   /** 5 to 95 by the share of passes saved; 96 while publishing, 100 only once committed. */
@@ -109,6 +109,7 @@ export class AuditProgress {
 
   /** The reviewer earliest in the plan, so the link stays put while later ones come and go. */
   get sessionId(): string | null {
+    if (this.halted) return null;
     const [first] = [...this.sessions.keys()].sort((a, b) => a - b);
     return first === undefined ? null : this.sessions.get(first)!;
   }
@@ -132,6 +133,6 @@ export class AuditProgress {
   }
 
   private move(index: number, state: SlotState): void {
-    if (this.stage !== 'halted' && !this.isSettled(index)) this.states[index] = state;
+    if (!this.halted && !this.isSettled(index)) this.states[index] = state;
   }
 }
