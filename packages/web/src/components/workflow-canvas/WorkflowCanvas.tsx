@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, isModelStepType, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import {
   Background, BackgroundVariant, Panel, ReactFlow, useReactFlow, useViewport, type Edge, type EdgeTypes, type Node, type NodeTypes, type OnNodesChange,
 } from '@xyflow/react';
@@ -47,13 +47,11 @@ const NODE_TYPES: NodeTypes = {
 };
 const EDGE_TYPES: EdgeTypes = { spine: SpineEdge, sub: SubNodeDashedEdge, repair: RepairLoopEdge };
 
-const AI_STEPS: ReadonlySet<WorkflowStep['step_type']> = new Set(['agent', 'review', 'repair']);
-
 const NODE_TYPE: Readonly<Record<Exclude<LayoutNode['kind'], 'step'>, CanvasNodeType>> = {
   trigger: 'trigger', model: 'subNode', pick: 'subNode', escalation: 'escalation', add: 'anchor',
 };
 const nodeType = (node: LayoutNode, step: WorkflowStep | undefined): CanvasNodeType =>
-  node.kind !== 'step' ? NODE_TYPE[node.kind] : step !== undefined && AI_STEPS.has(step.step_type) ? 'agentStep' : 'adapterStep';
+  node.kind !== 'step' ? NODE_TYPE[node.kind] : step !== undefined && isModelStepType(step.step_type) ? 'agentStep' : 'adapterStep';
 
 /** What the nodes of one workflow look up: its steps by name with their index, and which may be switched from the canvas. */
 interface StepIndex {

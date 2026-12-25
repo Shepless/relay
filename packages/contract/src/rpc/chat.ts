@@ -86,6 +86,10 @@ const state = string();
 
 /** The domain entities a chat card can be bound to: its live state is read from that entity, never from the card itself. */
 export const CARD_BINDING_KINDS = ['release', 'slice', 'milestone', 'chat', 'workflow', 'playbook', 'file'] as const;
+/** What became of a release card's release, recorded beside the card's readable `answer` so no screen parses the sentence. */
+export const RELEASE_OUTCOMES = ['releasing', 'failed', 'held_back', 'released', 'dismissed', 'milestone_removed'] as const;
+export type ReleaseOutcome = (typeof RELEASE_OUTCOMES)[number];
+
 const cardBinding = object({ kind: oneOf(CARD_BINDING_KINDS), id: name });
 export type CardBinding = Infer<typeof cardBinding>;
 
@@ -123,6 +127,8 @@ const chatItem = discriminated(
     options: array(object({ id: string(), label: text })), answer: nullable(string()),
     /** The one domain target this card is about; absent on plain `ask_user` questions and on cards with no or several targets. */
     binding: optional(cardBinding),
+    /** Set on a release card settled by the engine; absent while open and on cards saved before it was recorded. */
+    releaseOutcome: optional(oneOf(RELEASE_OUTCOMES)),
   }),
   object({ kind: literal('notice'), ...itemBase, noticeKind: nullable(string()), text, state: nullable(state) }),
   /** The chat moved to another AI tool or model: kept in the timeline, so it survives a reload. */

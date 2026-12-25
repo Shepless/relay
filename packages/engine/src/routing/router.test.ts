@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type QuotaWindow, type StepSlotConfig, type Workflow } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, isModelStepType, type QuotaWindow, type StepSlotConfig, type Workflow } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { architectureRoute, preflight, routeLead, routeStep, type Availability } from '../index';
 import { AGY_SONNET, GEMINI, GPT, host, OPUS, SONNET, step, subscription } from './fixture';
@@ -40,6 +40,13 @@ test('preflight holds on quota when only quota blocks, on no_model when nothing 
   });
   // a runner signed out and never probed into the catalog is reported signed out, not unconfigured
   expect(preflight(feature([GPT]), host([OPUS]))).toMatchObject({ detail: { missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'signed_out' }] } });
+});
+
+test('preflight asks a model of exactly the model steps: a repair with none holds, a command or merge step never does', () => {
+  expect(preflight(feature([OPUS], [OPUS], []), host([OPUS]))).toMatchObject({ code: 'no_model', detail: { stepName: 'repair' } });
+  const workflow = feature([OPUS], [OPUS]);
+  expect(workflow.steps.some((each) => each.enabled && !isModelStepType(each.step_type) && each.models.length === 0)).toBe(true);
+  expect(preflight(workflow, host([OPUS]))).toBeNull();
 });
 
 test('preflight accepts a review listing only the builder\'s own family, and holds when none of its slots can run', () => {

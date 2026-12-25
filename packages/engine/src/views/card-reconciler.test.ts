@@ -51,7 +51,7 @@ function card(conn: Conn, sessionId: string, approval: Record<string, unknown>, 
 }
 
 const payload = (conn: Conn, id: number) =>
-  JSON.parse((conn.db.prepare('SELECT payload_json AS p FROM items WHERE id = ?').get(id) as { p: string }).p) as { state: string; answer: string | null; approval: { settledAt?: number } };
+  JSON.parse((conn.db.prepare('SELECT payload_json AS p FROM items WHERE id = ?').get(id) as { p: string }).p) as { state: string; answer: string | null; releaseOutcome?: string; approval: { settledAt?: number } };
 const stateOf = (conn: Conn, sessionId: string): string => (conn.db.prepare('SELECT state FROM sessions WHERE id = ?').get(sessionId) as { state: string }).state;
 
 /** Writes `sql` and announces `table` row `id`, as a store outside chat does. */
@@ -217,13 +217,13 @@ test('a release card settles as the release goes: held back, dismissed, released
   const dismissed = card(conn, sessionId, { ...release, releaseId: 'r1' }, { title: 'Again?' });
   change(conn, 'releases', 'r1', `UPDATE releases SET data_json = '{"notYet":true,"notYetNote":"after the demo"}' WHERE id = 'r1'`);
   await tick();
-  expect(payload(conn, heldBack).answer).toBe('Held back: after the demo');
+  expect(payload(conn, heldBack)).toMatchObject({ answer: 'Held back: after the demo', releaseOutcome: 'held_back' });
   expect(payload(conn, dismissed).answer).toBe('Held back: after the demo');
 
   const shipped = card(conn, sessionId, { ...release, releaseId: 'r1' });
   change(conn, 'releases', 'r1', "DELETE FROM releases WHERE id = 'r1'");
   await tick();
-  expect(payload(conn, shipped).answer).toBe('Dismissed');
+  expect(payload(conn, shipped)).toMatchObject({ answer: 'Dismissed', releaseOutcome: 'dismissed' });
 
   const early = card(conn, sessionId, { ...release, releaseId: null });
   cards.note('release', '*');
@@ -231,7 +231,7 @@ test('a release card settles as the release goes: held back, dismissed, released
   expect(payload(conn, early).state).toBe('open');
   insert('r2', 'released', ", 'v3.4.0', 20");
   await tick();
-  expect(payload(conn, early)).toMatchObject({ state: 'settled', answer: 'Released v3.4.0' });
+  expect(payload(conn, early)).toMatchObject({ state: 'settled', answer: 'Released v3.4.0', releaseOutcome: 'released' });
 });
 
 test('a train release card, bound by the release\'s own id, settles once the train is aborted or released', async () => {

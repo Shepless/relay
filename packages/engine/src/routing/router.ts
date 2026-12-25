@@ -6,6 +6,7 @@ import {
   earliestQuotaReset,
   effectiveProviderKey,
   effectiveUsagePercent,
+  isModelStepType,
   quotaWindowsFor,
   withoutRepeatedSlots,
   type RunnerKind,
@@ -177,8 +178,6 @@ export function routeStep(request: StepRequest, availability: Availability): Ste
   return { kind: 'hold', hold: holdOf({ code: 'escalation_exhausted', stepName: step.step_name, attempts: excluded.length, lastError }) };
 }
 
-const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
-
 /**
  * Pre-dispatch preflight: every enabled model step of `workflow` has a slot that can run now, checked before the slice
  * is dispatched so it never starts work it cannot finish. Returns the first step's hold, or null when all can run.
@@ -186,7 +185,7 @@ const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repa
  */
 export function preflight(workflow: Workflow, availability: Availability): UnifiedHold | null {
   for (const step of workflow.steps) {
-    if (!step.enabled || !MODEL_STEPS.has(step.step_type)) continue;
+    if (!step.enabled || !isModelStepType(step.step_type)) continue;
     const routed = routeStep({ workflowSlug: workflow.slug, step, tried: [] }, availability);
     if (routed.kind === 'hold') return routed.hold;
   }

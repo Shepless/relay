@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import { enabledSteps, formatCheckLabel, MAX_PROJECT_CHECKS, selectChecksForDiff, type DeploymentTarget, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, selectChecksForDiff, type DeploymentTarget, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -86,7 +86,6 @@ interface LiveAdapters {
 const OUTPUT_TAIL = 4_000;
 /** A check's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
 const HEARTBEAT_EVERY_MS = 5_000;
-const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
 /** A file a docs-only change may touch: documentation, Relay's own records (`.relay/**`) or a `.gitignore`. */
 const DOC_FILE = /\.(md|mdx|txt|rst)$|^\.relay\/|(^|\/)\.gitignore$/i;
 /** The workflows whose docs-only changes skip the project check. */
@@ -180,7 +179,7 @@ export function availabilityOf(snapshots: Snapshots, now: number): Availability 
  */
 export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability, replanStep: WorkflowStep | null): UnifiedHold | null {
   const step = stepNamed(rt.workflow, rt.currentStep, replanStep);
-  if (!step || !MODEL_STEPS.has(step.step_type)) return null;
+  if (!step || !isModelStepType(step.step_type)) return null;
   const tried = rt.triedRoutes.filter((t) => t.step === step.step_name);
   const failed = tried.filter((t) => t.executionFailed).map((t) => t.route);
   // A dual re-review runs only its dissenters: a standing approver's free slot must not hide that they cannot run.

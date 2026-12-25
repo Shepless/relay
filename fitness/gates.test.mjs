@@ -260,6 +260,8 @@ test('TS-AST status gate flags negative slice fixtures and permits positive non-
     'export function badGeneric<S extends Slice>(slice: S) {',
     '  return slice.state;',
     '}',
+    // the two states ESLint leaves to this gate
+    "export const shared = (slice: Slice) => [slice.state === 'released', slice.state !== 'queued'];",
   ].join('\n');
   const negProgram = createPackageProgram(webTsconfig, new Map([[webFixture, negativeCode]]), baseWebProgram);
   assertNoDiagnostics(negProgram, webFixture);
@@ -268,6 +270,8 @@ test('TS-AST status gate flags negative slice fixtures and permits positive non-
     'packages/web/src/__status-gate-fixture__.ts:6 { hold }',
     'packages/web/src/__status-gate-fixture__.ts:7 .nextRetryAt',
     'packages/web/src/__status-gate-fixture__.ts:11 .state',
+    'packages/web/src/__status-gate-fixture__.ts:13 .state',
+    'packages/web/src/__status-gate-fixture__.ts:13 .state',
   ]);
 
   const positiveCode = [
@@ -291,5 +295,7 @@ test('TS-AST status gate flags negative slice fixtures and permits positive non-
     'packages/engine/src/views/__status-gate-fixture__.ts:6 { hold }',
     'packages/engine/src/views/__status-gate-fixture__.ts:7 .nextRetryAt',
     'packages/engine/src/views/__status-gate-fixture__.ts:11 .state',
+    'packages/engine/src/views/__status-gate-fixture__.ts:13 .state',
+    'packages/engine/src/views/__status-gate-fixture__.ts:13 .state',
   ]);
 });

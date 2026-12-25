@@ -1,4 +1,4 @@
-import type { MilestoneId } from '@relay-v3/contract';
+import type { MilestoneId, ReleaseOutcome } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type ComponentProps } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
@@ -41,6 +41,8 @@ interface ChatReleaseCardProps {
   readonly cardAt?: number;
   /** The outcome the chat recorded on a tool-posted card (`Dismissed`, `Released v3.4.0`, `Milestone removed`). */
   readonly settledAnswer?: string | null;
+  /** The code recorded with that outcome; absent on cards saved before it was. */
+  readonly releaseOutcome?: ReleaseOutcome | undefined;
   /** Live release actions; null or absent where the feed has no transport, when the card is the plain offer below. */
   readonly releases?: ReleaseActions | null;
   /** The plain offer is in Lead's newest answer, so still on offer; an older one is history. */
@@ -68,15 +70,19 @@ type Shown =
 interface Match {
   readonly milestoneId: MilestoneId;
   readonly cardAt: number | undefined;
-  readonly settledAnswer: string | null | undefined;
+  readonly outcome: ReleaseOutcome | null;
 }
 
-const isReleasedAnswer = (answer: Match['settledAnswer']): answer is 'Released' | `Released ${string}` =>
-  answer === 'Released' || answer?.startsWith('Released ') === true;
+/** The recorded code; cards saved before outcomes were coded say what happened only in their English answer. */
+function outcomeOf(code: ReleaseOutcome | undefined, answer: string | null | undefined): ReleaseOutcome | null {
+  if (code !== undefined) return code;
+  if (answer === 'Dismissed') return 'dismissed';
+  return answer === 'Released' || answer?.startsWith('Released ') === true ? 'released' : null;
+}
 
 /** A shipped release is this card's when the card has no time, it shipped after the card, or the chat recorded it shipped. */
-const shippedFor = (release: Release, { milestoneId, cardAt, settledAnswer }: Match): boolean =>
-  release.state === 'released' && release.milestoneId === milestoneId && (cardAt === undefined || (release.releasedAt ?? 0) >= cardAt || isReleasedAnswer(settledAnswer));
+const shippedFor = (release: Release, { milestoneId, cardAt, outcome }: Match): boolean =>
+  release.state === 'released' && release.milestoneId === milestoneId && (cardAt === undefined || (release.releasedAt ?? 0) >= cardAt || outcome === 'released');
 
 function shownOf(releases: readonly Release[] | null, match: Match, sawOpen: boolean): Shown {
   if (releases === null) return { kind: 'loading' };
@@ -84,17 +90,18 @@ function shownOf(releases: readonly Release[] | null, match: Match, sawOpen: boo
   if (open !== undefined) return { kind: 'open', release: open };
   const shipped = releases.find((release) => shippedFor(release, match));
   if (shipped !== undefined) return { kind: 'shipped', release: shipped };
-  if (isReleasedAnswer(match.settledAnswer)) return { kind: 'history' };
-  return sawOpen || match.settledAnswer === 'Dismissed' ? { kind: 'dismissed' } : { kind: 'history' };
+  if (match.outcome === 'released') return { kind: 'history' };
+  return sawOpen || match.outcome === 'dismissed' ? { kind: 'dismissed' } : { kind: 'history' };
 }
 
-function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer, releases, draftStore }: Omit<ChatReleaseCardProps, 'releases'> & { readonly releases: ReleaseActions }) {
+function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer, releaseOutcome, releases, draftStore }: Omit<ChatReleaseCardProps, 'releases'> & { readonly releases: ReleaseActions }) {
   const entry = useView({ name: 'releases', projectId: releases.projectId });
   const listed = useLastReady(entry)?.releases;
   // an open release seen and then gone without shipping was dismissed; remembered, as the view keeps no dismissed rows
   const [sawOpen, setSawOpen] = useState(false);
   const lastReleaseId = useRef<string | null>(null);
-  const shown = listed === undefined && entry.status === 'error' ? { kind: 'error' as const, message: entry.message } : shownOf(listed ?? null, { milestoneId, cardAt, settledAnswer }, sawOpen);
+  const outcome = outcomeOf(releaseOutcome, settledAnswer);
+  const shown = listed === undefined && entry.status === 'error' ? { kind: 'error' as const, message: entry.message } : shownOf(listed ?? null, { milestoneId, cardAt, outcome }, sawOpen);
   if (shown.kind === 'open' && !sawOpen) setSawOpen(true);
   if (shown.kind === 'open') lastReleaseId.current = shown.release.releaseId;
   useEffect(() => {
@@ -108,7 +115,7 @@ function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer
     case 'shipped':
       return <ShippedRelease projectId={releases.projectId} release={shown.release} openReleases={releases.openReleases} />;
     default:
-      return <SettledRelease shown={shown} title={title} stats={stats} settledAnswer={settledAnswer ?? null} />;
+      return <SettledRelease shown={shown} title={title} stats={stats} settledAnswer={settledAnswer ?? null} released={outcome === 'released'} />;
   }
 }
 
@@ -313,10 +320,10 @@ const SETTLED_BADGE: Readonly<Record<Exclude<Shown['kind'], 'open' | 'shipped' |
 };
 
 /** No open or shipped release to follow: still loading, unreadable, dismissed, or history told by what the chat recorded. */
-function SettledRelease({ shown, title, stats, settledAnswer }: { readonly shown: Exclude<Shown, { readonly release: Release }>; readonly title: string; readonly stats: Stats; readonly settledAnswer: string | null }) {
-  if (shown.kind === 'history' && isReleasedAnswer(settledAnswer)) {
+function SettledRelease({ shown, title, stats, settledAnswer, released }: { readonly shown: Exclude<Shown, { readonly release: Release }>; readonly title: string; readonly stats: Stats; readonly settledAnswer: string | null; readonly released: boolean }) {
+  if (shown.kind === 'history' && released) {
     return (
-      <InlineCard label={settledAnswer} summary={plainTitle(title)} success>
+      <InlineCard label={settledAnswer ?? 'Released'} summary={plainTitle(title)} success>
         <ReleaseStats stats={stats} />
       </InlineCard>
     );

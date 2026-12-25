@@ -38,15 +38,14 @@ const LEGACY_HOLD_SELECTORS = [
   },
 ];
 
-const sliceStateComparison = (literalExpr, excludeObject) => {
-  const notObj = excludeObject ? `[object.name!='${excludeObject}']` : '';
-  const member = `MemberExpression[computed=false][property.name='state']${notObj}`;
-  const stateExpr = `:matches(${member}, ChainExpression[expression.type='MemberExpression'][expression.computed=false][expression.property.name='state']${excludeObject ? `[expression.object.name!='${excludeObject}']` : ''})`;
-  return [
-    `BinaryExpression[operator=/^[!=]==?$/]:has(> ${stateExpr}.left):has(> Literal[${literalExpr}].right)`,
-    `BinaryExpression[operator=/^[!=]==?$/]:has(> Literal[${literalExpr}].left):has(> ${stateExpr}.right)`,
-  ];
-};
+// `released` and `queued` are words other entities' states use too, which syntax alone cannot tell apart: comparing a
+// slice's to them is left to the type-aware status gate in `fitness/gates.test.mjs`.
+const SLICE_ONLY_STATES = 'value=/^(planned|active|completed)$/';
+const STATE_EXPR = ":matches(MemberExpression[computed=false][property.name='state'], ChainExpression[expression.type='MemberExpression'][expression.computed=false][expression.property.name='state'])";
+const SLICE_STATE_COMPARISONS = [
+  `BinaryExpression[operator=/^[!=]==?$/]:has(> ${STATE_EXPR}.left):has(> Literal[${SLICE_ONLY_STATES}].right)`,
+  `BinaryExpression[operator=/^[!=]==?$/]:has(> Literal[${SLICE_ONLY_STATES}].left):has(> ${STATE_EXPR}.right)`,
+];
 
 const WEB_SLICE_STATUS_SELECTORS = [
   {
@@ -61,11 +60,7 @@ const WEB_SLICE_STATUS_SELECTORS = [
     selector: 'ObjectPattern > Property[computed=false][key.name=/^(hold|nextRetryAt)$/]',
     message: 'Web code must not destructure hold or nextRetryAt; call sliceStatusOf(slice).',
   },
-  ...[
-    ...sliceStateComparison('value=/^(planned|active|completed)$/', null),
-    ...sliceStateComparison("value='released'", 'release'),
-    ...sliceStateComparison("value='queued'", 'meta'),
-  ].map((selector) => ({
+  ...SLICE_STATE_COMPARISONS.map((selector) => ({
     selector,
     message: 'Web code must not compare slice .state directly; call sliceStatusOf(slice).',
   })),

@@ -1,4 +1,4 @@
-import { replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { isModelStepType, replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
@@ -58,9 +58,8 @@ function equal(a: unknown, b: unknown): boolean {
 }
 const same = (a: WorkflowDefinition, b: WorkflowDefinition): boolean => equal(definitionOf(a), definitionOf(b));
 
-const isAiStep = (step: WorkflowStep): boolean => step.step_type === 'agent' || step.step_type === 'review' || step.step_type === 'repair';
 /** Enabled AI steps with no model: they pause for the owner before running, which never blocks a save. */
-const stepsNeedingModel = (workflow: WorkflowDefinition): readonly WorkflowStep[] => workflow.steps.filter((step) => step.enabled && isAiStep(step) && step.models.length === 0);
+const stepsNeedingModel = (workflow: WorkflowDefinition): readonly WorkflowStep[] => workflow.steps.filter((step) => step.enabled && isModelStepType(step.step_type) && step.models.length === 0);
 
 const stepSelection = (label: Label, step: string): Selection => ({ id: `step:${step}`, entity: { kind: 'step', step, label: label(step) } });
 

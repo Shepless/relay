@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { openWire } from '../transport/fake-wire';
-import type { MilestoneId } from '@relay-v3/contract';
+import type { MilestoneId, ReleaseOutcome } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -20,7 +20,7 @@ const roots: Root[] = [];
 afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; });
 
 /** The card mounted on a fake wire: `show` pushes the `releases` view it subscribed to. */
-function mount(props: { readonly cardAt?: number; readonly settledAnswer?: string | null } = {}) {
+function mount(props: { readonly cardAt?: number; readonly settledAnswer?: string | null; readonly releaseOutcome?: ReleaseOutcome } = {}) {
   const { sent, events, socket } = openWire<Sent>();
   const actions = { projectId: 'p1', decide: vi.fn(() => Promise.resolve()), retry: vi.fn(() => Promise.resolve()), setVersion: vi.fn(() => Promise.resolve()), openReleases: vi.fn() } satisfies ReleaseActions;
   const root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -158,4 +158,21 @@ test('a changed companion whose tag already exists shows a gate alert both when 
   expect(document.querySelector('li [role="alert"]')?.textContent).toBe(
     'Signer source changed since c16abcd and acme/signer:46.2.3 already exists on the registry; skipping it will leave that tag stale.',
   );
+});
+
+test('a settled card reads its recorded outcome code whatever the wording says, and a card saved without one by its answer', async () => {
+  const cases = [
+    { props: { settledAnswer: 'Shipped as v1.2.0', releaseOutcome: 'released' as const }, shown: 'Shipped as v1.2.0', not: 'Settled' },
+    { props: { settledAnswer: 'Thrown away', releaseOutcome: 'dismissed' as const }, shown: 'these slices were not released', not: 'Settled' },
+    { props: { settledAnswer: 'Released v1.2.0' }, shown: 'Released v1.2.0', not: 'Settled' },
+    { props: { settledAnswer: 'Dismissed' }, shown: 'these slices were not released', not: 'Settled' },
+  ];
+  for (const { props, shown, not } of cases) {
+    const { show } = mount({ cardAt: CARD_AT, ...props });
+    await show([]);
+    expect(text()).toContain(shown);
+    expect(text()).not.toContain(not);
+    act(() => roots.splice(0).forEach((root) => root.unmount()));
+    document.body.innerHTML = '';
+  }
 });

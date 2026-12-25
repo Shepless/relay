@@ -2,7 +2,7 @@
 // too large to keep inline, except a tool call's past 4 KB: it shows its inline summary, and its long output stays in
 // `blobs/` until it is opened (`chat.itemBlob`).
 // What each kind shows is picked from its payload field by field, so a payload with more (or less) never breaks a read.
-import { CARD_BINDING_KINDS, isId, type CardBinding, type Id, type RpcOutput } from '@relay-v3/contract';
+import { CARD_BINDING_KINDS, isId, RELEASE_OUTCOMES, type CardBinding, type Id, type ReleaseOutcome, type RpcOutput } from '@relay-v3/contract';
 import { toolCallOutput, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
@@ -72,6 +72,11 @@ function bindingField(value: unknown): { binding?: CardBinding } {
   const { kind, id } = (typeof value === 'object' && value !== null ? value : {}) as Payload;
   const known = CARD_BINDING_KINDS.find((each) => each === kind);
   return known !== undefined && typeof id === 'string' && id !== '' ? { binding: { kind: known, id } } : {};
+}
+
+function releaseOutcomeField(value: unknown): { releaseOutcome?: ReleaseOutcome } {
+  const known = RELEASE_OUTCOMES.find((each) => each === value);
+  return known === undefined ? {} : { releaseOutcome: known };
 }
 
 type Base = 'id' | 'ordinal' | 'turnId' | 'at' | 'streaming';
@@ -265,6 +270,7 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
     options: records(p.options).flatMap((option) => (typeof option.id === 'string' ? [{ id: option.id, label: text(option.label) }] : [])),
     answer: textOrNull(p.answer),
     ...bindingField(p.binding),
+    ...releaseOutcomeField(p.releaseOutcome),
   }),
   notice: (p) => ({ kind: 'notice', noticeKind: textOrNull(p.noticeKind), text: text(p.text), state: textOrNull(p.state) }),
   model_switch: (p) => ({

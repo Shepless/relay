@@ -1,4 +1,4 @@
-import { RESERVED_STEP_NAMES, type WorkflowDefinition, type WorkflowProblem, type WorkflowStep } from '@relay-v3/contract';
+import { isModelStepType, RESERVED_STEP_NAMES, type WorkflowDefinition, type WorkflowProblem, type WorkflowStep } from '@relay-v3/contract';
 
 /**
  * The Workflows canvas's pure model: where every node of a workflow sits, what its problems say in plain English
@@ -56,19 +56,18 @@ const PILL = { gap: 84, width: 120, height: 28 };
 const STUB = 58;
 const ADD = 28;
 
-const isModelStep = (step: WorkflowStep): boolean => step.step_type === 'agent' || step.step_type === 'review' || step.step_type === 'repair';
 const stepId = (step: WorkflowStep): string => `step:${step.step_name}`;
 /** The width the model circles of a step span: one circle per model, or the one "pick" circle when it has none. */
 const circlesSpan = (step: WorkflowStep): number => (Math.max(1, step.models.length) - 1) * CIRCLE_PITCH + CIRCLE;
-const columnWidth = (step: WorkflowStep): number => (isModelStep(step) ? Math.max(CARD.width, circlesSpan(step)) : ADAPTER.column);
+const columnWidth = (step: WorkflowStep): number => (isModelStepType(step.step_type) ? Math.max(CARD.width, circlesSpan(step)) : ADAPTER.column);
 
 /** A step's card, and for a model step its circles: each model (or one "pick" when it has none), centred under the card. */
 function stepNodes(step: WorkflowStep, x: number, top: number, dashed: boolean): { nodes: LayoutNode[]; edges: LayoutEdge[] } {
   const id = stepId(step);
-  const size = isModelStep(step) ? CARD : { width: ADAPTER.size, height: ADAPTER.size };
+  const size = isModelStepType(step.step_type) ? CARD : { width: ADAPTER.size, height: ADAPTER.size };
   const column = columnWidth(step);
-  const card: LayoutNode = { id, kind: 'step', x: isModelStep(step) ? x + (column - size.width) / 2 : x, y: top, width: size.width, height: size.height, step: step.step_name, dashed, label: stepTitle(step.step_name) };
-  if (!isModelStep(step)) return { nodes: [card], edges: [] };
+  const card: LayoutNode = { id, kind: 'step', x: isModelStepType(step.step_type) ? x + (column - size.width) / 2 : x, y: top, width: size.width, height: size.height, step: step.step_name, dashed, label: stepTitle(step.step_name) };
+  if (!isModelStepType(step.step_type)) return { nodes: [card], edges: [] };
   const circleY = top + size.height / 2 + CIRCLE_DROP - CIRCLE / 2;
   const circle = (kind: NodeKind, index: number, slot?: number): LayoutNode => ({
     id: `${kind}:${step.step_name}${slot === undefined ? '' : `:${slot}`}`, kind, x: x + (column - circlesSpan(step)) / 2 + index * CIRCLE_PITCH, y: circleY, width: CIRCLE, height: CIRCLE, step: step.step_name, ...(slot === undefined ? {} : { slot }),
@@ -122,7 +121,7 @@ export function layoutWorkflow(workflow: WorkflowDefinition): { readonly nodes: 
   let previous: { id: string; enabled: boolean } = { id: 'trigger', enabled: true };
   workflow.steps.forEach((step, index) => {
     if (step.step_type === 'repair') return;
-    const height = isModelStep(step) ? CARD.height : ADAPTER.size;
+    const height = isModelStepType(step.step_type) ? CARD.height : ADAPTER.size;
     const own = stepNodes(step, x, CENTRE_Y - height / 2, !step.enabled);
     nodes.push(...own.nodes);
     edges.push(...own.edges, {

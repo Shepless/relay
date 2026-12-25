@@ -903,6 +903,7 @@ function ReleaseEntry({ item, milestoneId, resolveKey, context }: { readonly ite
       title={item.title}
       cardAt={item.at}
       settledAnswer={item.answer}
+      releaseOutcome={item.releaseOutcome}
       releases={context.releases}
       live={!context.readOnly && item.state === 'open' && item.answer === null}
       resolved={context.resolved[resolveKey]}

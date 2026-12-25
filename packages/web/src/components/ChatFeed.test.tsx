@@ -17,7 +17,7 @@ vi.mock('./ChatReleaseCard', async (load) => {
   const real = await load<typeof import('./ChatReleaseCard')>();
   return {
     ...real,
-    ChatReleaseCard: (props: Parameters<typeof real.ChatReleaseCard>[0]) => (releases.push({ title: props.title, live: props.live === true }), real.ChatReleaseCard(props)),
+    ChatReleaseCard: (props: Parameters<typeof real.ChatReleaseCard>[0]) => (releases.push({ title: props.title, live: props.live === true, ...(props.releaseOutcome ? { outcome: props.releaseOutcome } : {}) }), real.ChatReleaseCard(props)),
   };
 });
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -515,6 +515,16 @@ test("a new answer redraws only the exchange holding Lead's newest answer and th
   expect(feed(third)).toEqual([{ title: 'M3', live: false }, { title: 'M4', live: true }]);
   // another exchange: only the one that held the newest answer settles; M1 and M2 never redraw again
   expect(feed([...third, ask(8), ready(9, 'M5')])).toEqual([{ title: 'M3', live: false }, { title: 'M4', live: false }, { title: 'M5', live: true }]);
+  act(() => root.unmount());
+});
+test("a tool-posted release card is handed the outcome code the chat recorded", () => {
+  const settled: ChatItem = {
+    ...question(1, 'M6 · Web shell', [], 'approval'), kind: 'question', title: 'M6 · Web shell', questionKind: 'approval', state: 'settled',
+    options: [], answer: 'Released', releaseOutcome: 'released', binding: { kind: 'release', id: MILESTONE },
+  };
+  releases.length = 0;
+  const root = render([settled]);
+  expect(releases).toContainEqual({ title: 'M6 · Web shell', live: false, outcome: 'released' });
   act(() => root.unmount());
 });
 test("the owner's @ labels backed by mentions are pills titled in full: a slice opens its slide-over, a milestone the Roadmap; read-only they only name", async () => {

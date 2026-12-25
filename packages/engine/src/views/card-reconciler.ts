@@ -2,7 +2,7 @@
 // (another screen, another chat, a restart while cold) is settled with what became of it, and a chat left with no card
 // open stops waiting on the owner. Every open card is found through `items_open_questions` (project.db 018), so a
 // reconcile costs O(open cards) however many items the chats hold; nothing is kept in memory but what to look at next.
-import { CARD_BINDING_KINDS, type CardBinding } from '@relay-v3/contract';
+import { CARD_BINDING_KINDS, type CardBinding, type ReleaseOutcome } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { lstatSync } from 'node:fs';
 import { parkedGate } from '../pipeline/parked-gate';
@@ -52,8 +52,11 @@ interface OpenCard {
   readonly payload: Payload;
 }
 
-/** Whether a card's target still stands (null), or what became of it: the settled card's answer. */
-type ReconcileFn = (card: OpenCard, places: Places) => string | null;
+/** What became of a card's target: the settled card's answer, with the code a release card is read by. */
+type Settlement = string | { readonly answer: string; readonly releaseOutcome: ReleaseOutcome };
+
+/** Whether a card's target still stands (null), or what became of it. */
+type ReconcileFn = (card: OpenCard, places: Places) => Settlement | null;
 type Places = Pick<CardReconcilerOptions, 'conn' | 'targets' | 'recordsDir'>;
 
 /** Every open question, inline or held in `blobs/`: spelled as migration 018's predicate so it seeks `items_open_questions`. */
@@ -98,29 +101,31 @@ interface ReleaseRow {
 }
 
 /** What became of a card's milestone release still open: still to decide (null) unless it is publishing, failed or put off. */
-function openOutcome(open: ReleaseRow): string | null {
+function openOutcome(open: ReleaseRow): Settlement | null {
   const data = JSON.parse(open.data ?? '{}') as { notYet?: unknown; notYetNote?: unknown };
-  if (open.state === 'running') return 'Releasing';
-  if (open.state === 'held') return 'Release failed';
+  if (open.state === 'running') return { answer: 'Releasing', releaseOutcome: 'releasing' };
+  if (open.state === 'held') return { answer: 'Release failed', releaseOutcome: 'failed' };
   if (open.state !== 'awaiting_gate' || data.notYet !== true) return null;
-  return typeof data.notYetNote === 'string' && data.notYetNote !== '' ? `Held back: ${data.notYetNote}` : 'Held back';
+  const answer = typeof data.notYetNote === 'string' && data.notYetNote !== '' ? `Held back: ${data.notYetNote}` : 'Held back';
+  return { answer, releaseOutcome: 'held_back' };
 }
 
-const shippedOutcome = (row: ReleaseRow): string => (row.version ? `Released ${row.version}` : 'Released');
+const shippedOutcome = (row: ReleaseRow): Settlement => ({ answer: row.version ? `Released ${row.version}` : 'Released', releaseOutcome: 'released' });
+const DISMISSED: Settlement = { answer: 'Dismissed', releaseOutcome: 'dismissed' };
 
 /** A card bound to its release by the release's own id (a train, which has no milestone): gone once dismissed or aborted. */
-function trainRelease(releaseId: string, { conn }: Places): string | null {
+function trainRelease(releaseId: string, { conn }: Places): Settlement | null {
   const row = conn.prepare(RELEASE).get(releaseId) as unknown as ReleaseRow | undefined;
-  if (!row) return 'Dismissed';
+  if (!row) return DISMISSED;
   return row.releasedAt === null ? openOutcome(row) : shippedOutcome(row);
 }
 
 /** A release card binds to its milestone's release by the milestone's id, or (a train's) to the release it saw by that release's id. */
-function release(card: OpenCard, places: Places): string | null {
+function release(card: OpenCard, places: Places): Settlement | null {
   const [milestoneId = ''] = card.ids;
   if (milestoneId === card.approval.releaseId) return trainRelease(milestoneId, places);
   const { conn } = places;
-  if (!conn.prepare(MILESTONE).get(milestoneId)) return 'Milestone removed';
+  if (!conn.prepare(MILESTONE).get(milestoneId)) return { answer: 'Milestone removed', releaseOutcome: 'milestone_removed' };
   const rows = conn.prepare(RELEASES).all(milestoneId) as unknown as ReleaseRow[];
   const open = rows.find((row) => row.releasedAt === null);
   if (open) return openOutcome(open);
@@ -128,7 +133,7 @@ function release(card: OpenCard, places: Places): string | null {
   if (shipped) return shippedOutcome(shipped);
   // The open release the card saw is gone and none shipped: it was dismissed. A card put up before any release existed
   // waits for one, as a change to another milestone's release must not settle it.
-  return typeof card.approval.releaseId === 'string' ? 'Dismissed' : null;
+  return typeof card.approval.releaseId === 'string' ? DISMISSED : null;
 }
 
 function slice(card: OpenCard, { conn }: Places): string | null {
@@ -342,8 +347,9 @@ export class CardReconciler {
    * Settles `card` with `outcome`, claimed at once so its approval never runs (`executeApproval` skips a claimed card).
    * Read and written with nothing between, so an answer cannot land in the gap.
    */
-  private settle({ id, payload, approval }: Pick<OpenCard, 'id' | 'payload' | 'approval'>, outcome: string): void {
-    this.payloads.write(id, JSON.stringify({ ...payload, state: 'settled', answer: outcome, approval: { ...approval, settledAt: this.options.now() } }));
+  private settle({ id, payload, approval }: Pick<OpenCard, 'id' | 'payload' | 'approval'>, outcome: Settlement): void {
+    const became = typeof outcome === 'string' ? { answer: outcome } : outcome;
+    this.payloads.write(id, JSON.stringify({ ...payload, state: 'settled', ...became, approval: { ...approval, settledAt: this.options.now() } }));
   }
 
   /** Chat `sessionId` stops waiting on the owner once it has no card open; a chat running a turn is left to end it. */

@@ -1,5 +1,5 @@
 import {
-  allowedStepOutputs, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
+  allowedStepOutputs, isModelStepType, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, type StepOutputKind, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep,
 } from '@relay-v3/contract';
 import { useId, useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
@@ -125,7 +125,6 @@ function EntityBody({ workflow, entity, step, providers, onChange, onRemove, onM
 const minutesOf = (ms: number | null): string => (ms === null ? '' : String(ms / MINUTE));
 /** A whole number at least `min`, else undefined (refused). */
 const wholeAtLeast = (text: string, min: number): number | undefined => (/^\d+$/.test(text) && Number(text) >= min ? Number(text) : undefined);
-const hasModels = (step: WorkflowStep): boolean => step.step_type === 'agent' || step.step_type === 'review' || step.step_type === 'repair';
 
 interface StepBodyProps {
   readonly workflow: WorkflowDefinition;
@@ -147,7 +146,7 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
         onCommit={(text) => (onChange(renameWorkflowStep(workflow, step.step_name, text)), onRenamed(stepSlug(text)))}
       />
       <MoveRow workflow={workflow} step={step.step_name} onMove={onMove} />
-      {hasModels(step) && (
+      {isModelStepType(step.step_type) && (
         <>
           <OutputField step={step} workflow={workflow} onChange={(output) => edit({ output })} />
           <BriefField brief={step.brief} defaultOpen={workflow.kind === 'thinking' && step.step_type === 'agent'} onChange={(brief) => onChange(editStep(workflow, step.step_name, (each) => withBrief(each, brief)))} />
