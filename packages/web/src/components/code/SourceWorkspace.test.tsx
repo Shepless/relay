@@ -25,6 +25,14 @@ const clean: Diff = {
 };
 const dirty: Diff = { ...clean, totalFiles: 1, totalAdditions: 1, totalDeletions: 1, files: [file] };
 
+const unavailable: Diff = { ...clean, source: 'none', worktree: null };
+const milestoneWorktrees = [{ milestoneId, code: 'M3', title: 'Engine', branch: 'relay/milestone-M3' }];
+
+const onPhone = () => vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }));
+const pickMilestone = async () => {
+  await act(async () => { query('[aria-label="Branch / Worktree: main"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); });
+  await act(async () => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent === 'M3 · relay/milestone-M3')!.click());
+};
 const query = (selector: string) => document.querySelector<HTMLElement>(selector);
 const click = (selector: string) => act(async () => query(selector)!.click());
 const press = (text: string) => act(async () => Array.from(document.querySelectorAll('button')).find(button => button.textContent === text)!.click());
@@ -61,6 +69,9 @@ test('filtering narrows the tree and opens matching folders; clearing a dead end
   await type('FILE.TS');
   expect(query('[aria-label="web/src/file.ts"]')).not.toBeNull();
   expect(query('[aria-label="docs"]')).toBeNull();
+  await click('[aria-label="web"]');
+  await type('');
+  expect(query('[aria-label="web"]')!.getAttribute('aria-expanded')).toBe('false');
   await type('nothing');
   expect(document.body.textContent).toContain('No files match');
   await press('Clear filter');
@@ -100,12 +111,10 @@ test('a given file and line open raw, highlighted and scrolled to, with the tree
 });
 
 test('switching from clean main to a changed worktree reveals Changes and reads files from it', async () => {
-  const milestoneWorktrees = [{ milestoneId, code: 'M3', title: 'Engine', branch: 'relay/milestone-M3' }];
   const wire = renderOnWire(<SourceWorkspace projectId="p" />);
   await wire.show('source', { ...clean, milestoneWorktrees });
   expect(tabs()).toEqual(['Files', 'Commits']);
-  await act(async () => { query('[aria-label="Branch / Worktree: main"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); });
-  await act(async () => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent === 'M3 · relay/milestone-M3')!.click());
+  await pickMilestone();
   await wire.show('source', { ...dirty, milestoneWorktrees });
   expect(tabs()).toEqual(['Files', 'Changes1', 'Commits']);
   await openFile();
@@ -113,7 +122,7 @@ test('switching from clean main to a changed worktree reveals Changes and reads 
 });
 
 test('on a phone the list drills into the file and Back returns', async () => {
-  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  onPhone();
   const wire = renderOnWire(<SourceWorkspace projectId="p" />);
   await wire.show('source', dirty);
   expect(query('[aria-label="File"]')).toBeNull();
@@ -122,4 +131,40 @@ test('on a phone the list drills into the file and Back returns', async () => {
   await click('[aria-label="Back to Files"]');
   expect(query('[aria-label="File"]')).toBeNull();
   expect(query('[aria-label="Source files"]')!.hidden).toBe(false);
+});
+
+test('a phone link to a file shows the source loading, then its error, and Retry opens the file', async () => {
+  onPhone();
+  const wire = renderOnWire(<SourceWorkspace projectId="p" path={file.path} line={2} />);
+  const pane = () => query('[aria-label="File"]')!;
+  expect(pane().querySelector('[aria-label="Reading working tree"]')).not.toBeNull();
+  await wire.show('source', unavailable);
+  expect(pane().querySelector('[role="alert"]')).not.toBeNull();
+  expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  await press('Retry');
+  await wire.show('source', dirty);
+  expect(pane().querySelector('h2')!.textContent).toBe('file.ts');
+});
+
+test('a file picked by hand stays open through a failed read and its Retry', async () => {
+  const wire = renderOnWire(<SourceWorkspace projectId="p" />);
+  await wire.show('source', dirty);
+  await openFile();
+  await wire.show('source', unavailable);
+  expect(document.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  await press('Retry');
+  await wire.show('source', dirty);
+  expect(query('[aria-label="File"] h2')!.textContent).toBe('file.ts');
+});
+
+test('a worktree that disappears closes its open file instead of reading it from main', async () => {
+  const wire = renderOnWire(<SourceWorkspace projectId="p" />);
+  await wire.show('source', { ...clean, milestoneWorktrees });
+  await pickMilestone();
+  await wire.show('source', { ...dirty, milestoneWorktrees });
+  await openFile();
+  await wire.show('source', { ...unavailable, milestoneWorktrees: [] });
+  await wire.show('source', { ...clean, milestoneWorktrees: [] });
+  expect(query('[aria-label="File"]')!.textContent).toContain('Pick a file');
+  expect(wire.calls('git.diff')).toEqual([{ target: 'milestone', milestoneId, path: file.path, fullFile: true }]);
 });

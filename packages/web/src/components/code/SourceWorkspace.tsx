@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useHeaderSlot, useMobileBack } from '../../layouts/header-slot';
 import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { ChangeBadge, DiffStat } from '../diff/DiffFile';
 import type { Diff, DiffFileData } from '../diff/diff-state';
 import { FileIcon } from '../diff/file-icons';
-import { ListLimit, primaryBranch, RecentCommits, targetId, targetLabel, TargetMenu, type SourcePick } from '../LeadSource';
+import { ListLimit, primaryBranch, RecentCommits, targetId, targetLabel, TargetMenu } from '../LeadSource';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Input } from '../relay/Form';
@@ -33,11 +33,16 @@ const selectionOf = ({ path, line }: SourceWorkspaceProps): Selection | null => 
 
 /** The full-screen Source explorer: the file list beside the open file, or one at a time on a phone. */
 export function SourceWorkspace(props: SourceWorkspaceProps) {
-  const [last, remember] = useState<{ projectId: string; diff: Diff }>();
+  return <ProjectSource key={props.projectId} {...props} />;
+}
+
+/** Holds the open file above the live source, whose Retry remounts everything inside it. */
+function ProjectSource(props: SourceWorkspaceProps) {
+  const [last, remember] = useState<{ diff: Diff }>();
+  const [selected, select] = useSelection(props);
   return (
-    <LiveSource key={props.projectId} projectId={props.projectId} remember={remember}
-      cached={last?.projectId === props.projectId ? last.diff : undefined}>
-      {source => <Workspace {...props} source={source} />}
+    <LiveSource projectId={props.projectId} remember={remember} cached={last?.diff}>
+      {source => <Workspace source={source} selected={selected} select={select} />}
     </LiveSource>
   );
 }
@@ -46,8 +51,27 @@ function useSelection(props: SourceWorkspaceProps) {
   const asked = JSON.stringify([props.path, props.line]);
   const [state, setState] = useState(() => ({ asked, selected: selectionOf(props) }));
   if (state.asked !== asked) setState({ asked, selected: props.path === undefined ? state.selected : selectionOf(props) });
-  const select = (selected: Selection | null) => setState({ asked, selected });
+  const select = useCallback((selected: Selection | null) => setState({ asked, selected }), [asked]);
   return [state.selected, select] as const;
+}
+
+interface WorkspaceProps {
+  source: LiveSourceValue;
+  selected: Selection | null;
+  select: (selected: Selection | null) => void;
+}
+
+/** The open file belongs to the checkout it was opened in: any change of checkout closes it, before the new one is read for it. */
+function useCheckoutSelection({ source, selected, select }: WorkspaceProps) {
+  const checkout = targetId(source.target);
+  const [openedIn, setOpenedIn] = useState(checkout);
+  const moved = openedIn !== checkout;
+  useEffect(() => {
+    if (!moved) return;
+    select(null);
+    setOpenedIn(checkout);
+  }, [moved, checkout, select]);
+  return moved ? null : selected;
 }
 
 type Controls = Pick<LiveSourceValue, 'active' | 'milestones' | 'target' | 'onTarget'> & { branch: string; diff: Diff | null; phone: boolean };
@@ -62,9 +86,14 @@ function SourceControls({ diff, phone, ...targets }: Controls) {
   );
 }
 
-function ListState({ source, refresh }: Pick<LiveSourceValue, 'source' | 'refresh'>) {
+interface ListStateProps extends Pick<LiveSourceValue, 'source' | 'refresh'> {
+  /** The file pane reports a failed read while a file is open, so the list leaves the error and its Retry to it. */
+  fileOpen?: boolean;
+}
+
+function ListState({ source, refresh, fileOpen = false }: ListStateProps) {
   if (source === 'loading') return <div role="status" aria-label="Reading working tree" className="p-2.5"><Skeleton className="h-24" /></div>;
-  if (source === 'error') return <div role="alert" className="p-3 text-[13px]">Couldn’t read the working tree. <Button onClick={refresh}>Retry</Button></div>;
+  if (source === 'error' && !fileOpen) return <div role="alert" className="p-3 text-[13px]">Couldn’t read the working tree. <Button onClick={refresh}>Retry</Button></div>;
   return null;
 }
 
@@ -76,16 +105,22 @@ interface FilePaneProps {
   phone: boolean;
 }
 
-function FilePane({ live: { active, milestones, target, loadFullFile, projectId }, diff, branch, selected, phone }: FilePaneProps) {
-  const primary = target.target === 'working';
+function FilePane({ live, diff, branch, selected, phone }: FilePaneProps) {
   return (
     <section aria-label="File" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {selected && diff ? (
-        <CodeFileViewer key={`${targetId(target)}:${selected.path}:${selected.line}`} path={selected.path} line={selected.line}
-          projectId={projectId} preview={primary} revision={diff} loadFullFile={loadFullFile} phone={phone}
-          checkout={primary ? null : targetLabel({ active, milestones, target, branch })} />
-      ) : <EmptyState size="page" icon="file-code" title="Pick a file" description="Choose a file to read it here." />}
+      {!selected ? <EmptyState size="page" icon="file-code" title="Pick a file" description="Choose a file to read it here." />
+        : diff ? <OpenFile live={live} diff={diff} branch={branch} selected={selected} phone={phone} />
+          : <ListState source={live.source} refresh={live.refresh} />}
     </section>
+  );
+}
+
+function OpenFile({ live: { active, milestones, target, loadFullFile, projectId }, diff, branch, selected, phone }: FilePaneProps & { diff: Diff; selected: Selection }) {
+  const primary = target.target === 'working';
+  return (
+    <CodeFileViewer key={`${targetId(target)}:${selected.path}:${selected.line}`} path={selected.path} line={selected.line}
+      projectId={projectId} preview={primary} revision={diff} loadFullFile={loadFullFile} phone={phone}
+      checkout={primary ? null : targetLabel({ active, milestones, target, branch })} />
   );
 }
 
@@ -96,20 +131,17 @@ function useDrillBar(drilled: boolean, onBack: () => void) {
   return drilled && slot === null ? <DrillBar backLabel="Files" onBack={onBack} /> : null;
 }
 
-function Workspace({ source: live, ...props }: SourceWorkspaceProps & { source: LiveSourceValue }) {
+function Workspace(props: WorkspaceProps) {
+  const { source: live, select } = props;
   const { source, target, cachedWorktree, active, milestones, onTarget } = live;
   const phone = useMediaQuery(BELOW_MD);
-  const [selected, select] = useSelection(props);
+  const selected = useCheckoutSelection(props);
   const diff = typeof source === 'string' ? null : source;
   const branch = primaryBranch(diff, target, cachedWorktree);
-  const pick = (next: SourcePick) => {
-    select(null);
-    onTarget(next);
-  };
   const back = () => select(null);
   const drilled = phone && selected !== null;
   const drillBar = useDrillBar(drilled, back);
-  const controls = <SourceControls diff={diff} phone={phone} active={active} milestones={milestones} target={target} branch={branch} onTarget={pick} />;
+  const controls = <SourceControls diff={diff} phone={phone} active={active} milestones={milestones} target={target} branch={branch} onTarget={onTarget} />;
   return (
     <>
       {!phone && <PageHeader actions={controls} />}
@@ -118,7 +150,7 @@ function Workspace({ source: live, ...props }: SourceWorkspaceProps & { source: 
         <aside aria-label="Source files" hidden={drilled}
           className={cn('min-h-0 w-full min-w-0 flex-col md:w-70 md:shrink-0 md:border-r md:border-hairline lg:w-84', !drilled && 'flex')}>
           {phone && <div className="flex min-w-0 items-center gap-2 px-2.5 pt-2.5">{controls}</div>}
-          <ListState source={source} refresh={live.refresh} />
+          <ListState source={source} refresh={live.refresh} fileOpen={selected !== null} />
           {diff && <FileLists key={targetId(target)} diff={diff} sliceOnly={target.target === 'slice'} selected={selected?.path ?? null}
             onOpen={path => select({ path })} />}
         </aside>

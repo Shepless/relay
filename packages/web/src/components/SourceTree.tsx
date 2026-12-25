@@ -62,7 +62,7 @@ function Directory({ name, ...props }: BranchProps & { name: string }) {
   return (
     <>
       <Button variant="ghost" size="sm" aria-label={name} aria-expanded={expanded}
-        className={row} onClick={() => setOpen(!open)}>
+        className={row} onClick={() => { if (!props.filtering) setOpen(!open); }}>
         <Icon name="chevron-right" className={expanded ? 'rotate-90 motion-safe:transition-transform' : 'motion-safe:transition-transform'} />
         <FileIcon name={name} expanded={expanded} /><span className="truncate">{name}</span>
         {props.changedFolders?.has(props.prefix) && <span title="Contains changes" className="ml-auto size-1.5 shrink-0 rounded-full bg-warning" />}
