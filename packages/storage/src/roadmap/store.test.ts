@@ -256,7 +256,7 @@ test('a planned slice is added, replanned and moved with its revisions, its mile
   const planned = { id: 'x1', title: 'One', plan: '## Tasks\n\n- [ ] Do it\n', kind: null, workflow: null, deps: ['s001'] };
 
   store.addPlannedSlices('m01', [planned]);
-  store.replan({ ...planned, title: 'Two', deps: [] }, () => 'm01');
+  store.replan({ ...planned, title: 'Two', deps: [] }, () => 'm01', 1);
   expect(revisions()).toEqual([2, 2, 1]);
   announced.length = 0;
   expect(store.moveSlice('x1', 'm02', 's002', () => 'm01')).toBe(3); // s002 is at position 2

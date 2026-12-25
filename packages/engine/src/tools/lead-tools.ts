@@ -578,7 +578,12 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
           const [slug] = roadmap.addPlannedSlices(owner, [planned], acyclic);
           return { milestoneId: owner, slug: slug as string };
         };
-        const { milestoneId, slug } = existing === undefined ? add() : roadmap.replan(planned, ownerOfStored, args.revision as number | undefined);
+        const replan = (): { milestoneId: string; slug: string } => {
+          const { revision } = args;
+          if (typeof revision !== 'number') throw new Error('changing a slice needs its revision: read it with `roadmap` "slice" first, then pass the revision shown');
+          return roadmap.replan(planned, ownerOfStored, revision);
+        };
+        const { milestoneId, slug } = existing === undefined ? add() : replan();
         changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId, title, op: existing === undefined ? 'created' : 'edited', workflowSlug: slug });
         return { sliceId, checks: valid.checks, tasks: valid.tasks };
       },

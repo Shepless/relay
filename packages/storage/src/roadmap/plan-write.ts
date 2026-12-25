@@ -21,7 +21,7 @@ const SQL = {
     VALUES (?1, ?2, ?3, (SELECT coalesce(max(position), 0) + 1 FROM slices WHERE milestone_id = ?2), coalesce(?4, 'feature'), ?5, nullif(?7, ''), ?8, ?6, ?6)
     RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
   edit: `UPDATE slices SET title = ?2, slice_kind = coalesce(?3, slice_kind), spec_markdown = ?4, workflow_slug = iif(?6 IS NULL, workflow_slug, nullif(?6, '')),
-    revision = revision + 1, updated_at = ?5 WHERE id = ?1 AND (?7 IS NULL OR revision = ?7) RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
+    revision = revision + 1, updated_at = ?5 WHERE id = ?1 AND revision = ?7 RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
   dropChecks: "DELETE FROM acceptance_checks WHERE slice_id = ?1 AND check_key NOT IN (SELECT value ->> 'id' FROM json_each(?2)) RETURNING id",
   keepChecks: `INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof)
     SELECT ?1, value ->> 'id', key + 1, value ->> 'text', value ->> 'proof' FROM json_each(?2) WHERE true
@@ -53,12 +53,12 @@ export function insertPlanned(conn: SqlConnection, at: number, milestoneId: stri
 }
 
 /**
- * Rewrites stored slice `slice.id` and its plan's parts, advancing its revision; returns its workflow slug. With
- * `revision`, writes nothing and returns undefined when the stored slice is no longer at it.
+ * Rewrites stored slice `slice.id` and its plan's parts, advancing its revision; returns its workflow slug. Writes
+ * nothing and returns undefined when the stored slice is no longer at `revision`.
  */
-export function rewritePlanned(conn: SqlConnection, at: number, slice: PlannedSlice, revision?: number): string | undefined {
+export function rewritePlanned(conn: SqlConnection, at: number, slice: PlannedSlice, revision: number): string | undefined {
   const { id, title, plan, kind, workflow } = slice;
-  const row = conn.prepare(SQL.edit).get(id, title, kind, plan, at, workflow, revision ?? null) as { slug: string } | undefined;
+  const row = conn.prepare(SQL.edit).get(id, title, kind, plan, at, workflow, revision) as { slug: string } | undefined;
   if (row) writePlanParts(conn, id, plan);
   return row?.slug;
 }

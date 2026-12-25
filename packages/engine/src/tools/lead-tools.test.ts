@@ -371,10 +371,10 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   const { sliceId: a } = await save({ title: 'A', milestoneId: views.milestoneId });
   const { sliceId: b } = await save({ title: 'B', milestoneId: views.milestoneId, deps: [a] });
   const { sliceId: c } = await save({ title: 'C', milestoneId: views.milestoneId, deps: [b] });
-  await expect(save({ sliceId: a, title: 'A', deps: [c] })).rejects.toThrow(`deps would make slice ${String(a)} depend on itself`);
-  await expect(save({ sliceId: a, title: 'A', deps: [a] })).rejects.toThrow('depend on itself');
+  await expect(save({ sliceId: a, revision: 1, title: 'A', deps: [c] })).rejects.toThrow(`deps would make slice ${String(a)} depend on itself`);
+  await expect(save({ sliceId: a, revision: 1, title: 'A', deps: [a] })).rejects.toThrow('depend on itself');
   await expect(save({ title: 'D', milestoneId: views.milestoneId, deps: [NO_SLICE] })).rejects.toThrow(`deps name no slice of this project: ${NO_SLICE}`);
-  await save({ sliceId: c, title: 'C', deps: [a] }); // replaces C's deps: B is dropped, A added
+  await save({ sliceId: c, revision: 1, title: 'C', deps: [a] }); // replaces C's deps: B is dropped, A added
   const { revision } = await asLead(engine, 'roadmap', { action: 'slice', sliceId: c });
   await save({ sliceId: c, title: 'C', revision });
   await expect(save({ sliceId: c, title: 'Stale', revision })).rejects.toThrow(/revision/i);
@@ -487,8 +487,18 @@ test('slice save keeps only a valid plan of a planned slice, syncing its checks 
   const first = parts(sliceId);
   engine.conn.prepare("UPDATE slice_checklist SET done = 1 WHERE slice_id = ?").run(sliceId);
 
+  const revision = (): number => (engine.conn.prepare('SELECT revision FROM slices WHERE id = ?').get(sliceId) as { revision: number }).revision;
+  const edit = (args: Record<string, unknown>) => save({ sliceId, revision: revision(), ...args });
+  const stored = () => ({ ...parts(sliceId), revision: revision() });
+  const before = stored();
+  const changed = { sliceId, plan: plan(['z'], ['Other']), deps: [] };
+  await expect(save(changed)).rejects.toThrow(/needs its revision: read it with `roadmap` "slice" first/);
+  await expect(save({ ...changed, revision: before.revision + 1 })).rejects.toThrow(/revision/i);
+  expect(stored()).toEqual(before);
+
   // Check b moves first and keeps its row (its runs stay its own), a goes, c comes; the changed task starts undone.
-  await save({ sliceId, plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']) });
+  await edit({ plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']) });
+  expect(revision()).toBe(before.revision + 1);
   expect(parts(sliceId)).toEqual({
     checks: [{ id: first.checks[1]?.id, key: 'b', position: 1 }, { id: expect.any(Number), key: 'c', position: 2 }],
     tasks: [{ text: 'Read', done: 1 }, { text: 'Rewrite', done: 0 }, { text: 'Ship', done: 0 }],
@@ -496,15 +506,15 @@ test('slice save keeps only a valid plan of a planned slice, syncing its checks 
   // The workflow it was given stands through an edit that names none, and '' puts it back to its kind's.
   const workflow = () => engine.conn.prepare('SELECT workflow_slug AS slug FROM slices WHERE id = ?').get(sliceId);
   expect(workflow()).toEqual({ slug: 'docs' });
-  await save({ sliceId, plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: '' });
+  await edit({ plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: '' });
   expect(workflow()).toEqual({ slug: null });
   // null, through the tool's schema, clears it as '' does.
-  await save({ sliceId, plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: 'docs' });
-  await save({ sliceId, plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: null });
+  await edit({ plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: 'docs' });
+  await edit({ plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: null });
   expect(workflow()).toEqual({ slug: null });
 
   engine.conn.prepare("UPDATE slices SET state = 'queued' WHERE id = ?").run(sliceId);
-  await expect(save({ sliceId, plan: plan(['d'], []) })).rejects.toThrow(/is queued: only a planned slice can be changed/);
+  await expect(edit({ plan: plan(['d'], []) })).rejects.toThrow(/is queued: only a planned slice can be changed/);
   expect(parts(sliceId).checks.map((check) => check.key)).toEqual(['b', 'c']);
 });
 
@@ -602,8 +612,8 @@ test('milestone save and slice save post one roadmap_changes item per turn: crea
     await call('milestone', { action: 'save', milestoneId: ids.views, title: 'Views v2' });
     await call('milestone', { action: 'save', milestoneId: OLD, title: 'Old renamed' });
     ids.a = (await call('slice', { action: 'save', title: 'A', milestoneId: ids.views, plan: PLAN })).sliceId ?? '';
-    await call('slice', { action: 'save', sliceId: ids.a, title: 'A2', kind: 'docs', plan: PLAN });
-    await call('slice', { action: 'save', sliceId: SLICE, title: 'Board v2', plan: PLAN });
+    await call('slice', { action: 'save', sliceId: ids.a, revision: 1, title: 'A2', kind: 'docs', plan: PLAN });
+    await call('slice', { action: 'save', sliceId: SLICE, revision: 1, title: 'Board v2', plan: PLAN });
   });
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
   new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
@@ -623,7 +633,7 @@ test('milestone save and slice save post one roadmap_changes item per turn: crea
       { sliceId: SLICE, milestoneId: OLD, op: 'edited', title: 'Board v2', workflowSlug: 'feature' },
     ],
   })]);
-  await expect(asLead(engine, 'slice', { action: 'save', sliceId: SLICE, title: 'Later', plan: PLAN })).resolves.toEqual({ sliceId: SLICE, checks: 1, tasks: 1 });
+  await expect(asLead(engine, 'slice', { action: 'save', sliceId: SLICE, revision: 2, title: 'Later', plan: PLAN })).resolves.toEqual({ sliceId: SLICE, checks: 1, tasks: 1 });
   expect(engine.conn.prepare('SELECT title FROM slices WHERE id = ?').get(SLICE)).toEqual({ title: 'Later' });
   expect(await cards()).toHaveLength(1);
   // A card's live view names exactly the ids its item lists.
