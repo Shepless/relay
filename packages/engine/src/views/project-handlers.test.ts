@@ -471,6 +471,11 @@ test('release.pullRequests settles open pull requests GitHub merged or closed, r
     { deliveryBranch: undefined, prNumber: 12, prState: 'closed', landedBranch: undefined },
   ]);
 
+  // One merged on GitHub whose commits the local target does not hold says why it still shows as open.
+  engine.conn.db.exec(`UPDATE slices SET pr_state = 'open' WHERE id = '${SLICE}'`);
+  listed = { ok: true, stdout: JSON.stringify([{ ...row(11, 'MERGED'), mergeCommit: { oid: 'f'.repeat(40) } }]) };
+  expect((await handlers['release.pullRequests']({})).reason).toBe('Pull request #11 is merged on GitHub, but local main does not hold its merge commit yet');
+
   // A sync GitHub refuses still reports the standing, with why it could not settle.
   listed = { ok: false, reason: 'offline' };
   expect(await handlers['release.pullRequests']({})).toEqual({ canOpen: true, reason: 'offline', open: [] });

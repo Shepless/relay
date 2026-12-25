@@ -208,7 +208,7 @@ test('a sync settles merged and closed pull requests, tidies a merged milestone,
   addOrigin(repo.root, repo.repo);
   const none = fakeGitHub(() => undefined);
   const { conn, worktrees, deps } = await milestone(none.run);
-  expect(await syncOpenPrStates(deps)).toEqual({ ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] } });
+  expect(await syncOpenPrStates(deps)).toEqual({ ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] }, waiting: [] });
   expect(none.calls).toEqual([]);
 
   addSlice(conn, 's2', 'completed');
@@ -219,7 +219,7 @@ test('a sync settles merged and closed pull requests, tidies a merged milestone,
   const mergeCommit = { oid: sh(repo.repo, 'rev-parse', 'main') };
   const row = (number: number, state: string) => ({ number, url: `u${number}`, state, headRefName: `h${number}`, baseRefName: 'main', mergeCommit: state === 'MERGED' ? mergeCommit : null });
   const github = fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify([row(11, 'MERGED'), row(12, 'CLOSED'), row(13, 'OPEN')]) } : undefined));
-  expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({ ok: true, settled: 2, merged: { sliceIds: ['s2'], milestoneIds: [] } });
+  expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({ ok: true, settled: 2, merged: { sliceIds: ['s2'], milestoneIds: [] }, waiting: [] });
   expect(conn.prepare("SELECT id, pr_state AS state, landed_branch AS landed FROM slices WHERE id IN ('s2', 's3') ORDER BY id").all()).toEqual([
     { id: 's2', state: 'merged', landed: 'main' }, { id: 's3', state: 'closed', landed: null },
   ]);
@@ -227,11 +227,11 @@ test('a sync settles merged and closed pull requests, tidies a merged milestone,
 
   // A merged head that is neither here nor on origin may lack slices of the branch: nothing is settled until it can be read.
   const mergedAt = (headRefOid: string) => fakeGitHub((args) => (args.startsWith('pr list --state all') ? { ok: true, stdout: JSON.stringify([{ ...row(13, 'MERGED'), headRefOid }]) } : undefined));
-  expect(await syncOpenPrStates({ conn, worktrees, run: mergedAt('f'.repeat(40)).run, now })).toEqual({ ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] } });
+  expect(await syncOpenPrStates({ conn, worktrees, run: mergedAt('f'.repeat(40)).run, now })).toEqual({ ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] }, waiting: [{ id: 'm1', reason: 'Pull request #13 is merged on GitHub, but the commits it merged could not be fetched' }] });
   expect([branchName(conn), landedOf(conn)]).toEqual([{ branch: BRANCH }, { landed: BRANCH }]);
 
   const merged = mergedAt(sh(repo.repo, 'rev-parse', BRANCH));
-  expect(await syncOpenPrStates({ conn, worktrees, run: merged.run, now })).toEqual({ ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: ['m1'] } });
+  expect(await syncOpenPrStates({ conn, worktrees, run: merged.run, now })).toEqual({ ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: ['m1'] }, waiting: [] });
   expect([branchName(conn), landedOf(conn), sh(repo.repo, 'branch', '--list', BRANCH)]).toEqual([{ branch: null }, { landed: 'main' }, '']);
 
   conn.db.exec("UPDATE slices SET pr_state = 'open' WHERE id = 's3'");
@@ -269,7 +269,7 @@ test('a slice landed on the milestone branch after its pull request was opened s
   const { path: preview } = await worktrees.ensureMilestoneWorktree('m1', BRANCH, head);
   sh(origin, 'update-ref', 'refs/heads/main', head);
 
-  expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({ ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: ['m1'] } });
+  expect(await syncOpenPrStates({ conn, worktrees, run: github.run, now })).toEqual({ ok: true, settled: 1, merged: { sliceIds: [], milestoneIds: ['m1'] }, waiting: [] });
 
   expect([sh(repo.repo, 'rev-parse', BRANCH), read(preview, 's2.txt'), branchName(conn)]).toEqual([later, 's2', { branch: BRANCH }]);
   expect(conn.prepare('SELECT id, landed_branch AS landed, landed_from AS f, landed_to AS t FROM slices ORDER BY id').all()).toEqual([
@@ -315,7 +315,7 @@ test('a merged pull request fast-forwards the local target (checked out or not),
 
   // main checked out in the repository: merged with its files.
   const first = await syncMerged('s2', 21, 'a.txt');
-  expect(first.result).toEqual({ ok: true, settled: 1, merged: { sliceIds: ['s2'], milestoneIds: [] } });
+  expect(first.result).toEqual({ ok: true, settled: 1, merged: { sliceIds: ['s2'], milestoneIds: [] }, waiting: [] });
   expect([sh(repo.repo, 'rev-parse', 'main'), read(repo.repo, 'a.txt'), landed('s2')]).toEqual([first.to, 'a.txt', { f: first.from, t: first.to, p: '["a.txt"]' }]);
 
   // Not checked out anywhere: only the ref moves.
@@ -344,20 +344,31 @@ test('a merged pull request stays open until the local target holds its merge co
     landedOf(conn),
   ];
   const unsettled = [{ state: 'open', landed: null, f: null }, { state: 'open', branch: BRANCH }, { landed: BRANCH }];
-  const nothing = { ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] } };
+  const waitingFor = (why: string) => ({
+    ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] },
+    waiting: [['s2', 31], ['m1', 32]].map(([id, number]) => ({
+      id, reason: expect.stringContaining(`Pull request #${number} is merged on GitHub, but local main does not hold its merge commit yet. ${why}`) as string,
+    })),
+  });
 
   // The fetch fails.
   sh(repo.repo, 'remote', 'set-url', 'origin', join(repo.root, 'gone'));
-  expect(await sync()).toEqual(nothing);
+  expect(await sync()).toEqual(waitingFor('Could not fetch main from origin'));
   expect(state()).toEqual(unsettled);
 
   // Fetched, but local changes block the fast-forward.
   sh(repo.repo, 'remote', 'set-url', 'origin', origin);
   writeFileSync(join(repo.repo, 'shared.txt'), 'local edit');
-  expect(await sync()).toEqual(nothing);
+  expect(await sync()).toEqual(waitingFor('Could not fast-forward main'));
   expect(state()).toEqual(unsettled);
 
+  // Fetched, but local main has commits of its own.
   sh(repo.repo, 'checkout', '--quiet', '--', 'shared.txt');
-  expect(await sync()).toEqual({ ok: true, settled: 2, merged: { sliceIds: ['s2'], milestoneIds: ['m1'] } });
+  commit(repo.repo, { 'own.txt': 'own' }, 'local only');
+  expect(await sync()).toEqual(waitingFor('Local main has diverged from origin/main'));
+  expect(state()).toEqual(unsettled);
+
+  sh(repo.repo, 'reset', '--hard', '--quiet', from);
+  expect(await sync()).toEqual({ ok: true, settled: 2, merged: { sliceIds: ['s2'], milestoneIds: ['m1'] }, waiting: [] });
   expect(state()).toEqual([{ state: 'merged', landed: 'main', f: from }, { state: 'merged', branch: null }, { landed: 'main' }]);
 });

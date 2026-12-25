@@ -1006,6 +1006,30 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare('SELECT count(*) AS n FROM check_runs').get()).toEqual({ n: 0 });
   });
 
+  test.each(['direct', 'pull_request'] as const)('a merged milestone pull request the local target cannot take yet is never landed again (%s)', async (mode) => {
+    let list: ReturnType<Parameters<typeof fakeGitHub>[0]>;
+    const github = fakeGitHub((args) => (args === 'auth status' ? { ok: true, stdout: '' } : args.startsWith('pr list --state all') ? list : undefined));
+    const { e, branch } = await milestoneToLand('true', github.run);
+    addOrigin(join(e.repo, '..'), e.repo);
+    const main = sh(e.repo, 'rev-parse', 'main');
+    const squash = commit(e.repo, { 'm.txt': 'm' }, 'squashed on GitHub');
+    sh(e.repo, 'push', '--quiet', 'origin', 'main');
+    sh(e.repo, 'reset', '--hard', '--quiet', main);
+    writeFileSync(join(e.repo, 'm.txt'), 'local edit');
+    list = { ok: true, stdout: JSON.stringify([{ number: 5, url: 'u5', state: 'MERGED', headRefName: branch, baseRefName: 'main', headRefOid: sh(e.repo, 'rev-parse', branch), mergeCommit: { oid: squash } }]) };
+    openPr(e);
+    const land = () => rpc(e, 'release.landMilestone', { milestoneId: M1 as never, mode });
+
+    await expect(land()).rejects.toThrow(/Pull request #5 is merged on GitHub, but local main does not hold .* commit or discard them, then retry/);
+    // GitHub out of reach afterwards does not make it land either.
+    list = { ok: false, reason: 'offline' };
+    await expect(land()).rejects.toThrow('Pull request #5 is merged on GitHub');
+
+    expect(github.calls.filter((call) => /^(git push|gh pr create)/.test(call))).toEqual([]);
+    expect(sh(e.repo, 'rev-parse', 'main')).toBe(main);
+    expect(e.conn.prepare('SELECT pr_number AS number, pr_state AS state, branch_name AS branch FROM milestones WHERE id = ?').get(M1)).toEqual({ number: 5, state: 'open', branch });
+  });
+
   test('cutting a train first settles the pull requests GitHub has merged', async () => {
     // A second slice still to build keeps the sync from completing the milestone, which would prepare its release itself.
     const at: { repo?: string } = {};

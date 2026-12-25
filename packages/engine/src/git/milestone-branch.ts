@@ -75,17 +75,27 @@ async function checksOut(repoDir: string, ref: string): Promise<boolean> {
   return (await currentBranch(repoDir)) === ref;
 }
 
+/** What bringing the local target up to origin's did: the move it made, if any, and why it does not hold all of origin's commits (null once it does). */
+interface TargetSync {
+  readonly moved: { readonly from: string; readonly to: string } | null;
+  readonly stuck: string | null;
+}
+
 /**
  * Brings the local target branch up to `origin/<target>` by fast-forward (through `merge` where it is checked out, else
- * by moving the ref), so builds, release checks and tags see what a merged pull request left there. Returns the move, or
- * null when nothing moved: offline, already level, diverged, or a checkout with local changes in the way. Nothing is lost
- * then: the next sync or landing tries again.
+ * by moving the ref), so builds, release checks and tags see what a merged pull request left there. Stuck when offline,
+ * diverged, or a checkout with local changes in the way. Nothing is lost then: the next sync or landing tries again.
  */
-export async function syncTargetBranch(repo: string, run: RunCommand, target: string): Promise<{ readonly from: string; readonly to: string } | null> {
-  if (!(await run('git', ['fetch', 'origin', target], repo)).ok) return null;
+export async function syncTargetBranch(repo: string, run: RunCommand, target: string): Promise<TargetSync> {
+  const stuck = (why: string): TargetSync => ({ moved: null, stuck: why });
+  const fetched = await run('git', ['fetch', 'origin', target], repo);
+  if (!fetched.ok) return stuck(`Could not fetch ${target} from origin: ${fetched.reason}`);
   const [local, remote] = await Promise.all([refOf(repo, `refs/heads/${target}`), refOf(repo, `refs/remotes/origin/${target}`)]);
-  if (!local || !remote || local === remote || !(await isAncestor(repo, local, remote))) return null;
-  return (await fastForwardBranch(repo, target, local, remote)) === null ? { from: local, to: remote } : null;
+  if (!local || !remote) return stuck(`${local ? `origin/${target}` : `The local branch ${target}`} does not exist`);
+  if (await isAncestor(repo, remote, local)) return { moved: null, stuck: null };
+  if (!(await isAncestor(repo, local, remote))) return stuck(`Local ${target} has diverged from origin/${target}: reconcile them, then retry`);
+  const refused = await fastForwardBranch(repo, target, local, remote);
+  return refused === null ? { moved: { from: local, to: remote }, stuck: null } : stuck(refused);
 }
 
 /** What landing a milestone did: its commits' move on the target branch (direct), or the combined pull request (pull_request). */
@@ -240,6 +250,16 @@ export interface MergedPullRequests {
   readonly milestoneIds: readonly string[];
 }
 
+/** A pull request GitHub merged that a sync had to leave open: its slice's or milestone's id, and why, for the owner to act on. */
+export interface WaitingPullRequest {
+  readonly id: string;
+  readonly reason: string;
+}
+
+type PrSync =
+  | { readonly ok: true; readonly settled: number; readonly merged: MergedPullRequests; readonly waiting: readonly WaitingPullRequest[] }
+  | { readonly ok: false; readonly reason: string };
+
 type PrSyncDeps = Pick<MilestoneLandingDeps, 'conn' | 'worktrees' | 'run' | 'now'>;
 
 /** The newest sync of each database: the next one waits for it, so two never settle the same pull request (and tell the releases of it) twice. */
@@ -249,8 +269,8 @@ const syncing = new WeakMap<SqlConnection, Promise<unknown>>();
  * Settles the open pull requests (see `settleOpenPrs`), one sync at a time. `alwaysFastForward`: also brings the local
  * target up to origin's when nothing merged just now, so an earlier fast-forward that was blocked or offline is retried.
  */
-export function syncOpenPrStates(deps: PrSyncDeps, alwaysFastForward = false): ReturnType<typeof settleOpenPrs> {
-  const settle = async (): ReturnType<typeof settleOpenPrs> => {
+export function syncOpenPrStates(deps: PrSyncDeps, alwaysFastForward = false): Promise<PrSync> {
+  const settle = async (): Promise<PrSync> => {
     const synced = await settleOpenPrs(deps);
     const justMerged = synced.ok && synced.merged.sliceIds.length + synced.merged.milestoneIds.length > 0;
     if (alwaysFastForward && !justMerged) await syncTargetBranch(deps.worktrees.project.repoDir, deps.run, deps.worktrees.project.mainBranch);
@@ -266,17 +286,14 @@ export function syncOpenPrStates(deps: PrSyncDeps, alwaysFastForward = false): R
  * branch (the local target is fast-forwarded to origin's, and each slice keeps the commits its pull request landed; a
  * merged milestone's branch is tidied away, unless slices landed on it that the pull request did not hold), a closed one
  * is only marked. A merged one stays open until the local target holds its merge commit, as what has landed is eligible
- * for release. Returns how many it settled and which merged,
- * for the caller to tell the releases; with no open pull request it never calls GitHub.
+ * for release. Returns how many it settled, which merged, for the caller to tell the releases, and which merged ones
+ * still wait; with no open pull request it never calls GitHub.
  */
-async function settleOpenPrs(
-  deps: PrSyncDeps,
-): Promise<{ readonly ok: true; readonly settled: number; readonly merged: MergedPullRequests } | { readonly ok: false; readonly reason: string }> {
+async function settleOpenPrs(deps: PrSyncDeps): Promise<PrSync> {
   const { conn, worktrees, run } = deps;
-  const none = { ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] } } as const;
   const slices = conn.prepare(OPEN_SLICE_PRS).all() as { id: string; number: number }[];
   const milestones = conn.prepare(OPEN_MILESTONE_PRS).all() as { id: string; number: number }[];
-  if (slices.length + milestones.length === 0) return none;
+  if (slices.length + milestones.length === 0) return { ok: true, settled: 0, merged: { sliceIds: [], milestoneIds: [] }, waiting: [] };
   const repo = worktrees.project.repoDir;
   const target = worktrees.project.mainBranch;
   const listed = await listPullRequestsForSync(repo, run);
@@ -287,21 +304,15 @@ async function settleOpenPrs(
   });
   const gone = { slices: settle(slices), milestones: settle(milestones) };
   const merged = [...gone.slices, ...gone.milestones].filter((row) => row.state === 'merged');
-  // Best effort: a failed fetch or fast-forward leaves those pull requests open for the next sync.
-  if (merged.length > 0) await syncTargetBranch(repo, run, target);
-  const landings = new Map<string, LandingRange | null>();
-  for (const row of merged) {
-    const landing = await mergedRange(repo, target, row.mergeCommit);
-    if (landing !== undefined) landings.set(row.id, landing);
-  }
+  const { landings, waiting } = await landingsOf(repo, run, target, merged);
   const settleable = (row: { readonly id: string; readonly state: string }): boolean => row.state !== 'merged' || landings.has(row.id);
   const settledSlices = gone.slices.filter(settleable);
   const closedOrMerged = gone.milestones.filter(settleable);
-  if (settledSlices.length + closedOrMerged.length === 0) return none;
   // Branch and worktree go first and idempotently: a crash after them leaves `pr_state = 'open'`, so the next sync redoes it.
   const tidied = new Map<string, TidiedBranch>();
   for (const row of closedOrMerged) if (row.state === 'merged') tidied.set(row.id, await tidyMergedBranch(deps, row));
   const settledMilestones = closedOrMerged.filter((row) => tidied.get(row.id)?.kind !== 'unknown');
+  const unread = closedOrMerged.filter((row) => !settledMilestones.includes(row)).map((row) => stillWaiting(row, 'the commits it merged could not be fetched'));
   const at = deps.now();
   conn.transaction(() => {
     for (const row of settledSlices) {
@@ -320,7 +331,27 @@ async function settleOpenPrs(
   return {
     ok: true, settled: settledSlices.length + settledMilestones.length,
     merged: { sliceIds: settledSlices.filter((row) => row.state === 'merged').map((row) => row.id), milestoneIds: settledMilestones.filter((row) => row.state === 'merged').map((row) => row.id) },
+    waiting: [...waiting, ...unread],
   };
+}
+
+const stillWaiting = ({ id, number }: { readonly id: string; readonly number: number }, why: string): WaitingPullRequest =>
+  ({ id, reason: `Pull request #${number} is merged on GitHub, but ${why}` });
+
+/** Brings the local target up to origin's, then reads what each merged pull request landed there; one it does not hold yet waits for the next sync. */
+async function landingsOf(
+  repo: string, run: RunCommand, target: string, merged: readonly { readonly id: string; readonly number: number; readonly mergeCommit: string | null }[],
+): Promise<{ readonly landings: ReadonlyMap<string, LandingRange | null>; readonly waiting: readonly WaitingPullRequest[] }> {
+  const landings = new Map<string, LandingRange | null>();
+  const waiting: WaitingPullRequest[] = [];
+  if (merged.length === 0) return { landings, waiting };
+  const { stuck } = await syncTargetBranch(repo, run, target);
+  for (const row of merged) {
+    const landing = await mergedRange(repo, target, row.mergeCommit);
+    if (landing !== undefined) landings.set(row.id, landing);
+    else waiting.push(stillWaiting(row, `local ${target} does not hold its merge commit yet${stuck ? `. ${stuck}` : ''}`));
+  }
+  return { landings, waiting };
 }
 
 /**

@@ -373,6 +373,30 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   expect(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))).toBeUndefined();
 });
 
+test('a pull request GitHub merges at once stays open while local changes keep its commits off the local target', async () => {
+  addOrigin(repo.root, repo.repo);
+  const conn = testProject();
+  setSettings(conn, "delivery_mode = 'pull_request', pr_merge_mode = 'auto'");
+  const main = sh(repo.repo, 'rev-parse', 'main');
+  const { run } = fakeGitHub((args) => {
+    if (args.startsWith('pr list')) return { ok: true, stdout: '[]' };
+    if (args.startsWith('pr create')) return { ok: true, stdout: 'https://github.com/o/r/pull/7\n' };
+    if (args.includes('--auto')) return { ok: false, reason: 'Pull request is in clean status' };
+    sh(repo.repo, 'push', '--quiet', 'origin', 'relay/slice-s1:main');
+    return { ok: true, stdout: '' };
+  });
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { queue, landed } = testQueue(conn, worktrees, [], undefined, run);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' } });
+  writeFileSync(join(repo.repo, 'a.txt'), 'local edit');
+
+  expect(await runner.run('s1')).toEqual({ status: 'done' });
+
+  expect(slice(conn, 's1')).toMatchObject({ number: 7, state: 'open', landed: null });
+  expect([sh(repo.repo, 'rev-parse', 'main'), landed]).toEqual([main, []]);
+});
+
 test('pull_request mode rebases a build onto origin/main, re-tests it, and gives way on a conflict', async () => {
   const origin = addOrigin(repo.root, repo.repo);
   const conn = testProject();

@@ -74,14 +74,25 @@ export function sliceCommitMessage(title: string | null | undefined, sliceId: st
 
 const failed = (summary: string, failureKind?: FailureKind, files?: readonly string[]): StepResult =>
   ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}), ...(files ? { files } : {}) });
-/** Asks GitHub to merge pull request `number`, and says whether it merged at once and how the step reads. */
-async function autoMergeOutcome(repo: string, run: RunCommand, number: number): Promise<{ state: 'open' | 'merged'; summary: string }> {
+interface AutoMerged {
+  readonly state: 'open' | 'merged';
+  readonly summary: string;
+  /** The local target's move onto the merged commits. */
+  readonly moved?: { readonly from: string; readonly to: string } | null;
+}
+/**
+ * Asks GitHub to merge pull request `number`, and says how the step reads. One merged at once counts as merged only when
+ * the local target could be brought up to it; else it stays open, for the pull request sync to settle.
+ */
+async function autoMergeOutcome(repo: string, run: RunCommand, number: number, target: string): Promise<AutoMerged> {
   const auto = await enableAutoMerge(repo, run, number);
   const opened = `Opened pull request #${number}`;
   if (!auto.ok) return { state: 'open', summary: `${opened} (auto-merge not enabled: ${auto.reason})` };
   if (auto.value.kind === 'unavailable') return { state: 'open', summary: `${opened} (auto-merge not enabled: ${auto.value.reason})` };
-  if (auto.value.kind === 'merged') return { state: 'merged', summary: `Merged pull request #${number}` };
-  return { state: 'open', summary: `${opened}, merging when its checks pass` };
+  if (auto.value.kind !== 'merged') return { state: 'open', summary: `${opened}, merging when its checks pass` };
+  const summary = `Merged pull request #${number}`;
+  const { moved, stuck } = await syncTargetBranch(repo, run, target);
+  return stuck === null ? { state: 'merged', summary, moved } : { state: 'open', summary: `${summary}, but local ${target} does not hold it yet. ${stuck}` };
 }
 
 /** Nothing to land: no retry can make commits appear, so the merge holds at once (an empty build, not a conflict) and a retry rebuilds. */
@@ -270,7 +281,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    * Pushes the slice's commits as `relay/slice-<id>`, opens (or updates) its pull request on the target branch and, when
    * the project merges by itself, asks GitHub to merge it. A repository that refuses auto-merge leaves the pull request
    * open for the owner; a failed push or pull request fails the step, which a retry repeats safely. One merged at once has
-   * its commits fetched and the local target branch fast-forwarded to them, and says what the target moved by.
+   * its commits fetched and the local target branch fast-forwarded to them, and says what the target moved by; while the
+   * local target cannot be brought up to them it is recorded as open, for the pull request sync to settle.
    */
   private async deliverPullRequest(
     context: StepContext, build: Worktree, lane: Lane, tip: string,
@@ -287,14 +299,13 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       if (!pushed.ok) return { ok: false, reason: `Could not push ${branch}: ${pushed.reason}` };
       const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body: `Slice: ${context.sliceId}\n\nOpened by Relay.` });
       if (!pr.ok) return { ok: false, reason: `Could not open the pull request: ${pr.reason}` };
-      const { state, summary } = lane.autoMerge
-        ? await autoMergeOutcome(repo, run, pr.value.number)
-        : { state: 'open' as const, summary: `Opened pull request #${pr.value.number}` };
+      const { state, summary, moved }: AutoMerged = lane.autoMerge
+        ? await autoMergeOutcome(repo, run, pr.value.number, lane.target)
+        : { state: 'open', summary: `Opened pull request #${pr.value.number}` };
       conn.transaction(() => {
         conn.prepare(SET_DELIVERY).run(branch, pr.value.number, pr.value.url, state, state === 'merged' ? lane.target : null, context.sliceId);
         conn.changed('slices', context.sliceId);
       });
-      const moved = state === 'merged' ? await syncTargetBranch(repo, run, lane.target) : null;
       if (!moved) return { ok: true, summary, landed: null };
       this.options.worktrees.events.emit({ type: 'branch.moved', branch: lane.target });
       // A local target lagging behind the base this lane pushed onto (an earlier pull request not yet synced) would

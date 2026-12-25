@@ -71,7 +71,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
     if (!standing.canOpen || worktrees === undefined) return standing;
     const synced = await syncOpenPrStates({ conn, worktrees, run, now: check?.now ?? Date.now }, true);
     if (synced.ok) onMerged?.(synced.merged);
-    return synced.ok ? standing : { ...standing, reason: synced.reason };
+    const problem = synced.ok ? synced.waiting[0]?.reason : synced.reason;
+    return problem === undefined ? standing : { ...standing, reason: problem };
   };
   /** The target branch cannot move under a slice in the merge queue: it lands on the branch the target names now. */
   const refuseWhileMerging = (): void => {

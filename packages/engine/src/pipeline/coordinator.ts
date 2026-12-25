@@ -2,7 +2,7 @@
 import type { ReviewVerdict, RpcHandlerMap, RpcInput, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
-import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests } from '../git/milestone-branch';
+import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
@@ -220,6 +220,8 @@ export class PipelineCoordinator {
   /** Pull request syncs in flight, awaited by `close` so none writes to a closed database. */
   private readonly syncs = new Set<Promise<void>>();
   private syncFailure: string | null = null;
+  /** Merged pull requests the last sync that reached GitHub had to leave open; kept through a failed one, as they are still merged. */
+  private waitingPrs: readonly WaitingPullRequest[] = [];
 
   constructor(private readonly options: CoordinatorOptions) {
     const { conn } = options;
@@ -301,6 +303,9 @@ export class PipelineCoordinator {
       await this.syncPullRequests();
       const merged = this.conn.prepare(MERGED_MILESTONE_PR).get(milestoneId) as { prNumber: number | null; prUrl: string | null } | undefined;
       if (merged) return { mode: 'pull_request', prUrl: merged.prUrl, prNumber: merged.prNumber, alreadyMerged: true };
+      // Already on GitHub's target: landing it again would open a duplicate pull request or diverge the local target.
+      const waiting = this.waitingPrs.find(({ id }) => id === milestoneId);
+      if (waiting) throw new Error(waiting.reason);
       this.refuseClosing();
     }
     // Nothing is awaited between this look-up and the set, so one milestone never has two landings.
@@ -353,10 +358,13 @@ export class PipelineCoordinator {
     const deps = this.options.milestoneLanding;
     if (!deps || this.closed) return Promise.resolve();
     const sync: Promise<void> = syncOpenPrStates(deps).then((synced) => {
-      // Said once per reason: the timer would otherwise repeat it for as long as GitHub is unreachable.
-      if (!synced.ok && synced.reason !== this.syncFailure) console.error('relay-engine: syncing pull requests:', synced.reason);
-      this.syncFailure = synced.ok ? null : synced.reason;
-      if (synced.ok) this.pullRequestsMerged(synced.merged);
+      // Said once per reason: the timer would otherwise repeat it for as long as GitHub is unreachable or the local target is blocked.
+      const failure = synced.ok ? synced.waiting.map(({ reason }) => reason).join('\n') || null : synced.reason;
+      if (failure !== null && failure !== this.syncFailure) console.error('relay-engine: syncing pull requests:', failure);
+      this.syncFailure = failure;
+      if (!synced.ok) return;
+      this.waitingPrs = synced.waiting;
+      this.pullRequestsMerged(synced.merged);
     }).catch(fail('syncing pull requests')).finally(() => this.syncs.delete(sync));
     this.syncs.add(sync);
     return sync;
