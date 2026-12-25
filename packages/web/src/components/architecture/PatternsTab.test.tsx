@@ -55,6 +55,15 @@ test('a pattern whose files changed since the review may be fixed, or is only ma
   expect(cardText({ ...base, id: 'untouched' }, ['other.ts'])).not.toContain('May be fixed');
 });
 
+test('a pattern with no exceptions on record offers the fix without an empty Exceptions heading', () => {
+  const bare: ArchitecturePattern = { ...base, id: 'bare', status: 'rethink', driftCount: 0, driftingFiles: [] };
+  const text = cardText(bare, ['acp/session.ts']);
+  expect(text).not.toContain('Exceptions');
+  expect(text).toContain('Fix with Lead');
+  expect(text).toContain('The code may have changed since the last review');
+  expect(cardText({ ...bare, id: 'noted', driftNote: 'Each CLI differs.' })).toContain('ExceptionsEach CLI differs.');
+});
+
 test('the subtitle stays above the filters, even with no patterns yet', () => {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);

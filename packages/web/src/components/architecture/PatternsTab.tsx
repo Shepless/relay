@@ -117,11 +117,15 @@ function Exceptions({ projectId, pattern, changed }: {
   readonly projectId: string; readonly pattern: ArchitecturePattern; readonly changed: boolean;
 }) {
   const count = driftCountOf(pattern);
+  // A pattern can need a redesign without any exception on record; then only the request to fix it shows.
+  const recorded = count > 0 || Boolean(pattern.driftNote);
   return (
-    <section aria-label={ARCHITECTURE_EXCEPTIONS_LABEL} className="mb-2 flex min-w-0 flex-col items-start gap-0.5 border-t border-edge pt-2">
-      <h4 className="m-0 text-xs font-normal leading-5 text-muted-foreground">
-        {ARCHITECTURE_EXCEPTIONS_LABEL}{count > 0 && ` · ${count} ${count === 1 ? 'file' : 'files'}`}
-      </h4>
+    <section aria-label={recorded ? ARCHITECTURE_EXCEPTIONS_LABEL : undefined} className="mb-2 flex min-w-0 flex-col items-start gap-0.5 border-t border-edge pt-2">
+      {recorded && (
+        <h4 className="m-0 text-xs font-normal leading-5 text-muted-foreground">
+          {ARCHITECTURE_EXCEPTIONS_LABEL}{count > 0 && ` · ${count} ${count === 1 ? 'file' : 'files'}`}
+        </h4>
+      )}
       {pattern.driftNote && <span className="text-[13px] leading-[19px] wrap-anywhere">{pattern.driftNote}</span>}
       {changed && <span className="text-[12.5px] leading-[18px] text-muted-foreground">The code may have changed since the last review, so this may already be fixed.</span>}
       <Button size="sm" icon="sparkles" className="my-1 max-md:w-full" onClick={() => enqueueLeadDraftHandoff(projectId, buildPatternBrief(pattern, changed))}>
@@ -194,10 +198,16 @@ export function PatternsTab({ projectId, patterns, changedPaths = [], highlighte
     <section aria-label="Design patterns" className="flex flex-col gap-3 tabular-nums">
       <div className="flex flex-col items-start gap-2.5">
         {subtitle}
-        <SegmentedControl
-          aria-label="Filter by status" size="sm" block={phone} value={filter} onValueChange={(next) => setFilter(next as Filter)}
-          items={FILTERS.map((each) => ({ ...each, count: countOf(each.value), disabled: countOf(each.value) === 0 }))}
-        />
+        {/* Scrolls sideways when the pills don't fit; the padding keeps their tap area unclipped. */}
+        <div className="-my-1.5 max-w-full overflow-x-auto py-1.5">
+          <SegmentedControl
+            aria-label="Filter by status" size="sm" value={filter} onValueChange={(next) => setFilter(next as Filter)}
+            items={FILTERS.map((each) => {
+              const count = countOf(each.value);
+              return { ...each, ...(phone ? {} : { count }), disabled: count === 0 };
+            })}
+          />
+        </div>
       </div>
       <div role="list" className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {shown.map((pattern) => (

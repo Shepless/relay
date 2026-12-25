@@ -53,7 +53,7 @@ function StepIcon({ status }: { readonly status: 'pending' | 'running' | 'done' 
 function CheckingHeader({ checking, pct }: { readonly checking: ArchitectureView['checking']; readonly pct: number | null }) {
   // A Fast review's percentage is a guess, so only its bar shows it.
   const deep = checking.depth === 'deep';
-  const heading = pct !== null ? 'Mapping parts, conventions & trouble spots…' : checking.total === 1 ? 'Checking 1 file…' : `Checking ${checking.total} files…`;
+  const heading = pct !== null ? 'Mapping parts, patterns & issues…' : checking.total === 1 ? 'Checking 1 file…' : `Checking ${checking.total} files…`;
   return (
     <div className="flex items-center gap-3">
       <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-primary/13 text-primary"><Spinner size={16} /></span>
