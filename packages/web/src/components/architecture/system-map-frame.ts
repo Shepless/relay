@@ -17,7 +17,7 @@ export interface MapFrame {
   readonly bounds: Box | null;
 }
 
-/** Room between the layers and the external column, for the lines and their labels. */
+/** Least room between the layers and the external column, for the lines and their labels. */
 const COLUMN_GAP = 136;
 export const COLUMN_PAD = 10;
 /** The column's two-line heading. */
@@ -27,6 +27,12 @@ const BAND_PAD = 16;
 const BAND_TOP = 34;
 const BAND_BOTTOM = 14;
 const HEADER_H = 16;
+/** Between two rails, so a label on one stays off the next, and between two lines ending on one card. */
+const RAIL = 14;
+/** Between two lines turning beside the external column. */
+const LANE = 9;
+/** ELK already keeps this much of its own gap under a row clear, so the first rail costs next to nothing. */
+const FREE_UNDER_ROW = 10;
 /** Generous widths of one character of a layer's name (13px) and subtitle (12px). */
 const NAME_CHAR_W = 7.5;
 const SUBTITLE_CHAR_W = 6.5;
@@ -52,7 +58,11 @@ export function placeExternals(data: MapData, mains: readonly MapNode[], lines: 
     const centre = linked.length > 0 ? linked.reduce((sum, node) => sum + centreY(node), 0) / linked.length : top;
     return { role, centre };
   }).sort((a, b) => a.centre - b.centre);
-  const x = contentRight(mains, lines) + (mains.length > 0 ? COLUMN_GAP : 0);
+  const external = new Set(wanted.map(({ role }) => role.id));
+  const arriving = data.flows.filter((flow) => external.has(flow.fromRoleId) || external.has(flow.toRoleId)).length;
+  // Every line into the column may need its own lane beside it.
+  const gap = Math.max(COLUMN_GAP, (arriving + 1) * LANE + COLUMN_PAD + 24);
+  const x = contentRight(mains, lines) + (mains.length > 0 ? gap : 0);
   let next = top + COLUMN_HEAD;
   return wanted.map(({ role, centre }) => {
     const y = Math.max(next, centre - size.height / 2);
@@ -61,83 +71,130 @@ export function placeExternals(data: MapData, mains: readonly MapNode[], lines: 
   });
 }
 
-/** The bottom of the row of cards a card stands in; nothing but lines runs just under it. */
-function rowBottom(card: MapNode, mains: readonly MapNode[]): number {
-  let low = bottom(card);
-  for (const node of [...mains].sort((a, b) => a.y - b.y)) if (node.y < low && bottom(node) > card.y) low = Math.max(low, bottom(node));
-  return low;
+interface HandFlow {
+  readonly flow: MapFlow;
+  readonly from: MapNode;
+  readonly to: MapNode;
 }
 
-/** Lines ELK never sees: to and from the external column, and between two cards of one row. */
-const routedByHand = (from: MapNode, to: MapNode): boolean => from.kind === 'aside' || to.kind === 'aside' || Math.abs(from.y - to.y) < 1;
-
-interface Run {
-  readonly mains: readonly MapNode[];
-  readonly index: number;
-  /** Where lines heading for the column turn. */
-  readonly channel: number;
-  /** This line's place among those sharing its two ends, or its external end. */
-  readonly port: number;
-  readonly count: number;
-}
-
-/** The clear strip under a card's row, a little lower for each line so they stay apart. */
-const under = (card: MapNode, { mains, index }: Run) => rowBottom(card, mains) + 10 + (index % 4) * 7;
-
-/** Straight across to the next card of the row when the label fits between them, else along the strip under the row. */
-function alongRow(from: MapNode, to: MapNode, label: string, run: Run): Point[] {
-  const rightward = to.x > from.x;
-  const [first, second] = rightward ? [from, to] : [to, from];
-  const y = centreY(from) + (run.port - (run.count - 1) / 2) * 26;
-  const straight = rightward ? [{ x: right(from), y }, { x: to.x, y }] : [{ x: from.x, y }, { x: right(to), y }];
-  if (second.x - right(first) >= labelWidth(label) + 8 && !run.mains.some((node) => node !== from && node !== to && lineCrosses(straight, node))) return straight;
-  const inset = 22 + (run.index % 4) * 14;
-  const start = rightward ? right(from) - inset : from.x + inset;
-  const end = rightward ? to.x + inset : right(to) - inset;
-  const low = under(from, run);
-  return [{ x: start, y: bottom(from) }, { x: start, y: low }, { x: end, y: low }, { x: end, y: bottom(to) }];
-}
-
-/** From a card to an external part: straight across when nothing is in the way, else under the row to the column. */
-function toColumn(card: MapNode, end: MapNode, run: Run): Point[] {
-  const endY = end.y + (end.height * (run.port + 1)) / (run.count + 1);
-  const straight = [{ x: right(card), y: endY }, { x: end.x, y: endY }];
-  const level = endY >= card.y + 8 && endY <= bottom(card) - 8;
-  if (level && !run.mains.some((node) => node !== card && lineCrosses(straight, node))) return straight;
-  const exit = right(card) - 18 - (run.index % 4) * 14;
-  const low = under(card, run);
-  const lane = run.channel + (run.index % 6) * 9;
-  return [{ x: exit, y: bottom(card) }, { x: exit, y: low }, { x: lane, y: low }, { x: lane, y: endY }, { x: end.x, y: endY }];
-}
-
-/** Down the left of the column, between two external parts. */
-function withinColumn(from: MapNode, to: MapNode): Point[] {
-  const lane = from.x - 18;
-  return [{ x: from.x, y: centreY(from) }, { x: lane, y: centreY(from) }, { x: lane, y: centreY(to) }, { x: to.x, y: centreY(to) }];
-}
-
-export function routeByHand(flows: readonly MapFlow[], nodes: readonly MapNode[], lines: readonly (readonly Point[])[]): Map<string, Point[]> {
+/** The lines ELK never sees: to and from the external column, and between two cards of one row. */
+function handFlows(flows: readonly MapFlow[], nodes: readonly MapNode[]): HandFlow[] {
   const byId = new Map(nodes.map((node) => [node.role.id, node]));
-  const mains = nodes.filter((node) => node.kind === 'main');
-  const channel = contentRight(mains, lines) + 16;
-  const direct = flows.flatMap((flow) => {
+  return flows.flatMap((flow) => {
     const from = byId.get(flow.fromRoleId);
     const to = byId.get(flow.toRoleId);
-    return from && to && routedByHand(from, to) ? [{ flow, from, to }] : [];
+    if (!from || !to) return [];
+    return from.kind === 'aside' || to.kind === 'aside' || Math.abs(from.y - to.y) < 1 ? [{ flow, from, to }] : [];
   });
-  /** Lines into one external part share its side; others share with the lines between the same two cards. */
-  const sharing = ({ from, to }: (typeof direct)[number]) =>
-    [from, to].find((node) => node.kind === 'aside')?.role.id ?? [from.role.id, to.role.id].sort().join(' ');
-  const taken = new Map<string, number>();
-  return new Map(direct.map((each, index) => {
+}
+
+const isSibling = ({ from, to }: HandFlow) => from.kind === 'main' && to.kind === 'main';
+const pairOf = ({ from, to }: HandFlow) => [from.role.id, to.role.id].sort().join(' ');
+
+/** Straight across to the next card of the row, when the label fits between them. */
+function straightToSibling(each: HandFlow, all: readonly HandFlow[], nodes: readonly MapNode[]): Point[] | null {
+  const { flow, from, to } = each;
+  const pair = all.filter((other) => pairOf(other) === pairOf(each));
+  const y = centreY(from) + (pair.indexOf(each) - (pair.length - 1) / 2) * 26;
+  const [first, second] = to.x > from.x ? [from, to] : [to, from];
+  const line = first === from ? [{ x: right(from), y }, { x: to.x, y }] : [{ x: from.x, y }, { x: right(to), y }];
+  const fits = second.x - right(first) >= labelWidth(flow.label) + 8 && y > from.y + 8 && y < bottom(from) - 8;
+  return fits && !nodes.some((node) => node !== from && node !== to && lineCrosses(line, node)) ? line : null;
+}
+
+export interface Rails {
+  /** Each line's own rail under its row, counted down from the cards, by connection ID. */
+  readonly byFlow: ReadonlyMap<string, number>;
+  /** The extra room the rails need under each row, by the row's place in the first-paint layout. */
+  readonly strips: ReadonlyMap<number, number>;
+}
+
+/**
+ * Gives every line that may run under a row a rail of its own there, before ELK runs: ELK then lays its lines out below
+ * the strip, so none of them can share a rail.
+ */
+export function planRails(flows: readonly MapFlow[], nodes: readonly MapNode[]): Rails {
+  const all = handFlows(flows, nodes);
+  const counts = new Map<number, number>();
+  const byFlow = new Map<string, number>();
+  for (const each of all) {
+    const card = [each.from, each.to].find((node) => node.kind === 'main');
+    if (!card || (isSibling(each) && straightToSibling(each, all, nodes))) continue;
+    const rail = counts.get(card.y) ?? 0;
+    byFlow.set(each.flow.id, rail);
+    counts.set(card.y, rail + 1);
+  }
+  return { byFlow, strips: new Map([...counts].map(([y, count]) => [y, count * RAIL - FREE_UNDER_ROW])) };
+}
+
+/** The place nearest the wanted one with room to every line already there, else the roomiest; it is then taken too. */
+function claim(taken: number[], wanted: number, low: number, high: number, room: number): number {
+  let best = wanted;
+  let most = -1;
+  for (let step = 0; step <= high - low && most < room; step += 1) {
+    for (const at of [wanted - step, wanted + step]) {
+      const clear = Math.min(room, ...taken.map((other) => Math.abs(other - at)));
+      if (at >= low && at <= high && clear > most) { best = at; most = clear; }
+    }
+  }
+  taken.push(best);
+  return best;
+}
+
+/** Routes the lines ELK never sees, each on its own rail, lane and card ends. `lines` are the ones ELK routed. */
+export function routeByHand(flows: readonly MapFlow[], nodes: readonly MapNode[], lines: readonly (readonly Point[])[], { byFlow }: Rails): Map<string, Point[]> {
+  const mains = nodes.filter((node) => node.kind === 'main');
+  const all = handFlows(flows, nodes);
+  const railY = ({ flow }: HandFlow, card: MapNode) => bottom(card) + RAIL * ((byFlow.get(flow.id) ?? 0) + 1);
+  let lane = contentRight(mains, lines) + LANE;
+  const nextLane = () => (lane += LANE);
+
+  const exits = new Map(mains.map((card) => [card, lines.flatMap((line) =>
+    [line[0]!, line[line.length - 1]!].filter((end) => Math.abs(end.y - bottom(card)) < 1 && end.x > card.x && end.x < right(card)).map((end) => end.x))]));
+  const exitX = (card: MapNode, rightward: boolean) =>
+    claim(exits.get(card)!, rightward ? right(card) - 22 : card.x + 22, card.x + 12, right(card) - 12, RAIL);
+
+  // A line's last stretch into the column runs level with the rails, so it keeps off every one of them.
+  const levels = all.flatMap((each) => {
+    const card = [each.from, each.to].find((node) => node.kind === 'main');
+    return card && byFlow.has(each.flow.id) ? [railY(each, card)] : [];
+  });
+  const arrived = new Map<MapNode, number>();
+  const endY = (end: MapNode) => {
+    const count = all.reduce((sum, { from, to }) => sum + Number(from === end) + Number(to === end), 0);
+    const port = (arrived.get(end) ?? 0) + 1;
+    arrived.set(end, port);
+    return claim(levels, end.y + (end.height * port) / (count + 1), end.y + 5, bottom(end) - 5, RAIL / 2);
+  };
+
+  /** Straight across to an external part when nothing is in the way, else under the row to the column. */
+  const toColumn = (each: HandFlow, card: MapNode, end: MapNode): Point[] => {
+    const y = endY(end);
+    const straight = [{ x: right(card), y }, { x: end.x, y }];
+    const level = y >= card.y + 8 && y <= bottom(card) - 8;
+    if (level && !mains.some((node) => node !== card && lineCrosses(straight, node))) return straight;
+    const exit = exitX(card, true);
+    const low = railY(each, card);
+    const turn = nextLane();
+    return [{ x: exit, y: bottom(card) }, { x: exit, y: low }, { x: turn, y: low }, { x: turn, y }, { x: end.x, y }];
+  };
+  const alongRow = (each: HandFlow): Point[] => {
+    const { from, to } = each;
+    const rightward = to.x > from.x;
+    const start = exitX(from, rightward);
+    const end = exitX(to, !rightward);
+    const low = railY(each, from);
+    return [{ x: start, y: bottom(from) }, { x: start, y: low }, { x: end, y: low }, { x: end, y: bottom(to) }];
+  };
+  const withinColumn = ({ from, to }: HandFlow): Point[] => {
+    const [start, end, turn] = [endY(from), endY(to), nextLane()];
+    return [{ x: from.x, y: start }, { x: turn, y: start }, { x: turn, y: end }, { x: to.x, y: end }];
+  };
+  return new Map(all.map((each) => {
     const { flow, from, to } = each;
-    const key = sharing(each);
-    const port = taken.get(key) ?? 0;
-    taken.set(key, port + 1);
-    const run: Run = { mains, index, channel, port, count: direct.filter((other) => sharing(other) === key).length };
-    if (from.kind === 'main' && to.kind === 'main') return [flow.id, alongRow(from, to, flow.label, run)];
-    if (from.kind === 'aside' && to.kind === 'aside') return [flow.id, withinColumn(from, to)];
-    return [flow.id, from.kind === 'main' ? toColumn(from, to, run) : toColumn(to, from, run).reverse()];
+    if (isSibling(each)) return [flow.id, straightToSibling(each, all, mains) ?? alongRow(each)];
+    if (from.kind === to.kind) return [flow.id, withinColumn(each)];
+    return [flow.id, from.kind === 'main' ? toColumn(each, from, to) : toColumn(each, to, from).reverse()];
   }));
 }
 

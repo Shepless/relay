@@ -179,7 +179,7 @@ export function SystemMapCanvas({ data, selectedId, onSelect }: SystemMapCanvasP
           <MapControls settledKey={layout.settledKey} panelOpen={panelOpen} fit={fit} />
         </ReactFlow>
       </div>
-      <SupportingParts parts={supportingRoles(data)} selectedId={selectedId} onSelect={select} />
+      <SupportingParts parts={supportingRoles(data)} selectedId={selectedId} besidePanel={floating} onSelect={select} />
     </div>
   );
 }

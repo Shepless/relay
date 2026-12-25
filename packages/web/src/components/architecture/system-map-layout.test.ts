@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, type MapData, type MapNode } from './system-map-data';
+import { boxesOverlap, CARD_SIZES, LABEL_MAX_W, lineCrosses, supportingRoles, type MapData, type MapNode, type Point } from './system-map-data';
 import { headingBoxes, mapFrame, type MapFrame } from './system-map-frame';
 import { layoutMap, layoutMapWithElk, mapEdges, roundedOrthogonalPath, routeEdges, type MapEdge } from './system-map-layout';
 import type { BlueprintRole } from './tone';
@@ -67,6 +67,37 @@ const DENSE: MapData = {
   flows: Array.from({ length: 24 }, (_, i) => [`p${(i + 5) % 24}`, `p${(i * 7 + 3) % 24}`, 'contract', 'utils'].filter((to) => to !== `p${i}`).map((to) => flow(`p${i}`, to))).flat(),
 };
 
+/** The approved mock-up's parts and wording, with one more line to an outside service. */
+const REAL: MapData = {
+  tiers: [
+    { ...tier('see', 1), label: 'What you see', subtitle: 'Browser & phone app' }, { ...tier('host', 2), label: 'Host & control', subtitle: 'Sign-in, previews & server' },
+    { ...tier('work', 3), label: 'Project workers', subtitle: 'One engine per project' }, { ...tier('data', 4), label: 'Saved data', subtitle: 'On your own machine' },
+  ],
+  roles: [
+    role('web', 'see'), role('signin', 'host'), role('server', 'host'), role('previews', 'host'), role('crew', 'work'), role('engine', 'work'),
+    role('release', 'work'), role('hostset', 'data'), role('history', 'data'), role('files', 'data'),
+    ...['docker', 'ai', 'gh'].map((id) => role(id, 'work', { kind: 'external' })),
+  ],
+  flows: ([
+    ['web', 'server', 'Messages & approvals'], ['server', 'signin', 'Checks who you are'], ['server', 'previews', 'Starts & stops'],
+    ['signin', 'hostset', 'Looks up who is allowed in'], ['server', 'engine', 'Wakes the project'], ['engine', 'crew', 'Hands out work'],
+    ['engine', 'release', 'Finished work'], ['engine', 'history', 'Saves chats, plans & progress'], ['release', 'files', 'Files notes & records'],
+    ['previews', 'docker', 'Runs your app'], ['engine', 'ai', 'Sends each task'], ['release', 'gh', 'Publishes'], ['crew', 'gh', 'Opens pull requests'],
+  ] as const).map(([from, to, label]) => ({ ...flow(from, to), label })),
+};
+/** The stress map with labels as long as the AI review writes them. */
+const WORDY: MapData = { ...STRESS, flows: STRESS.flows.map((each, i) => ({ ...each, label: REAL.flows[i % REAL.flows.length]!.label })) };
+
+/** How far two lines run on top of each other: parallel stretches nearer than the eye can part. */
+function sharedStretch(a: readonly Point[], b: readonly Point[]): number {
+  const stretches = (line: readonly Point[], along: 'x' | 'y', across: 'x' | 'y') => line.slice(1).flatMap((end, i) => {
+    const start = line[i]!;
+    return Math.abs(start[across] - end[across]) < 0.5 ? [{ at: end[across], low: Math.min(start[along], end[along]), high: Math.max(start[along], end[along]) }] : [];
+  });
+  return Math.max(0, ...([['x', 'y'], ['y', 'x']] as const).flatMap(([along, across]) => stretches(a, along, across).flatMap((one) =>
+    stretches(b, along, across).filter((two) => Math.abs(one.at - two.at) < 3).map((two) => Math.min(one.high, two.high) - Math.max(one.low, two.low)))));
+}
+
 function collisions(nodes: readonly MapNode[], edges: readonly MapEdge[], frame: MapFrame): string[] {
   const found: string[] = [];
   const labels = edges.flatMap((edge) => (edge.labelBox ? [{ id: edge.id, box: edge.labelBox }] : []));
@@ -80,7 +111,12 @@ function collisions(nodes: readonly MapNode[], edges: readonly MapEdge[], frame:
     for (const node of nodes) {
       if (node.role.id !== edge.source && node.role.id !== edge.target && lineCrosses(edge.points!, node)) found.push(`line ${edge.id} through ${node.role.id}`);
     }
+    for (const label of labels) if (label.id !== edge.id && lineCrosses(edge.points!, label.box)) found.push(`line ${edge.id} through label ${label.id}`);
   }
+  edges.forEach((a, i) => edges.slice(i + 1).forEach((b) => {
+    const shared = sharedStretch(a.points!, b.points!);
+    if (shared > 4) found.push(`lines ${a.id}/${b.id} share ${Math.round(shared)}px`);
+  }));
   labels.forEach((a, i) => {
     for (const node of nodes) if (boxesOverlap(a.box, node)) found.push(`label ${a.id} on ${node.role.id}`);
     for (const heading of headings) if (boxesOverlap(a.box, heading)) found.push(`label ${a.id} on a heading`);
@@ -89,7 +125,7 @@ function collisions(nodes: readonly MapNode[], edges: readonly MapEdge[], frame:
   return found;
 }
 
-test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE]] as const)('the %s map keeps layer order with no collisions for any selection, the same every time', async (_, data) => {
+test.each([['small', DATA], ['stress', STRESS], ['dense', DENSE], ['realistic', REAL], ['wordy', WORDY]] as const)('the %s map keeps layer order with no collisions for any selection, the same every time', async (_, data) => {
   for (const compact of [false, true]) {
     const layout = await layoutMapWithElk(data, compact);
     expect(layout).toEqual(await layoutMapWithElk(data, compact));

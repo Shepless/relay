@@ -4,7 +4,7 @@ import {
   boxesOverlap, CARD_SIZES, COL_GAP, labelWidth, lineCrosses, ROW_SIZE, tierGroups,
   type Box, type MapData, type MapFlow, type MapNode, type Point,
 } from './system-map-data';
-import { headingBoxes, mapFrame, placeExternals, routeByHand, type MapFrame } from './system-map-frame';
+import { headingBoxes, mapFrame, placeExternals, planRails, routeByHand, type MapFrame, type Rails } from './system-map-frame';
 
 export type Side = 'top' | 'bottom' | 'left' | 'right';
 export interface MapEdge {
@@ -148,9 +148,9 @@ function portsOf(rows: readonly (readonly MapNode[])[], edges: readonly MapEdge[
 
 /**
  * ELK lays out the layers alone, one node per row so a row can never split; lines within a row and to the external
- * column are wired afterwards.
+ * column are wired afterwards, on rails in a strip that counts as part of the row above it.
  */
-function toElkGraph(rows: readonly (readonly MapNode[])[], edges: readonly MapEdge[]): ElkNode {
+function toElkGraph(rows: readonly (readonly MapNode[])[], edges: readonly MapEdge[], { strips }: Rails): ElkNode {
   const ports = portsOf(rows, edges);
   const wired = new Set(ports.flat().map((port) => port.id));
   const between = edges.filter((edge) => wired.has(`${edge.id}:from`));
@@ -159,8 +159,9 @@ function toElkGraph(rows: readonly (readonly MapNode[])[], edges: readonly MapEd
     layoutOptions: { ...ELK_OPTIONS, 'elk.layered.nodePlacement.strategy': between.length > MAX_SIMPLEX_FLOWS ? 'LINEAR_SEGMENTS' : 'NETWORK_SIMPLEX' },
     children: rows.map((row, index) => {
       const last = row[row.length - 1]!;
+      const strip = strips.get(row[0]!.y) ?? 0;
       return {
-        id: `row:${index}`, width: last.x + last.width - row[0]!.x, height: row[0]!.height, ports: ports[index]!,
+        id: `row:${index}`, width: last.x + last.width - row[0]!.x, height: row[0]!.height + strip, ports: ports[index]!.map((port) => (port.y > 0 ? { ...port, y: port.y + strip } : port)),
         layoutOptions: { 'elk.partitioning.partition': String(index), 'elk.portConstraints': 'FIXED_POS' },
       };
     }),
@@ -170,14 +171,20 @@ function toElkGraph(rows: readonly (readonly MapNode[])[], edges: readonly MapEd
   };
 }
 
-function routeOf(edge: ElkExtendedEdge | undefined): Point[] | undefined {
+/** ELK's route between two cards, its ends drawn up through the strip under a row to the card itself. */
+function routeOf(edge: ElkExtendedEdge | undefined, from: MapNode, to: MapNode): Point[] | undefined {
   const section = edge?.sections?.[0];
-  return section && [section.startPoint, ...(section.bendPoints ?? []), section.endPoint].map(({ x, y }) => ({ x, y }));
+  if (!section) return undefined;
+  const onto = ({ x, y }: Point, card: MapNode) => ({ x, y: Math.min(y, card.y + card.height) });
+  return [onto(section.startPoint, from), ...(section.bendPoints ?? []).map(({ x, y }) => ({ x, y })), onto(section.endPoint, to)];
 }
+
+/** How far along a stretch to try a label: its middle first, then outward to both ends. */
+const ALONG = Array.from({ length: 41 }, (_, i) => 0.5 + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 0.025);
 
 /** Places along a route, middles of its stretches first, where a label could sit on or beside the line. */
 function* labelSpots(points: readonly Point[], width: number): Generator<Box> {
-  for (const t of [0.5, 0.3, 0.7, 0.15, 0.85, 0.05, 0.95]) {
+  for (const t of ALONG) {
     for (let i = 1; i < points.length; i += 1) {
       const a = points[i - 1]!;
       const b = points[i]!;
@@ -190,13 +197,24 @@ function* labelSpots(points: readonly Point[], width: number): Generator<Box> {
   }
 }
 
+/** Narrower boxes to try where the whole label has no room: the text is cut short there and its tooltip has the rest. */
+const SHORT_LABELS = [120, 72];
+
 /**
- * The first clear spot along the line, preferably one no other line runs through. A label with nowhere clear to go is left off rather than drawn over a card, a heading or another label.
+ * The first clear spot along the line that no other line runs through, cutting the label short if it must; failing that, one
+ * a line runs behind. A label with nowhere clear to go is left off rather than drawn over a card, a heading or another label.
  */
 function placeLabel(edge: MapEdge, taken: readonly Box[], others: readonly (readonly Point[])[]): Box | undefined {
-  const free = (box: Box) => !taken.some((other) => boxesOverlap(box, other));
-  const spots = [...labelSpots(edge.points ?? [], labelWidth(edge.label))].filter(free);
-  return spots.find((spot) => !others.some((line) => lineCrosses(line, spot))) ?? spots[0];
+  const full = labelWidth(edge.label);
+  let fallback: Box | undefined;
+  for (const width of [full, ...SHORT_LABELS.filter((short) => short < full)]) {
+    for (const spot of labelSpots(edge.points ?? [], width)) {
+      if (taken.some((other) => boxesOverlap(spot, other))) continue;
+      if (!others.some((line) => lineCrosses(line, spot))) return spot;
+      fallback ??= spot;
+    }
+  }
+  return fallback;
 }
 
 let elk: InstanceType<typeof ELK> | undefined;
@@ -206,21 +224,26 @@ export async function layoutMapWithElk(data: MapData, compact: boolean): Promise
   const initial = layoutMap(data, compact);
   const resting = mapEdges(data, initial, null);
   const rows = rowsOf(initial.filter((node) => node.kind === 'main'));
+  const flows = drawnFlows(data);
+  const rails = planRails(flows, initial);
   elk ??= new ELK();
-  const graph = await elk.layout(toElkGraph(rows, resting));
+  const graph = await elk.layout(toElkGraph(rows, resting, rails));
   const placed = new Map(graph.children?.map((child) => [child.id, child]));
   const mains = rows.flatMap((row, index) => {
     const at = placed.get(`row:${index}`);
     return row.map((node) => ({ ...node, x: (at?.x ?? 0) + node.x - row[0]!.x, y: at?.y ?? node.y }));
   });
+  const cards = new Map(mains.map((node) => [node.role.id, node]));
   const elkEdges = new Map((graph.edges ?? []).map((edge) => [edge.id, edge]));
-  const innerLines = resting.flatMap((edge) => { const line = routeOf(elkEdges.get(edge.id)); return line ? [line] : []; });
-  const nodes = [...mains, ...placeExternals(data, mains, innerLines, compact)];
-  const byHand = routeByHand(drawnFlows(data), nodes, innerLines);
-  const lines = new Map(resting.flatMap((edge) => {
-    const line = byHand.get(edge.id) ?? routeOf(elkEdges.get(edge.id));
+  const inner = new Map(resting.flatMap((edge) => {
+    const from = cards.get(edge.source);
+    const to = cards.get(edge.target);
+    const line = from && to && routeOf(elkEdges.get(edge.id), from, to);
     return line ? [[edge.id, line] as const] : [];
   }));
+  const innerLines = [...inner.values()];
+  const nodes = [...mains, ...placeExternals(data, mains, innerLines, compact)];
+  const lines = new Map([...inner, ...routeByHand(flows, nodes, innerLines, rails)]);
   const frame = mapFrame(data, nodes, [...lines.values()]);
   const taken: Box[] = [...nodes, ...headingBoxes(frame)];
   const routes = new Map<string, Route>();
