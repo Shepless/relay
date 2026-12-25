@@ -22,37 +22,25 @@ type TestResult = NonNullable<McpOutput['testResult']>;
 type AuthMode = 'none' | 'oauth' | 'headers';
 type Transport = 'http' | 'stdio';
 
+/** One piece of an argument line: a double-quoted run, a single-quoted run, an escaped quote, a gap, or plain text. An unclosed quote runs to the end. */
+const ARG_PIECE = /"((?:\\["\\]|[^"])*)(?:"|$)|'([^']*)(?:'|$)|\\(["'])|\s+|[^\s"'\\]+|\\/g;
+
 /**
  * Splits on spaces, keeping a quoted run as one argument; no shell expansion happens. Single quotes are literal; a
  * backslash escapes a quote, and inside double quotes another backslash. Any other backslash is literal (Windows paths).
  */
 function splitArgs(text: string): string[] {
   const args: string[] = [];
-  let current = '';
-  let quote: string | null = null;
-  let open = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text.charAt(i);
-    const next = text.charAt(i + 1);
-    const escapes = char === '\\' && (quote === null ? next === '"' || next === "'" : quote === '"' && (next === '"' || next === '\\'));
-    if (escapes) {
-      current += next;
-      i += 1;
-    } else if (quote !== null) {
-      if (char === quote) quote = null;
-      else current += char;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-      open = true;
-    } else if (/\s/.test(char)) {
-      if (open || current !== '') args.push(current);
-      current = '';
-      open = false;
+  let current: string | null = null;
+  for (const [piece, double, single, escaped] of text.matchAll(ARG_PIECE)) {
+    if (/^\s/.test(piece)) {
+      if (current !== null) args.push(current);
+      current = null;
     } else {
-      current += char;
+      current = (current ?? '') + (double?.replace(/\\(["\\])/g, '$1') ?? single ?? escaped ?? piece);
     }
   }
-  if (open || current !== '') args.push(current);
+  if (current !== null) args.push(current);
   return args;
 }
 
