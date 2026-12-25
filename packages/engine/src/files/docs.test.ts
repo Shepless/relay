@@ -1,3 +1,4 @@
+import { OWNER_VOICE_RULE } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -163,15 +164,17 @@ test('the prompt is rules, then always-included docs alphabetically, then a one-
   const docs = [doc('zeta', true, 'Zeta body.'), doc('alpha', true, 'Alpha body.'), doc('beta', false, 'Beta body.')];
   const first = assemblePrompt({ ...sources, docs, task: 'Build one' });
   const order = ['You are the Coder.', '# Rules for every project\n\nG', '# Rules for this project\n\nP', '## Doc: ALPHA (docs/alpha.md)\n\nAlpha body.',
-    '## Doc: ZETA (docs/zeta.md)', '# Project docs (read from `/r/` when relevant)\n\n- docs/beta.md — beta summary', '# Task\n\nBuild one'].map((part) => first.text.indexOf(part));
+    '## Doc: ZETA (docs/zeta.md)', '# Project docs (read from `/r/` when relevant)\n\n- docs/beta.md — beta summary', OWNER_VOICE_RULE, '# Task\n\nBuild one'].map((part) => first.text.indexOf(part));
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(order).not.toContain(-1);
   expect(first.text).not.toContain('Beta body.');
+  expect(first.text.split(OWNER_VOICE_RULE)).toHaveLength(2);
+  expect(first.text).toContain(`${OWNER_VOICE_RULE}\n\n# Task`);
 
   const second = assemblePrompt({ ...sources, docs: [...docs].reverse(), task: 'Build two' });
   const head = (text: string) => text.slice(0, text.indexOf('# Task'));
   expect(head(second.text)).toBe(head(first.text));
-  expect(assemblePrompt({ ...sources, docs: [], task: 'T' }).text).toBe('You are the Coder.\n\n# Rules for every project\n\nG\n\n# Rules for this project\n\nP\n\n# Task\n\nT');
+  expect(assemblePrompt({ ...sources, docs: [], task: 'T' }).text).toBe('You are the Coder.\n\n# Rules for every project\n\nG\n\n# Rules for this project\n\nP\n\n' + `${OWNER_VOICE_RULE}\n\n# Task\n\nT`);
 });
 
 test('a doc that does not fit the token budget is only indexed, and a later smaller one may still go in whole', () => {

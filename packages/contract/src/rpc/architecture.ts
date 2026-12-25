@@ -24,10 +24,13 @@ const findingKind = oneOf([
   'wrong_place',
   'fragile',
 ]);
+export type ArchitectureFindingKind = Infer<typeof findingKind>;
 const findingSeverity = oneOf(['trouble', 'watch', 'info']);
+export type ArchitectureFindingSeverity = Infer<typeof findingSeverity>;
 const findingSource = oneOf(['static', 'architect']);
 const roleKind = oneOf(['internal', 'external', 'shared']);
 const patternStatus = oneOf(['good', 'rethink', 'mixed']);
+export type ArchitecturePatternStatus = Infer<typeof patternStatus>;
 const findingArea = oneOf(ARCHITECTURE_FINDING_AREAS);
 export type ArchitectureFindingArea = Infer<typeof findingArea>;
 

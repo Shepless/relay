@@ -1,8 +1,9 @@
 // The one way an agent's first prompt is made: its instructions, the house rules (every project's, then this project's),
-// the always-included Living Docs, a one-line index of every other doc, then its task. The long head is byte-identical
+// the always-included Living Docs, a one-line index of every other doc, the owner's writing rule, then its task. The long head is byte-identical
 // across tasks, so a runner's prompt cache keeps hitting. Which version of each doc went in whole is kept in
 // `knowledge_deliveries` against the agent's session. The rules are read through readers the engine's entrypoint gives,
 // so this module reaches neither the host nor the settings procedures itself.
+import { OWNER_VOICE_RULE } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { loadLivingDocs, type LivingDoc } from './docs';
@@ -55,6 +56,7 @@ export function assemblePrompt(input: PromptInput): Prompt {
     `# Rules for this project\n\n${input.projectRules.trim()}`,
     ...included.map(docSection),
     ...(index.length > 0 ? [`# Project docs (read from \`${input.recordsDir}/\` when relevant)\n\n${index.join('\n')}`] : []),
+    OWNER_VOICE_RULE,
     `# Task\n\n${input.task.trim()}`,
   ];
   return { text: sections.filter(Boolean).join('\n\n'), included };

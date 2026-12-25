@@ -1,6 +1,8 @@
 // What a chat that asked for a background Architecture review is told: its live `architecture_review` card and, once the
 // review ends, the report mailed to wake it.
-import type { RpcOutput } from '@relay-v3/contract';
+import {
+  ARCHITECTURE_EXCEPTIONS_LABEL, ARCHITECTURE_SEVERITY_LABELS, ARCHITECTURE_STATUS_LABELS, architectureKindLabel, type RpcOutput,
+} from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { saveNoticeCard } from '../pipeline/notice-card';
 import { keepMail } from '../pipeline/mail';
@@ -23,6 +25,8 @@ interface ReviewStats {
   readonly patterns: number;
   readonly filesRead: number | null;
   readonly healthPct: number;
+  /** The open findings by type and the approaches by verdict, in the owner's words. */
+  readonly breakdown: readonly string[];
 }
 
 interface ReviewCard extends ReviewCardRoute {
@@ -56,11 +60,28 @@ const UNREAD_REPORTS = `SELECT s.id ${OPEN_CHATS} WHERE s.ended_at IS NULL
   AND EXISTS (SELECT 1 FROM items AS i WHERE ${REVIEW_CARDS})`;
 const SESSION = 'SELECT 1 AS yes FROM sessions WHERE id = ?';
 
+/** `2 Bug risk, 1 Duplicate code`: how often each label occurs, in first-seen order. */
+function tally(labels: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  return [...counts].map(([label, n]) => `${n} ${label}`).join(', ');
+}
+
+function breakdownOf(open: ArchitectureView['findings'], patterns: NonNullable<ArchitectureView['patterns']>): string[] {
+  const exceptions = patterns.reduce((sum, pattern) => sum + pattern.driftCount, 0);
+  return [
+    ...(open.length > 0 ? [`Findings by type: ${tally(open.map((finding) => architectureKindLabel(finding.kind)))}.`] : []),
+    ...(patterns.length > 0 ? [`Approaches: ${tally(patterns.map((pattern) => ARCHITECTURE_STATUS_LABELS[pattern.status]))}.`] : []),
+    ...(exceptions > 0 ? [`${ARCHITECTURE_EXCEPTIONS_LABEL}: ${exceptions}.`] : []),
+  ];
+}
+
 function statsOf(view: ArchitectureView): ReviewStats {
   const open = view.findings.filter((finding) => !finding.keptAsIs && finding.status !== 'may_be_fixed');
   return {
     findings: open.length, trouble: open.filter((f) => f.severity === 'trouble').length, watch: open.filter((f) => f.severity === 'watch').length,
     bugs: view.bugCount ?? 0, structure: view.structureCount ?? 0, patterns: view.patterns?.length ?? 0, filesRead: view.review?.filesRead ?? null, healthPct: view.healthPct,
+    breakdown: breakdownOf(open, view.patterns ?? []),
   };
 }
 
@@ -82,10 +103,12 @@ function reportOf(card: ReviewCard): string {
   const name = `Architecture ${card.depth === 'deep' ? 'Deep audit' : 'Fast review'}`;
   if (card.state === 'cancelled') return `${name} was cancelled.`;
   if (card.state === 'failed') return `${name} failed: ${card.error}`;
-  const { findings, trouble, watch, bugs, structure, patterns, filesRead, healthPct } = card.stats!;
+  const { findings, trouble, watch, bugs, structure, patterns, filesRead, healthPct, breakdown } = card.stats!;
+  const { trouble: high, watch: minor } = ARCHITECTURE_SEVERITY_LABELS;
   return [
     `${name} finished.`,
-    `${findings} open findings (${trouble} trouble, ${watch} watch; ${bugs} bugs, ${structure} structure), ${patterns} approaches, ${healthPct}% healthy${filesRead === null ? '' : `, ${filesRead} files read`}.`,
+    `${findings} open findings (${trouble} ${high}, ${watch} ${minor}; ${bugs} bugs, ${structure} structure), ${patterns} approaches, ${healthPct}% healthy${filesRead === null ? '' : `, ${filesRead} files read`}.`,
+    ...breakdown,
     ...(card.error ? [card.error] : []),
     'Read the details with architecture_read.',
   ].join('\n');

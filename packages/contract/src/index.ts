@@ -10,6 +10,8 @@ export {
   normalizeProjectChecks, selectChecksForDiff, type DirectoryFiles, type ProjectCheck,
 } from './checks';
 export * from './pipeline';
+export { ARCHITECTURE_EXCEPTIONS_LABEL, ARCHITECTURE_SEVERITY_LABELS, ARCHITECTURE_STATUS_LABELS, architectureKindLabel, OWNER_VOICE_RULE } from './voice';
+export { cleanPlainText } from './plain-text';
 export * from './subscriptions';
 export { COPILOT_PACKAGE, effectiveProviderKey, isValidPackageName, parsePackageSpec, programOf, type PackageSpec } from './launch-package';
 export * from './acp-options';

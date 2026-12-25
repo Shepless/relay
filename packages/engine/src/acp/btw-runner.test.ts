@@ -1,4 +1,4 @@
-import type { SessionId } from '@relay-v3/contract';
+import { OWNER_VOICE_RULE, type SessionId } from '@relay-v3/contract';
 import { afterEach, expect, test, vi } from 'vitest';
 import { chatHandlers } from '../views/chat-handlers';
 import { ChatQueue } from '../views/chat-queue';
@@ -82,6 +82,7 @@ test('a /btw side question answers beside a running Lead turn in a hidden child 
   // No relay-mcp: the runner can call no Relay tool. Told the chat's latest messages, then the question.
   expect(live.mcpServers).toEqual([[]]);
   expect(live.prompts[0]).toMatch(/Here is the plan: build the needs view\.[\s\S]*\/btw[\s\S]*What does the plan say\?$/u);
+  expect(live.prompts[0]?.split(OWNER_VOICE_RULE)).toHaveLength(2);
   // Hidden while it runs: no chat in the list, no agent in the Agents rail.
   const listed = reads.list({});
   expect(listed.chats.map((chat) => chat.sessionId)).toEqual([lead]);

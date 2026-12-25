@@ -4,10 +4,12 @@ import { plainTitle, displaySubject, remainingMarkdown } from './display-subject
 test('plainTitle drops inline Markdown syntax and keeps the words', () => {
   expect(plainTitle('I just added **relay** (`/home/relay`)')).toBe('I just added relay (/home/relay)');
   expect(plainTitle('## Fix the *flaky* test_one and snake_case_name')).toBe('Fix the flaky test_one and snake_case_name');
-  expect(plainTitle('> ~~old~~ [the docs](https://x.dev/a_b) __now__')).toBe('old the docs now');
+  expect(plainTitle('> ~~old~~ [the docs](https://x.dev/a_b) __right now__')).toBe('old the docs right now');
   expect(plainTitle('plain title')).toBe('plain title');
   expect(plainTitle('Delete the `__init__.py` file?')).toBe('Delete the __init__.py file?');
   expect(plainTitle('**Rename `*.ts` and `_a_`**')).toBe('Rename *.ts and _a_');
+  expect(plainTitle('## Keep __init__.py and RELAY_INSTALL_DIR')).toBe('Keep __init__.py and RELAY_INSTALL_DIR');
+  expect(displaySubject('Fix src/user_profile.ts. Then ship', '')).toBe('Fix src/user_profile.ts.');
 });
 
 test('terminal dots in a code span stay literal in titles and derived subjects', () => {
