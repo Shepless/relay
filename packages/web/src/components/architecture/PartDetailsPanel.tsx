@@ -7,6 +7,7 @@ import { Icon } from '../relay/Icon';
 import { Sheet } from '../relay/Templates';
 import type { MapData } from './system-map-data';
 import { draftFindingFix } from './IssuesTab';
+import { PathLink, type OpenFile } from './PathLink';
 import { TechnicalDetails } from './TechnicalDetails';
 import { isOpenFinding, PartHealth, PatternTag, roleIconOf, SEVERITY, StatusPill, type ArchitectureFinding, type ArchitecturePattern, type ArchitectureView, type BlueprintRole } from './tone';
 
@@ -44,6 +45,7 @@ interface PartDetailsProps {
   readonly onClose: () => void;
   readonly onOpenPattern: (id: string) => void;
   readonly onInspect: (findingKey: string) => void;
+  readonly onOpenFile?: OpenFile | undefined;
 }
 
 function Section({ title, count, children }: { readonly title: string; readonly count?: ReactNode; readonly children: ReactNode }) {
@@ -154,23 +156,33 @@ function Issues({ projectId, findings, onInspect }: { readonly projectId: string
 }
 
 /** The exact evidence, folded away: folders, file counts, main areas and where each issue is. */
-function Evidence({ view, role, findings }: { readonly view: ArchitectureView; readonly role: BlueprintRole; readonly findings: readonly ArchitectureFinding[] }) {
+function Evidence({ view, role, findings, onOpenFile }: {
+  readonly view: ArchitectureView; readonly role: BlueprintRole; readonly findings: readonly ArchitectureFinding[];
+  readonly onOpenFile: OpenFile | undefined;
+}) {
   const fileCount = view.parts.find((part) => part.id === role.partId)?.fileCount;
-  const facts = [
-    ['Folder', role.paths.join(', ')],
-    ['Files', fileCount === undefined ? '' : String(fileCount)],
-    ['Main areas', (role.subModules ?? []).map((sub) => `${sub.name} (${sub.fileCount})`).join(', ')],
-    ['Issue files', findings.map((finding) => `${finding.path}${finding.quoteLine ? `:${finding.quoteLine}` : ''}`).join(', ')],
-  ].filter(([, value]) => value !== '');
-  if (facts.length === 0) return null;
+  const areas = (role.subModules ?? []).map(({ name, path, fileCount: files }) => (
+    <span key={name} className="flex max-w-full items-center gap-1.5">
+      {path === undefined ? name : <PathLink path={path} label={name} onOpen={onOpenFile} />}
+      <span>({files})</span>
+    </span>
+  ));
+  const facts: [term: string, values: ReactNode[]][] = [
+    ['Folder', role.paths.map((path) => <PathLink key={path} path={path} onOpen={onOpenFile} />)],
+    ['Files', fileCount === undefined ? [] : [fileCount]],
+    ['Main areas', areas],
+    ['Issue files', findings.map(({ key, path, quoteLine }) => <PathLink key={key} path={path} line={quoteLine} onOpen={onOpenFile} />)],
+  ];
+  const shown = facts.filter(([, values]) => values.length > 0);
+  if (shown.length === 0) return null;
   return (
     <div className="px-4 py-2">
       <TechnicalDetails>
-        <dl className="m-0 grid grid-cols-[84px_1fr] gap-x-3 gap-y-1">
-          {facts.map(([term, value]) => (
+        <dl className="m-0 grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-1">
+          {shown.map(([term, values]) => (
             <Fragment key={term}>
               <dt className="text-xs text-muted-foreground">{term}</dt>
-              <dd className="m-0 font-mono text-[11.5px] leading-[18px] wrap-anywhere">{value}</dd>
+              <dd className="m-0 flex min-w-0 flex-col items-start font-mono text-[11.5px] leading-[18px] wrap-anywhere">{values}</dd>
             </Fragment>
           ))}
         </dl>
@@ -179,7 +191,7 @@ function Evidence({ view, role, findings }: { readonly view: ArchitectureView; r
   );
 }
 
-function PartBody({ projectId, view, data, role, onSelectPart, onOpenPattern, onInspect }: Omit<PartDetailsProps, 'onClose'>) {
+function PartBody({ projectId, view, data, role, onSelectPart, onOpenPattern, onInspect, onOpenFile }: Omit<PartDetailsProps, 'onClose'>) {
   const owns = ownershipOf(view, role);
   const findings = view.findings.filter((finding) => isOpenFinding(finding) && owns(finding.path, finding.partId));
   const patterns = (view.patterns ?? []).filter((pattern) => role.patternIds.includes(pattern.id) || [...pattern.files, ...pattern.driftingFiles].some((path) => owns(path)));
@@ -189,7 +201,7 @@ function PartBody({ projectId, view, data, role, onSelectPart, onOpenPattern, on
       <Connections data={data} role={role} onSelectPart={onSelectPart} />
       <Patterns patterns={patterns} onOpenPattern={onOpenPattern} />
       <Issues projectId={projectId} findings={findings} onInspect={onInspect} />
-      <Evidence view={view} role={role} findings={findings} />
+      <Evidence view={view} role={role} findings={findings} onOpenFile={onOpenFile} />
     </>
   );
 }

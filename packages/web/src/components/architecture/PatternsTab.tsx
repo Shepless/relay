@@ -1,6 +1,6 @@
 // The Design & Patterns catalog: each approach the AI review spotted, how well the code follows it and where it drifts.
 import { ARCHITECTURE_EXCEPTIONS_LABEL, ARCHITECTURE_STATUS_LABELS } from '@relay-v3/contract';
-import { Fragment, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { Badge } from '../relay/Badge';
@@ -8,6 +8,7 @@ import { Button } from '../relay/Button';
 import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
+import { PathLink, type OpenFile } from './PathLink';
 import { TechnicalDetails } from './TechnicalDetails';
 import { FILTER_SCROLL, isPatternTouched, NOTE_PILL, PatternTag, type ArchitecturePattern } from './tone';
 
@@ -49,16 +50,14 @@ function buildPatternBrief(pattern: ArchitecturePattern, changed: boolean): stri
   return lines.join('\n');
 }
 
-/** A long path wraps after a folder, not mid-name. */
-const breakable = (path: string): ReactNode =>
-  path.split('/').map((segment, index) => <Fragment key={index}>{index > 0 && <>/<wbr /></>}{segment}</Fragment>);
-
-function Paths({ paths, total = paths.length, className }: { readonly paths: readonly string[]; readonly total?: number; readonly className?: string }) {
+function Paths({ paths, total = paths.length, className, onOpenFile }: {
+  readonly paths: readonly string[]; readonly total?: number; readonly className?: string; readonly onOpenFile: OpenFile | undefined;
+}) {
   const more = total - Math.min(paths.length, MAX_PATHS);
   return (
     <>
       {paths.slice(0, MAX_PATHS).map((path) => (
-        <code key={path} className={cn('max-w-full font-mono text-xs leading-5 wrap-anywhere', className)}>{breakable(path)}</code>
+        <PathLink key={path} path={path} onOpen={onOpenFile} className={className} />
       ))}
       {more > 0 && <span className="text-xs leading-5 text-muted-foreground">+{more} more</span>}
     </>
@@ -91,15 +90,15 @@ function definingTerm(pattern: ArchitecturePattern): string {
 }
 
 /** Where the pattern is defined, what implements it and who relies on it. */
-function Structure({ pattern }: { readonly pattern: ArchitecturePattern }) {
+function Structure({ pattern, onOpenFile }: { readonly pattern: ArchitecturePattern; readonly onOpenFile: OpenFile | undefined }) {
   const defining = pattern.interfaceFiles?.length ? pattern.interfaceFiles : pattern.files;
   const { implementations = [], usedBy = [] } = pattern;
   return (
     <>
-      {defining.length > 0 && <Fact term={definingTerm(pattern)}><Paths paths={defining} /></Fact>}
+      {defining.length > 0 && <Fact term={definingTerm(pattern)}><Paths paths={defining} onOpenFile={onOpenFile} /></Fact>}
       {implementations.length > 0 && (
         <Fact term="Implementations">
-          <Paths paths={implementations} />
+          <Paths paths={implementations} onOpenFile={onOpenFile} />
           <span className="text-xs leading-5 text-muted-foreground">When adding another, follow these.</span>
         </Fact>
       )}
@@ -135,8 +134,9 @@ function Exceptions({ projectId, pattern, changed }: {
   );
 }
 
-function PatternCard({ projectId, pattern, highlighted, changed }: {
+function PatternCard({ projectId, pattern, highlighted, changed, onOpenFile }: {
   readonly projectId: string; readonly pattern: ArchitecturePattern; readonly highlighted: boolean; readonly changed: boolean;
+  readonly onOpenFile: OpenFile | undefined;
 }) {
   return (
     <article
@@ -159,10 +159,10 @@ function PatternCard({ projectId, pattern, highlighted, changed }: {
         <TechnicalDetails>
           <Kind pattern={pattern} />
           <dl className="m-0 mt-2">
-            <Structure pattern={pattern} />
+            <Structure pattern={pattern} onOpenFile={onOpenFile} />
             {pattern.driftingFiles.length > 0 && (
               <Fact term={ARCHITECTURE_EXCEPTIONS_LABEL}>
-                <Paths paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
+                <Paths onOpenFile={onOpenFile} paths={pattern.driftingFiles} total={driftCountOf(pattern)} className={pattern.status === 'rethink' ? 'text-destructive' : 'text-warning'} />
               </Fact>
             )}
           </dl>
@@ -172,13 +172,14 @@ function PatternCard({ projectId, pattern, highlighted, changed }: {
   );
 }
 
-export function PatternsTab({ projectId, patterns, changedPaths = [], highlightedId = null }: {
+export function PatternsTab({ projectId, patterns, changedPaths = [], highlightedId = null, onOpenFile }: {
   readonly projectId: string;
   readonly patterns: readonly ArchitecturePattern[];
   /** Files changed since the last review. */
   readonly changedPaths?: readonly string[];
   /** The pattern arrived at from the map. */
   readonly highlightedId?: string | null;
+  readonly onOpenFile?: OpenFile | undefined;
 }) {
   const [filter, setFilter] = useState<Filter>('all');
   const phone = useMediaQuery(BELOW_MD);
@@ -212,7 +213,7 @@ export function PatternsTab({ projectId, patterns, changedPaths = [], highlighte
         {shown.map((pattern) => (
           <PatternCard
             key={pattern.id} projectId={projectId} pattern={pattern} highlighted={pattern.id === highlightedId}
-            changed={isPatternTouched(pattern, changed)}
+            changed={isPatternTouched(pattern, changed)} onOpenFile={onOpenFile}
           />
         ))}
       </div>

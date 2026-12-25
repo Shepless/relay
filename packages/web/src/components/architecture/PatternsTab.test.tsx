@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeAll, expect, test } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { pendingLeadDraft, setPendingLeadDraft } from './lead-draft-handoff';
 import { PatternsTab } from './PatternsTab';
 import type { ArchitecturePattern } from './tone';
@@ -70,4 +70,16 @@ test('the subtitle stays above the filters, even with no patterns yet', () => {
   act(() => root.render(<PatternsTab projectId="p1" patterns={[]} />));
   cleanups.push(() => { act(() => root.unmount()); host.remove(); });
   expect(host.textContent).toContain('See how the code is organised, where it follows the same rules and where it differs.');
+});
+
+test('every path on a card opens that file', () => {
+  const onOpenFile = vi.fn();
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const pattern: ArchitecturePattern = { ...base, interfaceFiles: ['acp/dialect.ts'], implementations: ['acp/claude.ts'] };
+  act(() => root.render(<PatternsTab projectId="p1" patterns={[pattern]} onOpenFile={onOpenFile} />));
+  cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+  act(() => host.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!.click());
+  act(() => host.querySelectorAll<HTMLButtonElement>('[data-open-path]').forEach((link) => link.click()));
+  expect(onOpenFile.mock.calls.map(([path]) => path)).toEqual(['acp/dialect.ts', 'acp/claude.ts', 'acp/raw.ts']);
 });

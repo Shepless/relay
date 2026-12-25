@@ -9,6 +9,7 @@ import { Icon } from '../relay/Icon';
 import { EmptyState, FlatList, FlatListRow } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { enqueueLeadDraftHandoff } from './lead-draft-handoff';
+import { PathLink, type OpenFile } from './PathLink';
 import { TechnicalDetails } from './TechnicalDetails';
 import { FILTER_SCROLL, isOpenFinding, NOTE_PILL, openAreaCounts, SEVERITY, type ArchitectureFinding, type ArchitectureView } from './tone';
 
@@ -105,15 +106,28 @@ function Quote({ finding, commitSha }: { readonly finding: ArchitectureFinding; 
 }
 
 /** The other places the finding rests on, each under its own file and line. */
-function Support({ sites }: { readonly sites: NonNullable<ArchitectureFinding['support']> }) {
+function Support({ sites, onOpenFile }: { readonly sites: NonNullable<ArchitectureFinding['support']>; readonly onOpenFile: OpenFile | undefined }) {
   return sites.map((site) => (
     <figure key={`${site.path}:${site.quoteLine}`} className="m-0 mt-3 min-w-0">
       <figcaption className="mb-1.5 text-[11.5px] wrap-anywhere text-muted-foreground">
-        Also at <code className="font-mono">{site.path}:{site.quoteLine}</code>
+        Also at <PathLink path={site.path} line={site.quoteLine} onOpen={onOpenFile} />
       </figcaption>
       <Code label={`Quoted code from ${site.path}`} quote={site.quote} quoteLine={site.quoteLine} />
     </figure>
   ));
+}
+
+/** Files the finding touches beyond its quoted sites. An outdated doc's links are what it gets wrong, not places to read. */
+function Related({ finding, onOpenFile }: { readonly finding: ArchitectureFinding; readonly onOpenFile: OpenFile | undefined }) {
+  const quoted = new Set([finding.path, ...(finding.support ?? []).map((site) => site.path)]);
+  const paths = finding.kind === 'outdated_doc' ? [] : finding.linkedFiles.filter((path) => !quoted.has(path));
+  if (paths.length === 0) return null;
+  return (
+    <section aria-label="Related files" className="mt-3 flex min-w-0 flex-col items-start gap-0.5">
+      <h4 className="m-0 text-[11px] font-semibold text-muted-foreground">Related files</h4>
+      {paths.map((path) => <PathLink key={path} path={path} onOpen={onOpenFile} />)}
+    </section>
+  );
 }
 
 function Fact({ term, children }: { readonly term: string; readonly children: string }) {
@@ -121,7 +135,9 @@ function Fact({ term, children }: { readonly term: string; readonly children: st
 }
 
 /** The plain explanation and impact up top; the exact place, code and cleanup steps folded under Technical details. */
-function Details({ finding, commitSha }: { readonly finding: ArchitectureFinding; readonly commitSha: string | null }) {
+function Details({ finding, commitSha, onOpenFile }: {
+  readonly finding: ArchitectureFinding; readonly commitSha: string | null; readonly onOpenFile: OpenFile | undefined;
+}) {
   const fix = fixOf(finding);
   const impact = finding.costToOwner || finding.stats.trim();
   const plan = finding.refactor;
@@ -133,10 +149,11 @@ function Details({ finding, commitSha }: { readonly finding: ArchitectureFinding
       </dl>
       <TechnicalDetails>
         <p className="m-0 mb-2 text-xs text-muted-foreground">
-          <code className="font-mono wrap-anywhere">{finding.path}{finding.quoteLine ? `:${finding.quoteLine}` : ''}</code>
+          <PathLink path={finding.path} line={finding.quoteLine} onOpen={onOpenFile} />
         </p>
         <Quote finding={finding} commitSha={commitSha} />
-        {finding.support && <Support sites={finding.support} />}
+        {finding.support && <Support sites={finding.support} onOpenFile={onOpenFile} />}
+        <Related finding={finding} onOpenFile={onOpenFile} />
         {plan && (
           <section aria-label="Cleanup plan" className="mt-3">
             <h4 className="m-0 text-[11px] font-semibold text-muted-foreground">Cleanup plan</h4>
@@ -161,6 +178,7 @@ interface RowProps {
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
+  readonly onOpenFile: OpenFile | undefined;
 }
 
 function Actions({ projectId, finding, phone, busyAction, onKeepAsIs }: RowProps) {
@@ -192,7 +210,7 @@ function Heading({ finding }: Pick<RowProps, 'finding'>) {
 }
 
 function FindingRow(props: RowProps) {
-  const { finding, commitSha, phone, expanded, onToggle } = props;
+  const { finding, commitSha, phone, expanded, onToggle, onOpenFile } = props;
   const bodyId = useId();
   return (
     <FlatListRow data-finding-key={finding.key} data-finding-kind={finding.kind} className="border-b border-edge before:hidden md:rounded-none">
@@ -216,7 +234,7 @@ function FindingRow(props: RowProps) {
       </div>
       {expanded && (
         <div id={bodyId} className="min-w-0 pt-1 pr-3 pb-4 pl-8">
-          <Details finding={finding} commitSha={commitSha} />
+          <Details finding={finding} commitSha={commitSha} onOpenFile={onOpenFile} />
           {phone && <div className="mt-3 flex items-center gap-1.5"><Actions {...props} /></div>}
         </div>
       )}
@@ -313,9 +331,10 @@ interface IssuesTabProps {
   readonly onKeepAsIs: (finding: ArchitectureFinding) => void;
   /** The finding arrived at from the map: its row starts open. */
   readonly initialExpandedKey?: string | null;
+  readonly onOpenFile?: OpenFile | undefined;
 }
 
-export function IssuesTab({ projectId, view, busyAction, onKeepAsIs, initialExpandedKey = null }: IssuesTabProps) {
+export function IssuesTab({ projectId, view, busyAction, onKeepAsIs, initialExpandedKey = null, onOpenFile }: IssuesTabProps) {
   const phone = useMediaQuery(BELOW_MD);
   const [area, setArea] = useState('all');
   const [category, setCategory] = useState('all');
@@ -340,7 +359,7 @@ export function IssuesTab({ projectId, view, busyAction, onKeepAsIs, initialExpa
       {findings.map((finding) => (
         <FindingRow
           key={finding.key} projectId={projectId} finding={finding} commitSha={view.commitSha} phone={phone} busyAction={busyAction}
-          expanded={expanded.has(finding.key)} onToggle={() => toggle(finding.key)} onKeepAsIs={onKeepAsIs}
+          expanded={expanded.has(finding.key)} onToggle={() => toggle(finding.key)} onKeepAsIs={onKeepAsIs} onOpenFile={onOpenFile}
         />
       ))}
     </FlatList>
