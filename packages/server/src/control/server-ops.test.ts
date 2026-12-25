@@ -9,6 +9,7 @@ import { fakeClock, relayHome, scriptedDocker, scriptedSpawn, testConfig, TOKEN 
 import { listenApi } from '../updater/http';
 import { Previews } from '../updater/previews';
 import { ReleaseJobs } from '../updater/release-jobs';
+import { backupRelay, drillBackup } from '../updater/backup';
 import { MediaToolProbe, ProjectBackups, UpdaterClient } from './server-ops';
 
 let server: Server | undefined;
@@ -310,6 +311,23 @@ test('a damaged backup or a path outside the backups is refused before the engin
   await expect(store.create('p-missing')).rejects.toMatchObject({ code: 'notFound' });
   expect(swaps).toBe(0);
   expect(parents()).toEqual([1]);
+});
+
+test('project and whole-host backups agree on a healthy and a corrupt database, in the same words', async () => {
+  const { home, live, store } = backups();
+  const [taken] = await store.create('p-a');
+  const host = await backupRelay(home, join(home, 'host-backups'), 1);
+  expect((await drillBackup(host.path)).faults).toEqual([]);
+
+  const garbled = 'not a database';
+  writeFileSync(join(home, 'project-backups', 'p-a', `${taken!.id}.sqlite`), garbled);
+  writeFileSync(join(host.path, 'projects', 'p-a', 'project.db'), garbled);
+  expect((await drillBackup(host.path)).faults).toEqual([{ db: join('projects', 'p-a', 'project.db'), problem: 'file is not a database' }]);
+  await expect(store.restore('p-a', taken!.id, (install) => install())).rejects.toThrow('is damaged (file is not a database); nothing was restored.');
+
+  writeFileSync(live, garbled);
+  await expect(store.create('p-a')).rejects.toMatchObject({ code: 'failed', message: 'The backup could not be taken: file is not a database' });
+  await expect(backupRelay(home, join(home, 'host-backups'), 1)).rejects.toThrow('file is not a database');
 });
 
 test('media tool probe detects present and missing binaries on PATH, prefers whisper over whisper-cli, caches within TTL, and never throws', async () => {

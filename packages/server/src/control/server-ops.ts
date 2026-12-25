@@ -7,9 +7,9 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { TRANSCRIBER_COMMANDS } from '../http/media';
 import type { RegistryScheme } from '../updater/registry';
+import { runSqlite } from '../updater/sqlite-worker';
 import { CodedError } from '../ws/project-served';
 
 /** What the server needs of the sidecar's `/status`. */
@@ -305,48 +305,6 @@ function atOf(id: string): number {
   return Date.UTC(y ?? 0, (mo ?? 1) - 1, d, h, mi, s, ms);
 }
 
-type SqliteJob = { readonly op: 'snapshot'; readonly source: string; readonly target: string } | { readonly op: 'check'; readonly path: string };
-
-/**
- * The SQLite work, on a worker thread. A snapshot opens the live database read-write (a read-only open cannot recover a
- * WAL), and `VACUUM INTO` copies it in one read transaction, so an active engine's commits are whole in it. A check
- * answers what is wrong with a database: `integrity_check` not `ok`, or any `foreign_key_check` row; null when sound.
- */
-const SQLITE_WORKER = `
-const { parentPort, workerData: job } = require('node:worker_threads');
-const { DatabaseSync } = require('node:sqlite');
-let problem = null;
-try {
-  const db = job.op === 'snapshot' ? new DatabaseSync(job.source) : new DatabaseSync(job.path, { readOnly: true });
-  try {
-    db.exec('PRAGMA busy_timeout = 5000');
-    if (job.op === 'snapshot') db.prepare('VACUUM INTO ?').run(job.target);
-    else {
-      const integrity = db.prepare('PRAGMA integrity_check').all().map((row) => String(Object.values(row)[0]));
-      if (integrity.length !== 1 || integrity[0] !== 'ok') problem = 'integrity_check: ' + integrity.join('; ');
-      else {
-        const orphans = db.prepare('PRAGMA foreign_key_check').all().length;
-        if (orphans > 0) problem = 'foreign_key_check: ' + orphans + ' rows';
-      }
-    }
-  } finally {
-    db.close();
-  }
-} catch (error) {
-  problem = String(error && error.message || error);
-}
-parentPort.postMessage(problem);
-`;
-
-function onWorker(job: SqliteJob): Promise<string | null> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(SQLITE_WORKER, { eval: true, workerData: job });
-    worker.once('message', resolve);
-    worker.once('error', reject);
-    worker.once('exit', (code) => reject(new Error(`SQLite worker exited with code ${code}`)));
-  });
-}
-
 /** Snapshots of each project's `project.db`: newest 20 kept, one operation per project at a time. */
 export class ProjectBackups {
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -379,7 +337,7 @@ export class ProjectBackups {
     const source = join(dir, `${backupId}${SUFFIX}`);
     return this.locked(projectId, async () => {
       if (!(await stat(source).catch(() => null))?.isFile()) throw new CodedError('notFound', `Backup ${backupId} was not found.`);
-      const problem = await onWorker({ op: 'check', path: source });
+      const [problem] = await runSqlite([{ op: 'check', path: source }]);
       if (problem !== null) throw new CodedError('invalid', `Backup ${backupId} is damaged (${problem}); nothing was restored.`);
       const live = this.dbOf(projectId);
       const staged = `${live}.restore.tmp`;
@@ -422,7 +380,8 @@ export class ProjectBackups {
     const id = stampOf(at);
     const partial = join(dir, `${PARTIAL}${id}${SUFFIX}`);
     try {
-      const problem = (await onWorker({ op: 'snapshot', source: this.dbOf(projectId), target: partial })) ?? (await onWorker({ op: 'check', path: partial }));
+      const [uncopied] = await runSqlite([{ op: 'snapshot', source: this.dbOf(projectId), target: partial }]);
+      const problem = uncopied ?? (await runSqlite([{ op: 'check', path: partial }]))[0];
       if (problem !== null) throw new CodedError('failed', `The backup could not be taken: ${problem}`);
       await rename(partial, join(dir, `${id}${SUFFIX}`));
     } finally {

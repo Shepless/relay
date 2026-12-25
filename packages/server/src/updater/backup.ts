@@ -1,12 +1,12 @@
 // Relay's backups: one folder per backup holding `global.db`, `project-icons/` and each project's `project.db`, `blobs/`,
 // `records/` and `uploads/`, written under a partial name and renamed into place whole; restored into a fresh folder and proved by
 // SQLite's own integrity and foreign-key checks. Nothing here blocks the sidecar's one thread: files are copied with
-// `fs/promises` and SQLite runs on a worker thread. Only `node:*` modules may be imported here.
+// `fs/promises` and SQLite runs on a worker thread. Only `node:*` modules and `sqlite-worker` may be imported here.
 import { constants, existsSync, type Stats } from 'node:fs';
 import { access, copyFile, cp, link, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { runSqlite } from './sqlite-worker';
 
 const GLOBAL_DB = 'global.db';
 const PROJECT_DB = 'project.db';
@@ -36,44 +36,6 @@ export interface DrillResult {
   readonly backup: string;
   readonly databases: number;
   readonly faults: readonly Fault[];
-}
-
-type SqliteJob = { readonly op: 'snapshot'; readonly source: string; readonly target: string } | { readonly op: 'check'; readonly path: string };
-
-/**
- * The SQLite work, run as one worker thread per batch. A snapshot opens the live database read-write, since a read-only
- * open cannot recover a WAL a crashed Relay left behind; `VACUUM INTO` then reads it in one transaction and writes a
- * single file. A check answers what is wrong with a database: `integrity_check` not `ok`, or any `foreign_key_check` row.
- */
-const SQLITE_WORKER = `
-const { parentPort, workerData } = require('node:worker_threads');
-const { DatabaseSync } = require('node:sqlite');
-parentPort.postMessage(workerData.map((job) => {
-  const db = job.op === 'snapshot' ? new DatabaseSync(job.source) : new DatabaseSync(job.path, { readOnly: true });
-  try {
-    db.exec('PRAGMA busy_timeout = 5000');
-    if (job.op === 'snapshot') {
-      db.prepare('VACUUM INTO ?').run(job.target);
-      return null;
-    }
-    const integrity = db.prepare('PRAGMA integrity_check').all().map((row) => String(Object.values(row)[0]));
-    if (integrity.length !== 1 || integrity[0] !== 'ok') return 'integrity_check: ' + integrity.join('; ');
-    const orphans = db.prepare('PRAGMA foreign_key_check').all().length;
-    return orphans === 0 ? null : 'foreign_key_check: ' + orphans + ' rows';
-  } finally {
-    db.close();
-  }
-}));
-`;
-
-function onWorker(jobs: readonly SqliteJob[]): Promise<(string | null)[]> {
-  if (jobs.length === 0) return Promise.resolve([]);
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(SQLITE_WORKER, { eval: true, workerData: jobs });
-    worker.once('message', resolve);
-    worker.once('error', reject);
-    worker.once('exit', (code) => reject(new Error(`SQLite worker exited with code ${code}`)));
-  });
 }
 
 const stampOf = (at: Date): string => at.toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
@@ -154,7 +116,8 @@ export async function backupRelay(home: string, backupDir: string, keep: number,
     const ids = await projectIds(home);
     for (const id of ids) await mkdir(join(partial, PROJECTS, id), { recursive: true, mode: 0o700 });
     const databases = await databasesIn(home);
-    await onWorker(databases.map((db) => ({ op: 'snapshot', source: join(home, db), target: join(partial, db) })));
+    const failed = (await runSqlite(databases.map((db) => ({ op: 'snapshot', source: join(home, db), target: join(partial, db) })))).find((problem) => problem !== null);
+    if (failed !== undefined) throw new Error(failed);
     for (const id of ids) {
       const from = join(home, PROJECTS, id);
       const to = join(partial, PROJECTS, id);
@@ -295,7 +258,7 @@ export async function drillBackup(backup: string, scratchRoot: string = tmpdir()
     const target = join(scratch, 'restored');
     await cp(backup, target, { recursive: true });
     const dbs = await databasesIn(target);
-    const problems = await onWorker(dbs.map((db) => ({ op: 'check', path: join(target, db) })));
+    const problems = await runSqlite(dbs.map((db) => ({ op: 'check', path: join(target, db) })));
     const faults = dbs.flatMap((db, at) => (problems[at] ? [{ db, problem: problems[at] }] : []));
     return { backup, databases: dbs.length, faults };
   } finally {

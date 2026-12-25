@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { layoutOf } from '../cli/runtime';
+import { relayHome, scratch } from '../updater/fixture';
 import { NativeSelfUpdater, type NativeSelfUpdaterDeps } from './native-updater';
 
 let dir = '';
@@ -84,6 +85,26 @@ test('the version already running is refused cleanly and frees the next attempt'
   mkdirSync(join(dir, 'install', 'current'), { recursive: true });
   await expect(native.apply()).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('already running') });
   await expect(native.apply()).rejects.toThrow('already running');
+});
+
+test('overlapping backups run one after another, so neither clears the other\'s working folder, and a failed one frees the next', async () => {
+  const home = relayHome();
+  const backupsDir = scratch();
+  const layout = { ...layoutOf({}, home), dataHome: home, backupsDir };
+  const { native } = updater({ layout });
+  mkdirSync(join(backupsDir, '.partial-abandoned'));
+
+  await Promise.all([native.backup(), native.backup()]);
+  expect(readdirSync(backupsDir).filter((name) => name.startsWith('.partial-'))).toEqual([]);
+  expect(readdirSync(backupsDir)).toHaveLength(2);
+
+  const garbled = join(home, 'projects', 'p-b', 'project.db');
+  writeFileSync(garbled, 'not a database');
+  const failed = native.backup();
+  const next = failed.catch(() => rmSync(garbled)).then(() => native.backup());
+  await expect(failed).rejects.toThrow('file is not a database');
+  await next;
+  expect(readdirSync(backupsDir)).toHaveLength(3);
 });
 
 test('dockerPrune says plainly when Docker is not usable', async () => {

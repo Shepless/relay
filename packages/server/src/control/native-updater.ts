@@ -47,6 +47,8 @@ export class NativeSelfUpdater implements HostUpdater {
    * the same staged folder. Once that apply holds `update.lock` the lock says so, across the server restart it causes.
    */
   private applying = false;
+  /** Settles when the last backup asked for has ended. */
+  private lastBackup: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: NativeSelfUpdaterDeps) {}
 
@@ -104,8 +106,16 @@ export class NativeSelfUpdater implements HostUpdater {
     }
   }
 
-  async backup(): Promise<void> {
-    await backupRelay(this.deps.layout.dataHome, this.deps.layout.backupsDir, BACKUPS_KEPT);
+  /**
+   * One backup at a time: each ends by removing every partial folder in the backup dir as a crash's leftover, which
+   * would take another backup's folder from under it mid-copy.
+   */
+  backup(): Promise<void> {
+    const done = this.lastBackup.then(async () => {
+      await backupRelay(this.deps.layout.dataHome, this.deps.layout.backupsDir, BACKUPS_KEPT);
+    });
+    this.lastBackup = done.catch(() => undefined);
+    return done;
   }
 
   async dockerPrune(): Promise<void> {
