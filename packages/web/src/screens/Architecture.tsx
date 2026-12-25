@@ -1,7 +1,7 @@
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArchitectureBar } from '../components/architecture/ArchitectureBar';
-import { DeepAuditPlan, refusedPlanOf, useDeepPlan, type DeepPlanState } from '../components/architecture/DeepAuditPlan';
+import { DeepAuditPlan, useDeepPlan, type DeepPlanState } from '../components/architecture/DeepAuditPlan';
 import { CheckingCard, isPartialAudit, reviewErrorCopy, StaleReviewBanner, UpdateFailedCard, UpdateProgress } from '../components/architecture/MapStatus';
 import { IssuesTab } from '../components/architecture/IssuesTab';
 import { PartDetailsPanel } from '../components/architecture/PartDetailsPanel';
@@ -281,11 +281,8 @@ function useKeepAsIs(loaded: Loaded, runAct: (payload: SingleAction, onDone: (vi
   return { shown, activeView: shown.status === 'ready' ? shown.view : null, handleKeepAsIs };
 }
 
-/** A refused plan is answered by its dialog, so it is not also shown as a failed update. */
-const reviewErrorOf = (view: ArchitectureView | null, busy: boolean, refused: string | null): string | null => {
-  const error = busy ? null : (view?.checking.error ?? null);
-  return error === refused ? null : error;
-};
+const reviewErrorOf = (view: ArchitectureView | null, busy: boolean): string | null =>
+  busy ? null : (view?.checking.error ?? null);
 
 function useArchitectureData(projectId: string) {
   const socket = useTransport();
@@ -379,7 +376,6 @@ function useArchitectureData(projectId: string) {
       .finally(() => setBusyAction(null));
   }, [act]);
 
-  const [refused, setRefused] = useState<string | null>(null);
   /** The free half of a Fast update: the review on show after it, or nothing once cancelled. */
   const scanFirst = useCallback(async (depth: Depth): Promise<{ readonly reviewedAt: number | null } | null> => {
     const scanned = await act({ op: 'scan' });
@@ -408,7 +404,6 @@ function useArchitectureData(projectId: string) {
     cancelRequested.current = false;
     reviewObserved.current = false;
     setActionError(null);
-    setRefused(null);
     let phase: Updating = planId === undefined ? 'scan' : 'analyze';
     let reviewedAt = shownReviewAt.current;
     setUpdating(phase);
@@ -421,9 +416,8 @@ function useArchitectureData(projectId: string) {
         setUpdating(phase);
       }
       const view = await act(planId === undefined ? { op: 'analyze' } : { op: 'analyze', depth: 'deep', planId });
-      const plan = planId === undefined ? null : refusedPlanOf(view);
-      if (plan) setRefused(view.checking.error);
-      return plan;
+      // The engine answers with a plan only when it refused to start the audit, such as one that changed since it was shown.
+      return planId === undefined ? null : view.deepPlan ?? null;
     } catch (error) {
       updateFailed(error, phase, reviewedAt, retry);
       return null;
@@ -474,7 +468,7 @@ function useArchitectureData(projectId: string) {
   const { shown, activeView, handleKeepAsIs } = useKeepAsIs(loaded, runAct);
 
   const active = updating !== null || reconciling || isChecking;
-  const reviewError = reviewErrorOf(activeView, active || busyAction !== null, refused);
+  const reviewError = reviewErrorOf(activeView, active || busyAction !== null);
 
   const retryPoll = following && pollLost ? () => setPollLost(false) : null;
 

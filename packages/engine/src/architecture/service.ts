@@ -590,7 +590,12 @@ export class ArchitectureService {
     const refused = depth === 'deep' && analysis !== undefined && (analysis.run.depth === 'fast' || conflicts(analysis.run.request, request));
     const sessionId = liveLeadSession(this.options.conn);
     if (analysis && !refused && sessionId !== undefined && !analysis.run.watchers.has(sessionId)) this.watch(analysis, sessionId);
-    return work;
+    const view = await work;
+    // A plan in this reply means the audit was refused; one saved for a skipped automatic audit is left to `get`.
+    if (analysis?.run.refusal !== undefined) return view;
+    const reviewed: { -readonly [K in keyof ArchitectureView]: ArchitectureView[K] } = { ...view };
+    delete reviewed.deepPlan;
+    return reviewed;
   }
 
   /**
@@ -876,7 +881,14 @@ export class ArchitectureService {
     const isRetry = this.refreshRetryAt !== null;
     this.refreshRetryAt = null;
     try {
-      await this.startAnalysis(windowDays, 'deep');
+      const work = this.startAnalysis(windowDays, 'deep');
+      const { run } = this.analyses.get(windowDays)!;
+      await work;
+      // Nobody asked for this audit, so only the page can say why it was refused.
+      if (run.refusal !== undefined && run === this.current) {
+        this.checking = { ...this.checking, error: run.refusal };
+        this.publish();
+      }
     } catch (error) {
       // One retry per failure, so a lasting fault costs two runs a day at most. A cancelled run does not throw.
       if (!isRetry) this.refreshRetryAt = this.now() + AUTO_REFRESH_RETRY_MS;
@@ -1421,9 +1433,9 @@ export class ArchitectureService {
     return this.withDeepPlan(windowDays, priorReview, run.request, signal, async ({ plan, audit }, at) => {
       const refusal = refusalOf(plan, run.request.planId);
       if (refusal !== null || !audit || !at) {
-        // Nothing was spent: the owner is told why, with the plan to confirm.
+        // Nothing was spent, so no review failed: whoever asked is told why, with the plan to confirm.
         if (refusal !== null) run.refusal = refusal;
-        this.checking = { ...this.checking, active: false, error: refusal };
+        this.checking = { ...this.checking, active: false, error: null };
         const view = await this.get(windowDays);
         return refusal === null ? view : { ...view, deepPlan: refusedPlan(plan, refusal) };
       }

@@ -621,7 +621,7 @@ test('a plan that changed before it started is shown again, not as a failed upda
   const next = 'b'.repeat(64);
   await screen.answer('architecture.act', sampleView({
     deepPlan: deepPlan({ state: 'confirm', chunks: 13, planId: next, reason }),
-    checking: { ...sampleView().checking, error: reason, depth: 'deep' },
+    checking: { ...sampleView().checking, depth: 'deep' },
   }));
   expect(dialog()?.textContent).toContain(reason);
   expect(text()).not.toContain("Couldn't finish the update");

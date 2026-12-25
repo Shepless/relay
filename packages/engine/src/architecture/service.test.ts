@@ -483,7 +483,7 @@ async function reviewedProject(
       return create(...args);
     });
   };
-  return { service, conn, prompts, clock, merge, statuses, whilePlanning, worktrees: deps.worktrees };
+  return { service, conn, repoDir, prompts, clock, merge, statuses, whilePlanning, worktrees: deps.worktrees };
 }
 
 test('merges start at most one deep AI refresh a day, only while the toggle is on, and a scan re-checks quotes for free', async () => {
@@ -2239,7 +2239,9 @@ test('a Deep plan counts the files and names both models without asking any mode
   expect(asked).toEqual([]);
 
   const stale = await service.analyze(undefined, 'deep', { planId: 'an-older-plan' });
-  expect(stale.checking.error).toContain('The plan has changed');
+  expect(stale.deepPlan).toMatchObject({ planId: plan.planId, reason: expect.stringContaining('The plan has changed') });
+  // No review started, so a later read reports no failed one.
+  expect((await service.get()).checking).toMatchObject({ active: false, error: null });
   expect(asked).toEqual([]);
 
   // Never committed, so no part of the audited code.
@@ -2261,21 +2263,28 @@ test('a Deep plan counts the files and names both models without asking any mode
 });
 
 test('a Deep audit of more than 8 groups waits for its plan to be confirmed, and one of more than 32 never starts', async () => {
-  const { service, repoDir, asked } = auditedFixture();
+  const { service, conn, repoDir, asked, restart } = auditedFixture();
   addGroups(repoDir, 9);
   const plan = await service.planDeep();
   expect(plan.state).toBe('confirm');
   expect(plan.chunks).toBeGreaterThan(8);
-  expect((await service.analyze(undefined, 'deep')).checking.error).toContain('Confirm the plan');
+  expect((await service.analyze(undefined, 'deep')).deepPlan?.reason).toContain('Confirm the plan');
+  const chat = leadChat(conn);
+  const woken = chat.woken();
+  restart({ onMail: chat.onMail }).startAnalyzeAsync({ depth: 'deep', sessionId: chat.id });
+  await woken;
+  expect(chat.cards()).toMatchObject([{ state: 'failed', error: expect.stringContaining('Confirm the plan') }]);
   expect(asked).toEqual([]);
-  expect((await service.analyze(undefined, 'deep', { planId: plan.planId! })).checking.error).toBeNull();
+  const confirmed = await service.analyze(undefined, 'deep', { planId: plan.planId! });
+  expect(confirmed.deepPlan).toBeUndefined();
+  expect(confirmed.checking.error).toBeNull();
   expect(asked.filter(({ pass }) => pass === 'reader')).toHaveLength(plan.chunks);
 
   asked.length = 0;
   addGroups(repoDir, 34);
   const huge = await service.planDeep();
   expect(huge).toMatchObject({ state: 'blocked', planId: null, reason: expect.any(String) });
-  expect((await service.analyze(undefined, 'deep', { planId: plan.planId! })).checking.error).toBe(huge.reason);
+  expect((await service.analyze(undefined, 'deep', { planId: plan.planId! })).deepPlan).toMatchObject({ state: 'blocked', reason: huge.reason });
   expect(asked).toEqual([]);
 });
 
@@ -2296,6 +2305,14 @@ test('an automatic audit of more than 8 groups is skipped with its reason, while
   expect(view.lastAutoRefreshAt).toBeNull();
   // The only new question is the Fast re-check of the flagged file.
   expect(prompts.slice(audited)).toEqual([expect.stringContaining('This is an incremental review')]);
+});
+
+test('an automatic audit that outgrows its limit between planning and starting says why on the page', async () => {
+  const { service, repoDir, prompts, merge, whilePlanning } = await reviewedProject(async () => NO_QUALITY);
+  whilePlanning(async () => addGroups(repoDir, 9));
+  await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
+  await vi.waitFor(async () => expect((await service.get()).checking).toMatchObject({ active: false, error: expect.stringContaining('Confirm the plan') }));
+  expect(prompts).toHaveLength(1);
 });
 
 test('only a Reader and synthesis are refused every tool by a real runner', async () => {

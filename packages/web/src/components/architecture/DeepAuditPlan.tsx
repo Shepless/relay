@@ -75,11 +75,11 @@ interface PlanDialogProps {
 function PlanActions({ state, onStart, onRetry, onClose }: PlanDialogProps) {
   const start = state.status === 'shown' && startable(state.plan) ? state.plan.planId : null;
   return (
-    <div className="flex gap-2 border-t border-hairline px-4 py-3 max-md:pb-5 max-md:[&>button]:flex-1 md:justify-end">
-      <Button onClick={onClose}>{state.status === 'shown' && start === null ? 'Close' : 'Cancel'}</Button>
-      {state.status === 'failed' && <Button variant="primary" onClick={onRetry}>Try again</Button>}
-      {start !== null && <Button variant="primary" onClick={() => onStart(start)}>Start Deep audit</Button>}
-    </div>
+    <>
+      <Button className="max-md:flex-1" onClick={onClose}>{state.status === 'shown' && start === null ? 'Close' : 'Cancel'}</Button>
+      {state.status === 'failed' && <Button variant="primary" className="max-md:flex-1" onClick={onRetry}>Try again</Button>}
+      {start !== null && <Button variant="primary" className="max-md:flex-1" onClick={() => onStart(start)}>Start Deep audit</Button>}
+    </>
   );
 }
 
@@ -105,10 +105,6 @@ export function DeepAuditPlan({ state, ...actions }: Omit<PlanDialogProps, 'stat
     </Modal>
   );
 }
-
-/** The plan of a Deep audit the engine refused to start, such as one that changed since it was shown. */
-export const refusedPlanOf = ({ deepPlan, checking }: ArchitectureView): DeepPlan | null =>
-  (!checking.active && deepPlan && checking.error?.slice(0, 240) === deepPlan.reason ? deepPlan : null);
 
 /** The plan dialog in front of a Deep audit: a small plan starts itself, any other waits for the owner. */
 export function useDeepPlan(act: (payload: RpcInput<'architecture.act'>) => Promise<ArchitectureView>, start: (planId: string) => void) {
