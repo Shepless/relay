@@ -29,7 +29,7 @@ export { LookPool, LOOK_CAP } from './git/look-pool';
 export { MergeQueue, type Landed } from './git/merge-queue';
 export { Worktrees, type Worktree } from './git/worktrees';
 export { dialectFor } from './dialects/registry';
-export { architectureRoute, defaultLeadRoute, preflight, routeLead, routeStep, type Availability } from './routing/router';
+export { architectureDeepRoutes, architectureRoute, defaultLeadRoute, preflight, routeLead, routeStep, type Availability } from './routing/router';
 export { routeEscalation, type BuildThread } from './routing/escalation';
 export { AcpSession } from './acp/session';
 export { WakeScheduler } from './acp/wakes';
