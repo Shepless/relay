@@ -13,13 +13,13 @@ const TABLES = [
   ...['runs', 'step_dispatches', 'pipeline_runtime', 'pipeline_events'],
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
-  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_snapshots', 'architecture_suppressions'],
+  ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_snapshots', 'architecture_suppressions', 'architecture_audit_slots'],
 ];
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 33 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 34 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -67,6 +67,7 @@ test('project.db migrates once, idempotently, into 33 strict tables and one FTS5
     { version: 35, name: 'architecture_auto_refresh' },
     { version: 36, name: 'project_onboarding_and_legacy_relay' },
     { version: 37, name: 'architecture_checkpoint_hash' },
+    { version: 38, name: 'architecture_audit_slots' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -971,5 +972,31 @@ test('037 indexes saved checkpoint hashes over existing snapshots, and the sweep
   const plan = (db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM architecture_snapshots WHERE json_extract(snapshot_json, '$.review.completedPasses.replyHash') = 'h'").all() as { detail: string }[])
     .map((row) => row.detail).join('\n');
   expect(plan).toMatch(/SEARCH architecture_snapshots USING COVERING INDEX architecture_checkpoint_hash/);
+  db.close();
+});
+
+test('038 adds the audit-slot journal beside existing snapshots, keyed by window and slot, with an indexed blob hash', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 37));
+  db.exec(`INSERT INTO architecture_snapshots
+    (id, commit_sha, window_days, file_count, health_pct, watch_pct, trouble_pct, trouble_count, watch_count, cycle_count, outdated_doc_count, snapshot_json, scanned_at)
+    VALUES ('snap', 'abc', 30, 1, 100, 0, 0, 0, 0, 0, 0, '{"parts":[]}', 1)`);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 37);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('SELECT id, snapshot_json AS json FROM architecture_snapshots').all()).toEqual([{ id: 'snap', json: '{"parts":[]}' }]);
+
+  const add = db.prepare('INSERT INTO architecture_audit_slots (window_days, slot_key, plan_id, blob_hash) VALUES (?, ?, ?, ?)');
+  const hash = 'a'.repeat(64);
+  add.run(30, 'src', hash, hash);
+  add.run(7, 'src', hash, hash); // each window keeps its own slots
+  expect(() => add.run(30, 'src', hash, hash)).toThrow(/UNIQUE/);
+  for (const bad of [[14, 'k', hash, hash], [30, '', hash, hash], [30, 'k'.repeat(65), hash, hash], [30, 'k', 'short', hash], [30, 'k', hash, 'short']] as const) {
+    expect(() => add.run(...bad), String(bad)).toThrow(/CHECK/);
+  }
+  const plan = (sql: string): string => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+  expect(plan('SELECT slot_key, plan_id, blob_hash FROM architecture_audit_slots WHERE window_days = 30'))
+    .toMatch(/SEARCH architecture_audit_slots USING INDEX sqlite_autoindex_architecture_audit_slots_1/);
+  expect(plan(`SELECT 1 FROM architecture_audit_slots WHERE blob_hash = '${hash}'`))
+    .toMatch(/SEARCH architecture_audit_slots USING COVERING INDEX architecture_audit_slots_hash/);
   db.close();
 });

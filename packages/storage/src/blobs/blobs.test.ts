@@ -103,6 +103,22 @@ test('the sweep keeps a checkpoint blob while any architecture snapshot names it
   expect(blobs.list()).toEqual([]);
 });
 
+test('the sweep keeps a blob while any audit slot names it, and deletes it after the last one goes', () => {
+  const db = migratedProjectDb();
+  const kept = blobs.put('slot replies '.repeat(400)).hash;
+  blobs.put('orphan replies '.repeat(400));
+  const save = db.prepare('INSERT INTO architecture_audit_slots (window_days, slot_key, plan_id, blob_hash) VALUES (30, ?, ?, ?)');
+  for (const slot of ['a', 'b']) save.run(slot, 'p'.repeat(64), kept);
+
+  expect(sweepOrphanBlobs(plainConnection(db), blobs)).toBe(1);
+  db.exec("DELETE FROM architecture_audit_slots WHERE slot_key = 'a'");
+  expect(sweepOrphanBlobs(plainConnection(db), blobs, [kept])).toBe(0);
+  expect(blobs.list()).toEqual([kept]);
+  db.exec('DELETE FROM architecture_audit_slots');
+  expect(sweepOrphanBlobs(plainConnection(db), blobs, [kept])).toBe(1);
+  expect(blobs.list()).toEqual([]);
+});
+
 test('a streaming payload stays inline whatever its size, and each write sweeps the blob it replaced unless another item names it', () => {
   const db = migratedProjectDb();
   seedProject(db);

@@ -36,6 +36,7 @@ import architectureSnapshotIndex from './034_architecture_snapshot_index';
 import architectureAutoRefresh from './035_architecture_auto_refresh';
 import projectOnboarding from './036_project_onboarding_and_legacy_relay';
 import architectureCheckpointHash from './037_architecture_checkpoint_hash';
+import architectureAuditSlots from './038_architecture_audit_slots';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -76,4 +77,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 35, name: 'architecture_auto_refresh', sql: architectureAutoRefresh },
   { version: 36, name: 'project_onboarding_and_legacy_relay', sql: projectOnboarding },
   { version: 37, name: 'architecture_checkpoint_hash', sql: architectureCheckpointHash },
+  { version: 38, name: 'architecture_audit_slots', sql: architectureAuditSlots },
 ];
