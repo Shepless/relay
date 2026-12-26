@@ -91,8 +91,11 @@ const HEARTBEAT_EVERY_MS = 5_000;
 const DOC_FILE = /\.(md|mdx|txt|rst)$|^\.relay\/|(^|\/)\.gitignore$/i;
 /** The workflows whose docs-only changes skip the project check. */
 const DOCS_FAST_WORKFLOWS = new Set(['docs', 'revert']);
-/** A proof a docs-scoped check can rule: the paths it names in the diff (`diff`, `git`) or on disk (`file`, `docs`). */
-const PATH_PROOF = /\b(?:(diff|git)|files?|docs?|markdown)\b/i;
+/**
+ * A proof a docs-scoped check can rule, its own doc paths taken out: nothing but a path kind, met by the diff (`git diff`) or on disk (`file`,
+ * `docs`). Any other word (`review of docs/a.md`, `review the git diff`) asks for a judgement, which stays for a reviewer or the owner.
+ */
+const PATH_PROOF = /^\W*(?:(git diff|diff|git)|(?:docs?|markdown)(?: files?)?|files?)(?: exists?)?\W*$/i;
 /** A doc path a check names, relative and inside the worktree: no segment starts with `.`, so no `..`, and never absolute. */
 const DOC_PATH = /(?<![\w./-])(?:\.\/)?((?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:md|mdx|txt|rst))\b/gi;
 const RUN_WORKFLOW = 'SELECT workflow_slug AS slug FROM runs WHERE id = ?';
@@ -274,11 +277,12 @@ async function docsOnlyChange({ conn }: CheckDeps, record: CheckRecord | undefin
   return changed && changed.length > 0 && changed.every((file) => DOC_FILE.test(file)) ? changed : null;
 }
 
-/** Skips the full project check for a docs-only change none of whose checks it must prove; null when it has to run. */
-function docsFastCheck(deps: CheckDeps, record: CheckRecord | undefined, docs: readonly string[] | null): CheckRun | null {
+/** Skips the full project check for a docs-only change none of whose checks it must prove, recorded as taking the time since `startedAt`; null when it has to run. */
+function docsFastCheck(deps: CheckDeps, record: CheckRecord | undefined, docs: readonly string[] | null, startedAt: number): CheckRun | null {
   if (!record || !docs || deps.conn.prepare(NEEDS_TESTS).get(record.sliceId)) return null;
   const summary = `Docs-scoped check passed (${docs.length} doc file${docs.length === 1 ? '' : 's'}; skipped project check)`;
-  const ran: RanCheck['result'] = { passed: true, classification: 'passed', exitCode: 0, signal: null, output: summary, counts: null, durationMs: 0, summary };
+  const durationMs = Math.max(0, deps.now() - startedAt);
+  const ran: RanCheck['result'] = { passed: true, classification: 'passed', exitCode: 0, signal: null, output: summary, counts: null, durationMs, summary };
   recordChecks(deps, record, [{ check: { cwd: '.', command: 'docs-scoped-check' }, result: ran }], docs);
   return { passed: true, summary };
 }
@@ -292,7 +296,7 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
   const mark = conn.prepare(MARK_CHECK_MET);
   const at = now();
   return (conn.prepare(UNRULED).all(sliceId) as { id: number; text: string; proof: string }[]).flatMap(({ id, text, proof }) => {
-    const kind = PATH_PROOF.exec(proof);
+    const kind = PATH_PROOF.exec(proof.replace(DOC_PATH, ''));
     const refs = [...`${proof} ${text}`.matchAll(DOC_PATH)].map((match) => match[1]!);
     if (!kind || refs.length === 0 || !refs.every((ref) => (kind[1] ? inDiff.has(ref) : existsSync(join(worktree.path, ref))))) return [];
     mark.run(step.step_name, at, id);
@@ -327,8 +331,9 @@ function checkScope(deps: CheckDeps, record: CheckRecord | undefined, scope: Che
  */
 export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord, scope?: CheckScope): Promise<CheckRun> {
   const { diff, limits } = checkScope(deps, record, scope);
+  const startedAt = deps.now();
   const docs = await docsOnlyChange(deps, record, diff);
-  const fast = docsFastCheck(deps, record, docs);
+  const fast = docsFastCheck(deps, record, docs, startedAt);
   if (fast) return fast;
   const checks = readProjectChecks(deps.conn);
   if (checks.length === 0) return { passed: true, summary: 'No project check is set' };

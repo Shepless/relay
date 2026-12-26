@@ -204,7 +204,9 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
       ('s1', 6, 'needs-review', 'Tone checked by human', 'review', 0, NULL),
       ('s1', 7, 'code-file', 'src/config.ts exists', 'file', 0, NULL),
       ('s1', 8, 'outside', '../outside.md exists', 'file', 0, NULL),
-      ('s1', 9, 'readme-diff', 'README.md updated', 'git diff', 0, NULL);`);
+      ('s1', 9, 'readme-diff', 'README.md updated', 'git diff', 0, NULL),
+      ('s1', 10, 'named-path', 'The guide is updated', 'git diff: docs/guide.md', 0, NULL),
+      ('s1', 11, 'review-path', 'The guide reads well', 'review of docs/guide.md', 0, NULL);`);
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-docs-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   // The worktree sits in `dir`, with a doc beside it that a check must not reach through `..`.
@@ -216,12 +218,13 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
   writeFileSync(join(root, 'src', 'config.ts'), 'export {};\n');
   writeFileSync(join(dir, 'outside.md'), '# Outside\n');
   let spawned = 0;
+  let clock = 5;
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => clock, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     worktrees: {
       project: { repoDir: root },
       buildFor: () => ({ id: 'w1', path: root }),
-      changedFiles: async () => ['docs/guide.md', '.relay/records/plan.json', 'web/.gitignore'],
+      changedFiles: async () => { clock = 12; return ['docs/guide.md', '.relay/records/plan.json', 'web/.gitignore']; },
     } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('revert')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -239,9 +242,11 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
 
   expect(result).toMatchObject({ outcome: 'succeeded', summary: expect.stringMatching(/^Docs-scoped check passed \(3 doc files/) });
   expect(spawned).toBe(0);
+  // the run is recorded with the time listing the diff took
+  expect(conn.prepare("SELECT duration_ms AS ms FROM check_runs WHERE command = 'docs-scoped-check'").get()).toEqual({ ms: 7 });
   // a ruling is written whole: a reason left by an earlier not-met ruling is cleared
   const unruled = { met: 0, by: null, at: null, reason: null };
-  const ruled = { met: 1, by: testStep.step_name, at: 5, reason: null };
+  const ruled = { met: 1, by: testStep.step_name, at: 12, reason: null };
   expect(conn.prepare(`SELECT check_key AS key, met, ruled_by AS by, ruled_at AS at, ruled_reason AS reason
     FROM acceptance_checks WHERE slice_id = 's1' ORDER BY position`).all()).toEqual([
     { key: 'guide-diff', ...ruled },
@@ -252,6 +257,8 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
     { key: 'code-file', ...unruled },
     { key: 'outside', ...unruled },
     { key: 'readme-diff', ...unruled },
+    { key: 'named-path', ...ruled },
+    { key: 'review-path', ...unruled },
   ]);
   // the slice's plan view hears of the docs proofs' ruling
   expect(seen.filter((event) => event === 'slices:s1')).toHaveLength(1);

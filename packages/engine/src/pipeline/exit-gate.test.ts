@@ -62,7 +62,7 @@ test('golden docs slice runs build -> docs-scoped check -> merge unattended in <
   expect(existsSync(wt.path)).toBe(false);
 });
 
-test('a slice proved by an existing check and a docs diff in a review-less workflow runs the real check, is told how long it took last time, and merges unattended', async () => {
+test('a slice proved by an existing check and a docs diff in a review-less workflow runs the real check, is told how long it took last time, and merges unattended; one that also asks for a review holds before the merge', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const prompts: string[] = [];
@@ -71,7 +71,7 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
     root, repo, workflows: [flow],
     onTurn({ cwd, prompt, say }) {
       prompts.push(prompt);
-      writeIn(cwd, 'docs/guide.md', '# Guide\n');
+      writeIn(cwd, 'docs/guide.md', `# Guide ${prompts.length}\n`);
       say('Wrote docs/guide.md.');
     },
   });
@@ -91,6 +91,23 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
   expect(engine.conn.prepare('SELECT command, outcome FROM check_runs WHERE slice_id = ?').all('s-check')).toEqual([{ command: 'true', outcome: 'passed' }]);
   expect(engine.conn.prepare('SELECT check_key, met FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all('s-check'))
     .toEqual([{ check_key: 'still-passes', met: 1 }, { check_key: 'guide-written', met: 1 }]);
+
+  // The same proofs beside requests for a review that name a changed doc or say `git diff`: a passing check never answers those.
+  const landed = sh(repo, 'rev-parse', 'HEAD');
+  addPlannedSlice(engine.conn, 's-mixed', 'docs', 'Rewrite docs/guide.md');
+  engine.conn.prepare(`INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES
+    ('s-mixed', 1, 'still-passes', 'The project check still passes', 'tests', 0),
+    ('s-mixed', 2, 'guide-written', 'docs/guide.md updated', 'git diff', 0),
+    ('s-mixed', 3, 'reads-well', 'The guide reads well', 'review of docs/guide.md', 0),
+    ('s-mixed', 4, 'accurate', 'docs/guide.md is accurate', 'review the git diff', 0)`).run();
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-mixed' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-mixed').hold !== null);
+
+  expect(sliceRow(engine.conn, 's-mixed')).toMatchObject({
+    state: 'active',
+    hold: { code: 'owner_requested', reason: 'Checks not ruled: reads-well (The guide reads well); accurate (docs/guide.md is accurate)' },
+  });
+  expect(sh(repo, 'rev-parse', 'HEAD')).toBe(landed);
 });
 
 test('feature slice runs build -> failing test -> single repair -> passing test -> review verdict + check rulings -> merge, and missing tool holds immediately as check_did_not_run', async () => {
