@@ -345,11 +345,62 @@ function watched(engine: Engine) {
         reads.push({ sql, rows: rows.length });
         return rows;
       });
+      const get = statement.get.bind(statement);
+      vi.spyOn(statement, 'get').mockImplementation((...params: unknown[]) => {
+        reads.push({ sql, rows: 1 });
+        return get(...params as SQLInputValue[]);
+      });
       return statement;
     },
   };
   return { conn, reads };
 }
+
+test('the head counts all that waits behind a deep hidden prefix, by as few statements and rows however deep it is', () => {
+  const engine = seeded();
+  const { db } = engine.conn;
+  // 60 more of each source whose items wait on the owner; the newest 5 are done, and 5 more were, before they changed
+  db.exec(`
+    CREATE TEMP TABLE n AS WITH RECURSIVE n(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 60) SELECT n FROM n;
+    INSERT INTO slices (id, title, position, state, hold_code, hold_message, hold_since, created_at, updated_at) SELECT 's' || n, 'S', 1, 'active', 'needs_decision', 'Pick', 200 + n, 1, 1 FROM n;
+    INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) SELECT 'r' || n, 'o', '{}', 'awaiting_gate', 'thinking', 1, 200 + n FROM n;
+    INSERT INTO releases (id, idempotency_key, title, target, state, created_at, updated_at) SELECT 'l' || n, 'l' || n, 'R', 'none', iif(n % 2, 'held', 'awaiting_gate'), 1, 200 + n FROM n;
+    INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at)
+      SELECT 'slice', 's' || n, 'needs_decision:' || (200 + n - (n <= 55)), 900 FROM n WHERE n > 50
+      UNION ALL SELECT 'playbook', 'r' || n, 'Waiting for approval:' || (200 + n - (n <= 55)), 900 FROM n WHERE n > 50
+      UNION ALL SELECT 'release', 'l' || n, iif(n % 2, 'held:', 'awaiting_gate:') || (200 + n - (n <= 55)), 900 FROM n WHERE n > 50`);
+  const { conn, reads } = watched(engine);
+  const source = inboxHeadSource(conn, () => 1000);
+  const cost = () => {
+    const spent = { statements: reads.length, rows: reads.reduce((sum, { rows }) => sum + rows, 0) };
+    reads.length = 0;
+    return spent;
+  };
+  /** Marks questions `from`..`to` done, all newer than every open one, and reads the head by `read`. */
+  const behind = (from: number, to: number, read: () => ReturnType<typeof source.load>) => {
+    askMany(engine, from, to, () => true);
+    db.exec("UPDATE inbox_state SET snoozed_until = NULL, archived_at = 900 WHERE kind = 'question'");
+    const { counts } = read();
+    return { counts, ...cost() };
+  };
+  // needs: the 5 seeded, 55 builds, 55 Playbooks and the odd 28 of 55 releases, the even 27 being ready beside the 1 seeded
+  const counts = { needs: 5 + 55 + 55 + 28, ready: 1 + 27, unread: 5 };
+  const few = behind(1001, 1600, () => source.load());
+  expect(few.counts).toEqual(counts);
+  expect(few.statements).toBe(17); // five pages of questions, one of each other source, and four counts
+  expect(few.rows).toBeLessThanOrEqual(1000);
+  source.load();
+  const plans = reads.filter(({ sql }) => sql.includes('count(*) FILTER')).flatMap(({ sql }) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(({ detail }) => detail));
+  expect(plans.filter((detail) => /^SEARCH .*_recent/.test(detail))).toHaveLength(4);
+  expect(plans.filter((detail) => /^SCAN (?!CONSTANT)|TEMP B-TREE|AUTOMATIC/.test(detail))).toEqual([]);
+
+  const head = source.load();
+  cost();
+  expect(behind(1601, 6000, () => source.update(head, new Map([['inbox_state', new Set(['1601'])]])))).toEqual(few);
+  db.exec("UPDATE inbox_state SET archived_at = NULL WHERE entity_id = '1001'"); // past every page read
+  expect(source.update(head, new Map([['sessions', new Set([ASKING])]])).counts.needs).toBe(counts.needs + 1);
+  expect(cost().statements).toBeLessThanOrEqual(few.statements);
+});
 
 test('lists triggers by when their result came, and reads no row of those already read or of finished work that cannot ship', () => {
   const engine = seeded();
