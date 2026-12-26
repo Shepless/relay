@@ -1,4 +1,4 @@
-import type { EngineToServer, ServerToast, ViewPatch } from '@relay-v3/contract';
+import type { EngineToServer, InboxItem, ServerToast, ViewPatch } from '@relay-v3/contract';
 import { createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto';
 import { expect, test } from 'vitest';
 import { controlStore } from '../control/fixture';
@@ -73,6 +73,13 @@ async function host(projectName?: (projectId: string) => string | null, projectI
   return { store, posted, toasts, engine, tab, notifications };
 }
 
+/** An Inbox item as alerting hands it over: the host's update unless told otherwise. */
+const item = (over: Partial<InboxItem> = {}): InboxItem => ({
+  kind: 'host_update', entityId: 'relay', occurrence: 'v9', title: 'Relay update available', subtitle: 'v9 is ready to install', occurredAt: 1,
+  readAt: null, priority: 'normal', badge: 'Host update', canDismiss: true, canSnooze: true, actions: [{ verb: 'update', label: 'Update' }],
+  alertKey: 'normalHostUpdate', ...over,
+});
+
 /** What a browser would read of an `aes128gcm` push body (RFC 8291). */
 function decrypt(browser: ReturnType<typeof createECDH>, publicKey: Buffer, auth: Buffer, body: Buffer): string {
   const salt = body.subarray(0, 16);
@@ -123,76 +130,61 @@ test('the owner turning notifications off holds back every push, and each of the
   const { store, engine, notifications } = await host();
   store.settings.set({ notify: false });
   expect(await engine('off', 'questions')).toBe(false);
-  expect(await notifications.notifyHost('updateAvailable', 'off', { title: 'U', body: 'b' })).toBe(false);
+  expect(await notifications.alert(null, item())).toBe(false);
   store.settings.set({ notify: true });
 
-  const HOST_EVENTS = ['updateAvailable', 'previewFailed', 'highLoad'] as const;
   /** Each kind's push, with that one toggle at `on` and every other kind's toggle the opposite. */
   const sent = async (on: boolean): Promise<boolean[]> => {
     const results: boolean[] = [];
     for (const event of ENGINE_EVENTS) {
-      store.settings.set({ notifyEvents: Object.fromEntries([...ENGINE_EVENTS, ...HOST_EVENTS].map((kind) => [kind, kind === event ? on : !on])) });
+      store.settings.set({ notifyEvents: Object.fromEntries(ENGINE_EVENTS.map((kind) => [kind, kind === event ? on : !on])) });
       results.push(await engine(`${event}-${String(on)}`, event, null));
-    }
-    for (const event of HOST_EVENTS) {
-      store.settings.set({ notifyEvents: Object.fromEntries([...ENGINE_EVENTS, ...HOST_EVENTS].map((kind) => [kind, kind === event ? on : !on])) });
-      results.push(await notifications.notifyHost(event, String(on), { title: 'H', body: 'b' }, 'p-a'));
     }
     return results;
   };
-  expect(await sent(false)).toEqual(Array(10).fill(false));
-  expect(await sent(true)).toEqual(Array(10).fill(true));
+  expect(await sent(false)).toEqual(Array(7).fill(false));
+  expect(await sent(true)).toEqual(Array(7).fill(true));
 });
 
-test('each notification opens its screen: Work with the slice, Releases, Lead; host events open Settings overlays or the preview', async () => {
-  const { posted, toasts, engine, notifications } = await host();
+test('each engine notification opens its screen: Work with the slice, Releases, Lead', async () => {
+  const { posted, engine } = await host();
   const SLICE = '3b4c5d6e-7f8a-4b9c-8d0e-2f3a4b5c6d7e';
   await engine('w', 'questions', null, { route: 'work', sliceId: SLICE });
   await engine('r', 'questions', null, { route: 'releases' });
   await engine('l', 'leadReplied', null);
-  await notifications.notifyHost('updateAvailable', 'v9', { title: 'Update', body: 'v9' });
-  await notifications.notifyHost('previewFailed', 'x', { title: 'Preview', body: 'down' }, 'p-a');
-  await notifications.notifyHost('highLoad', 'saturated:1', { title: 'High host load', body: 'CPU 95%' });
-  expect(posted.map((message) => message['url'])).toEqual([
-    `/#/p/p-a/work?slice=${SLICE}`,
-    '/#/p/p-a/releases',
-    '/#/p/p-a/lead',
-    '/#/?settings=server.updates',
-    '/#/p/p-a/preview',
-    '/#/?settings=server.resources',
-  ]);
-  expect(toasts.at(-1)).toEqual({
-    type: 'server.toast',
-    id: 'highLoad:saturated:1',
-    event: 'highLoad',
-    tone: 'warning',
-    title: 'High host load',
-    body: 'CPU 95%',
-    url: '/#/?settings=server.resources',
-    at: 1_234,
+  expect(posted.map((message) => message['url'])).toEqual([`/#/p/p-a/work?slice=${SLICE}`, '/#/p/p-a/releases', '/#/p/p-a/lead']);
+});
+
+test('an Inbox item is sent only with its type switched on and its chat unwatched, opening where it leads', async () => {
+  const { store, posted, toasts, tab, notifications } = await host((projectId) => (projectId === 'p-a' ? 'relay' : null));
+  const question = item({ kind: 'question', alertKey: 'highQuestion', sessionId: CHAT as never });
+  tab().watch('p-a', CHAT);
+  expect(await notifications.alert('p-a', question)).toBe(false);
+  // Normal stays quiet until the owner switches its type on
+  expect(await notifications.alert(null, item())).toBe(false);
+  store.settings.set({ notifyEvents: { normalHostUpdate: true, highQuestion: false } });
+  expect(await notifications.alert('p-b', question)).toBe(false);
+  expect(await notifications.alert(null, item())).toBe(true);
+  store.settings.set({ notifyEvents: { highQuestion: true } });
+  expect(await notifications.alert('p-b', question)).toBe(true);
+  expect(await notifications.alert('p-a', item({ kind: 'preview_down', priority: 'high', alertKey: 'highPreviewDown' }))).toBe(true);
+
+  expect(posted.map((message) => message['url'])).toEqual(['/#/?settings=server.updates', `/#/p/p-b/lead?chat=${CHAT}`, '/#/p/p-a/preview']);
+  expect(posted.map((message) => message['title'])).toEqual(['Relay update available', 'Relay update available', 'relay - Relay update available']);
+  expect(toasts[0]).toEqual({
+    type: 'server.toast', id: 'host:host_update:relay:v9', event: 'normalHostUpdate', tone: 'info', title: 'Relay update available',
+    body: 'v9 is ready to install', url: '/#/?settings=server.updates', at: 1_234,
   });
 });
 
-test('a host event is pushed once and held back by its own toggle', async () => {
-  const { store, posted, notifications } = await host();
-  expect(await notifications.notifyHost('updateAvailable', 'v9', { title: 'U', body: 'b' })).toBe(true);
-  expect(await notifications.notifyHost('updateAvailable', 'v9', { title: 'U', body: 'b' })).toBe(false);
-  store.settings.set({ notifyEvents: { previewFailed: false } });
-  expect(await notifications.notifyHost('previewFailed', 'x', { title: 'P', body: 'b' }, 'p-a')).toBe(false);
-  expect(posted).toHaveLength(1);
-});
-
-test('a project notification title is led by its project name once, on the toast and the push; unnamed and host-only ones are left alone', async () => {
-  const { posted, toasts, engine, notifications } = await host((projectId) => (projectId === 'p-a' ? 'relay' : null));
+test('a project notification title is led by its project name once, on the toast and the push', async () => {
+  const { posted, toasts, engine } = await host((projectId) => (projectId === 'p-a' ? 'relay' : null));
   await engine('lead', 'leadReplied', null, { title: 'Main' });
   await engine('ask', 'questions', null, { title: 'Pick a colour' });
   await engine('slice', 'sliceCompleted', null, { title: 'Add toasts' });
   await engine('release', 'releaseReady', null, { title: 'Release v1.2.0' });
   await engine('prefixed', 'releaseReady', null, { title: 'relay - Release v1.3.0' });
   await engine('bare', 'leadReplied', null, { title: 'relay' });
-  await notifications.notifyHost('previewFailed', 'x', { title: 'Preview failed', body: 'down' }, 'p-a');
-  await notifications.notifyHost('previewFailed', 'y', { title: 'Preview failed', body: 'down' }, 'p-gone');
-  await notifications.notifyHost('highLoad', 'saturated:1', { title: 'High host load', body: 'CPU 95%' });
   const titles = [
     'relay - Main',
     'relay - Pick a colour',
@@ -200,16 +192,13 @@ test('a project notification title is led by its project name once, on the toast
     'relay - Release v1.2.0',
     'relay - Release v1.3.0',
     'relay',
-    'relay - Preview failed',
-    'Preview failed',
-    'High host load',
   ];
   expect(posted.map((message) => message['title'])).toEqual(titles);
   expect(toasts.map((toast) => toast.title)).toEqual(titles);
   // a named project's pushes carry its monogram; an unnamed or host-only one carries no icon
   const icon = projectMonogramIconPath('relay');
   expect(icon).toMatch(/^\/icons\/monogram\/r-[0-7]\.png$/);
-  expect(posted.map((message) => message['icon'])).toEqual([...Array<string>(7).fill(icon), undefined, undefined]);
+  expect(posted.map((message) => message['icon'])).toEqual(Array<string>(6).fill(icon));
 });
 
 test('a project with its own PNG icon sends that as the push picture instead of the monogram', async () => {

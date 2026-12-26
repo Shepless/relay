@@ -87,6 +87,14 @@ export class Previews {
     );
   }
 
+  /** Every preview that crashed or could not come up, with when it was last active. */
+  failed(): { readonly projectId: string; readonly lastActiveAt: number | null }[] {
+    return this.conn.prepare("SELECT project_id AS projectId, last_active_at AS lastActiveAt FROM previews WHERE state = 'failed'").all() as unknown as {
+      projectId: string;
+      lastActiveAt: number | null;
+    }[];
+  }
+
   /** Projects whose preview is starting or running, not pinned, and last active before `before`: what idle auto-stop stops. */
   idle(before: number): string[] {
     const rows = this.conn

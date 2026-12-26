@@ -40,7 +40,7 @@ test('replace swaps one project\'s head whole, keeps the most important rows, an
     const activity = Array.from({ length: 51 }, (_, i) => item(`a${i}`, { occurredAt: 100 + i }));
     const question = item('old-question', { bucket: 'needs_you', snoozedUntil: 900 });
     const card = item('card', { priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion', actions: [{ verb: 'open', label: 'Open' }] });
-    expect(store.inboxHead.highItems('p1')).toEqual([]);
+    expect(store.inboxHead.itemsOf('p1')).toEqual({ synced: false, items: [] });
     expect(store.inboxHead.replace('p1', [...activity, question, card], { ...counts, high: 1 }, 10)).toBe(true);
     const head = (now: number) => store.inboxHead.listAll(now).find((row) => row.projectId === 'p1')!;
     const ids = (now: number): string[] => head(now).items.map((row) => row.entityId);
@@ -49,12 +49,14 @@ test('replace swaps one project\'s head whole, keeps the most important rows, an
     expect(ids(900)).toContain('old-question');
     expect(head(0).counts).toEqual({ ...counts, high: 1 });
     expect(head(0).items.find((row) => row.entityId === 'card')).toEqual(card);
-    expect(store.inboxHead.highItems('p1').map((row) => row.entityId).sort()).toEqual(['card', 'old-question']);
+    expect(store.inboxHead.itemsOf('p1').items.filter((row) => row.priority === 'high').map((row) => row.entityId).sort()).toEqual(['card', 'old-question']);
+    expect(store.inboxHead.dueItems(899)).toEqual([]);
+    expect(store.inboxHead.dueItems(900)).toMatchObject([{ projectId: 'p1', entityId: 'old-question' }]);
 
     // the High rows have their own cap
     const many = Array.from({ length: 201 }, (_, i) => item(`h${i}`, { priority: 'high', occurredAt: i }));
     store.inboxHead.replace('p1', [...many, ...activity], counts, 11);
-    expect(store.inboxHead.highItems('p1')).toHaveLength(200);
+    expect(store.inboxHead.itemsOf('p1').items.filter((row) => row.priority === 'high')).toHaveLength(200);
     expect(ids(0)).toHaveLength(250);
     store.inboxHead.replace('p1', [...activity, question], counts, 12);
 

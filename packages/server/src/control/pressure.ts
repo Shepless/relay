@@ -83,6 +83,7 @@ export class HostPressureMonitor implements HostPressure {
   private readonly sampleMs: number;
   private readonly demand = new Set<string>();
   private readonly listeners: (() => void)[] = [];
+  private readonly stopListeners: (() => void)[] = [];
   private stopTimer: (() => void) | null = null;
   private last: { readonly at: number; readonly idleMs: number; readonly totalMs: number } | null = null;
   private cpuEwma: number | null = null;
@@ -99,6 +100,11 @@ export class HostPressureMonitor implements HostPressure {
     this.listeners.push(listener);
   }
 
+  /** Runs `listener` whenever the timer stops, after which no sample says how the host is. */
+  onStop(listener: () => void): void {
+    this.stopListeners.push(listener);
+  }
+
   /** Says whether `source` (engines running, requests waiting) needs the monitor; its timer runs while any does. */
   setDemand(source: string, needed: boolean): void {
     if (needed) this.demand.add(source);
@@ -108,6 +114,7 @@ export class HostPressureMonitor implements HostPressure {
     } else if (this.demand.size === 0 && this.stopTimer !== null) {
       this.stopTimer();
       this.stopTimer = null;
+      for (const listener of this.stopListeners) listener();
     }
   }
 
@@ -255,55 +262,52 @@ export function nodeHostReadings(home: string, usable: readonly number[]): HostR
 }
 
 const SUSTAINED_HIGH_MS = 30_000;
-const HIGH_LOAD_COOLDOWN_MS = 15 * 60_000;
 
-export interface PressureAlert {
+/** An episode of the host being pressed for a while: `since` identifies it, and its level only ever worsens. */
+export interface SustainedLoad {
   readonly level: 'saturated' | 'critical';
-  readonly escalated: boolean;
-  readonly eventId: string;
+  readonly since: number;
   readonly title: string;
   readonly body: string;
 }
 
-/**
- * Watches sampled host pressure and emits an alert only after `sustainedMs` (default 30 s) of continuous
- * `saturated` or `critical` readings, throttled by `cooldownMs` (default 15 m). Returning to `normal`/`elevated`
- * re-arms the watcher; worsening from an already-alerted `saturated` state to `critical` escalates immediately.
- */
-export function createPressureAlertWatch(options: {
-  readonly now: () => number;
-  readonly onAlert: (alert: PressureAlert) => void;
-  readonly sustainedMs?: number;
-  readonly cooldownMs?: number;
-}): (reading: PressureReading) => void {
-  const sustainedMs = options.sustainedMs ?? SUSTAINED_HIGH_MS;
-  const cooldownMs = options.cooldownMs ?? HIGH_LOAD_COOLDOWN_MS;
-  let highSince: number | null = null;
-  let lastAlertAt: number | null = null;
-  let lastAlertLevel: 'saturated' | 'critical' | null = null;
-  return (reading) => {
-    const now = options.now();
-    if (reading.level !== 'saturated' && reading.level !== 'critical') {
-      highSince = null;
-      lastAlertLevel = null;
-      lastAlertAt = null;
-      return;
-    }
-    if (highSince === null) {
-      highSince = now;
-      return;
-    }
-    const escalated = lastAlertLevel === 'saturated' && reading.level === 'critical';
-    if (!escalated && (now - highSince < sustainedMs || (lastAlertAt !== null && now - lastAlertAt < cooldownMs))) return;
-    lastAlertAt = now;
-    lastAlertLevel = reading.level;
-    const cpu = Math.round(reading.cpuPercent);
-    const memFreeGb = (reading.memAvailableBytes / 1024 ** 3).toFixed(1);
-    const diskFreeGb = (reading.diskFreeBytes / 1024 ** 3).toFixed(1);
-    const title = reading.level === 'critical' ? 'Critical host pressure' : 'High host load';
-    const body = `CPU ${cpu}% · load ${reading.load1m.toFixed(2)} · ${memFreeGb} GB RAM free · ${diskFreeGb} GB disk free`;
-    options.onAlert({ level: reading.level, escalated, eventId: `${reading.level}:${now}`, title, body });
+function loadOf(level: SustainedLoad['level'], since: number, reading: PressureReading): SustainedLoad {
+  const memFreeGb = (reading.memAvailableBytes / 1024 ** 3).toFixed(1);
+  const diskFreeGb = (reading.diskFreeBytes / 1024 ** 3).toFixed(1);
+  return {
+    level,
+    since,
+    title: level === 'critical' ? 'Critical host pressure' : 'High host load',
+    body: `CPU ${Math.round(reading.cpuPercent)}% · load ${reading.load1m.toFixed(2)} · ${memFreeGb} GB RAM free · ${diskFreeGb} GB disk free`,
   };
+}
+
+/**
+ * Watches sampled host pressure: after `sustainedMs` (default 30 s) of continuous `saturated` or `critical` readings the
+ * host has a sustained load, until a `normal`/`elevated` reading or `clear` (sampling stopped). `onChange` runs when one
+ * begins, worsens or ends.
+ */
+export function createSustainedLoadWatch(options: { readonly now: () => number; readonly onChange: () => void; readonly sustainedMs?: number }) {
+  const sustainedMs = options.sustainedMs ?? SUSTAINED_HIGH_MS;
+  let highSince: number | null = null;
+  let load: SustainedLoad | null = null;
+  const clear = (): void => {
+    highSince = null;
+    if (load === null) return;
+    load = null;
+    options.onChange();
+  };
+  const sample = (reading: PressureReading): void => {
+    const { level } = reading;
+    if (level !== 'saturated' && level !== 'critical') return clear();
+    const now = options.now();
+    highSince ??= now;
+    const due = load === null ? now - highSince >= sustainedMs : load.level === 'saturated' && level === 'critical';
+    if (!due) return;
+    load = loadOf(level, load?.since ?? now, reading);
+    options.onChange();
+  };
+  return { sample, clear, current: (): SustainedLoad | null => load };
 }
 
 function readOrEmpty(path: string): string {

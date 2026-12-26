@@ -3,6 +3,7 @@ import { openGlobalStore, snoozeTimer } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { testGovernor } from '../control/fixture';
+import { HostInbox, type InboxAlert } from '../control/host-inbox';
 import { storeInboxHead } from '../control/inbox-head';
 import { EngineSupervisor, LeaseArbiter, type EngineChild } from '../index';
 import { Multiplexer } from '../ws/multiplexer';
@@ -33,7 +34,8 @@ function fakeChild() {
 function questions(count: number, snoozedUntil: number | null = null): InboxHead {
   const items = Array.from({ length: count }, (_, at) => ({
     kind: 'question' as const, entityId: String(at + 1), occurrence: '1', bucket: 'needs_you' as const, title: `Q${at + 1}`, subtitle: 'Lead',
-    occurredAt: at + 1, readAt: null, snoozedUntil,
+    occurredAt: at + 1, readAt: null, snoozedUntil, priority: 'high' as const, badge: 'Question', canDismiss: false, canSnooze: true,
+    alertKey: 'highQuestion' as const, actions: [{ verb: 'answer' as const, label: 'Answer' }],
   }));
   return { items, counts: { needs: snoozedUntil === null ? count : 0, ready: 0, unread: 0 } };
 }
@@ -49,7 +51,12 @@ function host() {
     return engine.child;
   });
   const leases = new LeaseArbiter(store, { governor: testGovernor().governor, ttlMs: 60_000, send: () => true, now: Date.now });
-  const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [], subscriptions: () => [] });
+  const hostInbox = new HostInbox({ store });
+  const alerts: InboxAlert[] = [];
+  const supervisor = new EngineSupervisor({
+    store, leases, spawn, route: () => undefined, catalog: () => [], subscriptions: () => [],
+    receiveHead: (projectId, head) => void alerts.push(...hostInbox.receiveHead(projectId, head)),
+  });
   const wake = async (projectId: string) => {
     const held = supervisor.hold(projectId);
     const engine = engines.get(projectId)!;
@@ -62,7 +69,10 @@ function host() {
       global: {}, engines: supervisor, project: { rpcs: {}, views: {}, streams: {} },
       readView: systemViews(store, (projectId) => supervisor.state(projectId)),
     });
-    const timer = snoozeTimer(store.inboxHead, () => mux.changed('globalInbox'));
+    const timer = snoozeTimer(hostInbox, () => {
+      alerts.push(...hostInbox.sweep());
+      mux.changed('globalInbox');
+    });
     conn.onChange(({ table }) => {
       if (table !== 'inbox_head' && table !== 'inbox_head_meta') return;
       timer.arm();
@@ -74,7 +84,7 @@ function host() {
       .message(JSON.stringify({ type: 'view.sub', subId: 'i', view: { name: 'globalInbox' } }));
     return { close: timer.close, project: (id: string) => got.at(-1)?.view.value.projects.find((head) => head.projectId === id), all: () => got.at(-1)!.view.value.projects };
   };
-  return { store, supervisor, spawn, wake, follow };
+  return { store, supervisor, spawn, wake, follow, alerts };
 }
 
 test('the global Inbox over 20 projects wakes no sleeping engine and lists each one bounded, newest first', async () => {
@@ -96,18 +106,23 @@ test('the global Inbox over 20 projects wakes no sleeping engine and lists each 
   view.close();
 });
 
-test('a snoozed question resurfaces when it comes due while its project sleeps', async () => {
-  const { supervisor, spawn, wake, follow } = host();
+test('a snoozed question in each of 20 sleeping projects resurfaces and alerts once when due, waking no engine', async () => {
+  const { store, supervisor, spawn, wake, follow, alerts } = host();
+  for (const id of PROJECTS.slice(1)) storeInboxHead(store.inboxHead, id, questions(1, 3_600_000), Date.now());
   const view = follow();
-  (await wake('p-07')).say({ type: 'sync.inbox', head: questions(1, 3_600_000) });
-  await supervisor.stop('p-07');
+  (await wake('p-00')).say({ type: 'sync.inbox', head: questions(0) });
+  (await wake('p-00')).say({ type: 'sync.inbox', head: questions(1, 3_600_000) });
+  await supervisor.stop('p-00');
   await vi.advanceTimersByTimeAsync(0);
-  expect(view.project('p-07')).toMatchObject({ stale: false, counts: { needs: 0 }, items: [] });
+  expect(view.project('p-00')).toMatchObject({ stale: false, counts: { needs: 0 }, items: [] });
+  expect(alerts).toEqual([]);
 
   await vi.advanceTimersByTimeAsync(3_600_000 - Date.now());
 
-  expect(view.project('p-07')).toMatchObject({ counts: { needs: 1 }, items: [{ title: 'Q1' }] });
-  expect(supervisor.state('p-07')).toBe('cold');
+  expect(view.all().map((head) => [head.counts.needs, head.items.length])).toEqual(PROJECTS.map(() => [1, 1]));
+  expect(alerts.map((alert) => alert.projectId).sort()).toEqual(PROJECTS);
+  expect(new HostInbox({ store }).sweep()).toEqual([]);
+  expect(PROJECTS.filter((id) => supervisor.state(id) !== 'cold')).toEqual([]);
   expect(spawn).toHaveBeenCalledTimes(1);
   view.close();
 });

@@ -18,7 +18,8 @@ import { HostProbe, probeEnvOf, serviceStateOf } from './control/host-probe';
 import { cliInstallerOf } from './control/cli-installer';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
-import { createPressureAlertWatch, HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
+import { HOST_INBOX_TABLES, HostInbox, type InboxAlert } from './control/host-inbox';
+import { createSustainedLoadWatch, HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
 import { projectIconRoutes, publicProjectIcon, publicProjectIconPath } from './http/project-icon';
 import { answerHostCall, globalHandlers, hostAccessHandlers, hostEnvironmentHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
 import { McpServersService } from './control/mcp-servers';
@@ -333,18 +334,18 @@ const leases = new LeaseArbiter(store, {
   waiting: (anyone) => pressure.setDemand('waiters', anyone),
   now: Date.now,
 });
-const watchPressure = createPressureAlertWatch({
-  now: Date.now,
-  onAlert: (alert) => {
-    void notifications
-      .notifyHost('highLoad', alert.eventId, { title: alert.title, body: alert.body, tone: alert.level === 'critical' ? 'error' : 'warning' })
-      .catch(logNotifyFailure);
-  },
-});
+/** Re-reads the Inbox's host items and sends what is now due; set once notifications can go out. */
+let sweepInbox = (): void => undefined;
+/** Sends the Inbox items that now alert; set with {@link sweepInbox}. */
+let sendAlerts: (alerts: readonly InboxAlert[]) => void = () => undefined;
+let updateAvailable: string | null = null;
+const loadWatch = createSustainedLoadWatch({ now: Date.now, onChange: () => sweepInbox() });
 pressure.onSample(() => {
   leases.tick();
-  watchPressure(pressure.current());
+  loadWatch.sample(pressure.current());
 });
+pressure.onStop(loadWatch.clear);
+const hostInbox = new HostInbox({ store, updateAvailable: () => updateAvailable, sustainedLoad: loadWatch.current });
 
 const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');
 const supervisor: EngineSupervisor = new EngineSupervisor({
@@ -356,6 +357,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   subscriptions: () => subscriptions.forEngines(),
   secrets: () => subscriptions.resolveAllSecrets(),
   maxParallelSlices: () => leases.maxParallelSlices(),
+  receiveHead: (projectId, head) => sendAlerts(hostInbox.receiveHead(projectId, head)),
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -430,10 +432,7 @@ const previews = new PreviewManager({
   ...previewNetwork,
   idleMs: env.previewIdleMs,
   now: Date.now,
-  onUnhealthy: (projectId, detail) => {
-    triggerWake.unhealthy(projectId, detail);
-    void notifications.notifyHost('previewFailed', `${projectId}:${Date.now()}`, { title: 'Preview failed', body: detail }, projectId).catch(logNotifyFailure);
-  },
+  onUnhealthy: (projectId, detail) => triggerWake.unhealthy(projectId, detail),
   // typed here: `mux` is built from this manager, so its type cannot be inferred into this initializer
   annotate: (projectId, input): Promise<RpcOutput<'preview.annotate'>> => mux.callEngine(projectId, 'preview.annotate', input),
   // a merge into a running preview's checkout writes no `previews` row, so open tabs are told here
@@ -493,7 +492,16 @@ const hostPlane = {
 const hostInfo = hostInfoReader(hostPlane, () => {
   hostView.changed();
   serverView.changed();
+  readUpdate();
 });
+/** Looks for a newer release, whether or not any device is subscribed: Home lists it either way. */
+const readUpdate = (): void => {
+  void hostInfo({ waitForUpdate: true }).then((info) => {
+    if (info.updateAvailable === updateAvailable) return;
+    updateAvailable = info.updateAvailable;
+    sweepInbox();
+  }).catch(logNotifyFailure);
+};
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir, home }),
   ...serverHandlers({
@@ -521,7 +529,9 @@ const handlers = {
     onUpdateChecked: () => {
       hostView.changed();
       serverView.changed();
+      readUpdate();
     },
+    hostInbox,
   }),
   ...integrationHandlers(integrations, mcpServers),
   ...mcpHandlers(mcpServers, mcpOAuth),
@@ -550,7 +560,7 @@ const served: ProjectServices = { ...previewServed, rpcs: { ...previewServed.rpc
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,
-  readView: systemViews(store, (projectId) => supervisor.state(projectId), () => subscriptions.list(), () => mcpServers.list()),
+  readView: systemViews(store, (projectId) => supervisor.state(projectId), () => subscriptions.list(), () => mcpServers.list(), Date.now, hostInbox),
   project: served,
   polled: { server: serverView, host: hostView },
 });
@@ -562,41 +572,11 @@ const refreshUpdateStatus = (): void => {
   serverView.changed();
 };
 const logNotifyFailure = (error: unknown): void => console.error('relay-server: a notification could not be sent:', error);
-/**
- * Pushes once per newly seen release; the id is the release target, so a still-pending update is not re-sent. The
- * updater and registry are asked only when a push could go out: some browser subscribed and the owner wants it.
- */
-const checkUpdateAvailable = (): void => {
-  const settings = store.settings.get();
-  if (settings.notify === false || settings.notifyEvents?.updateAvailable === false || store.pushSubscriptions.list().length === 0) return;
-  void hostInfo({ waitForUpdate: true }).then((info) => {
-    if (info.updateAvailable !== null) return notifications.notifyHost('updateAvailable', info.updateAvailable, { title: 'Relay update available', body: `${info.updateAvailable} is ready to install` });
-  }).catch(logNotifyFailure);
-};
-const stopUpdateChecks = repeat(15 * 60_000, checkUpdateAvailable);
+const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 // quotas stay current without anyone pressing Refresh; a read still running when the next tick comes is joined, not repeated
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
-const snoozes = snoozeTimer(store.inboxHead, () => mux.changed('globalInbox'));
-snoozes.arm();
-conn.onChange((change) => {
-  const { table, entityId } = change;
-  // a preview's row is keyed by its project
-  if (table === 'previews') return mux.projectChanged('preview', String(entityId));
-  // a workflow row may be a global default or any project's override: every followed project's list is re-read
-  if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
-  if (table === 'inbox_head') snoozes.arm();
-  // removing a project takes its Inbox head with it, by cascade; its other writes (each summary) leave the Inbox as it was
-  if (table === 'projects' && store.projects.get(String(entityId)) === undefined) mux.changed('globalInbox');
-  watchUpdateStatus(change);
-  // a binding is one project's; any other MCP write may change what every active engine can attach
-  if (table === 'project_mcp_servers') pushMcp(store, supervisor, String(entityId));
-  else if (MCP_TABLES.has(table)) pushMcp(store, supervisor);
-  const view = viewOfTable(table);
-  if (view) mux.changed(view);
-});
-
 const vapid = await loadVapidKeys(home);
 const push = new WebPush(store, vapid, undefined, Date.now, env.vapidSubject);
 const notifications = new NotificationService({
@@ -607,6 +587,46 @@ const notifications = new NotificationService({
   projectName: (projectId) => store.projects.get(projectId)?.name ?? null,
   projectIconPath: (projectId) => publicProjectIconPath(projectId, store.projects.get(projectId)?.icon ?? null),
 });
+sendAlerts = (alerts) => {
+  for (const { projectId, item } of alerts) notifications.alert(projectId, item).catch(logNotifyFailure);
+};
+const snoozes = snoozeTimer(hostInbox, () => sweepInbox());
+let sweepQueued = false;
+let stopping = false;
+// one sweep per turn, however many writes asked for it, and after the write that asked has finished
+sweepInbox = () => {
+  if (sweepQueued) return;
+  sweepQueued = true;
+  queueMicrotask(() => {
+    sweepQueued = false;
+    if (stopping) return;
+    try {
+      sendAlerts(hostInbox.sweep());
+    } catch (error) {
+      logNotifyFailure(error);
+    }
+    mux.changed('globalInbox');
+    snoozes.arm();
+  });
+};
+conn.onChange((change) => {
+  const { table, entityId } = change;
+  if (HOST_INBOX_TABLES.has(table)) sweepInbox();
+  // a preview's row is keyed by its project
+  if (table === 'previews') return mux.projectChanged('preview', String(entityId));
+  // a workflow row may be a global default or any project's override: every followed project's list is re-read
+  if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
+  watchUpdateStatus(change);
+  // a binding is one project's; any other MCP write may change what every active engine can attach
+  if (table === 'project_mcp_servers') pushMcp(store, supervisor, String(entityId));
+  else if (MCP_TABLES.has(table)) pushMcp(store, supervisor);
+  const view = viewOfTable(table);
+  if (view) mux.changed(view);
+});
+// snoozes that ran out and alerts that arose while the server was down
+sweepInbox();
+readUpdate();
+
 await recoverImports(home);
 /** Folder `name` of a known project's data folder; null for an unknown project. */
 const projectFolder = (projectId: string, name: string): string | null =>
@@ -667,7 +687,6 @@ try {
 process.stdout.write(`relay-server listening on ${server.address()?.host}:${server.address()?.port}\n`);
 bootRecover(store, supervisor);
 
-let stopping = false;
 const stop = async (exitCode = 0): Promise<void> => {
   if (stopping) return;
   stopping = true;

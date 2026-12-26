@@ -47,10 +47,16 @@ type ItemRow = Omit<InboxHeadItem, keyof Capabilities> & { readonly projectId: s
 
 type MetaRow = Omit<InboxHeadCounts, 'high'> & { readonly high: number | null; readonly projectId: string; readonly syncedAt: number | null; readonly stale: number };
 
-/** One High row of a stored head, as alerting compares it with the head replacing it. */
-type HighItem = Pick<InboxHeadItem, 'kind' | 'entityId' | 'occurrence' | 'snoozedUntil'>;
-
 type Ranked = InboxHeadItem & { readonly priority: InboxPriority };
+
+const ITEM_COLUMNS = `project_id AS projectId, kind, entity_id AS entityId, bucket, priority, occurrence, occurred_at AS occurredAt,
+  title, subtitle, read_at AS readAt, snoozed_until AS snoozedUntil, meta_json AS metaJson, capability_json AS capabilityJson`;
+
+/** A stored row as written: its capabilities unpacked beside its columns. */
+function storedItem({ projectId, capabilityJson: json, ...item }: ItemRow): Ranked & { readonly projectId: string } {
+  const row = { ...item, projectId } as Ranked & { readonly projectId: string };
+  return json === null ? row : { ...row, ...(JSON.parse(json) as Capabilities) };
+}
 
 /** Every High item up to its own cap, and beside them the most important of the rest; snoozed or not. */
 function kept(items: readonly InboxHeadItem[]): Ranked[] {
@@ -110,12 +116,22 @@ export class InboxHeadStore {
     });
   }
 
-  /** The High rows the project's stored head holds, snoozed ones too: read before {@link replace} to tell what is new. */
-  highItems(projectId: string): HighItem[] {
-    return this.conn
-      .prepare(`SELECT kind, entity_id AS entityId, occurrence, snoozed_until AS snoozedUntil FROM inbox_head
-        WHERE project_id = ? AND priority = 'high'`)
-      .all(projectId) as unknown as HighItem[];
+  /**
+   * Every row of the project's stored head, snoozed ones too, as alerting compares it with the head replacing it.
+   * `synced` is false until an engine has reported one.
+   */
+  itemsOf(projectId: string): { readonly synced: boolean; readonly items: Ranked[] } {
+    const meta = this.conn.prepare('SELECT synced_at AS syncedAt FROM inbox_head_meta WHERE project_id = ?').get(projectId) as { syncedAt: number | null } | undefined;
+    const rows = this.conn.prepare(`SELECT ${ITEM_COLUMNS} FROM inbox_head WHERE project_id = ?`).all(projectId) as unknown as ItemRow[];
+    return { synced: meta !== undefined && meta.syncedAt !== null, items: rows.map((row) => storedItem(row)) };
+  }
+
+  /** Every project's snoozed rows that have come due at `now` and no engine has reported since. */
+  dueItems(now: number): (Ranked & { readonly projectId: string })[] {
+    const rows = this.conn
+      .prepare(`SELECT ${ITEM_COLUMNS} FROM inbox_head WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?`)
+      .all(now) as unknown as ItemRow[];
+    return rows.map(storedItem);
   }
 
   /** Marks the project's head as possibly out of date (its engine died), keeping its rows; a no-op for an unknown project. */
@@ -136,13 +152,13 @@ export class InboxHeadStore {
         unread_count AS unread, high_count AS high FROM inbox_head_meta`)
       .all() as unknown as MetaRow[];
     const rows = this.conn
-      .prepare(`SELECT project_id AS projectId, kind, entity_id AS entityId, bucket, priority, occurrence, occurred_at AS occurredAt,
-        title, subtitle, read_at AS readAt, snoozed_until AS snoozedUntil, meta_json AS metaJson, capability_json AS capabilityJson
+      .prepare(`SELECT ${ITEM_COLUMNS}
         FROM inbox_head WHERE snoozed_until IS NULL OR snoozed_until <= ? ORDER BY project_id, occurred_at DESC`)
       .all(now) as unknown as ItemRow[];
     const items = new Map<string, InboxHeadItem[]>(metas.map((meta) => [meta.projectId, []]));
-    for (const { projectId, capabilityJson: json, ...item } of rows) {
-      items.get(projectId)?.push(json === null ? item : { ...item, ...(JSON.parse(json) as Capabilities) });
+    for (const row of rows) {
+      const { projectId, ...item } = storedItem(row);
+      items.get(projectId)?.push(item);
     }
     return metas.map(({ projectId, syncedAt, stale, needs, ready, unread, high }) => ({
       projectId,

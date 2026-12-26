@@ -135,9 +135,10 @@ export function homeInbox(inbox: GlobalInbox, projects: readonly Project[], scop
     return ref !== undefined && inScope(scope, ref.projectId) ? [{ ...ref, item }] : [];
   });
   const groups = byPriority([...listed.flatMap(({ ref, head }) => head.items.map((item): PriorityRow => ({ ...ref, item }))), ...hosted], (row) => row.item);
-  // a head is cut short, so its own High total counts; one not reporting it yet is counted by what it lists
+  // a head is cut short, so its own High total counts (a project's crashed preview among it); one not reporting it yet is
+  // counted by what it lists
   const high = listed.reduce((total, { head }) => total + (head.counts.high ?? head.items.filter((item) => priorityOf(item) === 'high').length), 0)
-    + hosted.filter((row) => priorityOf(row.item) === 'high').length;
+    + hosted.filter((row) => row.projectId === null && priorityOf(row.item) === 'high').length;
   return { groups, counts: { high, normal: groups.normal.length, low: groups.low.length } };
 }
 

@@ -5,6 +5,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CodedError, type ProjectServices } from '../ws/project-served';
 import { addProjectHandlers } from './add-project';
+import { HostInbox } from './host-inbox';
 import { projectIconHandlers } from './project-icon';
 import { projectOpsHandlers, type ProjectOpsName, type ProjectOpsPlane } from './project-ops';
 import { integrationsListing } from '../ws/system-views';
@@ -62,6 +63,8 @@ interface ServerPlane extends ProjectOpsPlane {
   readonly store: GlobalStore;
   readonly engines: ProjectOpsPlane['engines'] & { active(): readonly string[] };
   readonly updater: Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply'> & { readonly assertCanApply?: () => void };
+  /** The host's own Inbox items, as main.ts wires them; defaults to those `global.db` alone records. */
+  readonly hostInbox?: Pick<HostInbox, 'triage'>;
   /** Shared host info reader (update-check state and host facts); defaults to a private `hostInfoReader(plane)` for isolated unit tests. */
   readonly hostInfo?: HostInfoReader;
   /** Tells open tabs a fresh update check has landed, so the `host` and `server` views re-read it now, not at their next poll. */
@@ -219,6 +222,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in HostName | 
   const cpuPercent = cpuSampler();
   const hostInfo = plane.hostInfo ?? hostInfoReader(plane);
   const mediaProbe = plane.mediaTools ? null : new MediaToolProbe();
+  const hostInbox = plane.hostInbox ?? new HostInbox({ store, now: plane.now });
   const announce = (mode: ServerLifecycle['mode'], toVersion: string): void =>
     plane.announce({ type: 'server.lifecycle', mode, fromVersion: plane.version, toVersion, startedAt: plane.now(), fromBootId: plane.bootId });
   return {
@@ -241,8 +245,10 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in HostName | 
       };
     },
     'global.rules': (input: RpcInput<'global.rules'>) => appRules(home, input),
-    // no host or preview item is listed yet, so any item named is one that is not there
-    'global.inbox.triage': () => Promise.reject(new CodedError('conflict', 'That alert is no longer there.')),
+    'global.inbox.triage': async (input: RpcInput<'global.inbox.triage'>) => {
+      hostInbox.triage(input);
+      return DONE;
+    },
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {
       if (action === 'backup') await updater.backup();
       else if (action === 'dockerPrune') await updater.dockerPrune();

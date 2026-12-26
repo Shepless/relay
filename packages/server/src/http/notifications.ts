@@ -1,7 +1,7 @@
-// The server's one gate for project and host notifications: an engine or host watcher says what happened and this
+// The server's one gate for notifications: an engine says what happened, or an Inbox item newly needs sending, and this
 // decides, against the owner's settings in `global.db` and whether a tab is viewing that chat, whether a desktop toast
 // and Web Push go out.
-import type { EngineToServer, RpcOutput, ServerToast } from '@relay-v3/contract';
+import { inboxDestination, type EngineToServer, type InboxAlertKey, type InboxItem, type RpcOutput, type ServerToast } from '@relay-v3/contract';
 import { projectMonogramIconPath } from './monogram-icon';
 import type { WebPush } from './push';
 
@@ -18,25 +18,35 @@ function urlOf(projectId: string, event: NotifyEvent): string {
   return `${base}/lead`;
 }
 
-type HostEvent = 'updateAvailable' | 'previewFailed' | 'highLoad';
-const HOST_URLS: Record<HostEvent, (projectId: string | null) => string> = {
-  updateAvailable: () => '/#/?settings=server.updates',
-  previewFailed: (projectId) => (projectId === null ? '/#/home' : `/#/p/${encodeURIComponent(projectId)}/preview`),
-  highLoad: () => '/#/?settings=server.resources',
-};
+/** The page an Inbox item's notification opens; one with no project is the host's. */
+function itemUrl(projectId: string | null, item: InboxItem): string {
+  const to = inboxDestination(item);
+  if (to.to === 'settings') return `/#/?settings=${to.section}`;
+  if (projectId === null) return '/#/home';
+  const base = `/#/p/${encodeURIComponent(projectId)}`;
+  if (to.to === 'slice') return `${base}/work?slice=${encodeURIComponent(to.sliceId)}`;
+  if (to.to === 'chat') return `${base}/lead?chat=${encodeURIComponent(to.sessionId)}`;
+  if (to.to === 'run') return `${base}/lead`;
+  return `${base}/${to.to}`;
+}
 
-const EVENT_TONE: Record<NotifyEvent['event'] | HostEvent, ServerToast['tone']> = {
+const EVENT_TONE: Record<NotifyEvent['event'], ServerToast['tone']> = {
   failures: 'error',
-  previewFailed: 'error',
   usageLimit: 'warning',
-  highLoad: 'warning',
   questions: 'warning',
   sliceCompleted: 'success',
   milestoneReleased: 'success',
   releaseReady: 'info',
-  updateAvailable: 'info',
   leadReplied: 'info',
 };
+
+const BROKEN: ReadonlySet<string> = new Set(['preview_down', 'sign_in', 'connection', 'failed_run', 'held_build']);
+
+function itemTone({ kind, priority }: InboxItem): ServerToast['tone'] {
+  if (BROKEN.has(kind)) return 'error';
+  if (priority === 'high' || kind === 'high_load') return 'warning';
+  return priority === 'low' ? 'success' : 'info';
+}
 
 interface NotificationOptions {
   readonly settings: () => Settings;
@@ -52,7 +62,7 @@ interface NotificationOptions {
   readonly projectIconPath?: (projectId: string) => string | null;
 }
 
-/** Sends each project or host notification at most once, unless the owner is looking at it or turned it off. */
+/** Sends each engine event at most once, unless the owner is looking at it or turned it off. */
 export class NotificationService {
   /** Event ids already weighed, oldest first (a `Set` keeps insertion order). */
   private readonly seen = new Set<string>();
@@ -83,33 +93,34 @@ export class NotificationService {
     return true;
   }
 
-  /** A host-level event (an update, a failed preview, sustained high load): the same once-only and settings gates, with no chat to watch. */
-  async notifyHost(
-    event: HostEvent,
-    eventId: string,
-    message: { title: string; body: string; tone?: ServerToast['tone'] },
-    projectId: string | null = null,
-  ): Promise<boolean> {
-    const key = `host\0${event}\0${eventId}`;
-    if (this.seen.has(key)) return false;
-    this.remember(key);
-    const settings = this.options.settings();
-    if (settings.notify === false || settings.notifyEvents?.[event] === false) return false;
-    const url = HOST_URLS[event](projectId);
-    const tag = `${event}:${eventId}`;
-    const title = projectId === null ? message.title : this.titleOf(projectId, message.title);
+  /**
+   * Sends one Inbox item, unless its chat is being viewed or the owner's switch for its type is off. The caller sends
+   * each version once: what it has sent is recorded in `global.db`, not here.
+   */
+  async alert(projectId: string | null, item: InboxItem): Promise<boolean> {
+    const { alertKey } = item;
+    if (alertKey === undefined || !this.wanted(projectId, alertKey, item.sessionId)) return false;
+    const url = itemUrl(projectId, item);
+    const tag = `${projectId ?? 'host'}:${item.kind}:${item.entityId}:${item.occurrence}`;
+    const title = projectId === null ? item.title : this.titleOf(projectId, item.title);
     this.options.onToast?.({
       type: 'server.toast',
       id: tag,
-      event,
-      tone: message.tone ?? EVENT_TONE[event],
+      event: alertKey,
+      tone: itemTone(item),
       title,
-      body: message.body,
+      body: item.subtitle,
       url,
       at: (this.options.now ?? Date.now)(),
     });
-    await this.options.push.dispatch({ title, body: message.body, tag, url, ...(projectId !== null && this.iconOf(projectId)) });
+    await this.options.push.dispatch({ title, body: item.subtitle, tag, url, ...(projectId !== null && this.iconOf(projectId)) });
     return true;
+  }
+
+  private wanted(projectId: string | null, alertKey: InboxAlertKey, sessionId: string | undefined): boolean {
+    if (projectId !== null && sessionId !== undefined && this.options.isWatched(projectId, sessionId)) return false;
+    const settings = this.options.settings();
+    return settings.notify !== false && settings.notifyEvents?.[alertKey] === true;
   }
 
   /** `<project> - <title>`, unless the title already names the project that way or there is no name to add. */

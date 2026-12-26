@@ -1,6 +1,7 @@
 import { INTEGRATION_CATALOG, type IntegrationConnection,
   type McpServer, type Subscription, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
+import { HostInbox } from '../control/host-inbox';
 import { globalInbox } from '../control/inbox-head';
 import { projectIconUrl } from '../control/project-icon';
 import type { EngineState } from '../supervisor/lifecycle';
@@ -24,6 +25,7 @@ const VIEW_OF_TABLE: Readonly<Record<string, SystemViewName>> = {
   project_mcp_servers: 'integrations',
   inbox_head: 'globalInbox',
   inbox_head_meta: 'globalInbox',
+  host_inbox_state: 'globalInbox',
 };
 
 export const viewOfTable = (table: string): SystemViewName | undefined => VIEW_OF_TABLE[table];
@@ -45,6 +47,7 @@ export function systemViews(
   listSubscriptions: () => Subscription[] = () => store.subscriptions.list(),
   listMcpServers: () => McpServer[] = () => store.mcpServers.list(),
   now: () => number = Date.now,
+  hostInbox: Pick<HostInbox, 'view'> = new HostInbox({ store, now }),
 ): (name: SystemViewName) => ViewValue {
   return (name) => {
     switch (name) {
@@ -60,7 +63,7 @@ export function systemViews(
       case 'integrations':
         return { name, value: integrationsListing(store.integrations.list(), listMcpServers()) };
       case 'globalInbox':
-        return { name, value: globalInbox(store.inboxHead, now()) };
+        return { name, value: globalInbox(store.inboxHead, now(), hostInbox.view()) };
     }
   };
 }

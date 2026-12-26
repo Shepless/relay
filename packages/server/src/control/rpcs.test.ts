@@ -346,3 +346,8 @@ test('a verify release job is never handed registry credentials, while a build o
   expect(resolve).toHaveBeenCalledWith('conn-1', 'reg:5000');
   expect(startReleaseJob.mock.calls[1]?.[1]).toMatchObject({ phase: 'push', auth: { username: 'robot' } });
 });
+
+test('Home triage of an item that is not listed is refused', async () => {
+  const rpc = serverHandlers({ store: controlStore({ now: 0 }), now: () => 0 } as unknown as Parameters<typeof serverHandlers>[0]);
+  await expect(rpc['global.inbox.triage']({ op: 'archive', kind: 'sign_in', entityId: 'claude', occurrence: '1' })).rejects.toMatchObject({ code: 'conflict' });
+});

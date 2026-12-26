@@ -1,5 +1,5 @@
-import { expect, test } from 'vitest';
-import { createPressureAlertWatch, HostPressureMonitor, memAvailableOf, parseCpuList, usableCpus, type PressureAlert, type PressureReading } from './pressure';
+import { expect, test, vi } from 'vitest';
+import { createSustainedLoadWatch, HostPressureMonitor, memAvailableOf, parseCpuList, usableCpus, type PressureReading } from './pressure';
 
 const GB = 1024 ** 3;
 
@@ -153,63 +153,35 @@ test('Cpus_allowed_list and MemAvailable are parsed from /proc, with fallbacks o
   expect(memAvailableOf('MemTotal: 1 kB\n')).toBeNull();
 });
 
-test('createPressureAlertWatch debounces sustained pressure, enforces 15m cooldown, escalates to critical immediately, and re-arms on recovery', () => {
+test('a sustained load starts after 30 s of pressure, only worsens, and clears on recovery and when sampling stops', () => {
   const clock = { now: 0 };
-  const alerts: PressureAlert[] = [];
-  const watch = createPressureAlertWatch({ now: () => clock.now, onAlert: (alert) => alerts.push(alert) });
-  const reading = (level: PressureReading['level']): PressureReading => ({
-    level,
-    cpuPercent: level === 'normal' ? 10 : 94.4,
-    load1m: 6.2,
-    loadPerCore: 1.55,
-    memAvailableBytes: 2 * GB,
-    memTotalBytes: 16 * GB,
-    diskFreeBytes: 20 * GB,
-  });
+  const onChange = vi.fn();
+  const watch = createSustainedLoadWatch({ now: () => clock.now, onChange });
+  const at = (ms: number, level: PressureReading['level']): void => {
+    clock.now = ms;
+    watch.sample({ level, cpuPercent: 94.4, load1m: 6.2, loadPerCore: 1.55, memAvailableBytes: 2 * GB, memTotalBytes: 16 * GB, diskFreeBytes: 20 * GB });
+  };
 
-  // Brief spike ignored
-  watch(reading('saturated'));
-  clock.now += 20_000;
-  watch(reading('saturated'));
-  clock.now += 2_000;
-  watch(reading('elevated'));
-  expect(alerts).toEqual([]);
+  at(0, 'saturated');
+  at(20_000, 'saturated');
+  at(22_000, 'elevated'); // a brief spike is no sustained load
+  at(100_000, 'saturated');
+  at(129_999, 'saturated');
+  expect(watch.current()).toBeNull();
+  expect(onChange).not.toHaveBeenCalled();
+  at(130_000, 'saturated');
+  expect(watch.current()).toEqual({ level: 'saturated', since: 130_000, title: 'High host load', body: 'CPU 94% · load 6.20 · 2.0 GB RAM free · 20.0 GB disk free' });
 
-  // Sustained 30s triggers once, then cooldown suppresses for 15m
-  clock.now = 100_000;
-  watch(reading('saturated'));
-  clock.now += 29_999;
-  watch(reading('saturated'));
-  expect(alerts).toEqual([]);
-  clock.now += 1;
-  watch(reading('saturated'));
-  expect(alerts).toHaveLength(1);
-  expect(alerts[0]).toMatchObject({ level: 'saturated', escalated: false, title: 'High host load', body: 'CPU 94% · load 6.20 · 2.0 GB RAM free · 20.0 GB disk free' });
+  at(132_000, 'critical');
+  at(134_000, 'saturated'); // the same episode never steps back down
+  expect(watch.current()).toMatchObject({ level: 'critical', since: 130_000, title: 'Critical host pressure' });
+  expect(onChange).toHaveBeenCalledTimes(2);
 
-  clock.now += 10 * 60_000;
-  watch(reading('saturated'));
-  expect(alerts).toHaveLength(1);
-
-  // Escalation from alerted saturated to critical fires immediately inside cooldown
-  clock.now += 2_000;
-  watch(reading('critical'));
-  expect(alerts).toHaveLength(2);
-  expect(alerts[1]).toMatchObject({ level: 'critical', escalated: true, title: 'Critical host pressure' });
-
-  // Stays quiet during critical cooldown, then repeats after 15m
-  clock.now += 14 * 60_000;
-  watch(reading('critical'));
-  expect(alerts).toHaveLength(2);
-  clock.now += 60_000;
-  watch(reading('critical'));
-  expect(alerts).toHaveLength(3);
-
-  // Recovery re-arms the watcher
-  clock.now += 2_000;
-  watch(reading('normal'));
-  clock.now += 2_000;
-  watch(reading('saturated'));
-  clock.now += 30_000;
-  watch(reading('saturated'));
-  expect(alerts).toHaveLength(4);
+  at(136_000, 'normal');
+  expect(watch.current()).toBeNull();
+  at(200_000, 'critical');
+  at(230_000, 'critical');
+  watch.clear();
+  expect(watch.current()).toBeNull();
+  expect(onChange).toHaveBeenCalledTimes(5);
 });

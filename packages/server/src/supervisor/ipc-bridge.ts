@@ -19,6 +19,8 @@ export interface BridgeOptions {
   /** The slices one project may build at once, sent with its config snapshot. */
   readonly maxParallelSlices?: () => number;
   readonly route: (projectId: string, message: Routed) => void;
+  /** Takes a reported Inbox head in place of the plain store: the server alerts from what changed in it. */
+  readonly receiveHead?: (projectId: string, head: Parameters<typeof storeInboxHead>[2]) => void;
   /**
    * Whether the frames the server only relays to browsers are checked in full (the default) or by their type alone;
    * every message the server itself acts on is always checked in full.
@@ -113,7 +115,10 @@ export class EngineLink {
     // The drain's end is the process exiting, which the supervisor watches: a failed drain sends no `drained` but still exits.
     'lifecycle.drained': () => undefined,
     'sync.summary': ({ summary }) => writeSummary(this.options.store, this.projectId, summary),
-    'sync.inbox': ({ head }) => storeInboxHead(this.options.store.inboxHead, this.projectId, head, Date.now()),
+    'sync.inbox': ({ head }) => {
+      if (this.options.receiveHead) this.options.receiveHead(this.projectId, head);
+      else storeInboxHead(this.options.store.inboxHead, this.projectId, head, Date.now());
+    },
     // fire-and-forget: a repeat of either is counted once by the ledger's watermark
     'usage.turn': ({ turnId, minActiveTurnId, bucket }) => this.recordTurn({ turnId, minActiveTurnId, bucket }),
     'usage.backfill': ({ upToTurnId, buckets, final }) => {

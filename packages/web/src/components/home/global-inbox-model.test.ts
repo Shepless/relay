@@ -51,7 +51,7 @@ test('each pill narrows rows and counts alike, and a host alert counts once, und
     host: { items: [{ item: high('sign-in', 9) }, { projectId: 'a', item: high('preview', 8) }, { projectId: 'gone', item: high('ghost') }], snoozed: [], done: [] },
     projects: [
       // the head carries fewer High items than the engine counted
-      head('a', [high('ask'), item('reply', 2, { priority: 'normal' })], { counts: { needs: 0, ready: 0, unread: 0, high: 4 } }),
+      head('a', [high('ask'), item('reply', 2, { priority: 'normal' })], { counts: { needs: 0, ready: 0, unread: 0, high: 5 } }),
       head('b', [high('held'), item('shipped', 3, { priority: 'low' })]),
     ],
   };
