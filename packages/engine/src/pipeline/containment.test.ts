@@ -3,14 +3,15 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { getPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { allowedCpus, Cgroup, checkBudget, concurrencyHints, contain, cpuListOf, parseCpuSet, systemBinary, type ResourceBudget } from './containment';
+import { allowedCpus, Cgroup, checkBudget, concurrencyHints, contain, cpuListOf, parseCpuSet, partitionCpuSet, systemBinary, type ResourceBudget } from './containment';
 import { runCommand } from './run-command';
 
 const BUDGET: ResourceBudget = { cpuCores: 2, cpuSet: '0-1', memoryMb: 2048, nice: 10, ioniceClass: 'idle', hostLoad1m: 0.5, hostCpuPercent: 10, pressure: 'normal' };
 const fake = (name: string): string => `/usr/bin/${name}`;
 /** A Linux host with every wrapper and CPUs 0–7; containment on, and no inherited budget. */
 const LINUX = { platform: 'linux' as const, resolve: fake, allowedCpus: () => [0, 1, 2, 3, 4, 5, 6, 7], env: {} };
-const HINT_KEYS = ['RELAY_CPU_BUDGET', 'VITEST_MAX_WORKERS', 'JEST_WORKERS', 'PYTEST_XDIST_WORKERS', 'CARGO_BUILD_JOBS', 'RAYON_NUM_THREADS', 'GOMAXPROCS',
+const HINT_KEYS = ['RELAY_CPU_BUDGET', 'VITEST_MAX_WORKERS', 'VITEST_MAX_THREADS', 'VITEST_MAX_FORKS', 'JEST_WORKERS',
+  'PYTEST_XDIST_AUTO_NUM_WORKERS', 'RUST_TEST_THREADS', 'CARGO_BUILD_JOBS', 'RAYON_NUM_THREADS', 'GOMAXPROCS',
   'MAKEFLAGS', 'UV_THREADPOOL_SIZE', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'];
 
 let dir: string;
@@ -77,6 +78,14 @@ describe('the wrapper line', () => {
   });
 });
 
+test('a CPU set splits into disjoint near-equal lanes that together are the grant, never more lanes than CPUs', () => {
+  expect(partitionCpuSet('0-5', 3)).toEqual(['0-1', '2-3', '4-5']);
+  expect(partitionCpuSet('2-4,8-11', 3)).toEqual(['2-3', '4,8', '9-11']);
+  expect(partitionCpuSet('0,1', 4)).toEqual(['0', '1']);
+  expect(partitionCpuSet('0-3', 1)).toEqual(['0-3']);
+  for (const [set, lanes] of [['0;x', 2], ['0-3', 0], ['0-3', 1.5]] as const) expect(partitionCpuSet(set, lanes)).toEqual([]);
+});
+
 describe('security', () => {
   test('a crafted budget can add no binary, flag or shell text to the line', () => {
     const crafted = {
@@ -123,6 +132,14 @@ describe('concurrency hints', () => {
     expect(concurrencyHints(1, 100, { NODE_OPTIONS: '--enable-source-maps' }).NODE_OPTIONS).toBe('--enable-source-maps --max-old-space-size=512');
     expect(concurrencyHints(1, 4096, { NODE_OPTIONS: '--max-old-space-size=8000' }).NODE_OPTIONS).toBeUndefined();
     expect(concurrencyHints(1, undefined, {}).NODE_OPTIONS).toBeUndefined();
+  });
+
+  test.each(['linux', 'darwin'] as const)('on %s every runner gets the cap, over inherited values, with Vitest minimums below it', (platform) => {
+    const inherited = { VITEST_MIN_THREADS: '8', VITEST_MIN_FORKS: '8', VITEST_MAX_FORKS: '32', PYTEST_XDIST_AUTO_NUM_WORKERS: '32', RUST_TEST_THREADS: '32' };
+    expect(contain('sh', [], inherited, BUDGET, { ...LINUX, platform }).env).toMatchObject({
+      VITEST_MAX_WORKERS: '2', VITEST_MAX_THREADS: '2', VITEST_MAX_FORKS: '2', VITEST_MIN_THREADS: '1', VITEST_MIN_FORKS: '1',
+      PYTEST_XDIST_AUTO_NUM_WORKERS: '2', RUST_TEST_THREADS: '2', CARGO_BUILD_JOBS: '2',
+    });
   });
 
   test('the server\'s budget wins over an inherited one; with neither, the environment is left alone', () => {

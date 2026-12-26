@@ -79,6 +79,18 @@ export function cpuListOf(cpus: readonly number[]): string {
   return parts.join(',');
 }
 
+/**
+ * `cpuSet` split into at most `lanes` disjoint, near-equal `taskset` lists, for work run side by side under one lease.
+ * A set with fewer CPUs than `lanes` gives one list per CPU, so no CPU is ever shared; a bad set or lane count gives none.
+ */
+export function partitionCpuSet(cpuSet: string, lanes: number): string[] {
+  const cpus = parseCpuSet(cpuSet);
+  if (cpus === null || !Number.isInteger(lanes) || lanes < 1) return [];
+  const count = Math.min(lanes, cpus.length);
+  return Array.from({ length: count }, (_, lane) =>
+    cpuListOf(cpus.slice(Math.floor((lane * cpus.length) / count), Math.floor(((lane + 1) * cpus.length) / count))));
+}
+
 /** Only the fields of `budget` that are what they claim to be; an absent or non-object budget has none. */
 export function checkBudget(budget: unknown): CheckedBudget {
   if (budget === null || typeof budget !== 'object') return {};
@@ -176,7 +188,10 @@ function usableCpuSet(cpuSet: string | undefined, allowed: () => readonly number
 export function concurrencyHints(cores: number, memoryMb: number | undefined, env: NodeJS.ProcessEnv): Record<string, string> {
   const n = String(cores);
   const hints: Record<string, string> = {
-    RELAY_CPU_BUDGET: n, VITEST_MAX_WORKERS: n, JEST_WORKERS: n, PYTEST_XDIST_WORKERS: n, CARGO_BUILD_JOBS: n,
+    // Vitest 4+ reads MAX_WORKERS; 2 and 3 read the per-pool THREADS and FORKS pairs. Their minimums are pinned to 1
+    // because a project's own `minWorkers` above the cap makes the pool refuse to start.
+    RELAY_CPU_BUDGET: n, VITEST_MAX_WORKERS: n, VITEST_MAX_THREADS: n, VITEST_MAX_FORKS: n, VITEST_MIN_THREADS: '1', VITEST_MIN_FORKS: '1',
+    JEST_WORKERS: n, PYTEST_XDIST_AUTO_NUM_WORKERS: n, RUST_TEST_THREADS: n, CARGO_BUILD_JOBS: n,
     RAYON_NUM_THREADS: n, GOMAXPROCS: n, UV_THREADPOOL_SIZE: String(Math.max(4, cores)), OMP_NUM_THREADS: n, OPENBLAS_NUM_THREADS: n,
     MAKEFLAGS: [...(env.MAKEFLAGS ?? '').split(/\s+/).filter((flag) => flag !== '' && !/^-j\d*$|^--jobs(?:=\d+)?$/.test(flag)), `-j${n}`].join(' '),
   };
