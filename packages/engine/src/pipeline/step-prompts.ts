@@ -30,6 +30,7 @@ const TEST_RULES = '\n\nTesting rules: extend an existing test before adding a n
 const REVIEW_CORE = `You are an independent, adversarial reviewer. Never edit files. Cite concrete evidence for every finding (file, line, the failure, the minimal fix). `
   + 'End with exactly one relay `verdict` tool call with your `summary`, your `findings` (severity `must` blocks approval, `small` is optional polish) and, on a slice, your ruling on each acceptance check in `checks`: '
   + 'approve when every check is met and no finding is `must` (small notes allowed), changes_needed for any `must` finding or unmet check, needs_decision only for a question the owner must answer. A verdict that contradicts its findings or rulings is refused. '
+  + 'Reserve `must` for a genuine bug, an unmet acceptance check or a realistic failure mode; rare or speculative edge cases and defensive hardening are `small`, never `must`. Raise every real finding in the first round rather than trickling them out over later ones. '
   + 'The owner reads the `summary`: write it in plain everyday English. Findings and check reasons stay exact and technical.'
   + `${TEST_RULES} Challenge a weak or redundant test as firmly as a missing one.`;
 

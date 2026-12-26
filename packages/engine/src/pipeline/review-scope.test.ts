@@ -60,7 +60,7 @@ test('a re-review section names what to verify, what changed since and the rules
   expect(section).toContain('Files changed since the last review (abcdef012345..HEAD):\n- a.ts');
   expect(section).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- other.ts');
   expect(section).toContain('Prior review (round 1, verdict: changes_needed) findings to verify:\nNearly\n- [must] a.ts:1 Bug');
-  expect(section).toContain('Do not add "small" polish');
+  expect(section).toContain('On code the repair did not touch, add no new findings');
   expect(rereviewSection({ round: 2, previous: { ...previous, reviewedCommit: null, summary: null, findings: [] }, repairFiles: undefined, scopeWarnedFiles: [] }))
     .toContain('they could not be listed; inspect the last review directly.');
 });

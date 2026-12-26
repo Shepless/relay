@@ -90,9 +90,9 @@ export function rereviewSection({ round, previous, repairFiles, scopeWarnedFiles
   if (previous.summary) lines.push(previous.summary);
   lines.push(previous.findings.length === 0 ? 'None recorded.' : list(previous.findings));
   lines.push(
-    'Verify every prior "must" finding and unmet acceptance check is resolved, and audit the repair diff and its direct callers for regressions. '
-    + 'Do not add "small" polish, style or refactor findings on code the repair did not touch; report a new finding there only if it is a severe "must" defect (correctness, crash, security, data loss or a broken acceptance check). '
-    + 'When every prior "must" finding is resolved, every acceptance check is met and the repair introduces no regression, give approve.',
+    'Focus strictly on three things: every prior "must" finding is resolved, every acceptance check is met, and the repair diff introduces no genuine regression (in it or its direct callers). '
+    + 'On code the repair did not touch, add no new findings: no speculative edge cases, alternate interpretations, polish, style or refactors. The only exception is a new "must" for an indisputable crash, security hole or data-loss bug. '
+    + 'When all three hold and there is no such exception, give approve.',
   );
   return lines.join('\n');
 }
