@@ -66,6 +66,23 @@ Anything that really needs you is under **Needs you**. To run Relay in container
 
 Anything you can do in the UI, Lead Chat can do through the Relay tools.
 
+## What's coming next
+
+These are plans, so details may change.
+
+- **One command center and inbox.** See what needs you across every project in one place, snooze items with Undo, and
+  start quick tasks from Home.
+- **Pair with an agent.** Work directly with a coding agent in a separate copy of your project, with the live diff and
+  preview alongside, then send that same copy straight to review and merge.
+- **GitHub, Jira and Confluence inside Relay.** Get alerts for pull request checks and reviews, with one-click fixes on
+  the open pull request. Bring in issues and tickets, and read synced docs. Docs sync is read-only, not a two-way
+  database sync.
+- **Fast, clean testing out of the box.** Failures captured in full automatically, worker limits on every platform,
+  subfolder checks run in parallel, built-in rules for lean tests, and Check Health alerts in your inbox at no token
+  cost.
+- **One server, any client.** Run a single Relay server and connect from the web, the installable mobile app, or
+  lightweight editor companions.
+
 ## How it is built
 
 Four runtime roles, five packages under [`packages/`](packages):
