@@ -43,6 +43,9 @@ export function pathsIn(text: string): string[] {
   return [...new Set([...files, ...dirs])];
 }
 
+/** A path a check run in folder `cwd` printed, from the repository root: `src/a.ts` printed in `game` is `game/src/a.ts`. */
+export const rootedPath = (cwd: string, path: string): string => (cwd === '.' || path.startsWith(`${cwd}/`) ? path : `${cwd}/${path}`);
+
 /** Whether `path` is one of `related`, or sits under one of them named as a folder, or ends one named in full elsewhere (`a/b.ts` in a trace as `/abs/a/b.ts`). */
 function relates(path: string, related: readonly string[]): boolean {
   return related.some((each) => {

@@ -178,37 +178,60 @@ test('the rankings keep walking their own index beside 015\'s step-time index, w
   db.close();
 });
 
-test('healthRuns() reads only passing runs in the window through check_runs_created, newest first', () => {
+test('healthRuns() reads the passing runs of a span by id, a first read taking only the newest 2,000 runs', () => {
   const db = bigProject();
-  const { rows, sql } = readAndPlan(db, (store) => store.healthRuns(WINDOW));
-  expect(sql).toHaveLength(1);
-  const plan = planOf(db, sql[0] ?? '', [WINDOW.since, WINDOW.until]);
-  expect(plan).toMatch(/^SEARCH c USING INDEX check_runs_created/);
-  expect(plan).not.toMatch(/^SCAN|AUTOMATIC|TEMP B-TREE/m);
-  expect(rows).toHaveLength(880);
-  expect(rows[0]).toMatchObject({ command: 'npm test 3', createdAt: 4_999, cpuMs: null, passed: null });
+  const { rows, sql } = readAndPlan(db, (store) => store.healthRuns(store.checkRunsSince(null)));
+  expect(sql).toHaveLength(2);
+  expect(planOf(db, sql[1] ?? '', [0, 1])).toBe('SEARCH c USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)');
+  expect(rows).toHaveLength(1_760);
+  expect(rows.at(-1)).toMatchObject({ command: 'npm test 3', createdAt: 9_999, cpuMs: null, passed: null });
+
+  const store = new EfficiencyStore(plainConnection(db));
+  expect(store.checkRunsSince(9_990)).toEqual({ after: 9_990, last: 10_000 });
+  db.exec('DELETE FROM check_runs WHERE id > 9000'); // the freed ids are used again
+  expect(store.checkRunsSince(9_990)).toEqual({ after: 9_000, last: 9_000 });
 });
 
-test('unchangedRepairs() reads only failures that a repair followed with no commit and a passing check, with no table scan', () => {
+test('unchangedRepairs() reads only failed checks whose own command passed next, a repair between them committing nothing, with no table scan', () => {
   const db = migratedProjectDb();
   db.exec("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r', 'Build', '[]', 'done', 0, 0)");
-  const step = db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, failure_kind, last_error, head_commit, created_at, updated_at, ended_at)
-    VALUES (?, 'r', ?, ?, ?, 'ended', ?, ?, ?, ?, ?, ?)`);
-  const check = db.prepare("INSERT INTO check_runs (dispatch_id, command, outcome, created_at) VALUES (?, 'npm test', ?, ?)");
+  const step = db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, head_commit, created_at, updated_at, ended_at)
+    VALUES (?, 'r', ?, ?, ?, 'ended', ?, ?, ?, ?)`);
+  const check = db.prepare('INSERT INTO check_runs (dispatch_id, cwd, command, outcome, classification, output_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  type Ran = readonly [cwd: string, command: string, classification?: string];
   let at = 0;
-  const add = (type: string, head: string | null = null, error: string | null = null) => {
+  const add = (type: string, head: string | null = null, ran: readonly Ran[] = []) => {
     at += 1;
-    step.run(`d${at}`, type, type, at, error === null ? null : 'tests_failed', error, head, at, at, at);
-    if (type === 'command') check.run(`d${at}`, error === null ? 'passed' : 'failed', at);
+    step.run(`d${at}`, type, type, at, head, at, at, at);
+    for (const [cwd, command, failure] of ran) check.run(`d${at}`, cwd, command, failure ? 'failed' : 'passed', failure ?? 'passed', String(at).padStart(64, '0'), at);
+    return at;
   };
+  /** A check step running `failed`, a repair at `head`, then a check step running `next`; answers when it failed. */
+  const cycle = (failed: readonly Ran[], head: string | null, next: readonly Ran[]) => {
+    const failedAt = add('command', null, failed);
+    add('repair', head);
+    add('command', null, next);
+    return failedAt;
+  };
+  const API = ['api', 'pytest'] as const;
+  const FAILED = ['api', 'pytest', 'tests_failed'] as const;
   add('build', 'c1');
-  add('command', null, 'unchanged'); add('repair', 'c1'); add('command'); // counts: the repair left the same head
-  add('command', null, 'failed repair'); add('repair'); add('command'); // counts: the repair committed nothing
-  add('command', null, 'fixed'); add('repair', 'c2'); add('command'); // a commit fixed it
-  add('command', null, 'no repair'); add('command');
-  add('command', null, 'still failing'); add('repair'); add('command', null, 'still failing again');
+  const sameHead = cycle([FAILED], 'c1', [API]);
+  const besideAnother = cycle([FAILED, ['web', 'npm test', 'tests_failed']], null, [API, ['web', 'npm test', 'tests_failed']]);
+  add('review');
+  cycle([FAILED], null, [['web', 'npm test']]); // skipped: only another folder's check ran next
+  cycle([FAILED], null, [['.', 'docs-scoped-check']]);
+  cycle([FAILED], null, [['api', 'pytest -x']]); // replaced by another command
+  cycle([FAILED], null, [FAILED]); // still failing
+  add('review');
+  cycle([['api', 'pytest', 'timed_out']], null, [API]);
+  cycle([API], null, [API]); // the step failed on something else
+  cycle([FAILED], 'c2', [API]); // a commit fixed it
+  add('command', null, [FAILED]); add('command', null, [API]); // no repair
 
-  const { rows, sql } = readAndPlan(db, (store) => store.unchangedRepairs({ since: 0, until: 100 }));
-  expect(rows.map((row) => row.error)).toEqual(['unchanged', 'failed repair']);
-  expect(planOf(db, sql[0] ?? '', [0, 100])).not.toMatch(/^SCAN|AUTOMATIC/m);
+  const { rows, sql } = readAndPlan(db, (store) => store.unchangedRepairs({ after: 0, last: 1_000 }, 0));
+  expect(rows).toEqual([besideAnother, sameHead].map((failedAt) => ({ cwd: 'api', workId: 'r', outputHash: String(failedAt).padStart(64, '0'), createdAt: failedAt })));
+  const plan = planOf(db, sql[0] ?? '', [0, 1_000, 0]);
+  expect(plan).toMatch(/^SEARCH p USING INTEGER PRIMARY KEY/);
+  expect(plan).not.toMatch(/^SCAN|AUTOMATIC|TEMP B-TREE/m);
 });

@@ -35,12 +35,12 @@ import type { Leased, ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
-import { evaluateCheckHealth } from '../efficiency/check-health';
+import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
 import { insertCheckRun, parallelOf, rollupOf, runChecks, type RanCheck } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
-import { checkRepairScope, pathsIn, type ScopeInput } from './scope-guard';
+import { checkRepairScope, pathsIn, rootedPath, type ScopeInput } from './scope-guard';
 import { stepIdentity } from './step-prompts';
 import { buildSliceTask } from './slice-prompt';
 import { readSliceDelivery } from './delivery-target';
@@ -432,7 +432,7 @@ function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: Ch
     for (const id of met) conn.changed('acceptance_checks', id);
     if (met.length > 0) conn.changed('slices', record.sliceId); // the plan view reads a slice's checks through it
   });
-  evaluateCheckHealth(conn, now());
+  evaluateCheckHealth(conn, blobs, now());
 }
 
 /**
@@ -861,23 +861,16 @@ function lastFailure(
   const excerpt = failingExcerpts(outputs, last?.error ?? '');
   const why = last ? `Step ${last.step} failed: ${last.error}${excerpt ? `\nFailing lines from the check's full output:\n${excerpt}` : ''}` : 'Its last check failed.';
   const paths = pathsIn([why, ...findings, ...outputs.map(({ output }) => output)].join('\n'));
-  return { why, findings, failureKind: last?.failureKind ?? null, failurePaths: [...new Set([...paths, ...outputs.flatMap(rootedPaths)])] };
+  const rooted = outputs.flatMap(({ check, output }) => pathsIn(output).map((path) => rootedPath(check.cwd, path)));
+  return { why, findings, failureKind: last?.failureKind ?? null, failurePaths: [...new Set([...paths, ...rooted])] };
 }
-
-/** The paths a subfolder check's output names, from the repository root: `src/a.ts` printed in `game` is `game/src/a.ts`. */
-const rootedPaths = ({ check, output }: { check: ProjectCheck; output: string }): string[] =>
-  (check.cwd === '.' ? [] : pathsIn(output).filter((path) => !path.startsWith(`${check.cwd}/`)).map((path) => `${check.cwd}/${path}`));
 
 /** The full output of each of dispatch `dispatchId`'s failed checks, in order; none when it ran none or their blobs are gone (the error's tail then stands alone). */
 function failedCheckOutputs(conn: SqlConnection, blobs: Pick<BlobStore, 'read'>, dispatchId: string): { check: ProjectCheck; output: string }[] {
   const rows = conn.prepare(FAILED_CHECK_OUTPUTS).all(dispatchId) as { cwd: string; command: string; hash: string }[];
   return rows.flatMap(({ cwd, command, hash }) => {
-    try {
-      return [{ check: { cwd, command }, output: blobs.read(hash) }];
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-      throw error;
-    }
+    const output = keptOutput(blobs, hash);
+    return output === null ? [] : [{ check: { cwd, command }, output }];
   });
 }
 

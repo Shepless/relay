@@ -98,16 +98,16 @@ const checkStat = object({
 });
 
 /**
- * Check Health, read from the newest check runs and repairs whatever window the report covers; empty lists mean
- * nothing was found or Relay cannot tell.
+ * Check Health as of the last check a slice finished, whatever window the report covers: the worst few of each signal.
+ * Empty lists mean nothing was found or Relay cannot tell.
  */
 const checkHealth = object({
   /** Suites whose long runs mostly wait (disk, timers, one-at-a-time steps) instead of using their processors. */
   waits: array(object({ cwd: string(), command: string(), runs: count, avgDurationMs: count, cpuParallelism: number({ min: 0 }), avgCpuBudget: number({ min: 0 }) })),
-  /** Commands whose recent comparable full runs take far longer than their best steady level. */
+  /** Commands whose recent comparable full runs take far longer than their best steady level on as many processors. */
   slowdowns: array(object({ cwd: string(), command: string(), runs: count, recentMs: count, baselineMs: count })),
-  /** Test files that failed, were "repaired" without any change and then passed, several times this week. */
-  flakes: array(object({ file: string(), repairs: count, lastSeenAt: timestamp })),
+  /** Test files (from the repository root) that failed, then passed though the repair changed nothing, on several slices this week. */
+  flakes: array(object({ file: string(), slices: count, lastSeenAt: timestamp })),
 });
 
 /** The Efficiency Advisor's rules: the model-route rules and the bad-actor rules over checks and runner aborts. */

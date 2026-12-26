@@ -46,7 +46,7 @@ export function CheckHealth({ health }: { readonly health: Health }) {
               key={item.file}
               label="Flaky this week"
               subject={<span className="font-mono">{item.file}</span>}
-              figure={`${item.repairs} repairs changed nothing`}
+              figure={`${item.slices} slices, passed with nothing changed`}
             />
           ))}
         </ul>

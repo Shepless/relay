@@ -68,11 +68,21 @@ export interface HealthRun {
   readonly createdAt: number;
 }
 
-/** A failed check that was followed by a repair that committed nothing and then a passing check. */
+/** One project check that failed its tests and then passed on the next check, though the repair between them committed nothing. */
 interface UnchangedRepair {
-  /** The failed check step's `last_error`. */
-  readonly error: string;
+  /** The folder the check ran in. */
+  readonly cwd: string;
+  /** The slice it was checked for, or the run when it had none. */
+  readonly workId: string;
+  /** The failed run's kept output. */
+  readonly outputHash: string;
   readonly createdAt: number;
+}
+
+/** Check runs by id: those in `(after, last]`. */
+interface CheckRunSpan {
+  readonly after: number;
+  readonly last: number;
 }
 
 /** Token, split-time and cost increments added onto a slice when one of its dispatches settles. */
@@ -278,37 +288,43 @@ const SELECT_RUN_MEASURES = `SELECT total(active_ms) AS activeMs, total(wait_ms)
     total(cost_usd) AS costUsd
   FROM step_dispatches WHERE run_id = ?`;
 
-/** Most passing runs Check Health reads: the newest ones, so its cost never grows with history. */
-const HEALTH_RUNS = 2_000;
+/** Most check runs one Check Health read covers, newest kept: only its first read, over the history before it, reaches this. */
+const HEALTH_BATCH = 2_000;
+/** Most unchanged repairs that read answers, newest kept: each costs its caller an output to open. */
+const HEALTH_REPAIRS = 200;
+
+const SELECT_LAST_CHECK_RUN = 'SELECT coalesce(max(id), 0) AS last FROM check_runs';
 
 const SELECT_HEALTH_RUNS = `SELECT c.cwd AS cwd, c.command AS command, c.dispatch_id AS dispatchId, c.duration_ms AS durationMs, c.cpu_ms AS cpuMs,
     c.cpu_budget AS cpuBudget, c.host_load_before AS hostLoadBefore, CASE WHEN c.counts_known = 1 THEN c.passed END AS passed, c.created_at AS createdAt
-  FROM check_runs AS c INDEXED BY check_runs_created
-  WHERE c.created_at >= ? AND c.created_at < ? AND c.outcome = 'passed' AND ${RAN_A_COMMAND}
-  ORDER BY c.created_at DESC LIMIT ${HEALTH_RUNS}`;
+  FROM check_runs AS c
+  WHERE c.id > ? AND c.id <= ? AND c.outcome = 'passed' AND ${RAN_A_COMMAND}
+  ORDER BY c.id`;
 
-/** A later step of the failed check \`f\`'s run, read through the run index. */
-const AFTER_F = `FROM step_dispatches AS x INDEXED BY step_dispatches_run_created
-  WHERE x.run_id = f.run_id AND (x.created_at, x.rowid) > (f.created_at, f.rowid)`;
-/** The next check step after \`f\`. */
-const NEXT_CHECK = `SELECT x.id ${AFTER_F} AND x.step_type = 'command' ORDER BY x.created_at, x.rowid LIMIT 1`;
-const BEFORE_NEXT = `(x.created_at, x.rowid) < (SELECT n.created_at, n.rowid FROM step_dispatches AS n WHERE n.id = (${NEXT_CHECK}))`;
+/** The steps of the run of check step `n` between the check `f` and it, read through the run index. */
+const BETWEEN = `FROM step_dispatches AS x INDEXED BY step_dispatches_run_created
+  WHERE x.run_id = n.run_id AND (x.created_at, x.rowid) > (f.created_at, f.rowid) AND (x.created_at, x.rowid) < (n.created_at, n.rowid)`;
 
 /**
- * Judged by the next check's own recorded runs, not its step outcome, so it reads right as soon as they are written.
- * A commit between the two checks (a head other than the one built before the failure) means something changed.
+ * From each passed run `p` back to the check step before its own, where the same command in the same folder must have
+ * failed its tests: a check that was skipped or replaced says nothing. A commit between the two (a head other than the
+ * one built before the failure) means something changed. The bounded span drives it (CROSS JOIN fixes the order).
  */
-const SELECT_UNCHANGED_REPAIRS = `SELECT f.last_error AS error, f.created_at AS createdAt
-  FROM step_dispatches AS f INDEXED BY step_dispatches_step_time
-  WHERE f.ended_at IS NOT NULL AND f.created_at >= ? AND f.created_at < ?
-    AND f.step_type = 'command' AND f.failure_kind = 'tests_failed' AND f.last_error IS NOT NULL
-    AND EXISTS (SELECT 1 ${AFTER_F} AND x.step_type = 'repair' AND ${BEFORE_NEXT})
-    AND EXISTS (SELECT 1 FROM check_runs AS c WHERE c.dispatch_id = (${NEXT_CHECK}))
-    AND NOT EXISTS (SELECT 1 FROM check_runs AS c WHERE c.dispatch_id = (${NEXT_CHECK}) AND c.outcome <> 'passed')
-    AND NOT EXISTS (SELECT 1 ${AFTER_F} AND x.head_commit IS NOT NULL AND ${BEFORE_NEXT}
+const SELECT_UNCHANGED_REPAIRS = `SELECT c.cwd AS cwd, coalesce(c.slice_id, f.run_id) AS workId, c.output_hash AS outputHash, f.created_at AS createdAt
+  FROM check_runs AS p
+  CROSS JOIN step_dispatches AS n ON n.id = p.dispatch_id AND n.step_type = 'command'
+  CROSS JOIN step_dispatches AS f ON f.id = (SELECT x.id FROM step_dispatches AS x INDEXED BY step_dispatches_run_created
+    WHERE x.run_id = n.run_id AND (x.created_at, x.rowid) < (n.created_at, n.rowid) AND x.step_type = 'command'
+    ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)
+  CROSS JOIN check_runs AS c INDEXED BY check_runs_dispatch ON c.dispatch_id = f.id AND c.cwd = p.cwd AND c.command = p.command
+  WHERE p.id > ? AND p.id <= ? AND p.outcome = 'passed' AND f.created_at >= ?
+    AND c.classification = 'tests_failed' AND c.output_hash IS NOT NULL
+    AND EXISTS (SELECT 1 ${BETWEEN} AND x.step_type = 'repair')
+    AND NOT EXISTS (SELECT 1 ${BETWEEN} AND x.head_commit IS NOT NULL
       AND x.head_commit IS NOT (SELECT b.head_commit FROM step_dispatches AS b INDEXED BY step_dispatches_run_created
         WHERE b.run_id = f.run_id AND (b.created_at, b.rowid) < (f.created_at, f.rowid) AND b.head_commit IS NOT NULL
-        ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1))`;
+        ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1))
+  ORDER BY p.id DESC LIMIT ${HEALTH_REPAIRS}`;
 
 /** A dispatch's turns, each costed on its own: a long-context tier applies per request, never to a dispatch's sum. */
 const SELECT_DISPATCH_TURNS = `SELECT input_tokens AS inputTokens, output_tokens AS outputTokens,
@@ -391,14 +407,23 @@ export class EfficiencyStore {
     return this.conn.prepare(SELECT_CHECK_STATS).all(window.since, window.until) as unknown as CheckStat[];
   }
 
-  /** The newest passing check runs created in `[since, until)`, newest first, for Check Health. */
-  healthRuns(window: Window): HealthRun[] {
-    return this.conn.prepare(SELECT_HEALTH_RUNS).all(window.since, window.until) as unknown as HealthRun[];
+  /**
+   * The check runs recorded since run `cursor` (null: none read yet), the newest `HEALTH_BATCH` at most. Ids are reused
+   * when the newest runs are deleted, so a cursor past the last one starts from it.
+   */
+  checkRunsSince(cursor: number | null): CheckRunSpan {
+    const { last } = this.conn.prepare(SELECT_LAST_CHECK_RUN).get() as { last: number };
+    return { after: Math.max(0, last - HEALTH_BATCH, Math.min(cursor ?? 0, last)), last };
   }
 
-  /** The checks that failed in `[since, until)` and then passed after a repair that changed nothing. */
-  unchangedRepairs(window: Window): UnchangedRepair[] {
-    return this.conn.prepare(SELECT_UNCHANGED_REPAIRS).all(window.since, window.until) as unknown as UnchangedRepair[];
+  /** The passing runs of `span`, oldest first, for Check Health. */
+  healthRuns(span: CheckRunSpan): HealthRun[] {
+    return this.conn.prepare(SELECT_HEALTH_RUNS).all(span.after, span.last) as unknown as HealthRun[];
+  }
+
+  /** The checks failed since `since` that passed in `span` after a repair that changed nothing, newest first. */
+  unchangedRepairs(span: CheckRunSpan, since: number): UnchangedRepair[] {
+    return this.conn.prepare(SELECT_UNCHANGED_REPAIRS).all(span.after, span.last, since) as unknown as UnchangedRepair[];
   }
 
   /** Each runner and model's finished dispatches created in `[since, until)` and how many aborted, highest rate first. */
