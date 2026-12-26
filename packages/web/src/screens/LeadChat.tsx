@@ -15,7 +15,7 @@ import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
-import { attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, handoverReference, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
+import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, handoverReference, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail, type ChatJumpTarget } from '../components/LeadRail';
 import type { ArchitectureReviewActions } from '../components/ArchitectureReviewCard';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
@@ -107,11 +107,11 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const actions = useChatActions(socket, projectId, opened, picked.update);
   const { archived, boxReady, handover, back } = useHandedOver(socket, projectId, thread, picked.item, hydrated, openedBySend, newChat);
   const attachmentScope = useMemo(
-    () => ({ store: attachmentStore(socket), key: thread.known ? `${projectId}:${opened ?? 'new'}` : null }),
+    () => ({ store: attachmentStore(socket), key: thread.known ? attachmentKey(projectId, opened) : null }),
     [socket, projectId, thread.known, opened],
   );
   const draftScope = useMemo(
-    () => ({ store: cardDraftStore(socket), attachments: attachmentStore(socket), chatKey: `${projectId}:${opened ?? 'new'}`, projectId }),
+    () => ({ store: cardDraftStore(socket), attachments: attachmentStore(socket), chatKey: attachmentKey(projectId, opened), projectId }),
     [socket, projectId, opened],
   );
   const artifactActions = useArtifactActions(projectId);

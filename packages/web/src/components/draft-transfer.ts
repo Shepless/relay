@@ -51,6 +51,8 @@ class DraftChannel {
   private readonly chats = new Map<SessionId, ChatState>();
   private readonly records = new Map<SessionId, RecoveryDraft | null>();
   private readonly listeners = new Set<() => void>();
+  /** Chats handed over, and the chat that took over. */
+  private readonly moved = new Map<SessionId, SessionId>();
   private pending: Pending | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** The last queued job, null while none runs: an idle channel writes at once. */
@@ -104,6 +106,31 @@ class DraftChannel {
       state.unsaved = undefined;
       this.keep(chat, state.earlier ?? null);
     }
+  }
+
+  /**
+   * Chat `from` was handed over to `to`, which the server gave its saved draft: text of this tab that the draft may lack
+   * waits for the owner on `to`, as does any save of `from` that fails from here on.
+   */
+  move(from: SessionId, to: SessionId): void {
+    this.moved.set(from, to);
+    const typed = this.pending?.chat === from ? this.pending.text : undefined;
+    if (typed !== undefined) this.cancelPending();
+    const state = this.state(from);
+    const record = this.recovery(from);
+    if (record !== null) {
+      this.carry(to, record.text);
+      this.keep(from, null);
+    }
+    if (typed !== undefined && typed !== state.base?.text) this.carry(to, typed);
+    state.held = undefined;
+    state.unsaved = undefined;
+  }
+
+  private carry(chat: SessionId, text: string): void {
+    if (text === '') return;
+    const record = this.recovery(chat);
+    this.keep(chat, { text: record === null ? text : combined(record.text, text), theirs: record?.theirs ?? null });
   }
 
   /** `text` was sent, which cleared the saved draft: a conflict over it is over, and what was typed since is saved. */
@@ -320,6 +347,8 @@ class DraftChannel {
 
   /** Keeps the box's `text` across a reload, joined to what was already waiting for the owner; `theirs` null if its save only failed. */
   private setAside(chat: SessionId, text: string, theirs: string | null): void {
+    const successor = this.moved.get(chat);
+    if (successor !== undefined) return this.carry(successor, text);
     const state = this.state(chat);
     const earlier = this.earlier(chat);
     state.earlier = earlier;

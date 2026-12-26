@@ -1,11 +1,14 @@
 import { effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { mayChange, opensExchange } from '../transport/chat-resume';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { AttachmentStore } from './attachments';
 import { CardDraftStore } from './card-draft-store';
+import { draftChannel } from './draft-transfer';
+import { trackedHandover, useHandoverLookup, useTrackedHandover } from './handover-state';
+import { moveReturnedText } from './returned-text';
 import { mergeItems, type ChatItem, type ModelSwitchItem, type TurnMeta } from './chat-exchanges';
 import { ChatTailCache, chatKey, tailOf, type ChatTail } from './chat-tail-cache';
 import type { FeedHistory, FeedReads } from './ChatFeed';
@@ -79,6 +82,16 @@ export function attachmentStore(socket: RelaySocket): AttachmentStore {
   let store = attachmentStores.get(socket);
   if (store === undefined) attachmentStores.set(socket, (store = new AttachmentStore()));
   return store;
+}
+
+/** The `AttachmentStore` scope of a chat's box; null is a chat not opened yet. */
+export const attachmentKey = (projectId: string, chat: SessionId | null): string => `${projectId}:${chat ?? 'new'}`;
+
+/** Moves what this tab holds only for chat `from` (files, unsaved and returned text) to the chat that took over. */
+function carryOver(socket: RelaySocket, projectId: string, from: SessionId, to: SessionId): void {
+  attachmentStore(socket).move(attachmentKey(projectId, from), attachmentKey(projectId, to));
+  draftChannel(socket, projectId).move(from, to);
+  moveReturnedText(socket, projectId, from, to);
 }
 
 /** Each connection's interactive chat card drafts, kept across chat switches, navigation, and virtualized unmounts. */
@@ -436,10 +449,11 @@ export function useWatchedAgent(runningAgents: readonly RunningAgent[]) {
  */
 type Selection =
   | { readonly kind: 'latest' }
-  | { readonly kind: 'chosen'; readonly sessionId: SessionId; readonly listed: boolean }
+  | { readonly kind: 'chosen'; readonly sessionId: SessionId; readonly listed: boolean; readonly primary?: boolean }
   | { readonly kind: 'new' };
 
 type LeadChatSummary = RpcOutput<'chat.list'>['chats'][number];
+const NO_CHATS: readonly LeadChatSummary[] = [];
 
 /** Where the owner lands when the open chat goes: the newest Lead chat (never an older primary one), else a new chat. */
 function fallbackOf(leadChats: readonly LeadChatSummary[]): Selection {
@@ -454,16 +468,68 @@ function reconciled(selection: Selection, leadChats: readonly LeadChatSummary[])
     return newest === undefined ? { kind: 'new' } : { kind: 'chosen', sessionId: newest, listed: true };
   }
   if (selection.kind !== 'chosen') return selection;
-  const listed = leadChats.some((chat) => chat.sessionId === selection.sessionId);
-  if (listed === selection.listed) return selection;
-  return listed ? { ...selection, listed: true } : fallbackOf(leadChats);
+  const found = leadChats.find((chat) => chat.sessionId === selection.sessionId);
+  if (found !== undefined) {
+    const primary = found.isPrimaryLead === true;
+    return selection.listed && selection.primary === primary ? selection : { ...selection, listed: true, primary };
+  }
+  // the primary chat is never archived or deleted, so one gone from the list was handed over: it stays until asked where
+  return !selection.listed || selection.primary === true ? selection : fallbackOf(leadChats);
+}
+
+/** The selection a tab starts on: the one it last had on this connection, else the chat whose handover it was following. */
+function startingSelection(saved: Selection | undefined, projectId: string): Selection {
+  if (saved !== undefined) return saved;
+  const tracked = trackedHandover(projectId);
+  return tracked === null ? { kind: 'latest' } : { kind: 'chosen', sessionId: tracked.sourceId, listed: true, primary: true };
+}
+
+/**
+ * Moves the open selection, and what this tab holds for a chat, to the chat that took over from it. `read` is the Lead
+ * chat list, null until it is first read.
+ */
+function useFollowHandover(
+  socket: RelaySocket,
+  projectId: string,
+  selection: Selection,
+  setSelection: Dispatch<SetStateAction<Selection>>,
+  read: readonly LeadChatSummary[] | null,
+): void {
+  const leadChats = read ?? NO_CHATS;
+  const opened = selection.kind === 'chosen' ? selection.sessionId : null;
+  const summary = leadChats.find((chat) => chat.sessionId === opened);
+  useTrackedHandover(projectId, opened, summary, read !== null && selection.kind !== 'latest');
+  const leaving = read !== null && selection.kind === 'chosen' && selection.listed && summary === undefined ? selection.sessionId : null;
+  const listing = useRef(leadChats);
+  listing.current = leadChats;
+  const follow = useCallback(
+    (from: SessionId, successor: SessionId | null) => {
+      if (successor !== null) carryOver(socket, projectId, from, successor);
+      setSelection((now) => {
+        // the owner picked another chat while this one was looked up
+        if (now.kind !== 'chosen' || now.sessionId !== from) return now;
+        if (successor === null) return fallbackOf(listing.current);
+        return { kind: 'chosen', sessionId: successor, listed: listing.current.some((chat) => chat.sessionId === successor) };
+      });
+    },
+    [socket, projectId, setSelection],
+  );
+  useHandoverLookup(socket, projectId, leaving, leadChats, follow);
+  // a handover of a chat not open here still hands on what this tab held for it
+  useEffect(() => {
+    for (const chat of leadChats) {
+      const from = chat.handover?.incoming?.from;
+      if (from !== undefined && from !== opened) carryOver(socket, projectId, from, chat.sessionId);
+    }
+  }, [socket, projectId, leadChats, opened]);
 }
 
 /**
  * The open Lead chat. It starts as the newest one, pinned the moment the chat list is first read: a dropped
  * connection, or another Lead chat becoming newest, never swaps the chat being read. `known` is false until then.
  * Once listed, a chat that leaves the list (archived or deleted, here or by Lead) falls back to the newest Lead chat;
- * one not listed yet (just opened, or opened from the archive) is kept.
+ * one not listed yet (just opened, or opened from the archive) is kept. A primary chat that leaves was handed over: it
+ * stays open until the server names its successor, which then takes its place along with what this tab held for it.
  * `runningAgents` are the agent sessions live beside it, as the same view patch carries them.
  */
 export function useLeadThread(projectId: string) {
@@ -472,7 +538,7 @@ export function useLeadThread(projectId: string) {
   const chats = useLastReady(useView({ name: 'chats', projectId }));
   const leadChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role === 'lead')), [chats]);
   const runningAgents = chats?.running ?? NONE_RUNNING;
-  const [selection, setSelection] = useState<Selection>(() => savedSelections.get(projectId) ?? { kind: 'latest' });
+  const [selection, setSelection] = useState<Selection>(() => startingSelection(savedSelections.get(projectId), projectId));
   const location = useLocation();
   const requested = location.params.get('chat');
   const target = requested && leadChats.find(chat => chat.sessionId === requested);
@@ -494,6 +560,7 @@ export function useLeadThread(projectId: string) {
   /** The open chat was in the `chats` view when last read, which lists no archived chat. */
   const listed = selection.kind === 'chosen' && selection.listed;
   const summary = leadChats.find((chat) => chat.sessionId === opened);
+  useFollowHandover(socket, projectId, selection, setSelection, chats === null ? null : leadChats);
   const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId, listed: false }), []);
   const startNew = useCallback(() => setSelection({ kind: 'new' }), []);
   return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', listed, summary, select, startNew };

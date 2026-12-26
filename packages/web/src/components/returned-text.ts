@@ -44,9 +44,18 @@ class ReturnedTexts {
   readonly failed = new Set<SessionId>();
   /** The one draft being read and rewritten; `reopened` once its box was shown meanwhile, which makes that read stale. */
   private saving: { readonly chat: SessionId; reopened: boolean } | null = null;
+  /** Chats handed over, and the chat that took over. */
+  private readonly moved = new Map<SessionId, SessionId>();
 
   add(chat: SessionId | null, message: RewoundMessage): void {
-    this.waiting.update((now) => [...now, { chat, message }]);
+    const owner = chat === null ? null : (this.moved.get(chat) ?? chat);
+    this.waiting.update((now) => [...now, { chat: owner, message }]);
+  }
+
+  /** Text waiting for chat `from`, now or later, goes to `to`. */
+  move(from: SessionId, to: SessionId): void {
+    this.moved.set(from, to);
+    if (this.waiting.get().some(({ chat }) => chat === from)) this.waiting.update((now) => now.map((each) => (each.chat === from ? { ...each, chat: to } : each)));
   }
 
   remove(done: readonly Returned[]): void {
@@ -104,6 +113,10 @@ function returnedTexts(socket: RelaySocket, projectId: string): ReturnedTexts {
     draftChannel(socket, projectId).watchReturning((chat) => created.waiting.get().some((each) => each.chat === chat));
   }
   return texts;
+}
+
+export function moveReturnedText(socket: RelaySocket, projectId: string, from: SessionId, to: SessionId): void {
+  returnedTexts(socket, projectId).move(from, to);
 }
 
 const isOnline = (status: string): boolean => status === 'open';

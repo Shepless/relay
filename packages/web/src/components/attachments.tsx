@@ -40,6 +40,8 @@ export class AttachmentStore {
   private readonly entries = new Map<string, readonly Attachment[]>();
   private readonly listeners = new Set<() => void>();
   private readonly detached = new Set<Attachment>();
+  /** Scopes whose chat was handed over, and the scope that took over. */
+  private readonly moved = new Map<string, string>();
   private nextKey = 1;
 
   allocateKey(): number {
@@ -56,6 +58,16 @@ export class AttachmentStore {
   /** A null key (no chat yet) holds nothing: every file belongs to the chat it was picked in. */
   get(key: string | null): readonly Attachment[] {
     return key === null ? EMPTY : (this.entries.get(key) ?? EMPTY);
+  }
+
+  /** Hands scope `from`'s files to scope `to`, as are any put back to `from` later. */
+  move(from: string, to: string): void {
+    this.moved.set(from, to);
+    const files = this.get(from);
+    if (files.length === 0) return;
+    this.set(from, EMPTY);
+    this.set(to, [...this.get(to), ...files]);
+    this.emit();
   }
 
   add(key: string, file: Attachment): void {
@@ -104,7 +116,8 @@ export class AttachmentStore {
   restore(scopeKey: string | null, saved: readonly Attachment[]): void {
     if (saved.length === 0) return;
     for (const file of saved) this.detached.delete(file);
-    this.set(scopeKey, [...saved, ...this.get(scopeKey)]);
+    const scope = scopeKey === null ? null : (this.moved.get(scopeKey) ?? scopeKey);
+    this.set(scope, [...saved, ...this.get(scope)]);
     this.emit();
   }
 
