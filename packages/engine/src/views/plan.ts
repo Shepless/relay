@@ -3,9 +3,10 @@
 // milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change. A
 // milestone's status is derived from its slices, never stored.
 import {
-  readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RpcInput, type RpcOutput, type SliceHold, type SliceId,
+  readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RpcInput, type RpcOutput, type SliceHold, type SliceId, type ViewPatch,
 } from '@relay-v3/contract';
 import { kindOfStored, type SqlConnection } from '@relay-v3/storage';
+import { isDeepStrictEqual } from 'node:util';
 import type { Changes, ViewSource } from './hub';
 
 type Plan = RpcOutput<'roadmap.get'>;
@@ -36,7 +37,8 @@ export const holdOf = (row: HoldColumns): SliceHold | null =>
 /** A slice as stored: its view's columns, with its dependencies still as the JSON array SQLite built. */
 interface SliceRow extends HoldColumns {
   readonly sliceId: string;
-  readonly milestoneId: string;
+  /** Null for a standalone quick task, which no milestone's plan shows. */
+  readonly milestoneId: string | null;
   readonly title: string;
   readonly state: LifecycleState;
   readonly currentStep: string | null;
@@ -267,7 +269,7 @@ class PlanSource implements ViewSource<Plan> {
       const place = row && row.milestoneId === home ? locate(id, replaced.get(home) ?? byId.get(home)) : null;
       if (!row || !place) {
         if (home !== undefined) reread.add(home);
-        if (row) reread.add(row.milestoneId);
+        if (row?.milestoneId) reread.add(row.milestoneId);
         continue;
       }
       const { milestone, at } = place;
@@ -321,4 +323,48 @@ class PlanSource implements ViewSource<Plan> {
     const codePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
     return list.sort((a, b) => position(a) - position(b) || codePoints(a.milestoneId, b.milestoneId));
   }
+}
+
+type QuickTask = Extract<ViewPatch['view'], { name: 'quickTasks' }>['value']['tasks'][number];
+type QuickTasks = { readonly tasks: readonly QuickTask[] };
+type QuickTaskRow = Omit<QuickTask, 'hold'> & HoldColumns;
+
+const QUICK_FINISHED_SHOWN = 50;
+const INTENT_SHOWN = 200;
+const QUICK_COLUMNS = `s.id AS sliceId, s.title, substr(s.spec_markdown, 1, ${INTENT_SHOWN}) AS intent, s.state, ${HOLD_COLUMNS},
+    s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.queued_seq AS queuedSeq,
+    s.updated_at AS updatedAt, s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl,
+    s.pr_state AS prState, s.landed_branch AS landedBranch, s.release_id AS releaseId`;
+/**
+ * Unfinished tasks seek `slices_active` by state, so their cost grows with live work only: walking `slices_standalone`
+ * for them would step over every finished task. The finished walk `slices_standalone` newest first and stop at the LIMIT.
+ */
+const QUICK_TASKS = `SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s INDEXED BY slices_active ${RUNTIME_JOIN}
+    WHERE s.state IN ('planned', 'queued', 'active') AND +s.milestone_id IS NULL)
+  UNION ALL SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s INDEXED BY slices_standalone ${RUNTIME_JOIN}
+    WHERE s.milestone_id IS NULL AND s.state IN ('completed', 'released') ORDER BY s.updated_at DESC, s.id DESC LIMIT ${QUICK_FINISHED_SHOWN})`;
+/** Whether any changed slice is a standalone task: primary-key lookups (`+` keeps off the standalone index). */
+const QUICK_PROBE = 'SELECT 1 FROM slices WHERE id IN (SELECT value FROM json_each(?)) AND +milestone_id IS NULL LIMIT 1';
+
+const quickTask = ({ unifiedCode, holdMessage, holdSince, ...row }: QuickTaskRow): QuickTask =>
+  ({ ...row, hold: holdOf({ unifiedCode, holdMessage, holdSince, nextRetryAt: row.nextRetryAt }) });
+
+/** Standalone quick tasks, most recently updated first; re-read only when a shown or standalone slice changed. */
+export function quickTasksSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<QuickTasks> {
+  const load = (): QuickTasks => ({
+    tasks: (conn.prepare(QUICK_TASKS).all() as unknown as QuickTaskRow[]).map(quickTask)
+      .sort((a, b) => b.updatedAt - a.updatedAt || (a.sliceId < b.sliceId ? 1 : -1)),
+  });
+  return {
+    tables: new Set(['slices']),
+    load,
+    update(current, changes) {
+      const ids = [...(changes.get('slices') ?? [])].map(String);
+      const touched = current.tasks.some((task) => ids.includes(task.sliceId)) // promoted or removed
+        || conn.prepare(QUICK_PROBE).get(JSON.stringify(ids)) !== undefined;
+      if (!touched) return current;
+      const next = load();
+      return isDeepStrictEqual(next, current) ? current : next;
+    },
+  };
 }

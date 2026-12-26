@@ -22,7 +22,7 @@ import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSources } from './hub';
 import type { MergedPullRequests } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
-import { planSource, roadmapPlan } from './plan';
+import { planSource, quickTasksSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 import { previewHandlers } from './preview-handlers';
 import { projectHandlers, releasesSource, sliceSource } from './project-handlers';
@@ -223,7 +223,7 @@ export interface EngineSessionOptions {
   readonly btw?: SideQuestions;
   /** Hands the primary Lead chat over to a fresh one; without it a handover cannot start. Closed by the drain, before the chats' runners. */
   readonly handovers?: Handovers;
-  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `chats` and `needs`. */
+  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `quickTasks`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
   /**
@@ -327,6 +327,7 @@ export class EngineSession {
       ...git.views,
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
+      quickTasks: () => quickTasksSource(conn),
       ...(triggers ? { triggers: () => triggersSource(triggers, scheduledWork(conn, options.reminders)) } : {}),
       ...chatViews(reads),
       ...options.views,

@@ -100,12 +100,12 @@ const NO_LIVE = 'NULL AS liveRunId, NULL AS runStartedAt, NULL AS activeRunner, 
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
-const FROM = `FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
+const FROM = `FROM slices AS s LEFT JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
 /**
  * Pinned to `slices_done_recent`: left to choose, the planner seeks `slices_active` by state and sorts every finished
  * slice, a cost that grows with history.
  */
-const FINISHED_FROM = `FROM slices AS s INDEXED BY slices_done_recent JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
+const FINISHED_FROM = `FROM slices AS s INDEXED BY slices_done_recent LEFT JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
 /**
  * Each arm seeks its own index: `slices_active` for running and held slices, `slices_queued_order`
  * for the queue, `slices_done_recent` for the finished. The arms' orders are applied in code, as a compound select
@@ -180,9 +180,9 @@ interface DispatchRow {
 interface RailRow extends HoldColumns {
   readonly arm: 0 | 1 | 2;
   readonly sliceId: SliceId;
-  readonly milestoneId: MilestoneId;
+  readonly milestoneId: MilestoneId | null;
   readonly milestoneCode: string | null;
-  readonly milestoneTitle: string;
+  readonly milestoneTitle: string | null;
   readonly title: string;
   readonly state: LifecycleState;
   readonly currentStep: string | null;
@@ -402,7 +402,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
       const kept = before.get(next.sliceId);
       arms[arm].push(kept && sameSlice(kept, next) ? kept : next);
       this.shownSlices.add(row.sliceId);
-      this.shownMilestones.add(row.milestoneId);
+      if (row.milestoneId !== null) this.shownMilestones.add(row.milestoneId);
       if (liveRunId !== null) this.liveRuns.add(liveRunId);
     }
     const [active, queued, recent] = arms;

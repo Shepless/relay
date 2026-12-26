@@ -24,7 +24,7 @@ const rails = (sent: EngineToServer[]): Rail[] => sent.flatMap((message) => {
 });
 const ids = (list: readonly { sliceId: SliceId }[]): SliceId[] => list.map((row) => row.sliceId);
 
-interface Row { n: number; state: string; updatedAt: number; queuedSeq?: number; hold?: string; milestone?: MilestoneId }
+interface Row { n: number; state: string; updatedAt: number; queuedSeq?: number; hold?: string; milestone?: MilestoneId | null }
 
 function engineWith(rows: readonly Row[]): ReturnType<typeof testEngine> {
   const engine = testEngine();
@@ -35,7 +35,7 @@ function engineWith(rows: readonly Row[]): ReturnType<typeof testEngine> {
     hold_code, hold_message, hold_since, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'feature', ?, ?, ?, ?, 1, ?)`);
   engine.conn.db.exec('BEGIN');
   for (const { n, state, updatedAt, queuedSeq, hold, milestone } of rows) {
-    insert.run(slice(n), milestone ?? M1, `Slice ${n}`, n, state, queuedSeq ?? null, hold ?? null, hold ? 'held' : null, hold ? 5 : null, updatedAt);
+    insert.run(slice(n), milestone === undefined ? M1 : milestone, `Slice ${n}`, n, state, queuedSeq ?? null, hold ?? null, hold ? 'held' : null, hold ? 5 : null, updatedAt);
   }
   engine.conn.db.exec('COMMIT');
   return engine;
@@ -61,6 +61,21 @@ test('the rail lists running and held slices, the queue in queue order and the 4
     sliceId: slice(2), milestoneId: M2, milestoneCode: null, milestoneTitle: 'Later', title: 'Slice 2', state: 'active',
     hold: { code: 'waiting_owner', reason: 'held', since: 5 }, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 20, runStartedAt: 20,
   });
+});
+
+test('standalone quick tasks show on the rail while active, queued, held and recently finished, with no milestone', () => {
+  const engine = engineWith([
+    { n: 1, state: 'active', updatedAt: 1, milestone: null },
+    { n: 2, state: 'queued', updatedAt: 2, queuedSeq: 1, milestone: null },
+    { n: 3, state: 'planned', updatedAt: 3, hold: 'stopped', milestone: null },
+    { n: 4, state: 'completed', updatedAt: 4, milestone: null },
+  ]);
+  const rail = workRailSource(engine.conn).load();
+  expect([ids(rail.active), ids(rail.queued), ids(rail.recent)]).toEqual([[slice(1), slice(3)], [slice(2)], [slice(4)]]);
+  for (const row of [...rail.active, ...rail.queued, ...rail.recent]) {
+    expect(row).toMatchObject({ milestoneId: null, milestoneCode: null, milestoneTitle: null });
+    expect(row).not.toHaveProperty('sliceCode');
+  }
 });
 
 /** Active slices 1..n, each with a run started at `starts[n]` and a runtime row, so the rail orders them by that start. */

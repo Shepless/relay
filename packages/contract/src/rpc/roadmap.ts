@@ -12,7 +12,7 @@ export const mentionCandidate = discriminated(
 );
 
 /** Where a pull request Relay raised stands. */
-const prState = oneOf(['open', 'merged', 'closed']);
+export const prState = oneOf(['open', 'merged', 'closed']);
 
 /** The roadmap as a plan: milestones, slices, their plans and set-up. */
 export const ROADMAP_PROCEDURES = {

@@ -1,6 +1,7 @@
 import { RPC_CATALOG } from './rpc/catalog';
 import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
+import { prState } from './rpc/roadmap';
 import { STEP_OUTPUT_KINDS } from './pipeline';
 import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, timestamp } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
@@ -81,9 +82,9 @@ const roadmapScope = projectView(
   'roadmapScope', { sliceIds: array(sliceId), milestoneIds: array(milestoneId) },
   object({ milestones: array(scopeMilestone), slices: array(scopeSlice) }),
 );
-/** One slice on Lead Chat's work rail, with its milestone's code and title so the rail names where it belongs. */
+/** One slice on Lead Chat's work rail, with its milestone's code and title so the rail names where it belongs (null for a standalone quick task). */
 const workRailSlice = object({
-  sliceId, milestoneId, milestoneCode: nullable(name), milestoneTitle: string(), title: string(), state: lifecycleState,
+  sliceId, milestoneId: nullable(milestoneId), milestoneCode: nullable(name), milestoneTitle: nullable(string()), title: string(), state: lifecycleState,
   hold: nullable(sliceHold), nextRetryAt: nullable(timestamp), currentStep: nullable(name), workflowSlug: name,
   queuedSeq: nullable(count), updatedAt: timestamp,
   /** For exhausted escalations, retrying a capped step would grant a fresh budget. */
@@ -140,6 +141,15 @@ const workRail = projectView('workRail', {}, object({
   gates: array(workRailGate),
   architecture: optional(nullable(workRailArchitecture)),
 }));
+/** A standalone quick task: a slice in no milestone. `intent` is the start of its plain-text intent, never all of it. */
+const quickTask = object({
+  sliceId, title: string(), intent: string(), state: lifecycleState, hold: nullable(sliceHold), nextRetryAt: nullable(timestamp),
+  currentStep: nullable(name), workflowSlug: name, queuedSeq: nullable(count), updatedAt: timestamp,
+  deliveryBranch: nullable(name), prNumber: nullable(count), prUrl: nullable(string()), prState: nullable(prState),
+  landedBranch: nullable(name), releaseId: nullable(name),
+});
+/** Every unfinished standalone task and the 50 newest finished ones, most recently updated first. */
+const quickTasks = projectView('quickTasks', {}, object({ tasks: array(quickTask) }));
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
 const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);
 /** Served from `global.db` by the server, scoped by project: the workflows in effect for it (global defaults and its overrides). */
@@ -148,7 +158,7 @@ const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
-  source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, baseline.ref, releases.ref, preview.ref,
+  source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
   projectWorkflows.ref, triggers.ref,
   all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref,
 );
@@ -157,7 +167,7 @@ const viewRef = discriminated(
 const viewValue = discriminated(
   'name',
   source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, baseline.value, releases.value,
-  preview.value, projectWorkflows.value, triggers.value,
+  quickTasks.value, preview.value, projectWorkflows.value, triggers.value,
   all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value,
 );
 

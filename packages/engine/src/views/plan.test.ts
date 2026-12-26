@@ -6,7 +6,7 @@ import { expect, test } from 'vitest';
 import { writeMove } from '../pipeline/fsm';
 import { plainConnection } from '../pipeline/fixture';
 import { ViewHub } from './hub';
-import { planSource, roadmapMilestone, roadmapPlan } from './plan';
+import { planSource, quickTasksSource, roadmapMilestone, roadmapPlan } from './plan';
 
 const MILESTONES = 10;
 const SLICES_EACH = 30;
@@ -229,4 +229,48 @@ test('a slice row sums its stored checks and tasks, else its plan\'s, and an unc
   expect(s03).toMatchObject({ checks: { met: 0, total: 2 }, tasks: { done: 0, total: 1 } });
   expect(s03?.outcome).toMatch(/^(word ){27}word…$/);
   expect(s04).toBe(before.milestones[0]?.slices[3]);
+});
+
+/** Adds standalone task `id`, in no milestone. */
+const addQuick = (conn: SqlConnection, id: string, state: string, updatedAt: number, holdCode: string | null = null): void =>
+  void conn.db.prepare(`INSERT INTO slices (id, title, position, state, workflow_slug, spec_markdown, hold_code, hold_message, hold_since, created_at, updated_at)
+    VALUES (?, ?, 0, ?, 'quick', ?, ?, ?, ?, 1, ?)`)
+    .run(id, `Task ${id}`, state, `Fix ${'it '.repeat(200)}`, holdCode, holdCode && 'held', holdCode && 5, updatedAt);
+
+test('quick tasks list every unfinished task and the 50 newest finished in one indexed statement, past a long history', async () => {
+  const conn = benchmarkProject();
+  conn.db.exec('BEGIN');
+  addQuick(conn, 'active', 'active', 1);
+  addQuick(conn, 'queued', 'queued', 2);
+  addQuick(conn, 'held', 'planned', 3, 'stopped');
+  for (let n = 1; n <= 2_000; n += 1) addQuick(conn, `done${n}`, n % 2 ? 'completed' : 'released', 10 + n);
+  conn.db.exec('COMMIT');
+  let sql = '';
+  const allowScans = { s: 'only the finished arm walks slices_standalone in order, stopping at its LIMIT (asserted below)' };
+  const { tasks } = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => quickTasksSource({ prepare: (text) => db.prepare(sql = text) }).load());
+  const details = (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail);
+  expect(details.filter((detail) => /^SCAN s\b/.test(detail))).toEqual(['SCAN s USING INDEX slices_standalone']);
+
+  expect(tasks.map((task) => task.sliceId)).toEqual([...Array.from({ length: 50 }, (_, i) => `done${2_000 - i}`), 'held', 'queued', 'active']);
+  expect(tasks.at(-3)).toMatchObject({ hold: { code: 'stopped', reason: 'held', since: 5 }, workflowSlug: 'quick' });
+  expect(tasks.at(-1)?.intent).toHaveLength(200);
+});
+
+test('quick tasks re-read only for standalone changes, and the milestone plan ignores them', () => {
+  const conn = benchmarkProject();
+  const plan = planSource(conn);
+  const quick = quickTasksSource(conn);
+  const [planned, none] = [plan.load(), quick.load()];
+  const changed = (id: string) => new Map([['slices', new Set([id])]]);
+
+  addQuick(conn, 'task', 'queued', 2);
+  expect(plan.update(planned, changed('task'))).toBe(planned);
+  expect(plan.load()).toEqual(planned);
+  const one = quick.update(none, changed('task'));
+  expect(one.tasks.map((task) => task.sliceId)).toEqual(['task']);
+  expect(quick.update(one, changed('m01-s01'))).toBe(one);
+
+  conn.db.exec("DELETE FROM slices WHERE id = 'task'");
+  expect(plan.update(planned, changed('task'))).toBe(planned);
+  expect(quick.update(one, changed('task')).tasks).toEqual([]);
 });
