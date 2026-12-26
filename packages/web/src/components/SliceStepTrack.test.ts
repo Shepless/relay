@@ -1,6 +1,7 @@
 import { sliceStatusOf } from '@relay-v3/contract';
 import { describe, expect, it } from 'vitest';
-import { railEntries, RailSliceTrack, SliceStepTrack, type SliceTrack, trackLayout } from './SliceStepTrack';
+import { railEntries, RailSliceTrack, SliceStepTrack, SliceTrack, slotWaitLabel, trackLayout } from './SliceStepTrack';
+import type { S1StepTrack } from './StepTrack';
 
 const building = sliceStatusOf({ state: 'active', hold: null, nextRetryAt: null });
 const stopped = sliceStatusOf({ state: 'active', hold: { code: 'stopped', reason: 'stopped', since: 1 }, nextRetryAt: null });
@@ -219,11 +220,22 @@ describe('SliceStepTrack', () => {
   });
 });
 
-it('says which slot a running step is queued for instead of "Running"', () => {
-  const tooltips = (waitingFor: 'test_slot' | 'agent_slot', status = building) => {
-    const track = RailSliceTrack({ slice: { ...railOf('test', names, { build: 'succeeded' }), waitingFor }, status, elapsedMs: undefined }) as TrackElement;
-    return track.props.waiting;
+it('says which slot a running step is queued for instead of "Running", on the rail and Overview tracks', () => {
+  type Wait = 'test_slot' | 'agent_slot' | null;
+  const testTooltip = (track: unknown) => {
+    const drawn = SliceTrack((track as TrackElement).props) as { props: { children: { props: Parameters<typeof S1StepTrack>[0] } } };
+    return drawn.props.children.props.steps.find(step => step.label === 'Test')?.tooltip;
   };
-  expect([tooltips('test_slot'), tooltips('agent_slot'), tooltips('test_slot', stopped)])
-    .toEqual(['Waiting for test slot', 'Waiting for build slot', undefined]);
+  const rail = (waitingFor: Wait) =>
+    testTooltip(RailSliceTrack({ slice: { ...railOf('test', names, { build: 'succeeded' }), waitingFor }, status: building, elapsedMs: undefined }));
+  const detail: DetailProp = { currentStep: 'test', holdDetail: null, steps: [stepRow('build', 'succeeded'), stepRow('test', 'running')] };
+  const overview = (waitingFor: Wait, currentStep = 'test') =>
+    testTooltip(SliceStepTrack({ detail, status: building, now: 5000, live: { currentStep, waitingFor } }));
+
+  for (const tooltip of [rail, overview]) {
+    expect([tooltip('test_slot'), tooltip('agent_slot'), tooltip(null)])
+      .toEqual(['Test · Waiting for test slot', 'Test · Waiting for build slot', 'Test · Running']);
+  }
+  expect(overview('agent_slot', 'build')).toBe('Test · Running');
+  expect(slotWaitLabel('test_slot', stopped)).toBeUndefined();
 });

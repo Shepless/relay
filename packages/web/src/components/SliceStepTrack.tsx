@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { TooltipProvider } from '../ui/tooltip';
+import { useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { spent } from './PlaybookRunCard';
 import { cn } from '../ui/cn';
@@ -7,7 +8,7 @@ import { Button } from './relay/Button';
 import { Chip } from './relay/Extras';
 import { Icon, type IconName } from './relay/Icon';
 import { ModelBadge } from './relay/StepRunner';
-import { isInFlight, RESERVED_STEP_NAMES, type RpcOutput, type SliceStatus } from '@relay-v3/contract';
+import { isInFlight, RESERVED_STEP_NAMES, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack, StepNode } from './StepTrack';
 
@@ -80,6 +81,8 @@ interface SliceStepTrackProps {
   readonly status: SliceStatus;
   readonly now: number;
   readonly durations?: boolean;
+  /** The slice on the live work rail, which alone knows when its step is queued for a slot. */
+  readonly live?: Pick<RailSlice, 'currentStep' | 'waitingFor'> | undefined;
 }
 
 export function elapsed(ms: number): string {
@@ -175,6 +178,12 @@ export function SliceTrack({ entries, current, status, loopBack, projected, dura
 
 type RailSlice = ViewValue<'workRail'>['active'][number];
 
+/** The slice on the live work rail, for what other views lack: recovery steps, per-attempt timings and slot waits. */
+export function useRailSlice(projectId: string, sliceId: SliceId): RailSlice | undefined {
+  const rail = useView({ name: 'workRail', projectId });
+  return rail.status === 'ready' ? rail.value.active.find(item => item.sliceId === sliceId) : undefined;
+}
+
 export function retryableStep(status: SliceStatus, budgetCapReached: boolean | undefined) {
   return status.kind === 'waiting_owner' && (status.code === 'merge_failed' || status.code === 'check_did_not_run'
     || (status.code === 'escalation_exhausted' && budgetCapReached === false));
@@ -224,7 +233,7 @@ function detailEntryStatus(
   return step ? markOf(step, status) : 'pending';
 }
 
-export function SliceStepTrack({ detail, status, now, durations = true }: SliceStepTrackProps) {
+export function SliceStepTrack({ detail, status, now, durations = true, live }: SliceStepTrackProps) {
   const reached = new Map(detail.steps.map(step => [step.name, step]));
   const names = detail.stepNames ?? detail.steps.map(step => step.name);
   const budgetCapReached = detail.holdDetail?.code === 'escalation_exhausted' ? detail.holdDetail.budgetCapReached ?? false : undefined;
@@ -240,8 +249,10 @@ export function SliceStepTrack({ detail, status, now, durations = true }: SliceS
       ms,
     };
   });
+  // The two views arrive separately: a wait of the step before must not be said of this one.
+  const waitingFor = live?.currentStep === detail.currentStep ? live.waitingFor : undefined;
   return <SliceTrack entries={entries} current={detail.currentStep} status={status} loopBack={detail.loopBack}
-    projected={detail.stepOutcomes !== undefined} durations={durations} />;
+    projected={detail.stepOutcomes !== undefined} durations={durations} waiting={slotWaitLabel(waitingFor, status)} />;
 }
 
 const GLYPHS = new Map<string, IconName>([

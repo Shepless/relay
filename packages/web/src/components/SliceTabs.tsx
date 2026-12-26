@@ -17,7 +17,7 @@ import { Icon, type IconName } from './relay/Icon';
 import { ModelBadge } from './relay/StepRunner';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
-import { duration, elapsed, SliceStepTrack, ModelPill, TimelineRow, TranscriptButton, useNow, type TranscriptStep } from './SliceStepTrack';
+import { duration, elapsed, SliceStepTrack, ModelPill, TimelineRow, TranscriptButton, useNow, useRailSlice, type TranscriptStep } from './SliceStepTrack';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type Plan = ReturnType<typeof readPlan>;
@@ -70,7 +70,7 @@ export function SliceTabPanel({ projectId, tab, notice, branch, diff, detail, st
   if (tab === 'timeline') return <TimelineTab {...{ projectId, detail, status, diff, runs, onOpenTranscript }} />;
   if (tab === 'changes') return null; // drawn by the slide-over, which owns the diff's state
   if (tab === 'overview') return <>
-    <Overview {...{ detail, status, runs, branch, notice }} />
+    <Overview {...{ projectId, detail, status, runs, branch, notice }} />
     <AttachmentLine variant="slice" projectId={projectId} target={{ target: 'slice', sliceId: detail.sliceId }} attachments={detail.attachments ?? []}
       targetLabel={place} milestoneLabel={milestoneLabel} onError={onError} />
   </>;
@@ -189,14 +189,25 @@ function modelOf(detail: Detail) {
   );
 }
 
-function Overview({ detail, runs, status, branch, notice }: Pick<SliceTabPanelProps, 'detail' | 'runs' | 'status' | 'branch' | 'notice'>) {
+/** A running slice's track, which also says when its step is queued for a slot. */
+function LiveStepTrack({ projectId, detail, status, now }: Pick<SliceTabPanelProps, 'projectId' | 'detail' | 'status'> & { readonly now: number }) {
+  return <SliceStepTrack detail={detail} status={status} now={now} live={useRailSlice(projectId, detail.sliceId)} />;
+}
+
+type StepTrackProps = Parameters<typeof LiveStepTrack>[0];
+/** Only a running slice can wait for a slot, so only it follows the work rail. */
+function OverviewTrack({ projectId, ...track }: StepTrackProps) {
+  return track.status.kind === 'building' ? <LiveStepTrack projectId={projectId} {...track} /> : <SliceStepTrack {...track} />;
+}
+
+function Overview({ projectId, detail, runs, status, branch, notice }: Pick<SliceTabPanelProps, 'projectId' | 'detail' | 'runs' | 'status' | 'branch' | 'notice'>) {
   const run = runs?.[0];
   const now = useNow(run?.status === 'running' || status.kind === 'building');
   const commit = newest(detail.revisions)?.commit;
   const met = detail.checks.filter(check => check.status === 'met').length;
   const total = detail.checks.length;
   return <>
-    <SliceStepTrack detail={detail} status={status} now={now} />
+    <OverviewTrack projectId={projectId} detail={detail} status={status} now={now} />
     {notice}
     <dl className="grid grid-cols-2 gap-x-4 border-y border-hairline tabular-nums [&>div:nth-child(-n+2)]:border-b [&>div]:border-hairline">
       <Fact label="Model & effort" icon="cpu">{modelOf(detail)}</Fact>

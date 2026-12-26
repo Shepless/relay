@@ -700,3 +700,19 @@ test('a live step queued for a slot says which, until the wait is cleared', () =
   conn.db.exec(`UPDATE step_dispatches SET config_json = '{}' WHERE id = 'd1'`);
   expect(source.update(waiting, new Map([['step_dispatches', new Set(['d1'])]])).active[0]).not.toHaveProperty('waitingFor');
 });
+
+test.each([['d1', 'd2'], ['d2', 'd1']])('a dual review keeps its slot wait until its last queued lane is through (%s granted first)', (first, last) => {
+  const { engine, source } = runningEngine({ 1: 10 });
+  const { conn } = engine;
+  for (const [n, id] of ['d1', 'd2'].entries()) {
+    conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, config_json, created_at, updated_at)
+      VALUES ('${id}', '${RUN(1)}', 'review', 'review', 'reviewer', ${n + 1}, 'running', '{"waitingFor":"agent_slot"}', 1, 1)`);
+  }
+  const grant = (before: ReturnType<typeof source.load>, id: string) => {
+    conn.db.exec(`UPDATE step_dispatches SET config_json = '{}', updated_at = updated_at + 1 WHERE id = '${id}'`);
+    return source.update(before, new Map([['step_dispatches', new Set([id])]]));
+  };
+  const one = grant(source.load(), first);
+  expect(one.active[0]?.waitingFor).toBe('agent_slot');
+  expect(grant(one, last).active[0]).not.toHaveProperty('waitingFor');
+});

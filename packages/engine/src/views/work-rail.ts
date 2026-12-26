@@ -78,11 +78,13 @@ export const recoveryScopeWarnedSql = (run: string) => `EXISTS (SELECT 1 FROM st
  * workflow snapshot, by primary keys. The unique dispatch key supplies the latest attempt per step of that run.
  * During retry backoff the dispatch has closed, but its start still anchors the current step's elapsed time.
  * A dual review's merged verdict can be on a different dispatch in that attempt's round.
+ * Its lanes run at once, so `waitingFor` reads every open dispatch of the run: it stays until the last queued lane is through.
  * `runStartedAt` is the order's fixed key: the run's start, which no step change moves; a slice with no run yet keeps its last update.
  * The other arms carry NULLs. A change to one of that run's dispatches re-reads these.
  */
 const LIVE_COLUMNS = `pr.run_id AS liveRunId, coalesce(lr.created_at, s.updated_at) AS runStartedAt, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.effort AS activeEffort,
-    json_extract(d.config_json, '$.waitingFor') AS waitingFor,
+    (SELECT json_extract(w.config_json, '$.waitingFor') FROM step_dispatches AS w WHERE w.run_id = pr.run_id AND w.ended_at IS NULL
+      AND json_extract(w.config_json, '$.waitingFor') IS NOT NULL LIMIT 1) AS waitingFor,
     coalesce(d.created_at, CASE WHEN pr.next_retry_at IS NOT NULL THEN (
       SELECT created_at FROM step_dispatches WHERE run_id = pr.run_id AND step_name = s.current_step
       ORDER BY attempt DESC LIMIT 1

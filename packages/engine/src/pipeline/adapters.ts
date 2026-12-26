@@ -329,10 +329,15 @@ const CLEAR_WAITING = `UPDATE step_dispatches SET config_json = json_remove(conf
 
 /** `lease`, with dispatch `dispatchId` marked as waiting for `slot` until the lease is granted, refused or cancelled. */
 function markingWait(conn: SqlConnection, dispatchId: string, slot: 'test_slot' | 'agent_slot', lease: Leased): Leased {
-  const clear = (): void => conn.transaction(() => {
-    if (conn.prepare(CLEAR_WAITING).run(dispatchId).changes !== 0) conn.changed('step_dispatches', dispatchId);
-  });
   return async (work, signal) => {
+    let waiting = true;
+    const clear = (): void => {
+      if (!waiting) return;
+      conn.transaction(() => {
+        if (conn.prepare(CLEAR_WAITING).run(dispatchId).changes !== 0) conn.changed('step_dispatches', dispatchId);
+      });
+      waiting = false;
+    };
     conn.transaction(() => {
       conn.prepare(SET_WAITING).run(slot, dispatchId);
       conn.changed('step_dispatches', dispatchId);

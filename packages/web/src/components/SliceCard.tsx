@@ -8,7 +8,7 @@ import { StepRunner } from './relay/StepRunner';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
-import { RailSliceTrack, slotWaitLabel, SliceStepTrack, SliceTrack, useNow } from './SliceStepTrack';
+import { RailSliceTrack, slotWaitLabel, SliceStepTrack, SliceTrack, useNow, useRailSlice } from './SliceStepTrack';
 import { stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { Sheet } from './relay/Templates';
@@ -72,12 +72,6 @@ function FinishedTrack({ slice, projectId }: { slice: ScopeSlice; projectId: str
     return <SliceTrack entries={slice.steps} current={null} status={status} />;
   }
   return <SliceStepTrack detail={detail.value} status={status} now={slice.timing.endedAt ?? Date.now()} durations={false} />;
-}
-
-/** Share the Agents subscription for what roadmapScope lacks: recovery steps, per-attempt timings and slot waits. */
-function useRailSlice(projectId: string, sliceId: SliceId) {
-  const rail = useView({ name: 'workRail', projectId });
-  return rail.status === 'ready' ? rail.value.active.find(item => item.sliceId === sliceId) : undefined;
 }
 
 type Status = ReturnType<typeof sliceStatusOf>;
