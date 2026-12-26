@@ -536,11 +536,14 @@ const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${statusSql
 const RELEASE_MILESTONES = `SELECT s.release_id AS releaseId, m.id AS milestoneId, nullif(m.code, '') AS code, m.title, count(*) AS sliceCount,
     NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = m.id AND o.state <> 'released') AS released
   FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.release_id IN (SELECT value FROM json_each(?)) GROUP BY s.release_id, m.id ORDER BY m.position`;
-/** What the next train would carry: the completed slices on no release that are ready, then (for their milestones) how far each is. */
+/** The standalone quick tasks each listed release (`?`, a JSON array of ids) carries; `+` keeps the read on `slices_release`, never a walk of every quick task. */
+const RELEASE_QUICK_TASKS = `SELECT release_id AS releaseId, id AS sliceId, title, state, coalesce(workflow_slug, slice_kind) AS workflowSlug
+  FROM slices WHERE release_id IN (SELECT value FROM json_each(?)) AND +milestone_id IS NULL ORDER BY created_at, id`;
+/** What the next train would carry: the completed slices on no release that are ready (quick tasks last), then (for their milestones) how far each is. */
 const TRAIN = {
   slices: `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode, m.title AS milestoneTitle, s.title, s.landed_to AS commitId
-    FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
-    WHERE s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')} ORDER BY m.position, s.position`,
+    FROM slices AS s LEFT JOIN milestones AS m ON m.id = s.milestone_id
+    WHERE s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')} ORDER BY m.position IS NULL, m.position, s.position, s.created_at, s.id`,
   milestones: `SELECT m.id AS milestoneId, nullif(m.code, '') AS code, m.title,
       count(*) FILTER (WHERE s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')}) AS readyCount, count(*) AS totalCount,
       count(*) FILTER (WHERE s.state NOT IN ('completed', 'released') OR (s.state = 'completed' AND NOT (${readySlice('s')}))) = 0 AS complete
@@ -557,6 +560,7 @@ type ReleaseRow = Omit<Release, 'notYet' | 'steps' | 'publishPhase' | 'notesSour
   notYet: number; imagesUnchecked: number; publishPhase: string | null; notesSource: string | null; runId: string | null; workflow: string | null;
   publishPlan: string | null; publishedImages: string | null;
 };
+type QuickRow = NonNullable<Release['quickTasks']>[number] & { releaseId: string };
 type MilestoneRow = Omit<NonNullable<Release['milestones']>[number], 'released'> & { releaseId: string; released: number };
 
 /** The images a release will push (its plan) and those it pushed, as stored; each is left out when it is not JSON, which only a hand-edited row can be. */
@@ -576,14 +580,14 @@ function publishedOf(plan: string | null, images: string | null): Pick<Release, 
 /** The `train` of the `releases` view. */
 function readTrain(conn: Pick<SqlConnection, 'prepare'>): NonNullable<Releases['train']> {
   const slices = conn.prepare(TRAIN.slices).all() as unknown as NonNullable<Releases['train']>['slices'];
-  const ids = [...new Set(slices.map((slice) => slice.milestoneId))];
+  const ids = [...new Set(slices.flatMap((slice) => (slice.milestoneId === null ? [] : [slice.milestoneId])))];
   const milestones = ids.length === 0 ? [] : (conn.prepare(TRAIN.milestones).all(JSON.stringify(ids)) as unknown as { complete: number }[])
     .map((row) => ({ ...row, complete: row.complete === 1 }));
   const { targetBranch } = conn.prepare(TRAIN.target).get() as { targetBranch: string | null };
   return { targetBranch, slices, milestones: milestones as unknown as NonNullable<Releases['train']>['milestones'] };
 }
 
-/** The `releases` view (what `release.list` answers): open releases, then the newest shipped ones, at most three reads. */
+/** The `releases` view (what `release.list` answers): open releases, then the newest shipped ones, at most four reads. */
 export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Releases> {
   const load = (): Releases => {
     const rows = [...conn.prepare(RELEASES.open).all(), ...conn.prepare(RELEASES.shipped).all()] as unknown as ReleaseRow[];
@@ -596,6 +600,12 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
         tags.set(releaseId, [...(tags.get(releaseId) ?? []), { ...tag, released: released === 1 }]);
       }
     }
+    const quick = new Map<string, Required<Pick<Release, 'quickTasks'>>>();
+    if (releaseIds.length > 0) {
+      for (const { releaseId, ...task } of conn.prepare(RELEASE_QUICK_TASKS).all(JSON.stringify(releaseIds)) as unknown as QuickRow[]) {
+        quick.set(releaseId, { quickTasks: [...(quick.get(releaseId)?.quickTasks ?? []), task] });
+      }
+    }
     const byRun = new Map<string, Map<string, Attempt>>();
     for (const { runId, name, status, startedAt } of attempts) byRun.set(runId, (byRun.get(runId) ?? new Map<string, Attempt>()).set(name, { status, startedAt }));
     // `releases.state` is the one truth (migration 014 healed every v2 state): it is shown as it is stored.
@@ -605,6 +615,7 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
       const milestones = tags.get(row.releaseId) ?? [];
       return {
         ...row, notYet: row.notYet === 1, publishPhase: phase, steps, milestones, ...publishedOf(publishPlan, publishedImages),
+        ...quick.get(row.releaseId),
         ...(imagesUnchecked === 1 ? { imagesUnchecked: true } : {}),
         ...(baseVersion ? { baseVersion } : {}),
         ...(notesVersion ? { notesVersion } : {}),

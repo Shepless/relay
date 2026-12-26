@@ -66,8 +66,8 @@ function packageVersion(repoDir: string): string | null {
  * (`releaseMembers`) is a `feature` slice outside the side-requests milestone. Decided by the slice's kind, not its workflow
  * slug, so a custom or overridden feature workflow still counts.
  */
-const SHIPS_FEATURE = `SELECT EXISTS (SELECT 1 FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
-  WHERE s.state = 'completed' AND s.slice_kind = 'feature' AND coalesce(m.code, '') <> 'side-requests' AND m.id <> 'side-requests'
+const SHIPS_FEATURE = `SELECT EXISTS (SELECT 1 FROM slices AS s LEFT JOIN milestones AS m ON m.id = s.milestone_id
+  WHERE s.state = 'completed' AND s.slice_kind = 'feature' AND coalesce(m.code, '') <> 'side-requests' AND coalesce(m.id, '') <> 'side-requests'
     AND ((?1 IS NULL AND s.release_id IS NULL AND ${readySlice('s')}) OR s.id IN (${releaseMembers('?1')}))) AS feature`;
 
 /** What the repository and the shipped releases say of versions so far: read once and shared by the functions below. */

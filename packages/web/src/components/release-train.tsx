@@ -25,6 +25,31 @@ export const trainTitle = (count: number, blocked: boolean): string =>
   (blocked ? `Ready to release · ${count} more ${sliceNoun(count)}` : 'Ready to release');
 export const milestoneLabel = (milestone: { readonly code: string | null; readonly title: string }): string =>
   shownMilestoneCode(milestone) ?? milestone.title;
+/** The heading standalone quick tasks, which have no milestone, are grouped under. */
+export const QUICK_TASKS = 'Quick tasks';
+export const tasksWord = (count: number): string => `${count} ${count === 1 ? 'task' : 'tasks'}`;
+
+/** The train's slices as its screens group them: each milestone's, then the standalone quick tasks. */
+export function trainGroups(train: Train) {
+  const groups = train.milestones.map((milestone) => {
+    const code = shownMilestoneCode(milestone);
+    return {
+      key: milestone.milestoneId as string,
+      name: milestoneLabel(milestone),
+      heading: code === null ? milestone.title : `${code} · ${milestone.title}`,
+      countLabel: milestone.complete ? 'milestone complete' : `${milestone.readyCount} of ${milestone.totalCount} slices`,
+      chip: `${milestoneLabel(milestone)} · ${milestone.readyCount}`,
+      slices: train.slices.filter((slice) => slice.milestoneId === milestone.milestoneId),
+    };
+  });
+  const quick = train.slices.filter((slice) => slice.milestoneId === null);
+  if (quick.length === 0) return groups;
+  return [...groups, { key: 'quick', name: QUICK_TASKS, heading: QUICK_TASKS, countLabel: tasksWord(quick.length), chip: `${QUICK_TASKS} · ${quick.length}`, slices: quick }];
+}
+
+/** A train of nothing but quick tasks is a patch unless the owner says otherwise. */
+export const defaultBump = (train: Train | null): 'patch' | 'minor' =>
+  (train !== null && train.slices.length > 0 && train.slices.every((slice) => slice.milestoneId === null) ? 'patch' : 'minor');
 
 /** The tag each bump would give, from the newest shipped version (a project with none starts from v0.0.0). */
 function bumpedVersions(latest: string | null): Readonly<Record<Exclude<Bump, 'custom'>, string>> {
@@ -32,10 +57,11 @@ function bumpedVersions(latest: string | null): Readonly<Record<Exclude<Bump, 'c
   return { patch: formatSemver([major, minor, patch + 1]), minor: formatSemver([major, minor + 1, 0]), major: formatSemver([major + 1, 0, 0]) };
 }
 
-export function useTrainCut(projectId: string, latest: string | null) {
+export function useTrainCut(projectId: string, latest: string | null, train: Train | null) {
   const socket = useTransport();
   const { busy, error, run } = useReleaseAction();
-  const [bump, setBump] = useState<Bump>('minor');
+  const [picked, setBump] = useState<Bump | null>(null);
+  const bump = picked ?? defaultBump(train);
   const [custom, setCustom] = useState('');
   const versions = bumpedVersions(latest);
   const tag = bump === 'custom' ? custom.trim() : versions[bump];
@@ -81,9 +107,7 @@ export function NextTrainHeader({ train, blocked, embedded = false, cut }: NextT
       badges={
         <>
           <span>{slicesWord(count)}</span>
-          {train.milestones.map((milestone) => (
-            <span key={milestone.milestoneId}>{`${milestoneLabel(milestone)} · ${milestone.readyCount}`}</span>
-          ))}
+          {trainGroups(train).map((group) => <span key={group.key}>{group.chip}</span>)}
           {train.targetBranch ? (
             <span className="inline-flex items-center gap-1">
               <Icon name="git-branch" size={14} />
@@ -158,14 +182,9 @@ export function NextTrainBody({ train, blocked, embedded = false, codes, cut }: 
         <TrainCutControls cut={cut} embedded={embedded} />
       )}
       <div className={cn('flex min-w-0 flex-col border-t border-hairline pt-1', embedded && 'md:-mx-6 md:px-6')}>
-        {train.milestones.map((milestone) => {
-          const code = shownMilestoneCode(milestone);
-          const heading = code === null ? milestone.title : `${code} · ${milestone.title}`;
-          const countLabel = milestone.complete ? 'milestone complete' : `${milestone.readyCount} of ${milestone.totalCount} slices`;
-          const slices = train.slices.filter((slice) => slice.milestoneId === milestone.milestoneId);
-          return (
-            <FlatGroup key={milestone.milestoneId} label={heading} count={countLabel}>
-              <FlatList aria-label={`${milestoneLabel(milestone)} slices`}>
+        {trainGroups(train).map(({ key, name, heading, countLabel, slices }) => (
+            <FlatGroup key={key} label={heading} count={countLabel}>
+              <FlatList aria-label={`${name} slices`}>
                 {slices.map((slice) => (
                   <FlatListRow key={slice.sliceId} data-slice={slice.sliceId}>
                     <StatusRow
@@ -178,8 +197,7 @@ export function NextTrainBody({ train, blocked, embedded = false, codes, cut }: 
                 ))}
               </FlatList>
             </FlatGroup>
-          );
-        })}
+        ))}
       </div>
       {!embedded && !blocked && (
         <p className="px-4 py-4 text-xs text-muted-foreground">

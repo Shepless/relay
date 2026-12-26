@@ -4,7 +4,7 @@ import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { Button } from './relay/Button';
 import { Callout, Skeleton } from './relay/Extras';
-import { FlatList, FlatListRow, StatusRow } from './relay/Panel';
+import { FlatGroup, FlatList, FlatListRow, StatusRow } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { SLICE_STATUS_TONE, workTypeFromSlug } from './relay/Status';
 import { Tabs, TabViewport } from './relay/Tabs';
@@ -18,14 +18,14 @@ import { shownMilestoneCode } from './MilestoneParts';
 import { SliceSlideOver } from './SliceSlideOver';
 import { ago } from './work-index';
 import { hasPublishImages, PublishImages, type useImageDecisions } from './ReleasePublishPlan';
-import { slicesWord } from './release-train';
+import { QUICK_TASKS, slicesWord, tasksWord } from './release-train';
 import { ReleaseVersionPicker, type VersionController } from './ReleaseVersionPicker';
 import { ReleaseNotices, ReleaseStatus, StepElapsed, editableBeforePublish, hasReleaseNotice, milestoneName, pastPublishPoint, releaseStatusOf, stepTrackOf, versionEditable, type Release } from './release-parts';
 
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
 export type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number] & {
-  /** Roadmap code for the slice, e.g. `M143 · 46` or `46`. */
-  readonly code: string;
+  /** Roadmap code for the slice, e.g. `M143 · 46` or `46`; a standalone quick task has none. */
+  readonly code?: string;
 };
 export type Pulls = { readonly open: readonly PullRequest[]; readonly error: string | null };
 
@@ -263,10 +263,26 @@ function ReleaseSlices({ slices, planError, count, embedded, onOpenSlice }: Rele
   return <p className={cn('text-[13px] text-muted-foreground', pad)}>{count ? 'Slice details unavailable.' : 'No slices recorded.'}</p>;
 }
 
-/** Every slice included in the release as dense hairline rows that open the slice drawer. */
+/** Every slice included in the release, its standalone quick tasks grouped after the milestones' slices. */
 function IncludedSlices({ slices, onOpenSlice }: { readonly slices: readonly PlanSlice[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
+  const planned = slices.filter((slice) => slice.code !== undefined);
+  const quick = slices.filter((slice) => slice.code === undefined);
   return (
-    <FlatList aria-label="Included slices">
+    <>
+      {planned.length > 0 && <SliceRows label="Included slices" slices={planned} onOpenSlice={onOpenSlice} />}
+      {quick.length > 0 && (
+        <FlatGroup label={QUICK_TASKS} count={tasksWord(quick.length)}>
+          <SliceRows label={QUICK_TASKS} slices={quick} onOpenSlice={onOpenSlice} />
+        </FlatGroup>
+      )}
+    </>
+  );
+}
+
+/** Dense hairline rows that open the slice drawer. */
+function SliceRows({ label, slices, onOpenSlice }: { readonly label: string; readonly slices: readonly PlanSlice[]; readonly onOpenSlice: (sliceId: SliceId) => void }) {
+  return (
+    <FlatList aria-label={label}>
       {slices.map((slice) => {
         const status = sliceStatusOf(slice);
         return (

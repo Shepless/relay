@@ -8,7 +8,9 @@ import { addSlice, plainConnection, testClock, testProject, workflow } from '../
 import { Releases } from '../pipeline/releases';
 import type { HostInput } from '../tools/preview';
 import { settingsHandlers } from '../views/settings-handlers';
+import { suggestedVersions } from './version';
 import { COMPANION_DEPLOYMENT, COMPANION_TARGET } from './images.fixture';
+import { releasesSource } from '../views/project-handlers';
 import { gitTagAndPush, type PublishPhase, type ReleaseJobs } from './publish';
 
 const repos: { cleanup: () => void }[] = [];
@@ -736,4 +738,46 @@ test('a version already published by a command, or taken by another open release
   expect([shipped, row()]).toEqual([['v1.0.0'], { state: 'held', version: 'v1.0.0', phase: null }]);
   await expect(releases.setVersion(releaseId, '2.0.0')).rejects.toThrow('cannot have its version changed');
   expect(row()).toMatchObject({ version: 'v1.0.0' });
+});
+
+test('standalone quick tasks ride a train: the preview lists exactly what the cut pins, they ship with no blank milestone and are a patch unless a feature', async () => {
+  const conn = trains();
+  const quick = (id: string, state: string, kind = 'bugfix', pr: string | null = null): void => {
+    conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, state, pr_state, created_at, updated_at)
+      VALUES (?, NULL, ?, 0, ?, ?, ?, 1, 1)`).run(id, id, kind, state, pr);
+  };
+  quick('q1', 'completed');
+  quick('q2', 'completed', 'bugfix', 'open');
+  quick('q3', 'active');
+  const view = () => releasesSource(conn).load();
+  const preview = view().train!;
+  expect(preview.slices.map((slice) => [slice.sliceId, slice.milestoneId])).toEqual([['a1', 'm1'], ['b1', 'm2'], ['q1', null]]);
+  expect(preview.milestones.map((milestone) => milestone.milestoneId)).toEqual(['m1', 'm2']);
+
+  const store = new ReleaseStore(conn);
+  const releaseId = conn.transaction(() => store.cutTrain('git-tag', 'Train', 1))!;
+  expect(conn.prepare('SELECT id FROM slices WHERE release_id = ? ORDER BY id').all(releaseId)).toEqual(preview.slices.map((slice) => ({ id: slice.sliceId })));
+
+  const finished: (readonly string[])[] = [];
+  const runner = trainRunner(conn, (milestones) => finished.push(milestones));
+  runner.start(releaseId, workflow('release'));
+  await runner.run(releaseId);
+  runner.decide(releaseId, 'go');
+  expect(await runner.run(releaseId)).toEqual({ status: 'done' });
+  expect(finished).toEqual([['m2']]);
+  expect(view().releases[0]).toMatchObject({ quickTasks: [{ sliceId: 'q1', state: 'released' }], milestones: [{ milestoneId: 'm1' }, { milestoneId: 'm2' }] });
+
+  // Only quick tasks left: the cut still works and is a patch, until one of them is a feature.
+  conn.prepare("UPDATE slices SET pr_state = 'merged' WHERE id = 'q2'").run();
+  const next = conn.transaction(() => store.cutTrain('git-tag', 'Next', 2))!;
+  const inputs = { tags: ['v1.0.0'], released: [] };
+  const suggested = async () => (await suggestedVersions(conn, '.', next, undefined, inputs)).suggested;
+  expect(await suggested()).toBe('patch');
+  conn.prepare("UPDATE slices SET slice_kind = 'feature' WHERE id = 'q2'").run();
+  expect(await suggested()).toBe('minor');
+  runner.start(next, workflow('release'));
+  await runner.run(next);
+  runner.decide(next, 'go');
+  expect(await runner.run(next)).toEqual({ status: 'done' });
+  expect(finished.at(-1)).toEqual([]);
 });

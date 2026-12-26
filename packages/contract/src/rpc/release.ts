@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string } from '../schema';
-import { count, done, milestoneId, name, none, procedure, sessionId, sliceId, timestamp } from './common';
+import { count, done, lifecycleState, milestoneId, name, none, procedure, sessionId, sliceId, timestamp } from './common';
 
 const deliveryMode = oneOf(['direct', 'pull_request', 'milestone_branch']);
 const prMergeMode = oneOf(['manual', 'auto']);
@@ -86,10 +86,10 @@ const publishedImage = object({
 /** A milestone a release carries slices of; `released` once all its slices are out. */
 const releaseMilestone = object({ milestoneId, code: nullable(name), title: string(), sliceCount: count, released: boolean() });
 
-/** The slices ready for the next train (completed, on no release), and the milestones they belong to. */
+/** The slices ready for the next train (completed, on no release), and their milestones; a standalone quick task has a null milestone. */
 const releaseTrain = object({
   targetBranch: nullable(name),
-  slices: array(object({ sliceId, milestoneId, milestoneCode: nullable(name), milestoneTitle: string(), title: string(), commitId: nullable(string()) })),
+  slices: array(object({ sliceId, milestoneId: nullable(milestoneId), milestoneCode: nullable(name), milestoneTitle: nullable(string()), title: string(), commitId: nullable(string()) })),
   milestones: array(object({ milestoneId, code: nullable(name), title: string(), readyCount: count, totalCount: count, complete: boolean() })),
 });
 
@@ -154,6 +154,8 @@ export const RELEASE_PROCEDURES = {
           notesModel: optional(nullable(string())),
           sliceCount: optional(count),
           milestones: optional(array(releaseMilestone)),
+          /** The standalone quick tasks the release carries, which belong to no milestone. */
+          quickTasks: optional(array(object({ sliceId, title: string(), state: lifecycleState, workflowSlug: name }))),
           releasedAt: nullable(timestamp),
           updatedAt: timestamp,
         }),

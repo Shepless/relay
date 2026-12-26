@@ -17,7 +17,7 @@ import { StatusIcon, type StatusTone } from './relay/Status';
 import { MasterDetail, Rail, RailItem, RailLabel } from './relay/Templates';
 import { ago } from './work-index';
 import { shownMilestoneCode } from './MilestoneParts';
-import { NextTrainBody, NextTrainCutButton, NextTrainHeader, milestoneLabel, slicesWord, trainTitle, useTrainCut, type Train } from './release-train';
+import { NextTrainBody, NextTrainCutButton, NextTrainHeader, slicesWord, trainTitle, trainGroups, useTrainCut, type Train } from './release-train';
 import { NoteForm, milestoneName, pastPublishPoint, publishPhaseText, releaseStatusOf, runReleaseAction, type ReleaseActionState, type Release } from './release-parts';
 import { useImageDecisions } from './ReleasePublishPlan';
 import type { VersionController } from './ReleaseVersionPicker';
@@ -60,8 +60,9 @@ function usePlanSlices(projectId: string) {
       const available: PlanSlice[] = [];
       milestone.slices.forEach((slice, at) => {
         const rank = String(at + 1).padStart(2, '0');
-        const enriched: PlanSlice = { ...slice, code: milestoneCode === null ? rank : `${milestoneCode} · ${rank}` };
-        codes.set(slice.sliceId, enriched.code);
+        const code = milestoneCode === null ? rank : `${milestoneCode} · ${rank}`;
+        const enriched: PlanSlice = { ...slice, code };
+        codes.set(slice.sliceId, code);
         if (slice.releaseId === null) {
           if (sliceStatusOf(slice).kind === 'merged') available.push(enriched);
           return;
@@ -82,6 +83,11 @@ const versionOf = (calls: Calls, latest: string | null): VersionController => ({
   latest, busy: calls.busy, saving: calls.pending === 'version', error: calls.action === 'version' ? calls.error : null, onSet: calls.setVersion,
 });
 
+/** A release's standalone quick tasks as rows: the plan holds only milestones' slices, so the release itself names them. */
+export const quickSlicesOf = (release: Release): PlanSlice[] => (release.quickTasks ?? []).map((task) => ({
+  ...task, hold: null, nextRetryAt: null, currentStep: null, releaseId: release.releaseId, deps: [],
+}));
+
 function releaseContents(release: Release, plan: PlanSlices | null) {
   if (plan === null) return { slices: null, count: release.sliceCount };
   const pinned = plan.byRelease.get(release.releaseId) ?? [];
@@ -91,7 +97,7 @@ function releaseContents(release: Release, plan: PlanSlices | null) {
     const slices = plan.availableByMilestone.get(release.milestoneId) ?? [];
     return { slices, count: slices.length };
   }
-  return { slices: pinned, count };
+  return { slices: [...pinned, ...quickSlicesOf(release)], count };
 }
 
 interface ReleasesProps {
@@ -318,7 +324,7 @@ function DesktopRail({ gates, inFlight, shipped, train, blocked, plan, selectedI
 function DesktopReleases(props: ReleasesViewProps) {
   const { projectId, gates, inFlight, shipped, train, blocked, latest, selection, plan, planError, pulls, firstActiveId, gatesStore, onChoose } = props;
   const selectedId = selectionId(selection);
-  const trainCut = useTrainCut(projectId, latest);
+  const trainCut = useTrainCut(projectId, latest, train);
   const rail = <DesktopRail gates={gates} inFlight={inFlight} shipped={shipped} train={train} blocked={blocked} plan={plan} selectedId={selectedId} onChoose={onChoose} />;
   if (selection?.kind === 'next') {
     return (
@@ -414,7 +420,7 @@ function DesktopReleaseDetail({ projectId, rail, release, slices, count, pulls, 
 
 function MobileReleases(props: ReleasesViewProps) {
   const { projectId, gates, inFlight, shipped, train, blocked, latest, selection, backTo, plan, planError, pulls, firstActiveId, gatesStore, onChoose } = props;
-  const trainCut = useTrainCut(projectId, latest);
+  const trainCut = useTrainCut(projectId, latest, train);
   if (selection?.kind === 'next') {
     return (
       <DrillPage
@@ -560,9 +566,7 @@ function TrainRailGroup({ train, blocked, selected, onSelect }: {
             <span className="label truncate">{trainTitle(count, blocked)}</span>
             <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
               {!blocked && <span>{slicesWord(count)}</span>}
-              {train.milestones.map((milestone) => (
-                <span key={milestone.milestoneId}>{`${milestoneLabel(milestone)} · ${milestone.readyCount}`}</span>
-              ))}
+              {trainGroups(train).map((group) => <span key={group.key}>{group.chip}</span>)}
             </span>
           </span>
         </span>
@@ -579,7 +583,7 @@ function TrainFlatGroup({ train, blocked, onSelect }: {
   const count = train.slices.length;
   const meta = blocked
     ? 'Landed after the open release was cut'
-    : train.milestones.map((milestone) => `${milestoneLabel(milestone)} · ${milestone.readyCount}`).join(' · ');
+    : trainGroups(train).map((group) => group.chip).join(' · ');
   return (
     <FlatGroup label="Next train" icon={blocked ? 'clock' : 'rocket'} count={count}>
       <FlatList aria-label="Next train">

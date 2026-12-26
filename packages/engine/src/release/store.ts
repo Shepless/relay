@@ -253,9 +253,9 @@ const READ_TARGET = 'SELECT target FROM releases WHERE id = ?';
 /** Moves the release's slices (`releaseMembers`) to `released`. */
 const RELEASE_SLICES = `UPDATE slices SET state = 'released', release_id = ?1, updated_at = ?2
   WHERE id IN (${releaseMembers('?1')}) RETURNING id`;
-/** Of the milestones the moved slices (`?1`, a JSON array) belong to, those now wholly released. */
+/** Of the milestones the moved slices (`?1`, a JSON array) belong to, those now wholly released; a standalone quick task has none. */
 const FINISHED_MILESTONES = `SELECT DISTINCT s.milestone_id AS id FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?1))
-  AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = s.milestone_id AND o.state <> 'released')`;
+  AND s.milestone_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = s.milestone_id AND o.state <> 'released')`;
 
 const RELEASE_EVENTS = `INSERT INTO pipeline_events (slice_id, run_id, kind, from_state, to_state, at)
   SELECT value, ?2, 'released', 'completed', 'released', ?3 FROM json_each(?1)`;
