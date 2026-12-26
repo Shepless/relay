@@ -640,9 +640,9 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
   };
   const newest = () => (engine.conn.prepare('SELECT max(ordinal) AS at FROM items WHERE session_id = ?').get(sessionId) as { at: number }).at;
 
-  await woken('reminder', '**Stand-up** time.\nBring notes.');
+  await woken('reminder', '**Stand-up** time.\n```bash\nnpm test\nnpm run x\n```\nBring `your\nnotes`.\n\n```chart\n{"type":"bar"}');
   const reminded = newest();
-  expect(stamped()).toEqual({ urgent: reminded, preview: 'Stand-up time. Bring notes.' });
+  expect(stamped()).toEqual({ urgent: reminded, preview: 'Stand-up time. Bring your notes.' });
   replies.push(said('All quiet.'));
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Anything else?' });
   await answered(4);
@@ -665,6 +665,8 @@ test('reading a chat from the Inbox moves only as far as what was viewed', async
   await markRead(3); // the reply at 4 had not reached the screen
   expect(cursor()).toBe(3);
   await markRead();
+  expect(cursor()).toBe(4);
+  await rpc(engine, 'chat.update', { set: 'read', sessionId: LEAD_CHAT, upToOrdinal: 9 }); // a later reply may still take these positions
   expect(cursor()).toBe(4);
 });
 

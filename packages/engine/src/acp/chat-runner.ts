@@ -17,7 +17,7 @@ import { assertChatOpenToChange, handoverPreamble } from '../views/handover-cuto
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { settleQuestions } from '../tools/lead-tools';
-import { findReply, recordReply, replyEvent, replyText, type NotifyEvent, type Reply } from '../views/chat-writes';
+import { findReply, recordReply, replyEvent, replyPreview, replyText, type NotifyEvent, type Reply } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
 import { externalFor, type ExternalMcp } from './external-mcp';
@@ -341,10 +341,12 @@ export class ChatRunner {
     // Only here does a chat wait on the owner: a card asked mid-turn leaves it `running`, and a card answered meanwhile is settled by now.
     const nextState = this.hasOpenQuestion(sessionId) ? TO_NEEDS_USER : TO_IDLE;
     const reply = findReply(conn, sessionId, turnId);
-    const said = reply && this.wordsOf(reply); // read before the transaction, so no blob is read under the write lock
+    // Read and worded before the transaction, so neither a blob read nor the cleaning holds the write lock.
+    const said = reply && this.wordsOf(reply);
+    const preview = said === null ? null : replyPreview(said);
     const replied = conn.transaction(() => {
       this.setState(nextState, sessionId, this.now());
-      return reply !== null && recordReply(conn, reply, said);
+      return reply !== null && recordReply(conn, reply, preview);
     });
     try {
       if (replied && reply && said !== null) this.notify(replyEvent(reply, said));

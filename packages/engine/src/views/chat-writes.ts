@@ -76,7 +76,6 @@ const IS_PRIMARY = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND is_primary_le
 /** A chat with no title takes its first message's first line, once; the primary Lead chat is always just "Lead". */
 const AUTO_TITLE = "UPDATE sessions SET title = ? WHERE id = ? AND title = '' AND is_primary_lead = 0";
 const TITLE_CHARS = 120;
-/** Read up to ordinal `?2`, or up to what was last notified: never back, so an old receipt cannot hide a newer reply. */
 /**
  * Archives chat `?3` at `?2` (keeping the first archive time) or, `?1` false, brings it back; never its `updated_at`, so
  * a chat brought back takes its old place in the list.
@@ -102,7 +101,11 @@ const DROP_QUEUED = `DELETE FROM turns WHERE session_id IN (SELECT value FROM js
  * and the mail sent to them in the same statement.
  */
 const DELETE_CHATS = 'DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?)) RETURNING id';
-const MARK_READ = `UPDATE sessions SET last_read_ordinal = max(last_read_ordinal, coalesce(?2, last_notify_ordinal)) WHERE id = ?1
+/**
+ * Read up to ordinal `?2`, or up to what was last notified. Never back, so an old receipt cannot undo a newer one; never
+ * past the newest reply, as the ordinals of removed queued messages are used again and would hide the reply that takes them.
+ */
+const MARK_READ = `UPDATE sessions SET last_read_ordinal = max(last_read_ordinal, min(coalesce(?2, last_notify_ordinal), last_notify_ordinal)) WHERE id = ?1
   RETURNING last_read_ordinal`;
 
 /** State kept for an earlier occurrence of an item says nothing of this one. */
@@ -169,6 +172,10 @@ const NOTIFIED = `UPDATE sessions SET last_notify_ordinal = ?2, last_reply_previ
   last_urgent_ordinal = max(last_urgent_ordinal, ?5) WHERE id = ?1 AND last_notify_ordinal < ?2`;
 /** How much of a reply a notification, and its one-line preview, carry. */
 const BODY_CHARS = 200;
+/** How much of a reply's prose is cleaned to make its preview, so a very long reply costs no more than a short one. */
+const PREVIEW_SOURCE_CHARS = 10 * BODY_CHARS;
+/** A fenced block, left open or not: code, or the source of a chart, table or page, which says nothing in one line. */
+const FENCED = /(`{3,}|~{3,})[\s\S]*?(?:\1[`~]*|$)/g;
 
 /** What a Lead turn said, as `findReply` found it. */
 export interface Reply {
@@ -195,13 +202,18 @@ export function replyText(readBlob: ReadBlob, reply: Reply): string {
   return reply.question ? String((JSON.parse(raw ?? '{}') as { title?: unknown }).title ?? '') : messageOf(raw).text;
 }
 
+/** `said` as one line of plain text, or null when no prose is left; the last collapse is for code spans, which are kept as written. */
+export function replyPreview(said: string): string | null {
+  const prose = said.replace(FENCED, ' ').slice(0, PREVIEW_SOURCE_CHARS);
+  return cleanPlainText(prose).replace(/\s+/g, ' ').trim().slice(0, BODY_CHARS) || null;
+}
+
 /**
  * Inside the transaction that ends its turn: when `reply` is past what the owner was last notified of, moves the chat's
- * notify cursor to its last item (so the chat reads unread), keeps `said` as its one-line preview and, when urgent, its
+ * notify cursor to its last item (so the chat reads unread), keeps its one-line `preview` and, when urgent, its
  * position. Answers whether it did.
  */
-export function recordReply(conn: Pick<SqlConnection, 'prepare' | 'changed'>, reply: Reply, said: string | null): boolean {
-  const preview = cleanPlainText(said ?? '').slice(0, BODY_CHARS) || null;
+export function recordReply(conn: Pick<SqlConnection, 'prepare' | 'changed'>, reply: Reply, preview: string | null): boolean {
   const urgentAt = reply.urgent && !reply.cancelled ? reply.upTo : 0;
   if (Number(conn.prepare(NOTIFIED).run(reply.sessionId, reply.upTo, reply.cancelled ? 1 : 0, preview, urgentAt).changes) === 0) return false;
   conn.changed('sessions', reply.sessionId);
