@@ -7,6 +7,8 @@ import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
+import { ChatFeed, type ChatActions, type FeedHistory } from '../components/ChatFeed';
+import type { ChatItem } from '../components/chat-exchanges';
 import { LeadChat } from './LeadChat';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -218,5 +220,48 @@ test('the suggestion hides while scrolled up, and returns once the feed rests at
   } finally {
     height.mockRestore();
     vi.useRealTimers();
+  }
+});
+
+const BRIEF: ChatItem = { kind: 'lead_handover', id: 1, ordinal: 1, turnId: null, at: 1, streaming: false, from: CHAT, capturedAt: 1, sourceMode: 'fork', text: '{}' };
+const said = (id: number): ChatItem => ({ kind: 'user_message', id, ordinal: id, turnId: id, at: 1, streaming: false, text: `message ${id}`, source: 'owner', attachments: [] });
+const rows = () => Array.from(document.querySelectorAll('[role="list"][aria-label="Chat"] [role="listitem"]'), (row) => row.textContent ?? '');
+
+test('the handover card is the first row of the scrolling chat, ahead of the first message', async () => {
+  await openChat([BRIEF, said(2)]);
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0]).toContain('Handed over from previous Lead chat');
+  expect(rows()[1]).toContain('message 2');
+  expect(document.querySelectorAll('section[aria-label="Handover brief"]')).toHaveLength(1);
+});
+
+test('before the first message, the ready prompt follows the card in the same row', async () => {
+  await openChat([BRIEF]);
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0]).toMatch(/Handed over from previous Lead chat.*Lead is ready to carry on/);
+});
+
+test('the card waits for the start of the thread, and a jump counts its row', () => {
+  const reads = { fileUrl: (path: string) => path, filesExist: () => Promise.resolve([]), loadItemBlob: () => Promise.resolve('') } as unknown as ChatActions;
+  const items = Array.from({ length: 20 }, (_, index) => said(index + 2));
+  const tops: number[] = [];
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(5000);
+  HTMLElement.prototype.scrollTo = ((to: ScrollToOptions) => void tops.push(to.top ?? 0)) as typeof HTMLElement.prototype.scrollTo;
+  /** Where a fresh feed scrolls to for one jump, with the start of the thread loaded or not. */
+  const jumpedTo = (hasMoreBefore: boolean) => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    roots.push(root);
+    const history: FeedHistory = { hasMoreBefore, hasGapAfter: true, loadingOlder: false, loadOlder: () => undefined, loadNewer: () => undefined, newest: undefined, showLatest: () => undefined };
+    const handover = { itemId: 1, from: CHAT, capturedAt: 1, sourceMode: 'fork' as const, load: () => Promise.resolve('') };
+    act(() => root.render(<ChatFeed items={items} turns={new Map()} running={false} openNeeds={null} actions={reads} readOnly history={history} handover={handover} jump={{ itemId: 12 }} />));
+    return tops.at(-1) ?? 0;
+  };
+  try {
+    const partway = jumpedTo(true);
+    expect(page()).not.toContain('Handed over from previous Lead chat');
+    expect(jumpedTo(false) - partway).toBe(160); // one row further down, at its estimated height
+  } finally {
+    height.mockRestore();
+    delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
   }
 });

@@ -241,8 +241,11 @@ export function ChatFeed(props: ChatFeedProps) {
   const { sendTargets, sendTargetsReader } = useSendTargets(projectId, readOnly);
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
-  const brief = useMemo(() => items.find((item): item is HandoverItem => item.kind === 'lead_handover'), [items]);
-  const handover = briefOf(brief, props.handover, reads.loadItemBlob);
+  const carried = useMemo(() => items.find((item): item is HandoverItem => item.kind === 'lead_handover'), [items]);
+  // the brief opens the thread, so it is a row only once the thread's start is loaded; `null` is that row
+  const brief = history?.hasMoreBefore === true ? null : briefOf(carried, props.handover, reads.loadItemBlob);
+  const briefed = brief !== null;
+  const rows = useMemo<readonly (Exchange | null)[]>(() => (briefed ? [null, ...exchanges] : exchanges), [briefed, exchanges]);
   // the exchange holding Lead's newest answer: the only one whose release and handoff cards are offered
   const newestExchange = useMemo(() => (atLive ? exchanges.findLast((exchange) => exchange.entries.some(isAnswer)) : undefined), [exchanges, atLive]);
   const [opened, setOpened] = useState<OpenedFile | null>(null);
@@ -258,23 +261,25 @@ export function ChatFeed(props: ChatFeedProps) {
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
-  const jumped = useJumpScroll(jump, exchanges, list);
+  const jumped = useJumpScroll(jump, exchanges, rows.length - exchanges.length, list);
   return (
     // A pinned search bar already clears the header when it precedes the feed.
     <div className={cn('relative flex min-h-0 flex-1 flex-col bg-background', !readOnly && 'first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]')}>
-      <BriefedFeed handover={handover} onOpenChat={props.onOpenChat} rows={exchanges.length} running={running}>
-        {paging.outrun && <LoadingOlder />}
-        {sendTargetsReader}
-        <VirtualList
-          ref={list}
-          label="Chat"
-          className="chat-scroll min-h-0 flex-1 scroll-pt-(--feed-inset)"
-          {...paging.edges}
-          items={exchanges}
-          estimateSize={160}
-          getKey={(exchange) => exchange.key}
-          renderItem={(exchange) => (
-            <div className={cn('mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6', !readOnly && exchange === exchanges[0] && 'pt-[var(--feed-inset,11px)]')}>
+      {paging.outrun && <LoadingOlder />}
+      {sendTargetsReader}
+      <VirtualList
+        ref={list}
+        label="Chat"
+        className="chat-scroll min-h-0 flex-1 scroll-pt-(--feed-inset)"
+        {...paging.edges}
+        items={rows}
+        estimateSize={160}
+        getKey={(exchange) => exchange?.key ?? 'handover-brief'}
+        renderItem={(exchange) => (
+          <div className={cn('mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6', !readOnly && exchange === rows[0] && 'pt-[var(--feed-inset,11px)]')}>
+            {exchange === null ? (
+              brief !== null && <BriefRow key={brief.itemId} handover={brief} onOpenChat={props.onOpenChat} ready={exchanges.length === 0 && !running} />
+            ) : (
               <ExchangeView
                 exchange={exchange}
                 turns={turns}
@@ -284,11 +289,11 @@ export function ChatFeed(props: ChatFeedProps) {
                 isNewest={exchange === newestExchange}
                 context={context}
               />
-            </div>
-          )}
-        />
-        {paging.latest !== null && <ScrollToLatest unread={paging.latest.unread} onClick={paging.latest.go} />}
-      </BriefedFeed>
+            )}
+          </div>
+        )}
+      />
+      {paging.latest !== null && <ScrollToLatest unread={paging.latest.unread} onClick={paging.latest.go} />}
       {opened !== null && <OpenedFileViewer key={`${opened.url}:${opened.line ?? ''}`} file={opened} onClose={() => setOpened(null)} />}
     </div>
   );
@@ -301,27 +306,17 @@ function briefOf(item: HandoverItem | undefined, named: HandoverReference | unde
   return { itemId, from, capturedAt, sourceMode, text, load: () => loadItemBlob(itemId) };
 }
 
-/**
- * The feed under its handover brief, when it has one. The card sits above the list, not in a row of it, so it stays put
- * however far the conversation scrolls or pages.
- */
-function BriefedFeed({ handover, onOpenChat, rows, running, children }: { readonly handover: HandoverReference | null; readonly onOpenChat: FeedProps['onOpenChat']; readonly rows: number; readonly running: boolean; readonly children: ReactNode }) {
+/** The handover brief's row; in a chat with nothing said yet (`ready`), the invitation to carry on sits under it. */
+function BriefRow({ handover, onOpenChat, ready }: { readonly handover: HandoverReference; readonly onOpenChat: FeedProps['onOpenChat']; readonly ready: boolean }) {
   return (
     <>
-      {handover !== null && (
-        <div className="mx-auto w-full max-w-[44rem] shrink-0 px-[13px] pt-[var(--feed-inset,11px)] md:px-6">
-          <LeadHandoverCard key={handover.itemId} handover={handover} onOpenChat={onOpenChat} />
+      <LeadHandoverCard handover={handover} onOpenChat={onOpenChat} />
+      {ready && (
+        <div className="flex flex-col items-center gap-1 px-4 pt-10 text-center">
+          <p className="body font-semibold text-foreground">Lead is ready to carry on</p>
+          <p className="small text-muted-foreground">Ask anything, or pick up where you left off.</p>
         </div>
       )}
-      <div className={cn('relative flex min-h-0 flex-1 flex-col', handover !== null && '[--feed-inset:0px]')}>
-        {handover !== null && rows === 0 && !running && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-4 text-center">
-            <p className="body font-semibold text-foreground">Lead is ready to carry on</p>
-            <p className="small text-muted-foreground">Ask anything, or pick up where you left off.</p>
-          </div>
-        )}
-        {children}
-      </div>
     </>
   );
 }
@@ -367,18 +362,18 @@ function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readon
 }
 
 /**
- * The row a search jumped to, by index (-1 until its message is loaded). Only a new jump scrolls, once its message is
- * loaded (at once, or when the page around it arrives): the feed growing afterwards leaves the reader where the jump put
- * them. Before paint, so the feed never shows elsewhere first.
+ * The exchange a search jumped to, by index (-1 until its message is loaded); `leading` is how many rows come before the
+ * first exchange. Only a new jump scrolls, once its message is loaded (at once, or when the page around it arrives): the
+ * feed growing afterwards leaves the reader where the jump put them. Before paint, so the feed never shows elsewhere first.
  */
-function useJumpScroll(jump: FeedJump | null, exchanges: readonly Exchange[], list: RefObject<VirtualListHandle | null>): number {
+function useJumpScroll(jump: FeedJump | null, exchanges: readonly Exchange[], leading: number, list: RefObject<VirtualListHandle | null>): number {
   const jumped = useMemo(() => (jump === null ? -1 : exchanges.findIndex((exchange) => exchange.items.some((item) => item.id === jump.itemId))), [jump, exchanges]);
   const scrolledTo = useRef<FeedJump | null>(null);
   useLayoutEffect(() => {
     if (jump === null || scrolledTo.current === jump || jumped === -1) return;
     scrolledTo.current = jump;
-    list.current?.scrollToIndex(jumped, 'center');
-  }, [jump, jumped, list]);
+    list.current?.scrollToIndex(jumped + leading, 'center');
+  }, [jump, jumped, leading, list]);
   return jumped;
 }
 
