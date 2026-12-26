@@ -4,6 +4,7 @@
 // is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
 import { OWNER_HOLD_CODES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
+import { createHash } from 'node:crypto';
 import { blobText, chatItem, chunkOf, ITEM_COLUMNS, payloadOf, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 import { queuedMessages, WAITING_QUESTIONS } from './chat-queue';
 
@@ -301,11 +302,18 @@ export class ChatReads {
     return this.pageOf(rows.slice(0, kept).reverse(), rows.length > kept, false, false);
   }
 
-  /** The full text of item `itemId` of chat `sessionId` kept in `blobs/`, read only now; an item with none throws. */
+  /**
+   * The full text of item `itemId` of chat `sessionId` kept in `blobs/`, read only now; an item with none throws, as
+   * does a handover brief whose blob no longer matches its hash.
+   */
   itemBlob(sessionId: string, itemId: number): RpcOutput<'chat.itemBlob'> {
     const row = this.conn.prepare(BLOB_OF).get(itemId, sessionId) as { kind: string; hash: string } | undefined;
     if (!row) throw new Error(`Chat ${sessionId} keeps no blob for item ${itemId}`);
-    return { text: blobText(row.kind, this.readBlob(row.hash)) };
+    const raw = this.readBlob(row.hash);
+    if (row.kind === 'lead_handover' && createHash('sha256').update(raw, 'utf8').digest('hex') !== row.hash) {
+      throw new Error('The handover brief is damaged');
+    }
+    return { text: blobText(row.kind, raw) };
   }
 
   /** Whether chat `sessionId` shows an item on the far side of ordinal `ordinal` (`OLDER` or `NEWER`). */

@@ -1,15 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 const HASH = /^[0-9a-f]{64}$/;
 /** Bytes of blob content one store keeps in memory, so a blob read again soon is served without touching the disk. */
 const CACHE_BYTES = 24 * 1024 * 1024;
+/** What a platform answers when it cannot open or fsync a directory (Windows, some network filesystems). */
+const NO_DIRECTORY_SYNC = new Set(['EISDIR', 'EPERM', 'EINVAL', 'ENOTSUP']);
 
 /** What {@link BlobStore.put} kept: the SHA-256 that names the blob, and its size in bytes. */
 interface StoredBlob {
   readonly hash: string;
   readonly sizeBytes: number;
+}
+
+/** A blob staged ahead of the row that will name it: no sweep removes it until `release`. */
+interface StagedBlob extends StoredBlob {
+  /** Call once the row naming the blob has committed, or has failed to; calling again does nothing. */
+  release(): void;
 }
 
 /**
@@ -24,6 +32,8 @@ export class BlobStore {
   /** Cached content by hash, least recently used first (a `Map` keeps insertion order). */
   private readonly cache = new Map<string, { content: string; bytes: number }>();
   private cachedBytes = 0;
+  /** How many unreleased stagings hold each hash; kept in memory only, as a staging never outlives its process. */
+  private readonly pins = new Map<string, number>();
 
   constructor(
     private readonly dir: string,
@@ -33,21 +43,50 @@ export class BlobStore {
   /** Keeps `content` and returns its hash. A blob already there is left as it is; a new one appears whole or not at all. */
   put(content: string): StoredBlob {
     const bytes = Buffer.from(content, 'utf8');
-    const hash = createHash('sha256').update(bytes).digest('hex');
-    const path = this.path(hash);
-    if (!existsSync(path)) {
-      mkdirSync(join(this.dir, hash.slice(0, 2)), { recursive: true });
-      const temporary = `${path}.${randomUUID()}.tmp`;
-      try {
-        writeFileSync(temporary, bytes);
-        renameSync(temporary, path);
-      } catch (error) {
-        rmSync(temporary, { force: true });
-        throw error;
-      }
-    }
+    const hash = hashOf(bytes);
+    if (!existsSync(this.path(hash))) this.write(hash, bytes, false);
     this.remember(hash, content, bytes.length);
     return { hash, sizeBytes: bytes.length };
+  }
+
+  /**
+   * `put` for content that must survive a power cut before any row names it: the file and its directories are fsynced,
+   * a damaged file already under the hash is rewritten, what is on disk is read back and checked, and the blob is
+   * pinned against sweeps until released. Throws, pinning nothing, when it cannot be made so.
+   */
+  stage(content: string): StagedBlob {
+    const bytes = Buffer.from(content, 'utf8');
+    const hash = hashOf(bytes);
+    const path = this.path(hash);
+    if (existsSync(path) && readFileSync(path).equals(bytes)) sync(path, 'r+');
+    else this.write(hash, bytes, true);
+    for (const dir of [dirname(path), this.dir, dirname(this.dir)]) syncDirectory(dir);
+    if (hashOf(readFileSync(path)) !== hash) throw new Error(`Blob ${hash} was not kept intact`);
+    this.remember(hash, content, bytes.length);
+    this.pins.set(hash, (this.pins.get(hash) ?? 0) + 1);
+    let held = true;
+    const release = (): void => {
+      if (!held) return;
+      held = false;
+      const left = (this.pins.get(hash) ?? 1) - 1;
+      if (left > 0) this.pins.set(hash, left);
+      else this.pins.delete(hash);
+    };
+    return { hash, sizeBytes: bytes.length, release };
+  }
+
+  private write(hash: string, bytes: Buffer, durable: boolean): void {
+    const path = this.path(hash);
+    mkdirSync(dirname(path), { recursive: true });
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporary, bytes);
+      if (durable) sync(temporary, 'r+');
+      renameSync(temporary, path);
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
   }
 
   /** The content of blob `hash`, from memory when it was put or read recently; throws if it is not kept. */
@@ -63,10 +102,12 @@ export class BlobStore {
     return content;
   }
 
-  /** Deletes blob `hash`, if it is kept. */
-  remove(hash: string): void {
+  /** Deletes blob `hash`, if it is kept; false, keeping it, while a staging pins it. */
+  remove(hash: string): boolean {
+    if (this.pins.has(hash)) return false;
     rmSync(this.path(hash), { force: true });
     this.forget(hash);
+    return true;
   }
 
   /** The hash of every blob kept. Unfinished writes (`.tmp`) are not blobs. */
@@ -100,5 +141,26 @@ export class BlobStore {
   private path(hash: string): string {
     if (!HASH.test(hash)) throw new RangeError(`Not a blob hash: ${hash}`);
     return join(this.dir, hash.slice(0, 2), hash);
+  }
+}
+
+const hashOf = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+
+/** Fsyncs `path`, opened with `flags` (a file needs write access to be flushed on Windows). */
+function sync(path: string, flags: 'r' | 'r+'): void {
+  const fd = openSync(path, flags);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Makes the entries of `dir` durable, where the platform can. */
+function syncDirectory(dir: string): void {
+  try {
+    sync(dir, 'r');
+  } catch (error) {
+    if (!NO_DIRECTORY_SYNC.has((error as NodeJS.ErrnoException).code ?? '')) throw error;
   }
 }

@@ -16,13 +16,12 @@ const UNREFERENCED = `SELECT c.value AS hash FROM json_each(?) AS c
     AND NOT EXISTS (SELECT 1 FROM architecture_audit_slots WHERE blob_hash = c.value)`;
 
 /**
- * Deletes the blobs among `candidates` that no `item_blobs` row, check output, mail body, dispatch handoff, architecture checkpoint or audit slot references, in one query, and returns
+ * Deletes the blobs among `candidates` that no `item_blobs` row, check output, mail body, dispatch handoff, architecture checkpoint or audit slot references (and no staging pins), in one query, and returns
  * how many it deleted. Without candidates it reconciles every blob on disk.
  */
 export function sweepOrphanBlobs(conn: SqlConnection, blobs: BlobStore, candidates: readonly string[] = blobs.list()): number {
   const unique = [...new Set(candidates)];
   if (unique.length === 0) return 0;
   const orphans = conn.prepare(UNREFERENCED).all(JSON.stringify(unique)) as { hash: string }[];
-  for (const { hash } of orphans) blobs.remove(hash);
-  return orphans.length;
+  return orphans.filter(({ hash }) => blobs.remove(hash)).length;
 }

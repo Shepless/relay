@@ -1,17 +1,19 @@
 // The outgoing Lead's recollection for a handover: what it is asked, how its reply is judged, and the saved-history
 // digest a runner that cannot fork the conversation is given. Reads `project.db` and blobs only; no provider calls.
 import type { SqlConnection } from '@relay-v3/storage';
-import { clip, messageOf, payloadOf, type ReadBlob } from '../views/chat-items';
+import { clip, HANDOVER_SECTIONS, messageOf, payloadOf, type ReadBlob } from '../views/chat-items';
 import type { TurnEnd } from './records';
 
-const SECTIONS = [
-  ['focus', 'What are we doing, and what is the immediate next step or the specific blocker?'],
-  ['decisions', 'What was decided and why, beyond what the Living Docs already say?'],
-  ['deferredRejected', 'What was deferred or rejected, and what should stay off the table?'],
-  ['preferences', 'How does the owner want work and communication handled?'],
-  ['openQuestions', 'What remains uncertain, open or risky?'],
-] as const;
-type HandoverBrief = Record<(typeof SECTIONS)[number][0], string>;
+type Section = (typeof HANDOVER_SECTIONS)[number];
+const QUESTIONS: Readonly<Record<Section, string>> = {
+  focus: 'What are we doing, and what is the immediate next step or the specific blocker?',
+  decisions: 'What was decided and why, beyond what the Living Docs already say?',
+  deferredRejected: 'What was deferred or rejected, and what should stay off the table?',
+  preferences: 'How does the owner want work and communication handled?',
+  openQuestions: 'What remains uncertain, open or risky?',
+};
+const SECTIONS = HANDOVER_SECTIONS.map((key) => [key, QUESTIONS[key]] as const);
+type HandoverBrief = Record<Section, string>;
 
 const SECTION_BYTES = 3 * 1024;
 const REPLY_BYTES = 10 * 1024;

@@ -1,6 +1,10 @@
 import { RPC_CATALOG, type EngineToServer, type SessionId } from '@relay-v3/contract';
+import { sweepOrphanBlobs } from '@relay-v3/storage';
+import { createHash } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { addModelSwitch, handoffBlob, handoffSummary, handoffSummaryWithMeta, prepareHandoff, type HandoffSource } from './chat-items';
+import { addModelSwitch, handoffBlob, handoffSummary, handoffSummaryWithMeta, prepareHandoff, stageHandover, type HandoffSource } from './chat-items';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
@@ -267,4 +271,82 @@ test('chat.item totals what each runner and model used over ended turns (failed,
       { runner: 'codex', model: 'gpt-5', turns: 3, inputTokens: 1040, outputTokens: 14, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 9, partialTurns: 1 },
     ],
   });
+});
+
+const FROM = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as SessionId;
+const PREVIEW = { from: FROM, capturedAt: 7, sourceMode: 'fork' } as const;
+/** A whole brief whose stored payload (`{text}`) is exactly `bytes` long. */
+function briefOf(bytes: number): string {
+  const brief = (focus: string) => JSON.stringify({ snapshot: {}, conversation: { focus, decisions: 'd', deferredRejected: 'r', preferences: 'p', openQuestions: 'q' } });
+  return brief('f'.repeat(1 + bytes - Buffer.byteLength(JSON.stringify({ text: brief('f') }))));
+}
+
+/** Writes `staged` as chat `sessionId`'s first item, as the cutover does. */
+function addBrief(engine: ReturnType<typeof testEngine>, sessionId: string, { payload, blob }: ReturnType<typeof stageHandover>): number {
+  const { id } = engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, 'lead_handover', 1, 'lead_handover', ?, 7, 7) RETURNING id`).get(sessionId, payload) as { id: number };
+  if (blob) engine.conn.prepare('INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)').run(id, blob.hash, blob.sizeBytes);
+  return Number(id);
+}
+
+test('a handover brief stays inline up to 2048 bytes, else is staged in blobs/ where no sweep takes it before its row names it', () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { conn, blobs } = engine;
+  const small = stageHandover(blobs, PREVIEW, briefOf(2048));
+  expect(small.blob).toBeNull();
+  expect(JSON.parse(small.payload)).toEqual({ ...PREVIEW, text: briefOf(2048) });
+  expect(blobs.list()).toEqual([]);
+
+  const text = briefOf(2049);
+  const large = stageHandover(blobs, PREVIEW, text);
+  const twin = stageHandover(blobs, PREVIEW, text);
+  const hash = createHash('sha256').update(JSON.stringify({ text })).digest('hex');
+  expect(large.blob).toEqual({ hash, sizeBytes: 2049 });
+  expect(JSON.parse(large.payload)).toEqual(PREVIEW);
+  large.release();
+  large.release(); // releasing twice never drops the other staging's pin
+  expect(sweepOrphanBlobs(conn, blobs)).toBe(0);
+  twin.release();
+  expect(sweepOrphanBlobs(conn, blobs)).toBe(1);
+});
+
+test('a brief that is not whole, or a blob that cannot be written, fails staging and leaves no blob', () => {
+  const engine = testEngine();
+  made.push(engine);
+  expect(() => stageHandover(engine.blobs, PREVIEW, '{"snapshot":{}}')).toThrow('not whole');
+  const text = briefOf(3000);
+  const fanOut = createHash('sha256').update(JSON.stringify({ text })).digest('hex').slice(0, 2);
+  engine.blobs.put('seed'); // makes blobs/
+  writeFileSync(join(engine.dir, 'blobs', fanOut), 'in the way');
+  expect(() => stageHandover(engine.blobs, PREVIEW, text)).toThrow();
+  rmSync(join(engine.dir, 'blobs', fanOut));
+  expect(engine.blobs.list()).not.toContain(createHash('sha256').update(JSON.stringify({ text })).digest('hex'));
+});
+
+test('a long brief is read only through its own chat, refused when damaged, and never carried in a rolling summary', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Researcher' });
+  const other = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Writer' });
+  const text = briefOf(3000);
+  const staged = stageHandover(engine.blobs, PREVIEW, text);
+  const itemId = addBrief(engine, sessionId, staged);
+  staged.release();
+  expect(sweepOrphanBlobs(engine.conn, engine.blobs)).toBe(0);
+
+  const hash = staged.blob!.hash;
+  const read = vi.fn((each: string) => engine.blobs.read(each));
+  const { items } = new ChatReads(engine.conn, read).transcriptPage(sessionId as SessionId, {});
+  expect(items).toEqual([{ kind: 'lead_handover', id: itemId, ordinal: 1, turnId: null, at: 7, streaming: false, ...PREVIEW, textBlobHash: hash }]);
+  expect(RPC_CATALOG['chat.transcript'].output.parse({ items, more: false }).items).toEqual(items);
+  expect(read).not.toHaveBeenCalled();
+  expect(await rpc(engine, 'chat.itemBlob', { sessionId, itemId })).toEqual({ text });
+  await expect(rpc(engine, 'chat.itemBlob', { sessionId: other.sessionId, itemId })).rejects.toThrow('keeps no blob');
+  expect(handoffSummary(engine.conn, read, sessionId, null)).toBe('');
+
+  // Another kind's payload, and bytes that no longer match the hash, are both refused.
+  for (const damaged of [JSON.stringify({ carriedSummary: text }), JSON.stringify({ text: briefOf(3001) })]) {
+    expect(() => new ChatReads(engine.conn, () => damaged).itemBlob(sessionId as SessionId, itemId)).toThrow('damaged');
+  }
 });

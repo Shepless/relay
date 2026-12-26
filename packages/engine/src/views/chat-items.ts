@@ -2,7 +2,7 @@
 // too large to keep inline, except a tool call's past 4 KB: it shows its inline summary, and its long output stays in
 // `blobs/` until it is opened (`chat.itemBlob`).
 // What each kind shows is picked from its payload field by field, so a payload with more (or less) never breaks a read.
-import { CARD_BINDING_KINDS, isId, RELEASE_OUTCOMES, type CardBinding, type Id, type ReleaseOutcome, type RpcOutput } from '@relay-v3/contract';
+import { CARD_BINDING_KINDS, isId, RELEASE_OUTCOMES, type CardBinding, type Id, type ReleaseOutcome, type RpcOutput, type SessionId } from '@relay-v3/contract';
 import { toolCallOutput, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
@@ -197,6 +197,67 @@ export function markSwitched(conn: Pick<SqlConnection, 'prepare' | 'changed'>, s
   return ids.length > 0;
 }
 
+/** The sections of the outgoing Lead's recollection, as a handover brief's `conversation` holds them. */
+export const HANDOVER_SECTIONS = ['focus', 'decisions', 'deferredRejected', 'preferences', 'openQuestions'] as const;
+const SOURCE_MODES = ['fork', 'transcript'] as const;
+/** A brief whose payload is longer than this is kept in `blobs/`. */
+const HANDOVER_INLINE_BYTES = 2048;
+
+/** `value` when it is a whole handover brief (JSON with the captured `snapshot` and every recollection section), else null. */
+function handoverText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let brief: unknown;
+  try {
+    brief = JSON.parse(value);
+  } catch {
+    return null;
+  }
+  const isObject = (part: unknown): part is Payload => typeof part === 'object' && part !== null && !Array.isArray(part);
+  if (!isObject(brief) || !isObject(brief.snapshot) || !isObject(brief.conversation)) return null;
+  const said = brief.conversation;
+  return HANDOVER_SECTIONS.every((key) => typeof said[key] === 'string' && said[key] !== '') ? value : null;
+}
+
+/** What a handover item says about its brief without the brief itself. */
+interface HandoverPreview {
+  readonly from: SessionId;
+  readonly capturedAt: number;
+  readonly sourceMode: (typeof SOURCE_MODES)[number];
+}
+
+/** A brief ready for its item: `payload` for `items.payload_json`, and the `item_blobs` reference when it is too long for that. */
+interface StagedHandover {
+  readonly payload: string;
+  readonly blob: { readonly hash: string; readonly sizeBytes: number } | null;
+  /** Call once the item's transaction has committed or failed: until then no sweep removes the blob. */
+  release(): void;
+}
+
+/**
+ * Readies the canonical brief `text` for its `lead_handover` item, before the transaction that writes it: inline when
+ * small, else staged durably in `blobs/` (as `{ text }`) with only its preview inline. Throws, leaving nothing to
+ * release, on a brief that is not whole or a blob that cannot be kept.
+ */
+export function stageHandover(blobs: Pick<BlobStore, 'stage'>, { from, capturedAt, sourceMode }: HandoverPreview, text: string): StagedHandover {
+  if (handoverText(text) === null) throw new Error('The handover brief is not whole');
+  const preview = { from, capturedAt, sourceMode };
+  const content = JSON.stringify({ text });
+  if (Buffer.byteLength(content, 'utf8') <= HANDOVER_INLINE_BYTES) {
+    return { payload: JSON.stringify({ ...preview, text }), blob: null, release: () => undefined };
+  }
+  const { hash, sizeBytes, release } = blobs.stage(content);
+  return { payload: JSON.stringify(preview), blob: { hash, sizeBytes }, release };
+}
+
+/** A handover item from its inline payload; null when that does not say who handed over, when and how. */
+function handover(p: Payload): Fields | null {
+  const sourceMode = SOURCE_MODES.find((mode) => mode === p.sourceMode);
+  const capturedAt = lineCount(p.capturedAt);
+  if (typeof p.from !== 'string' || !isId('session', p.from) || sourceMode === undefined || capturedAt === null) return null;
+  const brief = handoverText(p.text);
+  return { kind: 'lead_handover', from: p.from, capturedAt, sourceMode, ...(brief === null ? {} : { text: brief }) };
+}
+
 const message = (kind: 'assistant_message' | 'reasoning') => (p: Payload): Fields => ({ kind, text: text(p.text) });
 
 /** The mentions a message payload keeps, each only when it names real ids, so a stored payload never breaks the contract. */
@@ -251,7 +312,7 @@ const toolCall = (p: Payload): Fields => ({
  * How each stored kind a chat shows is picked from its payload: v2's own kinds, and the ACP text runs the engine writes
  * (`agent_message_chunk`, `agent_thought_chunk`) shown as the messages and reasoning they are.
  */
-const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
+const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields | null>> = {
   user_message: (p) => ({
     kind: 'user_message', ...messageFields(p), source: p.source === 'system' ? 'system' : 'owner', ...(p.steered === true ? { steered: true } : {}),
   }),
@@ -279,6 +340,7 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
     ...handoffField(p.handoff),
   }) as Fields,
   roadmap_changes: roadmapChanges,
+  lead_handover: handover,
 };
 
 /** The `items.kind` values a chat shows, as an SQL list. */
@@ -302,20 +364,33 @@ function lazyToolCall(summary: string | null, hash: string, readBlob: ReadBlob):
   return { ...call, ...preview, outputBlobHash: hash, outputTruncated: true } as Fields;
 }
 
-/** One stored item as the chat shows it; null for a kind not shown. Reads `blobs/` for any blob-held payload but a summarised long tool call's. */
+/**
+ * One stored item as the chat shows it; null for a kind not shown, or a handover item whose preview is damaged. Reads
+ * `blobs/` for any blob-held payload but a summarised long tool call's, a switch's and a handover's.
+ */
 export function chatItem(row: ItemRow, readBlob: ReadBlob): ChatItem | null {
   const pick = Object.hasOwn(SHOWN_AS, row.kind) ? SHOWN_AS[row.kind] : undefined;
   if (pick === undefined) return null;
   const lazy = row.hash !== null && row.kind === 'tool_call' && (row.blobSize ?? 0) > LAZY_BYTES;
-  // A switch keeps its summary preview inline: the blob beside it is only its full text, read when opened.
-  const inline = row.hash === null || row.kind === 'model_switch';
+  // A switch and a handover keep their preview inline: the blob beside them is only the full text, read when opened.
+  const inline = row.hash === null || row.kind === 'model_switch' || row.kind === 'lead_handover';
   const fields = lazy ? lazyToolCall(row.payload, row.hash as string, readBlob) : pick(payloadOf(inline ? row.payload : readBlob(row.hash as string)));
+  if (fields === null) return null;
+  if (fields.kind === 'lead_handover' && row.hash !== null) Object.assign(fields, { textBlobHash: row.hash });
   return { id: row.id, ordinal: row.ordinal, turnId: row.turnId, at: row.at, streaming: row.streaming === 1, ...fields } as ChatItem;
 }
 
-/** The full text a blob-held item shows when opened: a tool call's output, a switch's carried summary, any other item's text. */
+/**
+ * The full text a blob-held item shows when opened: a tool call's output, a switch's carried summary, any other item's
+ * text. A handover brief that is not whole throws.
+ */
 export function blobText(kind: string, raw: string): string {
   const payload = payloadOf(raw);
+  if (kind === 'lead_handover') {
+    const brief = handoverText(payload.text);
+    if (brief === null) throw new Error('The handover brief is damaged');
+    return brief;
+  }
   if (kind === 'tool_call') return toolOutput(payload).output ?? '';
   return kind === 'model_switch' ? text(payload.carriedSummary) : text(payload.text);
 }
