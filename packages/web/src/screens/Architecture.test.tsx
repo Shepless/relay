@@ -1125,11 +1125,11 @@ test.each([false, true])('the header is Code, the mode switch and one action, an
   const screen = renderPage(phone, '?tab=issues');
   await screen.answer('architecture.get', sampleView());
   const header = document.body.querySelector('[data-slot="page-header"]')!;
-  expect(header.textContent).toBe(`CodeArchitectureSource${phone ? '' : 'Update'}`);
+  expect(header.textContent).toBe(`CodeSourceArchitecture${phone ? '' : 'Update'}`);
   click(segment('Code view', 'Source'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?mode=source&tab=issues');
   await screen.show('source', sourceDiff);
-  expect(modeSwitch()).toEqual(['Architecture', 'Source*']);
+  expect(modeSwitch()).toEqual(['Source*', 'Architecture']);
   expect(btn('Update')).toBeUndefined();
   expect(tabLabels()).toEqual([]);
   expect(body('[aria-label="Branch / Worktree: main"]')).toHaveLength(1);
@@ -1142,7 +1142,7 @@ test('with Architecture off, Code opens on Source and Architecture stays a switc
   const screen = renderPage(false);
   await screen.answer('architecture.get', emptyView({ enabled: false }));
   await screen.show('source', sourceDiff);
-  expect(modeSwitch()).toEqual(['Architecture', 'Source*']);
+  expect(modeSwitch()).toEqual(['Source*', 'Architecture']);
   click(segment('Code view', 'Architecture'));
   expect(window.location.hash).toBe('#/p/p-a/architecture?mode=architecture');
   expect(text()).toContain('Architecture map is off');

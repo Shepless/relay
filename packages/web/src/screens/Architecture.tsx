@@ -528,7 +528,7 @@ function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureDat
   ].filter((notice): notice is ArchitectureNotice => notice !== null);
 }
 
-const MODES = [{ value: 'architecture', label: 'Architecture' }, { value: 'source', label: 'Source' }];
+const MODES = [{ value: 'source', label: 'Source' }, { value: 'architecture', label: 'Architecture' }];
 /** A phone's header has the switch and the action alone. */
 const TITLE = <h1 className="title m-0 shrink-0 max-md:sr-only">Code</h1>;
 
