@@ -10,15 +10,16 @@ import { preflight } from '../routing/router';
 import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { approves } from './dual-review';
-import { writeMove, type UnifiedHold } from './fsm';
+import { commitMoves, writeMove, type Outcome, type Report, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
 import { laneOf, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
+import { LandingWatch, type LandingEnd } from './landing-watch';
 import { keepMail } from './mail';
 import type { NotifyEvent } from '../views/chat-writes';
-import { releaseStateEvent, sliceCompletedEvent, sliceHeldEvent, type SliceOutcome } from './notify-events';
+import { releaseStateEvent, sliceCompletedEvent, sliceEventKey, sliceHeldEvent, type SliceOutcome } from './notify-events';
 import { addRevertSlice } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
 import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
@@ -78,11 +79,10 @@ type Landed = Awaited<ReturnType<PipelineHandlers['release.landMilestone']>>;
 /** A finished landing: what its caller is answered, and the target branch's move when it landed directly. */
 type Landing = { readonly answer: Landed; readonly range: string | null };
 type MergeMode = Landed['mode'];
-/** A landing under way: how it lands, and the Lead chats already due its outcome, so a repeated call mails each once. */
-type RunningLanding = { readonly how: MergeMode; readonly done: Promise<Landing>; readonly mailTo: Set<string> };
+/** A landing under way: how it lands, and the stored attempt its waiting chats are recorded under, once any waits. */
+type RunningLanding = { readonly how: MergeMode; readonly done: Promise<Landing>; attempt: string | null };
 /** A milestone whose combined pull request merged and left no branch to land. */
 const MERGED_MILESTONE_PR = "SELECT pr_number AS prNumber, pr_url AS prUrl FROM milestones WHERE id = ? AND pr_state = 'merged' AND branch_name IS NULL";
-const MILESTONE_NAME = 'SELECT code, title FROM milestones WHERE id = ?';
 const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_settings WHERE id = 1';
 /** A completed slice of a just-landed milestone still on no release: syncing it gives `auto_on_milestone` its milestone release. */
 const LANDED_UNPINNED = "SELECT id FROM slices WHERE milestone_id = ? AND state = 'completed' AND release_id IS NULL LIMIT 1";
@@ -216,6 +216,9 @@ export class PipelineCoordinator {
   private readonly landing = new AbortController();
   /** One landing per milestone at a time: a second call shares it, and `close` awaits them so none leaves a worktree detached. */
   private readonly landings = new Map<string, RunningLanding>();
+  private readonly watches: LandingWatch;
+  /** Chats told at recovery of an interrupted landing, woken once the host's snapshots are in. */
+  private unwoken: readonly string[] = [];
   private prSync: NodeJS.Timeout | null = null;
   /** Pull request syncs in flight, awaited by `close` so none writes to a closed database. */
   private readonly syncs = new Set<Promise<void>>();
@@ -227,8 +230,9 @@ export class PipelineCoordinator {
     const { conn } = options;
     this.conn = conn;
     this.now = options.now ?? Date.now;
+    this.watches = new LandingWatch(conn, this.now, options.blobs);
     // Read at each failure, so a replan runs on the host's workflows as last pushed (they arrive after the engine starts).
-    this.runner = new WorkflowRunner({ conn, adapters: options.steps, now: this.now, get replanStep() { return replanStepOf(options.snapshots()); } });
+    this.runner = new WorkflowRunner({ conn, adapters: options.steps, now: this.now, report: this.report, get replanStep() { return replanStepOf(options.snapshots()); } });
     this.releases = new Releases({
       conn, adapters: options.release, repoDir: () => options.worktrees.project.repoDir, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
       ...(options.blobs ? { blobs: options.blobs } : {}), ...(options.onMail ? { onMail: options.onMail } : {}),
@@ -300,26 +304,47 @@ export class PipelineCoordinator {
     if (!deps) throw new Error('This engine cannot land milestone branches');
     this.refuseClosing();
     if (!this.landings.has(milestoneId)) {
-      await this.syncPullRequests();
-      const merged = this.conn.prepare(MERGED_MILESTONE_PR).get(milestoneId) as { prNumber: number | null; prUrl: string | null } | undefined;
-      if (merged) return { mode: 'pull_request', prUrl: merged.prUrl, prNumber: merged.prNumber, alreadyMerged: true };
-      // Already on GitHub's target: landing it again would open a duplicate pull request or diverge the local target.
-      const waiting = this.waitingPrs.find(({ id }) => id === milestoneId);
-      if (waiting) throw new Error(waiting.reason);
-      this.refuseClosing();
+      const merged = await this.mergedAlready(milestoneId);
+      if (merged) return merged;
     }
-    // Nothing is awaited between this look-up and the set, so one milestone never has two landings.
-    let landing = this.landings.get(milestoneId);
-    if (!landing) {
-      const how = mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: MergeMode }).mode;
-      landing = { how, done: this.landMilestone(deps, milestoneId, how).finally(() => this.landings.delete(milestoneId)), mailTo: new Set() };
-      this.landings.set(milestoneId, landing);
-    }
-    // The running landing's own mode decides, whichever this call asked for; with no chat to mail, only waiting can tell the outcome.
+    // The chat a background landing mails; with none, only waiting can tell the outcome.
     const to = leadSessionId ?? (this.conn.prepare(LEAD_CHAT).get() as { id: string } | undefined)?.id;
-    if (!detached || landing.how !== 'direct' || to === undefined) return (await landing.done).answer;
-    this.reportLanding(milestoneId, landing, to);
+    const watcher = detached ? to : undefined;
+    // Nothing is awaited between this look-up and the set, so one milestone never has two landings.
+    const landing = this.landings.get(milestoneId) ?? this.startLanding(deps, milestoneId, mode, watcher);
+    // The running landing's own mode decides, whichever this call asked for.
+    if (landing.how !== 'direct' || watcher === undefined) return (await landing.done).answer;
+    this.subscribe(milestoneId, landing, watcher);
     return { mode: landing.how, started: true, prUrl: null, prNumber: null };
+  }
+
+  /** The answer for a milestone GitHub has already merged, which is never landed again; null when it still needs landing. */
+  private async mergedAlready(milestoneId: string): Promise<Landed | null> {
+    await this.syncPullRequests();
+    const merged = this.conn.prepare(MERGED_MILESTONE_PR).get(milestoneId) as { prNumber: number | null; prUrl: string | null } | undefined;
+    if (merged) return { mode: 'pull_request', prUrl: merged.prUrl, prNumber: merged.prNumber, alreadyMerged: true };
+    // Already on GitHub's target: landing it again would open a duplicate pull request or diverge the local target.
+    const waiting = this.waitingPrs.find(({ id }) => id === milestoneId);
+    if (waiting) throw new Error(waiting.reason);
+    this.refuseClosing();
+    return null;
+  }
+
+  private startLanding(deps: NonNullable<CoordinatorOptions['milestoneLanding']>, milestoneId: string, mode: MergeMode | undefined, watcher: string | undefined): RunningLanding {
+    const how = mode ?? (this.conn.prepare(MILESTONE_MERGE_MODE).get() as { mode: MergeMode }).mode;
+    // A background landing's watch is stored before git is touched, so a crash from here on is still reported.
+    const attempt = how === 'direct' && watcher !== undefined ? this.watches.open(milestoneId, watcher) : null;
+    const landing: RunningLanding = { how, done: this.landMilestone(deps, milestoneId, how).finally(() => this.landings.delete(milestoneId)), attempt };
+    this.landings.set(milestoneId, landing);
+    if (attempt !== null) this.reportLanding(milestoneId, landing.done, attempt);
+    return landing;
+  }
+
+  /** Has chat `sessionId` mailed how the running landing ends; a repeat changes nothing. */
+  private subscribe(milestoneId: string, landing: RunningLanding, sessionId: string): void {
+    if (landing.attempt !== null) return this.watches.join(landing.attempt, sessionId);
+    landing.attempt = this.watches.open(milestoneId, sessionId);
+    this.reportLanding(milestoneId, landing.done, landing.attempt);
   }
 
   /** close() has already awaited `landings`; a landing started after that would run past shutdown. */
@@ -337,20 +362,18 @@ export class PipelineCoordinator {
     return { answer: { mode: how, prUrl: landed.pullRequest.url, prNumber: landed.pullRequest.number }, range: null };
   }
 
-  /** Mails chat `to` how a background direct landing ended, and wakes it. */
-  private reportLanding(milestoneId: string, { done, mailTo }: RunningLanding, to: string): void {
-    if (mailTo.has(to)) return;
-    mailTo.add(to);
-    const row = this.conn.prepare(MILESTONE_NAME).get(milestoneId) as { code: string | null; title: string } | undefined;
-    const name = row ? `"${row.code ? `${row.code}: ` : ''}${row.title}"` : milestoneId;
-    const mail = (body: string): void => {
-      this.conn.transaction(() => keepMail(this.conn, { runId: null, from: null, to, kind: 'report', body, at: this.now() }, this.options.blobs));
-      this.options.onMail?.(to);
-    };
+  /** Mails the watchers of `attempt` how the background landing ended, and wakes them. */
+  private reportLanding(milestoneId: string, done: Promise<Landing>, attempt: string): void {
+    const finish = (end: LandingEnd): void => this.wake(this.watches.finish(attempt, end));
     void done.then(
-      ({ range }) => mail(`Milestone ${name} landed on the target branch${range ? ` (commits ${range})` : ''}.`),
-      (error: unknown) => mail(`Landing milestone ${name} failed: ${error instanceof Error ? error.message : String(error)}`),
+      ({ range }) => finish({ range }),
+      // One `close` aborted is left stored, for the next engine to report as interrupted.
+      (error: unknown) => { if (!this.closed) finish({ error }); },
     ).catch(fail(`reporting the landing of milestone ${milestoneId}`));
+  }
+
+  private wake(sessionIds: readonly string[]): void {
+    for (const sessionId of sessionIds) this.options.onMail?.(sessionId);
   }
 
   /** Settles the pull requests GitHub has merged or closed and tells the releases; it never calls GitHub with none open, and never throws. */
@@ -376,6 +399,7 @@ export class PipelineCoordinator {
     try {
       await reapActiveProcesses(this.conn);
       reconcileAfterRestart(this.conn, this.now());
+      this.unwoken = this.watches.interrupted();
       await this.options.worktrees.recover();
     } finally { this.recovering = false; }
     this.startWatchdog();
@@ -384,6 +408,8 @@ export class PipelineCoordinator {
   resume(): void {
     const availability = availabilityOf(this.options.snapshots(), this.now());
     if (this.closed || !availability) return;
+    this.wake(this.unwoken);
+    this.unwoken = [];
     if (!this.recovering) this.startWatchdog();
     const workflows = this.options.snapshots().workflows?.workflows ?? [];
     const routable = ({ id, slug }: OnUsage): boolean => {
@@ -500,22 +526,23 @@ export class PipelineCoordinator {
   private async stop(sliceId: string, actor: StopActor = 'owner'): Promise<void> {
     this.building(sliceId);
     const reason = STOP_REASON[actor];
-    await this.halt(sliceId, () => {
+    // Lead is not told of its own stop.
+    const heard: readonly Outcome[] = actor === 'lead' ? [] : ['held'];
+    await this.halt(sliceId, () => commitMoves(this.conn, this.report, heard, (write) => {
       const rt = this.building(sliceId);
       const at = this.now();
       // Its merge place goes too, so the slices behind it in the merge queue land.
       this.runtime.saveCounters(sliceId, { ...rt, nextRetryAt: null, mergeQueueSeq: null }, at);
       if (Number(this.conn.prepare(STOP_RUN).run(at, rt.runId).changes) > 0) this.conn.changed('runs', rt.runId);
-      writeMove(this.conn, { sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason } });
-    }, reason);
-    if (actor !== 'lead') this.notifyLead(sliceId, 'held');
+      write({ sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason } });
+    }), reason);
     this.options.mergeQueue.resume();
     this.pump();
   }
 
   /** Aborts the slice's dispatch, ends its run and puts it back to planned, freeing its queue and merge places and its worktree. */
   private async putBack(sliceId: string, reason: string): Promise<void> {
-    const runId = await this.halt(sliceId, () => {
+    const runId = await this.halt(sliceId, () => this.conn.transaction(() => {
       const at = this.now();
       const run = this.runtime.load(sliceId)?.runId ?? null;
       writeMove(this.conn, { sliceId, event: 'put_back', to: 'planned', step: null, hold: null, runId: run, at, data: { reason } });
@@ -524,7 +551,7 @@ export class PipelineCoordinator {
       this.conn.prepare(FORGET_RUNTIME).run(sliceId);
       this.conn.changed('runs', run);
       return run;
-    });
+    }));
     if (runId !== null) await this.options.worktrees.removeForRun(runId);
     this.options.mergeQueue.resume();
     this.pump();
@@ -539,7 +566,7 @@ export class PipelineCoordinator {
       for (const { id } of this.conn.prepare(RUNNING_OF_SLICE).all(sliceId) as { id: string }[]) this.runner.interrupt(id, interruptReason);
       for (let work = this.driving.get(sliceId); work; work = this.driving.get(sliceId)) await work;
       await this.options.settled(sliceId);
-      return this.conn.transaction(settle);
+      return settle();
     } finally {
       this.halting.delete(sliceId);
     }
@@ -683,7 +710,6 @@ export class PipelineCoordinator {
   /** The owner accepts the held step as it is: the slice moves past it, completing when it was the last. */
   private accept(sliceId: string): void {
     const outcome = this.runner.accept(sliceId);
-    if (outcome === 'completed') this.notifyLead(sliceId, 'completed');
     if (outcome !== 'held') this.drive(sliceId);
   }
 
@@ -714,8 +740,7 @@ export class PipelineCoordinator {
       const hold = startHold(workflow, slug, availability);
       held ||= hold !== null;
       if (hold) {
-        this.conn.transaction(() => writeMove(this.conn, { sliceId: id, event: 'hold', at: this.now(), hold }));
-        this.notifyLead(id, 'held');
+        commitMoves(this.conn, this.report, ['held'], (write) => write({ sliceId: id, event: 'hold', at: this.now(), hold }));
       } else if (workflow) {
         this.runner.start(id, workflow);
         this.drive(id);
@@ -726,7 +751,7 @@ export class PipelineCoordinator {
   }
 
   private drive(sliceId: string): void {
-    if (!this.halting.has(sliceId)) this.run(sliceId, () => this.advance(sliceId));
+    if (!this.halting.has(sliceId)) this.run(sliceId, () => this.advanceSteps(sliceId));
   }
 
   /** The owner's (or Lead's) answer to a release: its gate, a retry, an abort, the choice of its companion images or a fresh probe of them. */
@@ -772,16 +797,6 @@ export class PipelineCoordinator {
     this.driving.set(key, running);
   }
 
-  /** Drives the slice, then tells Lead of a hold or a completion this drive made (never of one it found already there). */
-  private async advance(sliceId: string): Promise<void> {
-    const before = this.runtime.load(sliceId);
-    await this.advanceSteps(sliceId);
-    const after = this.runtime.load(sliceId);
-    if (!before || !after) return;
-    if (before.hold === null && after.hold !== null) this.notifyLead(sliceId, 'held');
-    else if (before.state !== 'completed' && after.state === 'completed') this.notifyLead(sliceId, 'completed');
-  }
-
   /** Advances the slice one dispatch at a time until it waits, is held or is done. */
   private async advanceSteps(sliceId: string): Promise<void> {
     let runId: string | undefined;
@@ -811,7 +826,7 @@ export class PipelineCoordinator {
     const rt = this.runtime.load(sliceId);
     if (!rt || rt.state !== 'active' || rt.hold !== null) return false;
     const hold = routeHold(this.conn, rt, availability, replanStepOf(this.options.snapshots()));
-    if (hold) this.conn.transaction(() => writeMove(this.conn, { sliceId, event: 'hold', runId: rt.runId, at: this.now(), hold }));
+    if (hold) commitMoves(this.conn, this.report, ['held'], (write) => write({ sliceId, event: 'hold', runId: rt.runId, at: this.now(), hold }));
     return hold !== null;
   }
 
@@ -824,20 +839,25 @@ export class PipelineCoordinator {
     this.options.onMerged?.();
   }
 
-  /** Tells the owner of `sliceId`'s outcome (`onNotify`), and mails the Lead session that queued it a concise report, waking it via `onMail`. */
-  private notifyLead(sliceId: string, outcome: 'completed' | 'held'): void {
+  /**
+   * Inside the transaction that holds or completes `sliceId`: mails the Lead session that queued it a concise report.
+   * What it answers, run once that committed, tells the owner (`onNotify`) and wakes that session (`onMail`).
+   */
+  private readonly report: Report = (sliceId, outcome) => {
     const row = this.conn.prepare(SLICE_OUTCOME).get(sliceId) as OutcomeRow | undefined;
-    if (!row) return;
+    if (!row) return () => {};
     const slice: SliceOutcome = { sliceId, title: row.title, code: row.code, message: row.message, holdSince: row.holdSince, runId: row.runId };
     const event = outcome === 'completed' ? sliceCompletedEvent(slice) : sliceHeldEvent(slice);
-    if (event) this.options.onNotify?.(event);
     const to = row.leadSessionId;
-    if (!to) return;
     const at = this.now();
-    const body = outcomeNote(row, outcome, at);
-    this.conn.transaction(() => keepMail(this.conn, { runId: row.runId, from: null, to, kind: 'report', body, at }, this.options.blobs));
-    this.options.onMail?.(to);
-  }
+    const mailed = to === null ? null : keepMail(this.conn, {
+      runId: row.runId, from: null, to, kind: 'report', body: outcomeNote(row, outcome, at), at, eventKey: sliceEventKey(slice, outcome),
+    }, this.options.blobs);
+    return () => {
+      if (event) this.options.onNotify?.(event);
+      if (to !== null && mailed !== null) this.options.onMail?.(to);
+    };
+  };
 
   /** Pull requests a sync found merged put their slices (or a milestone's) on the target branch: the releases they complete are prepared. */
   pullRequestsMerged({ sliceIds, milestoneIds }: MergedPullRequests): void {

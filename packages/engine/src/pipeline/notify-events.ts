@@ -20,19 +20,24 @@ const QUESTION_HOLDS: ReadonlySet<string | null> = new Set(['waiting_owner', 'ne
 
 // Slice events carry no session: they open /work, so an open Lead chat (the server's watched-session suppression) must not swallow them.
 
+/** Names one hold or completion of a slice, so it is told and mailed once. */
+export function sliceEventKey(row: SliceOutcome, outcome: 'completed' | 'held'): string {
+  return outcome === 'completed' ? `slice-completed:${row.sliceId}:${row.runId ?? ''}` : `slice-held:${row.sliceId}:${row.code}:${row.holdSince ?? 0}`;
+}
+
 /** The event for a slice that was just held; null for the owner's own stop, which is no news to them. */
 export function sliceHeldEvent(row: SliceOutcome): NotifyEvent | null {
   if (row.code === 'stopped') return null;
   const event = row.code === 'quota' ? 'usageLimit' : QUESTION_HOLDS.has(row.code) ? 'questions' : 'failures';
   return {
-    event, eventId: `slice-held:${row.sliceId}:${row.code}:${row.holdSince ?? 0}`, sessionId: null,
+    event, eventId: sliceEventKey(row, 'held'), sessionId: null,
     title: row.title, body: (row.message ?? row.code ?? 'held').slice(0, BODY_CHARS), route: 'work', sliceId: row.sliceId as SliceId,
   };
 }
 
 export function sliceCompletedEvent(row: SliceOutcome): NotifyEvent {
   return {
-    event: 'sliceCompleted', eventId: `slice-completed:${row.sliceId}:${row.runId ?? ''}`, sessionId: null,
+    event: 'sliceCompleted', eventId: sliceEventKey(row, 'completed'), sessionId: null,
     title: row.title, body: 'Slice completed', route: 'work', sliceId: row.sliceId as SliceId,
   };
 }

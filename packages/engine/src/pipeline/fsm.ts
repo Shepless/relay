@@ -98,3 +98,27 @@ export function writeMove(conn: SqlConnection, move: Move): LifecycleState {
   );
   return to;
 }
+
+/** A move's news: the slice is now held, or done. */
+export type Outcome = 'completed' | 'held';
+
+/** Writes down a slice's outcome inside the transaction that makes it; answers what to do once that committed. */
+export type Report = (sliceId: string, outcome: Outcome) => () => void;
+
+/**
+ * `conn.transaction()` for moves whose news is told: each hold or completion in `heard` that `work` writes is reported
+ * inside the same transaction, so the move and its report commit or roll back together.
+ */
+export function commitMoves<T>(
+  conn: SqlConnection, report: Report, heard: readonly Outcome[], work: (write: (move: Move) => LifecycleState) => T,
+): T {
+  const after: (() => void)[] = [];
+  const result = conn.transaction(() => work((move) => {
+    const to = writeMove(conn, move);
+    const outcome = move.hold ? 'held' : move.to === 'completed' ? 'completed' : null;
+    if (outcome && heard.includes(outcome)) after.push(report(move.sliceId, outcome));
+    return to;
+  }));
+  for (const run of after) run();
+  return result;
+}
