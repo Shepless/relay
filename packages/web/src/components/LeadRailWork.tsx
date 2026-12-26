@@ -47,7 +47,7 @@ export interface RailWork {
   readonly architecture: RailArchitecture | null;
   /** The open A/B tests. */
   readonly abTests: readonly RailAbTest[];
-  /** The sessions the playbooks' steps, the review's pass and the A/B tests' current trials run in: the rail shows each once, as its card, not again as an agent. */
+  /** The sessions the playbooks' steps, the review's pass and the A/B tests' trials run in, ended ones too: the rail shows each once, as its card, not again as an agent. */
   readonly shownSessions: ReadonlySet<SessionId>;
 }
 
@@ -72,7 +72,7 @@ function railWorkOf(value: ViewValue<'workRail'>): RailWork {
   const shownSessions = new Set(value.playbooks.flatMap((run) => run.steps.flatMap((step) => (step.sessionId === null ? [] : [step.sessionId]))));
   if (architecture?.sessionId) shownSessions.add(architecture.sessionId);
   const abTests = value.abTests ?? [];
-  for (const { currentSessionId } of abTests) if (currentSessionId !== null) shownSessions.add(currentSessionId);
+  for (const { sessionIds } of abTests) for (const id of sessionIds) shownSessions.add(id);
   return { owner, queued, running, gates: value.gates, playbooks, architecture, abTests, shownSessions };
 }
 
@@ -277,10 +277,16 @@ function AbTestRow({ test, now, onOpenAgent, projectId }: AbTestRowProps) {
   const onStop = () => socket.call('pipeline.stop', { target: 'run', runId: test.runId }, projectId);
   const title = `A/B test · ${plainTitle(test.workflowTitle)} ${test.stepName}`;
   const { currentSessionId: sessionId, currentTrialTitle, challenger, startedAt, completedTrials, totalTrials } = test;
+  const inspect = sessionId === null ? undefined : () => onOpenAgent({
+    sessionId, agent: 'A/B test', title: currentTrialTitle === null ? title : `${title} · ${plainTitle(currentTrialTitle)}`,
+    kind: 'worker', state: 'running', startedAt: test.currentTrialStartedAt ?? startedAt, endedAt: null,
+  });
+  // A review replay passes by giving a verdict, whatever that verdict says of the work.
+  const [passed, failed] = test.stepName === 'review' ? ['with verdict', 'without'] : ['passed', 'failed'];
   const trial = `Trial ${Math.min(completedTrials + 1, totalTrials)} of ${totalTrials}`;
   return (
     <ItemCard kind="abtest" singleLine title={title} cue={formatElapsed(now - startedAt)} indicator={<Icon name="flask-conical" size={14} />}
-      onClick={sessionId === null ? undefined : () => onOpenAgent({ sessionId, agent: 'A/B test', title, kind: 'worker', state: 'running', startedAt, endedAt: null })}
+      onClick={inspect}
       actions={<div className="flex flex-wrap items-center gap-1">
         <Button size="sm" variant="ghost" icon="square" loading={action.pending} onClick={() => action.run(onStop)}>Stop</Button>
         <CardError error={action.error} />
@@ -290,7 +296,7 @@ function AbTestRow({ test, now, onOpenAgent, projectId }: AbTestRowProps) {
         {currentTrialTitle !== null && <p className="truncate" title={plainTitle(currentTrialTitle)}>{plainTitle(currentTrialTitle)}</p>}
         <p className="flex flex-wrap justify-between gap-x-2 tabular-nums">
           <span>{trial}</span>
-          <span>{test.passedTrials} passed · {test.failedTrials} failed</span>
+          <span>{test.passedTrials} {passed} · {test.failedTrials} {failed}</span>
         </p>
       </div>
       <Progress value={totalTrials === 0 ? 0 : (completedTrials / totalTrials) * 100} aria-label="A/B test progress" />

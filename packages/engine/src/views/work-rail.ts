@@ -5,7 +5,8 @@
 // when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A dispatch of an
 // active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
 // The releases at their gate are a statement of their own, read again when a release or a shown one's milestone changes.
-// So are the open A/B tests (their cards, off `runs`), read again only when one of their runs changes.
+// So are the open A/B tests (their cards, off `runs`, and their trials' sessions), read again only when one of their runs
+// changes or one of their trials opens a session.
 import { enabledSteps, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
@@ -153,14 +154,19 @@ const GATES = `SELECT g.id AS releaseId, g.milestone_id AS milestoneId, nullif(m
 
 /** An A/B test is a delivery run of no slice and no release; its whole card is kept on the run. */
 const AB_TEST = "r.slice_id IS NULL AND r.release_id IS NULL AND r.workflow_kind = 'delivery'";
-/** The open A/B runs, newest first, through `runs_open`. */
-const AB_TESTS = `SELECT r.created_at AS startedAt, json_extract(r.pipeline_json, '$.card') AS card FROM runs AS r INDEXED BY runs_open
+/** The open A/B runs, newest first, through `runs_open`, each with every session its dispatches opened (by run, then by dispatch). */
+const AB_TESTS = `SELECT r.created_at AS startedAt, json_extract(r.pipeline_json, '$.card') AS card,
+    (SELECT json_group_array(s.id) FROM step_dispatches AS d CROSS JOIN sessions AS s ON s.dispatch_id = d.id WHERE d.run_id = r.id) AS sessionIds
+  FROM runs AS r INDEXED BY runs_open
   WHERE r.ended_at IS NULL AND ${AB_TEST} AND json_extract(r.pipeline_json, '$.card') IS NOT NULL ORDER BY r.created_at DESC`;
 /** Whether any changed run is an A/B run: one primary-key lookup per changed id. */
 const PROBE_AB_TESTS = `SELECT 1 FROM runs AS r WHERE r.id IN (SELECT value FROM json_each(?)) AND ${AB_TEST} LIMIT 1`;
+/** The runs whose dispatches opened the changed sessions, by primary-key lookups. */
+const SESSION_RUNS = `SELECT DISTINCT d.run_id AS runId FROM sessions AS s CROSS JOIN step_dispatches AS d ON d.id = s.dispatch_id
+  WHERE s.id IN (SELECT value FROM json_each(?))`;
 
 /** What the rail shows of an A/B test's stored card: its progress and the trial now running. */
-function abTestOf({ startedAt, card }: { readonly startedAt: number; readonly card: string }): RailAbTest {
+function abTestOf({ startedAt, card, sessionIds }: { readonly startedAt: number; readonly card: string; readonly sessionIds: string }): RailAbTest {
   const { runId, workflowSlug, workflowTitle, stepName, challenger, trials } = JSON.parse(card) as AbTestCard;
   const current = trials.find((trial) => trial.status === 'running');
   const ended = trials.filter((trial) => trial.status !== 'pending' && trial.status !== 'running');
@@ -168,7 +174,8 @@ function abTestOf({ startedAt, card }: { readonly startedAt: number; readonly ca
   return {
     runId, workflowSlug, workflowTitle, stepName, challenger,
     completedTrials: ended.length, totalTrials: trials.length, passedTrials: passed, failedTrials: ended.length - passed,
-    currentTrialTitle: current?.title ?? null, currentSessionId: current?.challenger?.sessionId ?? null, startedAt,
+    currentTrialTitle: current?.title ?? null, currentTrialStartedAt: current?.startedAt ?? null, currentSessionId: current?.challenger?.sessionId ?? null,
+    sessionIds: JSON.parse(sessionIds) as RailAbTest['sessionIds'], startedAt,
   };
 }
 
@@ -330,7 +337,7 @@ export function workRailSource(conn: Pick<SqlConnection, 'prepare'>, architectur
 }
 
 class WorkRailSource implements ViewSource<WorkRail> {
-  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'releases', 'architecture_checking']);
+  readonly tables: ReadonlySet<string> = new Set(['slices', 'milestones', 'runs', 'items', 'step_dispatches', 'sessions', 'releases', 'architecture_checking']);
   /** The slices and milestones the value shows: a change to one of them always re-reads it. */
   private readonly shownSlices = new Set<string>();
   private readonly shownMilestones = new Set<string>();
@@ -343,6 +350,8 @@ class WorkRailSource implements ViewSource<WorkRail> {
   private readonly liveRuns = new Set<string>();
   /** The open A/B runs shown: a change to one of them always re-reads them. */
   private readonly shownAbTests = new Set<string>();
+  /** The sessions those runs already list: their own later changes re-read nothing. */
+  private readonly shownAbSessions = new Set<string>();
   /** The milestones the gates name: a change to one of them re-reads the gates. */
   private readonly gateMilestones = new Set<string>();
 
@@ -385,11 +394,20 @@ class WorkRailSource implements ViewSource<WorkRail> {
     return (Object.keys(next) as (keyof typeof next)[]).every((key) => next[key] === current[key]) ? current : { ...current, ...next };
   }
 
-  /** Whether `changes` touch a shown A/B run, or an A/B run not yet shown. */
+  /** Whether `changes` touch a shown A/B run, an A/B run not yet shown, or a session newly opened by a shown one. */
   private abTestsTouched(changes: Changes): boolean {
     const runs = [...(changes.get('runs') ?? [])].map(String);
     return runs.some((id) => this.shownAbTests.has(id))
-      || (runs.length > 0 && this.conn.prepare(PROBE_AB_TESTS).get(JSON.stringify(runs)) !== undefined);
+      || (runs.length > 0 && this.conn.prepare(PROBE_AB_TESTS).get(JSON.stringify(runs)) !== undefined)
+      || this.abSessionOpened(changes);
+  }
+
+  /** A trial's session is stored before its run's card names it; no statement when no A/B test is shown. */
+  private abSessionOpened(changes: Changes): boolean {
+    if (this.shownAbTests.size === 0) return false;
+    const sessions = [...(changes.get('sessions') ?? [])].map(String).filter((id) => !this.shownAbSessions.has(id));
+    return sessions.length > 0
+      && (this.conn.prepare(SESSION_RUNS).all(JSON.stringify(sessions)) as unknown as { runId: string }[]).some(({ runId }) => this.shownAbTests.has(runId));
   }
 
   /** Whether `changes` touch a shown slice or milestone, a dispatch of a live slice's run, or a slice that could now be on the rail. */
@@ -453,7 +471,11 @@ class WorkRailSource implements ViewSource<WorkRail> {
   private readAbTests(old: readonly RailAbTest[]): readonly RailAbTest[] {
     const next = (this.conn.prepare(AB_TESTS).all() as unknown as Parameters<typeof abTestOf>[0][]).map(abTestOf);
     this.shownAbTests.clear();
-    for (const { runId } of next) this.shownAbTests.add(runId);
+    this.shownAbSessions.clear();
+    for (const { runId, sessionIds } of next) {
+      this.shownAbTests.add(runId);
+      for (const id of sessionIds) this.shownAbSessions.add(id);
+    }
     return JSON.stringify(old) === JSON.stringify(next) ? old : next;
   }
 

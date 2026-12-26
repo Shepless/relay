@@ -648,7 +648,7 @@ test('the Architecture review under way rides the rail from memory, and leaves i
   expect(source.update(running, changes).architecture).toBeNull();
 });
 
-test('open A/B tests ride the rail with their trial progress, and only a change to their run re-reads them', () => {
+test('open A/B tests ride the rail with their trial progress, every session their trials opened, and only a change to their run or a new session re-reads them', () => {
   const { engine, addRun } = playbookEngine();
   addRun(1);
   const { conn } = engine;
@@ -661,16 +661,30 @@ test('open A/B tests ride the rail with their trial progress, and only a change 
 
   conn.db.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES (?, 'ab', ?, 'active', 'delivery', 7, 7)`)
     .run(RUN(2), card(trial('One', 'completed', { passed: true }), trial('Two', 'failed', { passed: false }),
-      trial('Three', 'running', { passed: false, sessionId: STEP_SESSION }), trial('Four', 'pending', null)));
+      { ...trial('Three', 'running', { passed: false, sessionId: STEP_SESSION }), startedAt: 8 }, trial('Four', 'pending', null)));
   const changes = new Map([['runs', new Set([RUN(2)])]]);
   const running = source.update(before, changes);
   expect(running.abTests).toEqual([{
     runId: RUN(2), workflowSlug: 'feature', workflowTitle: 'Feature', stepName: 'build', challenger, completedTrials: 2, totalTrials: 4, passedTrials: 1, failedTrials: 1,
-    currentTrialTitle: 'Three', currentSessionId: STEP_SESSION, startedAt: 7,
+    currentTrialTitle: 'Three', currentTrialStartedAt: 8, currentSessionId: STEP_SESSION, sessionIds: [], startedAt: 7,
   }]);
   expect(running.playbooks).toBe(before.playbooks);
   expect(source.update(running, changes)).toBe(running);
 
+  // A trial's session is stored before the run's card names it, and stays listed once its dispatch ends.
+  const [ended, starting, other] = [1, 2, 3].map((n) => `00000000-0000-4000-8009-${String(n).padStart(12, '0')}`) as [string, string, string];
+  const openSession = (id: string, dispatchId: string | null) => {
+    conn.db.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) VALUES (?, 'challenger', 'codex', ?, 'running', 8, 8)`).run(id, dispatchId);
+    return new Map([['sessions', new Set([id])]]);
+  };
+  conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at, ended_at) VALUES
+    ('ab1', '${RUN(2)}', 'build', 'agent', 1, 'ended', 'failed', 8, 9, 9), ('ab2', '${RUN(2)}', 'build', 'agent', 2, 'running', NULL, 9, 9, NULL)`);
+  const first = source.update(running, openSession(ended, 'ab1'));
+  expect(first.abTests?.[0]?.sessionIds).toEqual([ended]);
+  const second = source.update(first, openSession(starting, 'ab2'));
+  expect(second.abTests?.[0]?.sessionIds).toEqual([ended, starting]);
+  expect(source.update(second, openSession(other, null))).toBe(second);
+
   conn.db.exec(`UPDATE runs SET state = 'completed', ended_at = 9 WHERE id = '${RUN(2)}'`);
-  expect(source.update(running, changes).abTests).toEqual([]);
+  expect(source.update(second, changes).abTests).toEqual([]);
 });

@@ -130,12 +130,16 @@ const workRailArchitecture = object({
   runId: name, depth: oneOf(['fast', 'deep']), label: string(), progressPct: count, startedAt: timestamp, sessionId: nullable(sessionId),
   runner: optional(name), model: optional(string()), effort: optional(nullable(string())),
 });
-/** An open A/B test: the challenger's replay progress and the trial now running, with the session that trial runs in. */
+/**
+ * An open A/B test: the challenger's replay progress and the trial now running, with the session that trial runs in.
+ * `sessionIds` lists every session its trials have opened, ended and interrupted ones too: the `chats` view lists them all until the run closes.
+ */
 const workRailAbTest = object({
   runId, workflowSlug: name, workflowTitle: name, stepName: oneOf(ABTEST_STEPS), challenger: stepSlotConfig,
   /** Trials no longer pending or running, split into those the challenger passed and the rest. */
   completedTrials: count, totalTrials: count, passedTrials: count, failedTrials: count,
-  currentTrialTitle: nullable(name), currentSessionId: nullable(sessionId), startedAt: timestamp,
+  currentTrialTitle: nullable(name), currentTrialStartedAt: nullable(timestamp), currentSessionId: nullable(sessionId),
+  sessionIds: array(sessionId), startedAt: timestamp,
 });
 /**
  * The work Lead Chat's rail shows, bounded whatever the roadmap's size: every running slice and every held one not yet

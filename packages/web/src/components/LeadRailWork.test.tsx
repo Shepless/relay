@@ -166,19 +166,32 @@ test('a Fast review shows no percentage', () => {
 });
 
 const AB_RUN = '33333333-4444-4555-8666-777777777777';
-test('an A/B test is one card with its progress, opening its trial and stopping its run, with no second agent row', () => {
-  const abTest = {
-    runId: AB_RUN, workflowSlug: 'feature', workflowTitle: 'Feature', stepName: 'build', challenger: { runner: 'codex', model: 'gpt-5' },
-    completedTrials: 1, totalTrials: 3, passedTrials: 1, failedTrials: 0, currentTrialTitle: 'Parser slice', currentSessionId: AGENT.sessionId, startedAt: 0,
-  };
-  const { agents, sent } = renderRail({ work: { ...WORK, active: [], gates: [], abTests: [abTest] }, needs: [], agents: [AGENT] });
+const ENDED_TRIAL: RunningAgent = { ...AGENT, sessionId: '33333333-3333-4444-8555-666666666666' as SessionId, title: 'Ended trial', state: 'done', endedAt: 1 };
+const AB_TEST = {
+  runId: AB_RUN, workflowSlug: 'feature', workflowTitle: 'Feature', stepName: 'build', challenger: { runner: 'codex', model: 'gpt-5' },
+  completedTrials: 1, totalTrials: 3, passedTrials: 1, failedTrials: 0, currentTrialTitle: 'Parser slice', currentTrialStartedAt: 5,
+  currentSessionId: AGENT.sessionId, sessionIds: [ENDED_TRIAL.sessionId, AGENT.sessionId], startedAt: 0,
+};
+// The chats view lists every session of the open run: the ended trial's, and the running one's before its card names it.
+const renderAbTest = (over: object = {}) =>
+  renderRail({ work: { ...WORK, active: [], gates: [], abTests: [{ ...AB_TEST, ...over }] }, needs: [], agents: [AGENT, ENDED_TRIAL] });
+
+test('an A/B test is one card with its progress, opening its trial and stopping its run, with no row for its ended trial', () => {
+  const { agents, sent } = renderAbTest();
   expect(rows('Active')).toHaveLength(1);
   expect(texts('Active')[0]).toContain('A/B test · Feature build');
   expect(texts('Active')[0]).toContain('Trial 2 of 31 passed · 0 failed');
+  expect(section('Active')?.textContent).not.toMatch(/Ended trial|Fix the parser/);
   act(() => rows('Active')[0]!.click());
-  expect(agents).toEqual(['A/B test · Feature build']);
+  expect(agents).toEqual(['A/B test · Feature build · Parser slice']);
   act(() => link('Stop').click());
   expect(sent.filter(frame => frame.type === 'rpc.call')).toEqual([
     expect.objectContaining({ projectId: 'p1', call: { name: 'pipeline.stop', input: { target: 'run', runId: AB_RUN } } }),
   ]);
+});
+
+test('a starting A/B trial has no row of its own, and a review counts verdicts', () => {
+  renderAbTest({ stepName: 'review', currentSessionId: null });
+  expect(section('Active')?.textContent).toContain('1 with verdict · 0 without');
+  expect(section('Active')?.textContent).not.toMatch(/Ended trial|Fix the parser/);
 });
