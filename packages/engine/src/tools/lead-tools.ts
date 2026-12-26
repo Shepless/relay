@@ -731,7 +731,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       reminderTools(places.reminders),
       releaseTools(procedures),
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.handovers ? { handovers: places.handovers } : {}), ...(places.leases ? { leases: places.leases } : {}), now }),
-      opsTools({ conn, repoDir, worktrees, host, procedures, now }),
+      opsTools({ conn, blobs, repoDir, worktrees, host, procedures, now }),
       { worker_read: workerReadTool({ conn, blobs, pipeline: procedures }), task_done: taskDoneTool(conn, now) },
       hostTools({ conn, bridge, projectId, repoDir, recordsDir: places.recordsDir, snapshots, pipeline: procedures, triggers: procedures, now }),
       approvalTools(approvals),

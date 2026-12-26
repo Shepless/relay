@@ -2,17 +2,19 @@
 // and per-test-file histories, and the project's one active alert is raised or cleared for the Inbox to read.
 // `efficiency.report` reads the same histories. All of it is kept in `standing_consents`. No model call, no polling.
 import type { RpcOutput } from '@relay-v3/contract';
-import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
-import { addRun, checkHealthOf, failingTestFiles, HEALTH_WEEK_MS, type FlakeHistory, type SuiteHistory } from './advisor';
+import { addRun, checkHealthOf, failingTestFiles, HEALTH_WEEK_MS, type FlakeHistory, type Kept, type OpenName, type SuiteHistory } from './advisor';
 
 type CheckHealth = RpcOutput<'efficiency.report'>['checkHealth'];
-type Outputs = Pick<BlobStore, 'read'>;
+type Outputs = Pick<BlobStore, 'read' | 'put'>;
 
 const SNOOZE_MS = 7 * 86_400_000;
 
-// Leave room for the key and label within 4 KiB.
+/** Most bytes the alert is kept whole in, leaving room for its key and label within 4 KiB. */
 const INLINE_BYTES = 3_800;
+/** A longer folder and command, or file path, goes to a blob; under it, a full history stays within 4 KiB. */
+const INLINE_NAME_BYTES = 512;
 /** Oversized alerts point to the same histories read by readCheckHealth. */
 const ALERT_KEY = 'health:checks';
 /** When the owner last put the alert off, epoch ms. */
@@ -29,104 +31,119 @@ const MAX_FLAKES = 500;
 const MAX_FLAKE_SLICES = 50;
 
 const READ = 'SELECT value FROM standing_consents WHERE key = ?';
-const READ_RANGE = 'SELECT key, value FROM standing_consents WHERE key >= ? AND key < ?';
-const WRITE = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?)
-  ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+const READ_RANGE = 'SELECT key, value, blob_hash AS blob FROM standing_consents WHERE key >= ? AND key < ?';
+const WRITE = `INSERT INTO standing_consents (key, label, value, created_at, blob_hash) VALUES (?, ?, ?, ?, ?)
+  ON CONFLICT (key) DO UPDATE SET value = excluded.value, blob_hash = excluded.blob_hash`;
 const CLEAR = 'DELETE FROM standing_consents WHERE key = ?';
 
 const read = (conn: SqlConnection, key: string): string | undefined => (conn.prepare(READ).get(key) as { value: string } | undefined)?.value;
 const keyOf = (prefix: string, ...parts: readonly (string | number | null)[]): string =>
   `${prefix}${createHash('sha256').update(JSON.stringify(parts)).digest('hex')}`;
 
-/** Every row under `prefix`, which ends in `:` (`;` is the character after it). */
-function readRows<T>(conn: SqlConnection, prefix: string, separated?: Set<string>): Map<string, T> {
-  const rows = conn.prepare(READ_RANGE).all(prefix, `${prefix.slice(0, -1)};`) as { key: string; value: string }[];
-  const records = new Map(rows.map(({ key, value }) => [key, value]));
-  const values = new Map<string, T>();
-  for (const [key, value] of records) {
-    if (key.includes(':part:')) continue;
-    const record = JSON.parse(value) as T & { identityParts?: number };
-    if (!record.identityParts) {
-      values.set(key, record);
-      continue;
-    }
-    separated?.add(key);
-    const { identityParts, ...history } = record;
-    const identity = Array.from({ length: identityParts }, (_, i) => {
-      const part = records.get(partKey(key, i));
-      if (part === undefined) throw new Error('Missing check history identity');
-      return part;
-    }).join('');
-    values.set(key, { ...history, ...JSON.parse(identity) } as T);
-  }
-  return values;
-}
-
-const partKey = (key: string, i: number) => `${key}:part:${i}`;
 type History = SuiteHistory | FlakeHistory;
 
-/** A check run can be deleted with its slice. Keep oversized identities under the stable history
- * key so the anchor survives deletion and later samples need only update the small history. */
-function encodeHistory(value: History) {
-  const inline = JSON.stringify(value);
-  if (Buffer.byteLength(inline) <= INLINE_BYTES) return { payload: inline, parts: [] };
-  const { file, cwd, command, ...history } = value as Partial<FlakeHistory & SuiteHistory>;
-  // A Unicode code point occupies at most four UTF-8 bytes.
-  const parts = JSON.stringify({ file, cwd, command }).match(/.{1,950}/gsu)!;
-  const payload = JSON.stringify({ ...history, identityParts: parts.length });
-  if (Buffer.byteLength(payload) > INLINE_BYTES) throw new Error('Check history exceeds its byte budget');
-  return { payload, parts };
+/** Every history under `prefix`, which ends in `:` (`;` is the character after it), its long name left in its blob. */
+function readRows<T extends History>(conn: SqlConnection, prefix: string): Map<string, T> {
+  const rows = conn.prepare(READ_RANGE).all(prefix, `${prefix.slice(0, -1)};`) as { key: string; value: string; blob: string | null }[];
+  return new Map(rows.map(({ key, value, blob }) => {
+    const history = JSON.parse(value) as T;
+    return [key, blob === null ? history : { ...history, identity: { blob } }];
+  }));
 }
 
-function saveRows<T extends History>(conn: SqlConnection, label: string, before: ReadonlyMap<string, T>, after: ReadonlyMap<string, T>, now: number, separated: ReadonlySet<string>): void {
+/** Moves each long name still held whole into a blob, which the row's `blob_hash` then keeps from the sweep. */
+function withKeptNames<T extends History>(blobs: Outputs, histories: ReadonlyMap<string, T>): Map<string, T> {
+  return new Map([...histories].map(([key, history]) => {
+    const name = JSON.stringify(history.identity);
+    if ('blob' in history.identity || Buffer.byteLength(name) <= INLINE_NAME_BYTES) return [key, history];
+    return [key, { ...history, identity: { blob: blobs.put(name).hash } }];
+  }));
+}
+
+const blobOf = ({ identity }: History): string | null => ('blob' in identity ? identity.blob : null);
+
+const nameIn = (blobs: Pick<BlobStore, 'read'> | undefined): OpenName => <T extends object>(identity: Kept<T>): T | null => {
+  if (!('blob' in identity)) return identity;
+  if (!blobs) throw new Error('this engine keeps no blobs');
+  const name = keptOutput(blobs, identity.blob);
+  return name === null ? null : JSON.parse(name) as T;
+};
+
+/** One kind's histories as they are kept and as the new runs leave them. */
+interface Folded<T extends History> {
+  readonly label: string;
+  readonly before: ReadonlyMap<string, T>;
+  readonly after: ReadonlyMap<string, T>;
+}
+
+function saveRows(conn: SqlConnection, { label, before, after }: Folded<History>, now: number): void {
   const write = conn.prepare(WRITE);
-  const clear = conn.prepare('DELETE FROM standing_consents WHERE key >= ? AND key < ?');
-  for (const [key, value] of after) {
-    const previous = before.get(key);
-    if (previous === value) continue;
-    const { payload, parts } = encodeHistory(value);
-    const wasLarge = separated.has(key);
-    if (wasLarge && !parts.length) clear.run(key, key + ';');
-    if (!wasLarge) parts.forEach((part, i) => write.run(partKey(key, i), label, part, now));
-    write.run(key, label, payload, now);
+  for (const [key, history] of after) {
+    if (before.get(key) === history) continue;
+    const blob = blobOf(history);
+    // The column alone names the blob.
+    write.run(key, label, JSON.stringify(blob === null ? history : { ...history, identity: undefined }), now, blob);
   }
-  for (const key of before.keys()) if (!after.has(key)) clear.run(key, key + ';');
+  const clear = conn.prepare(CLEAR);
+  for (const key of before.keys()) if (!after.has(key)) clear.run(key);
+}
+
+/** The blobs named on only one side of the fold: dropped if it commits, and never referenced if it does not. */
+function changedBlobs({ before, after }: Folded<History>): string[] {
+  const names = (from: ReadonlyMap<string, History>, other: ReadonlyMap<string, History>) =>
+    [...from].flatMap(([key, history]) => (other.has(key) ? [] : blobOf(history) ?? []));
+  return [...names(before, after), ...names(after, before)];
 }
 
 /** Check Health as of the last check a slice finished. */
-export function readCheckHealth(conn: SqlConnection, now: number): CheckHealth {
-  return checkHealthOf(readRows<SuiteHistory>(conn, SUITE_PREFIX).values(), readRows<FlakeHistory>(conn, FLAKE_PREFIX).values(), now);
+export function readCheckHealth(conn: SqlConnection, blobs: Pick<BlobStore, 'read'> | undefined, now: number): CheckHealth {
+  return checkHealthOf(readRows<SuiteHistory>(conn, SUITE_PREFIX).values(), readRows<FlakeHistory>(conn, FLAKE_PREFIX).values(), now, nameIn(blobs));
 }
 
-/** Folds in the new check runs, then raises, refreshes or clears the alert. It never throws: a health read must not fail the check it follows. */
-export function evaluateCheckHealth(conn: SqlConnection, blobs: Outputs, now: number): void {
+/**
+ * Folds in the new check runs, then raises, refreshes or clears the alert. Everything is read, and every blob written,
+ * before the transaction, which only writes rows: the call is synchronous, so nothing on this one writer comes between.
+ * It never throws: a health read must not fail the check it follows.
+ */
+export function evaluateCheckHealth(conn: SqlConnection, blobs: BlobStore, now: number): void {
   try {
-    conn.transaction(() => {
-      foldNewRuns(conn, blobs, now);
-      keepAlert(conn, readCheckHealth(conn, now), now);
-    });
+    const { suites, flakes, last } = foldNewRuns(conn, blobs, now);
+    try {
+      const health = checkHealthOf(suites.after.values(), flakes.after.values(), now, nameIn(blobs));
+      conn.transaction(() => {
+        saveRows(conn, suites, now);
+        saveRows(conn, flakes, now);
+        conn.prepare(WRITE).run(CURSOR_KEY, 'Check health read up to', String(last), now, null);
+        keepAlert(conn, health, now);
+      });
+    } finally {
+      sweepOrphanBlobs(conn, blobs, [...changedBlobs(suites), ...changedBlobs(flakes)]);
+    }
   } catch (error) {
     console.error('relay-engine: could not evaluate check health:', error);
   }
 }
 
-function foldNewRuns(conn: SqlConnection, blobs: Outputs, now: number): void {
+function foldNewRuns(conn: SqlConnection, blobs: Outputs, now: number): { suites: Folded<SuiteHistory>; flakes: Folded<FlakeHistory>; last: number } {
   const store = new EfficiencyStore(conn);
   const cursor = read(conn, CURSOR_KEY);
   const span = store.checkRunsSince(cursor === undefined ? null : Number(cursor));
 
-  const separated = new Set<string>();
-  const suites = readRows<SuiteHistory>(conn, SUITE_PREFIX, separated);
+  const suites = readRows<SuiteHistory>(conn, SUITE_PREFIX);
   const folded = new Map(suites);
   for (const run of store.healthRuns(span)) {
     const key = keyOf(SUITE_PREFIX, run.cwd, run.command, run.cpuBudget);
     folded.set(key, addRun(folded.get(key), run));
   }
-  saveRows(conn, 'Check timing history', suites, new Map([...folded].sort(([, a], [, b]) => b.lastAt - a.lastAt).slice(0, MAX_SUITES)), now, separated);
+  const newest = new Map([...folded].sort(([, a], [, b]) => b.lastAt - a.lastAt).slice(0, MAX_SUITES));
 
-  const flakes = readRows<FlakeHistory>(conn, FLAKE_PREFIX, separated);
-  saveRows(conn, 'Flaky test history', flakes, withStrikes(flakes, store.unchangedRepairs(span, now - HEALTH_WEEK_MS), blobs, now), now, separated);
-  conn.prepare(WRITE).run(CURSOR_KEY, 'Check health read up to', String(span.last), now);
+  const flakes = readRows<FlakeHistory>(conn, FLAKE_PREFIX);
+  const struck = withStrikes(flakes, store.unchangedRepairs(span, now - HEALTH_WEEK_MS), blobs, now);
+  return {
+    suites: { label: 'Check timing history', before: suites, after: withKeptNames(blobs, newest) },
+    flakes: { label: 'Flaky test history', before: flakes, after: withKeptNames(blobs, struck) },
+    last: span.last,
+  };
 }
 
 /** This week's `flakes` with each unchanged repair counted once per slice against every test file its failure names. */
@@ -139,8 +156,8 @@ function withStrikes(
     const strike = /^[a-zA-Z0-9_-]{1,43}$/.test(workId) ? workId : '#' + createHash('sha256').update(workId).digest('base64url');
     for (const file of failingTestFiles(cwd, keptOutput(blobs, outputHash) ?? '')) {
       const key = keyOf(FLAKE_PREFIX, file);
-      const slices = next.get(key)?.slices ?? {};
-      next.set(key, { file, slices: { ...slices, [strike]: Math.max(slices[strike] ?? 0, createdAt) } });
+      const { identity, slices } = next.get(key) ?? { identity: { file }, slices: {} as FlakeHistory['slices'] };
+      next.set(key, { identity, slices: { ...slices, [strike]: Math.max(slices[strike] ?? 0, createdAt) } });
     }
   }
   const strikes = ({ slices }: FlakeHistory): number => Object.keys(slices).length;
@@ -160,7 +177,7 @@ function thisWeek(flake: FlakeHistory, now: number): FlakeHistory {
 }
 
 /** A check run's kept output; null when its blob is gone. */
-export function keptOutput(blobs: Outputs, hash: string): string | null {
+export function keptOutput(blobs: Pick<BlobStore, 'read'>, hash: string): string | null {
   try {
     return blobs.read(hash);
   } catch (error) {
@@ -183,7 +200,7 @@ function keepAlert(conn: SqlConnection, health: CheckHealth, now: number): void 
     const value = Buffer.byteLength(inline) <= INLINE_BYTES ? inline
       : JSON.stringify({ raisedAt, healthRef: 'efficiency.report.checkHealth', digest: keyOf('', inline) });
     if (value === kept) return;
-    conn.prepare(WRITE).run(ALERT_KEY, 'Check health alert', value, now);
+    conn.prepare(WRITE).run(ALERT_KEY, 'Check health alert', value, now, null);
   }
   conn.changed('standing_consents', ALERT_KEY);
 }

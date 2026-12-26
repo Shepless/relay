@@ -1,11 +1,10 @@
 import { RPC_CATALOG, type RpcOutput } from '@relay-v3/contract';
-import { BlobStore, writeProjectChecks, type HealthRun } from '@relay-v3/storage';
+import { BlobStore, sweepOrphanBlobs, writeProjectChecks, type HealthRun, type SqlConnection } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
-import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, onTestFinished, test } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import type { Worktree } from '../git/worktrees';
 import { runCheck } from '../pipeline/adapters';
 import { addSlice, plainConnection, testProject, workflow } from '../pipeline/fixture';
@@ -222,7 +221,7 @@ const passes = (count: number, over: Partial<HealthRun> = {}): HealthRun[] => Ar
 const healthOver = (runs: readonly HealthRun[], now = NOW) => {
   const suites = new Map<number | null, SuiteHistory>();
   for (const run of runs) suites.set(run.cpuBudget, addRun(suites.get(run.cpuBudget), run));
-  return checkHealthOf(suites.values(), [], now);
+  return checkHealthOf(suites.values(), [], now, (identity) => ('blob' in identity ? null : identity));
 };
 
 test('check health calls a long run that mostly waits, never a short, busy or week-old one', () => {
@@ -269,12 +268,13 @@ test('a slow creep over months still shows against the first steady level, and a
   expect(healthOver(creep, end + 31 * DAY).slowdowns).toEqual([]);
 });
 
-/** A project whose checks are recorded as rows, `outputs` standing in for its blobs. */
+/** A project whose checks are recorded as rows and blobs. */
 function healthProject() {
   const conn = testProject();
-  const outputs = new Map<string, string>();
-  const opened: string[] = [];
-  const blobs = { read: (hash: string) => (opened.push(hash), outputs.get(hash)!) };
+  const dir = mkdtempSync(join(tmpdir(), 'relay-check-health-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const opened = vi.spyOn(blobs, 'read');
   const ran = conn.prepare(`INSERT INTO check_runs (slice_id, dispatch_id, cwd, command, outcome, classification, duration_ms, cpu_ms, cpu_budget, output_hash, created_at)
     VALUES (?, ?, ?, 'npm test', ?, ?, ?, ?, 4, ?, ?)`);
   const step = conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
@@ -282,7 +282,7 @@ function healthProject() {
   let n = 0;
   const dispatch = (run: string, type: string, at: number) => (n += 1, step.run(`d${n}`, run, type, type, n, at, at, at), `d${n}`);
   return {
-    conn, opened,
+    conn, blobs, opened,
     evaluate: (now: number) => evaluateCheckHealth(conn, blobs, now),
     pass: (count: number, ms: number, at: number, command = 'npm test') => {
       const insert = conn.prepare(`INSERT INTO check_runs (command, outcome, duration_ms, cpu_ms, cpu_budget, created_at) VALUES (?, 'passed', ?, ?, 4, ?)`);
@@ -294,8 +294,7 @@ function healthProject() {
         addSlice(conn, slice);
         conn.prepare("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, 'Build', '[]', 'done', 1, 1)").run(slice, slice);
       }
-      const hash = createHash('sha256').update(output).digest('hex');
-      outputs.set(hash, output);
+      const { hash } = blobs.put(output);
       ran.run(slice, dispatch(slice, 'command', at), cwd, 'failed', 'tests_failed', 1_000, 1_000, hash, at);
       dispatch(slice, 'repair', at);
       ran.run(slice, dispatch(slice, 'command', at), cwd, 'passed', 'passed', 1_000, 1_000, null, at);
@@ -305,8 +304,8 @@ function healthProject() {
 }
 
 test('an unresolved slowdown outlives thousands of runs of other commands, and its steady level with it', () => {
-  const { conn, pass, evaluate } = healthProject();
-  const slowdowns = (now: number) => readCheckHealth(conn, now).slowdowns;
+  const { conn, blobs, pass, evaluate } = healthProject();
+  const slowdowns = (now: number) => readCheckHealth(conn, blobs, now).slowdowns;
   pass(10, 60_000, NOW);
   evaluate(NOW);
   pass(3_000, 1_000, NOW + DAY, 'npm run other');
@@ -319,8 +318,8 @@ test('an unresolved slowdown outlives thousands of runs of other commands, and i
 });
 
 test('a test file is flaky once three slices saw it fail and pass with nothing changed, told apart by folder', () => {
-  const { conn, flake, evaluate } = healthProject();
-  const flakes = () => (evaluate(NOW + 9), readCheckHealth(conn, NOW + 9).flakes);
+  const { conn, blobs, flake, evaluate } = healthProject();
+  const flakes = () => (evaluate(NOW + 9), readCheckHealth(conn, blobs, NOW + 9).flakes);
   const failure = 'stderr | src/passing.test.ts > logs\nError: expected\nFAILED tests/test_a.py::test_a - assert 0';
   // The same printed path in two folders is two files, and one slice's repeats are one piece of work.
   flake('s1', 'api', failure, NOW);
@@ -330,7 +329,7 @@ test('a test file is flaky once three slices saw it fail and pass with nothing c
   expect(flakes()).toEqual([]);
   flake('s4', 'api', failure, NOW + 4);
   expect(flakes()).toEqual([{ file: 'api/tests/test_a.py', slices: 3, lastSeenAt: NOW + 4 }]);
-  expect(readCheckHealth(conn, NOW + 8 * DAY).flakes).toEqual([]);
+  expect(readCheckHealth(conn, blobs, NOW + 8 * DAY).flakes).toEqual([]);
 });
 
 test('three distinct failures mentioning one fixture do not make the fixture flaky', () => {
@@ -348,7 +347,7 @@ test('three distinct failures mentioning one fixture do not make the fixture fla
 });
 
 test('oversized histories and the alert stay under 4 KiB without shortening command or file identities', () => {
-  const { conn, pass, flake, evaluate, alerts } = healthProject();
+  const { conn, blobs, pass, flake, evaluate, alerts } = healthProject();
   const commands = Array.from({ length: 5 }, (_, i) => 'npm test ' + 'x'.repeat(i === 4 ? 5_000 : 900) + i);
   const cwd = '測試/'.repeat(600) + 'api';
   for (const command of commands) pass(10, 60_000, NOW, command);
@@ -356,50 +355,87 @@ test('oversized histories and the alert stay under 4 KiB without shortening comm
   for (const command of commands) pass(10, 95_000, NOW + 1, command);
   for (const id of ['a', 'b', 'c']) flake(id, cwd, 'FAILED test_totals.py::test_adds_tax - assert 12 == 13', NOW + 1);
   evaluate(NOW + 1);
-  const health = readCheckHealth(conn, NOW + 1);
+  const health = readCheckHealth(conn, blobs, NOW + 1);
   expect(health.slowdowns.map(({ command }) => command).sort()).toEqual(commands.sort());
   expect(health.flakes).toEqual([{ file: cwd + '/test_totals.py', slices: 3, lastSeenAt: NOW + 1 }]);
   expect(alerts().map((value) => JSON.parse(value))).toMatchObject([{ raisedAt: NOW + 1, healthRef: 'efficiency.report.checkHealth' }]);
   const rows = conn.prepare("SELECT value FROM standing_consents WHERE key LIKE 'health:%'").all() as { value: string }[];
   expect(Math.max(...rows.map(({ value }) => Buffer.byteLength(value)))).toBeLessThan(4096);
+  const { blob: fileName } = conn.prepare("SELECT blob_hash AS blob FROM standing_consents WHERE key LIKE 'health:flake:%'").get() as { blob: string };
+  expect(blobs.list()).toContain(fileName);
   evaluate(NOW + 8 * DAY);
   expect(conn.prepare("SELECT count(*) AS n FROM standing_consents WHERE key LIKE 'health:flake:%'").get()).toEqual({ n: 0 });
+  expect(blobs.list()).not.toContain(fileName); // the expired file's name went with its row
+});
+
+test('200 long commands cost the next evaluation one small row each and only the listed names, kept from the sweep while in use', () => {
+  const { conn, blobs, opened, pass, evaluate } = healthProject();
+  const command = (i: number) => `npm test ${i} ${'x'.repeat(50_000)}`;
+  conn.transaction(() => { for (let i = 0; i < 200; i += 1) pass(3, 70_000 + i, NOW, command(i)); });
+  // A waiting suite uses under 0.45 of its 4 processors.
+  conn.db.exec('UPDATE check_runs SET cpu_ms = duration_ms');
+  evaluate(NOW);
+  expect(blobs.list()).toHaveLength(200);
+  expect(sweepOrphanBlobs(conn, blobs)).toBe(0);
+
+  pass(1, 1_000, NOW + 1, 'npm run other');
+  opened.mockClear();
+  const read = { rows: 0, bytes: 0 };
+  const counted: SqlConnection = { ...plainConnection(conn.db), prepare: (sql) => {
+    const statement = conn.db.prepare(sql);
+    const all = statement.all.bind(statement);
+    vi.spyOn(statement, 'all').mockImplementation((...args: Parameters<typeof all>) => {
+      const rows = all(...args);
+      read.rows += rows.length;
+      read.bytes += Buffer.byteLength(JSON.stringify(rows));
+      return rows;
+    });
+    return statement;
+  } };
+  evaluateCheckHealth(counted, blobs, NOW + 1);
+  expect(read.rows).toBeLessThanOrEqual(202); // the histories, the new run and the one name swept
+  expect(read.bytes).toBeLessThan(200 * 1024);
+  expect(opened).toHaveBeenCalledTimes(5);
+  expect(readCheckHealth(conn, blobs, NOW + 1).waits.map((wait) => wait.command)).toEqual([199, 198, 197, 196, 195].map(command));
+  expect(efficiencyReport(conn, () => NOW + 1, {}, blobs).checkHealth.waits).toHaveLength(5);
+  // The new command took the place of one long one, whose blob went with its row.
+  expect(blobs.list()).toHaveLength(199);
 });
 
 test('a heavy week keeps every read, history and alert bounded', () => {
-  const { conn, opened, flake, pass, evaluate, alerts } = healthProject();
+  const { conn, opened, blobs, flake, pass, evaluate, alerts } = healthProject();
   conn.transaction(() => {
     pass(5_000, 1_000, NOW);
     for (let i = 0; i < 900; i += 1) {
       flake(`s${i}`, '.', Array.from({ length: 10 }, (_, k) => ` FAIL  src/a-rather-long-folder-name/unit${Math.floor(i / 3) * 10 + k}.test.ts > case`).join('\n'), NOW + i);
     }
   });
-  opened.length = 0;
+  opened.mockClear();
   evaluate(NOW + DAY);
-  expect(opened).toHaveLength(200);
+  expect(opened).toHaveBeenCalledTimes(200);
   expect(conn.prepare("SELECT count(*) AS n FROM standing_consents WHERE key LIKE 'health:flake:%'").get()).toEqual({ n: 500 });
   expect(conn.prepare("SELECT max(length(CAST(value AS BLOB))) < 4096 AS small FROM standing_consents WHERE key LIKE 'health:%'").get()).toEqual({ small: 1 });
   expect(alerts()).toHaveLength(1);
-  expect(readCheckHealth(conn, NOW + DAY).flakes).toHaveLength(5);
+  expect(readCheckHealth(conn, blobs, NOW + DAY).flakes).toHaveLength(5);
 
-  opened.length = 0;
+  opened.mockClear();
   evaluate(NOW + DAY); // nothing new: nothing is read again
-  expect(opened).toEqual([]);
+  expect(opened).not.toHaveBeenCalled();
 });
 
 test('a strike seen before thousands of other checks still counts towards the third', () => {
-  const { conn, flake, pass, evaluate } = healthProject();
+  const { conn, blobs, flake, pass, evaluate } = healthProject();
   for (const [i, slice] of ['s1', 's2', 's3'].entries()) {
     flake(slice, '.', ' FAIL  src/a.test.ts > adds tax', NOW + i);
     evaluate(NOW + i);
     pass(2_500, 1_000, NOW + i);
     evaluate(NOW + i);
   }
-  expect(readCheckHealth(conn, NOW + 3).flakes).toEqual([{ file: 'src/a.test.ts', slices: 3, lastSeenAt: NOW + 2 }]);
+  expect(readCheckHealth(conn, blobs, NOW + 3).flakes).toEqual([{ file: 'src/a.test.ts', slices: 3, lastSeenAt: NOW + 2 }]);
 });
 
 test('recording a slice\'s check raises at most one alert by itself, quiet for seven days after a snooze', async () => {
-  const { conn, alerts } = healthProject();
+  const { conn, blobs, alerts } = healthProject();
   addSlice(conn, 's1');
   conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r', 's1', 'Build', '[]', 'active', 1, 1);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES ('d', 'r', 'test', 'command', 1, 'running', 1, 1)`);
@@ -419,7 +455,7 @@ test('recording a slice\'s check raises at most one alert by itself, quiet for s
   waited(NOW);
   expect(await check(NOW)).toMatchObject({ passed: true });
   await check(NOW + 1);
-  expect(alerts().map((value) => JSON.parse(value))).toEqual([{ raisedAt: NOW, health: readCheckHealth(conn, NOW + 1) }]);
+  expect(alerts().map((value) => JSON.parse(value))).toEqual([{ raisedAt: NOW, health: readCheckHealth(conn, blobs, NOW + 1) }]);
 
   conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:checksSnoozedAt', 'Snoozed', ?, 1)").run(String(NOW));
   await check(NOW + DAY);

@@ -5,7 +5,7 @@
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
 import {
   EfficiencyStore, readFailureVerdictStats, readModelCacheStats, readReleaseRollups, readSpendBreakdown, readTimeSplit,
-  type SqlConnection,
+  type BlobStore, type SqlConnection,
 } from '@relay-v3/storage';
 import { adviseEfficiency } from './advisor';
 import { readCheckHealth } from './check-health';
@@ -22,7 +22,7 @@ const DEFAULT_WINDOW_MS = 30 * 86_400_000;
  * false. The workflow, step and slice-kind filters narrow the rankings and suggestions; the rollups cover the whole
  * window, and the releases are the newest `releaseLimit` (20 by default) whatever the window.
  */
-export function efficiencyReport(conn: SqlConnection, now: () => number, input: ReportInput): Report {
+export function efficiencyReport(conn: SqlConnection, now: () => number, input: ReportInput, blobs?: Pick<BlobStore, 'read'>): Report {
   const { includeSuggestions, releaseLimit, ...filter } = input;
   const until = filter.until ?? now() + 1;
   const since = filter.since ?? Math.max(0, until - DEFAULT_WINDOW_MS);
@@ -33,7 +33,7 @@ export function efficiencyReport(conn: SqlConnection, now: () => number, input: 
   const checkStats = store.checkStats(span);
   const overview = {
     since, until, rows, checkStats,
-    checkHealth: readCheckHealth(conn, now()),
+    checkHealth: readCheckHealth(conn, blobs, now()),
     releases: readReleaseRollups(conn, releaseLimit),
     spend: readSpendBreakdown(conn, span),
     timeSplit: readTimeSplit(conn, span, now()),

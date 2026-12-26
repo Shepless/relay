@@ -133,7 +133,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
     'pipeline.dispatchHandoff': ({ dispatchId }) => Promise.resolve(dispatchHandoff(conn, blobs, dispatchId)),
     'efficiency.stepRankings': (filter) => Promise.resolve({ rows: efficiency.stepRankings(filter) }),
     'efficiency.runMeasures': ({ runId }) => Promise.resolve(efficiency.runMeasures(runId)),
-    'efficiency.report': (input) => Promise.resolve(efficiencyReport(conn, now, input)),
+    'efficiency.report': (input) => Promise.resolve(efficiencyReport(conn, now, input, blobs)),
     'efficiency.releaseSlices': ({ releaseId, limit }) => {
       const slices = readReleaseSlices(conn, releaseId, limit);
       if (!slices) throw new Error(`No release ${releaseId}`);

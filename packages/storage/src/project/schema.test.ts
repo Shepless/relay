@@ -75,6 +75,7 @@ test('project.db migrates once, idempotently, into 40 strict tables and one FTS5
     { version: 42, name: 'inbox_state' },
     { version: 43, name: 'train_head' },
     { version: 44, name: 'inbox_set_aside' },
+    { version: 45, name: 'consent_blobs' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -249,6 +250,7 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   ['SELECT id FROM worktrees WHERE path = ? AND removed_at IS NULL', 'worktrees_live_path'],
   ['SELECT 1 FROM check_runs WHERE output_hash = ? LIMIT 1', 'check_runs_output_hash'],
   ['SELECT 1 FROM agent_mail WHERE body_hash = ? LIMIT 1', 'agent_mail_body_hash'],
+  ['SELECT 1 FROM standing_consents WHERE blob_hash = ? LIMIT 1', 'standing_consents_blob_hash'],
   ['SELECT pid FROM active_processes WHERE dispatch_id = ?', 'active_processes_dispatch'],
   ['SELECT id FROM releases WHERE idempotency_key = ?', 'sqlite_autoindex_releases_2'],
   ['SELECT id FROM sessions WHERE is_primary_lead = 1', 'sessions_primary_lead'],

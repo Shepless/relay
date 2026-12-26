@@ -279,10 +279,19 @@ const HEALTH_LISTED = 5;
 interface TimedRun { readonly at: number; readonly ms: number; readonly load: number | null }
 interface LongRun { readonly at: number; readonly ms: number; readonly cpuMs: number }
 
+/** What a history is about: itself while short, else the hash of the blob holding it. Equal names are always kept alike, so either tells them apart. */
+export type Kept<T extends object> = T | { readonly blob: string };
+/** Answers what a kept name stands for; null when its blob is gone. */
+export type OpenName = <T extends object>(identity: Kept<T>) => T | null;
+/** One signal's entry before its name is opened. */
+type Unnamed<T, K extends keyof T> = Omit<T, K> & { readonly identity: Kept<Pick<T, K>> };
+type Wait = Unnamed<CheckHealth['waits'][number], 'cwd' | 'command'>;
+type Slowdown = Unnamed<CheckHealth['slowdowns'][number], 'cwd' | 'command'>;
+type Flake = Unnamed<CheckHealth['flakes'][number], 'file'>;
+
 /** What is kept of one command run in one folder on one processor grant: a fixed size, however often it runs. */
 export interface SuiteHistory {
-  readonly cwd: string;
-  readonly command: string;
+  readonly identity: Kept<Pick<HealthRun, 'cwd' | 'command'>>;
   /** Runs on different grants never compare; null when none was given. */
   readonly cpuBudget: number | null;
   readonly lastAt: number;
@@ -298,7 +307,7 @@ export interface SuiteHistory {
 
 /** One test file, from the repository root, and when each slice last saw it fail and then pass with nothing changed. */
 export interface FlakeHistory {
-  readonly file: string;
+  readonly identity: Kept<{ readonly file: string }>;
   readonly slices: Readonly<Record<string, number>>;
 }
 
@@ -327,7 +336,7 @@ function steadier(steady: SuiteHistory['steady'], block: readonly TimedRun[]): S
 /** `history` (undefined: its first run) with the later passing `run` of the same command, folder and grant added. */
 export function addRun(history: SuiteHistory | undefined, run: HealthRun): SuiteHistory {
   const { cwd, command, cpuBudget, createdAt: lastAt } = run;
-  const kept = history ?? { cwd, command, cpuBudget, lastAt, steady: null, block: [], recent: [], long: [] };
+  const kept = history ?? { identity: { cwd, command }, cpuBudget, lastAt, steady: null, block: [], recent: [], long: [] };
   const next = { ...kept, lastAt, long: withLongRun(kept.long, run) };
   if (!isFullRun(run)) return next;
   const runs = [...kept.recent, { at: lastAt, ms: run.durationMs, load: run.hostLoadBefore }];
@@ -338,7 +347,7 @@ export function addRun(history: SuiteHistory | undefined, run: HealthRun): Suite
 }
 
 /** One command's long runs on every grant, each against its own budget. */
-function waitingSuite(grants: readonly SuiteHistory[], now: number): CheckHealth['waits'] {
+function waitingSuite(grants: readonly SuiteHistory[], now: number): Wait[] {
   const long = grants
     .flatMap((grant) => grant.long.map((run) => ({ ...run, budget: grant.cpuBudget! })))
     .filter((run) => run.at >= now - HEALTH_WEEK_MS)
@@ -349,11 +358,10 @@ function waitingSuite(grants: readonly SuiteHistory[], now: number): CheckHealth
   const cpuParallelism = long.reduce((sum, run) => sum + run.cpuMs, 0) / total;
   const avgCpuBudget = long.reduce((sum, run) => sum + run.budget * run.ms, 0) / total;
   if (cpuParallelism >= WAITING_BELOW * avgCpuBudget) return [];
-  const { cwd, command } = grants[0]!;
-  return [{ cwd, command, runs: long.length, avgDurationMs: Math.round(total / long.length), cpuParallelism, avgCpuBudget }];
+  return [{ identity: grants[0]!.identity, runs: long.length, avgDurationMs: Math.round(total / long.length), cpuParallelism, avgCpuBudget }];
 }
 
-function slowedGrant({ cwd, command, steady, recent }: SuiteHistory, now: number): CheckHealth['slowdowns'] {
+function slowedGrant({ identity, steady, recent }: SuiteHistory, now: number): Slowdown[] {
   if (!steady) return [];
   const { ms: baselineMs, load } = steady;
   const comparable = recent.filter((run) => run.at >= now - RECENT_MS
@@ -361,12 +369,12 @@ function slowedGrant({ cwd, command, steady, recent }: SuiteHistory, now: number
   if (comparable.length < MIN_RECENT_RUNS) return [];
   const recentMs = median(comparable.map((run) => run.ms))!;
   if (recentMs < HEALTH_SLOW_MS || recentMs < baselineMs * SLOWDOWN_AT) return [];
-  return [{ cwd, command, runs: comparable.length, recentMs: Math.round(recentMs), baselineMs: Math.round(baselineMs) }];
+  return [{ identity, runs: comparable.length, recentMs: Math.round(recentMs), baselineMs: Math.round(baselineMs) }];
 }
 
-const slowedBy = ({ recentMs, baselineMs }: CheckHealth['slowdowns'][number]): number => recentMs / baselineMs;
+const slowedBy = ({ recentMs, baselineMs }: Slowdown): number => recentMs / baselineMs;
 /** One command's worst slowdown on any one grant. */
-const slowedSuite = (grants: readonly SuiteHistory[], now: number): CheckHealth['slowdowns'] =>
+const slowedSuite = (grants: readonly SuiteHistory[], now: number): Slowdown[] =>
   grants.flatMap((grant) => slowedGrant(grant, now)).sort((a, b) => slowedBy(b) - slowedBy(a)).slice(0, 1);
 
 // Only a single relative file in the verdict's subject position is evidence. Test names,
@@ -383,23 +391,30 @@ export function failingTestFiles(cwd: string, output: string): string[] {
   return [...files];
 }
 
-const flakyTest = ({ file, slices }: FlakeHistory, now: number): CheckHealth['flakes'] => {
+const flakyTest = ({ identity, slices }: FlakeHistory, now: number): Flake[] => {
   const seen = Object.values(slices).filter((at) => at >= now - HEALTH_WEEK_MS);
-  return seen.length < FLAKY_SLICES ? [] : [{ file, slices: seen.length, lastSeenAt: Math.max(...seen) }];
+  return seen.length < FLAKY_SLICES ? [] : [{ identity, slices: seen.length, lastSeenAt: Math.max(...seen) }];
 };
 
-/** The three Check Health signals from the kept histories, each worst first and at most `HEALTH_LISTED` long; no model call. */
-export function checkHealthOf(suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, now: number): CheckHealth {
+const nameKey = ({ identity }: { readonly identity: object }): string => JSON.stringify(identity);
+
+/** The three Check Health signals from the kept histories, each worst first and at most `HEALTH_LISTED` long, opening only the names listed; no model call. */
+export function checkHealthOf(suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, now: number, open: OpenName): CheckHealth {
   const commands = new Map<string, SuiteHistory[]>();
   for (const suite of suites) {
-    const key = `${suite.cwd}\u0000${suite.command}`;
+    const key = nameKey(suite);
     commands.set(key, [...(commands.get(key) ?? []), suite]);
   }
   const groups = [...commands].sort(([a], [b]) => compareText(a, b)).map(([, grants]) => grants);
+  const listed = <T extends object, S extends object>(found: readonly (S & { readonly identity: Kept<T> })[]) =>
+    found.slice(0, HEALTH_LISTED).flatMap(({ identity, ...stats }) => {
+      const name = open(identity);
+      return name ? [{ ...name, ...stats }] : [];
+    });
   return {
-    waits: groups.flatMap((grants) => waitingSuite(grants, now)).sort((a, b) => b.avgDurationMs - a.avgDurationMs).slice(0, HEALTH_LISTED),
-    slowdowns: groups.flatMap((grants) => slowedSuite(grants, now)).sort((a, b) => slowedBy(b) - slowedBy(a)).slice(0, HEALTH_LISTED),
-    flakes: [...flakes].flatMap((flake) => flakyTest(flake, now))
-      .sort((a, b) => b.slices - a.slices || compareText(a.file, b.file)).slice(0, HEALTH_LISTED),
+    waits: listed(groups.flatMap((grants) => waitingSuite(grants, now)).sort((a, b) => b.avgDurationMs - a.avgDurationMs)),
+    slowdowns: listed(groups.flatMap((grants) => slowedSuite(grants, now)).sort((a, b) => slowedBy(b) - slowedBy(a))),
+    flakes: listed([...flakes].flatMap((flake) => flakyTest(flake, now))
+      .sort((a, b) => b.slices - a.slices || compareText(nameKey(a), nameKey(b)))),
   };
 }

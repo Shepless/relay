@@ -2,7 +2,7 @@
 // (only copies Relay made, only stashes by name, a first commit only where there is none), what the steps cost with
 // suggestions for spending less from the efficiency rollups, and what Relay noticed going wrong.
 import { RPC_CATALOG, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { existsSync } from 'node:fs';
 import { currentBranch, gitTest, runGit } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -15,6 +15,8 @@ import type { ToolHandler } from './server';
 
 interface OpsToolPlaces {
   readonly conn: SqlConnection;
+  /** Where `efficiency_report` opens a long command or file name; without it, a report listing one is refused. */
+  readonly blobs?: Pick<BlobStore, 'read'>;
   readonly repoDir: string;
   /** The project's copies: `git_tidy` removes one only through them, so its row and branch go too. */
   readonly worktrees: Pick<Worktrees, 'remove'>;
@@ -77,7 +79,7 @@ const OPEN_RUNS = `SELECT r.id, r.slice_id AS sliceId, r.objective, r.state, r.c
 export function opsTools(places: OpsToolPlaces): ToolParts {
   const { conn, repoDir } = places;
   const now = places.now ?? Date.now;
-  const efficiency = projectHandlers(conn, now);
+  const efficiency = projectHandlers(conn, now, places.blobs);
 
   const diffOf = (args: Parameters<ToolHandler>[0]) => {
     const { sliceId, releaseId, milestoneId, path, includeTree, fullFile } = args;
