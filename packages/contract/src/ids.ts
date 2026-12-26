@@ -11,7 +11,7 @@ export type SessionId = Id<'session'>;
 export type DispatchId = Id<'dispatch'>;
 export type TriggerId = Id<'trigger'>;
 
-const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** True when `value` is in canonical ID form (lowercase UUID); narrows it to the ID of `kind`. */
 export function isId<K extends IdKind>(_kind: K, value: string): value is Id<K> {

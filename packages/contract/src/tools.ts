@@ -33,6 +33,8 @@ interface ToolAccess {
   readonly approval: ToolApproval;
   readonly annotations: ToolAnnotations;
   /** The RPC procedures the tool does what the owner's screens do with: the Lead-to-UI parity map. */
+  /** Fields only Lead is shown and may give, of a tool other roles are given too. */
+  readonly leadFields?: readonly string[];
   readonly rpc: readonly RpcName[];
   /** Its actions that differ from the tool in who may call them or how they are approved. */
   readonly actions?: Readonly<Record<string, ActionAccess>>;
@@ -118,7 +120,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   artifact: change(ANY, [], OUTSIDE, { show_file: { audiences: CHAT } }),
   files_read: look(ANY, ['files.list', 'files.readDoc', 'files.cleanup', 'files.settings'], { cleanup_preview: LEAD_ONLY }),
   files: destroy(ANY, ['files.saveDoc', 'files.delete', 'files.cleanup'], {}, { delete: LEAD_CARD, cleanup: LEAD_CARD }),
-  chat_history: look(CHAT, ['chat.transcript', 'chat.search']),
+  chat_history: { ...look(CHAT, ['chat.transcript', 'chat.search']), leadFields: ['previousSessionId'] },
   reminder: destroy(CHAT, ['triggers.cancelReminder', 'triggers.clearSentReminders']),
   chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
@@ -207,11 +209,14 @@ const actionsFor = (name: string, session: ToolSession): readonly string[] =>
 
 /**
  * Registry tool `name`'s input schema as a session of `session`'s role is shown it, and every call of it is held to:
- * only the actions that role may call, with the fields they use.
+ * only the actions that role may call, with the fields they use, and no field kept for Lead.
  */
 export function roleSchema(name: string, session: ToolSession): JsonSchema {
+  const { inputSchema, leadFields = [] } = TOOL_REGISTRY[name] as ToolDefinition;
   const allowed = actionsFor(name, session);
-  return allowed.length === actionsOf(name).length ? (TOOL_REGISTRY[name] as ToolDefinition).inputSchema : actionSchema(name, allowed);
+  const schema = allowed.length === actionsOf(name).length ? inputSchema : actionSchema(name, allowed);
+  if (session.role === 'lead' || leadFields.length === 0) return schema;
+  return { ...schema, properties: Object.fromEntries(Object.entries(schema.properties ?? {}).filter(([field]) => !leadFields.includes(field))) };
 }
 
 /**

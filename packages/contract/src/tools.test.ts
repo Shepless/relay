@@ -361,3 +361,30 @@ test('the planning guidance asks for parallel diamond deps and says what a miles
   expect(described('slice')).toMatch(/A → \{B, C\} → D[^"]*never chain them by list order/);
   expect(described('slice_run')).toMatch(/queues all its unheld planned slices[^"]*only the project's ready slices/);
 });
+
+test('chat handover actions mirror chat.update\'s inputs, take no draft or bypass, and are Lead\'s alone', () => {
+  const chatId = '00000000-0000-4000-8000-000000000001';
+  const requestId = '00000000-0000-4000-8000-000000000002';
+  const start = { action: 'handover_start', chatId, requestId, previousRequestId: null, draftRevision: 0 };
+  expect([
+    start, { ...start, previousRequestId: requestId }, { action: 'handover_status', chatId }, { action: 'handover_read', chatId },
+    { action: 'handover_cancel', chatId, requestId }, { action: 'handover_suggestion', chatId, choice: 'not_now' },
+  ].map((args) => issues('chat', args))).toEqual([null, null, null, null, null, null]);
+  expect(issues('chat', { ...start, previousRequestId: undefined })?.join()).toContain('action "handover_start" with chatId, requestId, previousRequestId, draftRevision');
+  expect([{ requestId: 'r-1' }, { previousRequestId: 'r-1' }, { draftRevision: -1 }, { draftRevision: 1.5 }].map((bad) => issues('chat', { ...start, ...bad })?.length))
+    .toEqual([1, 1, 1, 1]);
+  expect([{ text: 'draft' }, { force: true }].map((extra) => issues('chat', { ...start, ...extra })?.join())).toEqual([
+    'text: not a field of action "handover_start"', 'force: unknown field',
+  ]);
+  expect(issues('chat', { action: 'handover_suggestion', chatId, choice: 'dismiss' })?.join()).toContain('choice: expected one of not_now');
+  expect([authorizeTool('chat', { role: 'chat' }).ok, authorizeTool('chat', { role: 'worker' }).ok]).toEqual([false, false]);
+});
+
+test('chat_history takes a predecessor chat from Lead only; workers have no chat_history at all', () => {
+  const args = { query: 'plan', previousSessionId: '00000000-0000-4000-8000-000000000001' };
+  const check = (role: 'lead' | 'chat', given: object) => validateToolArgs('chat_history', given, roleSchema('chat_history', { role }));
+  expect(check('lead', args)).toBeNull();
+  expect(check('lead', { previousSessionId: 'other' })).toContain('previousSessionId: expected a lowercase UUID');
+  expect(check('chat', args)).toContain('previousSessionId: unknown field');
+  expect(authorizeTool('chat_history', { role: 'worker' }).ok).toBe(false);
+});

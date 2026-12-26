@@ -4,6 +4,7 @@
  * actions takes the one it does as `action`, and every id as `<thing>Id`; pure reads are tools of their own, apart
  * from the tools that change things, so a runner may make read calls side by side.
  */
+import { CANONICAL_UUID } from './ids';
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
 import { MAX_PROJECT_CHECKS } from './checks';
@@ -38,6 +39,8 @@ export interface JsonSchema {
   readonly minItems?: number;
   readonly maxItems?: number;
   readonly minLength?: number;
+  /** Only ever `CANONICAL_UUID`'s source: a refusal words it as one. */
+  readonly pattern?: string;
   readonly minimum?: number;
   readonly maximum?: number;
   readonly oneOf?: readonly JsonSchema[];
@@ -58,6 +61,7 @@ type Fields = Readonly<Record<string, JsonSchema>>;
 const str = (description: string): JsonSchema => ({ type: 'string', description });
 /** A string that may not be empty. */
 const text = (description: string): JsonSchema => ({ type: 'string', description, minLength: 1 });
+const uuid = (description: string): JsonSchema => ({ type: 'string', description, pattern: CANONICAL_UUID.source });
 /** A string that null clears. */
 const strOrNull = (description: string): JsonSchema => ({ type: ['string', 'null'], description });
 const int = (description: string, minimum?: number, maximum?: number): JsonSchema =>
@@ -383,9 +387,13 @@ const ACTION_SETS = {
   chat: {
     fields: {
       chatIds: { ...texts('Chat ids, or a step\'s session id ("read" only: steer or stop a step through its slice or workflow run).'), minItems: 1 },
-      chatId: text('The chat ("rename").'), title: text('The chat\'s new title ("rename").'),
+      chatId: text('The chat ("rename" and the handover actions; for "handover_read", the chat that took over).'), title: text('The chat\'s new title ("rename").'),
       text: text('What to send or steer with.'), question: str('Only this question of the chat\'s needs ("dismiss_need"); none dismisses all.'),
       includeArchived: bool('Also the archived chats ("list").'),
+      requestId: uuid('A new lowercase UUID naming this handover attempt ("handover_start"), or the attempt cancelled ("handover_cancel").'),
+      previousRequestId: { type: ['string', 'null'], pattern: CANONICAL_UUID.source, description: 'The last attempt\'s requestId as "handover_status" gives it; null when there was none ("handover_start").' },
+      draftRevision: int('The chat\'s draft revision as "handover_status" gives it ("handover_start").', 0, Number.MAX_SAFE_INTEGER),
+      choice: choice(['not_now'], 'What to do with the suggestion to start a fresh chat ("handover_suggestion"): "not_now" puts it off.'),
     },
     actions: {
       list: { does: 'Every chat not marked done.', takes: ['includeArchived'] },
@@ -398,6 +406,11 @@ const ACTION_SETS = {
       archive: { does: 'Archive each chat (never the Lead chat nor one replying): it leaves the chat list but keeps its history.', needs: ['chatIds'] },
       unarchive: { does: 'Bring each archived chat back onto the chat list.', needs: ['chatIds'] },
       delete: { does: 'Ask the owner to delete each chat permanently, with all it holds (never the Lead chat, a worker\'s, nor one replying).', needs: ['chatIds'] },
+      handover_status: { does: 'Where the Lead chat\'s handover to a fresh chat stands, and whether one can start.', needs: ['chatId'] },
+      handover_start: { does: 'Hand the Lead chat over to a fresh chat, only when the owner asks; from your own chat it starts once your reply ends.', needs: ['chatId', 'requestId', 'previousRequestId', 'draftRevision'] },
+      handover_cancel: { does: 'Cancel a handover still being prepared.', needs: ['chatId', 'requestId'] },
+      handover_suggestion: { does: 'Put off the suggestion to start a fresh chat.', needs: ['chatId', 'choice'] },
+      handover_read: { does: 'The handover brief a fresh Lead chat was given.', needs: ['chatId'] },
     },
   },
   reminder: {
@@ -733,8 +746,9 @@ export const TOOL_SCHEMAS = {
   chat_history: tool('Chat history', 'Read back this chat: a page of its latest messages (and `more.before` to page back; a page can begin mid-exchange, and `limit` counts items, so a few very large messages can still make a long page), or the newest matching words.', {}, {
     query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 to 200 (default 50).', 1),
     before: int('Only messages before this ordinal: the `more.before` of the page read last, or just past a match\'s ordinal. Not with query.'),
+    previousSessionId: uuid('Read or search instead the archived chat this one took over from (only that immediate predecessor).'),
   }),
-  chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, rename, archive or unarchive chats, or ask to delete them.', ACTION_SETS.chat),
+  chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, rename, archive or unarchive chats, ask to delete them, or hand the Lead chat over to a fresh one.', ACTION_SETS.chat),
   reminder: actionTool('Reminder', 'Schedule durable one-shot or recurring reminders that persist across restarts and wake this chat when due, list them, cancel one, or clear the sent ones.', ACTION_SETS.reminder),
   files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
@@ -916,6 +930,9 @@ function actionAlternative(alternatives: readonly JsonSchema[], value: unknown):
 function scalarIssues(schema: JsonSchema, value: unknown, field: string): string[] {
   if (typeof value === 'string' && schema.minLength !== undefined && value.length < schema.minLength) {
     return [`${field}: expected at least ${schema.minLength} characters, got ${value.length}`];
+  }
+  if (typeof value === 'string' && schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
+    return [`${field}: expected a lowercase UUID, got ${JSON.stringify(value)}`];
   }
   if (typeof value === 'number' && schema.minimum !== undefined && value < schema.minimum) return [`${field}: expected ${schema.minimum} or more, got ${value}`];
   if (typeof value === 'number' && schema.maximum !== undefined && value > schema.maximum) return [`${field}: expected ${schema.maximum} or less, got ${value}`];
