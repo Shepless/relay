@@ -101,7 +101,7 @@ export function waitingOn(project: Project, head: Head | undefined): number {
 /** The pill Home is narrowed to: everything, what belongs to no project, or one project. */
 export type HomeScope = 'all' | 'host' | { readonly projectId: string };
 
-export interface PriorityRow extends Omit<ProjectRef, 'projectId'> {
+interface PriorityRow extends Omit<ProjectRef, 'projectId'> {
   /** Null for a host alert that belongs to no project. */
   readonly projectId: string | null;
   readonly item: InboxItem;
