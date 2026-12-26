@@ -22,6 +22,12 @@ const READ = `SELECT i.payload_json AS inline, b.hash AS hash
   FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id WHERE i.id = ?`;
 
 /**
+ * What a write of a question or approval card is announced under, beside `items`: a reader that shows only cards listens
+ * to this, so streamed chat text, which writes `items` many times a second, never wakes it. It names no table.
+ */
+export const QUESTION_CARDS = 'question_cards';
+
+/**
  * An item's payload, kept inline in `items.payload_json` up to the project's `inline_payload_max_bytes` and otherwise
  * as a blob named by the item's `item_blobs` row, so large payloads never bloat `items`.
  */
@@ -68,8 +74,13 @@ export class ItemPayloads {
       if (summarise) this.conn.prepare(SET_SUMMARY).run(summarise(payloadJson), itemId);
     } else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
     if (indexSearch) upsertItemSearch(this.conn, item, payloadJson);
-    this.conn.changed('items', itemId);
+    this.announce(itemId, item.kind);
     return before !== null && before !== blob?.hash ? before : null;
+  }
+
+  private announce(itemId: number, kind: string): void {
+    this.conn.changed('items', itemId);
+    if (kind === 'question') this.conn.changed(QUESTION_CARDS, itemId);
   }
 
   private inlineLimit(): number {
@@ -105,18 +116,25 @@ export function toolCallSummary(payloadJson: string): string {
 
 /**
  * What queries need of a question or approval card held in `blobs/`, as the JSON kept inline in `items.payload_json`:
- * its title, kind, state, the answer that settled it, the one target it is bound to, and, for an approval, only whether
- * it has been claimed (`approval.settledAt`), which `unclaimed_approval` and the claim query test. A payload with no
- * state stays without one, so it still reads as open; one that is not a JSON object summarises as `{}`.
+ * its title, kind, state, the answer that settled it, the one target it is bound to, and, for an approval, whether it has
+ * been claimed (`approval.settledAt`), which `unclaimed_approval` and the claim query test, and the hold, gate or release
+ * it was put up for, which tells the Inbox whether it is about the target's wait now. A payload with no state stays
+ * without one, so it still reads as open; one that is not a JSON object summarises as `{}`.
  */
 function questionSummary(payloadJson: string): string {
   const p = parseObject(payloadJson);
   const approval = asObject(p['approval']);
   const binding = asObject(p['binding']);
+  const hold = asObject(approval?.['hold']);
+  const gate = asObject(approval?.['gate']);
   return JSON.stringify({
     title: clipString(p['title']), questionKind: p['questionKind'], state: p['state'], answeredBy: p['answeredBy'],
     binding: binding && { kind: binding['kind'], id: clipString(binding['id']) },
-    approval: approval && { settledAt: approval['settledAt'] },
+    approval: approval && {
+      settledAt: approval['settledAt'], releaseId: clipString(approval['releaseId']),
+      hold: hold && { code: hold['code'], since: hold['since'] },
+      gate: gate && { gateStep: clipString(gate['gateStep']), revision: gate['revision'] },
+    },
   });
 }
 

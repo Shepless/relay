@@ -12,7 +12,7 @@ const indexes = (db: DatabaseSync): string[] =>
   (rows(db, "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slices' AND sql IS NOT NULL ORDER BY name") as { name: string }[]).map((row) => row.name);
 const INDEXES = ['owned_live_slices', 'slices_active', 'slices_done_recent', 'slices_held', 'slices_milestone', 'slices_open_pr', 'slices_queued_by', 'slices_queued_order', 'slices_release', 'slices_unreleased_completed'];
 /** `later`: the indexes migrations after 040 add to `slices`. */
-const healthy = (db: DatabaseSync, later = ['slices_hold_recent', 'slices_unpinned_recent']): void => {
+const healthy = (db: DatabaseSync, later = ['slices_completed_recent', 'slices_hold_recent', 'slices_unpinned_recent']): void => {
   expect(rows(db, 'PRAGMA foreign_key_check')).toEqual([]);
   expect(rows(db, 'PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }]);
   expect(rows(db, 'PRAGMA foreign_keys')).toEqual([{ foreign_keys: 1 }]);

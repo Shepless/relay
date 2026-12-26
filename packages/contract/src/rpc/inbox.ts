@@ -15,14 +15,24 @@ const inboxItem = object({
   sessionId: optional(sessionId), sliceId: optional(sliceId), runId: optional(runId), releaseId: optional(name),
 });
 
+/** Where the read of one source stopped: the place, newest first, its next page starts after. */
+export const inboxCursor = object({
+  source: oneOf(['question', 'slice', 'parkedPlaybook', 'failedPlaybook', 'release', 'train', 'completion', 'chat', 'trigger']),
+  at: timestamp, id: name,
+});
+
 /**
  * The project's Inbox: the newest of each source, without what is snoozed or done, `needs_you` first and newest first
- * within a bucket. The counts cover the listed items only.
+ * within a bucket. An approval card asking about a held build, a parked playbook or a waiting release stands for it, so
+ * the two are one item. `more` names each source not read to its end: it may hold older items, which the `inbox` view
+ * lists given that entry as `after`. The counts cover the listed items only, so they are a minimum while `more` has any.
  */
 export const projectInbox = object({
   items: array(inboxItem),
   counts: object({ needs: count, ready: count, unread: count }),
+  more: array(inboxCursor),
 });
 
 export type InboxItem = Infer<typeof inboxItem>;
+export type InboxCursor = Infer<typeof inboxCursor>;
 export type ProjectInbox = Infer<typeof projectInbox>;

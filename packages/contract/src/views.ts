@@ -1,5 +1,5 @@
 import { RPC_CATALOG } from './rpc/catalog';
-import { projectInbox } from './rpc/inbox';
+import { inboxCursor, projectInbox } from './rpc/inbox';
 import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
 import { prState } from './rpc/roadmap';
@@ -43,7 +43,8 @@ const plan = projectView('plan', {}, RPC_CATALOG['roadmap.get'].output);
 const slice = projectView('slice', { sliceId }, RPC_CATALOG['pipeline.slice'].output);
 const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);
 const needs = projectView('needs', {}, RPC_CATALOG['chat.inbox'].output);
-const inbox = projectView('inbox', {}, projectInbox);
+/** `after`: only the one source it names, from where an earlier value's `more` left off; without it, the newest of every source. */
+const inbox = projectView('inbox', { after: optional(inboxCursor) }, projectInbox);
 const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
 const releases = projectView('releases', {}, RPC_CATALOG['release.list'].output);
 const triggers = projectView('triggers', {}, RPC_CATALOG['triggers.list'].output);

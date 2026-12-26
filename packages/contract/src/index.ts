@@ -28,7 +28,7 @@ export { CARD_BINDING_KINDS, RELEASE_OUTCOMES, type CardBinding, type ReleaseOut
 export type { DispatchHandoffKind } from './rpc/pipeline';
 export { TINTS, normalizeTint, PROJECT_ICON_MIMES } from './rpc/global';
 export { DIFF_LIMITS } from './rpc/git';
-export type { InboxItem, ProjectInbox } from './rpc/inbox';
+export type { InboxCursor, InboxItem, ProjectInbox } from './rpc/inbox';
 export { CLEANUP_BUCKETS, FILES_DELETE_MAX } from './rpc/files';
 export { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX, type TriggerEventKind, type TriggerRunStatus } from './rpc/triggers';
 export { HTTP_ROUTES, type HttpRoute } from './rpc/http';
