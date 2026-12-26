@@ -328,6 +328,9 @@ export class ChatWrites {
           return this.known(input.sessionId, this.conn.prepare(SET_DRAFT).run(input.text, input.sessionId).changes);
         case 'read':
           return this.read(input.sessionId, input.upToOrdinal);
+        // The contract names the handover sets ahead of the engine: refused, never answered as done.
+        default:
+          throw new Error('Chat handover is not available yet');
       }
     });
   }

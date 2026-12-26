@@ -1,5 +1,5 @@
 /** The top-level entities that carry a stable ID. One `slice_id` serves both plan and execution. */
-type IdKind = 'slice' | 'milestone' | 'run' | 'session' | 'dispatch' | 'trigger';
+type IdKind = 'slice' | 'milestone' | 'run' | 'session' | 'dispatch' | 'trigger' | 'request';
 
 /** A canonical ID: a lowercase UUID, branded with its kind so a `RunId` is never passed where a `SliceId` is due. */
 export type Id<K extends IdKind> = string & { readonly __idKind: K };

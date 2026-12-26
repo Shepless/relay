@@ -492,7 +492,8 @@ function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> 
     const card = entries.findLast((entry) => entry.type === 'roadmap' && entry.items[0]?.turnId === item.turnId);
     if (card?.type === 'roadmap') card.items.push(item);
     else entries.push({ type: 'roadmap', key: item.id, items: [item] });
-  } else {
+  } else if (item.kind !== 'lead_handover') {
+    // The handover brief has its own card, not a timeline divider.
     entries.push({ type: 'activity', key: item.id, item });
   }
 }

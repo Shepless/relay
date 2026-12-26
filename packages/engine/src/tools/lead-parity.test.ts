@@ -151,6 +151,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'chat.update#set=draft': 'The owner\'s own unsent draft in the message box, a window-only helper.',
   'chat.update#set=draft.sessionId': 'The owner\'s draft, above.',
   'chat.update#set=draft.text': 'The owner\'s draft, above.',
+  'chat.update#set=draft.expectedRevision': 'The owner\'s draft, above.',
   'chat.update#set=read': 'The owner\'s own read mark, which drives their unread dots.',
   'chat.update#set=read.sessionId': 'The owner\'s read mark, above.',
   'chat.update#set=read.upToOrdinal': 'The owner\'s read mark, above.',
@@ -165,6 +166,17 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
+  'chat.update#set=handoverStart': 'Starting a Lead chat handover.',
+  'chat.update#set=handoverStart.sessionId': 'Starting a Lead chat handover.',
+  'chat.update#set=handoverStart.requestId': 'Starting a Lead chat handover.',
+  'chat.update#set=handoverStart.previousRequestId': 'Starting a Lead chat handover.',
+  'chat.update#set=handoverStart.draftRevision': 'Starting a Lead chat handover.',
+  'chat.update#set=handoverCancel': 'Cancelling a Lead chat handover.',
+  'chat.update#set=handoverCancel.sessionId': 'Cancelling a Lead chat handover.',
+  'chat.update#set=handoverCancel.requestId': 'Cancelling a Lead chat handover.',
+  'chat.update#set=handoverSuggestion': 'Putting off the handover suggestion.',
+  'chat.update#set=handoverSuggestion.sessionId': 'Putting off the handover suggestion.',
+  'chat.update#set=handoverSuggestion.choice': 'Putting off the handover suggestion.',
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */

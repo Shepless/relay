@@ -1,4 +1,5 @@
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string, type Infer } from '../schema';
+import { isId, type Id } from '../ids';
+import { array, branded, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string, type Infer } from '../schema';
 import { count, done, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
 import { mentionCandidate } from './roadmap';
 
@@ -45,6 +46,50 @@ const threadUsage = object({
   byModel: array(threadModelUsage),
 });
 
+/** Where a Lead chat's handover to a fresh chat stands; `idle` when none was ever asked for. */
+const handoverPhase = oneOf(['idle', 'preparing', 'failed', 'cancelled', 'committed']);
+/** Why a handover was refused, stopped or is blocked: a code for the screen to word, never a provider's error text. */
+const handoverReason = oneOf([
+  'busy', 'queued', 'needs_owner', 'draft_changed', 'unsupported', 'history_unavailable', 'changed',
+  'too_large', 'timeout', 'cancelled', 'interrupted', 'generation_failed', 'storage_failed',
+]);
+/** How the brief's recollection was made: asked of an isolated copy of the live conversation, or read from saved chat history. */
+const handoverSource = oneOf(['fork', 'transcript']);
+/** The client's id for one handover attempt, so a late retry or cancel cannot touch a newer one. */
+const requestId = branded('request id', (value: string): value is Id<'request'> => isId('request', value));
+/** How many times a chat's draft has been saved; a save naming a stale one is refused. */
+const draftRevision = number({ integer: true, min: 0, max: Number.MAX_SAFE_INTEGER });
+
+/** How long the primary Lead chat has grown, and whether a fresh one is worth suggesting now. */
+const handoverHealth = object({
+  compactions: count,
+  manualCompactions: count,
+  autoCompactions: count,
+  turns: count,
+  createdAt: timestamp,
+  /** No suggestion before this time (`not_now`); 0 when none is put off. */
+  freshAfter: timestamp,
+  eligible: boolean(),
+  /** True when the project is at a natural pause. */
+  quietProject: boolean(),
+  suggest: boolean(),
+  /** Why a handover cannot start now; null when it can. */
+  blockedBy: nullable(handoverReason),
+});
+
+const chatHandover = object({
+  /** The outgoing side: this chat's latest attempt to hand over. */
+  phase: handoverPhase,
+  requestId: nullable(requestId),
+  reason: nullable(handoverReason),
+  successorId: nullable(sessionId),
+  sourceMode: nullable(handoverSource),
+  /** The incoming side, when this chat took over from another: it can have handed over again since. */
+  incoming: optional(object({ from: sessionId, itemId: count, capturedAt: timestamp, sourceMode: handoverSource })),
+  /** Given for the primary Lead chat only. */
+  health: optional(handoverHealth),
+});
+
 const chatSummary = object({
   sessionId,
   title: string(),
@@ -59,6 +104,8 @@ const chatSummary = object({
   archivedAt: optional(nullable(timestamp)),
   /** True for the project's one primary Lead chat, which is never archived or deleted. Optional until every reader fills it. */
   isPrimaryLead: optional(boolean()),
+  /** Absent on a chat with no handover history or health to report. */
+  handover: optional(chatHandover),
 });
 
 /**
@@ -141,6 +188,14 @@ const chatItem = discriminated(
   }),
   /** The milestones and slices Lead's roadmap tools saved or removed in this turn: one item per turn, revised as it goes. */
   object({ kind: literal('roadmap_changes'), ...itemBase, milestones: array(roadmapMilestoneChange), slices: array(roadmapSliceChange) }),
+  /**
+   * The brief a fresh Lead chat opens with, handed over `from` the chat before it. `text` is the whole brief, left out
+   * when it is kept in `blobs/`: `textBlobHash` then names it, read with `chat.itemBlob`.
+   */
+  object({
+    kind: literal('lead_handover'), ...itemBase, from: sessionId, capturedAt: timestamp, sourceMode: handoverSource,
+    text: optional(string()), textBlobHash: optional(name),
+  }),
 );
 
 /**
@@ -219,7 +274,7 @@ export const CHAT_PROCEDURES = {
   'chat.item': procedure(
     object({ sessionId }),
     object({
-      chat: chatSummary, options: record(string()), draftText: optional(string()),
+      chat: chatSummary, options: record(string()), draftText: optional(string()), draftRevision: optional(draftRevision),
       context: optional(nullable(object({ used: count, size: count, quality: oneOf(['full', 'partial']) }))),
       threadUsage: optional(threadUsage),
     }),
@@ -296,7 +351,9 @@ export const CHAT_PROCEDURES = {
   ),
   /**
    * Changes a chat: its title, done, archived (never the primary Lead chat nor one replying), a picker option, moves it to another AI tool (and model and effort) where it carries
-   * on, keeps the owner's unsent `draft`, or marks it `read` (up to an item's ordinal, or all of it).
+   * on, keeps the owner's unsent `draft`, or marks it `read` (up to an item's ordinal, or all of it). It also starts or
+   * cancels the primary Lead chat's handover to a fresh chat, and puts its suggestion off. A `draft` save answers the
+   * draft's new revision; given `expectedRevision`, one saved from a stale draft is refused.
    */
   'chat.update': procedure(
     discriminated(
@@ -309,10 +366,13 @@ export const CHAT_PROCEDURES = {
         set: literal('move'), sessionId, runner, model: optional(name), effort: optional(name),
         reason: optional(oneOf(['rate_limit', 'you_chose'])),
       }),
-      object({ set: literal('draft'), sessionId, text: string() }),
+      object({ set: literal('draft'), sessionId, text: string(), expectedRevision: optional(draftRevision) }),
       object({ set: literal('read'), sessionId, upToOrdinal: optional(count) }),
+      object({ set: literal('handoverStart'), sessionId, requestId, previousRequestId: nullable(requestId), draftRevision }),
+      object({ set: literal('handoverCancel'), sessionId, requestId }),
+      object({ set: literal('handoverSuggestion'), sessionId, choice: literal('not_now') }),
     ),
-    done,
+    object({ ok: literal(true), draftRevision: optional(draftRevision) }),
   ),
   /**
    * A chat's queue of messages waiting while its agent replies: listed, one edited or removed before it is taken, or one
