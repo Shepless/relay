@@ -1,0 +1,55 @@
+import { useEffect, useMemo } from 'react';
+import { useLastReady, useView } from '../transport/react';
+import { enqueueLeadDraftHandoff } from './architecture/lead-draft-handoff';
+import { Button } from './relay/Button';
+import { Menu } from './relay/Menu';
+
+const PROJECTS_VIEW = { name: 'projects' } as const;
+
+interface ProjectName {
+  readonly projectId: string;
+  readonly title: string;
+}
+
+/** Where a reply can be sent: the other projects, and the name of the one it comes from. */
+export interface SendTargets {
+  readonly sourceTitle: string;
+  readonly others: readonly ProjectName[];
+}
+
+/**
+ * Reads the shared projects view for a whole feed and reports it, or null when there is nowhere to send. It reports
+ * only when a name or the set of projects changes, so the view's live counts never redraw the chat.
+ */
+export function SendTargetsReader({ projectId, onRead }: { readonly projectId: string; readonly onRead: (targets: SendTargets | null) => void }) {
+  const projects = useLastReady(useView(PROJECTS_VIEW))?.projects ?? [];
+  const key = JSON.stringify(projects.map((project) => ({ projectId: project.projectId, title: project.summary.title || project.projectId })));
+  const targets = useMemo<SendTargets | null>(() => {
+    const names = JSON.parse(key) as ProjectName[];
+    const others = names.filter((each) => each.projectId !== projectId);
+    return others.length === 0 ? null : { sourceTitle: names.find((each) => each.projectId === projectId)?.title ?? projectId, others };
+  }, [key, projectId]);
+  useEffect(() => {
+    onRead(targets);
+    return () => onRead(null);
+  }, [targets, onRead]);
+  return null;
+}
+
+/** Drafts a reply into another project's Lead chat composer, for the owner to edit and send. */
+export function SendToProjectButton({ markdown, targets }: { readonly markdown: string; readonly targets: SendTargets }) {
+  return (
+    <Menu
+      align="start"
+      trigger={<Button variant="ghost" size="sm" icon="send" className="min-w-0">Send to project</Button>}
+      items={[
+        { heading: 'Draft into Lead chat…' },
+        ...targets.others.map((target) => ({
+          id: target.projectId,
+          label: target.title,
+          onSelect: () => enqueueLeadDraftHandoff(target.projectId, `From ${targets.sourceTitle}:\n\n${markdown}`),
+        })),
+      ]}
+    />
+  );
+}

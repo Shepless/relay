@@ -3,8 +3,10 @@ import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
 import { act, createRef, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { TransportProvider } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
+import { pendingLeadDraft, setPendingLeadDraft } from './architecture/lead-draft-handoff';
 import { AttachmentStore } from './attachments';
 import { CardDraftStore } from './card-draft-store';
 import { ChatFeed, type ChatActions } from './ChatFeed';
@@ -62,6 +64,13 @@ const OLD = [
   card({ type: 'handoff', from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5.5' }, resetsAt: null }),
 ].join('\n\n');
 
+/** A connection serving only the `projects` view, one project per title, by id. */
+function projectsSocket(titles: Readonly<Record<string, string>>): RelaySocket {
+  const projects = Object.entries(titles).map(([projectId, title]) => ({ projectId, summary: { title } }));
+  const views = { v: { status: 'ready', value: { projects } } };
+  return { views: { get: () => views, subscribe: () => () => undefined }, subscribeView: () => 'v', unsubscribeView: () => undefined } as unknown as RelaySocket;
+}
+
 /** Card actions that record what they were asked and succeed. */
 function fakeActions() {
   return {
@@ -80,10 +89,13 @@ function render(
   actions: ChatActions = fakeActions(),
   root: Root = createRoot(document.body.appendChild(document.createElement('div'))),
   extra: Partial<ComponentProps<typeof ChatFeed>> = {},
+  socket: RelaySocket = projectsSocket({}),
 ) {
   act(() =>
     root.render(
-      <ChatFeed items={items} turns={new Map()} running={false} openNeeds={new Set(['send-key'])} actions={actions} {...extra} />,
+      <TransportProvider socket={socket}>
+        <ChatFeed items={items} turns={new Map()} running={false} openNeeds={new Set(['send-key'])} actions={actions} {...extra} />
+      </TransportProvider>,
     ),
   );
   return root;
@@ -624,5 +636,37 @@ test('interactive card drafts and HandoffCard Wait choice survive VirtualList sc
   const settledItems = items.map((entry) => (entry.id === 2 ? gateNotice('completed') : entry));
   render(settledItems, actions, root, { draftScope, playbook });
   expect(draftScope.store.getGateNote(`gate:p-a:${RUN}`)).toBe('');
+  act(() => root.unmount());
+});
+
+const scopeOf = (projectId: string) => ({ store: new CardDraftStore(), attachments: new AttachmentStore(), chatKey: `${projectId}:c1`, projectId });
+const sendTrigger = () => Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Send to project');
+
+test('Send to project is offered only when another project exists, and never in a read-only feed', () => {
+  const items = [owner(1, 'Ask'), answer(2, 'Done.')];
+  const draftScope = scopeOf('p-a');
+  const two = projectsSocket({ 'p-a': 'Alpha', 'p-b': 'Beta' });
+  const root = render(items, undefined, undefined, { draftScope }, projectsSocket({ 'p-a': 'Alpha' }));
+  expect(sendTrigger()).toBeUndefined();
+  render(items, undefined, root, { draftScope }, two);
+  expect(sendTrigger()).toBeDefined();
+  render(items, undefined, root, { draftScope, readOnly: true }, two);
+  expect(sendTrigger()).toBeUndefined();
+  act(() => root.unmount());
+});
+
+test("Send to project lists the other projects and drafts the reply into the picked one's Lead chat without sending", async () => {
+  const call = vi.fn();
+  const socket = Object.assign(projectsSocket({ 'p-a': 'Alpha', 'p-b': 'Beta', 'p-c': 'Gamma' }), { call });
+  const root = render([owner(1, 'Ask'), answer(2, 'Use **one** queue.')], undefined, undefined, { draftScope: scopeOf('p-a') }, socket);
+  act(() => sendTrigger()?.focus());
+  press('Enter');
+  expect(Array.from(document.querySelectorAll('[role="menuitem"]'), (item) => item.textContent)).toEqual(['Beta', 'Gamma']);
+  await click(byText('Gamma', '[role="menuitem"]'));
+  expect(pendingLeadDraft('p-c')).toBe('From Alpha:\n\nUse **one** queue.');
+  expect(window.location.hash).toBe('#/p/p-c/lead');
+  expect(call).not.toHaveBeenCalled(); // no `chat.send`: the owner sends it
+  setPendingLeadDraft('p-c', null);
+  window.location.hash = '';
   act(() => root.unmount());
 });

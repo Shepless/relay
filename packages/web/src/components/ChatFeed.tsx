@@ -23,6 +23,7 @@ import { HandoffCard, ReplanCard } from './InlineCard';
 import { LiveRoadmapCard } from './LiveRoadmapCard';
 import { ModelSwitchDivider } from './ModelSwitchDivider';
 import { ReplyFooter } from './ReplyFooter';
+import { SendTargetsReader, SendToProjectButton, type SendTargets } from './SendToProject';
 import { PlaybookRunCard, type PlaybookActions } from './PlaybookRunCard';
 import { Badge } from './relay/Badge';
 import { IconButton, Button } from './relay/Button';
@@ -164,6 +165,8 @@ interface FeedContext {
   readonly architecture: ArchitectureReviewActions | null;
   /** Live release actions; null in a read-only feed or without a transport. */
   readonly releases: ReleaseActions | null;
+  /** Other projects a finished reply can be drafted into; null in a read-only feed or with no other project. */
+  readonly sendTargets: SendTargets | null;
 }
 
 /** A file opened in the viewer: a project file a reply referenced, at its line, or a sent attachment. */
@@ -227,6 +230,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const reads = props.actions;
   const actions = useMemo<ChatActions>(() => writes ?? { ...reads, ...UNOFFERED }, [writes, reads]);
   const { draftStore, attachStore, chatKey, projectId, resolved, onResolve } = useFeedDrafts(props.draftScope);
+  const [sendTargets, setSendTargets] = useState<SendTargets | null>(null);
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
   // the exchange holding Lead's newest answer: the only one whose release and handoff cards are offered
@@ -239,8 +243,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releases: readOnly ? null : releaseActions }),
-    [openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releaseActions],
+    () => ({ openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releases: readOnly ? null : releaseActions, sendTargets }),
+    [openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releaseActions, sendTargets],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
@@ -249,6 +253,7 @@ export function ChatFeed(props: ChatFeedProps) {
     // A pinned search bar already clears the header when it precedes the feed.
     <div className={cn('relative flex min-h-0 flex-1 flex-col bg-background', !readOnly && 'first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]')}>
       {paging.outrun && <LoadingOlder />}
+      {!readOnly && projectId !== undefined && <SendTargetsReader projectId={projectId} onRead={setSendTargets} />}
       <VirtualList
         ref={list}
         label="Chat"
@@ -546,6 +551,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
             entries={reply.entries}
             entryView={entryView}
             onRetry={(newest && offers?.retry) || null}
+            sendTargets={context.sendTargets}
           />
         );
       })}
@@ -590,10 +596,11 @@ interface ReplyViewProps {
   readonly entries: readonly ExchangeEntry[];
   readonly entryView: (entry: ExchangeEntry) => ReactNode;
   readonly onRetry: (() => void) | null;
+  readonly sendTargets: SendTargets | null;
 }
 
-/** A reply under its author's header, then, once finished, Copy (and Retry, on the newest) and its footer. */
-function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }: ReplyViewProps) {
+/** A reply under its author's header, then, once finished, Copy (with Send to project, and Retry on the newest) and its footer. */
+function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry, sendTargets }: ReplyViewProps) {
   return (
     <div className={cn('flex min-w-0 flex-col gap-2.5', replaced !== null && 'opacity-75')}>
       <div className="caption flex items-center gap-2 tabular-nums text-muted-foreground">
@@ -615,19 +622,20 @@ function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }
         {replaced === 'retried' && <Badge>Retried</Badge>}
       </div>
       {entries.map(entryView)}
-      {!live && <ReplyTools entries={entries} onRetry={onRetry} />}
+      {!live && <ReplyTools entries={entries} onRetry={onRetry} sendTargets={sendTargets} />}
       {!live && <ReplyFooter meta={meta} />}
     </div>
   );
 }
 
-/** Under a finished reply: Copy, the Markdown of its answers exactly as Lead wrote them, and Retry when offered. */
-function ReplyTools({ entries, onRetry }: { readonly entries: readonly ExchangeEntry[]; readonly onRetry: (() => void) | null }) {
+/** Under a finished reply: Copy and Send to project, the Markdown of its answers exactly as Lead wrote them, and Retry when offered. */
+function ReplyTools({ entries, onRetry, sendTargets }: Pick<ReplyViewProps, 'entries' | 'onRetry' | 'sendTargets'>) {
   const markdown = entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])).join('\n\n');
   if (markdown === '' && onRetry === null) return null;
   return (
     <div className="caption flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground">
       {markdown !== '' && <CopyButton text={markdown} label="Copy reply" />}
+      {markdown !== '' && sendTargets !== null && <SendToProjectButton markdown={markdown} targets={sendTargets} />}
       {onRetry !== null && <QuietAction label="Retry" icon="rotate-ccw" onClick={onRetry} />}
     </div>
   );
