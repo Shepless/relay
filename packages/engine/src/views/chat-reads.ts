@@ -215,12 +215,18 @@ interface HandoverRow {
   readonly incomingMode: Incoming['sourceMode'];
 }
 
+const IDLE = { phase: 'idle', requestId: null, reason: null, successorId: null, sourceMode: null } as const satisfies Handover;
+
+/** Where a chat's brief came from, for a chat a handover opened. */
+const incomingOf = ({ incomingFrom, itemId, capturedAt, incomingMode }: HandoverRow): Pick<Handover, 'incoming'> =>
+  incomingFrom ? { incoming: { from: incomingFrom, itemId, capturedAt, sourceMode: incomingMode } } : {};
+
 function handoverOf(row: HandoverRow | undefined, health: HandoverHealth | undefined): Handover {
+  const { phase, requestId, reason, successorId, sourceMode } = row ?? IDLE;
   return {
-    phase: row?.phase ?? 'idle', requestId: row?.requestId ?? null, reason: row?.reason ?? null,
-    successorId: row?.successorId ?? null, sourceMode: row?.sourceMode ?? null,
-    ...(row?.incomingFrom ? { incoming: { from: row.incomingFrom, itemId: row.itemId, capturedAt: row.capturedAt, sourceMode: row.incomingMode } } : {}),
-    ...(health ? { health } : {}),
+    phase: phase ?? 'idle', requestId, reason, successorId, sourceMode,
+    ...(row && incomingOf(row)),
+    ...(health && { health }),
   };
 }
 
