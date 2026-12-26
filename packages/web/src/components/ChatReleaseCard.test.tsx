@@ -20,7 +20,7 @@ const roots: Root[] = [];
 afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; });
 
 /** The card mounted on a fake wire: `show` pushes the `releases` view it subscribed to. */
-function mount(props: { readonly cardAt?: number; readonly settledAnswer?: string | null; readonly releaseOutcome?: ReleaseOutcome } = {}) {
+function mount(props: { readonly milestoneId?: typeof MILESTONE; readonly cardAt?: number; readonly settledAnswer?: string | null; readonly releaseOutcome?: ReleaseOutcome } = {}) {
   const { sent, events, socket } = openWire<Sent>();
   const actions = { projectId: 'p1', decide: vi.fn(() => Promise.resolve()), retry: vi.fn(() => Promise.resolve()), setVersion: vi.fn(() => Promise.resolve()), openReleases: vi.fn() } satisfies ReleaseActions;
   const root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -158,6 +158,12 @@ test('a changed companion whose tag already exists shows a gate alert both when 
   expect(document.querySelector('li [role="alert"]')?.textContent).toBe(
     'Signer source changed since c16abcd and acme/signer:46.2.3 already exists on the registry; skipping it will leave that tag stale.',
   );
+});
+
+test('a card bound by the release\'s own id, as a tool posts it, follows that release', async () => {
+  const { show } = mount({ milestoneId: 'rel-1' as typeof MILESTONE });
+  await show([release({})]);
+  expect(current()).toBe('Approval, active');
 });
 
 test('a settled card reads its recorded outcome code whatever the wording says, and a card saved without one by its answer', async () => {

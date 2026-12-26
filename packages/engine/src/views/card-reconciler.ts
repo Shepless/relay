@@ -113,27 +113,25 @@ function openOutcome(open: ReleaseRow): Settlement | null {
 const shippedOutcome = (row: ReleaseRow): Settlement => ({ answer: row.version ? `Released ${row.version}` : 'Released', releaseOutcome: 'released' });
 const DISMISSED: Settlement = { answer: 'Dismissed', releaseOutcome: 'dismissed' };
 
-/** A card bound to its release by the release's own id (a train, which has no milestone): gone once dismissed or aborted. */
-function trainRelease(releaseId: string, { conn }: Places): Settlement | null {
+/** A card bound to its release by the release's own id: gone once dismissed or aborted. */
+function boundRelease(releaseId: string, { conn }: Places): Settlement | null {
   const row = conn.prepare(RELEASE).get(releaseId) as unknown as ReleaseRow | undefined;
   if (!row) return DISMISSED;
   return row.releasedAt === null ? openOutcome(row) : shippedOutcome(row);
 }
 
-/** A release card binds to its milestone's release by the milestone's id, or (a train's) to the release it saw by that release's id. */
+/** A release card binds to its release by that release's id; one put up earlier binds by its milestone's id. */
 function release(card: OpenCard, places: Places): Settlement | null {
-  const [milestoneId = ''] = card.ids;
-  if (milestoneId === card.approval.releaseId) return trainRelease(milestoneId, places);
+  const [id = ''] = card.ids;
+  if (id === card.approval.releaseId) return boundRelease(id, places);
   const { conn } = places;
-  if (!conn.prepare(MILESTONE).get(milestoneId)) return { answer: 'Milestone removed', releaseOutcome: 'milestone_removed' };
-  const rows = conn.prepare(RELEASES).all(milestoneId) as unknown as ReleaseRow[];
+  if (!conn.prepare(MILESTONE).get(id)) return { answer: 'Milestone removed', releaseOutcome: 'milestone_removed' };
+  const rows = conn.prepare(RELEASES).all(id) as unknown as ReleaseRow[];
   const open = rows.find((row) => row.releasedAt === null);
   if (open) return openOutcome(open);
   const shipped = rows.find((row) => row.releasedAt !== null && (row.releasedAt >= card.createdAt || row.id === card.approval.releaseId));
-  if (shipped) return shippedOutcome(shipped);
-  // The open release the card saw is gone and none shipped: it was dismissed. A card put up before any release existed
-  // waits for one, as a change to another milestone's release must not settle it.
-  return typeof card.approval.releaseId === 'string' ? DISMISSED : null;
+  // With no release open and none shipped, nothing is left to approve: a card stranded without one is cleared too.
+  return shipped ? shippedOutcome(shipped) : DISMISSED;
 }
 
 function slice(card: OpenCard, { conn }: Places): string | null {

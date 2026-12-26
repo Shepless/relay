@@ -137,7 +137,7 @@ const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT
 const WAITING_PLAYBOOK = `SELECT json_extract(pipeline_json, '$.title') AS title FROM runs
   WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate' AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
-const OPEN_RELEASE = 'SELECT title, milestone_id AS milestoneId FROM releases WHERE id = ?';
+const OPEN_RELEASE = 'SELECT id, title, milestone_id AS milestoneId, state FROM releases WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
 const MILESTONE_REVISION = 'SELECT title, revision FROM milestones WHERE id = ?';
 /** Chats `?`'s titles as the chat list shows them, by primary key. */
@@ -228,6 +228,29 @@ function approvalCard(
   });
   if (!posted) throw new Error(`${labelOf(card.key)} is only for a chat turn under way`);
   return { awaitingOwner: true, card: card.title, next: 'End your turn now: the action runs only if the owner clicks to approve it.' };
+}
+
+interface OpenRelease {
+  readonly id: string;
+  readonly title: string;
+  readonly milestoneId: string | null;
+  readonly state: string;
+}
+
+/**
+ * The one rule of a release approval card, for a milestone's release or a train's: `ref` (the release's id, or its
+ * milestone's) names an open release, a "go" is asked only of one waiting at its gate, and the card binds to that release.
+ */
+function releaseApproval(
+  conn: SqlConnection, ref: string, decision: string, title: (open: OpenRelease) => string,
+): Pick<CardSpec, 'title' | 'approveLabel' | 'bindings' | 'releaseId'> {
+  const id = new ReleaseStore(conn).openFor(ref);
+  const open = id === null ? undefined : conn.prepare(OPEN_RELEASE).get(id) as OpenRelease | undefined;
+  if (!open) throw new Error(`No open release ${ref}: cut a release first`);
+  if (decision === 'go' && open.state !== 'awaiting_gate') {
+    throw new Error(`Release "${open.title}" is not waiting at its approval gate (it is ${open.state})`);
+  }
+  return { title: title(open), approveLabel: 'Release', bindings: [{ kind: 'release', id: open.id }], releaseId: open.id };
 }
 
 type SettleAction = 'switch' | 'allow' | 'approve' | 'request_changes';
@@ -511,11 +534,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     'milestone.release': {
       card: (args) => {
         const id = milestoneIdOf(args);
-        // A release may not exist yet, so the card binds to the milestone's release by the milestone's id and keeps the open row it saw.
-        return {
-          title: `Release milestone "${titleOf(MILESTONE, 'milestone', id)}"?`, approveLabel: 'Release',
-          bindings: [{ kind: 'release', id }], releaseId: new ReleaseStore(conn).openFor(id),
-        };
+        const title = titleOf(MILESTONE, 'milestone', id);
+        return releaseApproval(conn, id, releaseDecision(args), () => `Release milestone "${title}"?`);
       },
       run: async (args) => {
         const decision = releaseDecision(args);
@@ -529,11 +549,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     'release.decide': {
       card: (args) => {
         const ref = args.releaseId === undefined ? milestoneIdOf(args) : text(args, 'releaseId');
-        const id = new ReleaseStore(conn).openFor(ref);
-        const open = id === null ? undefined : conn.prepare(OPEN_RELEASE).get(id) as { title: string; milestoneId: string | null } | undefined;
-        if (id === null || !open) throw new Error(`No open release ${ref}`);
-        // The card settles with its milestone's release; a train has no milestone, so its card binds to the release's own id.
-        return { title: `Release "${open.title}"${overridesWords(imageOverridesOf(args, 'go'))}?`, approveLabel: 'Release', bindings: [{ kind: 'release', id: open.milestoneId ?? id }], releaseId: id };
+        const overrides = imageOverridesOf(args, 'go');
+        return releaseApproval(conn, ref, releaseDecision(args), (open) => `Release "${open.title}"${overridesWords(overrides)}?`);
       },
       run: async (args) => {
         const decision = releaseDecision(args);

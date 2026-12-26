@@ -318,7 +318,7 @@ const ACTION_SETS = {
       archive: { does: 'Archive a milestone with no work in flight: it leaves the roadmap but keeps its history.', needs: ['milestoneId'] },
       unarchive: { does: 'Bring an archived milestone back onto the roadmap.', needs: ['milestoneId'] },
       decision: { does: 'Record a decision on a milestone.', needs: ['milestoneId', 'sentence', 'reason'] },
-      release: { does: 'Ask the owner to release a milestone, or put its release off or dismiss it.', needs: ['milestoneId'], takes: ['decision', 'note'] },
+      release: { does: 'Act on a milestone\'s open release (cut a release first if none is open): ask the owner to release it once it waits at its approval gate, or put it off or dismiss it.', needs: ['milestoneId'], takes: ['decision', 'note'] },
       attach: { does: `Attach to a milestone ${ATTACHED}: every slice of it works from it.`, needs: ['milestoneId', 'path'], takes: ['note'] },
       detach: { ...DETACH, needs: ['milestoneId', 'path'] },
     },

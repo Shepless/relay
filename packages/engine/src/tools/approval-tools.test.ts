@@ -148,13 +148,20 @@ test('an empty merge offers a rebuild on retry and only allows signing off outst
   expect(p.cards().at(-1)?.options[0]?.label).toBe('Approve checks');
 });
 
+/** An open release of the seeded milestone, waiting at its gate unless `state` says otherwise. */
+function openRelease(conn: ReturnType<typeof openProjectDatabase>, state = 'awaiting_gate'): void {
+  conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+    VALUES ('rel1', '${MILESTONE}', 'k1', 'v1', 'git-tag', '${state}', 1, 1)`);
+}
+
 test('each approval action refuses a missing target, else asks on an approval card, and runs its action on the approve click', async () => {
   const p = project();
   seed(p.conn, p.dir);
+  openRelease(p.conn);
   const cases = [
     { tool: 'milestone', action: 'remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone', bound: [{ kind: 'milestone', id: MILESTONE }] },
     { tool: 'slice', action: 'remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice', bound: [{ kind: 'slice', id: SLICE }] },
-    { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release', bound: [{ kind: 'release', id: MILESTONE }] },
+    { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release', bound: [{ kind: 'release', id: 'rel1' }] },
     { tool: 'subscription', action: 'remove', missing: { subscriptionId: 'gone' }, args: { subscriptionId: 'work' }, approve: 'Remove subscription', bound: [] },
     { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project', bound: [] },
     { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
@@ -164,6 +171,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
   ];
   // The removals run last, as the slice and its milestone must still be there for the others.
   for (const { tool, action, missing, args, approve, bound } of [...cases.slice(2), ...cases.slice(0, 2).reverse()]) {
+    if (tool === 'slice') p.conn.db.exec('DELETE FROM releases'); // a milestone with a release is not removable
     const called = (given: Record<string, unknown>) => p.tools[tool]?.(action === undefined ? given : { action, ...given }, LEAD);
     if (missing) await expect(called(missing)).rejects.toThrow();
     const before = p.cards().length;
@@ -171,7 +179,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
     const card = p.cards().at(-1);
     expect({ tool, posted: p.cards().length - before, kind: card?.questionKind, options: card?.options.map((o) => o.label) })
       .toEqual({ tool, posted: 1, kind: 'approval', options: [approve, 'Cancel'] });
-    // One target is the card's shown `binding` and kept in `approval.bindings`; an unbound action carries neither (a release not yet opened: `releaseId` null).
+    // One target is the card's shown `binding` and kept in `approval.bindings`; an unbound action carries neither.
     expect({ tool, ...p.lastBound() }).toEqual({ tool, binding: bound[0], bindings: bound.length === 0 ? undefined : bound });
     expect(p.chatState()).toBe('open'); // as seeded: the chat waits on the owner once its turn ends (`ChatRunner.idle`), not while the card is asked
     p.answer({ [card?.title ?? '']: approve });
@@ -307,19 +315,30 @@ test('workflow settle_gate revise asks the owner to send the step before the gat
   expect(p.pipelineCalls).toEqual([{ name: 'pipeline.resolve', input: { of: 'playbookGate', runId: RUN, approve: false, revise: true, note: 'Cover rollbacks', expectedGate: { gateStep: 'human_gate', revision: 0 } } }]);
 });
 
-test('a release card keeps the milestone\'s open release it saw, and a workflow removal card the id of the exact workflow row it was put up for', async () => {
+test('a release approval is refused, with no card, unless an open release waits at its gate', async () => {
   const p = project();
   seed(p.conn, p.dir);
-  p.conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
-    VALUES ('rel1', '${MILESTONE}', 'k1', 'v1', 'git-tag', 'pending', 1, 1)`);
+  const milestone = () => p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE }, LEAD);
+  const decide = () => p.tools.release?.({ action: 'decide', milestoneId: MILESTONE, decision: 'go' }, LEAD);
+  for (const ask of [milestone, decide]) await expect(ask()).rejects.toThrow('cut a release first');
+  openRelease(p.conn, 'pending');
+  for (const ask of [milestone, decide]) await expect(ask()).rejects.toThrow('not waiting at its approval gate (it is pending)');
+  expect(p.cards()).toEqual([]);
+});
+
+test('a release card binds to the open release itself, and a workflow removal card the id of the exact workflow row it was put up for', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  openRelease(p.conn);
   vi.spyOn(p.places.bridge, 'host').mockResolvedValue({
     workflows: [{ workflow: { id: 'wf-1', slug: 'custom', title: 'Custom', builtIn: false }, scope: 'global', overridden: false }],
   } as never);
   await p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE }, LEAD);
+  await p.tools.release?.({ action: 'decide', milestoneId: MILESTONE, decision: 'go' }, LEAD);
   await p.tools.workflow?.({ action: 'remove', slug: 'custom' }, LEAD);
 
-  const [release, workflow] = p.cards();
-  expect(release?.approval).toMatchObject({ bindings: [{ kind: 'release', id: MILESTONE }], releaseId: 'rel1' });
+  const [release, decided, workflow] = p.cards();
+  for (const card of [release, decided]) expect(card?.approval).toMatchObject({ bindings: [{ kind: 'release', id: 'rel1' }], releaseId: 'rel1' });
   expect(workflow?.binding).toEqual({ kind: 'workflow', id: 'custom' });
   expect(workflow?.approval).toMatchObject({ bindings: [{ kind: 'workflow', id: 'custom' }], targetWorkflowId: 'wf-1' });
 });
@@ -470,7 +489,10 @@ test('only the exact approve answer runs, once: Cancel, an unanswered card or ot
   for (const [tool, args] of [
     ['slice', { action: 'remove', sliceId: SLICE }], ['milestone', { action: 'remove', milestoneId: MILESTONE }],
     ['milestone', { action: 'release', milestoneId: MILESTONE }], ['chat', { action: 'delete', chatIds: [CHAT] }],
-  ] as const) titles.push(((await p.tools[tool]?.(args, LEAD)) as { card: string }).card);
+  ] as const) {
+    if (tool === 'milestone' && args.action === 'release') openRelease(p.conn); // opened here: a milestone with a release is not removable
+    titles.push(((await p.tools[tool]?.(args, LEAD)) as { card: string }).card);
+  }
   const [slice, reset, release, remove] = titles as [string, string, string, string];
   // The release card stays open: the owner's message answers other cards and sends nothing for it.
   p.answer({ [slice]: 'Remove slice', [reset]: 'Cancel', [remove]: 'Delete chat please' });

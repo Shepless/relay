@@ -406,7 +406,14 @@ const PLAN: readonly Plan[] = [
     proves: (_, p) => void p.conn.prepare("UPDATE slices SET state = 'planned' WHERE id = ?").run(S1),
   },
   { tool: 'slice_run', calls: () => [{ action: 'revert', sliceId: S1 }, { action: 'settle', decision: 'switch', sliceId: S1 }, { action: 'settle', decision: 'switch', sliceId: S1, note: 'Go with option B' }] },
-  { tool: 'milestone', calls: one({ action: 'release', milestoneId: M1 }) },
+  {
+    tool: 'milestone',
+    calls: (p) => {
+      p.conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('rel-m1', '${M1}', 'm1:1', 'First', 'none', 'awaiting_gate', 1, 1)`);
+      return [{ action: 'release', milestoneId: M1 }];
+    },
+    proves: (_, p) => void p.conn.prepare("DELETE FROM releases WHERE id = 'rel-m1'").run(),
+  },
   {
     // a train has no milestone: its release is named by its own id, and only "go" waits for the owner's click
     tool: 'release',

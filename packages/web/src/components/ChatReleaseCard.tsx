@@ -60,6 +60,14 @@ export function ChatReleaseCard({ releases, ...props }: ChatReleaseCardProps) {
   return releases == null ? <OfferedReleaseCard {...props} /> : <LiveReleaseCard {...props} releases={releases} />;
 }
 
+/** A reply's own card for a milestone, dropped once one of the turn's tool-posted cards (`named`) is that milestone's release. */
+export function UnlessNamed({ releases, milestoneId, named, children }: {
+  readonly releases: ReleaseActions; readonly milestoneId: MilestoneId; readonly named: ReadonlySet<string>; readonly children: ReactNode;
+}) {
+  const listed = useLastReady(useView({ name: 'releases', projectId: releases.projectId }))?.releases;
+  return listed?.some((release) => release.milestoneId === milestoneId && named.has(release.releaseId)) === true ? null : children;
+}
+
 /** What the card shows, from the `releases` view: the milestone's open release, its shipped one, or how it ended. */
 type Shown =
   | { readonly kind: 'loading' }
@@ -80,13 +88,16 @@ function outcomeOf(code: ReleaseOutcome | undefined, answer: string | null | und
   return answer === 'Released' || answer?.startsWith('Released ') === true ? 'released' : null;
 }
 
+/** A tool-posted card names its release by the release's id; other cards name its milestone. */
+const isFor = (release: Release, ref: string): boolean => release.releaseId === ref || release.milestoneId === ref;
+
 /** A shipped release is this card's when the card has no time, it shipped after the card, or the chat recorded it shipped. */
 const shippedFor = (release: Release, { milestoneId, cardAt, outcome }: Match): boolean =>
-  release.state === 'released' && release.milestoneId === milestoneId && (cardAt === undefined || (release.releasedAt ?? 0) >= cardAt || outcome === 'released');
+  release.state === 'released' && isFor(release, milestoneId) && (cardAt === undefined || (release.releasedAt ?? 0) >= cardAt || outcome === 'released');
 
 function shownOf(releases: readonly Release[] | null, match: Match, sawOpen: boolean): Shown {
   if (releases === null) return { kind: 'loading' };
-  const open = releases.find((release) => release.releasedAt === null && release.milestoneId === match.milestoneId);
+  const open = releases.find((release) => release.releasedAt === null && isFor(release, match.milestoneId));
   if (open !== undefined) return { kind: 'open', release: open };
   const shipped = releases.find((release) => shippedFor(release, match));
   if (shipped !== undefined) return { kind: 'shipped', release: shipped };

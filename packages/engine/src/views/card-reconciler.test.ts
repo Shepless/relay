@@ -204,7 +204,7 @@ test('a files delete card stays open while any file it names is there, then sett
   expect(stateOf(conn, sessionId)).toBe('idle');
 });
 
-test('a release card settles as the release goes: held back, dismissed, released; a card from before any release waits', async () => {
+test('a release card settles as the release goes: held back, dismissed, released; a card stranded with no release is dismissed', async () => {
   const { conn, cards, roadmap } = project();
   roadmap.addMilestone({ id: 'm1', title: 'Ship', position: 1 });
   const sessionId = chat(conn);
@@ -225,13 +225,16 @@ test('a release card settles as the release goes: held back, dismissed, released
   await tick();
   expect(payload(conn, shipped)).toMatchObject({ answer: 'Dismissed', releaseOutcome: 'dismissed' });
 
-  const early = card(conn, sessionId, { ...release, releaseId: null });
+  // bound by the milestone with no release open, as a stranded card is: nothing is left to approve, unless one shipped since
+  const stranded = card(conn, sessionId, { ...release, releaseId: null });
   cards.note('release', '*');
   await tick();
-  expect(payload(conn, early).state).toBe('open');
+  expect(payload(conn, stranded)).toMatchObject({ state: 'settled', answer: 'Dismissed', releaseOutcome: 'dismissed' });
+  expect(stateOf(conn, sessionId)).toBe('idle');
+  const late = card(conn, sessionId, { ...release, releaseId: null });
   insert('r2', 'released', ", 'v3.4.0', 20");
   await tick();
-  expect(payload(conn, early)).toMatchObject({ state: 'settled', answer: 'Released v3.4.0', releaseOutcome: 'released' });
+  expect(payload(conn, late)).toMatchObject({ state: 'settled', answer: 'Released v3.4.0', releaseOutcome: 'released' });
 });
 
 test('a train release card, bound by the release\'s own id, settles once the train is aborted or released', async () => {

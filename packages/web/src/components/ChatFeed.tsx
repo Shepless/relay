@@ -12,7 +12,7 @@ import { mentionSpans, type Mention } from './composer-trigger';
 import { groupExchanges, writingEntry, type ChatItem, type HandoverItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
-import { ChatReleaseCard, type ReleaseActions } from './ChatReleaseCard';
+import { ChatReleaseCard, UnlessNamed, type ReleaseActions } from './ChatReleaseCard';
 import { AbTestCard, type AbTestActions } from './AbTestCard';
 import { ArchitectureReviewCard, type ArchitectureReviewActions } from './ArchitectureReviewCard';
 import { ActivityDivider, WorkGroup } from './ChatWork';
@@ -896,13 +896,18 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
             text={entry.item.text}
             streaming={live}
             files={context.files}
-            renderCard={(card, index) =>
-              (card.type === 'slice' && shownLive?.has(card.sliceId) === true) || (card.type === 'release' && boundReleases.get(entry.item.turnId)?.has(card.milestoneId) === true) ? null : (
+            renderCard={(card, index) => {
+              const named = card.type === 'release' ? boundReleases.get(entry.item.turnId) : undefined;
+              if ((card.type === 'slice' && shownLive?.has(card.sliceId) === true) || (card.type === 'release' && named?.has(card.milestoneId) === true)) return null;
+              const shown = (
                 <CardFrame>
                   <InlineChatCard card={card} newest={entry.item.id === newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />
                 </CardFrame>
-              )
-            }
+              );
+              return card.type === 'release' && named !== undefined && context.releases !== null
+                ? <UnlessNamed releases={context.releases} milestoneId={card.milestoneId} named={named}>{shown}</UnlessNamed>
+                : shown;
+            }}
           />
         </div>
       );
