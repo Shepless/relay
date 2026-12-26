@@ -3,6 +3,7 @@ import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
 import { act, createRef, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { openWire } from '../transport/fake-wire';
 import { TransportProvider } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
@@ -574,6 +575,28 @@ test("a tool-posted release card is handed the outcome code the chat recorded", 
   expect(releases).toContainEqual({ title: 'M6 · Web shell', live: false, outcome: 'released' });
   act(() => root.unmount());
 });
+test('an open release question follows its train release with controls; with no open release it offers Dismiss, never a buttonless settled card', async () => {
+  const { sent, events, socket } = openWire<{ type: string; subId?: string; view?: { name: string } }>();
+  const actions = fakeActions();
+  const decide = vi.fn(() => Promise.resolve());
+  const asked: ChatItem = { ...(question(1, 'Release "Train"?', ['Release', 'Cancel'], 'approval') as Extract<ChatItem, { kind: 'question' }>), binding: { kind: 'release', id: 'rel-1' } };
+  const root = render([asked], actions, undefined, { releases: { projectId: 'p1', decide, setVersion: decide, openReleases: vi.fn() } }, socket);
+  const sub = sent.find((message) => message.view?.name === 'releases');
+  const show = (rev: number, listed: readonly object[]) =>
+    act(async () => events?.message(JSON.stringify({ type: 'view.patch', subId: sub?.subId, rev, view: { name: 'releases', value: { releases: listed } } })));
+  await show(1, [{
+    releaseId: 'rel-1', milestoneId: null, milestoneCode: null, milestoneTitle: 'Train', version: null, state: 'awaiting_gate',
+    notes: '', notYet: false, notYetNote: null, steps: [], lastError: null, publishPhase: null, commitId: null, releasedAt: null, updatedAt: 1,
+  }]);
+  await click(byText('Publish'));
+  expect(decide).toHaveBeenCalledExactlyOnceWith('rel-1', 'go', undefined);
+  await show(2, []);
+  expect(document.body.textContent).toContain('No open release');
+  await click(byText('Dismiss'));
+  expect(actions.answer).toHaveBeenCalledExactlyOnceWith({ 'Release "Train"?': 'Dismissed' }, [1]);
+  act(() => root.unmount());
+});
+
 test("the owner's @ labels backed by mentions are pills titled in full: a slice opens its slide-over, a milestone the Roadmap; read-only they only name", async () => {
   const slice = { kind: 'slice', sliceId: SLICE as SliceId, milestoneId: MILESTONE as MilestoneId, code: 'M36/01', title: 'Slash commands' } as const;
   const milestone = { kind: 'milestone', milestoneId: MILESTONE as MilestoneId, code: 'M36', title: 'Lead Chat Power Tools' } as const;

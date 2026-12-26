@@ -620,8 +620,7 @@ function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActio
   return useMemo<ReleaseActions>(
     () => ({
       projectId,
-      decide: (milestoneId, decision, note) => socket.call('release.decide', { milestoneId, decision, ...(note === undefined || note === '' ? {} : { note }) }, projectId),
-      retry: (milestoneId) => socket.call('pipeline.retry', { target: 'milestone', milestoneId }, projectId),
+      decide: (releaseId, decision, note) => socket.call('release.decide', { releaseId, decision, ...(note === undefined || note === '' ? {} : { note }) }, projectId),
       setVersion: (releaseId, version) => socket.call('release.setVersion', { releaseId, version }, projectId),
       openReleases: () => navigate(projectHref(projectId, 'releases')),
     }),

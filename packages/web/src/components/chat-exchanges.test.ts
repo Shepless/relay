@@ -126,18 +126,18 @@ test('an A/B test notice is one scorecard entry, read once per revision; an owne
   expect(groupExchanges(unreadable).flatMap((exchange) => exchange.entries.map((each) => each.type))).toEqual(['activity', 'activity']);
 });
 
-test('a question bound to a release is its own release entry, never in the wizard of the questions beside it; an unbound or unreadable binding stays a question', () => {
+test('a question bound to a release, by a train\'s or a milestone\'s id, is its own release entry, never in the wizard of the questions beside it; an unbound one or another binding stays a question', () => {
   const milestone = '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b' as MilestoneId;
   const question = (id: number, binding?: { kind: 'release' | 'slice'; id: string }): ChatItem => ({
     kind: 'question', id, ordinal: id, turnId: 1, at: 1, streaming: false, title: `Q${id}`, questionKind: 'approval', state: 'open', answer: null, options: [{ id: '1', label: 'Release' }],
     ...(binding === undefined ? {} : { binding }),
   });
 
-  const [exchange] = groupExchanges([asked, question(7), question(8, { kind: 'release', id: milestone }), question(9), question(10, { kind: 'release', id: 'not-a-milestone' }), question(11, { kind: 'slice', id: milestone })]);
+  const [exchange] = groupExchanges([asked, question(7), question(8, { kind: 'release', id: milestone }), question(9), question(10, { kind: 'release', id: 'rel-1' }), question(11, { kind: 'slice', id: milestone })]);
 
-  expect(exchange?.entries.map((entry) => entry.type)).toEqual(['questions', 'release']);
-  expect(exchange?.entries.at(1)).toMatchObject({ type: 'release', key: 8, milestoneId: milestone });
-  expect(exchange?.entries.flatMap((entry) => (entry.type === 'questions' ? entry.items.map((item) => item.id) : []))).toEqual([7, 9, 10, 11]);
+  expect(exchange?.entries.map((entry) => entry.type)).toEqual(['questions', 'release', 'release']);
+  expect(exchange?.entries.slice(1)).toMatchObject([{ key: 8, releaseRef: milestone }, { key: 10, releaseRef: 'rel-1' }]);
+  expect(exchange?.entries.flatMap((entry) => (entry.type === 'questions' ? entry.items.map((item) => item.id) : []))).toEqual([7, 9, 11]);
 });
 
 test('questions of one title never share a card, with or without a turn, so each title on a card names one question', () => {

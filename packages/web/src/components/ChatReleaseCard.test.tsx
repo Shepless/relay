@@ -20,14 +20,14 @@ const roots: Root[] = [];
 afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; });
 
 /** The card mounted on a fake wire: `show` pushes the `releases` view it subscribed to. */
-function mount(props: { readonly milestoneId?: typeof MILESTONE; readonly cardAt?: number; readonly settledAnswer?: string | null; readonly releaseOutcome?: ReleaseOutcome } = {}) {
+function mount(props: { readonly releaseRef?: string; readonly cardAt?: number; readonly settledAnswer?: string | null; readonly releaseOutcome?: ReleaseOutcome } = {}) {
   const { sent, events, socket } = openWire<Sent>();
-  const actions = { projectId: 'p1', decide: vi.fn(() => Promise.resolve()), retry: vi.fn(() => Promise.resolve()), setVersion: vi.fn(() => Promise.resolve()), openReleases: vi.fn() } satisfies ReleaseActions;
+  const actions = { projectId: 'p1', decide: vi.fn(() => Promise.resolve()), setVersion: vi.fn(() => Promise.resolve()), openReleases: vi.fn() } satisfies ReleaseActions;
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
-      <ChatReleaseCard milestoneId={MILESTONE} title="M6 · Web shell" stats={[{ label: 'Slices', value: '7' }]} releases={actions} {...props} />
+      <ChatReleaseCard releaseRef={MILESTONE} title="M6 · Web shell" stats={[{ label: 'Slices', value: '7' }]} releases={actions} {...props} />
     </TransportProvider>,
   ));
   let rev = 0;
@@ -63,7 +63,7 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   expect(actions.setVersion).toHaveBeenLastCalledWith('rel-1', 'v2.0.0');
   await click('Release notes');
   await click('Publish');
-  expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'go', undefined);
+  expect(actions.decide).toHaveBeenLastCalledWith('rel-1', 'go', undefined);
   await click('Not yet');
   const note = document.querySelector('textarea') as HTMLTextAreaElement;
   act(() => {
@@ -71,7 +71,7 @@ test('a live release follows preparation, approval, publishing, retry and shipme
     note.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await click('Hold it back');
-  expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'notYet', 'after the demo');
+  expect(actions.decide).toHaveBeenLastCalledWith('rel-1', 'notYet', 'after the demo');
   await show([release({ notYet: true, notYetNote: 'after the demo' })]);
   expect(buttons()).toEqual(['Patch', 'Minor', 'Major', 'Custom', 'Publish', 'Abort']); // already held back: no second Not yet
   // Publishing shows the current phase separately from the recorded workflow.
@@ -88,13 +88,13 @@ test('a live release follows preparation, approval, publishing, retry and shipme
   expect(document.querySelector('[role=alert]')?.textContent).toContain('Release failed: docker push refused');
   expect(text()).toContain('Push, failed');
   await click('Retry');
-  expect(actions.retry).toHaveBeenCalledExactlyOnceWith(MILESTONE);
+  expect(actions.decide).toHaveBeenLastCalledWith('rel-1', 'retry', undefined);
   // past the point of no return (git tagged, images pushing) it can be retried but no longer dismissed
   expect(buttons()).not.toContain('Abort');
   await show([release({ state: 'held', lastError: 'docker build failed', publishPhase: 'build' })]);
   actions.decide.mockRejectedValueOnce(new Error('release is running'));
   await click('Abort');
-  expect(actions.decide).toHaveBeenLastCalledWith(MILESTONE, 'dismiss', undefined);
+  expect(actions.decide).toHaveBeenLastCalledWith('rel-1', 'dismiss', undefined);
   // shipped after the card was posted: released, its commit, and a quiet way to the Releases screen
   await show([release({ state: 'released', releasedAt: CARD_AT + 1, commitId: 'abcdef1234567890' })]);
   await act(async () => document.querySelector('summary')?.click());
@@ -161,7 +161,7 @@ test('a changed companion whose tag already exists shows a gate alert both when 
 });
 
 test('a card bound by the release\'s own id, as a tool posts it, follows that release', async () => {
-  const { show } = mount({ milestoneId: 'rel-1' as typeof MILESTONE });
+  const { show } = mount({ releaseRef: 'rel-1' });
   await show([release({})]);
   expect(current()).toBe('Approval, active');
 });

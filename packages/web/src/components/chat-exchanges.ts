@@ -1,4 +1,4 @@
-import { isId, recordTitleOf, type AbTestCard, type AbTestTrial, type MilestoneId, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
+import { isId, recordTitleOf, type AbTestCard, type AbTestTrial, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
 
 /** One structured item of a chat, as `chat.transcript` and the `chat` stream give it. */
 export type ChatItem = NonNullable<RpcOutput<'chat.transcript'>['items']>[number];
@@ -27,8 +27,11 @@ export type ExchangeEntry =
   | { readonly type: 'activity'; readonly key: number; readonly item: ActivityItem }
   /** The chat moved to another AI tool or model, or was compacted: a timeline divider in place. */
   | { readonly type: 'switch'; readonly key: number; readonly item: ModelSwitchItem }
-  /** A release approval Lead's tool posted: one live card of its milestone's release, never a wizard question. */
-  | { readonly type: 'release'; readonly key: number; readonly item: QuestionItem; readonly milestoneId: MilestoneId }
+  /**
+   * A release approval Lead's tool posted: one live card of that release, never a wizard question. `releaseRef` is the
+   * release's id, or its milestone's on a card put up earlier; both are UUIDs, so only the `releases` view tells them apart.
+   */
+  | { readonly type: 'release'; readonly key: number; readonly item: QuestionItem; readonly releaseRef: string }
   /** Questions asked together, answered in one wizard. */
   | { readonly type: 'questions'; readonly key: number; readonly items: readonly QuestionItem[] }
   /** What one turn showed or kept (files, reports, designs, proposals), gathered into one card where the first came. */
@@ -522,10 +525,10 @@ const startsOwnRun = (current: Grouping, item: ChatItem): boolean => {
 
 const sameItems = (a: readonly ChatItem[], b: readonly ChatItem[]): boolean => a.length === b.length && a.every((item, index) => item === b[index]);
 
-/** Adds a release approval a tool posted as its own entry, apart from the questions beside it; false for any other item (or a binding naming no milestone). */
+/** Adds a release approval a tool posted as its own entry, apart from the questions beside it; false for any other item. */
 function appendRelease(entries: Building[], item: ChatItem): boolean {
-  if (item.kind !== 'question' || item.binding?.kind !== 'release' || !isId('milestone', item.binding.id)) return false;
-  entries.push({ type: 'release', key: item.id, item, milestoneId: item.binding.id });
+  if (item.kind !== 'question' || item.binding?.kind !== 'release') return false;
+  entries.push({ type: 'release', key: item.id, item, releaseRef: item.binding.id });
   return true;
 }
 

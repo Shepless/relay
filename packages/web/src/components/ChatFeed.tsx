@@ -626,17 +626,17 @@ function liveSlicesByTurn(entries: readonly ExchangeEntry[]): LiveSlices {
   return byTurn;
 }
 
-type BoundReleases = ReadonlyMap<number | null, ReadonlySet<MilestoneId>>;
+type BoundReleases = ReadonlyMap<number | null, ReadonlySet<string>>;
 const NO_BOUND_RELEASES: BoundReleases = new Map();
 
-/** The milestones each turn's tool-posted release cards name, by turn: a markdown release card of the same turn would say it twice. */
+/** The releases (or, on earlier cards, milestones) each turn's tool-posted release cards name, by turn: a markdown release card of the same turn would say it twice. */
 function boundReleasesByTurn(entries: readonly ExchangeEntry[]): BoundReleases {
-  let named: Map<number | null, Set<MilestoneId>> | null = null;
+  let named: Map<number | null, Set<string>> | null = null;
   for (const entry of entries) {
     if (entry.type !== 'release') continue;
     named ??= new Map();
     const turn = entry.item.turnId;
-    named.set(turn, (named.get(turn) ?? new Set()).add(entry.milestoneId));
+    named.set(turn, (named.get(turn) ?? new Set()).add(entry.releaseRef));
   }
   return named ?? NO_BOUND_RELEASES;
 }
@@ -811,7 +811,7 @@ interface EntryProps {
   readonly highlight: number | null;
   /** The slices the exchange's live roadmap cards name, by turn. */
   readonly inLiveCards: LiveSlices;
-  /** The milestones the exchange's tool-posted release cards name, by turn. */
+  /** What the exchange's tool-posted release cards name, by turn. */
   readonly boundReleases: BoundReleases;
   /** The id of Lead's newest answer when it is in this exchange. */
   readonly newestAnswer: number | undefined;
@@ -879,7 +879,7 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
     case 'release':
       return (
         <CardFrame highlighted={entry.item.id === highlight}>
-          <ReleaseEntry item={entry.item} milestoneId={entry.milestoneId} resolveKey={`r:${entry.key}`} context={context} />
+          <ReleaseEntry item={entry.item} releaseRef={entry.releaseRef} context={context} />
         </CardFrame>
       );
     case 'questions':
@@ -969,20 +969,19 @@ const answeredCards = (items: readonly QuestionItem[], questions: readonly Wizar
     return key === undefined || (answers[key] === undefined && answers[`${key}.files`] === undefined) ? [] : [item.id];
   });
 
-/** A release approval Lead's tool posted: it follows its milestone's release live, or is the plain offer where the feed has no transport. */
-function ReleaseEntry({ item, milestoneId, resolveKey, context }: { readonly item: QuestionItem; readonly milestoneId: MilestoneId; readonly resolveKey: string; readonly context: FeedContext }) {
+/** A release approval Lead's tool posted: it follows that release live, and can be dismissed if none is open. */
+function ReleaseEntry({ item, releaseRef, context }: { readonly item: QuestionItem; readonly releaseRef: string; readonly context: FeedContext }) {
+  const live = !context.readOnly && item.state === 'open' && item.answer === null;
   return (
     <ChatReleaseCard
-      milestoneId={milestoneId}
+      releaseRef={releaseRef}
       title={item.title}
       cardAt={item.at}
       settledAnswer={item.answer}
       releaseOutcome={item.releaseOutcome}
       releases={context.releases}
-      live={!context.readOnly && item.state === 'open' && item.answer === null}
-      resolved={context.resolved[resolveKey]}
-      onResolved={(choice) => context.onResolve(resolveKey, choice)}
-      fallbackRelease={context.actions.release}
+      live={live}
+      onDismiss={live ? () => context.actions.answer({ [item.title]: 'Dismissed' }, [item.id]) : undefined}
       draftStore={context.draftStore}
     />
   );
@@ -1017,13 +1016,13 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
     case 'release':
       return (
         <ChatReleaseCard
-          milestoneId={card.milestoneId}
+          releaseRef={card.milestoneId}
           title={card.title}
           stats={card.stats}
           live={live}
           resolved={resolved}
           onResolved={onResolved}
-          fallbackRelease={actions.release}
+          fallbackRelease={() => actions.release(card.milestoneId)}
           draftStore={context.draftStore}
         />
       );

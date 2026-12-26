@@ -17,7 +17,7 @@ import { WorkTypeLabel } from './relay/Status';
 import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, StepElapsed, isPublishStep, latestShipped, milestoneName, pastPublishPoint, stepTrackOf, useReleaseAction, versionEditable, type Release } from './release-parts';
 
 /**
- * A milestone's release in Lead Chat. Given the project's release actions it follows the `releases` view itself, so it
+ * A release in Lead Chat: a milestone's or a train's. Given the project's release actions it follows the `releases` view itself, so it
  * reads exactly as the Releases screen does (`Awaiting you → Releasing (build → git → push) → Released / Failed /
  * Dismissed`) and is acted on from either place; without them (a feed with no transport) it is the plain offer.
  */
@@ -25,8 +25,7 @@ import { NoteForm, ReleaseStatus, releaseStatusOf, ReleaseNotices, StepElapsed, 
 /** What a live release card does, given by the screen that knows the project and holds the socket. */
 export interface ReleaseActions {
   readonly projectId: string;
-  readonly decide: (milestoneId: MilestoneId, decision: 'go' | 'notYet' | 'dismiss', note?: string) => Promise<unknown>;
-  readonly retry: (milestoneId: MilestoneId) => Promise<unknown>;
+  readonly decide: (releaseId: string, decision: 'go' | 'notYet' | 'dismiss' | 'retry', note?: string) => Promise<unknown>;
   readonly setVersion: (releaseId: string, version: string) => Promise<unknown>;
   readonly openReleases: () => void;
 }
@@ -34,7 +33,8 @@ export interface ReleaseActions {
 type Stats = readonly { readonly label: string; readonly value: string }[];
 
 interface ChatReleaseCardProps {
-  readonly milestoneId: MilestoneId;
+  /** The release's id, or its milestone's (a reply's own card, or a card posted earlier). */
+  readonly releaseRef: string;
   readonly title: string;
   readonly stats?: Stats;
   /** When the card was posted (a tool card's item time): a release shipped before it is not this card's. */
@@ -51,7 +51,9 @@ interface ChatReleaseCardProps {
   readonly resolved?: string | undefined;
   readonly onResolved?: (choice: string) => void;
   /** What the plain offer's Release button does. */
-  readonly fallbackRelease?: (milestoneId: MilestoneId) => Promise<unknown>;
+  readonly fallbackRelease?: () => Promise<unknown>;
+  /** Settles the open question behind the card; given only while there is one, so it is never left without an action. */
+  readonly onDismiss?: (() => Promise<unknown>) | undefined;
   /** Persists the "Not yet" form state and note across chat switches, navigation, and virtualized unmounts. */
   readonly draftStore?: CardDraftStore;
 }
@@ -74,9 +76,10 @@ type Shown =
   | { readonly kind: 'error'; readonly message: string }
   | { readonly kind: 'open' | 'shipped'; readonly release: Release }
   | { readonly kind: 'dismissed' | 'history' };
+type Unfollowed = Exclude<Shown, { readonly release: Release }>;
 
 interface Match {
-  readonly milestoneId: MilestoneId;
+  readonly releaseRef: string;
   readonly cardAt: number | undefined;
   readonly outcome: ReleaseOutcome | null;
 }
@@ -88,38 +91,47 @@ function outcomeOf(code: ReleaseOutcome | undefined, answer: string | null | und
   return answer === 'Released' || answer?.startsWith('Released ') === true ? 'released' : null;
 }
 
-/** A tool-posted card names its release by the release's id; other cards name its milestone. */
-const isFor = (release: Release, ref: string): boolean => release.releaseId === ref || release.milestoneId === ref;
+/** The first release `ref` names that passes `test`: by the release's own id, else by its milestone's. */
+const named = (releases: readonly Release[], ref: string, test: (release: Release) => boolean): Release | undefined =>
+  releases.find((release) => release.releaseId === ref && test(release)) ?? releases.find((release) => release.milestoneId === ref && test(release));
 
 /** A shipped release is this card's when the card has no time, it shipped after the card, or the chat recorded it shipped. */
-const shippedFor = (release: Release, { milestoneId, cardAt, outcome }: Match): boolean =>
-  release.state === 'released' && isFor(release, milestoneId) && (cardAt === undefined || (release.releasedAt ?? 0) >= cardAt || outcome === 'released');
+const shippedFor = (release: Release, { cardAt, outcome }: Match): boolean =>
+  release.state === 'released' && (cardAt === undefined || (release.releasedAt ?? 0) >= cardAt || outcome === 'released');
 
 function shownOf(releases: readonly Release[] | null, match: Match, sawOpen: boolean): Shown {
   if (releases === null) return { kind: 'loading' };
-  const open = releases.find((release) => release.releasedAt === null && isFor(release, match.milestoneId));
+  const open = named(releases, match.releaseRef, (release) => release.releasedAt === null);
   if (open !== undefined) return { kind: 'open', release: open };
-  const shipped = releases.find((release) => shippedFor(release, match));
+  const shipped = named(releases, match.releaseRef, (release) => shippedFor(release, match));
   if (shipped !== undefined) return { kind: 'shipped', release: shipped };
   if (match.outcome === 'released') return { kind: 'history' };
   return sawOpen || match.outcome === 'dismissed' ? { kind: 'dismissed' } : { kind: 'history' };
 }
 
-function LiveReleaseCard({ milestoneId, title, stats = [], cardAt, settledAnswer, releaseOutcome, releases, draftStore }: Omit<ChatReleaseCardProps, 'releases'> & { readonly releases: ReleaseActions }) {
-  const entry = useView({ name: 'releases', projectId: releases.projectId });
+/** What the card shows now, followed live; a release seen open that goes takes its saved draft with it. */
+function useShownRelease(projectId: string, { releaseRef, cardAt, outcome }: Match, draftStore: CardDraftStore | undefined) {
+  const entry = useView({ name: 'releases', projectId });
   const listed = useLastReady(entry)?.releases;
   // an open release seen and then gone without shipping was dismissed; remembered, as the view keeps no dismissed rows
   const [sawOpen, setSawOpen] = useState(false);
   const lastReleaseId = useRef<string | null>(null);
-  const outcome = outcomeOf(releaseOutcome, settledAnswer);
-  const shown = listed === undefined && entry.status === 'error' ? { kind: 'error' as const, message: entry.message } : shownOf(listed ?? null, { milestoneId, cardAt, outcome }, sawOpen);
+  const shown = listed === undefined && entry.status === 'error' ? { kind: 'error' as const, message: entry.message } : shownOf(listed ?? null, { releaseRef, cardAt, outcome }, sawOpen);
   if (shown.kind === 'open' && !sawOpen) setSawOpen(true);
   if (shown.kind === 'open') lastReleaseId.current = shown.release.releaseId;
   useEffect(() => {
     if (draftStore === undefined || shown.kind === 'open' || shown.kind === 'loading' || lastReleaseId.current === null) return;
-    draftStore.clearReleaseDraft(`release:${releases.projectId}:${lastReleaseId.current}`);
+    draftStore.clearReleaseDraft(`release:${projectId}:${lastReleaseId.current}`);
     lastReleaseId.current = null;
-  }, [shown.kind, draftStore, releases.projectId]);
+  }, [shown.kind, draftStore, projectId]);
+  return { shown, listed };
+}
+
+function LiveReleaseCard({ releaseRef, title, stats = [], cardAt, settledAnswer, releaseOutcome, releases, draftStore, onDismiss }: Omit<ChatReleaseCardProps, 'releases'> & { readonly releases: ReleaseActions }) {
+  const outcome = outcomeOf(releaseOutcome, settledAnswer);
+  const { shown, listed } = useShownRelease(releases.projectId, { releaseRef, cardAt, outcome }, draftStore);
+  // a question still open must keep an action: with its release gone, the one left is to dismiss it
+  if (onDismiss !== undefined && listed !== undefined && shown.kind !== 'open') return <MissingRelease title={title} stats={stats} onDismiss={onDismiss} />;
   switch (shown.kind) {
     case 'open':
       return <OpenRelease release={shown.release} latest={latestShipped(listed)} actions={releases} draftStore={draftStore} />;
@@ -257,11 +269,8 @@ function GateActions({ release, actions, draftStore }: { readonly release: Relea
   useEffect(() => {
     if (!atGate || release.notYet) store.clearReleaseDraft(releaseKey);
   }, [atGate, release.notYet, store, releaseKey]);
-  const { milestoneId } = release;
-  // A train spans milestones: these cards answer one milestone's release only.
-  if (milestoneId === null) return null;
   const clearDraft = () => store.clearReleaseDraft(releaseKey);
-  const decide = (decision: 'go' | 'notYet' | 'dismiss', note = '') => void run(() => actions.decide(milestoneId, decision, note === '' ? undefined : note));
+  const decide = (decision: 'go' | 'notYet' | 'dismiss' | 'retry', note = '') => void run(() => actions.decide(release.releaseId, decision, note === '' ? undefined : note));
   return (
     <>
       <CardActions>
@@ -270,7 +279,7 @@ function GateActions({ release, actions, draftStore }: { readonly release: Relea
             Publish
           </Button>
         ) : (
-          <Button variant="primary" size="sm" icon="rotate-ccw" disabled={busy} onClick={() => { clearDraft(); void run(() => actions.retry(milestoneId)); }}>Retry</Button>
+          <Button variant="primary" size="sm" icon="rotate-ccw" disabled={busy} onClick={() => { clearDraft(); decide('retry'); }}>Retry</Button>
         )}
         {atGate && !release.notYet && <Button size="sm" disabled={busy || draft.asking} onClick={() => store.setReleaseDraft(releaseKey, { asking: true, note: draft.note })}>Not yet</Button>}
         {!pastPublishPoint(release) && <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={() => { clearDraft(); decide('dismiss'); }}>Abort</Button>}
@@ -331,7 +340,7 @@ const SETTLED_BADGE: Readonly<Record<Exclude<Shown['kind'], 'open' | 'shipped' |
 };
 
 /** No open or shipped release to follow: still loading, unreadable, dismissed, or history told by what the chat recorded. */
-function SettledRelease({ shown, title, stats, settledAnswer, released }: { readonly shown: Exclude<Shown, { readonly release: Release }>; readonly title: string; readonly stats: Stats; readonly settledAnswer: string | null; readonly released: boolean }) {
+function SettledRelease({ shown, title, stats, settledAnswer, released }: { readonly shown: Unfollowed; readonly title: string; readonly stats: Stats; readonly settledAnswer: string | null; readonly released: boolean }) {
   if (shown.kind === 'history' && released) {
     return (
       <InlineCard label={settledAnswer ?? 'Released'} summary={plainTitle(title)} success>
@@ -357,8 +366,24 @@ function SettledRelease({ shown, title, stats, settledAnswer, released }: { read
   );
 }
 
+/** An approval still open with no open release behind it. */
+function MissingRelease({ title, stats, onDismiss }: { readonly title: string; readonly stats: Stats; readonly onDismiss: () => Promise<unknown> }) {
+  const action = useCardAction();
+  return (
+    <InlineCard icon={<Icon name="rocket" />} {...cardHead(action.error === null ? 'secondary' : 'destructive', 'No open release')}>
+      <span className="label min-w-0 break-words">{plainTitle(title)}</span>
+      <ReleaseStats stats={stats} />
+      <p className="caption text-muted-foreground">There is no open release to approve.</p>
+      <CardActions>
+        <Button size="sm" loading={action.pending} onClick={() => action.run(onDismiss, () => undefined)}>Dismiss</Button>
+      </CardActions>
+      <CardError error={action.error} />
+    </InlineCard>
+  );
+}
+
 /** The plain offer, where the feed has no transport to follow the release: Release on Lead's newest answer, history otherwise. */
-function OfferedReleaseCard({ milestoneId, title, stats = [], live = false, resolved, onResolved, fallbackRelease }: Omit<ChatReleaseCardProps, 'releases'>) {
+function OfferedReleaseCard({ title, stats = [], live = false, resolved, onResolved, fallbackRelease }: Omit<ChatReleaseCardProps, 'releases'>) {
   const action = useCardAction();
   const released = resolved === 'released';
   const offered = live && !released && fallbackRelease !== undefined;
@@ -369,7 +394,7 @@ function OfferedReleaseCard({ milestoneId, title, stats = [], live = false, reso
       <ReleaseStats stats={stats} />
       {offered && (
         <CardActions>
-          <Button variant="primary" size="sm" icon="rocket" loading={action.pending} onClick={() => action.run(() => fallbackRelease(milestoneId), () => onResolved?.('released'))}>
+          <Button variant="primary" size="sm" icon="rocket" loading={action.pending} onClick={() => action.run(fallbackRelease, () => onResolved?.('released'))}>
             {action.pending ? 'Releasing…' : 'Release'}
           </Button>
         </CardActions>
