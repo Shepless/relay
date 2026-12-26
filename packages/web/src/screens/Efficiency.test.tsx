@@ -51,7 +51,7 @@ const TIME = { llmActiveMs: 30 * MIN, llmWaitMs: 0, initialCheckMs: 6 * MIN, mer
 const EMPTY = {
   since: NOW - 30 * DAY, until: NOW, rows: [], checkStats: [], releases: [], spend: EMPTY_SPEND,
   timeSplit: { ...TIME, llmActiveMs: 0, initialCheckMs: 0, mergeRetestMs: 0, baselineCheckMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0 },
-  failures: [], verdicts: [], cacheByModel: [], suggestions: [],
+  failures: [], verdicts: [], cacheByModel: [], suggestions: [], checkHealth: { waits: [], slowdowns: [], flakes: [] },
 };
 const SPEND = {
   totalCostUsd: 5.5, reportedCostUsd: 5.5, estimatedCostUsd: 0, costSource: 'reported', uncostedTurns: 0,

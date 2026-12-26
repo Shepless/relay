@@ -177,3 +177,38 @@ test('the rankings keep walking their own index beside 015\'s step-time index, w
   expect(db.prepare(stepTime).all(WINDOW.since, WINDOW.until)).toEqual([{ step_name: 'review', 'count(*)': 800 }, { step_name: 'test', 'count(*)': 200 }]);
   db.close();
 });
+
+test('healthRuns() reads only passing runs in the window through check_runs_created, newest first', () => {
+  const db = bigProject();
+  const { rows, sql } = readAndPlan(db, (store) => store.healthRuns(WINDOW));
+  expect(sql).toHaveLength(1);
+  const plan = planOf(db, sql[0] ?? '', [WINDOW.since, WINDOW.until]);
+  expect(plan).toMatch(/^SEARCH c USING INDEX check_runs_created/);
+  expect(plan).not.toMatch(/^SCAN|AUTOMATIC|TEMP B-TREE/m);
+  expect(rows).toHaveLength(880);
+  expect(rows[0]).toMatchObject({ command: 'npm test 3', createdAt: 4_999, cpuMs: null, passed: null });
+});
+
+test('unchangedRepairs() reads only failures that a repair followed with no commit and a passing check, with no table scan', () => {
+  const db = migratedProjectDb();
+  db.exec("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r', 'Build', '[]', 'done', 0, 0)");
+  const step = db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, failure_kind, last_error, head_commit, created_at, updated_at, ended_at)
+    VALUES (?, 'r', ?, ?, ?, 'ended', ?, ?, ?, ?, ?, ?)`);
+  const check = db.prepare("INSERT INTO check_runs (dispatch_id, command, outcome, created_at) VALUES (?, 'npm test', ?, ?)");
+  let at = 0;
+  const add = (type: string, head: string | null = null, error: string | null = null) => {
+    at += 1;
+    step.run(`d${at}`, type, type, at, error === null ? null : 'tests_failed', error, head, at, at, at);
+    if (type === 'command') check.run(`d${at}`, error === null ? 'passed' : 'failed', at);
+  };
+  add('build', 'c1');
+  add('command', null, 'unchanged'); add('repair', 'c1'); add('command'); // counts: the repair left the same head
+  add('command', null, 'failed repair'); add('repair'); add('command'); // counts: the repair committed nothing
+  add('command', null, 'fixed'); add('repair', 'c2'); add('command'); // a commit fixed it
+  add('command', null, 'no repair'); add('command');
+  add('command', null, 'still failing'); add('repair'); add('command', null, 'still failing again');
+
+  const { rows, sql } = readAndPlan(db, (store) => store.unchangedRepairs({ since: 0, until: 100 }));
+  expect(rows.map((row) => row.error)).toEqual(['unchanged', 'failed repair']);
+  expect(planOf(db, sql[0] ?? '', [0, 100])).not.toMatch(/^SCAN|AUTOMATIC/m);
+});

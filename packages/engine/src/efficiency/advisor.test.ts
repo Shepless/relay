@@ -1,9 +1,11 @@
 import { RPC_CATALOG, type RpcOutput } from '@relay-v3/contract';
+import type { HealthRun } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { expect, test } from 'vitest';
 import { plainConnection, testProject } from '../pipeline/fixture';
 import { projectHandlers } from '../views/project-handlers';
-import { adviseEfficiency, type BadActorStats } from './advisor';
+import { adviseEfficiency, checkHealthOf, type BadActorStats } from './advisor';
+import { evaluateCheckHealth } from './check-health';
 import { efficiencyReport } from './report';
 import { stepTimes } from './rollups';
 
@@ -201,4 +203,59 @@ test('an unmetered route that reads $0.00 is never recommended over, or blamed a
   // Control: the same shape with a priced cheaper route still fires.
   expect(kinds([route('opus', 3, 1, 'reported'), route('sonnet', 1, 1, 'estimated')]))
     .toEqual([{ kind: 'over_provisioned', route: 'claude/opus', instead: 'claude/sonnet' }]);
+});
+
+const DAY = 86_400_000;
+const NOW = 100 * DAY;
+/** `count` passing runs of one command, newest first, as `healthRuns` reads them. */
+const passes = (count: number, over: Partial<HealthRun> = {}): HealthRun[] => Array.from({ length: count }, (_, i) => ({
+  cwd: '.', command: 'npm test', dispatchId: 'd', durationMs: 70_000, cpuMs: 140_000, cpuBudget: 4, hostLoadBefore: 2, passed: 500, createdAt: NOW - i, ...over,
+}));
+
+test('check health calls a long run that mostly waits, never a short or busy one', () => {
+  const waits = (runs: HealthRun[]) => checkHealthOf(runs, [], NOW).waits;
+  expect(waits(passes(3, { cpuMs: 70_000 }))).toEqual([{ cwd: '.', command: 'npm test', runs: 3, avgDurationMs: 70_000, cpuParallelism: 1, avgCpuBudget: 4 }]);
+  expect(waits(passes(3))).toEqual([]); // 2 of 4 processors
+  expect(waits(passes(3, { cpuMs: 1_000, durationMs: 59_999 }))).toEqual([]);
+  expect(waits(passes(2, { cpuMs: 70_000 }))).toEqual([]);
+});
+
+test('check health compares full runs with their best steady level at normal load, ignoring narrowed runs', () => {
+  const slow = (recent: Partial<HealthRun>, earlier: Partial<HealthRun> = {}) =>
+    checkHealthOf([...passes(10, { durationMs: 90_000, ...recent }), ...passes(10, { durationMs: 60_000, ...earlier })], [], NOW).slowdowns;
+  expect(slow({})).toEqual([{ cwd: '.', command: 'npm test', runs: 10, recentMs: 90_000, baselineMs: 60_000 }]);
+  expect(slow({ durationMs: 89_000 })).toEqual([]);
+  expect(slow({ hostLoadBefore: 20 })).toEqual([]); // the machine was busy, not the suite slower
+  expect(slow({}, { durationMs: 5_000, passed: 4 })).toEqual([]); // a token run is no baseline
+  // A command that takes the changed-file list compares only runs no step made: a narrow diff is no baseline.
+  const command = 'npm run check -- "$RELAY_CHANGED_FILES"';
+  expect(slow({ command }, { command, durationMs: 5_000 })).toEqual([]);
+  expect(slow({ command, dispatchId: null }, { command, dispatchId: null })).toHaveLength(1);
+});
+
+test('check health calls a test file flaky on the third unchanged-then-passed repair naming it', () => {
+  const failure = (createdAt: number) => ({
+    error: 'stderr | src/passing.test.ts > logs\nError: expected\n FAIL  src/a.test.ts > adds tax\nFAILED tests/test_b.py::test_b - assert 0', createdAt,
+  });
+  expect(checkHealthOf([], [failure(1), failure(2)], NOW).flakes).toEqual([]);
+  expect(checkHealthOf([], [failure(1), failure(3), failure(2)], NOW).flakes).toEqual([
+    { file: 'src/a.test.ts', repairs: 3, lastSeenAt: 3 }, { file: 'tests/test_b.py', repairs: 3, lastSeenAt: 3 },
+  ]);
+});
+
+test('a finished check keeps at most one alert, quiet for seven days after a snooze', () => {
+  const conn = testProject();
+  const insert = conn.prepare(`INSERT INTO check_runs (command, outcome, duration_ms, cpu_ms, cpu_budget, created_at) VALUES ('npm test', 'passed', 70000, 70000, 4, ?)`);
+  for (let i = 0; i < 3; i += 1) insert.run(NOW - i);
+  const alerts = () => conn.prepare("SELECT value FROM standing_consents WHERE key = 'health:checks'").all() as { value: string }[];
+  evaluateCheckHealth(conn, NOW);
+  evaluateCheckHealth(conn, NOW + 1);
+  expect(alerts().map(({ value }) => JSON.parse(value))).toEqual([expect.objectContaining({ raisedAt: NOW })]);
+
+  conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:checksSnoozedAt', 'Snoozed', ?, 1)").run(String(NOW));
+  evaluateCheckHealth(conn, NOW + DAY);
+  expect(alerts()).toEqual([]);
+  for (let i = 0; i < 3; i += 1) insert.run(NOW + 7 * DAY - i);
+  evaluateCheckHealth(conn, NOW + 7 * DAY);
+  expect(alerts()).toHaveLength(1);
 });

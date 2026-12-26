@@ -35,6 +35,7 @@ import type { Leased, ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
+import { evaluateCheckHealth } from '../efficiency/check-health';
 import { insertCheckRun, parallelOf, rollupOf, runChecks, type RanCheck } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
@@ -431,6 +432,7 @@ function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: Ch
     for (const id of met) conn.changed('acceptance_checks', id);
     if (met.length > 0) conn.changed('slices', record.sliceId); // the plan view reads a slice's checks through it
   });
+  evaluateCheckHealth(conn, now());
 }
 
 /**

@@ -53,6 +53,28 @@ interface DispatchTelemetry {
   readonly telemetryQuality: 'full' | 'partial' | null;
 }
 
+/** A passing check run as Check Health reads it. */
+export interface HealthRun {
+  readonly cwd: string;
+  readonly command: string;
+  /** Null for a run no step made (on the repository or a whole copy), which is never narrowed to a change. */
+  readonly dispatchId: string | null;
+  readonly durationMs: number;
+  readonly cpuMs: number | null;
+  readonly cpuBudget: number | null;
+  readonly hostLoadBefore: number | null;
+  /** Tests passed; null when the output gave no count. */
+  readonly passed: number | null;
+  readonly createdAt: number;
+}
+
+/** A failed check that was followed by a repair that committed nothing and then a passing check. */
+interface UnchangedRepair {
+  /** The failed check step's `last_error`. */
+  readonly error: string;
+  readonly createdAt: number;
+}
+
 /** Token, split-time and cost increments added onto a slice when one of its dispatches settles. */
 interface SliceRollupDelta {
   readonly inputTokens: number;
@@ -256,6 +278,38 @@ const SELECT_RUN_MEASURES = `SELECT total(active_ms) AS activeMs, total(wait_ms)
     total(cost_usd) AS costUsd
   FROM step_dispatches WHERE run_id = ?`;
 
+/** Most passing runs Check Health reads: the newest ones, so its cost never grows with history. */
+const HEALTH_RUNS = 2_000;
+
+const SELECT_HEALTH_RUNS = `SELECT c.cwd AS cwd, c.command AS command, c.dispatch_id AS dispatchId, c.duration_ms AS durationMs, c.cpu_ms AS cpuMs,
+    c.cpu_budget AS cpuBudget, c.host_load_before AS hostLoadBefore, CASE WHEN c.counts_known = 1 THEN c.passed END AS passed, c.created_at AS createdAt
+  FROM check_runs AS c INDEXED BY check_runs_created
+  WHERE c.created_at >= ? AND c.created_at < ? AND c.outcome = 'passed' AND ${RAN_A_COMMAND}
+  ORDER BY c.created_at DESC LIMIT ${HEALTH_RUNS}`;
+
+/** A later step of the failed check \`f\`'s run, read through the run index. */
+const AFTER_F = `FROM step_dispatches AS x INDEXED BY step_dispatches_run_created
+  WHERE x.run_id = f.run_id AND (x.created_at, x.rowid) > (f.created_at, f.rowid)`;
+/** The next check step after \`f\`. */
+const NEXT_CHECK = `SELECT x.id ${AFTER_F} AND x.step_type = 'command' ORDER BY x.created_at, x.rowid LIMIT 1`;
+const BEFORE_NEXT = `(x.created_at, x.rowid) < (SELECT n.created_at, n.rowid FROM step_dispatches AS n WHERE n.id = (${NEXT_CHECK}))`;
+
+/**
+ * Judged by the next check's own recorded runs, not its step outcome, so it reads right as soon as they are written.
+ * A commit between the two checks (a head other than the one built before the failure) means something changed.
+ */
+const SELECT_UNCHANGED_REPAIRS = `SELECT f.last_error AS error, f.created_at AS createdAt
+  FROM step_dispatches AS f INDEXED BY step_dispatches_step_time
+  WHERE f.ended_at IS NOT NULL AND f.created_at >= ? AND f.created_at < ?
+    AND f.step_type = 'command' AND f.failure_kind = 'tests_failed' AND f.last_error IS NOT NULL
+    AND EXISTS (SELECT 1 ${AFTER_F} AND x.step_type = 'repair' AND ${BEFORE_NEXT})
+    AND EXISTS (SELECT 1 FROM check_runs AS c WHERE c.dispatch_id = (${NEXT_CHECK}))
+    AND NOT EXISTS (SELECT 1 FROM check_runs AS c WHERE c.dispatch_id = (${NEXT_CHECK}) AND c.outcome <> 'passed')
+    AND NOT EXISTS (SELECT 1 ${AFTER_F} AND x.head_commit IS NOT NULL AND ${BEFORE_NEXT}
+      AND x.head_commit IS NOT (SELECT b.head_commit FROM step_dispatches AS b INDEXED BY step_dispatches_run_created
+        WHERE b.run_id = f.run_id AND (b.created_at, b.rowid) < (f.created_at, f.rowid) AND b.head_commit IS NOT NULL
+        ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1))`;
+
 /** A dispatch's turns, each costed on its own: a long-context tier applies per request, never to a dispatch's sum. */
 const SELECT_DISPATCH_TURNS = `SELECT input_tokens AS inputTokens, output_tokens AS outputTokens,
     cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
@@ -335,6 +389,16 @@ export class EfficiencyStore {
   /** Each check command's runs created in `[since, until)`, one row per phase: outcomes, durations and resource measures, longest in all first. */
   checkStats(window: Window): CheckStat[] {
     return this.conn.prepare(SELECT_CHECK_STATS).all(window.since, window.until) as unknown as CheckStat[];
+  }
+
+  /** The newest passing check runs created in `[since, until)`, newest first, for Check Health. */
+  healthRuns(window: Window): HealthRun[] {
+    return this.conn.prepare(SELECT_HEALTH_RUNS).all(window.since, window.until) as unknown as HealthRun[];
+  }
+
+  /** The checks that failed in `[since, until)` and then passed after a repair that changed nothing. */
+  unchangedRepairs(window: Window): UnchangedRepair[] {
+    return this.conn.prepare(SELECT_UNCHANGED_REPAIRS).all(window.since, window.until) as unknown as UnchangedRepair[];
   }
 
   /** Each runner and model's finished dispatches created in `[since, until)` and how many aborted, highest rate first. */

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { BreakdownSection, ParallelismSkeleton } from '../components/efficiency/BreakdownSection';
+import { CheckHealth } from '../components/efficiency/CheckHealth';
 import { CheckTelemetry } from '../components/efficiency/CheckTelemetry';
 import { KpiStrip, KpiStripSkeleton } from '../components/efficiency/KpiStrip';
 import { ModelFrontierSection } from '../components/efficiency/ModelFrontierSection';
@@ -321,6 +322,7 @@ const isEmpty = (report: Report): boolean => {
   return [
     report.rows.length,
     report.checkStats.length,
+    ...Object.values(report.checkHealth).map((found) => found.length),
     report.releases.length,
     report.failures.length,
     report.verdicts.length,
@@ -356,6 +358,7 @@ function EditorialReport({ projectId, report, onSelectRelease }: {
       <div id={anchorId('time')} className="scroll-mt-4">
         <BreakdownSection spend={report.spend} timeSplit={report.timeSplit} />
         <CheckTelemetry stats={report.checkStats} />
+        <CheckHealth health={report.checkHealth} />
       </div>
 
       <div id={anchorId('releases')} className="scroll-mt-4">

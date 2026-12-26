@@ -8,6 +8,7 @@ import {
   type SqlConnection,
 } from '@relay-v3/storage';
 import { adviseEfficiency } from './advisor';
+import { readCheckHealth } from './check-health';
 import { stepTimes } from './rollups';
 
 type ReportInput = RpcInput<'efficiency.report'>;
@@ -32,6 +33,7 @@ export function efficiencyReport(conn: SqlConnection, now: () => number, input: 
   const checkStats = store.checkStats(span);
   const overview = {
     since, until, rows, checkStats,
+    checkHealth: readCheckHealth(conn, now()),
     releases: readReleaseRollups(conn, releaseLimit),
     spend: readSpendBreakdown(conn, span),
     timeSplit: readTimeSplit(conn, span, now()),

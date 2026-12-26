@@ -658,6 +658,7 @@ const PLAN: readonly Plan[] = [
         { releaseId: 'rel-1', limit: 10 }, { sliceId: S1, runId: LEAD, limit: 10 },
       ];
     },
+    proves: ([report]) => expect(report).toMatchObject({ checkHealth: { waits: [], slowdowns: [], flakes: [] } }),
   },
   {
     tool: 'worker_read',

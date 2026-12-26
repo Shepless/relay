@@ -34,7 +34,7 @@ const PATH = /(?<![\w@/.-])(?:\.\/)?((?:[\w@-][\w.@-]*\/)*[\w@-][\w.@-]*\.[A-Za-
 /** A relative directory path with at least two segments and a trailing slash, as a plan or finding names it. */
 const DIR_PATH = /(?<![\w@/:.-])(?:\.\/)?((?:[\w@-][\w.@-]*\/){2,})(?![\w@/-]|\.\w|\.\.)/g;
 
-const isTestFile = (path: string): boolean => TEST_FILE.test(path);
+export const isTestFile = (path: string): boolean => TEST_FILE.test(path);
 
 /** The relative file and directory paths `text` names, each once, with any `:line:col` suffix and leading `./` dropped. */
 export function pathsIn(text: string): string[] {

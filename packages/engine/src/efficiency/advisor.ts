@@ -1,7 +1,10 @@
 // The Efficiency Advisor behind `efficiency.report`: fixed rules over the rollups, check stats and runner aborts, no
 // model call, so the same history always gives the same suggestions in the same order.
 import type { RpcOutput } from '@relay-v3/contract';
-import type { EfficiencyStore } from '@relay-v3/storage';
+import type { EfficiencyStore, HealthRun } from '@relay-v3/storage';
+import { VERDICT } from '../pipeline/log-excerpt';
+import { CHANGED_FILES_ENV } from '../pipeline/project-check';
+import { isTestFile, pathsIn } from '../pipeline/scope-guard';
 import type { StepRanking, StepTime } from './rollups';
 
 /** Fewest dispatches a route needs before a rule judges it. */
@@ -244,4 +247,109 @@ export function adviseEfficiency(rankings: readonly StepRanking[], steps: readon
     ...checkOversubscribed(checks), ...checkContention(checks), ...checkFlakyTimeouts(checks), ...checkHighMemory(checks),
     ...checkSlow(checks), ...mergeRetestOverhead(checks), ...runnerAbortRate(bad?.runnerAborts ?? []),
   ];
+}
+
+type CheckHealth = Report['checkHealth'];
+
+/** A run this long is worth judging for waits or slowdown. */
+const HEALTH_SLOW_MS = 60_000;
+/** A long run using less than this share of its processor budget is mostly waiting. */
+const WAITING_BELOW = 0.45;
+/** Fewest long measured runs before a suite is called waiting, and the newest it is judged on. */
+const MIN_WAITING_RUNS = 3;
+const HEALTH_SAMPLE = 10;
+/** Waits are judged on this recent stretch, so a fixed suite clears in days. */
+const WAITING_WINDOW_MS = 7 * 86_400_000;
+/** Recent runs this much slower than the best steady level are a slowdown. */
+const SLOWDOWN_AT = 1.5;
+/** Fewest recent runs left at normal host load for a slowdown to be judged. */
+const MIN_RECENT_RUNS = 5;
+/** A recent run that started above this multiple of the baseline's host load is not comparable. */
+const BUSY_HOST_BY = 1.5;
+/** A counted run of fewer tests is a narrowed or token run, never a full one. */
+const MIN_FULL_TESTS = 50;
+/** Unchanged-then-passed repairs naming one test file before it is called flaky. */
+const FLAKY_REPAIRS = 3;
+
+const median = (values: readonly number[]): number | null => {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+};
+
+function waitingSuite(runs: readonly HealthRun[], now: number): CheckHealth['waits'] {
+  const long = runs
+    .filter((run) => run.createdAt >= now - WAITING_WINDOW_MS && run.durationMs >= HEALTH_SLOW_MS && run.cpuMs !== null && run.cpuBudget !== null)
+    .slice(0, HEALTH_SAMPLE);
+  if (long.length < MIN_WAITING_RUNS) return [];
+  const total = long.reduce((sum, run) => sum + run.durationMs, 0);
+  const cpuParallelism = long.reduce((sum, run) => sum + run.cpuMs!, 0) / total;
+  const avgCpuBudget = long.reduce((sum, run) => sum + run.cpuBudget!, 0) / long.length;
+  if (cpuParallelism >= WAITING_BELOW * avgCpuBudget) return [];
+  const { cwd, command } = long[0]!;
+  return [{ cwd, command, runs: long.length, avgDurationMs: Math.round(total / long.length), cpuParallelism, avgCpuBudget }];
+}
+
+/**
+ * A command that names the changed-file list may have run only part of its tests in a step, so only its runs no step
+ * made compare. The baseline is the lowest median of any full block of earlier runs: the best steady level.
+ */
+function slowedSuite(runs: readonly HealthRun[]): CheckHealth['slowdowns'] {
+  const full = runs.filter((run) => (run.dispatchId === null || !run.command.includes(CHANGED_FILES_ENV))
+    && (run.passed === null || run.passed >= MIN_FULL_TESTS));
+  const earlier = full.slice(HEALTH_SAMPLE);
+  let best: { ms: number; load: number | null } | undefined;
+  for (let end = earlier.length; end >= HEALTH_SAMPLE; end -= HEALTH_SAMPLE) {
+    const block = earlier.slice(end - HEALTH_SAMPLE, end);
+    const ms = median(block.map((run) => run.durationMs))!;
+    if (!best || ms < best.ms) best = { ms, load: median(block.flatMap((run) => run.hostLoadBefore ?? [])) };
+  }
+  if (!best) return [];
+  const { ms: baselineMs, load } = best;
+  const recent = full.slice(0, HEALTH_SAMPLE)
+    .filter((run) => load === null || run.hostLoadBefore === null || run.hostLoadBefore <= load * BUSY_HOST_BY);
+  if (recent.length < MIN_RECENT_RUNS) return [];
+  const recentMs = median(recent.map((run) => run.durationMs))!;
+  if (recentMs < HEALTH_SLOW_MS || recentMs < baselineMs * SLOWDOWN_AT) return [];
+  const { cwd, command } = recent[0]!;
+  return [{ cwd, command, runs: recent.length, recentMs: Math.round(recentMs), baselineMs: Math.round(baselineMs) }];
+}
+
+/** Test files named by a failure's own verdict lines, so a passing test's stderr never counts. */
+const failingTestFiles = (error: string): string[] => [...new Set(error.split('\n')
+  .filter((line) => VERDICT.test(line))
+  .flatMap(pathsIn)
+  .map((path) => path.replace(/^\.\//, '').replace(/::.*$|:\d+(?::\d+)?$/, ''))
+  .filter(isTestFile))];
+
+function flakyTests(repairs: ReturnType<EfficiencyStore['unchangedRepairs']>): CheckHealth['flakes'] {
+  const files = new Map<string, { repairs: number; lastSeenAt: number }>();
+  for (const { error, createdAt } of repairs) {
+    for (const file of failingTestFiles(error)) {
+      const seen = files.get(file) ?? { repairs: 0, lastSeenAt: 0 };
+      files.set(file, { repairs: seen.repairs + 1, lastSeenAt: Math.max(seen.lastSeenAt, createdAt) });
+    }
+  }
+  return [...files]
+    .filter(([, seen]) => seen.repairs >= FLAKY_REPAIRS)
+    .map(([file, seen]) => ({ file, ...seen }))
+    .sort((a, b) => b.repairs - a.repairs || compareText(a.file, b.file));
+}
+
+/** The three Check Health signals from passing `runs` (newest first) and the week's unchanged repairs; no model call. */
+export function checkHealthOf(runs: readonly HealthRun[], repairs: ReturnType<EfficiencyStore['unchangedRepairs']>, now: number): CheckHealth {
+  const commands = new Map<string, HealthRun[]>();
+  for (const run of runs) {
+    const key = `${run.cwd}\u0000${run.command}`;
+    const group = commands.get(key);
+    if (group) group.push(run);
+    else commands.set(key, [run]);
+  }
+  const groups = [...commands].sort(([a], [b]) => compareText(a, b)).map(([, group]) => group);
+  return {
+    waits: groups.flatMap((group) => waitingSuite(group, now)),
+    slowdowns: groups.flatMap(slowedSuite),
+    flakes: flakyTests(repairs),
+  };
 }
