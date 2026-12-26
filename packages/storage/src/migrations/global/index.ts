@@ -37,6 +37,7 @@ import projectIcon from './035_project_icon';
 import governorMaxParallelSlices from './036_governor_max_parallel_slices';
 import revokedSessions from './037_revoked_sessions';
 import architectureReaderModel from './038_architecture_reader_model';
+import inboxHead from './039_inbox_head';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -78,4 +79,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 36, name: 'governor_max_parallel_slices', sql: governorMaxParallelSlices },
   { version: 37, name: 'revoked_sessions', sql: revokedSessions },
   { version: 38, name: 'architecture_reader_model', sql: architectureReaderModel },
+  { version: 39, name: 'inbox_head', sql: inboxHead },
 ];
