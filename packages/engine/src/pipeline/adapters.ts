@@ -338,7 +338,7 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   let beat = deps.now();
   const lease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
   const ran = await runChecks({
-    checks: selected, rootDir: cwd, lease, signal, changedFiles: changed, idleTimeoutMs: limits?.idle_timeout_ms || undefined,
+    checks: selected, rootDir: cwd, lease, signal, changedFiles: changed, logDir: await checkLogDir(record), idleTimeoutMs: limits?.idle_timeout_ms || undefined,
     ...(limits ? { timeoutMs: limits.timeout_ms } : {}),
     onOutput: () => {
       const at = deps.now();
@@ -351,13 +351,30 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   return outcomeOf(ran);
 }
 
+/**
+ * Where a build's failed checks keep their full logs: git's own folder for that worktree, so a log is never committed and
+ * goes when the run's worktree does. Undefined (no log, the check still runs) when git cannot say.
+ */
+async function checkLogDir(record: CheckRecord | undefined): Promise<string | undefined> {
+  if (!record) return undefined;
+  const { path } = record.worktree;
+  try {
+    return (await runGit(path, ['rev-parse', '--path-format=absolute', '--git-path', 'relay-checks'])).trim();
+  } catch (error) {
+    console.error(`relay-engine: no folder for the check logs of ${path}:`, error);
+    return undefined;
+  }
+}
+
 /** How the checks that ran ended as a step's outcome: each failing one says why, within `OUTPUT_TAIL` of output in all. */
 function outcomeOf(ran: readonly RanCheck[]): CheckRun {
   const failing = ran.filter(({ result }) => !result.passed);
   if (failing.length === 0) return { passed: true, summary: 'The project check passed' };
   const tail = Math.floor(OUTPUT_TAIL / failing.length);
-  const summary = failing.map(({ check, result }) =>
-    `The project check${check.cwd === '.' ? '' : ` in ${check.cwd}`}: ${result.summary}\n${excerptFailures(result.output.trim(), tail)}`).join('\n\n');
+  const summary = failing.map(({ check, result }) => {
+    const log = result.logPath ? `\nFull log: ${result.logPath}` : '';
+    return `The project check${check.cwd === '.' ? '' : ` in ${check.cwd}`}: ${result.summary}${log}\n${excerptFailures(result.output.trim(), tail)}`;
+  }).join('\n\n');
   return { passed: false, failureKind: rollupOf(ran) as FailureKind, summary };
 }
 
@@ -913,15 +930,18 @@ function hasEnabledReview(pipelineJson: string | null): boolean {
 }
 
 /**
- * A delivery build or repair's end. A repair's changes, committed during its turn or not, are checked against the
+ * A delivery build or repair's end. A repair that changed nothing in its turn fails. A repair's changes, committed during its turn or not, are checked against the
  * slice's scope first (`checkRepairScope`): a repair that blocks (timeout/flaky test edits, or any unrelated edit when
  * the workflow has no enabled `review` step) has its commits and edits rolled back and fails as `scope_violation`; any
  * other out-of-scope edit is committed with a `scopeWarning` so the reviewer audits it.
  */
 async function finishBuild(deps: LiveDeps, build: TurnBuild, context: StepContext, source: StepSource, buildFiles: readonly string[]): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
+  // Judged on this turn alone: the slice's earlier files would make an idle repair look like work, and be checked again.
+  const changed = await repairedFiles(build);
+  if (changed.length === 0) return { outcome: 'failed', summary: `Step ${context.step.step_name} made no changes: there is nothing new to check` };
   const ruling = checkRepairScope({
-    changed: await repairedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
+    changed, buildFiles, planPaths: pathsIn(source.plan),
     auditor: hasEnabledReview(source.pipelineJson) ? 'review' : 'none',
     ...repairScopeFailure(deps, context.runId, ownerFeedback(deps.conn, context.runId)),
   });

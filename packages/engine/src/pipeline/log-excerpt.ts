@@ -4,6 +4,11 @@
 const ANSI = /\u001b\[[0-9;]*m/g;
 /** A line that names a failure; case-sensitive so a passing run's "0 failed" or "no errors" stays quiet. */
 const FAILURE = /\bFAIL(?:ED)?\b|[✗✖✘✕]|\b(?:Assertion|Syntax|Type|Reference|Range)Error\b|\bError:|\berror TS\d+|\bpanic:|\bTraceback\b|\bnpm ERR!|\b[Ee]xit code (?!0\b)/;
+/**
+ * A test runner's own verdict on what failed (vitest/jest, pytest, Go, Cargo, TAP, tsc, assertions). It outranks a bare
+ * `Error:`, which a passing test of an error path prints too.
+ */
+export const VERDICT = /^\s*(?:\[[^\]\n]*\]\s*)?FAIL(?:ED)?\b|^\s*--- FAIL:|^\s*not ok \d|^test .+ \.\.\. FAILED\b|^\s*[✗✖✘✕×]\s|^\s*● .+›|^ERROR \S+\.py\b|^error\[E\d+\]|^thread '.*' .*panicked at|^panic:|\berror TS\d+|\bAssertionError\b/;
 const CONTEXT_BEFORE = 2;
 const CONTEXT_AFTER = 6;
 /** Failure blocks kept, first ones first; the rest are omitted. */
@@ -41,6 +46,22 @@ export function excerptFailures(text: string, budget: number): string {
   return render(keep, lines).slice(0, budget);
 }
 
+/**
+ * `excerptFailures`, led by any of `verdicts` (failing lines seen while the run streamed) that the excerpt of `text`
+ * no longer holds, in at most half the budget.
+ */
+export function excerptWithVerdicts(text: string, verdicts: readonly string[], budget: number): string {
+  const excerpt = excerptFailures(text, budget);
+  const missing = verdicts.filter((line) => !excerpt.includes(line));
+  if (missing.length === 0) return excerpt;
+  let header = 'Failures named during the run:';
+  for (const line of missing) {
+    if (header.length + line.length + 1 > budget / 2) break;
+    header += `\n${line}`;
+  }
+  return `${header}\n\n${excerptFailures(text, budget - header.length - 2)}`;
+}
+
 /** Marks lines in `order` as kept until `budget` characters are used, skipping lines already kept; returns what it used. */
 function fill(keep: boolean[], lines: readonly string[], order: Iterable<number>, budget: number): number {
   let used = 0;
@@ -55,8 +76,9 @@ function fill(keep: boolean[], lines: readonly string[], order: Iterable<number>
 }
 
 /**
- * The line numbers of the first failure blocks in order, each block's marker lines before its context (so a tight budget
- * keeps the failure itself), or (with no failure at all) of the start of the log.
+ * The line numbers of every runner verdict, then of the first failure blocks (those holding a verdict first), each
+ * block's marker lines before its context (so a tight budget keeps the failure itself), or (with no failure at all) of
+ * the start of the log.
  */
 function blocksOf(lines: readonly string[]): number[] {
   const blocks: { from: number; to: number; markers: number[] }[] = [];
@@ -71,10 +93,13 @@ function blocksOf(lines: readonly string[]): number[] {
     } else blocks.push({ from, to, markers: [index] });
   });
   if (blocks.length === 0) return lines.map((_, index) => index);
-  return blocks.slice(0, MAX_BLOCKS).flatMap(({ from, to, markers }) => {
+  const isVerdict = (index: number): boolean => VERDICT.test(lines[index] ?? '');
+  const verdicts = blocks.flatMap(({ markers }) => markers.filter(isVerdict));
+  const ranked = [...blocks].sort((a, b) => Number(b.markers.some(isVerdict)) - Number(a.markers.some(isVerdict)));
+  return [...verdicts, ...ranked.slice(0, MAX_BLOCKS).flatMap(({ from, to, markers }) => {
     const marked = new Set(markers);
     return [...markers, ...Array.from({ length: to - from }, (_, offset) => from + offset).filter((index) => !marked.has(index))];
-  });
+  })];
 }
 
 function render(keep: readonly boolean[], lines: readonly string[]): string {

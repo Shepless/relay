@@ -678,7 +678,10 @@ test('a multi-check repair is shown each failing folder\'s lines, and a failure 
   const warnings = engine.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = 's-multi' AND kind = 'repair_scope_warning'").all() as { data: string }[];
   expect(warnings.map(({ data }) => JSON.parse(data) as unknown)).toEqual([{ step: 'repair', files: ['game/other.test.js'] }]);
   expect(reviewPrompts[0]).toContain('Out-of-scope files a repair touched (audit these carefully for test-weakening or scope drift):\n- game/other.test.js');
-  for (const prompt of repairs) expect(prompt).toContain('FAIL gate.test.js > early gate');
+  for (const prompt of repairs) {
+    expect(prompt).toContain('FAIL gate.test.js > early gate');
+    expect(prompt).toMatch(/Full log: \S+relay-checks\/check-0\.log/);
+  }
 }, 60_000);
 
 test('a blocked repair is judged on what it committed during its turn too, and rolled back to where the turn started', async () => {
@@ -714,6 +717,35 @@ test('a blocked repair is judged on what it committed during its turn too, and r
   expect(result).toMatchObject({ outcome: 'failed', failureKind: 'scope_violation', summary: expect.stringContaining('unrelated.js, untracked.js') });
   expect(sh(build.path, 'rev-parse', 'relay/s1/r1')).toBe(before);
   expect(sh(build.path, 'status', '--porcelain')).toBe('');
+});
+
+test('a repair that changes nothing fails rather than claiming the files its slice already built', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const conn = reviewRun();
+  conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}';
+    UPDATE step_dispatches SET step_name = 'repair', step_type = 'repair' WHERE id = '${DISPATCH}';`);
+  const worktrees = testWorktrees(conn, root, repo);
+  const build = await worktrees.createBuild('r1', 'relay/s1/r1');
+  const before = commit(build.path, { 'app.js': 'built\n' });
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => mockRunner(13, {
+      notification: () => undefined,
+      request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
+    }).child,
+  });
+
+  const result = await adapters.steps.repair.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: { ...(workflow('feature').steps.find((step) => step.step_name === 'repair') as WorkflowStep), models: [OPUS] },
+    attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+  });
+
+  expect(result).toMatchObject({ outcome: 'failed', summary: expect.stringContaining('made no changes') });
+  expect(result.headCommit).toBeUndefined();
+  expect(sh(build.path, 'rev-parse', 'HEAD')).toBe(before);
 });
 
 test('a build is recorded as handed the plan, a repair the failed review it fixes, and a repair after an owner change request the owner\'s note', async () => {

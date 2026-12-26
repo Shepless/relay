@@ -78,3 +78,9 @@ test('one huge line without a newline keeps most of the budget rather than 300 c
   expect(excerpt.length).toBeGreaterThan(11_000);
   expect(excerpt.length).toBeLessThanOrEqual(12_000);
 });
+
+test('a runner verdict outranks the bare `Error:` lines a passing test of an error path prints', () => {
+  const noisy = Array.from({ length: 20 }, (_, index) => [`Error: expected rejection ${index}`, ...numbered('pass', 10)]).flat();
+  const excerpt = excerptFailures([...noisy, '--- FAIL: TestAddsTax (0.00s)', ...numbered('pass', 200)].join('\n'), 1_500);
+  expect(excerpt).toContain('--- FAIL: TestAddsTax (0.00s)');
+});

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Leased } from './containment';
 import { runCheck } from './project-check';
 import { runCommand } from './run-command';
-import { VITEST_FAILED } from './run-command.fixture';
+import { CARGO_FAILED, GO_FAILED, NO_ENVIRONMENT, PYTEST_FAILED, PYTEST_NO_MODULE, TAP_FAILED, VITEST_FAILED, VITEST_REPORT } from './run-command.fixture';
 
 let dir: string;
 beforeEach(() => {
@@ -31,8 +31,9 @@ const VITEST_FAILED_COLOUR = '\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31
 const VITEST_PASSED = ' Test Files  1 passed (1)\n      Tests  2 passed (2)\n';
 
 /** A command that prints `text` verbatim and exits `code`. */
+let printed = 0;
 function prints(text: string, code: number): string {
-  const file = join(dir, `out-${code}-${text.length}.txt`);
+  const file = join(dir, `out-${(printed += 1)}.txt`);
   writeFileSync(file, text);
   return `cat '${file}'; exit ${code}`;
 }
@@ -156,7 +157,51 @@ describe('classification', () => {
   });
 });
 
+describe('failure capture', () => {
+  test('verdicts and counts from the middle of a huge mixed log survive noise, and the whole log is kept', async () => {
+    const noise = 'Error: expected rejection from negative path\n'.repeat(3_500);
+    const logPath = join(dir, 'logs', 'check-0.log');
+    const result = await runCommand({ command: prints(`${noise}${PYTEST_FAILED}${noise}${VITEST_REPORT}${noise}${noise}`, 1), cwd: dir, logPath });
+    expect(result.classification).toBe('tests_failed');
+    expect(result.counts).toEqual({ passed: 2, failed: 2 });
+    expect(result.output).toContain('FAILED test_totals.py::test_adds_tax - assert 12 == 13');
+    expect(result.output).toContain(' FAIL  a.test.js > adds tax');
+    expect(result.output.length).toBeLessThanOrEqual(12_000);
+    expect(result.logPath).toBe(logPath);
+    expect(readFileSync(logPath, 'utf8')).toContain('FAILED test_totals.py::test_adds_tax');
+    expect((await runCommand({ command: 'true', cwd: dir, logPath: join(dir, 'passed.log') })).logPath).toBeNull();
+  });
+
+  test.each([['go', GO_FAILED], ['cargo', CARGO_FAILED], ['TAP', TAP_FAILED]])('%s results are counted', async (_name, output) => {
+    expect((await runCommand({ command: prints(output, 1), cwd: dir })).counts).toEqual({ passed: 1, failed: 1 });
+  });
+
+  test('a failed run whose summaries name no failure has no counts, never 0 failed', async () => {
+    expect((await runCommand({ command: prints(VITEST_PASSED, 1), cwd: dir })).counts).toBeNull();
+  });
+});
+
+describe('missing environment', () => {
+  test.each(Object.entries(NO_ENVIRONMENT))('%s is did_not_run', async (_name, output) => {
+    expect((await runCommand({ command: prints(output, 1), cwd: dir })).classification).toBe('did_not_run');
+  });
+
+  test('a Python import is did_not_run when not installed, and a failure when it is the project\'s own', async () => {
+    const command = prints(PYTEST_NO_MODULE, 2);
+    expect((await runCommand({ command, cwd: dir })).classification).toBe('did_not_run');
+    mkdirSync(join(dir, 'backend', 'nosuchpkg_xyz'), { recursive: true });
+    expect((await runCommand({ command, cwd: dir })).classification).toBe('tests_failed');
+  });
+});
+
 describe('environment', () => {
+  test('CI=1 is set unless CI already is', async () => {
+    vi.stubEnv('CI', undefined);
+    const command = 'printf %s "${CI-unset}"';
+    expect((await runCommand({ command, cwd: dir })).output).toBe('1');
+    expect((await runCommand({ command, cwd: dir, env: { CI: 'false' } })).output).toBe('false');
+  });
+
   test('NODE_ENV=production is stripped unless the caller sets it', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     const command = 'printf %s "${NODE_ENV-unset}"';

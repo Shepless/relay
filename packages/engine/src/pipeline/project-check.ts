@@ -15,7 +15,7 @@ import { runCommand, type CommandOptions, type CommandResult } from './run-comma
  * and (when measured) its lease wait, CPU budget and what its process tree used.
  */
 export type CheckResult = Pick<CommandResult, 'passed' | 'output' | 'durationMs' | 'exitCode' | 'signal' | 'classification' | 'counts'>
-  & Partial<Pick<CommandResult, 'telemetry'>>;
+  & Partial<Pick<CommandResult, 'telemetry' | 'logPath'>>;
 
 /**
  * Runs `command` through the shared runner in `cwd`; `signal` kills its whole process group. Under `lease`, it waits for
@@ -119,6 +119,8 @@ interface RunChecksOptions {
   readonly idleTimeoutMs?: number | undefined;
   readonly onOutput?: (chunk: string) => void;
   readonly now?: () => number;
+  /** Where each check that does not pass keeps its full log, one file per check, overwritten by the next run. */
+  readonly logDir?: string | undefined;
   /** The slice's changed paths (base to HEAD, both sides of a rename, deletions); only a check that names `CHANGED_FILES_ENV` is given them. */
   readonly changedFiles?: readonly string[] | undefined;
 }
@@ -186,11 +188,16 @@ async function runOne(
   if (!folder.ok) return { result: notRun('did_not_run', folder.reason), last: false };
   const result = await runCommand({
     command: check.command, cwd: folder.dir, repoRoot: folder.root, checkDeps: true, signal, budget, leaseWaitMs: index === 0 ? waitMs : 0,
+    ...logAt(options.logDir, index),
     ...listEnv(check, listFile),
     ...limitsOf(remaining, idleTimeoutMs, onOutput),
   });
   return { result, last: result.classification === 'timed_out' && deadline !== undefined && now() >= deadline };
 }
+
+/** Where the check at `index` keeps its log, when the run keeps any. */
+const logAt = (logDir: string | undefined, index: number): Pick<CommandOptions, 'logPath'> =>
+  (logDir === undefined ? {} : { logPath: join(logDir, `check-${index}.log`) });
 
 /**
  * The changed-file list's path as the environment of a check that names it. Every other check has the variable unset, so

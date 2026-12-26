@@ -58,15 +58,14 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   expect([read(repo, 'heal.txt'), read(repo, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(rollbackRefs()).toBe('');
 
-  // (ii) Repairs that cannot fix it: both spent, then a clean merge_failed hold at the merge, main untouched by the slice.
+  // (ii) Repairs that change nothing: both spent with nothing to re-test, then a clean merge_failed hold at the merge, main untouched by the slice.
   addPlannedSlice(engine.conn, 's-stuck', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-stuck' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-stuck').hold !== null);
   expect(sliceRow(engine.conn, 's-stuck')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed' } });
   expect(steps('s-stuck')).toEqual([
     { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'tests_failed' },
-    { step: 'rebase_repair', kind: null }, { step: 'test', kind: 'tests_failed' },
-    { step: 'rebase_repair', kind: null }, { step: 'test', kind: 'tests_failed' },
+    { step: 'rebase_repair', kind: null }, { step: 'rebase_repair', kind: null },
   ]);
   expect(runtimeRow(engine.conn, 's-stuck')).toMatchObject({ rebase_repairs: 2, merge_queue_seq: null });
   expect(read(repo, 'stuck.txt')).toBeNull();
@@ -75,7 +74,7 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   stuckFixable = true;
   await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId: 's-stuck' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-stuck').state === 'completed');
-  expect(steps('s-stuck').slice(7)).toEqual([{ step: 'rebase_repair', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: null }]);
+  expect(steps('s-stuck').slice(5)).toEqual([{ step: 'rebase_repair', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: null }]);
   expect([read(repo, 'stuck.txt'), read(repo, 'api-stuck.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(rollbackRefs()).toBe('');
 }, 30_000);

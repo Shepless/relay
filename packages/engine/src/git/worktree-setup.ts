@@ -317,7 +317,8 @@ async function linkIn(repoDir: string, worktreePath: string, path: string): Prom
 export async function runInstall(worktreePath: string, command: string, { lease, timeoutMs = INSTALL_TIMEOUT_MS, signal }: InstallOptions = {}): Promise<void> {
   // `runCommand` drops the runtime's production `NODE_ENV`, which would leave out the dev dependencies a build needs.
   const once = (budget?: ResourceBudget, leaseWaitMs?: number): ReturnType<typeof runCommand> =>
-    runCommand({ command, cwd: worktreePath, timeoutMs, budget, leaseWaitMs, signal });
+    // CI mode is for checks: an install under it refuses to update a lockfile (pnpm, yarn), which a build may need to.
+    runCommand({ command, cwd: worktreePath, env: { CI: process.env.CI }, timeoutMs, budget, leaseWaitMs, signal });
   const result = lease === undefined ? await once() : await lease(({ budget, waitMs }) => once(budget, waitMs), signal).catch((error: unknown) => {
     signal?.throwIfAborted();
     throw new WorktreeSetupError(command, error instanceof Error ? error.message : String(error)); // the lease was refused: nothing ran
