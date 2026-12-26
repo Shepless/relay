@@ -14,7 +14,6 @@ import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { settleCards, supersedeOpenQuestions } from '../views/chat-queue';
 import { tookOverFrom } from '../views/handover-cutover';
-import type { HandoverRunner } from '../acp/handover-runner';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
@@ -27,7 +26,7 @@ import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
 import { assertSavedRecord, keepRecord } from './records';
 import { limitOf, transcriptPage } from './paging';
-import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
+import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall, type PipelineToolPlaces } from './pipeline-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
 import { missingSlices, saveSliceBatch } from './slice-batch';
@@ -678,7 +677,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel' | 'clearSent'>;
   readonly architecture: Pick<ArchitectureService, 'startAnalyzeAsync' | 'checkDeep'>;
   /** Takes the handover Lead asks of its own chat; an engine that runs no chats has none. */
-  readonly handovers?: Pick<HandoverRunner, 'start'>;
+  readonly handovers?: NonNullable<PipelineToolPlaces['handovers']>;
 }
 
 /** Every Lead tool, the drain that ends the project checks they started, and the run of approved cards. */

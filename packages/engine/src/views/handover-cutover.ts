@@ -127,13 +127,18 @@ function assertStartable(conn: Reader, { sessionId, draftRevision, busy, readBlo
   if (source.draftRevision !== draftRevision) throw new HandoverRefused('draft_changed');
 }
 
-interface Reservation extends Guards {
+/** What a handover is asked with, by the owner's window or by Lead. */
+export interface HandoverStart {
+  readonly sessionId: string;
+  readonly draftRevision: number;
   readonly requestId: string;
   /** The last attempt's request as its asker saw it, so an old retry never replaces a newer attempt. */
   readonly previousRequestId: string | null;
   /** The chat's own running turn when Lead asks for itself: only the intent is kept until that turn ends. */
   readonly originTurnId?: number;
 }
+
+interface Reservation extends Guards, HandoverStart {}
 
 /** Chat `sessionId`'s turn in flight when the owner asked for it; null when it has none, or runs on a wake or compaction. */
 export function askingTurn(conn: Reader, sessionId: string): number | null {

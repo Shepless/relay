@@ -4,13 +4,12 @@
 // the chat procedures). Each answers through the procedure or table that already owns its data.
 import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
-import type { HandoverRunner } from '../acp/handover-runner';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
 import { checkRepository, insertCheckRun, runChecks, type CheckBlobs, type RanCheck } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
-import { askingTurn } from '../views/handover-cutover';
+import { askingTurn, type HandoverStart } from '../views/handover-cutover';
 import { leasedBy, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolParts } from './actions';
@@ -28,7 +27,7 @@ type ChatProcedures = Pick<RpcHandlerMap,
 /** A step's or consult's session (`sessions` by primary key): read as a chat is, but never sent to, steered or stopped as one. */
 const AGENT_SESSION = 'SELECT 1 AS found FROM sessions WHERE id = ? AND (parent_session_id IS NOT NULL OR dispatch_id IS NOT NULL)';
 
-interface PipelineToolPlaces {
+export interface PipelineToolPlaces {
   readonly conn: SqlConnection;
   /** The project's repository: where the check runs on the project as it is. */
   readonly repoDir: string;
@@ -39,7 +38,7 @@ interface PipelineToolPlaces {
   readonly pipeline: PipelineProcedures;
   readonly chats: ChatProcedures;
   /** Takes the handover Lead asks of its own chat, to start once its reply ends; an engine that runs no chats has none. */
-  readonly handovers?: Pick<HandoverRunner, 'start'>;
+  readonly handovers?: { start(request: HandoverStart): unknown };
   readonly host: HostCall;
   /** Global concurrency leases: each `tests_run` check runs under a `test` lease, as the pipeline's command step does. */
   readonly leases?: LeaseClient;

@@ -9,7 +9,7 @@ import { ensureRecordIndex } from '../files/record-index';
 import { stageHandover } from '../views/chat-items';
 import {
   beginPendingHandover, commitHandover, conversationMark, HandoverRefused, lastOrdinal, pendingHandover, reserveHandover, settleHandover,
-  type Guards, type HandoverReason,
+  type Guards, type HandoverReason, type HandoverStart,
 } from '../views/handover-cutover';
 import { handoverEnvelope, handoverSnapshot, HandoverTooLargeError, snapshotRevision } from '../views/handover-snapshot';
 import { buildHandoverPrompt, parseHandoverBrief } from './handover-brief';
@@ -29,15 +29,6 @@ interface HandoverRunnerOptions {
   readonly wakes: { isDelivering(sessionId: string): boolean; notify(sessionId: string): void };
   readonly tools: { fence(sessionId: string): () => void; revokeSession(sessionId: string): void };
   readonly now?: () => number;
-}
-
-interface HandoverStart {
-  readonly sessionId: string;
-  readonly requestId: string;
-  readonly previousRequestId: string | null;
-  readonly draftRevision: number;
-  /** The chat's own running turn, when Lead asks on the owner's request: the handover starts once it ends. */
-  readonly originTurnId?: number;
 }
 
 type HandoverOutcome =
