@@ -1,7 +1,7 @@
 import type { SQLInputValue } from 'node:sqlite';
 import { ATTACHMENT_NOTE_MAX_CHARS, recordKindOf } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
-import { insertPlanned, rewritePlanned, writeDeps, type PlannedSlice } from './plan-write';
+import { insertPlanned, refuseQuickDeps, rewritePlanned, writeDeps, type PlannedSlice } from './plan-write';
 
 /** The roadmap tables that carry a revision: a milestone, and a slice with every part it owns. */
 type Revised = 'milestones' | 'slices';
@@ -45,6 +45,16 @@ interface NewSlice {
 }
 
 type SlicePatch = Partial<Omit<NewSlice, 'id'>>;
+
+/** A standalone task: a slice in no milestone, keeping its intent as plain text with no plan parts. */
+interface NewQuickTask {
+  readonly id: string;
+  readonly title: string;
+  readonly intent: string;
+  readonly kind?: string;
+  readonly workflow?: string;
+  readonly lanes?: readonly string[];
+}
 
 interface ChecklistPatch {
   readonly text?: string;
@@ -126,7 +136,11 @@ const SLICE_PLACE = 'SELECT milestone_id AS milestoneId, position FROM slices WH
 const LAST_POSITION = 'SELECT coalesce(max(position), 0) AS n FROM slices WHERE milestone_id = ?';
 /** Makes room after `position` in a milestone: one statement, whatever its size. */
 const SHIFT = 'UPDATE slices SET position = position + 1, updated_at = ? WHERE milestone_id = ? AND position > ? AND id <> ? RETURNING id';
-const MOVE = 'UPDATE slices SET milestone_id = ?, position = ?, revision = revision + 1, updated_at = ? WHERE id = ?';
+// A standalone task is left to `promoteQuickTask`: a move never gives one a milestone.
+const MOVE = 'UPDATE slices SET milestone_id = ?, position = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND milestone_id IS NOT NULL';
+/** What decides whether a standalone task may join a milestone: no release pins it and no run of it is still open. */
+const PROMOTABLE = `SELECT title, state, revision, milestone_id AS milestoneId, release_id AS releaseId,
+  EXISTS (SELECT 1 FROM runs WHERE slice_id = slices.id AND ended_at IS NULL) AS running FROM slices WHERE id = ?`;
 
 /** Writes where a slice landed, inside the caller's transaction (which also announces the slice's change). */
 export function writeLanded(conn: Pick<SqlConnection, 'prepare'>, at: number, { sliceId, from, to, paths }: LandedRange): void {
@@ -172,13 +186,9 @@ export class RoadmapStore {
   ) {}
 
   addMilestone(milestone: NewMilestone): void {
-    const { id, code, title, goal, position } = milestone;
     this.conn.transaction(() => {
-      const now = this.now();
-      this.conn
-        .prepare('INSERT INTO milestones (id, code, title, goal, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(id, code ?? null, title, goal ?? '', position, now, now);
-      this.conn.changed('milestones', id);
+      this.insertMilestone(milestone);
+      this.conn.changed('milestones', milestone.id);
     });
   }
 
@@ -258,6 +268,45 @@ export class RoadmapStore {
     });
   }
 
+  /** Adds a planned standalone task, in no milestone and so in no sibling order. */
+  createQuickTask(task: NewQuickTask): void {
+    const { id, title, intent, kind, workflow, lanes } = task;
+    this.conn.transaction(() => {
+      const now = this.now();
+      this.conn
+        .prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, spec_markdown, workflow_slug, lanes_json, created_at, updated_at)
+          VALUES (?, NULL, ?, 0, ?, ?, ?, ?, ?, ?)`)
+        .run(id, title, kind ?? 'bugfix', intent, workflow ?? 'quick', JSON.stringify(lanes ?? []), now, now);
+      this.conn.changed('slices', id);
+    });
+  }
+
+  /**
+   * Creates `milestone` and moves standalone task `id` into it as its first slice, both or neither; returns the slice's
+   * new revision. The slice keeps its id, so its attachments and run history go with it, and drops its quick workflow.
+   * Only a planned task that no release pins and no run is working on may be promoted.
+   */
+  promoteQuickTask(id: string, revision: number, milestone: NewMilestone): number {
+    return this.conn.transaction(() => {
+      const task = this.conn.prepare(PROMOTABLE).get(id) as
+        | { title: string; state: string; revision: number; milestoneId: string | null; releaseId: string | null; running: number }
+        | undefined;
+      // A stale or missing row is left to `bump`, which names the conflict.
+      if (task?.revision === revision) {
+        if (task.milestoneId !== null) throw new Error(`Slice "${task.title}" is already in a milestone`);
+        if (task.state !== 'planned' || task.releaseId !== null || task.running === 1) {
+          throw new Error(`Quick task "${task.title}" can be promoted only while planned, unreleased and not running`);
+        }
+      }
+      this.insertMilestone(milestone);
+      const next = this.bump('slices', id, revision, [['milestone_id', milestone.id], ['position', 1], ['workflow_slug', null]]).revision;
+      bumpMilestones(this.conn, this.now(), milestone.id);
+      this.conn.changed('slices', id);
+      this.conn.changed('milestones', milestone.id);
+      return next;
+    });
+  }
+
   /**
    * Adds planned slices to milestone `milestoneId`, last and in the order given, all or none; returns each one's workflow
    * slug. `guard` runs first, inside the transaction. Deps are written once every slice exists, so they may point forward.
@@ -280,17 +329,17 @@ export class RoadmapStore {
 
   /**
    * Saves a stored slice's plan, with its checks, tasks and deps. `guard` runs first, inside the transaction: it throws
-   * when the slice may not change, and returns the milestone it belongs to. `revision` is the one the plan was opened
+   * when the slice may not change, and returns the milestone it belongs to (null: a standalone task). `revision` is the one the plan was opened
    * at: the save fails with {@link RevisionConflict} if the slice has changed since.
    */
-  replan(slice: PlannedSlice, guard: () => string, revision: number): { milestoneId: string; slug: string } {
+  replan<M extends string | null>(slice: PlannedSlice, guard: () => M, revision: number): { milestoneId: M; slug: string } {
     return this.conn.transaction(() => {
       const milestoneId = guard();
       // Only a stale `revision` matches no row: `guard` has already found the slice.
       const slug = rewritePlanned(this.conn, this.now(), slice, revision) ?? this.conflict('slices', slice.id, revision);
       writeDeps(this.conn, slice);
       this.conn.changed('slices', slice.id);
-      this.conn.changed('milestones', milestoneId);
+      this.announceMilestone(milestoneId);
       return { milestoneId, slug };
     });
   }
@@ -309,7 +358,9 @@ export class RoadmapStore {
       if (anchor !== undefined) {
         for (const shifted of this.conn.prepare(SHIFT).all(at, to, anchor.position, id) as { id: string }[]) this.conn.changed('slices', shifted.id);
       }
-      this.conn.prepare(MOVE).run(to, position, at, id);
+      if (Number(this.conn.prepare(MOVE).run(to, position, at, id).changes) === 0) {
+        throw new Error(`Slice ${id} cannot be moved: it is missing, or a standalone quick task, which is promoted instead`);
+      }
       if (left !== to) bumpMilestones(this.conn, at, to, left);
       this.conn.changed('slices', id);
       for (const milestoneId of new Set([left, to])) this.conn.changed('milestones', milestoneId);
@@ -330,10 +381,11 @@ export class RoadmapStore {
   updateSlice(id: string, revision: number, patch: SlicePatch): number {
     return this.conn.transaction(() => {
       const left = patch.milestoneId === undefined ? undefined : this.milestoneOf(id);
+      if (left === null) throw new Error(`Slice ${id} is a standalone quick task: it joins a milestone only by promotion`);
       const { revision: next, milestoneId } = this.bump('slices', id, revision, assignments(patch, SLICE_COLUMNS));
       this.conn.changed('slices', id);
-      if (INDEXED_SLICE_FIELDS.some((field) => patch[field] !== undefined)) this.conn.changed('milestones', milestoneId);
-      if (left !== undefined && left !== milestoneId) {
+      if (INDEXED_SLICE_FIELDS.some((field) => patch[field] !== undefined)) this.announceMilestone(milestoneId);
+      if (left !== undefined && milestoneId !== null && left !== milestoneId) {
         bumpMilestones(this.conn, this.now(), milestoneId, left);
         this.conn.changed('milestones', left);
       }
@@ -356,9 +408,9 @@ export class RoadmapStore {
       }
       const dependents = this.conn.prepare(BUMP_DEPENDENTS).all(this.now(), id) as { id: string }[];
       const { milestoneId } = this.remove('slices', id, revision);
-      bumpMilestones(this.conn, this.now(), milestoneId);
+      if (milestoneId !== null) bumpMilestones(this.conn, this.now(), milestoneId);
       this.conn.changed('slices', id);
-      this.conn.changed('milestones', milestoneId);
+      this.announceMilestone(milestoneId);
       for (const dependent of dependents) this.conn.changed('slices', dependent.id);
     });
   }
@@ -366,6 +418,7 @@ export class RoadmapStore {
   /** Returns the slice's new revision. */
   addDependency(sliceId: string, revision: number, dependsOnId: string): number {
     return this.editRow('slices', sliceId, revision, () => {
+      refuseQuickDeps(this.conn, [sliceId, dependsOnId]);
       this.conn.prepare('INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES (?, ?)').run(sliceId, dependsOnId);
     });
   }
@@ -459,17 +512,17 @@ export class RoadmapStore {
   }
 
   /** Writes `set` and advances the revision, only if the row is still at `revision`. */
-  private bump(table: Revised, id: string, revision: number, set: readonly Assignment[]): { revision: number; milestoneId: string } {
+  private bump(table: Revised, id: string, revision: number, set: readonly Assignment[]): { revision: number; milestoneId: string | null } {
     const row = this.conn
       .prepare(`UPDATE ${table} SET ${setSql(set)}revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ? RETURNING ${returned(table)}`)
-      .get(...set.map(([, value]) => value), this.now(), id, revision) as { revision: number; milestoneId: string } | undefined;
+      .get(...set.map(([, value]) => value), this.now(), id, revision) as { revision: number; milestoneId: string | null } | undefined;
     return row ?? this.conflict(table, id, revision);
   }
 
   /** Deletes the row, only if it is still at `revision`. */
-  private remove(table: Revised, id: string, revision: number): { milestoneId: string } {
+  private remove(table: Revised, id: string, revision: number): { milestoneId: string | null } {
     const row = this.conn.prepare(`DELETE FROM ${table} WHERE id = ? AND revision = ? RETURNING ${returned(table)}`).get(id, revision) as
-      | { milestoneId: string }
+      | { milestoneId: string | null }
       | undefined;
     return row ?? this.conflict(table, id, revision);
   }
@@ -479,9 +532,21 @@ export class RoadmapStore {
     throw new RevisionConflict(table, id, expected, row?.revision ?? null);
   }
 
-  private milestoneOf(sliceId: string): string | undefined {
-    const row = this.conn.prepare('SELECT milestone_id AS milestoneId FROM slices WHERE id = ?').get(sliceId) as { milestoneId: string } | undefined;
+  private milestoneOf(sliceId: string): string | null | undefined {
+    const row = this.conn.prepare('SELECT milestone_id AS milestoneId FROM slices WHERE id = ?').get(sliceId) as { milestoneId: string | null } | undefined;
     return row?.milestoneId;
+  }
+
+  private insertMilestone({ id, code, title, goal, position }: NewMilestone): void {
+    const now = this.now();
+    this.conn
+      .prepare('INSERT INTO milestones (id, code, title, goal, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, code ?? null, title, goal ?? '', position, now, now);
+  }
+
+  /** A standalone task has no milestone to announce. */
+  private announceMilestone(id: string | null): void {
+    if (id !== null) this.conn.changed('milestones', id);
   }
 
   private insertPart(table: string, sql: string, ...params: SQLInputValue[]): number {
@@ -503,5 +568,5 @@ export class RoadmapStore {
   }
 }
 
-/** What a revised write returns: the new revision and the milestone the row is (or belongs to). */
+/** What a revised write returns: the new revision and the milestone the row is (or belongs to; null: a standalone task). */
 const returned = (table: Revised): string => `revision, ${table === 'slices' ? 'milestone_id' : 'id'} AS milestoneId`;

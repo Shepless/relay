@@ -541,7 +541,7 @@ function sourceOf(file: ProjectFile): string | null {
   if (origin?.kind === 'trigger') return origin.triggerName;
   if (origin?.kind === 'playbook') return origin.workflowTitle;
   const attached = file.attachments[0];
-  if (attached !== undefined) return attached.milestoneCode ?? attached.milestoneTitle;
+  if (attached !== undefined) return attached.milestoneCode ?? attached.milestoneTitle ?? 'Quick task';
   return origin?.kind === 'visual_qa' ? 'Visual QA' : null;
 }
 

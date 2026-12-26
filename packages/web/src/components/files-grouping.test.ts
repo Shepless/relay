@@ -56,6 +56,17 @@ test('Work: a file on several active milestones sits once under the newest, with
   expect(groupFilesByWork([archived]).map((group) => [group.key, group.files[0]?.extra])).toEqual([['archived:a2', 1]]);
 });
 
+test('Work: standalone quick tasks\' files sit under Quick tasks, unless an active milestone holds them too', () => {
+  const quick = attach('none', 0, { target: 'slice', id: 'q', code: null, title: 'Fix it', milestoneId: null, milestoneCode: null, milestoneTitle: null, milestoneStatus: null, milestonePosition: null });
+  const groups = groupFilesByWork([
+    file('uploads/only.txt', { attachments: [quick] }),
+    file('uploads/old-too.txt', { attachments: [attach('m0', 0, { milestoneArchived: true }), quick], mtimeMs: 2000 }),
+    file('uploads/both.txt', { attachments: [attach('m1', 1), quick] }),
+  ]);
+  expect(groups.map((group) => group.title)).toEqual(['M1 · Milestone 1', 'Quick tasks']);
+  expect(paths(groups)).toEqual([['uploads/both.txt'], ['uploads/old-too.txt', 'uploads/only.txt']]);
+});
+
 test('Type groups in a fixed order and Recent is flat, newest first', () => {
   const files = [file('uploads/u.txt', { mtimeMs: 1 }), file('reports/r2.md', { mtimeMs: 4 }), file('docs/d.md', { mtimeMs: 2 }), file('reports/r1.md', { mtimeMs: 4 })];
   expect(groupFilesByType(files).map((group) => group.title)).toEqual(['Docs', 'Reports', 'Uploads']);

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { readLivingDoc, saveLivingDoc } from './docs';
+import { runAutoCleanup, previewCleanup } from './cleanup';
 import { checkedPaths, deleteProjectFiles, listProjectFiles } from './store';
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
@@ -107,6 +108,24 @@ test('each file carries the milestones and slices it is attached to, and what ma
   expect([byPath['qa/shot.png']?.origin, byPath['docs/rules.md']?.origin]).toEqual([{ kind: 'visual_qa' }, null]);
   p.conn.db.exec('UPDATE slices SET state = \'active\' WHERE id = \'' + S1 + '\'');
   expect((await listProjectFiles(p.conn, p.recordsDir)).files.find((file) => file.path === 'reports/audit.md')?.attachments[0]?.milestoneStatus).toBe('active');
+});
+
+test('a standalone quick task\'s files are listed with no milestone and survive every clean-up', async () => {
+  const p = project();
+  p.write({ 'qa/kept.png': 'png', 'uploads/kept.txt': 'text', 'qa/loose.png': 'png' });
+  new RoadmapStore(p.conn, now).createQuickTask({ id: 'q', title: 'Fix the button', intent: 'Fix it' });
+  attach(p.conn, 'slice_id', 'q', 'qa/kept.png');
+  attach(p.conn, 'slice_id', 'q', 'uploads/kept.txt');
+
+  const { files } = await listProjectFiles(p.conn, p.recordsDir);
+  expect(files.find((file) => file.path === 'qa/kept.png')?.attachments).toEqual([{
+    target: 'slice', id: 'q', code: null, title: 'Fix the button', note: 'Read first',
+    milestoneId: null, milestoneCode: null, milestoneTitle: null, milestoneStatus: null, milestoneArchived: false, milestonePosition: null,
+  }]);
+  // every file here is years past the window
+  const later = (): number => Date.now();
+  expect((await previewCleanup(p.conn, p.recordsDir, later)).buckets).toMatchObject({ unlinkedScreenshots: { count: 1 }, unlinkedUploads14d: { count: 0 } });
+  expect((await runAutoCleanup(p.conn, p.recordsDir, later))?.deleted).toEqual(['qa/loose.png']);
 });
 
 test('a listing is a handful of indexed statements: no table scan, whatever the history', async () => {

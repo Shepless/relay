@@ -9,11 +9,12 @@ test('row-level CRUD on the five roadmap tables writes only its own rows and ann
   const announced: Announced[] = [];
   const clock = () => 7;
 
-  // No statement may scan a table. 16 edits: BEGIN and COMMIT round each, one statement per row it writes (a part
+  // No statement may scan a table (a dependency edit walks only the ids it names). 16 edits: BEGIN and COMMIT round each, one statement per row it writes (a part
   // edit also advances its slice), one read of the milestone a moving slice leaves, a removed slice's read and its
   // dependents' revision bump, and a removed milestone's five: its releases, its slices, their outside dependents, the records its
-  // delete cascades to, and the delete of its slices. Adding, moving and removing a slice each bump its milestones once.
-  await withinBudget(db, { maxQueries: 64 }, (counted) => {
+  // delete cascades to, and the delete of its slices. Adding, moving and removing a slice each bump its milestones once, and adding a dependency
+  // reads that neither end is a standalone task.
+  await withinBudget(db, { maxQueries: 65, allowScans: { json_each: 'the ids of one dependency edit' } }, (counted) => {
     const store = new RoadmapStore(plainConnection(counted, announced), clock);
     store.addMilestone({ id: 'm11', code: 'M11', title: 'Export', position: 11, goal: 'Write records' });
     expect(store.updateMilestone('m11', 1, { title: 'Exports' })).toBe(2);

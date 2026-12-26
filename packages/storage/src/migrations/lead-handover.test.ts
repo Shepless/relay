@@ -28,7 +28,7 @@ const modelSwitch = (db: DatabaseSync, chat: string, n: number, createdAt: numbe
 
 test('an empty 038 project upgrades once, with its records left to be indexed', () => {
   const db = migratedProjectDb(BEFORE);
-  expect(upgrade(db)).toBe(1);
+  expect(upgrade(db)).toBe(PROJECT_MIGRATIONS.length - BEFORE.length);
   expect(upgrade(db)).toBe(0);
   healthy(db);
   expect(db.prepare('SELECT id, dirty FROM record_index_state').all()).toEqual([{ id: 1, dirty: 1 }]);
@@ -61,7 +61,7 @@ test('a populated 038 project keeps its rows and counts the open primary Lead\'s
   turn(db, 'old', 1, 150_000);
   turn(db, 'old', 2, 40_000);
 
-  expect(upgrade(db)).toBe(1);
+  expect(upgrade(db)).toBe(PROJECT_MIGRATIONS.length - BEFORE.length);
   healthy(db);
   // 1→2, 8→12 and 14→15 (160000 is under a quarter of 1000000, so it does not count).
   expect(db.prepare("SELECT id, auto_compactions AS n FROM sessions WHERE id IN ('lead', 'old', 'w') ORDER BY id").all())

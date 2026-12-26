@@ -31,6 +31,8 @@ const SQL = {
     WHERE key + 1 NOT IN (SELECT position FROM slice_checklist WHERE slice_id = ?1) RETURNING id`,
   dropDeps: 'DELETE FROM slice_dependencies WHERE slice_id = ?1 AND depends_on_id NOT IN (SELECT value FROM json_each(?2))',
   addDeps: 'INSERT OR IGNORE INTO slice_dependencies (slice_id, depends_on_id) SELECT ?1, value FROM json_each(?2)',
+  // `+` keeps the read on the primary key, never a walk of every standalone task.
+  quick: 'SELECT id FROM slices WHERE id IN (SELECT value FROM json_each(?)) AND +milestone_id IS NULL LIMIT 1',
 } as const;
 
 /** Runs `statements` on `sliceId` with `parts`, announcing each `table` row they return. */
@@ -63,7 +65,15 @@ export function rewritePlanned(conn: SqlConnection, at: number, slice: PlannedSl
   return row?.slug;
 }
 
+/** Throws when any of `ids` is a standalone quick task: those are in no milestone's dependency graph, on either end. */
+export function refuseQuickDeps(conn: Pick<SqlConnection, 'prepare'>, ids: readonly string[]): void {
+  const quick = conn.prepare(SQL.quick).get(JSON.stringify(ids)) as { id: string } | undefined;
+  if (quick) throw new Error(`Slice ${quick.id} is a standalone quick task: it cannot have dependencies or be depended on`);
+}
+
 /** Makes a slice's dependencies exactly `deps` (absent: untouched). Run once every slice `deps` names exists. */
 export function writeDeps(conn: SqlConnection, { id, deps }: PlannedSlice): void {
-  if (deps !== undefined) writeParts(conn, 'slice_dependencies', id, deps, SQL.dropDeps, SQL.addDeps);
+  if (deps === undefined) return;
+  if (deps.length > 0) refuseQuickDeps(conn, [id, ...deps]);
+  writeParts(conn, 'slice_dependencies', id, deps, SQL.dropDeps, SQL.addDeps);
 }

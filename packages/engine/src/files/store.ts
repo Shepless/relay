@@ -25,7 +25,8 @@ const MEDIA_SIDECAR = '.relay-media';
  * Every attachment of the files `?` names (a JSON list of paths), walking `record_attachments_path`, with its owner's place
  * in the roadmap: the milestone by primary key, the slice's number among its milestone's (by position then id, as the plan
  * view numbers them, so slices sharing a position never share a code), and the counts that make the
- * milestone's status (as the plan view derives it: none started is scoped, all released is shipped).
+ * milestone's status (as the plan view derives it: none started is scoped, all released is shipped). A standalone quick
+ * task's attachment is kept, with no milestone: dropping it would leave the file looking unattached to clean-up.
  */
 const ATTACHMENTS = `SELECT a.path, a.note, a.slice_id AS sliceId, s.title AS sliceTitle,
     (SELECT count(*) FROM slices AS earlier WHERE earlier.milestone_id = m.id
@@ -36,7 +37,7 @@ const ATTACHMENTS = `SELECT a.path, a.note, a.slice_id AS sliceId, s.title AS sl
     (SELECT count(*) FROM slices INDEXED BY slices_milestone WHERE milestone_id = m.id AND state = 'planned') AS planned
   FROM record_attachments AS a
   LEFT JOIN slices AS s ON s.id = a.slice_id
-  JOIN milestones AS m ON m.id = coalesce(s.milestone_id, a.milestone_id)
+  LEFT JOIN milestones AS m ON m.id = coalesce(s.milestone_id, a.milestone_id)
   WHERE a.path IN (SELECT value FROM json_each(?))`;
 /**
  * The newest finished Playbook runs: the predicate is migration 024's partial index's, spelled exactly and the index named
@@ -60,10 +61,10 @@ interface AttachmentRow {
   readonly sliceId: string | null;
   readonly sliceTitle: string | null;
   readonly sliceNumber: number;
-  readonly milestoneId: string;
+  readonly milestoneId: string | null;
   readonly milestoneCode: string | null;
-  readonly milestoneTitle: string;
-  readonly milestonePosition: number;
+  readonly milestoneTitle: string | null;
+  readonly milestonePosition: number | null;
   readonly archived: number;
   readonly total: number;
   readonly released: number;
@@ -122,16 +123,19 @@ async function scanFolder(recordsDir: string, folder: (typeof RECORD_FOLDERS)[nu
   return files.filter((file) => file !== null);
 }
 
-/** A milestone's status from its slices' counts, as the plan view derives it. */
-const statusOf = ({ total, released, planned }: AttachmentRow): Attachment['milestoneStatus'] =>
-  total > 0 && released === total ? 'shipped' : planned === total ? 'scoped' : 'active';
+/** A milestone's status from its slices' counts, as the plan view derives it; a standalone task has none. */
+function statusOf({ milestoneId, total, released, planned }: AttachmentRow): Attachment['milestoneStatus'] {
+  if (milestoneId === null) return null;
+  return total > 0 && released === total ? 'shipped' : planned === total ? 'scoped' : 'active';
+}
 
 function attachmentOf(row: AttachmentRow): Attachment {
   const base = {
     milestoneId: row.milestoneId, milestoneCode: row.milestoneCode, milestoneTitle: row.milestoneTitle, milestoneStatus: statusOf(row),
     milestoneArchived: row.archived === 1, milestonePosition: row.milestonePosition, note: row.note,
   };
-  if (row.sliceId === null) return { target: 'milestone', id: row.milestoneId, code: row.milestoneCode, title: row.milestoneTitle, ...base };
+  // the table's CHECK gives an attachment with no slice a milestone, whose row holds its id and title
+  if (row.sliceId === null) return { target: 'milestone', id: row.milestoneId!, code: row.milestoneCode, title: row.milestoneTitle!, ...base };
   const number = String(row.sliceNumber).padStart(2, '0');
   return { target: 'slice', id: row.sliceId, code: row.milestoneCode === null ? null : `${row.milestoneCode}/${number}`, title: row.sliceTitle ?? '', ...base };
 }
@@ -142,11 +146,14 @@ const placeIn = (row: AttachmentRow): number => (row.sliceId === null ? 0 : row.
 /** SQLite's binary text order, which the plan view's `ORDER BY m.position, m.id` uses (unlike `localeCompare`). */
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+/** A standalone task comes after every milestone. */
+const milestonePlace = (row: AttachmentRow): number => row.milestonePosition ?? Number.MAX_SAFE_INTEGER;
+
 /** Each listed file's attachments, in roadmap order (milestones by position then id, as the plan view orders them). */
 function attachmentsByPath(conn: SqlConnection, paths: readonly string[]): Map<string, Attachment[]> {
   const byPath = new Map<string, Attachment[]>();
   const rows = conn.prepare(ATTACHMENTS).all(JSON.stringify(paths)) as unknown as AttachmentRow[];
-  for (const row of rows.sort((a, b) => a.milestonePosition - b.milestonePosition || byText(a.milestoneId, b.milestoneId) || placeIn(a) - placeIn(b))) {
+  for (const row of rows.sort((a, b) => milestonePlace(a) - milestonePlace(b) || byText(a.milestoneId ?? '', b.milestoneId ?? '') || placeIn(a) - placeIn(b))) {
     byPath.set(row.path, [...byPath.get(row.path) ?? [], attachmentOf(row)]);
   }
   return byPath;

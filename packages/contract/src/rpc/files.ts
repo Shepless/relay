@@ -19,18 +19,19 @@ const bucketStat = object({ count, bytes: count });
 /**
  * A milestone or slice a file is attached to. `code` is the milestone's ("M72") or the slice's place in it ("M72/04"),
  * null when the milestone has none; the `milestone*` fields are the owner milestone's own, a milestone's for itself.
+ * A standalone quick task has no milestone: those fields and `code` are null, and `milestoneArchived` is false.
  */
 const fileAttachmentRef = object({
   target: oneOf(['milestone', 'slice']),
   id: name,
   code: nullable(name),
   title: string(),
-  milestoneId: name,
+  milestoneId: nullable(name),
   milestoneCode: nullable(name),
-  milestoneTitle: string(),
-  milestoneStatus: oneOf(['scoped', 'active', 'shipped']),
+  milestoneTitle: nullable(string()),
+  milestoneStatus: nullable(oneOf(['scoped', 'active', 'shipped'])),
   milestoneArchived: boolean(),
-  milestonePosition: count,
+  milestonePosition: nullable(count),
   note: string(),
 });
 

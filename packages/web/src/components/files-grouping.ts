@@ -3,6 +3,8 @@ import type { RecordKind, RpcOutput } from '@relay-v3/contract';
 /** One project file as `files.list` answers it. */
 export type ProjectFile = RpcOutput<'files.list'>['files'][number];
 type Attachment = ProjectFile['attachments'][number];
+/** An attachment to a milestone or one of its slices, not to a standalone quick task. */
+type MilestoneAttachment = Attachment & { readonly milestoneId: string; readonly milestoneTitle: string; readonly milestonePosition: number; readonly milestoneStatus: NonNullable<Attachment['milestoneStatus']> };
 
 export type GroupMode = 'work' | 'type' | 'recent';
 export type KindFilter = 'all' | RecordKind;
@@ -22,9 +24,9 @@ export interface FileGroup {
   readonly key: string;
   readonly title: string;
   /** Where the group comes from, for its header. */
-  readonly source: 'docs' | 'milestone' | 'origin' | 'archived' | 'unlinked' | 'type';
+  readonly source: 'docs' | 'milestone' | 'quick' | 'origin' | 'archived' | 'unlinked' | 'type';
   /** The milestone a milestone or archived group is, for its status and `Open milestone` link. */
-  readonly milestone: { readonly id: string; readonly status: Attachment['milestoneStatus'] } | null;
+  readonly milestone: { readonly id: string; readonly status: MilestoneAttachment['milestoneStatus'] } | null;
   /** What the group is, shown quietly in its header. */
   readonly caption: string | null;
   readonly collapsed: boolean;
@@ -74,14 +76,16 @@ export function kindCounts(files: readonly ProjectFile[], query: string): Readon
 }
 
 /** The newest milestone among attachments: highest position, then highest id so a tie never flips between reads. */
-function newestMilestone(attachments: readonly Attachment[]): Attachment {
+function newestMilestone(attachments: readonly MilestoneAttachment[]): MilestoneAttachment {
   return attachments.reduce((best, each) => (each.milestonePosition !== best.milestonePosition ? (each.milestonePosition > best.milestonePosition ? each : best) : each.milestoneId.localeCompare(best.milestoneId) > 0 ? each : best));
 }
 
-const milestoneTitle = (each: Attachment): string => (each.milestoneCode === null ? each.milestoneTitle : `${each.milestoneCode} · ${each.milestoneTitle}`);
+const inMilestone = (each: Attachment): each is MilestoneAttachment => each.milestoneId !== null;
+
+const milestoneTitle = (each: MilestoneAttachment): string => (each.milestoneCode === null ? each.milestoneTitle : `${each.milestoneCode} · ${each.milestoneTitle}`);
 
 interface MilestoneBucket {
-  readonly anchor: Attachment;
+  readonly anchor: MilestoneAttachment;
   readonly files: GroupedFile[];
 }
 
@@ -89,7 +93,7 @@ interface MilestoneBucket {
 function bucketByMilestone(files: readonly ProjectFile[], archived: boolean): MilestoneBucket[] {
   const buckets = new Map<string, MilestoneBucket>();
   for (const file of files) {
-    const mine = file.attachments.filter((each) => each.milestoneArchived === archived);
+    const mine = file.attachments.filter(inMilestone).filter((each) => each.milestoneArchived === archived);
     if (mine.length === 0) continue;
     const anchor = newestMilestone(mine);
     const extra = new Set(mine.map((each) => each.milestoneId)).size - 1;
@@ -132,13 +136,15 @@ function originGroups(files: readonly ProjectFile[]): FileGroup[] {
 
 /**
  * The Work lens: Living Docs; active milestones' files (each once, under the newest milestone it is attached to);
- * Trigger and Playbook output; archived milestones' files (collapsed); and the rest, unlinked. Empty groups are left out.
+ * the rest of the files attached to standalone quick tasks; Trigger and Playbook output; archived milestones' files (collapsed); and the rest, unlinked. Empty groups are left out.
  */
 export function groupFilesByWork(files: readonly ProjectFile[]): FileGroup[] {
   const docs = files.filter((file) => file.kind === 'doc').sort((a, b) => a.name.localeCompare(b.name));
   const others = files.filter((file) => file.kind !== 'doc');
   const active = bucketByMilestone(others, false);
   const placed = new Set(active.flatMap((bucket) => bucket.files.map(({ file }) => file.path)));
+  const quick = sorted(others.filter((file) => !placed.has(file.path) && !file.attachments.every(inMilestone)));
+  for (const file of quick) placed.add(file.path);
   const archived = bucketByMilestone(others.filter((file) => !placed.has(file.path)), true);
   for (const bucket of archived) for (const { file } of bucket.files) placed.add(file.path);
   const loose = others.filter((file) => !placed.has(file.path));
@@ -147,6 +153,7 @@ export function groupFilesByWork(files: readonly ProjectFile[]): FileGroup[] {
   const groups: FileGroup[] = [
     { key: 'docs', title: 'Living Docs', source: 'docs', milestone: null, caption: 'Indexed into every prompt', collapsed: false, page: null, files: plain(docs) },
     ...active.map((bucket) => milestoneGroup(bucket, false)),
+    { key: 'quick', title: 'Quick tasks', source: 'quick', milestone: null, caption: null, collapsed: false, page: null, files: plain(quick) },
     ...made,
     ...archived.map((bucket) => milestoneGroup(bucket, true)),
     { key: 'unlinked', title: 'Unlinked / Scratch', source: 'unlinked', milestone: null, caption: 'Not attached to a milestone or slice', collapsed: false, page: UNLINKED_PAGE, files: plain(scratch) },
