@@ -1,4 +1,5 @@
 import { RPC_CATALOG } from './rpc/catalog';
+import { projectInbox } from './rpc/inbox';
 import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
 import { prState } from './rpc/roadmap';
@@ -42,6 +43,7 @@ const plan = projectView('plan', {}, RPC_CATALOG['roadmap.get'].output);
 const slice = projectView('slice', { sliceId }, RPC_CATALOG['pipeline.slice'].output);
 const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);
 const needs = projectView('needs', {}, RPC_CATALOG['chat.inbox'].output);
+const inbox = projectView('inbox', {}, projectInbox);
 const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
 const releases = projectView('releases', {}, RPC_CATALOG['release.list'].output);
 const triggers = projectView('triggers', {}, RPC_CATALOG['triggers.list'].output);
@@ -174,7 +176,7 @@ const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
-  source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
+  source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, inbox.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
   projectWorkflows.ref, triggers.ref,
   all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref,
 );
@@ -182,7 +184,7 @@ const viewRef = discriminated(
 /** A view's name with its current value. */
 const viewValue = discriminated(
   'name',
-  source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, baseline.value, releases.value,
+  source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, inbox.value, baseline.value, releases.value,
   quickTasks.value, preview.value, projectWorkflows.value, triggers.value,
   all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value,
 );

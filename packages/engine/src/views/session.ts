@@ -18,6 +18,7 @@ import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
 import { liveSource } from './source';
+import { CARD_PROBE, inboxSource, OPEN_CARDS_FROM } from './inbox';
 import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSources } from './hub';
 import type { MergedPullRequests } from '../git/milestone-branch';
@@ -223,7 +224,7 @@ export interface EngineSessionOptions {
   readonly btw?: SideQuestions;
   /** Hands the primary Lead chat over to a fresh one; without it a handover cannot start. Closed by the drain, before the chats' runners. */
   readonly handovers?: Handovers;
-  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `quickTasks`, `chats` and `needs`. */
+  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `quickTasks`, `inbox`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
   /**
@@ -269,14 +270,15 @@ export interface EngineSessionOptions {
   readonly checkInFull?: boolean;
 }
 
-/** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`.
+/** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`, and
+ *  `needs` also counts each open question or approval card.
  *  In-flight releases (`pending`, `running`) count as `active`; only releases waiting on the owner (`held`, or
  *  non-`notYet` `awaiting_gate`) count as `releaseReady`. */
 const SUMMARY = `SELECT
   (SELECT count(*) FROM slices WHERE state = 'active' AND hold_code IS NULL)
     + (SELECT count(*) FROM releases WHERE released_at IS NULL AND state IN ('pending', 'running')) AS active,
   (SELECT count(*) FROM slices WHERE state = 'queued') AS queued,
-  (SELECT count(*) FROM slices WHERE ${OWNER_HELD}) AS needs,
+  (SELECT count(*) FROM slices WHERE ${OWNER_HELD}) + (SELECT count(*) ${OPEN_CARDS_FROM}) AS needs,
   (SELECT count(*) FROM releases WHERE released_at IS NULL AND (state = 'held' OR (state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET})))) AS releaseReady,
   coalesce((SELECT architecture_enabled FROM project_settings WHERE id = 1), 0) AS architectureEnabled`;
 
@@ -329,6 +331,7 @@ export class EngineSession {
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
       quickTasks: () => quickTasksSource(conn),
+      inbox: () => inboxSource(conn, this.now),
       ...(triggers ? { triggers: () => triggersSource(triggers, scheduledWork(conn, options.reminders)) } : {}),
       ...chatViews(reads),
       ...options.views,
@@ -591,12 +594,19 @@ export class EngineSession {
 
   private onDbChange(change: { readonly table: string; readonly entityId: string | number }): void {
     const { triggers, reminders } = this.options;
-    if (change.table === 'slices' || change.table === 'releases' || change.table === 'project_settings') this.scheduleSync('sync.summary');
+    // A chat's end or archive drops its cards from `needs`; of `items`, only a card counts, never streamed text.
+    if (['slices', 'releases', 'project_settings', 'sessions'].includes(change.table)
+      || (change.table === 'items' && this.isCard(change.entityId))) this.scheduleSync('sync.summary');
     if ((change.table === 'workflow_triggers' && triggers) || (change.table === 'chat_reminders' && reminders)) {
       this.scheduleSync('sync.triggers');
     }
     // After the committer's own work: a trigger's run is its own transaction, and its failure is never the committer's.
     if (triggers && change.table === 'baselines') queueMicrotask(() => this.fireOnBaseline(triggers, change.entityId));
+  }
+
+  private isCard(itemId: string | number): boolean {
+    const { conn } = this.options;
+    return conn.db.isOpen && conn.prepare(CARD_PROBE).get(JSON.stringify([itemId])) !== undefined;
   }
 
   private closeSchedulers(): void {

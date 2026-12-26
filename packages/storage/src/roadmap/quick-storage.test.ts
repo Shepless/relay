@@ -11,11 +11,12 @@ const rows = (db: DatabaseSync, sql: string): unknown[] => db.prepare(sql).all()
 const indexes = (db: DatabaseSync): string[] =>
   (rows(db, "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'slices' AND sql IS NOT NULL ORDER BY name") as { name: string }[]).map((row) => row.name);
 const INDEXES = ['owned_live_slices', 'slices_active', 'slices_done_recent', 'slices_held', 'slices_milestone', 'slices_open_pr', 'slices_queued_by', 'slices_queued_order', 'slices_release', 'slices_unreleased_completed'];
-const healthy = (db: DatabaseSync): void => {
+/** `later`: the indexes migrations after 040 add to `slices`. */
+const healthy = (db: DatabaseSync, later = ['slices_hold_recent', 'slices_unpinned_recent']): void => {
   expect(rows(db, 'PRAGMA foreign_key_check')).toEqual([]);
   expect(rows(db, 'PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }]);
   expect(rows(db, 'PRAGMA foreign_keys')).toEqual([{ foreign_keys: 1 }]);
-  expect(indexes(db)).toEqual([...INDEXES, 'slices_standalone'].sort());
+  expect(indexes(db)).toEqual([...INDEXES, 'slices_standalone', ...later].sort());
   expect(rows(db, 'SELECT "notnull" AS required FROM pragma_table_info(\'slices\') WHERE name = \'milestone_id\'')).toEqual([{ required: 0 }]);
 };
 
@@ -39,7 +40,7 @@ test('a populated 039 project keeps every slice, column, index and linked row', 
   migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 40));
 
   expect(dump()).toEqual(before);
-  healthy(db);
+  healthy(db, []);
   // the rebuilt table is still what the other tables reference
   expect(() => db.exec("DELETE FROM slices WHERE id = 'a'")).toThrow('FOREIGN KEY');
   db.close();
