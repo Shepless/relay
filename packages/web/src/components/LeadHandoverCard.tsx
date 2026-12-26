@@ -28,15 +28,16 @@ const when = (at: number): string => new Date(at).toLocaleString(undefined, { da
 
 type Carried = { readonly state: 'idle' | 'loading' | 'failed' } | { readonly state: 'ready'; readonly text: string };
 
-/** The carried text, read once: kept here, above the folding panel and apart from the feed's paging. */
+/** The carried text, taken from the item or read once: kept here, so it stays when the feed pages that item away. */
 function useCarriedText({ text, load }: HandoverReference) {
-  const [kept, keep] = useState<Carried>({ state: 'idle' });
-  const carried: Carried = text === undefined ? kept : { state: 'ready', text };
+  const [carried, keep] = useState<Carried>(text === undefined ? { state: 'idle' } : { state: 'ready', text });
+  if (text !== undefined && carried.state !== 'ready') keep({ state: 'ready', text });
   const read = () => {
     keep({ state: 'loading' });
     load().then(
       (read) => keep({ state: 'ready', text: read }),
-      () => keep({ state: 'failed' }),
+      // the item may have brought the text meanwhile
+      () => keep((now) => (now.state === 'ready' ? now : { state: 'failed' })),
     );
   };
   return { carried, read };

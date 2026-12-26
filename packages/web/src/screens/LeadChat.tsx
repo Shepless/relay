@@ -92,18 +92,18 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
 
   const onboarding = useLeadOnboarding(socket, projectId, thread, stream, sessionFor, history.add, fail);
 
+  const stop = () => {
+    if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
+  };
+
   const newChat = () => {
     picked.reset();
     thread.startNew();
   };
 
-  const stop = () => {
-    if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
-  };
-
   const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
-  const { archived, handover, back } = useHandedOver(socket, projectId, thread, picked.item, () => newChat());
+  const { archived, boxReady, handover, back } = useHandedOver(socket, projectId, thread, picked.item, hydrated, openedBySend, newChat);
   const attachmentScope = useMemo(
     () => ({ store: attachmentStore(socket), key: thread.known ? `${projectId}:${opened ?? 'new'}` : null }),
     [socket, projectId, thread.known, opened],
@@ -115,8 +115,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const artifactActions = useArtifactActions(projectId);
   const releases = useReleaseActions(socket, projectId);
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
-  const [rewound, setRewound] = useState<RewoundMessage | null>(null);
-  const giveBack = useReturnedText(socket, projectId, opened, hydrated, setRewound, fail);
+  const [rewound, setRewound] = useRewound();
+  const giveBack = useReturnedText(socket, projectId, opened, boxReady, setRewound, fail);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError, giveBack);
   const slice = useSliceOpener(projectId);
   const pendingDiff = usePendingDiffComments(projectId);
@@ -127,12 +127,12 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   }, [pendingDiff.chips, slice.close]);
   // wait until the Lead thread settles and its saved draft is read, so a handoff brief neither is wiped nor replaces it
   useEffect(() => {
-    if (!thread.known || !hydrated || pendingDraft.draft === null) return;
+    if (!thread.known || !boxReady || pendingDraft.draft === null) return;
     const text = pendingDraft.consume();
     if (text === null) return;
     slice.close();
     setRewound({ text });
-  }, [thread.known, hydrated, pendingDraft.draft, pendingDraft.consume, slice.close]);
+  }, [thread.known, boxReady, pendingDraft.draft, pendingDraft.consume, slice.close, setRewound]);
   const agent = useWatchedAgent(thread.runningAgents);
   const playbook = usePlaybookSteps(socket, projectId, stream.items);
   const shownRun = useShownRun();
@@ -173,48 +173,48 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           <>
             <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
             <ArchivedOr archived={archived} onBack={back}>
-                <ProjectOnboardingCard card={onboarding} />
-                <Composer
-                  running={running}
-                  onSend={send}
-                  onStop={stop}
-                  upload={actions.upload}
-                  attachmentScope={attachmentScope}
-                  picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
-                  queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
-                  meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
-                  chat={opened}
-                  openedBySend={openedBySend}
-                  savedDraft={savedDraft}
-                  onDraft={draft.change}
-                  history={history.messages}
-                  editing={editing.shown}
-                  onCancelEdit={editing.cancel}
-                  rewound={rewound}
-                  onUnsent={giveBack}
-                  {...steeringOf(providers, picked.route.runner)}
-                  mentionSource={mentionSource}
-                  slash={slash}
-                  onEscape={cards.close}
-                  diffChips={{ chips: pendingDiff.chips, onRemove: pendingDiff.remove, onClear: pendingDiff.clear }}
-                  cards={
-                    <ComposerCards
-                      cards={cards}
-                      projectId={projectId}
-                      context={statusContext}
-                      threadUsage={threadUsage}
-                      running={running}
-                      providers={providers}
-                      route={picked.route}
-                      opened={opened}
-                      compact={compact}
-                      compacting={activeCompact}
-                      workflows={workflows}
-                      abTestPicker={abTestPicker}
-                      onProvidersOpen={onOpenChange}
-                    />
-                  }
-                />
+              <ProjectOnboardingCard card={onboarding} />
+              <Composer
+                running={running}
+                onSend={send}
+                onStop={stop}
+                upload={actions.upload}
+                attachmentScope={attachmentScope}
+                picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
+                queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
+                meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
+                chat={opened}
+                openedBySend={openedBySend}
+                savedDraft={savedDraft}
+                onDraft={draft.change}
+                history={history.messages}
+                editing={editing.shown}
+                onCancelEdit={editing.cancel}
+                rewound={rewound}
+                onUnsent={giveBack}
+                {...steeringOf(providers, picked.route.runner)}
+                mentionSource={mentionSource}
+                slash={slash}
+                onEscape={cards.close}
+                diffChips={{ chips: pendingDiff.chips, onRemove: pendingDiff.remove, onClear: pendingDiff.clear }}
+                cards={
+                  <ComposerCards
+                    cards={cards}
+                    projectId={projectId}
+                    context={statusContext}
+                    threadUsage={threadUsage}
+                    running={running}
+                    providers={providers}
+                    route={picked.route}
+                    opened={opened}
+                    compact={compact}
+                    compacting={activeCompact}
+                    workflows={workflows}
+                    abTestPicker={abTestPicker}
+                    onProvidersOpen={onOpenChange}
+                  />
+                }
+              />
             </ArchivedOr>
           </>
         }
@@ -236,14 +236,37 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** What the open chat's handover changes: an archived chat is only read, and leads back to the current one. */
-function useHandedOver(socket: RelaySocket, projectId: string, thread: ReturnType<typeof useLeadThread>, item: ReturnType<typeof useLeadRoute>['item'], startNew: () => void) {
-  const { opened } = thread;
+/** Text on its way to the box, for one render: a box drawn again later (back from an archived chat) must not take it twice. */
+function useRewound() {
+  const [rewound, setRewound] = useState<RewoundMessage | null>(null);
+  // the box's own effect has run by now; text given meanwhile is kept for the next render
+  useEffect(() => {
+    if (rewound !== null) setRewound((now) => (now === rewound ? null : now));
+  }, [rewound]);
+  return [rewound, setRewound] as const;
+}
+
+/**
+ * What the open chat's handover changes: an archived chat is only read, and leads back to the current one. Until a chat
+ * is read, one that is neither listed nor just opened by a message is taken as archived, so it is never written to by mistake.
+ */
+function useHandedOver(
+  socket: RelaySocket,
+  projectId: string,
+  thread: ReturnType<typeof useLeadThread>,
+  item: ReturnType<typeof useLeadRoute>['item'],
+  hydrated: boolean,
+  openedBySend: SessionId | null,
+  startNew: () => void,
+) {
+  const { opened, listed } = thread;
   const incoming = item?.incoming;
   const handover = useMemo(() => handoverReference(socket, projectId, opened, incoming), [socket, projectId, opened, incoming]);
   const current = thread.leadChats.find((chat) => chat.isPrimaryLead === true) ?? thread.leadChats[0];
   const back = () => (current === undefined ? startNew() : thread.select(current.sessionId));
-  return { archived: item?.archived === true, handover, back };
+  const archived = item?.archived ?? (opened !== null && !listed && opened !== openedBySend);
+  // an archived chat has no box, so text for one waits
+  return { archived, boxReady: hydrated && !archived, handover, back };
 }
 
 /** An archived chat has the way back where the composer would be. */
@@ -502,13 +525,14 @@ function useNeedJump(
  * message sent while it opens waits for the same one). The project's first Lead chat is its primary one; once one
  * exists, a new chat is a fresh Lead session (`{ kind: 'lead' }` would return the primary chat, under way). Nothing is
  * opened before the chat list is read, so a message never starts a new chat just because the list had not arrived. The
- * new chat is opened in the screen even if saving its route fails, and is `openedBySend` until the next one is.
+ * new chat is opened in the screen even if saving its route fails, and is `openedBySend` until it is left.
  */
 function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<typeof useLeadThread>, picked: ReturnType<typeof useLeadRoute>) {
   const opening = useRef<Promise<SessionId> | null>(null);
   const [openedBySend, setOpenedBySend] = useState<SessionId | null>(null);
   const { opened, known, select, leadChats } = thread;
   const { route } = picked;
+  if (openedBySend !== null && openedBySend !== opened) setOpenedBySend(null);
   const sessionFor = async (): Promise<SessionId> => {
     if (opened !== null) {
       await picked.settle(opened);

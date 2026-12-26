@@ -1726,13 +1726,82 @@ test('a message rewound after the screen was left is in its box when the screen 
   expect(screen.box().value).toBe('Queued');
 });
 
-test('an archived chat is read, not written to: the way back stands where the composer was', async () => {
+/** `CHAT`, handed over from the archived `FRESH`, which only its card opens: the `chats` view does not list it. */
+async function handedOver() {
   const screen = renderLeadChat();
-  await openChat(screen);
-  expect(document.querySelector('textarea[aria-label="Message Lead"]')).not.toBeNull();
-  act(() => screen.root.unmount());
-  screen.mount();
-  await screen.answer('chat.item', { chat: { ...summary('closed'), archivedAt: 5 }, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
-  expect(document.querySelector('textarea[aria-label="Message Lead"]')).toBeNull();
-  expect(textButton('Back to current chat')).toBeDefined();
+  const options = { runner: 'claude', model: 'opus', effort: 'medium' };
+  const handover = { phase: 'idle', requestId: null, reason: null, successorId: null, sourceMode: null, incoming: { itemId: 1, from: FRESH, capturedAt: 1, sourceMode: 'fork' } };
+  const callsTo = (name: string, sessionId: SessionId) => screen.sent.filter(({ call }) => call?.name === name && (call.input as { sessionId?: string }).sessionId === sessionId);
+  const readCurrent = (draftText: string) =>
+    screen.answerCall(callsTo('chat.item', CHAT).at(-1), { chat: { ...summary('idle'), handover }, options, draftText });
+  const stream = (items: object[]) => {
+    const subId = screen.sent.findLast((message) => message.type === 'stream.sub')?.subId;
+    screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'chat', chunk: { items, more: false } } });
+    screen.flush();
+  };
+  screen.chats('idle', 1);
+  await readCurrent('');
+  stream([item(2, 'user_message', 'Plan it')]);
+  return {
+    ...screen, callsTo, readCurrent, stream,
+    box: () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Lead"]'),
+    drafts: () => callsTo('chat.update', CHAT).map(({ call }) => call?.input),
+    openArchived: () => act(() => textButton('Open archived chat').click()),
+    back: () => act(() => textButton('Back to current chat').click()),
+    readArchived: () => screen.answerCall(callsTo('chat.item', FRESH).at(-1), { chat: { ...summary('closed'), sessionId: FRESH, archivedAt: 5 }, options }),
+    refuse: (call: Sent | undefined) => act(async () => void screen.say({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message: 'Not now' } })),
+  };
+}
+
+test('an archived chat is only read, before it is known to be archived and when that cannot be read', async ({ onTestFinished }) => {
+  const screen = await handedOver();
+  onTestFinished(() => act(() => screen.root.unmount()));
+  expect(screen.box()).not.toBeNull();
+  screen.openArchived();
+  const question = { kind: 'question', id: 2, ordinal: 2, turnId: 1, at: 1, streaming: false, title: 'Release?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: '1', label: 'Yes, release' }] };
+  screen.stream([item(1, 'user_message', 'Old plan'), question]);
+  const readOnly = () => {
+    expect(feedText()).toContain('Old plan');
+    expect(screen.box()).toBeNull();
+    expect(maybeButton('Yes, release')).toBeUndefined();
+    expect(textButton('Back to current chat')).toBeDefined();
+  };
+  readOnly();
+  await screen.refuse(screen.callsTo('chat.item', FRESH).at(-1));
+  readOnly();
+  screen.back();
+  await screen.readCurrent('');
+  expect(screen.box()).not.toBeNull();
+  screen.openArchived();
+  await screen.readArchived();
+  readOnly();
+});
+
+test("back from an archived chat the box holds the current chat's saved draft: text it took before is not put back, and a brief sent meanwhile follows it", async ({ onTestFinished }) => {
+  const screen = await handedOver();
+  onTestFinished(() => { setPendingLeadDraft('p-a', null); act(() => screen.root.unmount()); });
+  act(() => setPendingLeadDraft('p-a', 'Used'));
+  expect(screen.box()?.value).toBe('Used');
+  type('');
+  screen.openArchived();
+  const before = screen.drafts().length;
+  act(() => setPendingLeadDraft('p-a', 'Brief'));
+  await screen.readArchived();
+  screen.back();
+  expect(screen.box()?.value).toBe('');
+  await screen.readCurrent('kept');
+  expect(screen.box()?.value).toBe('kept\nBrief');
+  act(() => screen.root.render(null));
+  expect(screen.drafts().slice(before)).toEqual([{ set: 'draft', sessionId: CHAT, text: 'kept\nBrief' }]);
+});
+
+test('a message that fails to send once an archived chat is open goes back to the chat it was sent from', async ({ onTestFinished }) => {
+  const screen = await handedOver();
+  onTestFinished(() => act(() => screen.root.unmount()));
+  await press(type('Unsent'));
+  const send = screen.callOf('chat.send');
+  screen.openArchived();
+  await screen.refuse(send);
+  await screen.readCurrent('older');
+  expect(screen.drafts()).toEqual([{ set: 'draft', sessionId: CHAT, text: 'Unsent\nolder' }]);
 });

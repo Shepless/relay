@@ -68,6 +68,19 @@ test('a long brief is read once when opened, retried after a failure, kept while
   expect(open).toHaveBeenCalledWith(FROM);
 });
 
+test('a short brief left open keeps its text when the feed pages its item away', async () => {
+  const load = vi.fn<() => Promise<string>>();
+  const { host, root, press } = mount();
+  const named = { itemId: 1, from: FROM, capturedAt: 1, sourceMode: 'fork' as const };
+  const feed = (items: readonly ChatItem[]) => <ChatFeed items={items} turns={new Map()} running={false} openNeeds={null} actions={actions} handover={{ ...named, load }} />;
+  act(() => root.render(feed([{ kind: 'lead_handover', id: 1, ordinal: 1, turnId: null, at: 1, streaming: false, from: FROM, capturedAt: 1, sourceMode: 'fork', text: TEXT }])));
+  await press('View handover');
+  act(() => root.render(feed([{ kind: 'assistant_message', id: 9, ordinal: 900, turnId: 1, at: 1, streaming: false, text: 'later' }])));
+  expect(host.textContent).toContain('Recent decisions · 2');
+  expect(host.querySelector('[aria-label="Loading the handover"]')).toBeNull();
+  expect(load).not.toHaveBeenCalled();
+});
+
 test('a read-only chat shows its brief item and offers no answer to an open question', () => {
   const { host, root, button } = mount();
   const items: ChatItem[] = [

@@ -351,6 +351,8 @@ function useSendChat(chat: SessionId | null, openedBySend: SessionId | null | un
     else sent.current.left = true;
     open.current = chat;
   }, [chat, openedBySend, sending]);
+  // a box taken away (an archived chat has none) is left as well
+  useEffect(() => () => void (sent.current.left = true), []);
   return {
     begin: () => void (sent.current = { chat: open.current, key: keyNow.current, left: false }),
     stayed: () => !sent.current.left,

@@ -491,10 +491,12 @@ export function useLeadThread(projectId: string) {
     if (selection.kind !== 'latest') savedSelections.set(projectId, selection);
   }, [savedSelections, projectId, selection]);
   const opened = selection.kind === 'chosen' ? selection.sessionId : null;
+  /** The open chat was in the `chats` view when last read, which lists no archived chat. */
+  const listed = selection.kind === 'chosen' && selection.listed;
   const summary = leadChats.find((chat) => chat.sessionId === opened);
   const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId, listed: false }), []);
   const startNew = useCallback(() => setSelection({ kind: 'new' }), []);
-  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, select, startNew };
+  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', listed, summary, select, startNew };
 }
 
 /** What still waits on the owner, from the `needs` view, and their ids (the decisions still open); null until it is first read. */
