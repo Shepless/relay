@@ -7,6 +7,8 @@ import { EngineLifecycles, type EngineState } from './lifecycle';
 const DEFAULT_IDLE_MS = 15 * 60_000;
 /** How long a draining engine may take to exit before it is killed. */
 const DRAIN_GRACE_MS = 30_000;
+/** How long an exited engine's channel may take to hand over what it still holds. The exit closes the far end, so this is only a bound. */
+const LAST_REPORTS_MS = 5_000;
 /** Exponential backoff bounds for restarting an unexpectedly crashed engine with active work. */
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
@@ -176,6 +178,10 @@ export class EngineSupervisor implements ActiveEngines {
       this.running.set(projectId, run);
       child.on('exit', () => {
         if (this.running.get(projectId) !== run) return;
+        if (this.state(projectId) === 'draining' && child.channel) {
+          this.awaitLastReports(projectId, run);
+          return;
+        }
         const unexpected = !this.stopping && !this.barriers.has(projectId) && !run.intentionalStop && this.state(projectId) !== 'draining';
         this.stopped(projectId, run);
         reject(new Error(`The engine of ${project.name} exited before it was ready`));
@@ -223,6 +229,20 @@ export class EngineSupervisor implements ActiveEngines {
     run.drainTimer = setTimeout(() => run.child.kill(), DRAIN_GRACE_MS);
     if (!run.link.send(message)) run.child.kill();
     return run.exited;
+  }
+
+  /**
+   * A drained engine's last reports (its final Inbox head and summary) can still be queued in the channel when its exit is
+   * seen: the run stays current until the channel closes, which Node announces after the last message.
+   */
+  private awaitLastReports(projectId: string, run: Running): void {
+    clearTimeout(run.drainTimer);
+    run.child.once('disconnect', () => this.stopped(projectId, run));
+    run.drainTimer = setTimeout(() => {
+      this.markInboxStale(projectId); // the final head may never have arrived
+      this.stopped(projectId, run);
+      if (run.child.connected) run.child.disconnect();
+    }, LAST_REPORTS_MS);
   }
 
   /** The process is gone, drained or not: its leases go back and the project is `cold`. Runs once per process. */

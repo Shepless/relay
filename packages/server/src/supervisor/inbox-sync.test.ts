@@ -8,11 +8,16 @@ import { EngineSupervisor, LeaseArbiter, type EngineChild } from '../index';
 beforeEach(() => void vi.useFakeTimers({ now: 5_000 }));
 afterEach(() => void vi.useRealTimers());
 
+/** A forked engine stand-in: `exit` is its process ending, `close` its channel closing, which can come before or after. */
 function fakeChild() {
   const emitter = new EventEmitter();
   const exit = (): void => void emitter.emit('exit', 1, null);
-  const child = Object.assign(emitter, { connected: true, send: () => true, kill: () => (exit(), true) });
-  return { child: child as unknown as EngineChild, exit, say: (message: EngineToServer) => void emitter.emit('message', message) };
+  const close = (): void => {
+    Object.assign(child, { connected: false, channel: null });
+    emitter.emit('disconnect');
+  };
+  const child = Object.assign(emitter, { connected: true, channel: {}, send: () => true, kill: () => (exit(), true), disconnect: () => close() });
+  return { child: child as unknown as EngineChild, exit, close, say: (message: EngineToServer) => void emitter.emit('message', message) };
 }
 
 function host() {
@@ -78,7 +83,37 @@ test('a crash marks the head stale without restarting an engine that only waits 
 
   // a stop the server asked for is not a crash
   const stopped = supervisor.stop('p-a');
+  next.close();
   next.exit();
   await stopped;
   expect(stale()).toBe(false);
+});
+
+test('a drained engine\'s final head, still queued when its exit is seen, is stored before the stop resolves', async () => {
+  const { store, supervisor, start } = host();
+  const engine = await start();
+  engine.say({ type: 'sync.inbox', head: { items: [], counts: { needs: 0, ready: 0, unread: 0 } } });
+
+  const atStop = supervisor.stop('p-a').then(() => store.inboxHead.listAll(Date.now())[0]);
+  engine.exit();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(supervisor.state('p-a')).toBe('draining');
+  engine.say({ type: 'sync.inbox', head });
+  engine.close();
+
+  expect(await atStop).toMatchObject({ stale: false, counts: head.counts, items: [{ entityId: '7' }] });
+  expect(supervisor.state('p-a')).toBe('cold');
+});
+
+test('a drained engine whose channel never closes still stops, its head marked stale', async () => {
+  const { store, supervisor, start } = host();
+  const engine = await start();
+  engine.say({ type: 'sync.inbox', head });
+
+  const stopped = supervisor.stop('p-a');
+  engine.exit();
+  await vi.advanceTimersByTimeAsync(5_000);
+  await stopped;
+  expect(supervisor.state('p-a')).toBe('cold');
+  expect(store.inboxHead.listAll(Date.now())[0]?.stale).toBe(true);
 });

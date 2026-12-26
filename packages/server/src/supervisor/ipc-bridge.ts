@@ -6,7 +6,7 @@ import { configSnapshot, pushMcp, pushQuota, pushSecrets, pushTo, pushWorkflows,
 import type { LeaseArbiter } from '../control/leases';
 
 /** What the supervisor needs of an engine process: a forked `relay-engine` with its IPC channel. */
-export type EngineChild = Pick<ChildProcess, 'send' | 'on' | 'kill' | 'connected'>;
+export type EngineChild = Pick<ChildProcess, 'send' | 'on' | 'once' | 'kill' | 'connected' | 'channel' | 'disconnect'>;
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
 type Handled = LeaseMessage | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' | 'sync.inbox' | 'usage.turn' | 'usage.backfill' }>;

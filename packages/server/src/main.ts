@@ -396,6 +396,8 @@ function watchEngine(projectId: string, child: ChildProcess): void {
     mux.engineStopped(projectId);
     serverView.changed();
   });
+  // a drained engine is `cold` only once its channel closes, which can follow its exit
+  child.on('disconnect', engineChanged);
 }
 
 /**
