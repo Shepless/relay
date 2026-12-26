@@ -638,7 +638,6 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
     const id = engine.conn.transaction(() => keepMail(engine.conn, { runId: null, from: null, to: sessionId, kind, body: 'news', at: 42 }));
     return wake(sessionId, 'news', [id!]);
   };
-  const urgent = () => (stamped() as { urgent: number }).urgent;
   const newest = () => (engine.conn.prepare('SELECT max(ordinal) AS at FROM items WHERE session_id = ?').get(sessionId) as { at: number }).at;
 
   await woken('reminder', '**Stand-up** time.\nBring notes.');
@@ -668,7 +667,6 @@ test('reading a chat from the Inbox moves only as far as what was viewed', async
   await markRead();
   expect(cursor()).toBe(4);
 });
-
 
 test('a steer the owner sent can be retried or edited like any message they asked', async () => {
   const engine = testEngine();
