@@ -234,7 +234,7 @@ interface Source {
   read(conn: Conn, now: number, after?: InboxCursor): Part;
 }
 
-/** `row` as the owner sees it at `now`: null when it is ineligible, done or still snoozed. */
+/** An eligible row as the owner sees it at `now`: null when done or still snoozed. */
 function shown(row: PageRow, item: Candidate, now: number): InboxItem | null {
   if (row.seen !== item.occurrence) return { ...item, readAt: null };
   return row.archivedAt !== null || (row.snoozedUntil ?? 0) > now ? null : { ...item, readAt: row.readAt };
@@ -255,11 +255,18 @@ function sourceOf<Row extends object>(
     for (let page = 0; page < PAGES; page += 1) {
       const rows = conn.prepare(sql).all(last.at, last.id) as unknown as (Row & PageRow)[];
       for (const row of rows) {
-        const item = row.eligible === 1 ? shown(row, itemOf(row), now) : null;
+        const cursor = { at: row.at, id: String(row.cursorId) };
+        if (!row.eligible) {
+          last = cursor;
+          continue;
+        }
+        const item = shown(row, itemOf(row), now);
         if (item && items.length === limit) return { items, eligible, more: { source: name, ...last } };
         if (item) items.push(item);
-        if (row.eligible === 1) eligible.push(row.cursorId);
-        last = { at: row.at, id: String(row.cursorId) };
+        eligible.push(row.cursorId);
+        // Older slices are never separate hints, even when the newest hint is hidden.
+        if (name === 'train') return { items, eligible, more: null };
+        last = cursor;
       }
       if (rows.length < PAGE) return { items, eligible, more: null };
     }
@@ -274,7 +281,7 @@ const SOURCES: Readonly<Record<SourceName, Source>> = {
   parkedPlaybook: sourceOf('parkedPlaybook', playbooks('awaiting_gate', `NOT ${GATE_ASKED}`), playbookItem('needs_you', 'Waiting for approval'), { tables: ['runs'], folds: true }),
   failedPlaybook: sourceOf('failedPlaybook', playbooks('failed'), playbookItem('activity', 'Failed'), { tables: ['runs'] }),
   release: sourceOf('release', RELEASES, releaseItem, { tables: ['releases', 'milestones'], folds: true }),
-  train: sourceOf('train', TRAIN, trainItem, { tables: ['slices', 'releases', 'milestones', 'project_settings'], limit: 1 }),
+  train: sourceOf('train', TRAIN, trainItem, { tables: ['slices', 'releases', 'milestones', 'project_settings'] }),
   completion: sourceOf('completion', COMPLETED, completedItem, { tables: ['slices', 'milestones'], limit: FINISHED }),
   chat: sourceOf('chat', UNREAD, chatItem, { tables: ['sessions', QUESTION_CARDS] }),
   trigger: sourceOf('trigger', TRIGGERS, triggerItem, { tables: ['workflow_triggers', 'runs'] }),
@@ -296,8 +303,7 @@ function combined(parts: readonly Part[]): ProjectInbox {
       needs: inBucket('needs_you').length, ready: inBucket('ready_to_land').length,
       unread: inBucket('activity').filter((item) => item.readAt === null).length,
     },
-    // a train is one hint about the newest finished slice: the ones behind it are not items of their own
-    more: parts.flatMap((part) => (part.more && !(part.more.source === 'train' && part.items.length > 0) ? [part.more] : [])),
+    more: parts.flatMap((part) => part.more ?? []),
   };
 }
 

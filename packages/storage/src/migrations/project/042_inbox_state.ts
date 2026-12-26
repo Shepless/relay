@@ -28,6 +28,15 @@ CREATE TABLE inbox_state (
 ) STRICT;
 CREATE INDEX inbox_state_snooze ON inbox_state (snoozed_until) WHERE snoozed_until IS NOT NULL;
 
+-- Older blob summaries lack the hold, gate and release facts. Queue only open bound approvals
+-- for the engine's startup backfill, preserving the original occurrence and full blob.
+UPDATE items INDEXED BY items_open_questions SET payload_json = NULL
+  WHERE ${OPEN_CARD}
+    AND CASE WHEN json_valid(payload_json) THEN
+      json_extract(payload_json, '$.questionKind') = 'approval'
+      AND json_extract(payload_json, '$.binding.kind') IN ('slice', 'playbook', 'release') END
+    AND EXISTS (SELECT 1 FROM item_blobs WHERE item_id = items.id);
+
 ALTER TABLE slices ADD COLUMN completed_at INTEGER;
 UPDATE slices SET completed_at = coalesce((SELECT e.at FROM pipeline_events AS e
     WHERE e.slice_id = slices.id AND e.to_state = 'completed' AND e.from_state IS NOT 'completed' ORDER BY e.id DESC LIMIT 1), updated_at)

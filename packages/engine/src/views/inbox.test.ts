@@ -1,5 +1,8 @@
 import type { InboxCursor, ProjectInbox, ViewPatch } from '@relay-v3/contract';
-import { ItemPayloads } from '@relay-v3/storage';
+import { backfillQuestionSummaries, BlobStore, ItemPayloads, migrate, openConnection, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
 import { ReleaseStore } from '../release/store';
@@ -17,12 +20,17 @@ afterEach(async () => {
 function seeded() {
   const engine = testEngine();
   engines.push(engine);
+  seed(engine.conn);
+  return engine;
+}
+
+function seed(conn: SqlConnection) {
   const chat = (n: string, title: string, extra = 'NULL, 0') => `('${n}', 'Lead', 'claude', '${title}', 'idle', 1, 5, ${extra})`;
   const slice = (n: number, title: string, state: string, updated: number, milestone: string | null = id(900)) =>
     `('${id(n)}', ${milestone === null ? 'NULL' : `'${milestone}'`}, '${title}', ${n}, '${state}', 1, ${updated})`;
   const run = (n: number, state: string, at: number, ended: number | null, trigger: string | null = null) =>
     `('${id(n)}', 'Look into it', '{"title":"Audit"}', '${state}', 'thinking', 1, ${at}, ${ended ?? 'NULL'}, ${trigger === null ? 'NULL' : `'${trigger}'`})`;
-  engine.conn.db.exec(`
+  conn.db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('${id(900)}', 'Inbox', 1, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, ended_at, last_notify_ordinal) VALUES
       ${chat(LEAD, 'Unread chat', 'NULL, 4')}, ${chat(ASKING, 'Asking chat', 'NULL, 2')}, ${chat(ENDED, 'Old chat', '9, 0')};
@@ -45,7 +53,6 @@ function seeded() {
       ('gate', '${id(900)}', 'k2', 'Train', 'none', 'awaiting_gate', 1, 65, NULL),
       ('later', NULL, 'k3', 'Train', 'none', 'awaiting_gate', 1, 66, '{"notYet":1}');
   `);
-  return engine;
 }
 
 type Engine = ReturnType<typeof testEngine>;
@@ -73,10 +80,22 @@ test('lists every source once, needs first and newest first, with plain titles',
   expect(inbox.more).toEqual([]);
 });
 
-test('offers the next train only while no release is open', () => {
+test('the next train stays snoozed or archived across older eligible slices until newer work finishes', () => {
   const engine = seeded();
   engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'");
-  expect(load(engine).items.filter((item) => item.kind === 'train')).toMatchObject([{ bucket: 'ready_to_land', subtitle: 'Built' }]);
+  const trains = () => {
+    const inbox = load(engine);
+    expect(inbox.more).toEqual([]);
+    return inbox.items.filter((item) => item.kind === 'train');
+  };
+  const first = trains();
+  expect(first).toMatchObject([{ bucket: 'ready_to_land', subtitle: 'Built' }]);
+  engine.conn.db.prepare("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('train', 'next', ?, 2000)").run(first[0]!.occurrence);
+  expect(trains()).toEqual([]);
+  engine.conn.db.exec("UPDATE inbox_state SET snoozed_until = NULL, archived_at = 900 WHERE kind = 'train'");
+  expect(trains()).toEqual([]);
+  engine.conn.db.prepare("UPDATE slices SET state = 'completed', updated_at = 1100 WHERE id = ?").run(id(14));
+  expect(trains()).toMatchObject([{ subtitle: 'Still planned', occurredAt: 1100 }]);
 });
 
 test('hides done and snoozed items, marks read ones, and forgets all of it once the item changes', () => {
@@ -101,6 +120,47 @@ function approvalCard(engine: Engine, n: number, payload: Record<string, unknown
   new ItemPayloads(engine.conn, engine.blobs, () => n).write(n, JSON.stringify({ questionKind: 'approval', state: 'open', ...payload }));
 }
 const needing = (inbox: ProjectInbox): string[] => inbox.items.filter((item) => item.bucket !== 'activity').map((item) => `${item.kind} ${item.title}`);
+
+test('upgrading old blob approvals folds current waits once, keeps a changed gate and preserves card times', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-inbox-'));
+  try {
+    const conn = openConnection(join(dir, 'project.db'));
+    try {
+      migrate(conn, PROJECT_MIGRATIONS.slice(0, 41));
+      seed(conn);
+      const blobs = new BlobStore(join(dir, 'blobs'));
+      const add = conn.prepare(`INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+        VALUES (?1, ?2, 'old' || ?1, ?1, 'question', ?3, 1, ?1)`);
+      const link = conn.prepare('INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)');
+      const oldCard = (n: number, title: string, kind: string, target: number, facts: object) => {
+        const card = { title, questionKind: 'approval', state: 'open', binding: { kind, id: id(target) }, approval: { settledAt: null } };
+        const blob = blobs.put(JSON.stringify({ ...card, approval: { ...card.approval, ...facts, args: { note: 'x'.repeat(9000) } } }));
+        add.run(n, ASKING, JSON.stringify(card));
+        link.run(n, blob.hash, blob.sizeBytes);
+      };
+      oldCard(210, 'Hold', 'slice', 10, { hold: { code: 'needs_decision', since: 80 } });
+      oldCard(211, 'Old gate', 'playbook', 20, { gate: { gateStep: 'sign-off', revision: 1 } });
+      oldCard(212, 'Ship', 'release', 900, { releaseId: 'gate' });
+    } finally {
+      conn.db.close();
+    }
+    const engine = testEngine({}, undefined, undefined, undefined, dir);
+    try {
+      const reads = vi.spyOn(engine.blobs, 'read');
+      backfillQuestionSummaries(engine.conn, engine.blobs);
+      const inbox = load(engine);
+      expect(reads).not.toHaveBeenCalled();
+      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'release Train', 'playbook Audit']);
+      expect(inbox.items.slice(0, 3).map((item) => item.occurrence)).toEqual(['212', '211', '210']);
+      await engine.session.receive({ type: 'lifecycle.wake', projectId: 'p' });
+      expect(engine.sent.filter((message) => message.type === 'sync.summary').at(-1)?.summary.needs).toBe(5);
+    } finally {
+      await engine.remove();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('an approval card stands for the very hold, gate or release it asks about, hidden or not, and for nothing else', async () => {
   const engine = seeded();
