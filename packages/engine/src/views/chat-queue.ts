@@ -151,19 +151,38 @@ function answerTo(answers: Readonly<Record<string, unknown>>, title: string): st
 
 interface OpenCard { readonly id: number; readonly turnId: number | null; readonly card: Readonly<Record<string, unknown>>; readonly title: string }
 
+/** Of `cards` (oldest first), the newest of each title. */
+const newestOfEachTitle = (cards: readonly OpenCard[]): Set<OpenCard> => new Set(new Map(cards.map((card) => [card.title, card])).values());
+
+/** The open cards `cardIds` names; throws unless each is still open and among those the answers name. */
+function exactCards(open: readonly OpenCard[], cardIds: readonly number[], named: (title: string) => boolean): Set<OpenCard> {
+  if (cardIds.length === 0) throw new Error('That answer names no card');
+  return new Set(cardIds.map((id) => {
+    const card = open.find((each) => each.id === id);
+    if (!card) throw new Error('That card has already been answered or is no longer open');
+    if (!named(card.title)) throw new Error('That answer is for a different card');
+    return card;
+  }));
+}
+
 /**
  * Settles, on each card itself, chat `sessionId`'s open question and approval cards the owner's card `answers` answers: answered with what it
  * sent, or skipped when it named the question but sent nothing. A question the card skipped (one asked in the same turn as one it answers,
  * which the owner stepped past) is skipped too, except an approval, which stays open to click later. Any other card stays open, so only the
  * owner's answer to a card ever settles it: a plain message, a steer, Relay's own wake or the answer to another card never does. Settling
  * twice, by the same answer message, changes nothing. Each card settled is marked `answeredBy` the answer message (item `by`) that settled it, so what it approved runs
- * for that answer alone. Answers name a card by its title, so when several open cards share one only the newest is settled: an older
+ * for that answer alone. With `cardIds` exactly those cards are answered, and one that is no longer open (or not this chat's) throws.
+ * Without them answers name a card by its title, so when several open cards share one only the newest is settled: an older
  * duplicate stays open for its own click and an approval is never run twice. Answers the titles it settled.
+ *
+ * Runs inside the caller's transaction, so a refusal keeps nothing; the hashes of blobs the cards no longer name are
+ * added to `replaced`, to sweep once it has committed.
  */
 export function settleCards(
   conn: SqlConnection, blobs: BlobStore, sessionId: string, answers: Readonly<Record<string, unknown>>, now: () => number, by?: number,
+  cardIds?: readonly number[], replaced: string[] = [],
 ): string[] {
-  if (Object.keys(answers).length === 0) return [];
+  if (cardIds === undefined && Object.keys(answers).length === 0) return [];
   const payloads = new ItemPayloads(conn, blobs, now);
   // An answer settles its cards once: settled again (when its turn is taken) it must not reach an older duplicate left open.
   const settledBy = (id: number): boolean => (JSON.parse(payloads.read(id) ?? '{}') as { answeredBy?: unknown }).answeredBy === by;
@@ -175,14 +194,14 @@ export function settleCards(
     return (card.state ?? 'open') === 'open' ? [{ id, turnId, card, title: String(card.title) }] : [];
   });
   const named = (title: string): boolean => Object.hasOwn(answers, title) || Object.hasOwn(answers, `${title}${FILES}`);
-  const targeted = new Map<string, OpenCard>(); // `open` is oldest first, so the last of a title is its newest card
-  for (const card of open) if (named(card.title)) targeted.set(card.title, card);
-  const askedWith = new Set([...targeted.values()].flatMap(({ turnId }) => (turnId === null ? [] : [turnId])));
-  const settled = open.filter((each) => targeted.get(each.title) === each
+  const targeted = cardIds === undefined ? newestOfEachTitle(open.filter((card) => named(card.title))) : exactCards(open, cardIds, named);
+  const askedWith = new Set([...targeted].flatMap(({ turnId }) => (turnId === null ? [] : [turnId])));
+  const settled = open.filter((each) => targeted.has(each)
     || (!named(each.title) && each.turnId !== null && askedWith.has(each.turnId) && each.card.questionKind !== 'approval'));
   for (const { id, card, title } of settled) {
     const answer = answerTo(answers, title);
-    payloads.write(id, JSON.stringify({ ...card, state: answer === null ? 'skipped' : 'answered', answer, ...(by === undefined ? {} : { answeredBy: by }) }));
+    const before = payloads.writeWithin(id, JSON.stringify({ ...card, state: answer === null ? 'skipped' : 'answered', answer, ...(by === undefined ? {} : { answeredBy: by }) }));
+    if (before !== null) replaced.push(before);
   }
   return settled.map(({ title }) => title);
 }
@@ -395,9 +414,12 @@ export class ChatQueue {
     return { turnId, itemId };
   }
 
-  /** Settles, on the cards themselves, chat `sessionId`'s open cards the owner's card `answers` (message item `by`) names (`settleCards`), the moment it is sent. */
-  settle(sessionId: string, answers: Readonly<Record<string, unknown>>, by?: number): string[] {
-    return settleCards(this.conn, this.blobs, sessionId, answers, this.now, by);
+  /**
+   * Settles, on the cards themselves, chat `sessionId`'s open cards the owner's card `answers` (message item `by`) answers (`settleCards`),
+   * the moment it is sent and inside the caller's transaction.
+   */
+  settle(sessionId: string, answers: Readonly<Record<string, unknown>>, by?: number, cardIds?: readonly number[], replaced?: string[]): string[] {
+    return settleCards(this.conn, this.blobs, sessionId, answers, this.now, by, cardIds, replaced);
   }
 
   /** Permanently dismisses all open question and approval cards in chat `sessionId` as `'skipped'`. */

@@ -249,8 +249,13 @@ export class ChatWrites {
     if (input.kind === 'answer') {
       const stored = this.queue.store({ text: formatAnswers(input.answers), answers: input.answers });
       // Answers are given in the question, not the message box: its draft stays.
-      const { itemId } = this.conn.transaction(() => this.append(input.sessionId, stored, false, 'answer'));
-      this.queue.settle(input.sessionId, input.answers, itemId);
+      // One transaction: an answer its cards refuse queues nothing.
+      const replaced: string[] = [];
+      this.conn.transaction(() => {
+        const { itemId } = this.append(input.sessionId, stored, false, 'answer');
+        this.queue.settle(input.sessionId, input.answers, itemId, input.cardIds, replaced);
+      });
+      this.queue.sweepBlobs(replaced);
       return;
     }
     const stored = this.queue.store({ text: input.text, attachments: input.attachments, mentions: input.mentions }, input.kind === 'steer');

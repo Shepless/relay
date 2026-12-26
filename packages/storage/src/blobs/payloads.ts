@@ -40,19 +40,30 @@ export class ItemPayloads {
   write(itemId: number, payloadJson: string, options: { readonly streaming?: boolean; readonly indexSearch?: boolean } = {}): void {
     const { streaming = false, indexSearch = !streaming } = options;
     const blob = !streaming && Buffer.byteLength(payloadJson, 'utf8') > this.inlineLimit() ? this.blobs.put(payloadJson) : null;
-    const replaced = this.conn.transaction(() => {
-      const before = (this.conn.prepare(REFERENCED).get(itemId) as { hash: string } | undefined)?.hash ?? null;
-      const item = this.conn.prepare(SET_INLINE).get(blob ? null : payloadJson, this.now(), itemId) as SearchableItem | undefined;
-      if (!item) throw new Error(`No such item: ${itemId}`);
-      if (blob) {
-        this.conn.prepare(SET_REFERENCE).run(itemId, blob.hash, blob.sizeBytes);
-        if (item.kind === 'tool_call') this.conn.prepare(SET_SUMMARY).run(toolCallSummary(payloadJson), itemId);
-      } else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
-      if (indexSearch) upsertItemSearch(this.conn, item, payloadJson);
-      this.conn.changed('items', itemId);
-      return before !== null && before !== blob?.hash ? before : null;
-    });
+    const replaced = this.conn.transaction(() => this.store(itemId, payloadJson, blob, indexSearch));
     if (replaced !== null) sweepOrphanBlobs(this.conn, this.blobs, [replaced]);
+  }
+
+  /**
+   * `write` of a final payload as part of the caller's transaction, so it commits or rolls back with the rest of it.
+   * Answers the hash of the blob the item no longer names, for the caller to sweep once it has committed.
+   */
+  writeWithin(itemId: number, payloadJson: string): string | null {
+    const blob = Buffer.byteLength(payloadJson, 'utf8') > this.inlineLimit() ? this.blobs.put(payloadJson) : null;
+    return this.store(itemId, payloadJson, blob, true);
+  }
+
+  private store(itemId: number, payloadJson: string, blob: ReturnType<BlobStore['put']> | null, indexSearch: boolean): string | null {
+    const before = (this.conn.prepare(REFERENCED).get(itemId) as { hash: string } | undefined)?.hash ?? null;
+    const item = this.conn.prepare(SET_INLINE).get(blob ? null : payloadJson, this.now(), itemId) as SearchableItem | undefined;
+    if (!item) throw new Error(`No such item: ${itemId}`);
+    if (blob) {
+      this.conn.prepare(SET_REFERENCE).run(itemId, blob.hash, blob.sizeBytes);
+      if (item.kind === 'tool_call') this.conn.prepare(SET_SUMMARY).run(toolCallSummary(payloadJson), itemId);
+    } else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
+    if (indexSearch) upsertItemSearch(this.conn, item, payloadJson);
+    this.conn.changed('items', itemId);
+    return before !== null && before !== blob?.hash ? before : null;
   }
 
   private inlineLimit(): number {

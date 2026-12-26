@@ -47,7 +47,8 @@ export interface FeedReads {
 
 /** What the feed's cards do, given by the screen that knows the chat and the project. */
 export interface ChatActions extends FeedReads {
-  readonly answer: (answers: Readonly<Record<string, string>>) => Promise<unknown>;
+  /** `cardIds`: the question items answered; absent for a card held only in an answer's text. */
+  readonly answer: (answers: Readonly<Record<string, string>>, cardIds?: readonly number[]) => Promise<unknown>;
   readonly release: (milestoneId: MilestoneId) => Promise<unknown>;
   readonly move: (route: ModelRoute) => Promise<unknown>;
   readonly upload: Upload;
@@ -949,11 +950,22 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
       resolved={resolved}
       answers={answers}
       onResolved={(summary) => context.onResolve(resolveKey, summary)}
-      answer={context.actions.answer}
+      answer={(all) => context.actions.answer(all, answeredCards(items, questions, all))}
       upload={context.actions.upload}
       draftScope={draftScope}
     />
   );
+}
+
+/** The item behind each question `answers` names: the newest still open under its key, else the newest, which the engine then refuses. */
+function answeredCards(items: readonly QuestionItem[], questions: readonly WizardQuestion[], answers: Readonly<Record<string, string>>): number[] {
+  const cards = new Map<string, QuestionItem>();
+  items.forEach((item, index) => {
+    const key = questions[index]?.key;
+    if (key === undefined || (answers[key] === undefined && answers[`${key}.files`] === undefined)) return;
+    if (item.state === 'open' || cards.get(key)?.state !== 'open') cards.set(key, item);
+  });
+  return [...cards.values()].map((item) => item.id);
 }
 
 /** A release approval Lead's tool posted: it follows its milestone's release live, or is the plain offer where the feed has no transport. */

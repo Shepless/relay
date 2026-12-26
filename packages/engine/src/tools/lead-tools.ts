@@ -3,7 +3,7 @@
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
 import { computeSliceWaves, findingAreaOf, isId, LIFECYCLE_STATES, recordKindOf, recordTitleOf, RPC_CATALOG, SLICE_KINDS, validatePlan, type RecordKind, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
-import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, RoadmapStore, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import type { RoadmapChange } from '../acp/stream';
@@ -653,7 +653,9 @@ export async function settleQuestions(
   for (const { id } of messages) {
     const { answers } = JSON.parse(payloads.read(id) ?? '{}') as { answers?: Record<string, unknown> };
     if (!answers || Object.keys(answers).length === 0) continue;
-    settleCards(conn, blobs, sessionId, answers, now, id);
+    const replaced: string[] = [];
+    conn.transaction(() => settleCards(conn, blobs, sessionId, answers, now, id, undefined, replaced));
+    sweepOrphanBlobs(conn, blobs, replaced);
     answering.add(id);
   }
   const [first] = messages;

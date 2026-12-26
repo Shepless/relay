@@ -378,7 +378,7 @@ test('questions asked together are one wizard stepped by number keys, Back and S
   expect(actions.answer).not.toHaveBeenCalled();
   await click(byText('Dim'));
   await click(byText('Answer'));
-  expect(actions.answer).toHaveBeenCalledWith({ 'Which theme?': 'Dim' });
+  expect(actions.answer).toHaveBeenCalledWith({ 'Which theme?': 'Dim' }, [3]);
   expect(document.body.textContent).toContain('Answered· 2 questions');
   const frame = document.querySelector('iframe');
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
@@ -412,7 +412,7 @@ test('a multi-select question ticks several options and an Other answer, sending
   await click(byText('Next'));
   type(document.querySelector('[aria-label="Your answer"]'), 'No');
   await click(byText('Answer'));
-  expect(actions.answer).toHaveBeenCalledWith({ 'Which checks?': '- Types\n- Tests\n- Knip', 'Anything else?': 'No' });
+  expect(actions.answer).toHaveBeenCalledWith({ 'Which checks?': '- Types\n- Tests\n- Knip', 'Anything else?': 'No' }, [2, 3]);
   act(() => root.unmount());
 });
 test('approval questions of one turn are one stepped card, even with tool calls between them, each offering only its own options with no Other row', async () => {
@@ -429,7 +429,7 @@ test('approval questions of one turn are one stepped card, even with tool calls 
   await click(byText('Approve'));
   expect(document.body.textContent).toContain('Remove Board?');
   await click(byText('Remove slice'));
-  expect(actions.answer).toHaveBeenCalledWith({ [command]: 'Approve', 'Remove Board?': 'Remove slice' });
+  expect(actions.answer).toHaveBeenCalledWith({ [command]: 'Approve', 'Remove Board?': 'Remove slice' }, [3, 5]);
   act(() => root.unmount());
 });
 test('when one approval of a stepped card is answered and another skipped, the skipped one stays actionable on its own and the answered one is not asked again', async () => {
@@ -439,12 +439,12 @@ test('when one approval of a stepped card is answered and another skipped, the s
   const root = render(asked, actions);
   await click(byText('Approve'));
   await click(byText('Skip'));
-  expect(actions.answer).toHaveBeenCalledWith({ 'Release M6?': 'Approve' });
+  expect(actions.answer).toHaveBeenCalledWith({ 'Release M6?': 'Approve' }, [2]);
   const [prompt, first, second] = asked as [ChatItem, Extract<ChatItem, { kind: 'question' }>, ChatItem];
   render([prompt, { ...first, state: 'answered', answer: 'Approve' }, second], actions, root);
   expect(document.body.textContent).not.toContain('1 of 2');
   await click(byText('Cancel'));
-  expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove Board?': 'Cancel' });
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove Board?': 'Cancel' }, [3]);
   expect(byText('Cancel', 'summary').textContent).toContain('Answered· Cancel');
   act(() => root.unmount());
 });
@@ -468,11 +468,11 @@ test('owner-input panels (an ask_user wizard, an approval and a decision) stay o
   const owned = (text: string) => document.body.textContent?.split(text).length ?? 0;
   expect(document.body.textContent).not.toContain('Answered');
   await click(byText('Remove slice'));
-  expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove slice "Board"?': 'Remove slice' });
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove slice "Board"?': 'Remove slice' }, [5]);
   await click(byText('Needs'));
   await click(byText('Next'));
   await click(byText('Skip'));
-  expect(actions.answer).toHaveBeenLastCalledWith({ 'Which view?': 'Needs' });
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'Which view?': 'Needs' }, [2]);
   await click(byText('Ctrl + Enter'));
   await click(byText('Answer'));
   expect(actions.answer).toHaveBeenLastCalledWith({ 'send-key': 'Ctrl + Enter' });

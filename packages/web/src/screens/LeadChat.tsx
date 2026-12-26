@@ -605,7 +605,7 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
     return {
       ...feedReads(socket, projectId, sessionId),
       upload,
-      answer: (answers) => socket.call('chat.send', { kind: 'answer', sessionId: open(), answers: { ...answers } }, projectId),
+      answer: (answers, cardIds) => socket.call('chat.send', { kind: 'answer', sessionId: open(), answers: { ...answers }, ...(cardIds === undefined ? {} : { cardIds }) }, projectId),
       release: (milestoneId) => socket.call('release.decide', { milestoneId, decision: 'go' }, projectId),
       move: async (to) => {
         await socket.call('chat.update', { set: 'move', sessionId: open(), runner: to.runner, model: to.model }, projectId);

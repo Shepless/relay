@@ -335,7 +335,8 @@ export const CHAT_PROCEDURES = {
     discriminated(
       'kind',
       object({ kind: literal('message'), sessionId, text: string(), attachments, mentions }),
-      object({ kind: literal('answer'), sessionId, answers: record(string()) }),
+      /** `cardIds`: the question and approval items these answers are for; without them, cards are matched by title. */
+      object({ kind: literal('answer'), sessionId, answers: record(string()), cardIds: optional(array(count)) }),
       object({ kind: literal('steer'), sessionId, text: string(), attachments, mentions }),
     ),
     done,

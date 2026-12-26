@@ -1006,7 +1006,7 @@ test('answering an owner-input panel mid-turn settles on the card, never surface
   const option = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.includes('Remove slice'));
   act(() => option?.click());
   const sendCall = screen.callOf('chat.send');
-  expect(sendCall?.call?.input).toEqual({ kind: 'answer', sessionId: CHAT, answers: { 'Remove slice "Board"?': 'Remove slice' } });
+  expect(sendCall?.call?.input).toEqual({ kind: 'answer', sessionId: CHAT, answers: { 'Remove slice "Board"?': 'Remove slice' }, cardIds: [4] });
   await screen.answerCall(sendCall, { ok: true });
   expect(feedText()).toContain('Approved· Remove slice');
   // Engine streams the settled card (and later its execution outcome) with no answer turn in queued and no duplicate user_message bubble.
@@ -1577,7 +1577,7 @@ test('interactive card drafts (multi-step ApprovalCard, PlaybookRunCard gate not
   expect(document.querySelector('textarea[aria-label="Why not yet (optional)"]')).toBeNull();
   await act(async () => textButton('Answer').click());
   expect(screen.callOf('chat.send')?.call?.input).toEqual({
-    kind: 'answer', sessionId: CHAT, answers: { 'Step one?': 'Alpha', 'Step two?': 'Wait for QA', 'Step two?.files': 'uploads/uq1/spec.png' },
+    kind: 'answer', sessionId: CHAT, answers: { 'Step one?': 'Alpha', 'Step two?': 'Wait for QA', 'Step two?.files': 'uploads/uq1/spec.png' }, cardIds: [3, 4],
   });
   await screen.answer('chat.send', { ok: true });
   expect(urls.revoked).toEqual(['blob:shot-1']);

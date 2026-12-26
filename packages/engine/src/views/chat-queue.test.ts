@@ -90,13 +90,30 @@ test('an owner answer settles only the newest open card of a title, so an approv
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   withCards(engine, sessionId, [{ title: 'Remove slice?', approval: true }, { title: 'Remove slice?', approval: true }, { title: 'Other?' }]);
   const queue = new ChatQueue(engine.conn, engine.blobs, () => 42);
+  const settle = (by: number) => engine.conn.transaction(() => queue.settle(sessionId, { 'Remove slice?': 'Remove' }, by));
 
-  expect(queue.settle(sessionId, { 'Remove slice?': 'Remove' }, 7)).toEqual(['Remove slice?']);
+  expect(settle(7)).toEqual(['Remove slice?']);
   expect(cardStates(engine)).toEqual(['open', 'answered:by', 'open']);
-  expect(queue.settle(sessionId, { 'Remove slice?': 'Remove' }, 7)).toEqual([]); // the same answer settled again reaches no older duplicate
+  expect(settle(7)).toEqual([]); // the same answer settled again reaches no older duplicate
   expect(cardStates(engine)).toEqual(['open', 'answered:by', 'open']);
-  expect(queue.settle(sessionId, { 'Remove slice?': 'Remove' }, 8)).toEqual(['Remove slice?']); // the next click is for the older card
+  expect(settle(8)).toEqual(['Remove slice?']); // the next click is for the older card
   expect(cardStates(engine)).toEqual(['answered:by', 'answered:by', 'open']);
+});
+
+test('an answer naming its card settles that card alone, and one for a settled card is refused with no turn queued for Lead', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const [older] = withCards(engine, sessionId, [{ title: 'Remove slice?', approval: true }, { title: 'Remove slice?', approval: true }]) as [number, number];
+  const send = (answer: string, cardIds: number[]) => rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Remove slice?': answer }, cardIds });
+  const turns = () => engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE source = 'answer'").get();
+
+  await send('Remove', [older]);
+  expect(cardStates(engine)).toEqual(['answered:by', 'open']);
+  await expect(send('Cancel', [older])).rejects.toThrow('already been answered');
+  await expect(send('Remove', [older + 1000])).rejects.toThrow('no longer open');
+  expect(cardStates(engine)).toEqual(['answered:by', 'open']);
+  expect(turns()).toEqual({ n: 1 });
 });
 
 test('closing a chat drops the answers still queued and opens again the cards they settled, so none shows an approval that will never run', async () => {
