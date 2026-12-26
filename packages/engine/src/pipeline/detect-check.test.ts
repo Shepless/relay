@@ -23,7 +23,7 @@ const rootCheck = (files: Record<string, string>): string | undefined => detectP
 
 test('a package.json script is the check, the most thorough first, run through the repository\'s package manager', () => {
   expect(rootCheck({ 'package.json': pkg({ build: 'vite build', test: 'vitest run', check: 'tsc && vitest' }) })).toBe('npm run check');
-  expect(rootCheck({ 'package.json': pkg({ lint: 'eslint .', test: 'vitest run' }), 'pnpm-lock.yaml': '' })).toBe('pnpm run test');
+  expect(detectProjectChecks(repo({ 'package.json': pkg({ test: 'vitest run', lint: 'eslint .' }), 'pnpm-lock.yaml': '' })).map(({ command }) => command)).toEqual(['pnpm run lint', 'pnpm run test']);
   expect(rootCheck({ 'package.json': pkg({ build: 'next build', dev: 'next dev' }), 'yarn.lock': '' })).toBe('yarn run build');
   expect(rootCheck({ 'package.json': pkg({ ci: 'bun test' }, { packageManager: 'bun@1.1.0' }) })).toBe('bun run ci');
   expect(rootCheck({ 'package.json': pkg({ test: 'vitest run' }) })).toBe('npm test');
@@ -71,4 +71,11 @@ test('a monorepo folder without a check of its own is searched one level further
   expect(detectProjectChecks(repo({
     'apps/web/package.json': pkg({ test: 'x' }), 'services/api/go.mod': 'module a', 'docs/site/package.json': pkg({ test: 'x' }), 'apps/web/deep/go.mod': 'module d', 'App.csproj.user': '',
   }))).toEqual([{ cwd: 'apps/web', command: 'npm test' }, { cwd: 'services/api', command: 'go test ./...' }]);
+});
+
+test('a workspace root without an umbrella check is searched for the members it declares, each checked in its own folder', () => {
+  expect(detectProjectChecks(repo({
+    'package.json': pkg({ test: 'npm test --workspaces' }, { workspaces: ['tools/*', '!tools/old'] }),
+    'tools/cli/package.json': pkg({ test: 'x', typecheck: 'tsc' }), 'tools/old/package.json': pkg({ test: 'x' }), 'apps/demo/package.json': pkg({ test: 'x' }),
+  }))).toEqual([{ cwd: 'tools/cli', command: 'npm run typecheck' }, { cwd: 'tools/cli', command: 'npm test' }]);
 });

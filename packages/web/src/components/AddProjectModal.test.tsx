@@ -41,7 +41,7 @@ const progress = () => dialog()?.textContent?.match(/\d of \d/)?.[0];
 const alert = () => dialog()?.querySelector('[role="alert"]')?.textContent;
 const HOST = { version: '3.0.0', updateAvailable: null, projectsDir: '/home/me/dev' };
 const inspection = (over: object = {}) => ({
-  path: '/home/me/dev/shop', name: 'shop', branch: 'main', checkCommand: 'npm test', detectedChecks: [{ cwd: '.', command: 'npm test' }],
+  path: '/home/me/dev/shop', name: 'shop', branch: 'main', detectedChecks: [{ cwd: '.', command: 'npm test' }],
   branches: ['main', 'dev'], envFiles: ['.env.local'], aiDocFiles: ['CLAUDE.md'], legacyRelay: null, ...over,
 });
 const inspected = (over: object = {}) => ({ path: '/home/me/dev/shop', entries: [], inspection: inspection(over) });
@@ -178,7 +178,7 @@ test('a clean repository is reviewed with its defaults, and the chosen setup is 
   expect(wire.calls('global.projects.add')).toEqual([{
     op: 'folder',
     path: '/home/me/dev/shop',
-    setup: { targetBranch: 'main', checks: [{ cwd: '.', command: 'npm test' }], copyEnvFiles: true, importAiDoc: 'CLAUDE.md', enableArchitecture: true, startOnboarding: true },
+    setup: { targetBranch: 'main', checks: [], copyEnvFiles: true, importAiDoc: 'CLAUDE.md', enableArchitecture: true, startOnboarding: true },
   }]);
   const revealed: unknown[] = [];
   Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { revealed.push(this.textContent); };
@@ -204,7 +204,7 @@ test('a legacy .relay repository defaults to modernizing with onboarding; keepin
   expect(wire.calls('global.projects.add')).toEqual([{
     op: 'folder',
     path: '/home/me/dev/shop',
-    setup: { targetBranch: 'main', checks: [{ cwd: '.', command: 'npm test' }], copyEnvFiles: false, legacyRelayMode: 'keep', enableArchitecture: false, startOnboarding: false },
+    setup: { targetBranch: 'main', checks: [], copyEnvFiles: false, legacyRelayMode: 'keep', enableArchitecture: false, startOnboarding: false },
   }]);
 });
 
@@ -228,8 +228,11 @@ test('Clone & inspect retries a failure, reviews the clone, adds it as a folder,
   expect(wire.calls('global.projects.browse').at(-1)).toEqual({ op: 'discardClone', path: '/home/me/dev/shop' });
   click('Clone & inspect');
   await wire.answer('global.projects.browse', inspected());
+  // a fresh clone's checks cannot be tried, so they are said to be untried and stay off unless turned on
+  expect(dialog()?.textContent).toContain('npm testNot tried');
+  expect(() => button('Run checks')).toThrow();
   click('Add project');
-  expect(wire.calls('global.projects.add')).toMatchObject([{ op: 'folder', path: '/home/me/dev/shop' }]);
+  expect(wire.calls('global.projects.add')).toMatchObject([{ op: 'folder', path: '/home/me/dev/shop', setup: { checks: [] } }]);
 });
 
 test('closing discards a finished clone, and one still running is discarded when it lands', async () => {
@@ -276,4 +279,91 @@ test('on a phone the dialog is a sheet: dragging its head past half its height c
 test('from md up the dialog is no sheet: dragging its head leaves it open', async () => {
   await dragHeadDown(false);
   expect(dialog()?.querySelector('footer')?.contains(button('Continue'))).toBe(true);
+});
+
+const CHECKS = ['lint', 'typecheck', 'test', 'build', 'e2e'].map((script) => ({ cwd: '.', command: `npm run ${script}` }));
+const trialCalls = (wire: Wire) => wire.calls('global.projects.browse').filter((call) => (call as { op: string }).op === 'trial');
+const tried = (...outcomes: string[]) => ({ path: '/home/me/dev/shop', entries: [], trials: outcomes.map((outcome, index) => ({ ...CHECKS[index], outcome })) });
+const addedChecks = (wire: Wire) => (wire.calls('global.projects.add').at(-1) as { setup: { checks: object[] } }).setup.checks;
+
+test('reviewing runs nothing: the checks run only when asked, and only those that pass are turned on', async () => {
+  const wire = await open();
+  await review(wire, { detectedChecks: CHECKS });
+  expect(trialCalls(wire)).toEqual([]);
+  expect(dialog()?.textContent).toContain('directly in /home/me/dev/shop');
+  click('Run checks');
+  expect(trialCalls(wire)).toEqual([{ op: 'trial', path: '/home/me/dev/shop', checks: CHECKS }]);
+  // the last check has no answer at all
+  await wire.answer('global.projects.browse', tried('failed', 'passed', 'did_not_run', 'timed_out'));
+  for (const note of ['npm run lintFails today', 'npm run typecheckPasses', 'npm run testCould not run here', 'npm run buildToo slow to try', 'npm run e2eNot tried']) expect(dialog()?.textContent).toContain(note);
+  click('Add project');
+  expect(addedChecks(wire)).toEqual([CHECKS[1]]);
+  await wire.fail('global.projects.add', 'busy');
+  act(() => toggle('Turn on checks').click());
+  click('Add project');
+  expect(addedChecks(wire)).toEqual(CHECKS);
+});
+
+test('a running try holds the project back until it is answered or skipped, and a skipped answer is dropped', async () => {
+  const wire = await open();
+  await review(wire, { detectedChecks: CHECKS });
+  click('Run checks');
+  expect(button('Trying checks…').disabled).toBe(true);
+  act(() => document.querySelector('form')?.requestSubmit());
+  expect(wire.calls('global.projects.add')).toEqual([]);
+  click('Skip');
+  await wire.answer('global.projects.browse', tried('passed'));
+  click('Add project');
+  expect(addedChecks(wire)).toEqual([]);
+});
+
+test('a try the host refuses is said, and leaves the checks off', async () => {
+  const wire = await open();
+  await review(wire);
+  click('Run checks');
+  await wire.fail('global.projects.browse', 'This host is busy');
+  expect(alert()).toBe('This host is busy');
+  click('Add project');
+  expect(addedChecks(wire)).toEqual([]);
+});
+
+test('going back to the first step reads the repository again, so checks that changed can be reviewed and tried', async () => {
+  const wire = await open();
+  await review(wire, { detectedChecks: CHECKS.slice(0, 1) });
+  click('Run checks');
+  await wire.fail('global.projects.browse', 'The checks changed');
+  click('Back');
+  click('Back');
+  click('Continue');
+  await settle();
+  await wire.answer('global.projects.browse', inspected({ detectedChecks: CHECKS }));
+  click('Continue');
+  click('Run checks');
+  expect(trialCalls(wire).at(-1)).toMatchObject({ checks: CHECKS });
+});
+
+test('Back and Continue keep a try, running or answered, but another repository or check list starts untried', async () => {
+  const wire = await open();
+  await review(wire, { detectedChecks: CHECKS });
+  const trial = () => wire.calls('global.projects.browse').findIndex((call) => (call as { op: string }).op === 'trial');
+  const again = async (path?: string, over: object = {}) => {
+    click('Back');
+    if (path !== undefined) {
+      type(field('Folder'), path);
+      await settle();
+      await wire.answer('global.projects.browse', inspected({ detectedChecks: CHECKS, ...over }));
+    }
+    click('Continue');
+  };
+  click('Run checks');
+  await again();
+  expect(button('Trying checks…').disabled).toBe(true);
+  await wire.answer('global.projects.browse', tried('passed'), trial());
+  await again();
+  expect(dialog()?.textContent).toContain('npm run lintPasses');
+  await again('~/dev/other', { path: '/home/me/dev/other' });
+  expect(dialog()?.textContent).toContain('npm run lintNot tried');
+  await again('~/dev/shop', { detectedChecks: CHECKS.slice(0, 2) });
+  expect(dialog()?.textContent).toContain('npm run lintNot tried');
+  expect(trialCalls(wire)).toHaveLength(1);
 });

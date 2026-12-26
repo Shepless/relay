@@ -8,7 +8,8 @@ import { addProjectHandlers } from './add-project';
 import { projectIconHandlers } from './project-icon';
 import { projectOpsHandlers, type ProjectOpsName, type ProjectOpsPlane } from './project-ops';
 import { integrationsListing } from '../ws/system-views';
-import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
+import { coreOverridesOf, type GovernorStatus } from './governor';
+import type { LeaseArbiter } from './leases';
 import { pushTo, pushWorkflows, type ActiveEngines, configSnapshot } from './engines';
 import type { InstallMode } from '../cli/runtime';
 import type { HostAccessService } from './host-access';
@@ -44,8 +45,8 @@ interface ControlPlane {
   readonly store: GlobalStore;
   readonly engines: ActiveEngines;
   readonly subscriptions: SubscriptionService;
-  /** The live resource governor (the `LeaseArbiter`), re-partitioned the moment a governor setting is saved. */
-  readonly governor?: { reconfigure(overrides: CoreOverrides): void; maxParallelSlices(): number };
+  /** The live resource governor: re-partitioned the moment a governor setting is saved, and lending the slot suggested checks are tried on. */
+  readonly governor?: Pick<LeaseArbiter, 'reconfigure' | 'maxParallelSlices' | 'withHostTestSlot'>;
   /** The folder `clone` puts repositories in; without it the host refuses to clone. */
   readonly projectsDir?: string | undefined;
   /** Relay's home: where a new project's setup is written and staged clones are listed. */

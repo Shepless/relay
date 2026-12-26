@@ -1,9 +1,10 @@
 // OS containment: the wrapper line, strict budget checks, concurrency hints, the escape hatch and the delegated cgroup.
+import { concurrencyHints } from '@relay-v3/contract';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { getPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { allowedCpus, Cgroup, checkBudget, concurrencyHints, contain, cpuListOf, parseCpuSet, partitionCpuSet, systemBinary, type ResourceBudget } from './containment';
+import { allowedCpus, Cgroup, checkBudget, contain, cpuListOf, parseCpuSet, partitionCpuSet, systemBinary, type ResourceBudget } from './containment';
 import { runCommand } from './run-command';
 
 const BUDGET: ResourceBudget = { cpuCores: 2, cpuSet: '0-1', memoryMb: 2048, nice: 10, ioniceClass: 'idle', hostLoad1m: 0.5, hostCpuPercent: 10, pressure: 'normal' };

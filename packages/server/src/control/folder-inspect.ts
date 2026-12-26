@@ -5,8 +5,8 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
-  AI_DOC_FILES, DETECTION_TEXT_FILES, detectDirectory, isDetectionMarker, isProjectFolder, MAX_DETECT_SUBFOLDERS, MAX_PROJECT_CHECKS, MONOREPO_FOLDERS,
-  normalizeCheckCwd, type DirectoryFiles, type LegacyRelay, type ProjectCheck,
+  AI_DOC_FILES, CONVENTIONAL_FOLDERS, DETECTION_TEXT_FILES, detectDirectory, findSubfolders, isDetectionMarker, planProjectChecks, subfolderSearch,
+  type DirectoryFiles, type FolderSearch, type FoundFolders, type LegacyRelay, type ProjectCheck,
 } from '@relay-v3/contract';
 import { readLegacyRelay } from '@relay-v3/storage';
 import { checkRepository, git } from './projects';
@@ -15,8 +15,7 @@ export interface FolderInspection {
   readonly path: string;
   readonly name: string;
   readonly branch: string | null;
-  readonly checkCommand: string | null;
-  /** The root's check, else the checks of its subfolders; empty when none. */
+  /** The root's checks, its subfolders', or both for a workspace; empty when none. */
   readonly detectedChecks: readonly ProjectCheck[];
   readonly branches: readonly string[];
   readonly envFiles: readonly string[];
@@ -51,33 +50,26 @@ async function readDirectory(dir: string): Promise<DirectoryFiles> {
   return files;
 }
 
-/** The real, visible, non-ignored folders directly under `dir`, sorted by name (UTF-16 order, the same on every host), up to the cap. */
-async function projectFolders(dir: string): Promise<string[]> {
+/** The names of the real folders directly under `dir`. */
+async function foldersIn(dir: string): Promise<string[]> {
   // `isDirectory()` is false for a symlink, so a link out of the repository is never followed.
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  return entries.filter((entry) => entry.isDirectory() && isProjectFolder(entry.name)).map((entry) => entry.name).sort().slice(0, MAX_DETECT_SUBFOLDERS);
+  return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
 }
 
-/** The folders directly under `root`, and under each monorepo folder among them, as paths within it. */
-async function workspaceFolders(root: string): Promise<string[]> {
-  const top = await projectFolders(root);
-  const nested = await Promise.all(top.filter((folder) => MONOREPO_FOLDERS.has(folder))
-    .map(async (folder) => (await projectFolders(join(root, folder))).map((child) => `${folder}/${child}`)));
-  return [...top, ...nested.flat().slice(0, MAX_DETECT_SUBFOLDERS)];
+async function projectFolders(root: string, search: FolderSearch): Promise<FoundFolders> {
+  const walk = findSubfolders(search);
+  let step = walk.next();
+  while (step.done !== true) step = walk.next(await foldersIn(join(root, step.value)));
+  return step.value;
 }
 
-/** Checks of `folders`, a monorepo folder's own check standing for everything under it, sorted by folder, up to the cap. */
-async function subfolderChecks(root: string, folders: readonly string[]): Promise<ProjectCheck[]> {
-  const found = await Promise.all(folders.map(async (folder) => ({ folder, check: detectDirectory(await readDirectory(join(root, folder))).check })));
-  const checked = new Set(found.filter(({ check }) => check !== null).map(({ folder }) => folder));
-  const checks: ProjectCheck[] = [];
-  for (const { folder, check } of found.sort((a, b) => (a.folder < b.folder ? -1 : 1))) {
-    const cwd = normalizeCheckCwd(folder);
-    const parent = folder.slice(0, Math.max(0, folder.indexOf('/')));
-    if (check !== null && cwd.ok && !checked.has(parent)) checks.push({ cwd: cwd.cwd, command: check });
-    if (checks.length >= MAX_PROJECT_CHECKS) break;
-  }
-  return checks;
+/** The checks the repository shows (`planProjectChecks`); `conventional` is what `CONVENTIONAL_FOLDERS` found, so it is not searched twice. */
+async function detectChecks(top: string, root: DirectoryFiles, conventional: FoundFolders): Promise<ProjectCheck[]> {
+  const search = subfolderSearch(root);
+  if (search === null) return planProjectChecks(root, []);
+  const { folders, complete } = search === CONVENTIONAL_FOLDERS ? conventional : await projectFolders(top, search);
+  return planProjectChecks(root, await Promise.all(folders.map(async (folder) => ({ folder, files: await readDirectory(join(top, folder)) }))), complete);
 }
 
 /**
@@ -115,13 +107,12 @@ export async function inspectFolder(path: string, home?: string): Promise<Folder
   const top = await checkRepository(expandHome(path, home));
   const head = (await git(top, 'rev-parse', '--abbrev-ref', 'HEAD').catch(() => '')).trim();
   const branch = head && head !== 'HEAD' ? head : null;
-  const root = detectDirectory(await readDirectory(top));
-  const folders = await workspaceFolders(top);
-  // A root check decides the repository alone; only a root without one is searched for subfolder checks.
-  const detectedChecks = root.check === null ? await subfolderChecks(top, folders) : [{ cwd: '.', command: root.check }];
-  const [branches, env, aiDocs, legacyRelay] = await Promise.all([localBranches(top, branch), envFiles(top, folders), aiDocFiles(top), readLegacyRelay(top)]);
+  const root = await readDirectory(top);
+  const conventional = await projectFolders(top, CONVENTIONAL_FOLDERS);
+  const detectedChecks = await detectChecks(top, root, conventional);
+  const [branches, env, aiDocs, legacyRelay] = await Promise.all([localBranches(top, branch), envFiles(top, conventional.folders), aiDocFiles(top), readLegacyRelay(top)]);
   return {
-    path: top, name: root.name ?? basename(top), branch, checkCommand: root.check, detectedChecks,
+    path: top, name: detectDirectory(root).name ?? basename(top), branch, detectedChecks,
     branches, envFiles: env, aiDocFiles: aiDocs, legacyRelay,
   };
 }

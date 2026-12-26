@@ -1,7 +1,7 @@
 import type { EngineToServer, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceGovernor } from './governor';
+import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceBudget, type ResourceGovernor } from './governor';
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
 type Answer = Extract<ServerToEngine, { type: 'lease.grant' | 'lease.deny' }>;
@@ -25,12 +25,18 @@ const DEFAULT_MAX_WAIT_MS = 30 * 60_000;
 export const MAX_WAITERS_PER_PROJECT = 64;
 /** The time constant hold time decays by in the fair order: what a project held five minutes ago weighs about a third. */
 const HOLD_DECAY_MS = 5 * 60_000;
+/** Who the host's own leases belong to: no project has an empty id. */
+const HOST = '';
+/** How long the host's own test run waits for a slot: someone is watching for its answer. */
+const HOST_MAX_WAIT_MS = 2 * 60_000;
 
 interface Waiter {
   readonly projectId: string;
   readonly requestId: string;
   readonly leaseId: string;
   readonly since: number;
+  /** Set for the host's own request: told the answer here, as no engine asked, and refused sooner than an engine's. */
+  readonly host?: { readonly reply: (answer: Answer) => void; readonly maxWaitMs: number } | undefined;
 }
 
 /** A lease this server granted: whose it is, its kind and test slot, and when it lapses unless renewed. */
@@ -69,14 +75,42 @@ export class LeaseArbiter {
   ) {}
 
   receive(projectId: string, message: LeaseMessage): void {
-    if (message.type === 'lease.request') return this.request(projectId, message.requestId, message.kind);
+    if (message.type === 'lease.request') return this.request({ projectId, requestId: message.requestId }, message.kind);
     if (message.type === 'lease.renew') return this.renew(projectId, message.requestId, message.leaseId);
-    const lease = this.held.get(message.leaseId);
+    this.release(projectId, message.leaseId);
+  }
+
+  /**
+   * Runs `work` on a test slot for the host itself, queued with the engines' test runs, within the budget it is handed.
+   * The slot is given back however `work` ends; rejects, never running it, when none comes free in time.
+   */
+  async withHostTestSlot<T>(work: (budget: ResourceBudget | undefined) => Promise<T>, maxWaitMs: number = HOST_MAX_WAIT_MS): Promise<T> {
+    const { leaseId, resourceBudget } = await new Promise<Extract<Answer, { type: 'lease.grant' }>>((resolve, reject) => {
+      const reply = (answer: Answer): void => {
+        if (answer.type === 'lease.grant') resolve(answer);
+        else reject(new Error(answer.reason === 'disk' ? 'This host is almost out of disk space, so no checks can run' : 'This host is busy with other test runs; try again in a few minutes'));
+      };
+      this.request({ projectId: HOST, requestId: randomUUID(), host: { reply, maxWaitMs } }, 'test');
+    });
+    try {
+      return await work(resourceBudget);
+    } finally {
+      this.release(HOST, leaseId);
+    }
+  }
+
+  private release(projectId: string, leaseId: string): void {
+    const lease = this.held.get(leaseId);
     // a lease this server never granted to this project is not this engine's to give back
     if (!lease || lease.projectId !== projectId) return;
-    this.store.leases.release(lease.kind, message.leaseId);
-    this.end(message.leaseId, lease, this.options.now());
+    if (projectId !== HOST) this.store.leases.release(lease.kind, leaseId);
+    this.end(leaseId, lease, this.options.now());
     this.grantWaiting(lease.kind);
+  }
+
+  private answer(waiter: Pick<Waiter, 'projectId' | 'host'>, answer: Answer): void {
+    if (waiter.host) waiter.host.reply(answer);
+    else this.options.send(waiter.projectId, answer);
   }
 
   /** Forgets an engine that stopped: its open requests leave the queues, so no slot is granted to it, and those behind it move up. */
@@ -99,10 +133,10 @@ export class LeaseArbiter {
     const maxWaitMs = this.options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
     for (const kind of KINDS) {
       this.waiters[kind] = this.waiters[kind].filter((waiter) => {
-        if (now - waiter.since < maxWaitMs) return true;
+        if (now - waiter.since < (waiter.host?.maxWaitMs ?? maxWaitMs)) return true;
         this.window.add(waiter.projectId, 'waitMs', now - waiter.since, now);
         this.window.add(waiter.projectId, 'timeouts', 1, now);
-        this.options.send(waiter.projectId, { type: 'lease.deny', requestId: waiter.requestId, reason: 'wait_timeout' });
+        this.answer(waiter, { type: 'lease.deny', requestId: waiter.requestId, reason: 'wait_timeout' });
         return false;
       });
       this.grantWaiting(kind);
@@ -165,6 +199,7 @@ export class LeaseArbiter {
     }
     for (const kind of KINDS) for (const waiter of this.waiters[kind]) entry(waiter.projectId).waitingLeases += 1;
     const projects = new Set([...this.window.projects(now), ...live.keys()]);
+    projects.delete(HOST);
     return {
       pressure: governor.level,
       usableCores: partition.usable.length,
@@ -189,12 +224,13 @@ export class LeaseArbiter {
     };
   }
 
-  private request(projectId: string, requestId: string, kind: LeaseKind): void {
+  private request(asker: Pick<Waiter, 'projectId' | 'requestId' | 'host'>, kind: LeaseKind): void {
+    const { projectId, requestId } = asker;
     // a disk past its floor does not ease on its own: the request is refused, not queued
-    if (this.options.governor.floor() === 'disk') return this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'disk' });
+    if (this.options.governor.floor() === 'disk') return this.answer(asker, { type: 'lease.deny', requestId, reason: 'disk' });
     // one project cannot grow the queues without bound, nor wait twice under one request id
-    if (this.overQueued(projectId, requestId, kind)) return this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'cap' });
-    this.waiters[kind].push({ projectId, requestId, leaseId: `${kind}:${randomUUID()}`, since: this.options.now() });
+    if (this.overQueued(projectId, requestId, kind)) return this.answer(asker, { type: 'lease.deny', requestId, reason: 'cap' });
+    this.waiters[kind].push({ ...asker, leaseId: `${kind}:${randomUUID()}`, since: this.options.now() });
     this.grantWaiting(kind);
   }
 
@@ -235,7 +271,7 @@ export class LeaseArbiter {
     if (queue.length === 0) return;
     const { governor } = this.options;
     if (governor.floor() === 'disk') {
-      for (const { projectId, requestId } of queue.splice(0)) this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'disk' });
+      for (const waiter of queue.splice(0)) this.answer(waiter, { type: 'lease.deny', requestId: waiter.requestId, reason: 'disk' });
       return;
     }
     const capacity = governor.capFor(kind);
@@ -248,13 +284,23 @@ export class LeaseArbiter {
       const next = queue[at]!;
       const slot = kind === 'test' ? this.freeSlot() : undefined;
       if (kind === 'test' && slot === undefined) return;
-      const granted = this.store.leases.acquire({ scope: kind, holder: next.leaseId, projectId: next.projectId, capacity, ttlMs: this.options.ttlMs });
-      if (!granted) return;
+      if (!this.take(next, kind, capacity)) return;
       queue.splice(at, 1);
-      this.held.set(next.leaseId, { projectId: next.projectId, kind, slot, grantedAt: now, expiresAt: now + this.options.ttlMs });
+      this.held.set(next.leaseId, { projectId: next.projectId, kind, slot, grantedAt: now, expiresAt: next.host ? Infinity : now + this.options.ttlMs });
       this.window.add(next.projectId, 'waitMs', now - next.since, now);
-      this.options.send(next.projectId, { type: 'lease.grant', requestId: next.requestId, leaseId: next.leaseId, resourceBudget: governor.budget(kind, slot) });
+      this.answer(next, { type: 'lease.grant', requestId: next.requestId, leaseId: next.leaseId, resourceBudget: governor.budget(kind, slot) });
     }
+  }
+
+  /**
+   * Takes one of `capacity` places for `waiter`. The host's own lease has no project to be stored under and dies with this
+   * process, so it lives in `held` alone, without a time limit, and leaves the engines that much less room.
+   */
+  private take({ leaseId, projectId, host }: Waiter, kind: LeaseKind, capacity: number): boolean {
+    const live = [...this.held.values()].filter((lease) => lease.kind === kind);
+    if (host) return live.length < capacity;
+    const room = capacity - live.filter((lease) => lease.projectId === HOST).length;
+    return this.store.leases.acquire({ scope: kind, holder: leaseId, projectId, capacity: room, ttlMs: this.options.ttlMs });
   }
 
   /** The lowest test slot no live test lease holds. */

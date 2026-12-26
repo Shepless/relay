@@ -1,7 +1,7 @@
 // Adding a project: the folder picker, staged clones, and `global.projects.add`, which registers a repository in
 // `global.db` and, when the wizard reviewed a setup, first writes it into the new project's `project.db` (no engine of
 // it exists yet, so nothing else has the file open).
-import { normalizeProjectChecks, type ProjectCheck, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { normalizeProjectChecks, type CheckTrial, type ProjectCheck, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { openProjectDatabase, writeProjectSetup, type GlobalStore, type ProjectSetup } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
@@ -9,7 +9,9 @@ import { readFile, realpath, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError } from '../ws/project-served';
+import { trialChecks } from './check-trial';
 import { expandHome, inspectFolder } from './folder-inspect';
+import type { LeaseArbiter } from './leases';
 import { detectProjectIcon } from './project-icon';
 import { checkRepository, cloneRepository, hasLocalBranch, initRepository, listFolder, makeFolder, undoInit } from './projects';
 import { stagedClones, type StagedClones } from './staged-clones';
@@ -22,6 +24,8 @@ export interface AddProjectPlane {
   readonly projectsDir?: string | undefined;
   /** Relay's home, where each project's data lives; without it no setup can be written and no clone staged. */
   readonly home?: string | undefined;
+  /** The host's test slots, which suggested checks are tried on; without it none is tried. */
+  readonly governor?: Pick<LeaseArbiter, 'withHostTestSlot'> | undefined;
   readonly now?: () => number;
 }
 
@@ -29,6 +33,9 @@ type AddHandlers = {
   'global.projects.add': RpcHandler<'global.projects.add'>;
   'global.projects.browse': RpcHandler<'global.projects.browse'>;
 };
+
+/** An ordered list of checks as one comparable text. */
+const planOf = (checks: readonly ProjectCheck[]): string => JSON.stringify(checks.map(({ cwd, command }) => [cwd, command]));
 
 /** A real folder inside the repository, however its links lead. */
 async function insideRepository(top: string, path: string): Promise<string | null> {
@@ -88,7 +95,7 @@ async function resolveSetup(top: string, input: ProjectSetupInput): Promise<Proj
   };
 }
 
-export function addProjectHandlers({ store, projectsDir, home, now = Date.now }: AddProjectPlane): AddHandlers {
+export function addProjectHandlers({ store, projectsDir, home, governor, now = Date.now }: AddProjectPlane): AddHandlers {
   const projectPaths = (): Set<string> => new Set(store.projects.list().map((project) => project.path));
   const staged: StagedClones | undefined = home === undefined ? undefined : stagedClones(home, (path) => projectPaths().has(path), now);
   // abandoned clones of an earlier run go at start; a failure only leaves them for the next clone's sweep
@@ -156,6 +163,27 @@ export function addProjectHandlers({ store, projectsDir, home, now = Date.now }:
     };
   };
 
+  /** One try per repository at a time: asking again for the same checks while it runs waits for the same answer. */
+  const trying = new Map<string, { readonly plan: string; readonly trials: Promise<CheckTrial[]> }>();
+  const trial = async ({ path, checks }: Extract<RpcInput<'global.projects.browse'>, { op: 'trial' }>): Promise<RpcOutput<'global.projects.browse'>> => {
+    if (governor === undefined) throw new Error('This server has no test slots, so checks cannot be tried');
+    const top = await checkRepository(expandHome(path));
+    const plan = planOf(checks);
+    let running = trying.get(top);
+    if (running === undefined) {
+      const trials = governor.withHostTestSlot(async (budget) => {
+        // read only once the slot is held: the files may change while it is waited for
+        const { detectedChecks } = await inspectFolder(top);
+        if (planOf(detectedChecks) !== plan) throw new CodedError('conflict', 'The checks in this repository changed since you reviewed them, so none were run. Go back to the first step to review them again.');
+        return trialChecks(top, detectedChecks, { budget });
+      }).finally(() => trying.delete(top));
+      running = { plan, trials };
+      trying.set(top, running);
+    }
+    if (running.plan !== plan) throw new CodedError('conflict', 'A different list of checks is being tried in this repository. Wait for it to finish, then try again.');
+    return { path: top, entries: [], trials: await running.trials };
+  };
+
   const stageClone = async (input: Extract<RpcInput<'global.projects.browse'>, { op: 'clone' }>) => {
     if (staged === undefined) throw new Error('This server was not told its home folder, so a clone cannot be staged');
     const path = await clone(input);
@@ -197,6 +225,7 @@ export function addProjectHandlers({ store, projectsDir, home, now = Date.now }:
     'global.projects.browse': async (input: RpcInput<'global.projects.browse'>) => {
       if (input.op === 'inspect') return inspected(input.path);
       if (input.op === 'clone') return stageClone(input);
+      if (input.op === 'trial') return trial(input);
       const path = expandHome(input.path);
       if (input.op === 'discardClone') {
         if (staged === undefined) throw new Error('This server was not told its home folder, so no clone is staged');

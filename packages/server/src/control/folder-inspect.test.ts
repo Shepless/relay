@@ -1,9 +1,14 @@
+import type { RunId } from '@relay-v3/contract';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { addProjectHandlers } from './add-project';
+import { trialChecks } from './check-trial';
+import { controlStore, testGovernor } from './fixture';
 import { expandHome, inspectFolder } from './folder-inspect';
+import { LeaseArbiter } from './leases';
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -33,12 +38,12 @@ test.each([
   ['README.md', '# nothing', 'repo', null],
 ])('inspects a repository by its %s', async (file, text, name, checkCommand) => {
   const root = repo({ [file]: text });
-  expect(await inspectFolder(root)).toMatchObject({ path: root, name, branch: 'main', checkCommand, detectedChecks: checkCommand === null ? [] : [{ cwd: '.', command: checkCommand }] });
+  expect(await inspectFolder(root)).toMatchObject({ path: root, name, branch: 'main', detectedChecks: checkCommand === null ? [] : [{ cwd: '.', command: checkCommand }] });
 });
 
 test('the first manifest that names a check command decides it, and the first name decides the name', async () => {
   const root = repo({ 'package.json': JSON.stringify({ name: 'only-name' }), 'Makefile': 'test:\n\ttrue\n' });
-  expect(await inspectFolder(root)).toMatchObject({ name: 'only-name', checkCommand: 'make test' });
+  expect(await inspectFolder(root)).toMatchObject({ name: 'only-name', detectedChecks: [{ cwd: '.', command: 'make test' }] });
 });
 
 test('expands ~ against the home folder and refuses a folder that is not a git repository', async () => {
@@ -55,7 +60,7 @@ const npmTest = JSON.stringify({ name: 'sub', scripts: { test: 'y' } });
 
 test('a root check wins and its subfolders are not scanned', async () => {
   const root = repo({ Makefile: 'check:\n', 'game/package.json': npmTest });
-  expect(await inspectFolder(root)).toMatchObject({ checkCommand: 'make check', detectedChecks: [{ cwd: '.', command: 'make check' }] });
+  expect(await inspectFolder(root)).toMatchObject({ detectedChecks: [{ cwd: '.', command: 'make check' }] });
 });
 
 test('a root without a check lists the checks of its real, visible, non-ignored subfolders by name, spaces included', async () => {
@@ -71,7 +76,6 @@ test('a root without a check lists the checks of its real, visible, non-ignored 
   writeFileSync(join(dir, 'outside', 'package.json'), npmTest);
   symlinkSync(join(dir, 'outside'), join(root, 'linked'));
   expect(await inspectFolder(root)).toMatchObject({
-    checkCommand: null,
     detectedChecks: [{ cwd: 'game', command: 'go test ./...' }, { cwd: 'ticket fetcher', command: 'npm test' }],
   });
 });
@@ -82,4 +86,79 @@ test('subfolder detection is capped at 64 folders scanned and 32 checks found', 
   const { detectedChecks } = await inspectFolder(root);
   expect(detectedChecks).toHaveLength(32);
   expect(detectedChecks[31]?.cwd).toBe('p31');
+});
+
+test('a workspace root without an umbrella check lists each member\'s checks', async () => {
+  const root = repo({ 'package.json': JSON.stringify({ workspaces: ['tools/*', '!tools/old'] }), 'tools/web/package.json': npmTest, 'tools/api/go.mod': 'module m\n', 'tools/old/package.json': npmTest, 'apps/demo/package.json': npmTest });
+  expect((await inspectFolder(root)).detectedChecks).toEqual([{ cwd: 'tools/api', command: 'go test ./...' }, { cwd: 'tools/web', command: 'npm test' }]);
+});
+
+test('a trial runs each check once in its folder and tells a failing one from one that could not run', async () => {
+  const root = repo({ 'sub/marker': '' });
+  const trials = await trialChecks(root, [
+    { cwd: 'sub', command: 'test -f marker && test "$CI" = 1' },
+    { cwd: '.', command: 'exit 1' },
+    { cwd: '.', command: 'no-such-tool-here' },
+  ]);
+  expect(trials.map(({ outcome }) => outcome)).toEqual(['passed', 'failed', 'did_not_run']);
+});
+
+test('a trial is bounded: a slow check is stopped, and none starts once the shared time is spent', async () => {
+  const root = repo({});
+  const trials = await trialChecks(root, [{ cwd: '.', command: 'sleep 30' }, { cwd: '.', command: 'true' }], { perCheckMs: 100, totalMs: 100 });
+  expect(trials.map(({ outcome }) => outcome)).toEqual(['timed_out', 'timed_out']);
+});
+
+test('a trial is held to its slot\'s budget: worker hints in its environment, and a lower priority', async () => {
+  const root = repo({});
+  const budget = { cpuCores: 3, nice: 5, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' as const };
+  const trials = await trialChecks(root, [{ cwd: '.', command: 'test "$VITEST_MAX_WORKERS" = 3 && test "$(nice)" -ge 5' }], { budget });
+  expect(trials.map(({ outcome }) => outcome)).toEqual(['passed']);
+});
+
+test('a trial that times out gives its test slot back to whoever waits', async () => {
+  const root = repo({});
+  const sent: unknown[] = [];
+  const leases = new LeaseArbiter(controlStore({ now: 1 }), { governor: testGovernor().governor, ttlMs: 60_000, send: (projectId, answer) => sent.push([projectId, answer.type]), now: () => 1 });
+  const trial = leases.withHostTestSlot(() => trialChecks(root, [{ cwd: '.', command: 'sleep 30' }], { perCheckMs: 50 }));
+  leases.receive('p-a', { type: 'lease.request', requestId: 'a1', kind: 'test', runId: 'r' as RunId });
+  expect(sent).toEqual([]);
+  expect((await trial).map(({ outcome }) => outcome)).toEqual(['timed_out']);
+  expect(sent).toEqual([['p-a', 'lease.grant']]);
+});
+
+test('a trial runs only the list that was reviewed: one that changed since, even while waiting for a slot, runs nothing', async () => {
+  const manifest = (...scripts: string[]) => JSON.stringify({ scripts: Object.fromEntries(scripts.map((script) => [script, `echo ${script} >> ran.log`])) });
+  const root = repo({ 'package.json': manifest('lint') });
+  let whileWaiting = (): void | Promise<void> => undefined;
+  const governor: Pick<LeaseArbiter, 'withHostTestSlot'> = {
+    withHostTestSlot: async (work) => {
+      await whileWaiting();
+      return work(undefined);
+    },
+  };
+  const browse = addProjectHandlers({ store: controlStore({ now: 1 }), governor })['global.projects.browse'];
+  const reviewed = async () => (await browse({ op: 'inspect', path: root })).inspection?.detectedChecks ?? [];
+  const lintOnly = await reviewed();
+  expect(lintOnly).toEqual([{ cwd: '.', command: 'npm run lint' }]);
+
+  whileWaiting = () => writeFileSync(join(root, 'package.json'), manifest('lint', 'build'));
+  await expect(browse({ op: 'trial', path: root, checks: lintOnly })).rejects.toMatchObject({ code: 'conflict' });
+  expect(existsSync(join(root, 'ran.log'))).toBe(false);
+
+  // reviewed again, the new list runs; while it waits for its slot, a try of another list is refused instead of answered with it
+  const both = await reviewed();
+  let grantSlot = (): void => undefined;
+  let trial: ReturnType<typeof browse> | undefined;
+  await new Promise<void>((queued) => {
+    whileWaiting = () => new Promise<void>((granted) => {
+      grantSlot = granted;
+      queued();
+    });
+    trial = browse({ op: 'trial', path: root, checks: both });
+  });
+  await expect(browse({ op: 'trial', path: root, checks: lintOnly })).rejects.toThrow('A different list of checks is being tried');
+  grantSlot();
+  expect((await trial)?.trials).toEqual(both.map((check) => ({ ...check, outcome: 'passed' })));
+  expect(readFileSync(join(root, 'ran.log'), 'utf8')).toBe('lint\nbuild\n');
 });

@@ -1,3 +1,4 @@
+import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
@@ -249,7 +250,9 @@ export const GLOBAL_PROCEDURES = {
   ),
   /**
    * The folder picker: lists or makes a folder, inspects a repository, clones one into the projects folder without
-   * adding it (`clone`, answered with its inspection), or deletes such a clone again (`discardClone`).
+   * adding it (`clone`, answered with its inspection), or deletes such a clone again (`discardClone`). `trial` runs
+   * each check the repository suggests once, in place, and answers how each ended; `checks` is the list the owner
+   * reviewed, and nothing runs (`conflict`) unless the repository still suggests exactly that.
    */
   'global.projects.browse': procedure(
     discriminated(
@@ -259,6 +262,7 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('inspect'), path: name }),
       object({ op: literal('clone'), url: name, folder: optional(name), branch: optional(name) }),
       object({ op: literal('discardClone'), path: name }),
+      object({ op: literal('trial'), path: name, checks: array(object({ cwd: name, command: name })) }),
     ),
     object({
       path: name,
@@ -277,9 +281,7 @@ export const GLOBAL_PROCEDURES = {
           path: name,
           name,
           branch: nullable(name),
-          /** The root's check command; null when it has none, even if its subfolders do. */
-          checkCommand: nullable(name),
-          /** Every detected check, sorted: the root's, else those of its subfolders; [] when none. */
+          /** Every detected check: the root's, then its subfolders' by folder, each fastest to fail first; [] when none. */
           detectedChecks: array(object({ cwd: name, command: name })),
           /** The repository's local branches, the checked-out one always among them; a long list is cut. */
           branches: array(name),
@@ -290,6 +292,8 @@ export const GLOBAL_PROCEDURES = {
           legacyRelay: nullable(legacyRelaySchema),
         }),
       ),
+      /** Only for `trial`: how each detected check ended. */
+      trials: optional(array(object({ cwd: name, command: name, outcome: oneOf(CHECK_TRIAL_OUTCOMES) }))),
     }),
   ),
   /**

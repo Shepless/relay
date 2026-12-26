@@ -362,3 +362,39 @@ test('holdIdleWork holds only while no agent or chat lease is held or waiting, a
   resume(); // a second release changes nothing
   expect(answers()).toMatchObject([['p-a', { type: 'lease.grant', requestId: 'a2' }], ['p-b', { type: 'lease.grant', requestId: 'c1' }]]);
 });
+
+test('the host\'s own test run waits for a slot, holds it past the lease time, and gives it back even when it fails', async () => {
+  const { clock, answers, ask, release, leases } = arbiter();
+  ask('p-a', 't1', 'test');
+  const [grant] = answers();
+  let fail = (): void => undefined;
+  const work = vi.fn(() => new Promise<never>((_, reject) => { fail = () => reject(new Error('broke')); }));
+  const run = leases.withHostTestSlot(work);
+  await Promise.resolve();
+  expect(work).not.toHaveBeenCalled();
+  release('p-a', leaseOf(grant));
+  await vi.waitFor(() => expect(work).toHaveBeenCalledWith(expect.objectContaining({ cpuCores: 1, cpuSet: '0' })));
+
+  ask('p-b', 't2', 'test');
+  clock.now += 120_000;
+  leases.tick();
+  expect(answers()).toEqual([]);
+  expect(leases.status().leases).toContainEqual({ kind: 'test', active: 1, waiting: 1, cap: 1 });
+  expect(leases.status().projects.map(({ projectId }) => projectId)).toEqual(['p-b']);
+  fail();
+  await expect(run).rejects.toThrow('broke');
+  expect(answers()).toEqual([granted('p-b', 't2')]);
+});
+
+test('the host\'s own test run is refused, never run, when no slot frees in time or the disk is full', async () => {
+  const { clock, pressure, ask, leases } = arbiter();
+  ask('p-a', 't1', 'test');
+  const work = vi.fn(async () => undefined);
+  const late = leases.withHostTestSlot(work, 1_000);
+  clock.now += 1_000;
+  leases.tick();
+  await expect(late).rejects.toThrow('busy with other test runs');
+  pressure.hardFloor = 'disk';
+  await expect(leases.withHostTestSlot(work)).rejects.toThrow('out of disk space');
+  expect(work).not.toHaveBeenCalled();
+});

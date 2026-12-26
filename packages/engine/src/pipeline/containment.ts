@@ -4,7 +4,7 @@
 // runners, compilers and math libraries read, and an optional delegated cgroup v2 (`RELAY_CGROUP_ROOT`). Every budget
 // field is checked here, whatever the IPC check let through: a field that does not validate is dropped, so nothing in
 // a budget can reach an argument other than as a checked number or CPU list. `RELAY_CONTAINMENT=off` turns it all off.
-import type { ServerToEngine } from '@relay-v3/contract';
+import { concurrencyHints, type ServerToEngine } from '@relay-v3/contract';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
@@ -36,8 +36,6 @@ const SYSTEM_DIRS = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'] as const;
 const MAX_CPU = 4095;
 const MAX_CORES = 4096;
 const IONICE_CLASS = { 'best-effort': '2', idle: '3' } as const;
-/** The smallest heap cap ever set through `NODE_OPTIONS`: a cap below it breaks ordinary builds. */
-const MIN_HEAP_MB = 512;
 type Wrapper = 'taskset' | 'nice' | 'ionice';
 const CGROUP_PERIOD_US = 100_000;
 /** Where the cgroup v2 filesystem is mounted: a delegated root must sit under it. */
@@ -179,27 +177,6 @@ function usableCpuSet(cpuSet: string | undefined, allowed: () => readonly number
   const may = allowed();
   const usable = may === null ? wanted : wanted.filter((cpu) => may.includes(cpu));
   return usable.length === 0 ? null : cpuListOf(usable);
-}
-
-/**
- * The concurrency hints for `cores`: the server's budget wins over what the engine inherited, `MAKEFLAGS` keeps its
- * other flags, and `NODE_OPTIONS` gains a heap cap only when it has none.
- */
-export function concurrencyHints(cores: number, memoryMb: number | undefined, env: NodeJS.ProcessEnv): Record<string, string> {
-  const n = String(cores);
-  const hints: Record<string, string> = {
-    // Vitest 4+ reads MAX_WORKERS; 2 and 3 read the per-pool THREADS and FORKS pairs. Their minimums are pinned to 1
-    // because a project's own `minWorkers` above the cap makes the pool refuse to start.
-    RELAY_CPU_BUDGET: n, VITEST_MAX_WORKERS: n, VITEST_MAX_THREADS: n, VITEST_MAX_FORKS: n, VITEST_MIN_THREADS: '1', VITEST_MIN_FORKS: '1',
-    JEST_WORKERS: n, PYTEST_XDIST_AUTO_NUM_WORKERS: n, RUST_TEST_THREADS: n, CARGO_BUILD_JOBS: n,
-    RAYON_NUM_THREADS: n, GOMAXPROCS: n, UV_THREADPOOL_SIZE: String(Math.max(4, cores)), OMP_NUM_THREADS: n, OPENBLAS_NUM_THREADS: n,
-    MAKEFLAGS: [...(env.MAKEFLAGS ?? '').split(/\s+/).filter((flag) => flag !== '' && !/^-j\d*$|^--jobs(?:=\d+)?$/.test(flag)), `-j${n}`].join(' '),
-  };
-  const nodeOptions = env.NODE_OPTIONS ?? '';
-  if (memoryMb !== undefined && !nodeOptions.includes('--max-old-space-size')) {
-    hints.NODE_OPTIONS = `${nodeOptions} --max-old-space-size=${Math.max(MIN_HEAP_MB, memoryMb)}`.trim();
-  }
-  return hints;
 }
 
 /** `name` as an executable file in a fixed system folder, or null. */

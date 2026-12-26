@@ -10,6 +10,7 @@ import { LocateStep, type LocateDraft } from './AddProjectStepLocate';
 import { defaultChoices, ReviewStep, setupOf, startsOnboarding, type ReviewChoices } from './AddProjectStepReview';
 import { BlankStep, KindStep, type BlankDraft, type ProjectKind } from './AddProjectStepStart';
 import { useFolderInspection, type FolderInspection, type RepositoryInspection } from './FolderInspectionCallout';
+import { useCheckTrial } from './useCheckTrial';
 import { FolderPicker, joinPath } from './FolderPicker';
 import { useStagedClone, type CloneState } from './useStagedClone';
 
@@ -94,9 +95,11 @@ function useWizard(onClose: () => void) {
 
   const found = foundOf(locate.source, staged.state, local);
   const choices = found === null ? null : { ...defaultChoices(found), ...overrides };
+  // A fresh clone has nothing installed for its checks to run with, so only a folder already on this host can be tried.
+  const trial = { ...useCheckTrial(found), offered: locate.source === 'folder' };
   const cloning = staged.state.status === 'cloning';
   const canClone = projectsDir !== undefined && locate.url.trim() !== '' && isFolderName(locate.cloneFolder.trim());
-  const primary = primaryOf({ step, locate, blank, canClone, cloning, adding: adder.adding, found, choices, inspectionFailed: local.status === 'error' });
+  const primary = primaryOf({ step, locate, blank, canClone, cloning, adding: adder.adding, trying: trial.state.status === 'running', found, choices, inspectionFailed: local.status === 'error' });
 
   const go = (next: Step) => {
     adder.clearFailure();
@@ -120,7 +123,7 @@ function useWizard(onClose: () => void) {
   const addReviewed = () => {
     if (found === null || choices === null) return;
     // A staged clone is on disk already, so it is added as a folder.
-    adder.add({ op: 'folder', path: found.path, setup: setupOf(found, choices) }, locate.source === 'clone' ? staged.release() : undefined, startsOnboarding(found, choices));
+    adder.add({ op: 'folder', path: found.path, setup: setupOf(found, choices, trial.state) }, locate.source === 'clone' ? staged.release() : undefined, startsOnboarding(found, choices));
   };
   const forward: Readonly<Record<Step, () => void>> = {
     start: () => go(kind === 'blank' ? 'blank' : 'locate'),
@@ -142,7 +145,7 @@ function useWizard(onClose: () => void) {
   };
 
   return {
-    ...drafts, step, host, projectsDir, adder, local, found, choices, clone, canClone, cloneState: staged.state, primary, back, submit, editLocate, startBlank,
+    ...drafts, step, host, projectsDir, adder, local, found, choices, trial, clone, canClone, cloneState: staged.state, primary, back, submit, editLocate, startBlank,
     change: (change: Partial<ReviewChoices>) => setOverrides((made) => ({ ...made, ...change })),
   };
 }
@@ -191,7 +194,7 @@ function AddProject({ onClose }: { readonly onClose: () => void }) {
 
 /** The current step's fields. */
 function StepBody({ wizard, headingRef, onBrowse }: { readonly wizard: Wizard; readonly headingRef: Ref<HTMLHeadingElement>; readonly onBrowse: () => void }) {
-  const { step, submit, local, adder, found, choices } = wizard;
+  const { step, submit, local, adder, found, choices, trial } = wizard;
   if (step === 'locate') {
     return (
       <LocateStep
@@ -218,7 +221,7 @@ function StepBody({ wizard, headingRef, onBrowse }: { readonly wizard: Wizard; r
         <ReviewStep
           headingRef={headingRef}
           name={folderOf(wizard.locate.folder)}
-          review={found === null || choices === null ? null : { found, choices }}
+          review={found === null || choices === null ? null : { found, choices, trial }}
           problem={local.status === 'error' ? local.message : null}
           disabled={adder.adding}
           onChange={wizard.change}
@@ -251,6 +254,7 @@ interface PrimaryInput {
   readonly canClone: boolean;
   readonly cloning: boolean;
   readonly adding: boolean;
+  readonly trying: boolean;
   readonly found: RepositoryInspection | null;
   readonly choices: ReviewChoices | null;
   readonly inspectionFailed: boolean;
@@ -266,9 +270,10 @@ function locatePrimary({ locate, canClone, cloning, inspectionFailed }: PrimaryI
   return { label: 'Continue', disabled: locate.folder.trim() === '' || inspectionFailed };
 }
 
-function reviewPrimary({ adding, found, choices }: PrimaryInput): Primary {
+function reviewPrimary({ adding, trying, found, choices }: PrimaryInput): Primary {
   const onboarding = found !== null && choices !== null && startsOnboarding(found, choices);
   if (adding) return { label: 'Adding…', disabled: true };
+  if (trying) return { label: 'Trying checks…', disabled: true };
   return { label: onboarding ? 'Add & start onboarding' : 'Add project', disabled: found === null };
 }
 

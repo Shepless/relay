@@ -1106,9 +1106,9 @@ test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG 
   ] as const) expect(isAllowedAuthUrl(provider, url), `${provider} ${url}`).toBe(false);
 });
 
-test('M106: a folder inspection carries its detected checks next to the backwards-compatible root checkCommand', () => {
+test('M106: a folder inspection must carry its detected checks', () => {
   const output = RPC_CATALOG['global.projects.browse'].output;
-  const inspection = { path: '/r', name: 'r', branch: 'main', checkCommand: null, detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null };
+  const inspection = { path: '/r', name: 'r', branch: 'main', detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }], branches: ['main'], envFiles: [], aiDocFiles: [], legacyRelay: null };
   expect(output.safeParse({ path: '/r', entries: [], inspection }).ok).toBe(true);
   expect(output.safeParse({ path: '/r', entries: [], inspection: { ...inspection, detectedChecks: [] } }).ok).toBe(true);
   const legacy = { ...inspection, detectedChecks: undefined };
