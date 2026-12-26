@@ -2,7 +2,7 @@
 // Lead chat is made. Every list is read one past its limit and an overflow refuses the handover, so work is never left
 // out unsaid; only descriptive text is shortened, and each row keeps the id to read the rest by.
 import {
-  recordTitleOf, sliceStatusOf, type LifecycleState, type SliceHold,
+  isInFlight, recordTitleOf, sliceStatusOf, type LifecycleState, type SliceHold, type SliceStatus,
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { isReviewVersionStale } from '../architecture/freshness';
@@ -30,7 +30,7 @@ export class HandoverTooLargeError extends Error {
 }
 
 const SLICE_COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS milestoneCode, ${RANK} AS rank, s.title, s.state,
-  ${HOLD_COLUMNS}, s.current_step AS step, s.queued_seq AS queuedSeq, s.updated_at AS updatedAt, pr.run_id AS runId,
+  ${HOLD_COLUMNS}, pr.next_retry_at AS retryAt, s.current_step AS step, s.queued_seq AS queuedSeq, s.updated_at AS updatedAt, pr.run_id AS runId,
   s.delivery_branch AS branch, s.pr_url AS pr`;
 const SLICE_FROM = `JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
 /** Queued and running work (\`slices_active\`), then anything else held (\`slices_held\`). */
@@ -82,6 +82,7 @@ interface SliceRow extends HoldColumns {
   readonly rank: number;
   readonly title: string;
   readonly state: LifecycleState;
+  readonly retryAt: number | null;
   readonly step: string | null;
   readonly queuedSeq: number | null;
   readonly updatedAt: number;
@@ -105,28 +106,36 @@ const short = (value: unknown, bytes = TITLE_BYTES): string => clip(String(value
 /** \`row\` without the fields that say nothing. */
 const said = (row: Row): Row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null && value !== undefined && value !== ''));
 
-/** Held first, then running, then the queue in its order. */
-const groupOf = (row: SliceRow): number => (row.unifiedCode !== null ? 0 : row.state === 'active' ? 1 : 2);
-const inOrder = (a: SliceRow, b: SliceRow): number => groupOf(a) - groupOf(b)
-  || (a.queuedSeq ?? 0) - (b.queuedSeq ?? 0) || a.updatedAt - b.updatedAt || (a.sliceId < b.sliceId ? -1 : 1);
+/** A live slice with its hold and the one display status everything here is told from. */
+interface LiveSlice {
+  readonly row: SliceRow;
+  readonly held: SliceHold | null;
+  readonly status: SliceStatus;
+}
 
-function sliceFact(row: SliceRow, hold: SliceHold | null, queuePosition: number | undefined): Row {
-  const status = sliceStatusOf({ state: row.state, hold, nextRetryAt: row.nextRetryAt }, queuePosition === undefined ? {} : { queuePosition });
+function liveSlice(row: SliceRow): LiveSlice {
+  const held = holdOf(row);
+  return { row, held, status: sliceStatusOf({ ...row, hold: held }) };
+}
+
+/** Held first, then running, then the queue in its order. */
+const groupOf = ({ held, status }: LiveSlice): number => (held !== null ? 0 : isInFlight(status) ? 1 : 2);
+const inOrder = (a: LiveSlice, b: LiveSlice): number => groupOf(a) - groupOf(b)
+  || (a.row.queuedSeq ?? 0) - (b.row.queuedSeq ?? 0) || a.row.updatedAt - b.row.updatedAt || (a.row.sliceId < b.row.sliceId ? -1 : 1);
+
+function sliceFact({ row, held, status }: LiveSlice, queuePosition: number | undefined): Row {
   return said({
     sliceId: row.sliceId, code: row.milestoneCode && `${row.milestoneCode}-${row.rank}`, title: short(row.title), status: status.label,
-    milestoneId: row.milestoneId, step: row.step, runId: row.runId, holdCode: hold?.code, holdReason: hold && short(hold.reason, NOTE_BYTES),
-    heldSince: hold?.since, retryAt: row.nextRetryAt, queuePosition, branch: row.branch, pullRequest: row.pr,
+    milestoneId: row.milestoneId, step: row.step, runId: row.runId, holdCode: held?.code, holdReason: held && short(held.reason, NOTE_BYTES),
+    heldSince: held?.since, retryAt: row.retryAt, queuePosition, branch: row.branch, pullRequest: row.pr,
   });
 }
 
 function slicesOf(conn: Reader): { readonly liveSlices: Row[]; readonly milestones: Row[] } {
-  const found = within(rows(conn, LIVE_SLICES) as unknown as SliceRow[], 'slices').sort(inOrder);
+  const found = within(rows(conn, LIVE_SLICES) as unknown as SliceRow[], 'slices').map(liveSlice).sort(inOrder);
   let queued = 0;
-  const liveSlices = found.map((row) => {
-    const hold = holdOf(row);
-    return sliceFact(row, hold, row.state === 'queued' && hold === null ? (queued += 1) : undefined);
-  });
-  const ids = [...new Set(found.map((row) => row.milestoneId))];
+  const liveSlices = found.map((slice) => sliceFact(slice, slice.status.kind === 'queued' ? (queued += 1) : undefined));
+  const ids = [...new Set(found.map(({ row }) => row.milestoneId))];
   within(ids, 'milestones');
   const milestones = rows(conn, MILESTONES, JSON.stringify(ids)).map((row) => said({ ...row, title: short(row['title']) }));
   return { liveSlices, milestones };
