@@ -1,4 +1,4 @@
-import { normalizeTint, type RpcOutput } from '@relay-v3/contract';
+import { normalizeTint, type InboxAlertKey, type RpcOutput } from '@relay-v3/contract';
 import type { SQLOutputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
 import { slotOf } from './workflows';
@@ -6,7 +6,8 @@ import { flag } from './write';
 
 /** Relay's own settings, the one typed object `global.settings.get` answers and `global.settings.set` changes. */
 type Settings = RpcOutput<'global.settings.get'>['settings'];
-type NotifyEvent = keyof NonNullable<Settings['notifyEvents']>;
+/** The priority-grouped Inbox switches have no column yet, so they are not saved here. */
+type NotifyEvent = Exclude<keyof NonNullable<Settings['notifyEvents']>, InboxAlertKey>;
 type Theme = NonNullable<Settings['theme']>;
 type Accent = NonNullable<Settings['accent']>;
 type Slot = NonNullable<Settings['leadDefault']>;

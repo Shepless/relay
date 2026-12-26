@@ -74,7 +74,7 @@ const MCP_CREDENTIAL_OWNER_ONLY = 'Raw credentials are owner-only: a header valu
 
 /** Why the owner alone reads, snoozes and finishes Inbox items. */
 const INBOX_OWNER_ONLY = 'The owner\'s own Inbox triage, like their read mark: Lead reading, snoozing or finishing an item would hide it from them.';
-const inboxTriage = Object.fromEntries(Object.entries({ markRead: ['.read'], snooze: ['.until'], unsnooze: [], archive: [], unarchive: [] }).flatMap(([op, own]) =>
+const inboxTriage = Object.fromEntries(Object.entries({ markRead: ['.read', '.upToOrdinal'], snooze: ['.until'], unsnooze: [], archive: [], unarchive: [] }).flatMap(([op, own]) =>
   ['', '.kind', '.entityId', '.occurrence', ...own].map((field) => [`chat.inbox#op=${op}${field}`, INBOX_OWNER_ONLY])));
 
 /**
@@ -675,6 +675,7 @@ const PLAN: readonly Plan[] = [
     tool: 'chat',
     calls: () => [...acts('list', {}, { includeArchived: true }), ...acts('read', { chatIds: [LEAD] }), ...acts('send', { chatIds: [LEAD], text: 'Go on' }), ...acts('steer', { chatIds: [LEAD], text: 'Hi' }), ...acts('stop', { chatIds: [LEAD] })],
   },
+  { tool: 'chat', calls: one({ action: 'inbox' }), proves: ([inbox]) => expect(inbox).toMatchObject({ items: expect.any(Array), counts: { needs: expect.any(Number) } }) },
   { tool: 'chat', calls: one({ action: 'dismiss_need', chatIds: [LEAD] }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
   {
     tool: 'chat',

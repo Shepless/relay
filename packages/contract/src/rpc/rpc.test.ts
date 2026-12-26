@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(110);
+  expect(names.length).toBeLessThanOrEqual(111);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -924,6 +924,8 @@ test('the engine sends notify events to the server, a browser says which chat it
   expect(engineToServer.parse(slice)).toEqual(slice);
   expect(engineToServer.safeParse({ ...slice, route: 'settings' })).toMatchObject({ ok: false, issues: [{ path: '$.route' }] });
   expect(RPC_CATALOG['global.settings.set'].input.parse({ changes: { notifyEvents: { highLoad: false } } })).toEqual({ changes: { notifyEvents: { highLoad: false } } });
+  const grouped = { changes: { notifyEvents: { highQuestion: false, normalReport: true, lowShipped: true } } };
+  expect(RPC_CATALOG['global.settings.set'].input.parse(grouped)).toEqual(grouped);
   const toast = { type: 'server.toast', id: 'highLoad:1', event: 'highLoad', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 };
   expect(serverToClient.parse(toast)).toEqual(toast);
   expect(serverToClient.safeParse({ ...toast, tone: 'urgent' })).toMatchObject({ ok: false, issues: [{ path: '$.tone' }] });
@@ -1058,8 +1060,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 110, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(110);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 111, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(111);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

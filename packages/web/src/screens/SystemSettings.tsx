@@ -1,4 +1,4 @@
-import { EFFORTS, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { EFFORTS, type RpcInput, type RpcOutput, type InboxAlertKey } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
 import { HostAccessPanel } from '../components/HostAccessPanel';
@@ -28,10 +28,10 @@ type Settings = RpcOutput<'global.settings.get'>['settings'];
 type Changes = RpcInput<'global.settings.set'>['changes'];
 type ServerStatus = RpcOutput<'global.server.status'>;
 type ServerAction = RpcInput<'global.server.act'>['action'];
-type EventKey = keyof NonNullable<Settings['notifyEvents']>;
+type EventKey = Exclude<keyof NonNullable<Settings['notifyEvents']>, InboxAlertKey>;
 type Section = 'general' | 'server';
 
-/** Every event in `notifyEvents`, in its order; the `Record` keeps the list complete. */
+/** Every event in `notifyEvents` but the Inbox's priority-grouped switches, in its order; the `Record` keeps the list complete. */
 const EVENT_LABELS: Readonly<Record<EventKey, string>> = {
   questions: 'Questions for you', failures: 'Failures', usageLimit: 'Usage limit reached', releaseReady: 'Release ready', milestoneReleased: 'Milestone released',
   sliceCompleted: 'Slice completed', updateAvailable: 'Update available', previewFailed: 'Preview failed', leadReplied: 'Lead replied', highLoad: 'High host load',

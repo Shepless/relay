@@ -7,9 +7,9 @@ type StoredItem = Parameters<Heads['replace']>[1][number];
 
 /** Stores the head `projectId`'s engine reported, replacing its last one and marking it fresh. */
 export function storeInboxHead(heads: Heads, projectId: string, { items, counts }: InboxHead, now: number): void {
-  const rows = items.map(({ sessionId, sliceId, runId, releaseId, ...item }): StoredItem => {
+  const rows = items.map(({ sessionId, sliceId, runId, releaseId, bucket = 'activity', ...item }): StoredItem => {
     const refs = JSON.stringify({ sessionId, sliceId, runId, releaseId });
-    return { ...item, metaJson: refs === '{}' ? null : refs };
+    return { ...item, bucket, metaJson: refs === '{}' ? null : refs };
   });
   heads.replace(projectId, rows, counts, now);
 }

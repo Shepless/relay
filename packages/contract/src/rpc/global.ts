@@ -1,3 +1,4 @@
+import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
@@ -47,6 +48,8 @@ const usageSummary = object({
 });
 
 const notify = optional(boolean());
+/** One switch per Inbox type, its name starting with the priority it is grouped under. */
+const inboxAlerts = Object.fromEntries(INBOX_ALERT_KEYS.map((key) => [key, notify])) as Record<InboxAlertKey, typeof notify>;
 /** The most cores a governor setting may name: past any real host, so a typo cannot store an absurd number. */
 const MAX_CORES = 1024;
 
@@ -123,6 +126,7 @@ const settings = object({
       previewFailed: notify,
       leadReplied: notify,
       highLoad: notify,
+      ...inboxAlerts,
     }),
   ),
   leadDefault: optional(nullable(stepSlotConfig)),

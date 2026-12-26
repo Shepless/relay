@@ -4,6 +4,7 @@
  * actions takes the one it does as `action`, and every id as `<thing>Id`; pure reads are tools of their own, apart
  * from the tools that change things, so a runner may make read calls side by side.
  */
+import { INBOX_ALERT_KEYS } from './inbox-policy';
 import { CANONICAL_UUID } from './ids';
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
 import { INTEGRATION_AREAS, INTEGRATION_KEYS } from './integrations';
@@ -232,6 +233,7 @@ const PROJECT_SETTINGS = [
   'governorTestSlots', 'governorCoresPerTest', 'governorMaxParallelSlices', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
   'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
   'notifyEvents.previewFailed', 'notifyEvents.leadReplied', 'notifyEvents.highLoad',
+  ...INBOX_ALERT_KEYS.map((key) => `notifyEvents.${key}`),
 ];
 const ONBOARDING_ACTS = ['status', 'complete', 'dismiss', 'setLegacyMode'] as const;
 /** What `project` `setup` does to the project's set-up items. */
@@ -407,6 +409,7 @@ const ACTION_SETS = {
     },
     actions: {
       list: { does: 'Every chat not marked done.', takes: ['includeArchived'] },
+      inbox: { does: 'Read this project\'s Inbox as the owner sees it: High, Normal and Low items with their counts. Read only: only the owner snoozes or dismisses.' },
       read: { does: 'Each chat\'s latest messages.', needs: ['chatIds'] },
       send: { does: 'Post a new message to each chat, as the owner\'s message box does.', needs: ['chatIds', 'text'] },
       steer: { does: 'Redirect each chat\'s turn in flight.', needs: ['chatIds', 'text'] },

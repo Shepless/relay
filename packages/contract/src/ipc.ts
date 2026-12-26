@@ -1,4 +1,5 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
+import { INBOX_ALERT_KEYS } from './inbox-policy';
 import { inboxHead } from './rpc/inbox';
 import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, sliceId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
@@ -389,7 +390,7 @@ const serverLifecycle = object({
 const serverToast = object({
   type: literal('server.toast'),
   id: name,
-  event: oneOf(['leadReplied', 'questions', 'failures', 'usageLimit', 'releaseReady', 'milestoneReleased', 'sliceCompleted', 'updateAvailable', 'previewFailed', 'highLoad']),
+  event: oneOf(['leadReplied', 'questions', 'failures', 'usageLimit', 'releaseReady', 'milestoneReleased', 'sliceCompleted', 'updateAvailable', 'previewFailed', 'highLoad', ...INBOX_ALERT_KEYS]),
   tone: oneOf(['info', 'success', 'warning', 'error']),
   title: string(),
   body: string(),

@@ -159,6 +159,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = Object.fr
 
 /** The few RPCs only the owner's own window uses: each reason says why the Lead has no tool for it. */
 export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
+  { rpc: 'global.inbox.triage', reason: 'Snoozing and dismissing Inbox items is the owner\'s own triage: Lead reads the Inbox, and hiding an item would hide it from them.' },
   { rpc: 'terminal.open', reason: 'Interactive shell access belongs exclusively to the owner.' },
   { rpc: 'terminal.input', reason: 'Interactive shell access belongs exclusively to the owner.' },
   { rpc: 'terminal.resize', reason: 'Interactive shell access belongs exclusively to the owner.' },

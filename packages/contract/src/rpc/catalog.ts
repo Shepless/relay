@@ -5,6 +5,7 @@ import { EFFICIENCY_PROCEDURES } from './efficiency';
 import { FILES_PROCEDURES } from './files';
 import { GIT_PROCEDURES } from './git';
 import { GLOBAL_PROCEDURES } from './global';
+import { INBOX_PROCEDURES } from './inbox';
 import { INTEGRATION_PROCEDURES } from './integrations';
 import { PIPELINE_PROCEDURES } from './pipeline';
 import { PREVIEW_PROCEDURES } from './preview';
@@ -30,6 +31,7 @@ export const RPC_CATALOG = {
   ...INTEGRATION_PROCEDURES,
   ...ARCHITECTURE_PROCEDURES,
   ...PROJECT_PROCEDURES,
+  ...INBOX_PROCEDURES,
 } as const;
 
 type RpcCatalog = typeof RPC_CATALOG;

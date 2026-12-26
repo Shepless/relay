@@ -227,7 +227,7 @@ test('a refused call names the tool, lists every issue with a "did you mean" for
   expect(issues('slice_run', { action: 'put-back', sliceId: 's-1' })?.[0]).toBe('action: expected one of build, quick, retry, put_back, stop, revert, settle, got "put-back" (did you mean "put_back"?)');
   expect(issues('slice_run', { action: 'put_back', sliceId: 's-1', reason: 'Plan changed' })).toBeNull();
   expect(issues('project', { action: 'set_setting', setting: 'governorTestSlot', value: '2' })?.[0]).toMatch(/^setting: expected one of .*\(did you mean "governorTestSlots"\?\)$/);
-  for (const setting of ['governorReservedCores', 'governorTestSlots', 'governorCoresPerTest', 'notifyEvents.leadReplied', 'check_command']) {
+  for (const setting of ['governorReservedCores', 'governorTestSlots', 'governorCoresPerTest', 'notifyEvents.leadReplied', 'notifyEvents.highApproval', 'check_command']) {
     expect(issues('project', { action: 'set_setting', setting, value: 'auto' }), setting).toBeNull();
   }
 });
@@ -387,4 +387,10 @@ test('chat_history takes a predecessor chat from Lead only; workers have no chat
   expect(check('lead', { previousSessionId: 'other' })).toContain('previousSessionId: expected a lowercase UUID');
   expect(check('chat', args)).toContain('previousSessionId: unknown field');
   expect(authorizeTool('chat_history', { role: 'worker' }).ok).toBe(false);
+});
+
+test('Lead reads the Inbox through chat, and only the owner snoozes or dismisses what is in it', () => {
+  expect(issues('chat', { action: 'inbox' })).toBeNull();
+  expect(Object.keys(TOOL_REGISTRY).filter((name) => TOOL_REGISTRY[name]!.rpc.includes('global.inbox.triage'))).toEqual([]);
+  expect(LEAD_PARITY_EXCEPTIONS.map((exception) => exception.rpc)).toContain('global.inbox.triage');
 });

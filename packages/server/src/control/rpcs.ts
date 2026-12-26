@@ -56,7 +56,7 @@ interface ControlPlane {
 const DONE = { ok: true } as const;
 
 /** The `global.*` procedures about the host itself: its updates, rules and telemetry. */
-type HostName = 'global.server.status' | 'global.server.act' | 'global.rules';
+type HostName = 'global.server.status' | 'global.server.act' | 'global.rules' | 'global.inbox.triage';
 
 interface ServerPlane extends ProjectOpsPlane {
   readonly store: GlobalStore;
@@ -241,6 +241,8 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in HostName | 
       };
     },
     'global.rules': (input: RpcInput<'global.rules'>) => appRules(home, input),
+    // no host or preview item is listed yet, so any item named is one that is not there
+    'global.inbox.triage': () => Promise.reject(new CodedError('conflict', 'That alert is no longer there.')),
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {
       if (action === 'backup') await updater.backup();
       else if (action === 'dockerPrune') await updater.dockerPrune();

@@ -324,7 +324,8 @@ export const CHAT_PROCEDURES = {
    * The owner's needs, `dismiss` for one of them, and what the owner does with a project Inbox item: `markRead` (`read`
    * false marks it unread again), `snooze` until a time within the next year, `archive` (Done), and `unsnooze` or
    * `unarchive` to take either back. Each names the item's `occurrence` as the `inbox` view listed it and is refused once
-   * the item has changed; none answers or settles it. Only `list` and `dismiss` answer the needs: the rest answer none,
+   * the item has changed; none answers or settles it. `markRead` of a chat's reply covers only the messages up to
+   * `upToOrdinal`, so one not yet received stays unread. Only `list` and `dismiss` answer the needs: the rest answer none,
    * as the `inbox` view shows what they did.
    *
    * The Check Health alert has its own three: `fixChecks` creates and starts a reviewed speed-up build (answering its
@@ -336,7 +337,7 @@ export const CHAT_PROCEDURES = {
       'op',
       object({ op: literal('list') }),
       object({ op: literal('dismiss'), needId: name }),
-      object({ op: literal('markRead'), ...inboxRef, read: optional(boolean()) }),
+      object({ op: literal('markRead'), ...inboxRef, read: optional(boolean()), upToOrdinal: optional(count) }),
       object({ op: literal('snooze'), ...inboxRef, until: timestamp }),
       object({ op: literal('unsnooze'), ...inboxRef }),
       object({ op: literal('archive'), ...inboxRef }),

@@ -16,7 +16,8 @@ import { OWNER_HELD } from './chat-reads';
 import type { Changes, ViewSource } from './hub';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
-type Candidate = Omit<InboxItem, 'readAt'>;
+/** Every source here still files its items in the legacy bucket, which the listing and the counts order by. */
+type Candidate = Omit<InboxItem, 'readAt' | 'bucket'> & { readonly bucket: NonNullable<InboxItem['bucket']> };
 type AsideSource = 'archived' | 'snoozed';
 type SourceName = Exclude<InboxCursor['source'], AsideSource>;
 const isAside = (source: InboxCursor['source']): source is AsideSource => source === 'archived' || source === 'snoozed';
@@ -383,7 +384,8 @@ export function inboxOccurrence(conn: Conn, kind: string, entityId: string): str
 
 const BUCKETS = ['needs_you', 'ready_to_land', 'activity'] as const;
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const order = (a: InboxItem, b: InboxItem): number => BUCKETS.indexOf(a.bucket) - BUCKETS.indexOf(b.bucket)
+const rank = ({ bucket = 'activity' }: InboxItem): number => BUCKETS.indexOf(bucket);
+const order = (a: InboxItem, b: InboxItem): number => rank(a) - rank(b)
   || b.occurredAt - a.occurredAt || compare(a.kind, b.kind) || compare(a.entityId, b.entityId);
 
 /** What `parts` hold: a part's own totals where it has them, else what it lists. */

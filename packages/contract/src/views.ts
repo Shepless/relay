@@ -20,6 +20,8 @@ const engineState = oneOf(['cold', 'starting', 'active', 'draining']);
 /** What `/all` shows of one project, kept by the server from the engine's `sync.summary` so no engine is woken to show it. */
 export const projectSummary = object({
   title: string(), active: count, queued: count, needs: count, releaseReady: count, updatedAt: timestamp,
+  /** Unsnoozed High Inbox items waiting on the owner; absent until the engine reports it. */
+  high: optional(count),
   architectureEnabled: optional(boolean()),
 });
 
@@ -153,9 +155,11 @@ const workRailAbTest = object({
  * the 4 most recently finished (`recent`, newest first). An unheld planned slice is never on it. `playbooks` lists every
  * open playbook run (running or awaiting its gate, newest started first) and then the 4 most recently started of the finished.
  * `gates` lists every release awaiting its gate, most recently changed first. `abTests` lists every open A/B test, newest
- * started first.
+ * started first. Given a `runId`, `run` is that one run.
  */
-const workRail = projectView('workRail', {}, object({
+const workRail = projectView('workRail', { runId: optional(runId) }, object({
+  /** The playbook run `runId` named, however old and with or without a chat; null when there is none. */
+  run: optional(nullable(workRailPlaybook)),
   active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice), playbooks: array(workRailPlaybook),
   gates: array(workRailGate),
   architecture: optional(nullable(workRailArchitecture)),
