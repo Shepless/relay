@@ -53,35 +53,50 @@ interface ParallelChecks {
   readonly collisions: number;
 }
 
-/** Whether the project's subfolder checks run side by side (on until chosen or learnt otherwise). */
-export function readParallelChecks(conn: SqlConnection): ParallelChecks {
-  const row = conn.prepare(READ_PARALLEL).get(PARALLEL_KEY) as { value: string } | undefined;
-  return row ? JSON.parse(row.value) as ParallelChecks : { enabled: true, collisions: 0 };
+/** As kept: `revision` counts the owner's choices, so a run begun before one never adds its collision after it. */
+interface StoredParallel extends ParallelChecks {
+  readonly revision: number;
 }
 
-function writeParallel(conn: SqlConnection, value: ParallelChecks, at: number): void {
+function storedParallel(conn: SqlConnection): StoredParallel {
+  const row = conn.prepare(READ_PARALLEL).get(PARALLEL_KEY) as { value: string } | undefined;
+  return { enabled: true, collisions: 0, revision: 0, ...(row ? JSON.parse(row.value) as Partial<StoredParallel> : {}) };
+}
+
+/** Whether the project's subfolder checks run side by side (on until chosen or learnt otherwise). */
+export function readParallelChecks(conn: SqlConnection): ParallelChecks {
+  const { enabled, collisions } = storedParallel(conn);
+  return { enabled, collisions };
+}
+
+function writeParallel(conn: SqlConnection, value: StoredParallel, at: number): void {
   conn.prepare(WRITE_PARALLEL).run(PARALLEL_KEY, JSON.stringify(value), at);
   conn.changed('standing_consents', PARALLEL_KEY);
 }
 
 /** The owner's choice; it starts the collision count afresh. */
 export function setParallelChecks(conn: SqlConnection, enabled: boolean, at: number = Date.now()): void {
-  conn.transaction(() => writeParallel(conn, { enabled, collisions: 0 }, at));
+  conn.transaction(() => writeParallel(conn, { enabled, collisions: 0, revision: storedParallel(conn).revision + 1 }, at));
 }
 
-/** What `runChecks` is given to run subfolder checks side by side: undefined when the project runs them one at a time. */
-export function parallelOf(conn: SqlConnection, now: () => number = Date.now): ParallelRun | undefined {
-  if (!readParallelChecks(conn).enabled) return undefined;
-  return {
-    onCollision: () => conn.transaction(() => {
-      const { enabled, collisions } = readParallelChecks(conn);
-      writeParallel(conn, { enabled: enabled && collisions + 1 < COLLISION_LIMIT, collisions: collisions + 1 }, now());
-    }),
+/** What `runChecks` asks, once its lease is granted, whether to run subfolder checks side by side: undefined for one at a time. */
+export function parallelOf(conn: SqlConnection, now: () => number = Date.now): () => ParallelRun | undefined {
+  return () => {
+    const { enabled, revision } = storedParallel(conn);
+    if (!enabled) return undefined;
+    return {
+      onCollision: () => conn.transaction(() => {
+        const current = storedParallel(conn);
+        if (current.revision !== revision) return;
+        const collisions = current.collisions + 1;
+        writeParallel(conn, { enabled: current.enabled && collisions < COLLISION_LIMIT, collisions, revision }, now());
+      }),
+    };
   };
 }
 
 interface ParallelRun {
-  /** Called once for a run in which a folder failed beside the others and then passed on its own. */
+  /** Called once for a run in which a folder failed while another was running and then passed on its own. */
   readonly onCollision: () => void;
 }
 
@@ -136,8 +151,9 @@ export function resolveCheckCwd(rootDir: string, cwd: string): { readonly ok: tr
   const dir = join(rootDir, ...cwd.split('/'));
   try {
     if (!statSync(dir).isDirectory()) return { ok: false, reason: `Check folder "${cwd}" is not a folder` };
-    const root = realpathSync(rootDir);
-    const real = realpathSync(dir);
+    // `.native` also settles letter case where the disk ignores it (macOS), so one folder has one path.
+    const root = realpathSync.native(rootDir);
+    const real = realpathSync.native(dir);
     const outside = relative(root, real);
     if (outside === '..' || outside.startsWith(`..${sep}`) || isAbsolute(outside)) return { ok: false, reason: `Check folder "${cwd}" resolves outside the repository` };
     return { ok: true, dir: real, root };
@@ -158,8 +174,8 @@ interface RunChecksOptions {
   readonly rootDir: string;
   /** Runs all the checks under one `test` lease, contained by its budget; without it they run unleased. */
   readonly lease?: Leased | undefined;
-  /** Runs separate subfolders' checks side by side; without it every check runs in turn. */
-  readonly parallel?: ParallelRun | undefined;
+  /** Asked once the lease is granted: its answer runs separate subfolders' checks side by side; without one they run in turn. */
+  readonly parallel?: (() => ParallelRun | undefined) | undefined;
   readonly signal?: AbortSignal | undefined;
   /** The wall-clock budget the checks share. */
   readonly timeoutMs?: number | undefined;
@@ -190,12 +206,13 @@ function validChangedFiles(files: readonly string[] | undefined): readonly strin
 }
 
 /**
- * Runs `checks` under one lease, each in its own folder. One after another, a failure never hides the next check's. With
- * `parallel` and two or more subfolders, the root checks run first and stop at a failure (nothing after it is run or
- * reported); then each subfolder's checks run in turn beside the other folders', the lease's processors shared out. A
- * folder that fails is run once more on its own. Either way they stop when the signal aborts or the shared `timeoutMs`
- * runs out; a folder that is missing or leaves the repository is `did_not_run` without spawning. The lease wait is kept
- * with one check only, so summing it never counts it twice. Results come back in the order of `checks`.
+ * Runs `checks` under one lease, each in its own folder. The root checks run first and stop at a failure (nothing after
+ * it is run or reported). Then the subfolders' checks run one after another, or, with `parallel` and two or more folders
+ * and processors, each folder's in turn beside the other folders', the lease's processors shared out; there a failure
+ * never hides the next check's. A folder that failed beside another is tried once more alone, only to learn whether they
+ * collided: its first result stands. They stop when the signal aborts or the shared `timeoutMs` runs out; a folder that
+ * is missing or leaves the repository is `did_not_run` without spawning. The lease wait is kept with one check only, so
+ * summing it never counts it twice. Results come back in the order of `checks`.
  */
 export function runChecks(options: RunChecksOptions): Promise<RanCheck[]> {
   const work = (grant: Pick<LeaseGrant, 'budget' | 'waitMs'>): Promise<RanCheck[]> => runWithList(options, grant);
@@ -235,50 +252,82 @@ interface Shared {
 interface Sequence {
   readonly budget: ResourceBudget | undefined;
   readonly stopOnFailure?: boolean;
-  /** The lease wait each check already carried, when it is run again. */
-  readonly waited?: ReadonlyMap<number, number>;
+  /** Notes which checks ran at the same time. */
+  readonly overlaps?: Overlaps;
+  /** A second, diagnostic run: its logs are kept apart from the first run's. */
+  readonly probe?: boolean;
 }
 
 async function runEach(options: RunChecksOptions, grant: Pick<LeaseGrant, 'budget' | 'waitMs'>, listFile: string | undefined): Promise<RanCheck[]> {
-  const { timeoutMs, now = Date.now } = options;
+  const { rootDir, timeoutMs, now = Date.now } = options;
+  const parallel = options.parallel?.();
   let wait = grant.waitMs;
   const shared: Shared = {
     options, listFile, deadline: timeoutMs === undefined ? undefined : now() + timeoutMs,
     takeWait: () => { const taken = wait; wait = 0; return taken; },
   };
-  const entries = options.checks.map((check, index) => ({ check, index }));
-  const lanes = lanesOf(entries);
-  const budgets = options.parallel === undefined || lanes.length < 2 ? [] : laneBudgets(grant.budget, lanes.length);
-  const ran = budgets.length < 2
-    ? await runSequence(shared, entries, { budget: grant.budget })
-    : await runLanes(shared, entries.filter(({ check }) => check.cwd === '.'), lanes, budgets, grant.budget);
+  const root: Entry[] = [];
+  const folders: Entry[] = [];
+  options.checks.forEach((check, index) => (isRoot(rootDir, check.cwd) ? root : folders).push({ check, index }));
+  const ran = await runSequence(shared, root, { budget: grant.budget, stopOnFailure: true });
+  if (ran.every(({ result }) => result.passed)) ran.push(...await runFolders(shared, folders, grant.budget, parallel));
   return ran.sort((a, b) => a.index - b.index).map(({ check, result }) => ({ check, result }));
 }
 
-/** The subfolder checks, grouped by the folder they run in. */
-function lanesOf(entries: readonly Entry[]): Entry[][] {
+/** Whether `cwd` is the repository root, by name or through a symlink. */
+function isRoot(rootDir: string, cwd: string): boolean {
+  const folder = resolveCheckCwd(rootDir, cwd);
+  return folder.ok && folder.dir === folder.root;
+}
+
+/** The subfolder checks, grouped by the folder they really run in, so two names of one folder never run at once. */
+function lanesOf(rootDir: string, entries: readonly Entry[]): Entry[][] {
   const lanes = new Map<string, Entry[]>();
   for (const entry of entries) {
-    const { cwd } = entry.check;
-    if (cwd !== '.') lanes.set(cwd, [...(lanes.get(cwd) ?? []), entry]);
+    const folder = resolveCheckCwd(rootDir, entry.check.cwd);
+    const key = folder.ok ? folder.dir : entry.check.cwd;
+    const lane = lanes.get(key);
+    if (lane) lane.push(entry);
+    else lanes.set(key, [entry]);
   }
   return [...lanes.values()];
 }
 
-async function runSequence(shared: Shared, entries: readonly Entry[], { budget, stopOnFailure = false, waited }: Sequence): Promise<Ran[]> {
+async function runSequence(shared: Shared, entries: readonly Entry[], sequence: Sequence): Promise<Ran[]> {
   const ran: Ran[] = [];
   for (const { check, index } of entries) {
-    const waitMs = waited ? () => waited.get(index) ?? 0 : shared.takeWait;
-    const { result, last } = await runOne(shared, budget, { check, index }, waitMs);
+    const ended = sequence.overlaps?.start(index);
+    const { result, last } = await runOne(shared, sequence, { check, index }).finally(ended);
     ran.push({ check, index, result });
-    if (last || (stopOnFailure && !result.passed)) break;
+    if (last || (sequence.stopOnFailure === true && !result.passed)) break;
   }
   return ran;
 }
 
+/** Which checks were running at the same time as which, by index. */
+class Overlaps {
+  private readonly running = new Set<number>();
+  private readonly peers = new Map<number, Set<number>>();
+
+  /** Notes that `index` started beside whatever is running; the answer notes its end. */
+  start(index: number): () => void {
+    this.peers.set(index, new Set(this.running));
+    for (const peer of this.running) this.peers.get(peer)?.add(index);
+    this.running.add(index);
+    return () => { this.running.delete(index); };
+  }
+
+  of(index: number): ReadonlySet<number> {
+    return this.peers.get(index) ?? new Set();
+  }
+}
+
+/** Slot `slot`'s part of `total` split `count` ways, the remainder shared out as `partitionCpuSet` shares its CPUs. */
+const shareOf = (total: number, slot: number, count: number): number => Math.floor(((slot + 1) * total) / count) - Math.floor((slot * total) / count);
+
 /**
- * The budget each side-by-side slot runs under: the lease's processors split into disjoint pins and even worker caps (and
- * its memory evenly), so together they stay within it. Fewer slots than `lanes` when there are fewer processors.
+ * The budget each side-by-side slot runs under: the lease's processors split into disjoint pins and matching worker caps
+ * (and its memory evenly), so together they stay within it. Fewer slots than `lanes` when there are fewer processors.
  */
 function laneBudgets(budget: ResourceBudget | undefined, lanes: number): (ResourceBudget | undefined)[] {
   const { cpuCores, cpuSet, memoryMb } = checkBudget(budget);
@@ -288,59 +337,59 @@ function laneBudgets(budget: ResourceBudget | undefined, lanes: number): (Resour
   return Array.from({ length: count }, (_, slot) => {
     if (budget === undefined) return undefined;
     const pin = pins?.[slot];
-    const share = cpuCores === undefined ? undefined : Math.floor(cpuCores / count);
+    const share = cpuCores === undefined ? undefined : shareOf(cpuCores, slot, count);
     const pinned = pin === undefined ? undefined : parseCpuSet(pin)?.length;
     const cores = pinned === undefined ? share : Math.min(pinned, share ?? pinned);
     return {
       ...budget,
       ...(pin === undefined ? {} : { cpuSet: pin }),
       ...(cores === undefined ? {} : { cpuCores: cores }),
-      ...(memoryMb === undefined ? {} : { memoryMb: Math.max(1, Math.floor(memoryMb / count)) }),
+      ...(memoryMb === undefined ? {} : { memoryMb: Math.max(1, shareOf(memoryMb, slot, count)) }),
     };
   });
 }
 
-async function runLanes(
-  shared: Shared, root: readonly Entry[], lanes: readonly (readonly Entry[])[], budgets: readonly (ResourceBudget | undefined)[],
-  budget: ResourceBudget | undefined,
-): Promise<Ran[]> {
-  const first = await runSequence(shared, root, { budget, stopOnFailure: true });
-  if (first.some(({ result }) => !result.passed)) return first;
+/** The subfolders' checks: in turn, or side by side when `parallel` allows it and there are folders and processors for two. */
+async function runFolders(shared: Shared, entries: readonly Entry[], budget: ResourceBudget | undefined, parallel: ParallelRun | undefined): Promise<Ran[]> {
+  // Grouped only now: a root check may have made the folders.
+  const lanes = parallel === undefined ? [] : lanesOf(shared.options.rootDir, entries);
+  const budgets = lanes.length < 2 ? [] : laneBudgets(budget, lanes.length);
+  if (parallel === undefined || budgets.length < 2) return runSequence(shared, entries, { budget });
+  const overlaps = new Overlaps();
   const done: Ran[][] = [];
   let next = 0;
   const slots = await Promise.allSettled(budgets.map(async (slot) => {
     while (next < lanes.length) {
       const lane = next++;
-      done[lane] = await runSequence(shared, lanes[lane]!, { budget: slot });
+      done[lane] = await runSequence(shared, lanes[lane]!, { budget: slot, overlaps });
     }
   }));
   const thrown = slots.find((slot) => slot.status === 'rejected');
   if (thrown) throw thrown.reason;
-  let collided = false;
-  for (const [lane, ran] of done.entries()) {
-    const again = await rerunAlone(shared, lanes[lane]!, ran, budget);
-    if (!again) continue;
-    done[lane] = again;
-    collided ||= again.every(({ result }) => result.passed);
-  }
-  if (collided) shared.options.parallel?.onCollision();
-  return [...first, ...done.flat()];
+  if (await collided(shared, lanes, done, overlaps, budget)) parallel.onCollision();
+  return done.flat();
 }
 
-/** A folder that failed beside the others, run again by itself; undefined when it did not fail or there is no time left to. */
-async function rerunAlone(shared: Shared, lane: readonly Entry[], ran: readonly Ran[], budget: ResourceBudget | undefined): Promise<Ran[] | undefined> {
-  const { signal, now = Date.now } = shared.options;
-  const outOfTime = (): boolean => signal?.aborted === true || (shared.deadline !== undefined && now() >= shared.deadline);
-  if (!ran.some(({ result }) => result.classification === 'tests_failed' || result.classification === 'timed_out') || outOfTime()) return undefined;
-  const waited = new Map(ran.map(({ index, result }) => [index, result.telemetry?.leaseWaitMs ?? 0]));
-  const again = await runSequence(shared, lane, { budget, waited });
-  // A second run the clock or a stop cut short says nothing: the first one stands.
-  return outOfTime() && again.some(({ result }) => !result.passed) ? undefined : again;
+/**
+ * Whether a folder failed only because another ran beside it: run again alone, it passes. Only a folder whose first
+ * failure overlapped a check that really ran is tried (its later failures may just follow from that one).
+ */
+async function collided(
+  shared: Shared, lanes: readonly (readonly Entry[])[], done: readonly (readonly Ran[])[], overlaps: Overlaps, budget: ResourceBudget | undefined,
+): Promise<boolean> {
+  const executed = new Set(done.flat().filter(({ result }) => result.classification !== 'did_not_run').map(({ index }) => index));
+  for (const [lane, ran] of done.entries()) {
+    const failure = ran.find(({ result }) => !result.passed);
+    if (!failure || !executed.has(failure.index) || ![...overlaps.of(failure.index)].some((peer) => executed.has(peer))) continue;
+    const alone = await runSequence(shared, lanes[lane]!, { budget, stopOnFailure: true, probe: true });
+    if (alone.every(({ result }) => result.passed)) return true;
+  }
+  return false;
 }
 
 /** One check's run, and whether the checks after it are not to run (the stop or the shared time budget ended them). */
 async function runOne(
-  { options, deadline, listFile }: Shared, budget: ResourceBudget | undefined, { check, index }: Entry, waitMs: () => number,
+  { options, deadline, listFile, takeWait }: Shared, { budget, probe }: Sequence, { check, index }: Entry,
 ): Promise<{ result: RanCheck['result']; last: boolean }> {
   const { rootDir, signal, idleTimeoutMs, onOutput, now = Date.now } = options;
   // The first check always asks the runner, which says why a stopped run did not start; later ones are ruled here.
@@ -350,17 +399,17 @@ async function runOne(
   const folder = resolveCheckCwd(rootDir, check.cwd);
   if (!folder.ok) return { result: notRun('did_not_run', folder.reason), last: false };
   const result = await runCommand({
-    command: check.command, cwd: folder.dir, repoRoot: folder.root, checkDeps: true, signal, budget, leaseWaitMs: waitMs(),
-    ...logAt(options.logDir, index),
+    command: check.command, cwd: folder.dir, repoRoot: folder.root, checkDeps: true, signal, budget, leaseWaitMs: takeWait(),
+    ...logAt(options.logDir, index, probe),
     ...listEnv(check, listFile),
     ...limitsOf(remaining, idleTimeoutMs, onOutput),
   });
   return { result, last: result.classification === 'timed_out' && deadline !== undefined && now() >= deadline };
 }
 
-/** Where the check at `index` keeps its log, when the run keeps any. */
-const logAt = (logDir: string | undefined, index: number): Pick<CommandOptions, 'logPath'> =>
-  (logDir === undefined ? {} : { logPath: join(logDir, `check-${index}.log`) });
+/** Where the check at `index` keeps its log, when the run keeps any; a diagnostic second run (`probe`) has its own. */
+const logAt = (logDir: string | undefined, index: number, probe: boolean | undefined): Pick<CommandOptions, 'logPath'> =>
+  (logDir === undefined ? {} : { logPath: join(logDir, `check-${index}${probe === true ? '-alone' : ''}.log`) });
 
 /**
  * The changed-file list's path as the environment of a check that names it. Every other check has the variable unset, so

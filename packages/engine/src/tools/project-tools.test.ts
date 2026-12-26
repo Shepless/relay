@@ -419,7 +419,7 @@ test('tests_run runs every check in each place, reports each one\'s folder, comm
   ]);
 
   conn.db.exec("UPDATE project_checks SET command = 'false' WHERE position = 0");
-  expect(await call(tools, 'tests_run')).toMatchObject({ passed: false, results: [{ cwd: '.', passed: false, classification: 'tests_failed' }, { cwd: 'ticket fetcher', passed: true }] });
+  expect(await call(tools, 'tests_run')).toMatchObject({ passed: false, results: [{ cwd: '.', passed: false, classification: 'tests_failed' }] }); // a failing root check stops the folders'
 });
 
 test('tests_run with wait false answers a job id at once, read back by jobId until its report, whose outputs share one bound, is kept', async () => {

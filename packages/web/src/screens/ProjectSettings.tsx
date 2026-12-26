@@ -352,6 +352,9 @@ function Checks({ projectId }: { readonly projectId: string }) {
   };
   const save = (checks: readonly CheckRow[]) => send('save', () => socket.call('pipeline.tests', { op: 'set', checks: checks.map(normalized) }, projectId));
   const standing = standingOf(tests.value);
+  // Only the switch's own state is taken from the answer: a fresh `checks` list would drop the owner's unsaved edits.
+  const { value } = tests;
+  const setParallel = (enabled: boolean) => value !== null && void tests.run(async () => ({ ...value, parallel: (await socket.call('pipeline.tests', { op: 'setParallel', enabled }, projectId)).parallel }));
   const runAll = () => send('run', () => socket.call('pipeline.tests', { op: 'run' }, projectId), 'The check could not run');
   return (
     <FlatGroup
@@ -361,9 +364,7 @@ function Checks({ projectId }: { readonly projectId: string }) {
       actions={<CheckRun standing={standing} count={saved.length} disabled={saved.length === 0 || editor.dirty || tests.busy} running={mode === 'run'} onRun={runAll} />}
     >
       <ChecksBody tests={tests} editor={editor} saving={mode === 'save'} saved={saved} detected={detected} onSave={save} />
-      {tests.value !== null && hasTwoFolders(saved) && (
-        <ParallelSwitch parallel={tests.value.parallel} busy={tests.busy} onChange={(enabled) => send('save', () => socket.call('pipeline.tests', { op: 'setParallel', enabled }, projectId))} />
-      )}
+      {value !== null && hasTwoFolders(saved) && <ParallelSwitch parallel={value.parallel} busy={tests.busy} onChange={setParallel} />}
     </FlatGroup>
   );
 }

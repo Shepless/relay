@@ -164,6 +164,20 @@ test('Checks adds, edits and removes rows, keeps a refused edit, cancels back to
   await screen.answer('pipeline.tests', answer([]));
   expect(screen.calls('pipeline.tests')).toEqual([ { op: 'get' }, { op: 'set', checks: [GAME, FETCHER] }, { op: 'set', checks: [GAME, FETCHER] }, { op: 'set', checks: [] }]);
 });
+test('switching side-by-side folders off sends only that and keeps an unsaved command edit, even one made while it is sent', async () => {
+  const screen = renderSettings();
+  await screen.answer('pipeline.tests', answer([GAME, FETCHER]));
+  const checks = region('Checks') as HTMLElement;
+  const toggle = () => button('Run folders side by side', checks);
+  type('Check command', 'npm run edited');
+  act(() => toggle().click());
+  type('Check command', 'npm run later', 1);
+  await screen.answer('pipeline.tests', answer([{ ...GAME }, { ...FETCHER }], { parallel: { enabled: false, collisions: 0 } }));
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'setParallel', enabled: false }]);
+  expect(toggle().getAttribute('aria-checked')).toBe('false');
+  expect(Array.from(checks.querySelectorAll<HTMLInputElement>('input[aria-label="Check command"]')).map((input) => input.value)).toEqual(['npm run edited', 'npm run later']);
+  expect(button('Save', checks).disabled).toBe(false);
+});
 test('Checks offers the detected checks in one click, saves them as the list, and stops offering what is saved', async () => {
   const screen = renderSettings();
   const detected = [GAME, FETCHER];
