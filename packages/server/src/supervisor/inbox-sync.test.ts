@@ -65,6 +65,7 @@ test('a crash marks the head stale without restarting an engine that only waits 
   engine.say({ type: 'sync.inbox', head });
 
   engine.exit();
+  engine.say({ type: 'sync.inbox', head }); // still queued when the process died
   expect(stale()).toBe(true);
   await vi.advanceTimersByTimeAsync(120_000);
   expect(spawned).toHaveLength(1);
@@ -72,6 +73,8 @@ test('a crash marks the head stale without restarting an engine that only waits 
   const next = await start();
   next.say({ type: 'sync.inbox', head });
   expect(stale()).toBe(false);
+  engine.say({ type: 'sync.inbox', head: { items: [], counts: { needs: 0, ready: 0, unread: 0 } } });
+  expect(store.inboxHead.listAll(Date.now())[0]).toMatchObject({ stale: false, counts: head.counts, items: [{ entityId: '7' }] });
 
   // a stop the server asked for is not a crash
   const stopped = supervisor.stop('p-a');

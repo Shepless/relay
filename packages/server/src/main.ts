@@ -586,8 +586,8 @@ conn.onChange((change) => {
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
   if (table === 'inbox_head') snoozes.arm();
-  // removing a project takes its Inbox head with it, by cascade
-  if (table === 'projects') mux.changed('globalInbox');
+  // removing a project takes its Inbox head with it, by cascade; its other writes (each summary) leave the Inbox as it was
+  if (table === 'projects' && store.projects.get(String(entityId)) === undefined) mux.changed('globalInbox');
   watchUpdateStatus(change);
   // a binding is one project's; any other MCP write may change what every active engine can attach
   if (table === 'project_mcp_servers') pushMcp(store, supervisor, String(entityId));

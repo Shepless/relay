@@ -46,13 +46,14 @@ export function globalInbox(heads: Heads, now: number): GlobalInbox {
 
 /**
  * One timer for the earliest snooze still ahead, so `onDue` runs when it comes due with every engine asleep. `arm` after
- * any head changes; `close` to stop.
+ * any head changes; `close` stops it for good, so heads stored during shutdown arm nothing.
  */
 export function snoozeTimer(heads: Pick<Heads, 'earliestSnooze'>, onDue: () => void, now: () => number = Date.now): { arm(): void; close(): void } {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const close = (): void => clearTimeout(timer);
+  let closed = false;
   const arm = (): void => {
-    close();
+    clearTimeout(timer);
+    if (closed) return;
     const at = heads.earliestSnooze(now());
     if (at === null) return;
     timer = setTimeout(() => {
@@ -60,6 +61,10 @@ export function snoozeTimer(heads: Pick<Heads, 'earliestSnooze'>, onDue: () => v
       arm();
     }, Math.min(at - now(), MAX_DELAY_MS));
     timer.unref();
+  };
+  const close = (): void => {
+    closed = true;
+    clearTimeout(timer);
   };
   return { arm, close };
 }

@@ -1,10 +1,10 @@
-import type { SessionId, SliceId } from '@relay-v3/contract';
+import type { EngineToServer, SessionId, SliceId } from '@relay-v3/contract';
 import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { rpc, testEngine } from './fixture';
-import { withLease } from './session';
+import { EngineSession, withLease } from './session';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -473,4 +473,49 @@ test('the Inbox head is reported on wake, within 250 ms under sustained writes, 
   const last = heads().at(-1);
   expect(last?.counts).toEqual({ needs: 3, ready: 0, unread: 0 });
   expect(last?.items.map((item) => [item.entityId, item.snoozedUntil])).toEqual([['s4', null], ['s3', null], ['s2', null], ['later', 1000]]);
+});
+
+test('a stalled host has one Inbox head in flight and only the newest waiting, and the drain closes after the last has flushed', async () => {
+  vi.useFakeTimers();
+  const conn = openProjectDatabase(':memory:', () => 1);
+  const { blobs } = engine();
+  const heads: (string | undefined)[] = [];
+  const flushes: (() => void)[] = [];
+  const onClosed = vi.fn();
+  const session = new EngineSession({
+    conn, blobs, version: '3.0.0', onClosed, now: () => 42, send: () => undefined,
+    sendFlushed: (message: EngineToServer) => new Promise((resolve) => {
+      if (message.type === 'sync.inbox') heads.push(message.head.items[0]?.entityId);
+      flushes.push(resolve);
+    }),
+  });
+  const roadmap = new RoadmapStore(conn, () => 1);
+  roadmap.addMilestone({ id: 'm1', title: 'Engine', position: 1 });
+  const hold = (position: number): void => {
+    roadmap.addSlice({ id: `s${position}`, milestoneId: 'm1', title: 'Held', position });
+    conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'why', hold_since = ${position} WHERE id = 's${position}'`);
+    conn.transaction(() => conn.changed('slices', `s${position}`));
+  };
+  await session.receive({ type: 'lifecycle.wake', projectId: 'p1' });
+  for (const position of [1, 2, 3]) {
+    hold(position);
+    await vi.advanceTimersByTimeAsync(250);
+  }
+  expect(heads).toEqual([undefined]);
+
+  flushes[0]!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(heads).toEqual([undefined, 's3']);
+
+  hold(4);
+  vi.useRealTimers();
+  const drained = session.drain();
+  await vi.waitFor(() => expect(conn.db.isOpen).toBe(false));
+  expect([heads.length, onClosed.mock.calls.length]).toEqual([2, 0]);
+  flushes[1]!();
+  await vi.waitFor(() => expect(heads).toEqual([undefined, 's3', 's4']));
+  expect(onClosed).not.toHaveBeenCalled();
+  flushes[2]!();
+  await drained;
+  expect(onClosed).toHaveBeenCalledTimes(1);
 });

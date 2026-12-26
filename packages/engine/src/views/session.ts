@@ -18,7 +18,7 @@ import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
 import { liveSource } from './source';
-import { HOLD_ASKED, inboxHeadSource, inboxSource, OPEN_CARDS_FROM } from './inbox';
+import { HOLD_ASKED, inboxHeadSource, inboxSource, latestSender, OPEN_CARDS_FROM } from './inbox';
 import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSource, type ViewSources } from './hub';
 import type { MergedPullRequests } from '../git/milestone-branch';
@@ -155,8 +155,8 @@ function recordsHandlers(
   return { ...filesHandlers({ conn, recordsDir, now, onDeleted }), ...(bridge ? previewHandlers({ bridge, chat, recordsDir }) : {}) };
 }
 
-function terminalSession({ repoDir, sendTerminal, send }: EngineSessionOptions, signal: AbortSignal) {
-  const terminal = new ProjectTerminal(repoDir, sendTerminal ?? send);
+function terminalSession({ repoDir, sendFlushed, send }: EngineSessionOptions, signal: AbortSignal) {
+  const terminal = new ProjectTerminal(repoDir, sendFlushed ?? send);
   const handlers = {
     'terminal.open': async size => {
       await terminal.open(size);
@@ -208,8 +208,8 @@ export interface EngineSessionOptions {
   /** The project's `blobs/`: chat payloads too large to keep inline in `items`. */
   readonly blobs: BlobStore;
   readonly send: (message: EngineToServer) => void;
-  /** A buffered IPC transport resolves this only when its write has flushed. */
-  readonly sendTerminal?: (message: EngineToServer) => Promise<void>;
+  /** `send` for terminal output and Inbox heads, which wait for the host: a buffered IPC transport resolves it only when its write has flushed. */
+  readonly sendFlushed?: (message: EngineToServer) => Promise<void>;
   /** The project's repository: without it, `chat.files` stays unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found. */
   readonly repoDir?: string;
   /** The project's worktrees: with them, reading the pull requests settles the open ones GitHub has merged or closed. */
@@ -306,6 +306,7 @@ export class EngineSession {
   /** The `sync.*` messages the pending timer sends when it fires. */
   private readonly unsynced = new Set<'sync.summary' | 'sync.triggers' | 'sync.inbox'>();
   private readonly inboxHead: ViewSource<InboxHead>;
+  private readonly headSender: ReturnType<typeof latestSender<InboxHead>>;
   /** The head last read, and the changes to its tables since. */
   private head: InboxHead | undefined;
   private readonly headChanges = new Map<string, Set<string | number>>();
@@ -328,6 +329,7 @@ export class EngineSession {
       handlers: gitHandlers({ conn, repoDir, worktrees, signal: this.stopCalls.signal }),
     } : { views: {}, handlers: {} };
     this.inboxHead = inboxHeadSource(conn, this.now);
+    this.headSender = latestSender(async (head) => (options.sendFlushed ?? send)({ type: 'sync.inbox', head }));
     this.hub = new ViewHub(conn, {
       plan: () => planSource(conn),
       slice: ({ sliceId }) => sliceSource(conn, sliceId, options.blobs),
@@ -545,6 +547,7 @@ export class EngineSession {
         this.cards.close();
         this.stopChanges();
         conn.db.close();
+        await this.headSender.flushed(); // `onClosed` disconnects; a host that never reads kills this process past its grace
       }
       send({ type: 'lifecycle.drained' });
     } finally {
@@ -589,7 +592,7 @@ export class EngineSession {
     const before = this.head;
     this.head = before === undefined ? this.inboxHead.load() : this.inboxHead.update(before, this.headChanges);
     this.headChanges.clear();
-    if (always || this.head !== before) this.options.send({ type: 'sync.inbox', head: this.head });
+    if (always || this.head !== before) this.headSender.offer(this.head);
   }
 
   /** A pending timer is never pushed back, so sustained writes cannot starve what it sends. */

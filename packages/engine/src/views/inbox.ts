@@ -374,5 +374,33 @@ function projection<V>(conn: Conn, now: () => number, draw: (parts: readonly Par
 /** The `inbox` view. */
 export const inboxSource = (conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> => projection(conn, now, combined, after);
 
+/**
+ * Sends the newest offered value once the one before it has flushed: at most one is in flight and one waits, which a
+ * newer one replaces, so a stalled host never leaves superseded values queued. `flushed` resolves once none is left.
+ */
+export function latestSender<T>(send: (value: T) => Promise<void>): { offer(value: T): void; flushed(): Promise<void> } {
+  let pending: { readonly value: T } | undefined;
+  let sending: Promise<void> | undefined;
+  const pump = async (): Promise<void> => {
+    while (pending) {
+      const { value } = pending;
+      pending = undefined;
+      try {
+        await send(value);
+      } catch (error) {
+        console.error('relay-engine: reporting the Inbox failed:', error);
+      }
+    }
+    sending = undefined;
+  };
+  return {
+    offer(value) {
+      pending = { value };
+      sending ??= pump();
+    },
+    flushed: () => sending ?? Promise.resolve(),
+  };
+}
+
 /** The head the engine reports to the host, kept up to date the same way as the view. */
 export const inboxHeadSource = (conn: Conn, now: () => number): ViewSource<InboxHead> => projection(conn, now, headOf);

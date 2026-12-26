@@ -226,12 +226,12 @@ const session: EngineSession = new EngineSession({
   worktrees,
   recordsDir,
   send,
-  sendTerminal: message => new Promise<void>(resolve => {
+  sendFlushed: message => new Promise<void>(resolve => {
     if (!process.connected || !process.send) return resolve();
-    // Wait for completion even when send() returns true, so the next tab or chunk cannot queue behind it.
+    // Wait for completion even when send() returns true, so the next tab, chunk or Inbox head cannot queue behind it.
     process.send(message, error => {
       if (error) {
-        fail('sending terminal output')(error);
+        fail(`sending ${message.type}`)(error);
         if (process.connected) process.disconnect();
       }
       resolve();

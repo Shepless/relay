@@ -69,6 +69,8 @@ export class EngineLink {
    * Memory is enough: a crash before then leaves the watermark where it is, still below the turn.
    */
   private uncountedFrom: number | null = null;
+  /** The engine has stopped: a message still queued from it must not overwrite what the host, or a newer engine, recorded since. */
+  private closed = false;
 
   constructor(
     private readonly projectId: string,
@@ -99,6 +101,7 @@ export class EngineLink {
 
   /** The engine stopped: its waiting requests are forgotten and the slots it held go to whoever waits. */
   close(): void {
+    this.closed = true;
     this.options.leases.drop(this.projectId);
     for (const leaseId of this.held) this.options.leases.receive(this.projectId, { type: 'lease.release', leaseId });
     this.held.clear();
@@ -135,6 +138,7 @@ export class EngineLink {
   };
 
   private receive(raw: unknown): void {
+    if (this.closed) return;
     let message: EngineToServer;
     try {
       const tagged = engineToServer.parseTrusted(raw, false);

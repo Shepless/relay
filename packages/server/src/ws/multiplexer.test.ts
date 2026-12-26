@@ -592,5 +592,9 @@ test('the global Inbox is served with every engine asleep, and one timer brings 
   expect(shown()).toEqual([[2, expect.arrayContaining(['first', 'second'])]]);
   expect(hold).not.toHaveBeenCalled();
   timer.close();
+  // an engine's last report during shutdown must not bring the timer back
+  store.inboxHead.replace('p-a', [later('third', 9_000)], { needs: 0, ready: 0, unread: 0 }, 5_000);
+  timer.arm();
+  expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
 });
