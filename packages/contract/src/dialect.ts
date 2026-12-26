@@ -67,6 +67,16 @@ export interface RunnerDialect {
    * arguments that load it. The session then sends `session/new` no `mcpServers`, so the runner never loads them twice.
    */
   mcpConfigFile?(relayMcp: RelayMcpLaunch | null, externalMcp: readonly ResolvedMcpServer[]): McpConfigFile;
+  /**
+   * For a runner that runs some calls without asking unless told otherwise: how a session allowed no tool is set up so
+   * that it asks first (and Relay then refuses). Absent for a runner that needs nothing beyond what every such session is sent.
+   */
+  readonly noTools?: {
+    /** Its most restrictive `mode` value, set before the first prompt; the session does not start without it. */
+    readonly mode: string;
+    /** Environment to start it with, given the environment it would otherwise have. */
+    env?(launch: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string>>;
+  };
   /** The runner's raw ACP usage payload, in Relay's one shape. */
   normalizeUsage(raw: unknown): NormalizedUsage;
 }

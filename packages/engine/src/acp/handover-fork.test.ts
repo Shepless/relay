@@ -21,6 +21,8 @@ const options = (model: string, effortId: string) => [
   { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [{ value: model, name: model }] },
   { id: effortId, name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High' }] },
 ];
+const mode = (currentValue: string, ...values: string[]) => (
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue, options: values.map((value) => ({ value, name: value })) });
 const CAPTURED = {
   claude: {
     model: 'opus',
@@ -36,12 +38,14 @@ const CAPTURED = {
         sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, fork: {} }, session_capabilities: { resume: {}, close: {}, load: {}, list: {}, fork: {} },
       },
     },
-    fork: { sessionId: 'c058c036-de66-4c62-952c-203bad6de527', configOptions: options('gemini-4-neon', 'thought_level') },
+    fork: { sessionId: 'c058c036-de66-4c62-952c-203bad6de527', configOptions: [...options('gemini-4-neon', 'thought_level'), mode('default', 'default', 'accept-edits', 'plan')] },
   },
   codex: {
     model: 'gpt-6.3-astra',
     initialize: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, list: {}, close: {}, delete: {}, fork: {} } } },
-    fork: { sessionId: '01a2b003-b0c1-7d52-9f0a-5e1f0c9d7a11', configOptions: options('gpt-6.3-astra', 'reasoning_effort') },
+    fork: { sessionId: '01a2b003-b0c1-7d52-9f0a-5e1f0c9d7a11', configOptions: [
+      ...options('gpt-6.3-astra', 'reasoning_effort'), mode('workspace-write', 'read-only', 'workspace-write', 'agent', 'agent-full-access'),
+    ] },
   },
 };
 /** codex-acp 2.16.1's answer to forking a thread it has no copy of, captured live. */
@@ -51,6 +55,8 @@ const NO_FORK = { protocolVersion: 1, agentCapabilities: { loadSession: true, se
 interface Script {
   readonly initialize?: unknown;
   readonly fork?: unknown;
+  /** Never answers `session/set_config_option`. */
+  readonly stuckConfig?: boolean;
   /** One per prompt: streams what it says and answers how the turn ended. */
   readonly turns?: readonly ((say: (update: Record<string, unknown>) => void, ask: () => Promise<unknown>) => unknown)[];
   /** The second runner started hangs: it never answers `session/close` and ignores SIGTERM. */
@@ -70,10 +76,12 @@ function runners(script: Script) {
   const calls: [string, Record<string, unknown>][] = [];
   const signals: string[] = [];
   const cwds: string[] = [];
+  const envs: Readonly<Record<string, string>>[] = [];
   const permitted: unknown[] = [];
   let turn = 0;
-  const spawn: HandoverForkOptions['spawn'] = (_command, _args, cwd) => {
+  const spawn: HandoverForkOptions['spawn'] = (_command, _args, cwd, env = {}) => {
     cwds.push(cwd);
+    envs.push(env);
     const hung = script.hung === true && cwds.length > 1;
     const runner = mockRunner(8000 + cwds.length, {
       notification: (method, params) => void calls.push([method, params as Record<string, unknown>]),
@@ -82,7 +90,7 @@ function runners(script: Script) {
         if (method === 'initialize') return script.initialize ?? CAPTURED.claude.initialize;
         if (method === 'session/new') return { sessionId: 'fresh-thread', configOptions: options('opus', 'effort') };
         if (method === 'session/fork') return forked();
-        if (method === 'session/set_config_option') return {};
+        if (method === 'session/set_config_option') return script.stuckConfig ? new Promise(() => undefined) : {};
         if (method === 'session/close') return hung ? new Promise(() => undefined) : {};
         const sessionId = (params as { sessionId: string }).sessionId;
         const say = (update: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId, update });
@@ -101,7 +109,7 @@ function runners(script: Script) {
     };
     return child;
   };
-  return { spawn, calls, signals, cwds, permitted, methods: () => calls.map(([method]) => method) };
+  return { spawn, calls, signals, cwds, envs, permitted, methods: () => calls.map(([method]) => method) };
 }
 
 /** A project whose primary Lead chat has a saved conversation `main-thread` on `runner`, and a place for runtime folders. */
@@ -151,6 +159,53 @@ test.each(['claude', 'agy', 'codex'] as const)('%s: the brief comes from a disti
   expect(new Set(live.calls.slice(2).map(([, params]) => params['sessionId']))).toEqual(new Set([fork.sessionId]));
   expect(source()).toEqual(before);
   expect(live.signals).toContain('SIGTERM');
+  spotless();
+});
+
+test.each([['agy', 'default'], ['codex', 'read-only']] as const)('%s is put in its asking mode (%s) before the first prompt', async (runner, value) => {
+  const { initialize, fork, model } = CAPTURED[runner];
+  const { live, run } = project({ initialize, fork }, runner, model);
+  await run();
+  const set = live.calls.findIndex(([method, params]) => method === 'session/set_config_option' && params['configId'] === 'mode');
+  expect(live.calls[set]?.[1]).toEqual({ sessionId: fork.sessionId, configId: 'mode', value });
+  expect(set).toBeLessThan(live.methods().indexOf('session/prompt'));
+});
+
+test('codex is started without its apps and plugins, and never prompted when it offers no asking mode', async () => {
+  const { initialize, fork, model } = CAPTURED.codex;
+  vi.stubEnv('CODEX_CONFIG', JSON.stringify({ model_verbosity: 'low', 'features.apps': true, features: { goals: false } }));
+  made.push(() => void vi.unstubAllEnvs());
+  const { live, run, spotless } = project({ initialize, fork: { ...fork, configOptions: options(model, 'reasoning_effort') } }, 'codex', model);
+  await expect(run()).rejects.toEqual(failure('generation_failed'));
+  expect(JSON.parse(live.envs[0]?.['CODEX_CONFIG'] ?? '')).toEqual({ model_verbosity: 'low', features: { goals: false, apps: false, plugins: false } });
+  expect(live.methods()).not.toContain('session/prompt');
+  expect(live.methods()).toContain('session/close');
+  spotless();
+});
+
+test('codex compacting its context mid-turn is no tool attempt', async () => {
+  const { initialize, fork, model } = CAPTURED.codex;
+  const { live, run } = project({ initialize, fork, turns: [(say) => {
+    // codex-acp 2.16.1 (`CodexSessionCompactions`): its own update for a client that offers `session.compaction`, else a tool call.
+    const offered = (live.calls[0]?.[1] as { clientCapabilities?: { session?: { compaction?: unknown } } }).clientCapabilities?.session?.compaction;
+    for (const status of ['in_progress', 'completed']) {
+      say(offered ? { sessionUpdate: 'compaction_update', compactionId: 'c', status }
+        : { sessionUpdate: 'tool_call', toolCallId: 'c', title: 'Compact conversation', kind: 'think', status });
+    }
+    return says('the brief')(say);
+  }] }, 'codex', model);
+  await expect(run()).resolves.toEqual({ text: 'the brief', mode: 'fork' });
+});
+
+test('a cancel while the copy is still being set up closes the copy', async () => {
+  const { live, run, spotless } = project({ stuckConfig: true });
+  const owner = new AbortController();
+  const ran = expect(run({ signal: owner.signal })).rejects.toEqual(failure('cancelled'));
+  await until(() => live.methods().includes('session/set_config_option'));
+  owner.abort();
+  await ran;
+  expect(live.calls.filter(([method]) => method === 'session/close').map(([, params]) => params)).toEqual([{ sessionId: CAPTURED.claude.fork.sessionId }]);
+  expect(live.methods()).not.toContain('session/prompt');
   spotless();
 });
 

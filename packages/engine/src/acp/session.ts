@@ -49,7 +49,8 @@ export interface AcpSessionOptions {
   readonly agentName: string;
   /**
    * Restrict ACP approvals to individual read-only calls (`read-only`), or allow nothing (`none`): no MCP server, tool token
-   * or `relay-tool` bridge whatever `tools` and `externalMcp` say, and every call refused. Other sessions retain automatic approval.
+   * or `relay-tool` bridge whatever `tools` and `externalMcp` say, the runner's most restrictive mode, and every request
+   * refused. Other sessions retain automatic approval.
    */
   readonly permissions?: 'read-only' | 'none';
   /** Told when a `none` session asks for permission, or calls a tool in a turn anyway, so its caller can end the attempt. */
@@ -107,9 +108,12 @@ const READ_ONLY_KINDS = new Set(['read', 'search', 'fetch', 'think']);
 const CLOSE_GRACE_MS = 5_000;
 /**
  * Sent with a `none` session's `session/new` and `session/fork`: claude-agent-acp then exposes no built-in tool and none of
- * the owner's configured MCP servers. Other runners ignore it, so the refusal of every call is what holds for all.
+ * the owner's configured MCP servers. Other runners ignore it and keep their tools: they are held by refusing what they ask
+ * for, so one that acts unasked by default is first put in a mode that asks (`RunnerDialect.noTools`).
  */
 const NO_TOOLS_META = { _meta: { disableBuiltInTools: true, claudeCode: { options: { strictMcpConfig: true } } } };
+/** Offered to a `none` session's runner: codex-acp otherwise reports its own context compaction as a tool call. */
+const NO_TOOLS_CAPABILITIES = { session: { compaction: {} } };
 
 /** Why a session could not be opened as a copy of another conversation. */
 export class ForkError extends Error {
@@ -218,6 +222,8 @@ export class AcpSession {
   private readonly forceKill: () => void;
   /** Whether the runner takes `session/close`. */
   private closable = false;
+  /** The session's one `shutdown`, once begun. */
+  private closing: Promise<void> | null = null;
   private threadId: string | null = null;
   /** Whether the thread was opened new and not kept yet: its conversation is the runner's alone until `saveThread`. */
   private unsaved = false;
@@ -247,7 +253,7 @@ export class AcpSession {
     let child: RunnerProcess;
     let done = false;
     try {
-      child = options.spawn(program, [...args, ...this.writeMcpConfig()], options.cwd, this.writeCliBridge() ?? options.env, options.budget);
+      child = options.spawn(program, [...args, ...this.writeMcpConfig()], options.cwd, this.writeCliBridge() ?? this.launchEnv(), options.budget);
     } catch (error) {
       this.releaseLaunch();
       throw error;
@@ -288,12 +294,16 @@ export class AcpSession {
 
   /**
    * Starts the runner and opens its ACP session with the route's model config. Aborting `signal` while it starts
-   * ends the runner at once and the start fails: no runner outlives a start nobody wants any more.
+   * ends the runner at once (a disposable session is closed first) and the start fails: no runner outlives a start nobody
+   * wants any more.
    */
   static async start(options: AcpSessionOptions, signal?: AbortSignal): Promise<AcpSession> {
     signal?.throwIfAborted();
     const session = new AcpSession(options);
-    const abort = (): void => session.kill();
+    const abort = (): void => {
+      if (options.permissions === 'none') void session.shutdown();
+      else session.kill();
+    };
     signal?.addEventListener('abort', abort, { once: true });
     try {
       await session.open();
@@ -402,9 +412,14 @@ export class AcpSession {
 
   /**
    * Ends a disposable session: cancels its turn in flight, closes it on a runner that can, then stops the runner, killing
-   * it outright when all that takes longer than CLOSE_GRACE_MS. Resolves once the runner is gone.
+   * it outright when all that takes longer than CLOSE_GRACE_MS. Resolves once the runner is gone; asked again, it is the same end.
    */
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    this.closing ??= this.closeAndStop();
+    return this.closing;
+  }
+
+  private async closeAndStop(): Promise<void> {
     const force = setTimeout(this.forceKill, CLOSE_GRACE_MS);
     try {
       if (this.busy) this.cancel();
@@ -439,10 +454,10 @@ export class AcpSession {
 
   private async open(): Promise<void> {
     try {
-      const { cwd, resume } = this.options;
+      const { cwd, resume, permissions } = this.options;
       const init = (await this.peer.request('initialize', {
         protocolVersion: ACP_PROTOCOL_VERSION,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, ...(permissions === 'none' ? NO_TOOLS_CAPABILITIES : {}) },
       })) as { agentCapabilities?: { loadSession?: unknown } } | null;
       const capabilities = parseAcpCapabilities(init);
       this.steerable = capabilities.steer;
@@ -490,6 +505,17 @@ export class AcpSession {
     return this.options.permissions === 'none' ? NO_TOOLS_META : {};
   }
 
+  /** What a session allowed no tool needs of this runner; undefined for any other session. */
+  private get noTools(): RunnerDialect['noTools'] {
+    return this.options.permissions === 'none' ? this.options.dialect.noTools : undefined;
+  }
+
+  private launchEnv(): AcpSessionOptions['env'] {
+    const { env } = this.options;
+    const extra = this.noTools?.env?.({ ...process.env, ...env });
+    return extra ? { ...env, ...extra } : env;
+  }
+
   /** Tells the host's token ledger of a finished turn; a failure to is logged, never the turn's. */
   private reportUsage(usage: TurnUsage): void {
     try {
@@ -510,12 +536,13 @@ export class AcpSession {
    * category (`resolveAcpConfigValues`): an optional setting it does not offer is left to its default, but the model
    * must be set, so a runner that advertises no model option (or nothing at all, as a bare `session/load` answer) or
    * lists models without the route's is refused rather than left on its own default. Choosing a model can change what the runner offers, so what is left is
-   * resolved again against each answer that advertises options.
+   * resolved again against each answer that advertises options. The mode of a session allowed no tool must be set too.
    */
   private async configure(initial: readonly AcpConfigOption[]): Promise<void> {
     const { route, dialect } = this.options;
+    const mode = this.noTools?.mode;
     const extra: Parameters<typeof resolveAcpConfigValues>[2] = (choice, advertised) => dialect.extraConfig?.(choice, advertised) ?? [];
-    const resolve = (advertised: readonly AcpConfigOption[]) => resolveAcpConfigValues(route, advertised, extra);
+    const resolve = (advertised: readonly AcpConfigOption[]) => resolveAcpConfigValues(route, advertised, extra, mode);
     let pending = resolve(initial);
     const models = initial.find((option) => option.category === 'model');
     if (!models) throw new Error(`${route.runner} offers no model option to set ${route.model} with`);
@@ -528,6 +555,8 @@ export class AcpSession {
       const advertised = parseAcpOptions(updated);
       pending = (advertised.length > 0 ? resolve(advertised) : pending).filter((next) => !sent.has(next.configId));
     }
+    const modes = initial.find((option) => option.category === 'mode');
+    if (mode !== undefined && !(modes && sent.has(modes.id))) throw new Error(`${route.runner} does not offer the mode "${mode}", which keeps it from using tools`);
   }
 
   /** The MCP servers sent in `session/new`: relay-mcp (with the session's token) then the external ones, or none when the runner's dialect loads them from a launch file. */
