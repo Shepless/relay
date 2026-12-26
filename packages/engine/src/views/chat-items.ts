@@ -531,7 +531,7 @@ export function activeTurnSummary(conn: Pick<SqlConnection, 'prepare'>, sessionI
 }
 
 /** `line` cut to at most `bytes` UTF-8 bytes, marked when cut (a character split by the cut is dropped). */
-function clip(line: string, bytes: number): string {
+export function clip(line: string, bytes: number): string {
   const whole = Buffer.from(line, 'utf8');
   if (whole.length <= bytes) return line;
   return `${whole.subarray(0, Math.max(0, bytes - 3)).toString('utf8').replace(/\uFFFD+$/u, '')}…`;
