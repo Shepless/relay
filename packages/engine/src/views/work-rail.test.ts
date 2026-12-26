@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, viewPatch, type EngineToServer, type MilestoneId, type SliceId, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, viewPatch, type EngineToServer, type MilestoneId, type RunId, type SliceId, type ViewPatch } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { saveNoticeCard } from '../pipeline/notice-card';
@@ -260,6 +260,30 @@ test('the rail lists every open playbook run and the 4 newest finished, from the
     { name: 'investigate', type: 'agent', output: 'report', status: 'succeeded', sessionId: null, artifacts: [], startedAt: 3, endedAt: 4 },
     { name: 'approve', type: 'gate', output: 'none', status: 'pending', sessionId: null, artifacts: [], startedAt: null, endedAt: null },
   ]);
+});
+
+test('a named run is read by id however old, with its card or else with its sessions and kept records, and follows its own changes', async () => {
+  const { engine, addRun, setState } = playbookEngine();
+  addRun(1, { state: 'awaiting_gate', endedAt: null });
+  addRun(2, { state: 'failed', endedAt: 4, withCard: false, sliceLess: true });
+  addRun(3, { kind: 'delivery' });
+  for (const n of [5, 6, 7, 8]) addRun(n, { state: 'completed', endedAt: n + 2 });
+  engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, summary, created_at, updated_at, ended_at)
+    VALUES ('d1', '${RUN(2)}', 'investigate', 'agent', 'ended', 'failed', 'Kept report "Findings": reports/f.md', 3, 4, 4)`);
+  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) VALUES ('${STEP_SESSION}', 'step', 'claude', 'd1', 'ended', 3, 4)`);
+  const named = (n: number) => workRailSource(engine.conn, undefined, RUN(n) as RunId).load();
+
+  const old = named(2);
+  expect(old.playbooks.map((playbook) => playbook.runId)).not.toContain(RUN(2));
+  expect(old.run).toMatchObject({ runId: RUN(2), state: 'failed', error: 'Kept report "Findings": reports/f.md' });
+  expect(old.run?.steps[0]).toMatchObject({ sessionId: STEP_SESSION, artifacts: [{ type: 'report', title: 'Findings', path: 'reports/f.md' }] });
+  expect(named(3).run).toBeNull();
+  expect(workRailSource(engine.conn).load()).not.toHaveProperty('run');
+
+  await engine.session.receive({ type: 'view.sub', subId: 'rail', view: { name: 'workRail', projectId: 'p', runId: RUN(1) as RunId } });
+  setState(1, 'active', 'running', 'Go ahead');
+  await settle();
+  expect(rails(engine.sent).at(-1)?.run).toMatchObject({ runId: RUN(1), state: 'running' });
 });
 
 test('the playbooks read costs one statement over open rows and a bounded finished walk, with no sort, even beside many slice runs', () => {

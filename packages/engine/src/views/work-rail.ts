@@ -2,7 +2,8 @@
 // Live codes count preceding siblings within their milestone. A change to an unseen sibling can renumber a visible
 // slice, so recheck ranks on slice changes and reuse unchanged lists to avoid redundant patches. A second
 // statement reads the Playbook runs (every open one and the 4 last finished, from their chat cards), and runs again only
-// when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A dispatch of an
+// when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A view asked for
+// a `runId` reads that run with them, however old. A dispatch of an
 // active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
 // The releases at their gate are a statement of their own, read again when a release or a shown one's milestone changes.
 // So are the open A/B tests (their cards, off `runs`, and their trials' sessions), read again only when one of their runs
@@ -10,6 +11,7 @@
 import { enabledSteps, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
+import { keptIn } from '../pipeline/kept-records';
 import { parkedStepName, stepStatusOf } from '../pipeline/playbook-steps';
 import { REBASE_REPAIR, REPLAN } from '../pipeline/policy';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
@@ -140,10 +142,13 @@ const PLAYBOOKS = `SELECT * FROM (SELECT 0 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOO
     WHERE r.ended_at IS NULL AND ${PLAYBOOK})
   UNION ALL SELECT * FROM (SELECT 1 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOOK_FROM.replace('%INDEX%', 'INDEXED BY runs_playbook_recent')}
     WHERE r.ended_at IS NOT NULL AND ${PLAYBOOK} ORDER BY r.created_at DESC, r.id DESC LIMIT ${RECENT_SHOWN})`;
+/** The one Playbook run a view names, by primary key; its `arm` orders nothing. */
+const PLAYBOOK_BY_ID = `SELECT 0 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOOK_FROM.replace('%INDEX%', '')} WHERE r.id = ? AND ${PLAYBOOK}`;
 /** Every dispatch of the shown Playbook runs, oldest first, read by primary-key-bounded `run_id` seeks. */
 const DISPATCHES = `SELECT run_id AS runId, step_name AS stepName, outcome, created_at AS startedAt, ended_at AS endedAt,
-    runner_kind AS runner, model_id AS model, summary
-  FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY run_id, rowid`;
+    runner_kind AS runner, model_id AS model, summary,
+    (SELECT s.id FROM sessions AS s WHERE s.dispatch_id = d.id ORDER BY s.created_at DESC LIMIT 1) AS sessionId
+  FROM step_dispatches AS d WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY run_id, d.rowid`;
 /** The runs that own the changed dispatches, by primary-key lookups. */
 const DISPATCH_RUNS = `SELECT DISTINCT run_id AS runId FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 /** Whether any changed run is a Playbook run: one primary-key lookup per changed id. */
@@ -208,6 +213,7 @@ interface DispatchRow {
   readonly runner: string | null;
   readonly model: string | null;
   readonly summary: string | null;
+  readonly sessionId: RailStep['sessionId'];
 }
 
 interface RailRow extends HoldColumns {
@@ -314,7 +320,8 @@ function playbookFromCard(row: PlaybookRow, text: string, dispatches: readonly D
 
 /**
  * A run whose card is gone (its chat ended, or none was open) from `runs` and its dispatches: each enabled step of its
- * snapshot as its latest attempt left it. It carries neither sessions nor records, and follows its run's changes only.
+ * snapshot as its latest attempt left it, with that attempt's session and the records its summary names (none of an
+ * attempt sent back by the owner).
  */
 function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): RailPlaybook {
   const workflow = JSON.parse(row.pipeline) as Workflow;
@@ -323,21 +330,26 @@ function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): 
   const parked = parkedStepName(row, steps.map((step) => step.step_name), dispatches);
   const shown = steps.map((step): RailStep => {
     const attempt = dispatches.findLast((each) => each.stepName === step.step_name);
+    const kept = attempt?.outcome === 'revised' ? undefined : attempt;
     return {
       name: step.step_name, type: step.step_type, output: stepOutputOf(step), status: stepStatusOf(attempt, row, step.step_name === parked),
-      sessionId: null, artifacts: [], startedAt: attempt?.startedAt ?? null, endedAt: attempt?.endedAt ?? null, ...attemptMeta(attempt),
+      sessionId: kept?.sessionId ?? null, artifacts: keptIn(kept?.summary ?? null), startedAt: attempt?.startedAt ?? null, endedAt: attempt?.endedAt ?? null, ...attemptMeta(attempt),
     };
   });
   const state = open ? (row.state === 'awaiting_gate' ? 'awaiting_gate' : 'running') : (row.state as RailPlaybook['state']);
-  return { runId: row.runId, workflowSlug: workflow.slug, title: workflow.title, objective: row.objective, state, error: null, createdAt: row.createdAt, updatedAt: row.updatedAt, steps: shown };
+  const error = state === 'failed' ? dispatches.findLast((each) => each.outcome === 'failed')?.summary ?? null : null;
+  return { runId: row.runId, workflowSlug: workflow.slug, title: workflow.title, objective: row.objective, state, error, createdAt: row.createdAt, updatedAt: row.updatedAt, steps: shown };
 }
 
 /** Open runs first, each group newest started first. */
 const byPlaybookOrder = (a: PlaybookRow, b: PlaybookRow): number => a.arm - b.arm || b.createdAt - a.createdAt || (a.runId < b.runId ? 1 : a.runId > b.runId ? -1 : 0);
 
-/** `architecture` answers the Architecture review under way, from memory. */
-export function workRailSource(conn: Pick<SqlConnection, 'prepare'>, architecture?: () => RailArchitecture | null): ViewSource<WorkRail> {
-  return new WorkRailSource(conn, architecture);
+/** The playbooks and named run of `value` as they stand; `run` only when the view names one. */
+const keptPlaybooks = ({ playbooks, run }: WorkRail): Pick<WorkRail, 'playbooks' | 'run'> => ({ playbooks, ...(run === undefined ? {} : { run }) });
+
+/** `architecture` answers the Architecture review under way, from memory; `runId` names a run to show as `run`. */
+export function workRailSource(conn: Pick<SqlConnection, 'prepare'>, architecture?: () => RailArchitecture | null, runId?: RailPlaybook['runId']): ViewSource<WorkRail> {
+  return new WorkRailSource(conn, architecture, runId);
 }
 
 class WorkRailSource implements ViewSource<WorkRail> {
@@ -362,12 +374,13 @@ class WorkRailSource implements ViewSource<WorkRail> {
   constructor(
     private readonly conn: Pick<SqlConnection, 'prepare'>,
     private readonly architecture?: () => RailArchitecture | null,
+    private readonly runId?: RailPlaybook['runId'],
   ) {}
 
   private hasRanks = false;
 
   load(): WorkRail {
-    return this.withArchitecture({ ...this.readSlices(null), playbooks: this.readPlaybooks([]), gates: this.readGates([]), abTests: this.readAbTests([]) });
+    return this.withArchitecture({ ...this.readSlices(null), ...this.readPlaybooks({ playbooks: [] }), gates: this.readGates([]), abTests: this.readAbTests([]) });
   }
 
   private withArchitecture(value: WorkRail): WorkRail {
@@ -391,7 +404,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
     const lists = slicesTouched ? this.readSlices(current) : current;
     const next = {
       active: lists.active, queued: lists.queued, recent: lists.recent,
-      playbooks: playbooksTouched ? this.readPlaybooks(current.playbooks) : current.playbooks,
+      ...(playbooksTouched ? this.readPlaybooks(current) : keptPlaybooks(current)),
       gates: gatesTouched ? this.readGates(current.gates) : current.gates,
       abTests: abTestsTouched ? this.readAbTests(current.abTests ?? []) : current.abTests ?? [],
     };
@@ -496,9 +509,15 @@ class WorkRailSource implements ViewSource<WorkRail> {
     return keepList(old, next);
   }
 
-  /** The playbooks as stored, reusing every one of `old` that shows the same, and the list itself when none changed. */
-  private readPlaybooks(old: readonly RailPlaybook[]): readonly RailPlaybook[] {
-    const rows = (this.conn.prepare(PLAYBOOKS).all() as unknown as PlaybookRow[]).sort(byPlaybookOrder);
+  /**
+   * The playbooks as stored, and the named run when the view asks for one, reusing every run of `old` that shows the
+   * same, and the list itself when none changed.
+   */
+  private readPlaybooks({ playbooks: old, run: oldRun }: Pick<WorkRail, 'playbooks' | 'run'>): Pick<WorkRail, 'playbooks' | 'run'> {
+    const listed = (this.conn.prepare(PLAYBOOKS).all() as unknown as PlaybookRow[]).sort(byPlaybookOrder);
+    const listedNamed = listed.find((row) => row.runId === this.runId);
+    const named = listedNamed ?? (this.runId === undefined ? undefined : this.conn.prepare(PLAYBOOK_BY_ID).get(this.runId) as PlaybookRow | undefined);
+    const rows = named && !listedNamed ? [...listed, named] : listed;
     this.shownRuns.clear();
     this.shownCards.clear();
     this.openRuns.clear();
@@ -508,13 +527,15 @@ class WorkRailSource implements ViewSource<WorkRail> {
       if (row.endedAt === null) this.openRuns.add(row.runId);
     }
     const dispatches = rows.length === 0 ? [] : this.conn.prepare(DISPATCHES).all(JSON.stringify(rows.map((row) => row.runId))) as unknown as DispatchRow[];
-    const before = new Map(old.map((playbook) => [playbook.runId, playbook]));
-    const next = rows.map((row) => {
+    const before = new Map([...old, ...(oldRun ? [oldRun] : [])].map((playbook) => [playbook.runId, playbook]));
+    const shown = rows.map((row) => {
       const own = dispatches.filter((each) => each.runId === row.runId);
       const fresh = row.payload === null ? playbookFromRun(row, own) : playbookFromCard(row, (JSON.parse(row.payload) as { text: string }).text, own);
       const kept = before.get(fresh.runId);
       return kept && JSON.stringify(kept) === JSON.stringify(fresh) ? kept : fresh;
     });
-    return keepList(old, next);
+    const playbooks = keepList(old, shown.slice(0, listed.length));
+    if (this.runId === undefined) return { playbooks };
+    return { playbooks, run: shown.find((playbook) => playbook.runId === this.runId) ?? null };
   }
 }

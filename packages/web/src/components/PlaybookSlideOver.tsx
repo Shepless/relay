@@ -43,8 +43,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
   const socket = useTransport();
   const drafts = cardDraftStore(socket);
   const gateKey = `gate:${projectId}:${runId}`;
-  const rail = useLastReady(useView({ name: 'workRail', projectId }));
-  const run = rail?.playbooks.find((each) => each.runId === runId) ?? null;
+  const { run, loading } = usePlaybookRun(projectId, runId);
   useEffect(() => {
     if (run !== null && run.state !== 'awaiting_gate') drafts.clearGateNote(gateKey);
   }, [run, drafts, gateKey]);
@@ -71,7 +70,7 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
       >
         <div className="flex min-w-0 flex-col gap-4 px-4 py-4 text-[13px] md:px-6">
           {run === null ? (
-            rail === null ? <div aria-busy="true" aria-label="Loading playbook"><Skeleton className="shimmer h-20" /></div> : <p className="text-muted-foreground">This run is no longer on the rail.</p>
+            loading ? <div aria-busy="true" aria-label="Loading playbook"><Skeleton className="shimmer h-20" /></div> : <p className="text-muted-foreground">This run could not be found.</p>
           ) : (
             <>
               <div hidden={tab !== 'Overview'}>
@@ -86,6 +85,16 @@ function PlaybookBody({ projectId, runId, actions, onClose }: Omit<PlaybookSlide
       <AgentTranscriptSlideOver projectId={projectId} agent={watched} onClose={() => setOpenedStep(null)} />
     </>
   );
+}
+
+/** The run as the rail lists it; one the rail has dropped (or never listed) is asked for by its id. */
+function usePlaybookRun(projectId: string, runId: RunId): { readonly run: Run | null; readonly loading: boolean } {
+  const rail = useLastReady(useView({ name: 'workRail', projectId }));
+  const listed = rail?.playbooks.find((each) => each.runId === runId);
+  // Until the rail arrives, or while it lists the run, this is the rail's own subscription, shared.
+  const byId = rail !== null && listed === undefined;
+  const named = useLastReady(useView(byId ? { name: 'workRail', projectId, runId } : { name: 'workRail', projectId }))?.run;
+  return { run: listed ?? named ?? null, loading: rail === null || (byId && named === undefined) };
 }
 
 /** Re-fetch only when the run's state or a step's status/end changes, never on the rail's other patches. */

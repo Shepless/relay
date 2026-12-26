@@ -5,7 +5,7 @@ import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { PlaybookSlideOver } from './PlaybookSlideOver';
-type Sent = { readonly type: string; readonly callId?: number; readonly subId?: string; readonly view?: { readonly name: string }; readonly call?: { readonly name: string } };
+type Sent = { readonly type: string; readonly callId?: number; readonly subId?: string; readonly view?: { readonly name: string; readonly runId?: string }; readonly call?: { readonly name: string } };
 const RUN = '11111111-2222-4333-8444-555555555555' as RunId;
 const SESSION = '66666666-6666-4666-8666-666666666666' as SessionId;
 const step = (name: string, type: string, status: string, over: object = {}) => ({
@@ -52,7 +52,13 @@ function open(runId: RunId | null = RUN) {
         : { type: 'rpc.answer', callId, answer: { name: 'pipeline.runs', output: { runs: [{ runId: RUN, sliceId: null, sessionId: null, step: 'research', status: 'succeeded', startedAt: 1, endedAt: 2, steps }], more: false } } }));
       await Promise.resolve();
     });
-  return { sent, actions, show, calls, answerRuns, closed: () => closed };
+  /** Answers the by-id `workRail` subscription with this run (null when there is none). */
+  const showNamed = (named: object | null) =>
+    act(() => events?.message(JSON.stringify({
+      type: 'view.patch', subId: sent.find((message) => message.view?.name === 'workRail' && message.view.runId === RUN)?.subId, rev: (rev += 1),
+      view: { name: 'workRail', value: { run: named, active: [], queued: [], recent: [], gates: [], playbooks: [] } },
+    })));
+  return { sent, actions, show, showNamed, calls, answerRuns, closed: () => closed };
 }
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const button = (label: string | RegExp) =>
@@ -134,6 +140,16 @@ test('each step shows its latest dispatch\'s tokens and a handoff pill that unfo
   expect(first.querySelector('[title="opus-5"]')?.textContent).toBe('Opus 5');
   act(() => first.querySelector<HTMLButtonElement>('[data-handoff] button')!.click());
   expect(dialog()!.querySelectorAll('[data-step-tokens]')).toHaveLength(1);
+});
+test('a run the rail no longer lists is asked for by its id, and only then', async () => {
+  const screen = open();
+  screen.show();
+  expect(dialog()?.querySelector('[aria-label="Loading playbook"]')).not.toBeNull();
+  screen.showNamed(run('completed'));
+  expect(text()).toContain('Find the best launch week.');
+  expect(screen.calls().map((message) => message.call)).toEqual([{ name: 'pipeline.runs', input: { scope: 'one', runId: RUN } }]);
+  screen.showNamed(null);
+  expect(text()).toContain('This run could not be found.');
 });
 test('pipeline.runs is read once on open, re-read only when a step transitions, and a failure is a quiet caption', async () => {
   const screen = open();

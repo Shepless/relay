@@ -5,7 +5,6 @@ import { BELOW_MD, useMediaQuery } from '../../ui/use-media-query';
 import { ChangeBadge, DiffStat } from '../diff/DiffFile';
 import type { Diff, DiffFileData } from '../diff/diff-state';
 import { FileIcon } from '../diff/file-icons';
-import { ListLimit, primaryBranch, RecentCommits, targetId, targetLabel, TargetMenu } from '../LeadSource';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Input } from '../relay/Form';
@@ -15,7 +14,8 @@ import { SegmentedControl } from '../relay/SegmentedControl';
 import { PageHeader } from '../relay/Shell';
 import { SourceTree } from '../SourceTree';
 import { CodeFileViewer } from './CodeFileViewer';
-import { LiveSource, type LiveSourceValue } from './LiveSource';
+import { LiveSource } from './LiveSource';
+import { ListLimit, primaryBranch, RecentCommits, targetId, targetLabel, TargetMenu, type SourceValue } from './source-target';
 
 interface SourceWorkspaceProps {
   projectId: string;
@@ -59,7 +59,7 @@ function useSelection(props: SourceWorkspaceProps) {
 }
 
 interface WorkspaceProps extends Pick<SourceWorkspaceProps, 'title' | 'tabs'> {
-  source: LiveSourceValue;
+  source: SourceValue;
   selected: Selection | null;
   select: (selected: Selection | null) => void;
 }
@@ -77,7 +77,7 @@ function useCheckoutSelection({ source, selected, select }: Pick<WorkspaceProps,
   return moved ? null : selected;
 }
 
-type Controls = Pick<LiveSourceValue, 'active' | 'milestones' | 'target' | 'onTarget'> & { branch: string; diff: Diff | null; phone: boolean };
+type Controls = Pick<SourceValue, 'active' | 'milestones' | 'target' | 'onTarget'> & { branch: string; diff: Diff | null; phone: boolean };
 
 /** The checkout's change total and the branch or worktree picker. */
 function SourceControls({ diff, phone, ...targets }: Controls) {
@@ -89,7 +89,7 @@ function SourceControls({ diff, phone, ...targets }: Controls) {
   );
 }
 
-interface ListStateProps extends Pick<LiveSourceValue, 'source' | 'refresh'> {
+interface ListStateProps extends Pick<SourceValue, 'source' | 'refresh'> {
   /** The file pane reports a failed read while a file is open, so the list leaves the error and its Retry to it. */
   fileOpen?: boolean;
 }
@@ -101,7 +101,7 @@ function ListState({ source, refresh, fileOpen = false }: ListStateProps) {
 }
 
 interface FilePaneProps {
-  live: LiveSourceValue;
+  live: SourceValue;
   diff: Diff | null;
   branch: string;
   selected: Selection | null;

@@ -1,9 +1,9 @@
-import type { ComponentProps, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useLastReady, useView } from '../../transport/react';
 import type { Diff } from '../diff/diff-state';
 import { useLoadFullFile } from '../diff/SourceDiffSheet';
-import type { LeadSource, SourcePick } from '../LeadSource';
+import type { SourcePick, SourceValue } from './source-target';
 
 interface SourceCache {
   cached: Diff | undefined;
@@ -46,11 +46,8 @@ export function LiveSource({ projectId, children, ...cache }: SourceCache & Rend
   </SourceSubscription>;
 }
 
-/** What a Source surface draws from: the props `LeadSource` takes. */
-export type LiveSourceValue = ComponentProps<typeof LeadSource>;
-
-type Render = { children: (source: LiveSourceValue) => ReactNode };
-type SourceSubscriptionProps = SourceCache & Render & Omit<LiveSourceValue, 'source' | 'loadFullFile' | 'cachedWorktree'>
+type Render = { children: (source: SourceValue) => ReactNode };
+type SourceSubscriptionProps = SourceCache & Render & Omit<SourceValue, 'source' | 'loadFullFile' | 'cachedWorktree'>
   & { onLists: (lists: Lists) => void };
 
 /** The `source` view's parameters for a pick: the primary checkout names none. */

@@ -56,6 +56,9 @@ test('a clean checkout offers only Files and Commits; changes add the Changes ta
   expect(query('[aria-label="web"]')).not.toBeNull();
   await wire.show('source', dirty);
   expect(query('[aria-label="web"]')).not.toBeNull();
+  await wire.show('source', { ...clean, commits: [{ sha: 'abcdef123', subject: '**Release**', committedAt: 0 }] });
+  await press('Commits');
+  expect(document.body.textContent).toContain('Releaseabcdef1');
 });
 
 test('filtering narrows the tree and opens matching folders; clearing a dead end restores it', async () => {

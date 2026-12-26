@@ -337,7 +337,7 @@ export class EngineSession {
       plan: () => planSource(conn),
       slice: ({ sliceId }) => sliceSource(conn, sliceId, options.blobs),
       roadmapScope: (scope) => roadmapScopeSource(conn, scope, () => this.snapshots.workflows?.workflows ?? null),
-      workRail: () => workRailSource(conn, options.architecture && (() => options.architecture!.railState())),
+      workRail: ({ runId }) => workRailSource(conn, options.architecture && (() => options.architecture!.railState()), runId),
       ...git.views,
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
