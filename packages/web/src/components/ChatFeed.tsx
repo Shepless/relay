@@ -957,16 +957,12 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
   );
 }
 
-/** The item behind each question `answers` names: the newest still open under its key, else the newest, which the engine then refuses. */
-function answeredCards(items: readonly QuestionItem[], questions: readonly WizardQuestion[], answers: Readonly<Record<string, string>>): number[] {
-  const cards = new Map<string, QuestionItem>();
-  items.forEach((item, index) => {
+/** The item behind each question `answers` names; a card holds each title once (`groupExchanges`), so a key names one item. */
+const answeredCards = (items: readonly QuestionItem[], questions: readonly WizardQuestion[], answers: Readonly<Record<string, string>>): number[] =>
+  items.flatMap((item, index) => {
     const key = questions[index]?.key;
-    if (key === undefined || (answers[key] === undefined && answers[`${key}.files`] === undefined)) return;
-    if (item.state === 'open' || cards.get(key)?.state !== 'open') cards.set(key, item);
+    return key === undefined || (answers[key] === undefined && answers[`${key}.files`] === undefined) ? [] : [item.id];
   });
-  return [...cards.values()].map((item) => item.id);
-}
 
 /** A release approval Lead's tool posted: it follows its milestone's release live, or is the plain offer where the feed has no transport. */
 function ReleaseEntry({ item, milestoneId, resolveKey, context }: { readonly item: QuestionItem; readonly milestoneId: MilestoneId; readonly resolveKey: string; readonly context: FeedContext }) {

@@ -116,6 +116,22 @@ test('an answer naming its card settles that card alone, and one for a settled c
   expect(turns()).toEqual({ n: 1 });
 });
 
+test('an answer to one of a turn\'s same-titled cards leaves the turn\'s other question open, as it is on another card; once the titles are unique, stepping past it skips it', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Tidy up' });
+  const queue = new ChatQueue(engine.conn, engine.blobs, () => 42);
+  const [older, newer] = withCards(engine, sessionId, [{ title: 'Remove slice?', approval: true }, { title: 'Remove slice?', approval: true }, { title: 'Other?' }]) as [number, number, number];
+  engine.conn.prepare("UPDATE items SET turn_id = ? WHERE kind = 'question'").run(queue.take(sessionId) ?? 0);
+  const settle = (by: number, card: number) => engine.conn.transaction(() => queue.settle(sessionId, { 'Remove slice?': 'Remove' }, by, [card]));
+
+  expect(settle(7, older)).toEqual(['Remove slice?']);
+  expect(cardStates(engine)).toEqual(['answered:by', 'open', 'open']);
+  expect(settle(8, newer)).toEqual(['Remove slice?', 'Other?']);
+  expect(cardStates(engine)).toEqual(['answered:by', 'answered:by', 'skipped:by']);
+});
+
 test('closing a chat drops the answers still queued and opens again the cards they settled, so none shows an approval that will never run', async () => {
   const engine = testEngine();
   made.push(engine);

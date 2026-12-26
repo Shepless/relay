@@ -140,6 +140,19 @@ test('a question bound to a release is its own release entry, never in the wizar
   expect(exchange?.entries.flatMap((entry) => (entry.type === 'questions' ? entry.items.map((item) => item.id) : []))).toEqual([7, 9, 10, 11]);
 });
 
+test('questions of one title never share a card, with or without a turn, so each title on a card names one question', () => {
+  const cards = (turnId: number | null) => {
+    const question = (id: number, title: string): ChatItem => ({
+      kind: 'question', id, ordinal: id, turnId, at: 1, streaming: false, title, questionKind: 'approval', state: 'open', answer: null, options: [{ id: '1', label: 'Remove' }],
+    });
+    const items = [asked, question(7, 'Remove?'), question(8, 'Remove?'), question(9, 'Other?'), question(10, 'Remove?')];
+    return groupExchanges(items).flatMap((exchange) => exchange.entries.map((entry) => (entry.type === 'questions' ? entry.items.map((item) => item.id) : entry.type)));
+  };
+
+  expect(cards(1)).toEqual([[7], [8, 9], [10]]);
+  expect(cards(null)).toEqual([[7], [8, 9], [10]]);
+});
+
 test('a turn\'s cards float below that turn\'s last answer in posting order, while work, dividers and later turns keep their place; a turn with no answer keeps its cards where they came', () => {
   const milestone = '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b' as MilestoneId;
   const base = { ordinal: 0, at: 1, streaming: false } as const;

@@ -553,7 +553,8 @@ const waiting = (item: QuestionItem): boolean => item.answer === null && item.st
  * Adds thinking, a tool call or edits to the work run it follows; a question joins its turn's card of questions that
  * wait as it does (opened where the first came, as roadmap and artifact cards are), or the questions it follows when it
  * has no turn. A turn's settled questions are kept apart from those still open, so the open card holds only what can be
- * answered, and is a new card (by key) once one of it settles.
+ * answered, and is a new card (by key) once one of it settles. A question whose title the card already holds opens the
+ * next card: a card keeps its answers by title, so each title on it must name one question.
  */
 function appendRun(entries: Building[], item: WorkItem | QuestionItem): void {
   const last = entries.at(-1);
@@ -562,7 +563,7 @@ function appendRun(entries: Building[], item: WorkItem | QuestionItem): void {
       item.turnId === null
         ? last
         : entries.findLast((entry) => entry.type === 'questions' && entry.items[0]?.turnId === item.turnId && waiting(entry.items[0]) === waiting(item));
-    if (card?.type === 'questions') card.items.push(item);
+    if (card?.type === 'questions' && !card.items.some((each) => each.title === item.title)) card.items.push(item);
     else entries.push({ type: 'questions', key: item.id, items: [item] });
   } else if (last?.type === 'work') {
     last.items.push(item);

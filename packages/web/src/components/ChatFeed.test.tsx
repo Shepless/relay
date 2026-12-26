@@ -432,6 +432,21 @@ test('approval questions of one turn are one stepped card, even with tool calls 
   expect(actions.answer).toHaveBeenCalledWith({ [command]: 'Approve', 'Remove Board?': 'Remove slice' }, [3, 5]);
   act(() => root.unmount());
 });
+test('two same-titled approvals of one turn are separate cards: clicking the older sends only its id and leaves the newer open for its own answer', async () => {
+  const actions = fakeActions();
+  const title = 'Remove slice "Board"?';
+  const approval = (id: number) => question(id, title, ['Remove slice', 'Cancel'], 'approval');
+  const root = render([owner(1, 'Tidy up'), approval(2), approval(3)], actions);
+  const cards = () => Array.from(document.querySelectorAll('[data-slot="card"]'));
+  const pick = (within: Element | undefined, label: string) => click(Array.from(within?.querySelectorAll('button') ?? []).find((button) => button.textContent?.includes(label)) ?? null);
+  expect(cards()).toHaveLength(2);
+  await pick(cards()[0], 'Remove slice');
+  expect(actions.answer.mock.calls).toEqual([[{ [title]: 'Remove slice' }, [2]]]);
+  expect(cards()[0]?.textContent).toContain('Approved· Remove slice');
+  await pick(cards()[1], 'Cancel');
+  expect(actions.answer).toHaveBeenLastCalledWith({ [title]: 'Cancel' }, [3]);
+  act(() => root.unmount());
+});
 test('when one approval of a stepped card is answered and another skipped, the skipped one stays actionable on its own and the answered one is not asked again', async () => {
   const actions = fakeActions();
   const approval = (id: number, title: string, approve: string) => question(id, title, [approve, 'Cancel'], 'approval');

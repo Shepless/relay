@@ -166,9 +166,22 @@ function exactCards(open: readonly OpenCard[], cardIds: readonly number[], named
 }
 
 /**
+ * The turns whose questions an answer to `targeted` steps past when it does not name them: those shown as one card. With
+ * `exact` cards, a turn with open cards of the same title is shown as several, so an answer to one says nothing of the rest.
+ */
+function steppedThrough(targeted: ReadonlySet<OpenCard>, open: readonly OpenCard[], exact: boolean): Set<number> {
+  const turns = new Set([...targeted].flatMap(({ turnId }) => (turnId === null ? [] : [turnId])));
+  if (!exact) return turns;
+  return new Set([...turns].filter((turnId) => {
+    const titles = open.filter((card) => card.turnId === turnId).map(({ title }) => title);
+    return new Set(titles).size === titles.length;
+  }));
+}
+
+/**
  * Settles, on each card itself, chat `sessionId`'s open question and approval cards the owner's card `answers` answers: answered with what it
  * sent, or skipped when it named the question but sent nothing. A question the card skipped (one asked in the same turn as one it answers,
- * which the owner stepped past) is skipped too, except an approval, which stays open to click later. Any other card stays open, so only the
+ * which the owner stepped past: `steppedThrough`) is skipped too, except an approval, which stays open to click later. Any other card stays open, so only the
  * owner's answer to a card ever settles it: a plain message, a steer, Relay's own wake or the answer to another card never does. Settling
  * twice, by the same answer message, changes nothing. Each card settled is marked `answeredBy` the answer message (item `by`) that settled it, so what it approved runs
  * for that answer alone. With `cardIds` exactly those cards are answered, and one that is no longer open (or not this chat's) throws.
@@ -195,7 +208,7 @@ export function settleCards(
   });
   const named = (title: string): boolean => Object.hasOwn(answers, title) || Object.hasOwn(answers, `${title}${FILES}`);
   const targeted = cardIds === undefined ? newestOfEachTitle(open.filter((card) => named(card.title))) : exactCards(open, cardIds, named);
-  const askedWith = new Set([...targeted].flatMap(({ turnId }) => (turnId === null ? [] : [turnId])));
+  const askedWith = steppedThrough(targeted, open, cardIds !== undefined);
   const settled = open.filter((each) => targeted.has(each)
     || (!named(each.title) && each.turnId !== null && askedWith.has(each.turnId) && each.card.questionKind !== 'approval'));
   for (const { id, card, title } of settled) {
