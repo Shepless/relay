@@ -62,12 +62,15 @@ function assertReviewed(workflows: readonly Workflow[] | undefined): void {
 }
 
 export function checkActions({ conn, blobs, now, workflows, handlers }: CheckFixPlaces): CheckActions {
+  const assertAlert = (): void => {
+    if (!hasCheckAlert(conn)) throw new Error('There is no check alert any more');
+  };
   const current = (): string => figures(readAlertHealth(conn, blobs, now()));
   return {
     async fix(leadSessionId) {
       const build = handlers?.['pipeline.build'];
       if (!build) throw new Error('This engine runs no builds');
-      if (!hasCheckAlert(conn)) throw new Error('There is no check alert to fix any more');
+      assertAlert();
       assertReviewed(workflows());
       const id = randomUUID();
       if (!isId('slice', id)) throw new Error(`randomUUID gave a non-canonical id ${id}`);
@@ -78,6 +81,9 @@ export function checkActions({ conn, blobs, now, workflows, handlers }: CheckFix
       return id;
     },
     dismiss: () => conn.transaction(() => dismissCheckAlert(conn, now())),
-    question: () => `Let's look at the Check Health findings before changing anything:\n${current()}`,
+    question: () => {
+      assertAlert();
+      return `Let's look at the Check Health findings before changing anything:\n${current()}`;
+    },
   };
 }

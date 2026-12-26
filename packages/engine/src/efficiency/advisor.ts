@@ -286,7 +286,7 @@ export type OpenName = <T extends object>(identity: Kept<T>) => T | null;
 /** One signal's entry before its name is opened. */
 type Unnamed<T, K extends keyof T> = Omit<T, K> & { readonly identity: Kept<Pick<T, K>> };
 type Wait = Unnamed<CheckHealth['waits'][number], 'cwd' | 'command'>;
-type Slowdown = Unnamed<CheckHealth['slowdowns'][number], 'cwd' | 'command'>;
+type Slowdown = Unnamed<CheckHealth['slowdowns'][number], 'cwd' | 'command'> & Pick<SuiteHistory, 'cpuBudget'>;
 type Flake = Unnamed<CheckHealth['flakes'][number], 'file'>;
 
 /** What is kept of one command run in one folder on one processor grant: a fixed size, however often it runs. */
@@ -346,36 +346,43 @@ export function addRun(history: SuiteHistory | undefined, run: HealthRun): Suite
   return { ...next, recent, block: [], steady: steadier(kept.steady, block) };
 }
 
+/** A suite's finding, `cleared` when its runs show it has none, or `unknown` when too few of them can tell. */
+type Judged<T> = T | 'cleared' | 'unknown';
+const foundIn = <T extends object>(judged: Judged<T>): T[] => (typeof judged === 'string' ? [] : [judged]);
+
+/** Too few long runs to judge a wait: it is over only if the suite still runs, and no longer takes long. */
+function withoutLongRuns(grants: readonly SuiteHistory[], now: number): 'cleared' | 'unknown' {
+  const week = grants.flatMap((grant) => grant.recent).filter((run) => run.at >= now - HEALTH_WEEK_MS);
+  return week.length >= MIN_WAITING_RUNS && week.every((run) => run.ms < HEALTH_SLOW_MS) ? 'cleared' : 'unknown';
+}
+
 /** One command's long runs on every grant, each against its own budget. */
-function waitingSuite(grants: readonly SuiteHistory[], now: number): Wait[] {
+function waitingSuite(grants: readonly SuiteHistory[], now: number): Judged<Wait> {
   const long = grants
     .flatMap((grant) => grant.long.map((run) => ({ ...run, budget: grant.cpuBudget! })))
     .filter((run) => run.at >= now - HEALTH_WEEK_MS)
     .sort((a, b) => b.at - a.at)
     .slice(0, HEALTH_SAMPLE);
-  if (long.length < MIN_WAITING_RUNS) return [];
+  if (long.length < MIN_WAITING_RUNS) return withoutLongRuns(grants, now);
   const total = long.reduce((sum, run) => sum + run.ms, 0);
   const cpuParallelism = long.reduce((sum, run) => sum + run.cpuMs, 0) / total;
   const avgCpuBudget = long.reduce((sum, run) => sum + run.budget * run.ms, 0) / total;
-  if (cpuParallelism >= WAITING_BELOW * avgCpuBudget) return [];
-  return [{ identity: grants[0]!.identity, runs: long.length, avgDurationMs: Math.round(total / long.length), cpuParallelism, avgCpuBudget }];
+  if (cpuParallelism >= WAITING_BELOW * avgCpuBudget) return 'cleared';
+  return { identity: grants[0]!.identity, runs: long.length, avgDurationMs: Math.round(total / long.length), cpuParallelism, avgCpuBudget };
 }
 
-function slowedGrant({ identity, steady, recent }: SuiteHistory, now: number): Slowdown[] {
-  if (!steady) return [];
+function slowedGrant({ identity, cpuBudget, steady, recent }: SuiteHistory, now: number): Judged<Slowdown> {
+  if (!steady) return 'unknown';
   const { ms: baselineMs, load } = steady;
   const comparable = recent.filter((run) => run.at >= now - RECENT_MS
     && (load === null || run.load === null || run.load <= load * BUSY_HOST_BY));
-  if (comparable.length < MIN_RECENT_RUNS) return [];
+  if (comparable.length < MIN_RECENT_RUNS) return 'unknown';
   const recentMs = median(comparable.map((run) => run.ms))!;
-  if (recentMs < HEALTH_SLOW_MS || recentMs < baselineMs * SLOWDOWN_AT) return [];
-  return [{ identity, runs: comparable.length, recentMs: Math.round(recentMs), baselineMs: Math.round(baselineMs) }];
+  if (recentMs < HEALTH_SLOW_MS || recentMs < baselineMs * SLOWDOWN_AT) return 'cleared';
+  return { identity, cpuBudget, runs: comparable.length, recentMs: Math.round(recentMs), baselineMs: Math.round(baselineMs) };
 }
 
 const slowedBy = ({ recentMs, baselineMs }: Slowdown): number => recentMs / baselineMs;
-/** One command's worst slowdown on any one grant. */
-const slowedSuite = (grants: readonly SuiteHistory[], now: number): Slowdown[] =>
-  grants.flatMap((grant) => slowedGrant(grant, now)).sort((a, b) => slowedBy(b) - slowedBy(a)).slice(0, 1);
 
 // Only a single relative file in the verdict's subject position is evidence. Test names,
 // assertion messages and stack traces can all mention unrelated files under tests/.
@@ -398,32 +405,48 @@ const flakyTest = ({ identity, slices }: FlakeHistory, now: number): Flake[] => 
 
 const nameKey = ({ identity }: { readonly identity: object }): string => JSON.stringify(identity);
 
-/** Every finding of the three Check Health signals, each worst first, its name not yet opened. */
+/** Every finding of the three Check Health signals, each worst first, its name not yet opened. A slowdown is one grant's. */
 export interface CheckFindings {
   readonly waits: readonly Wait[];
   readonly slowdowns: readonly Slowdown[];
   readonly flakes: readonly Flake[];
 }
 
-export function checkFindingsOf(suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, now: number): CheckFindings {
+/** Each command's histories, one per grant, in order of its name. */
+function byCommand(suites: Iterable<SuiteHistory>): SuiteHistory[][] {
   const commands = new Map<string, SuiteHistory[]>();
   for (const suite of suites) {
     const key = nameKey(suite);
     commands.set(key, [...(commands.get(key) ?? []), suite]);
   }
-  const groups = [...commands].sort(([a], [b]) => compareText(a, b)).map(([, grants]) => grants);
+  return [...commands].sort(([a], [b]) => compareText(a, b)).map(([, grants]) => grants);
+}
+
+export function checkFindingsOf(suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, now: number): CheckFindings {
+  const groups = byCommand(suites);
   return {
-    waits: groups.flatMap((grants) => waitingSuite(grants, now)).sort((a, b) => b.avgDurationMs - a.avgDurationMs),
-    slowdowns: groups.flatMap((grants) => slowedSuite(grants, now)).sort((a, b) => slowedBy(b) - slowedBy(a)),
+    waits: groups.flatMap((grants) => foundIn(waitingSuite(grants, now))).sort((a, b) => b.avgDurationMs - a.avgDurationMs),
+    slowdowns: groups.flat().flatMap((grant) => foundIn(slowedGrant(grant, now))).sort((a, b) => slowedBy(b) - slowedBy(a)),
     flakes: [...flakes].flatMap((flake) => flakyTest(flake, now))
       .sort((a, b) => b.slices - a.slices || compareText(nameKey(a), nameKey(b))),
   };
 }
 
-/** The findings that are shown: at most `HEALTH_LISTED` of each signal. */
-export const listedFindings = ({ waits, slowdowns, flakes }: CheckFindings): CheckFindings => ({
-  waits: waits.slice(0, HEALTH_LISTED), slowdowns: slowdowns.slice(0, HEALTH_LISTED), flakes: flakes.slice(0, HEALTH_LISTED),
-});
+/** The histories not known to be clear of a wait (one for each command) or of a slowdown: found, or with too few runs to tell. */
+export function unclearedSuites(suites: Iterable<SuiteHistory>, now: number): Record<'waits' | 'slowdowns', readonly SuiteHistory[]> {
+  const groups = byCommand(suites);
+  return {
+    waits: groups.filter((grants) => waitingSuite(grants, now) !== 'cleared').map((grants) => grants[0]!),
+    slowdowns: groups.flat().filter((grant) => slowedGrant(grant, now) !== 'cleared'),
+  };
+}
+
+/** The findings that are shown: at most `HEALTH_LISTED` of each signal, a command's slowdown on its worst grant only. */
+export function listedFindings({ waits, slowdowns, flakes }: CheckFindings): CheckFindings {
+  const worst = new Map<string, Slowdown>();
+  for (const slow of slowdowns) if (!worst.has(nameKey(slow))) worst.set(nameKey(slow), slow);
+  return { waits: waits.slice(0, HEALTH_LISTED), slowdowns: [...worst.values()].slice(0, HEALTH_LISTED), flakes: flakes.slice(0, HEALTH_LISTED) };
+}
 
 /** The listed findings with their names opened, and only theirs; no model call. */
 export function checkHealthOf(findings: CheckFindings, open: OpenName): CheckHealth {
@@ -433,5 +456,6 @@ export function checkHealthOf(findings: CheckFindings, open: OpenName): CheckHea
       return name ? [{ ...name, ...stats }] : [];
     });
   const { waits, slowdowns, flakes } = listedFindings(findings);
-  return { waits: named(waits), slowdowns: named(slowdowns), flakes: named(flakes) };
+  const timed = slowdowns.map(({ identity, runs, recentMs, baselineMs }) => ({ identity, runs, recentMs, baselineMs }));
+  return { waits: named(waits), slowdowns: named(timed), flakes: named(flakes) };
 }

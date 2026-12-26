@@ -284,9 +284,9 @@ function healthProject() {
   return {
     conn, blobs, opened,
     evaluate: (now: number) => evaluateCheckHealth(conn, blobs, now),
-    pass: (count: number, ms: number, at: number, command = 'npm test') => {
-      const insert = conn.prepare(`INSERT INTO check_runs (command, outcome, duration_ms, cpu_ms, cpu_budget, created_at) VALUES (?, 'passed', ?, ?, 4, ?)`);
-      for (let i = 0; i < count; i += 1) insert.run(command, ms, ms * 4, at);
+    pass: (count: number, ms: number, at: number, command = 'npm test', { budget = 4, load = 2, busy = 4 } = {}) => {
+      const insert = conn.prepare(`INSERT INTO check_runs (command, outcome, duration_ms, cpu_ms, cpu_budget, host_load_before, created_at) VALUES (?, 'passed', ?, ?, ?, ?, ?)`);
+      for (let i = 0; i < count; i += 1) insert.run(command, ms, ms * busy, budget, load, at);
     },
     /** On `slice`: the check in `cwd` fails with `output`, a repair commits nothing and the check passes. */
     flake: (slice: string, cwd: string, output: string, at: number) => {
@@ -466,6 +466,7 @@ test('dismissing hides only the findings shown: new, materially worse and newly 
     for (const slice of slices) flake(slice, '.', ` FAIL  src/${file}.test.ts > case`, at);
   };
   const dismiss = (at: number) => conn.transaction(() => dismissCheckAlert(conn, at));
+  conn.db.exec("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:checksSnoozedAt', 'Old mute', '1', 1)");
   pass(10, 100_000, NOW, 'npm run slow');
   evaluate(NOW);
   pass(10, 200_000, NOW + 1, 'npm run slow');
@@ -473,6 +474,7 @@ test('dismissing hides only the findings shown: new, materially worse and newly 
   evaluate(NOW + 1);
   dismiss(NOW + 2);
   expect(alerts()).toEqual([]);
+  expect(conn.prepare("SELECT 1 FROM standing_consents WHERE key = 'health:checksSnoozedAt'").get()).toBeUndefined();
   // Unchanged, a little slower (under both 25% and 30s) and two new flakes: all quiet. The report still has them.
   pass(10, 220_000, NOW + 3, 'npm run slow');
   flaky('a', ['a4', 'a5'], NOW + 3);
@@ -497,9 +499,13 @@ test('dismissing hides only the findings shown: new, materially worse and newly 
 
   pass(10, 70_000, NOW + 10, 'npm run other');
   evaluate(NOW + 10);
-  pass(10, 140_000, NOW + 11, 'npm run other');
+  pass(10, 110_000, NOW + 11, 'npm run other');
   evaluate(NOW + 11);
   expect(shown(NOW + 11)).toMatchObject({ slowdowns: [{ command: 'npm run other' }] });
+  dismiss(NOW + 12);
+  pass(10, 138_000, NOW + 12, 'npm run other'); // 25% over the 110s dismissed, under 30s
+  evaluate(NOW + 12);
+  expect(shown(NOW + 12)).toMatchObject({ slowdowns: [{ command: 'npm run other', recentMs: 138_000 }] });
   dismiss(NOW + 12);
 
   // A slowdown that cleared is forgotten, so its return is new.
@@ -508,4 +514,52 @@ test('dismissing hides only the findings shown: new, materially worse and newly 
   pass(10, 200_000, NOW + 14, 'npm run slow');
   evaluate(NOW + 14);
   expect(shown(NOW + 14)).toMatchObject({ slowdowns: [{ command: 'npm run slow', recentMs: 200_000 }] });
+  dismiss(NOW + 15);
+
+  // Each processor grant is dismissed on its own: 185s on 8 is new, though 190s on 6 was dismissed.
+  const on = (budget: number, ms: number, at: number) => (pass(10, ms, at, 'npm run both', { budget }), evaluate(at));
+  on(6, 120_000, NOW + 16);
+  on(8, 80_000, NOW + 16);
+  on(6, 190_000, NOW + 17);
+  dismiss(NOW + 18);
+  on(8, 185_000, NOW + 19);
+  expect(shown(NOW + 19)).toMatchObject({ slowdowns: [{ recentMs: 185_000, baselineMs: 80_000 }] });
+  dismiss(NOW + 20);
+  // The grant not listed as the worst still alerts when it gets worse.
+  on(6, 230_000, NOW + 21);
+  expect(shown(NOW + 21)).toMatchObject({ slowdowns: [{ recentMs: 230_000, baselineMs: 120_000 }] });
+  // Both grants worse at once is one entry, and dismissing it dismisses both.
+  on(8, 240_000, NOW + 22);
+  expect(shown(NOW + 22)!.slowdowns).toEqual([{ cwd: '.', command: 'npm run both', runs: 10, recentMs: 240_000, baselineMs: 80_000 }]);
+  dismiss(NOW + 23);
+  evaluate(NOW + 24);
+  expect(alerts()).toEqual([]);
+});
+
+test('a dismissed finding stays dismissed while too few runs can judge it, and is new again once it cleared', () => {
+  const { conn, pass, evaluate, alerts } = healthProject();
+  const alerted = (at: number) => (evaluate(at), alerts().length);
+  const dismiss = (at: number) => conn.transaction(() => dismissCheckAlert(conn, at));
+  pass(10, 100_000, NOW);
+  evaluate(NOW);
+  pass(10, 200_000, NOW + 1);
+  expect(alerted(NOW + 1)).toBe(1);
+  dismiss(NOW + 2);
+  pass(6, 200_000, NOW + 3, 'npm test', { load: 9 }); // a busy host: four comparable runs are left
+  expect(alerted(NOW + 3)).toBe(0);
+  pass(6, 200_000, NOW + 4);
+  expect(alerted(NOW + 4)).toBe(0);
+
+  const waiting = (count: number, at: number) => pass(count, 70_000, at, 'npm run wait', { busy: 1 });
+  waiting(3, NOW + 5);
+  expect(alerted(NOW + 5)).toBe(1);
+  dismiss(NOW + 6);
+  expect(alerted(NOW + 7)).toBe(0);
+  expect(alerted(NOW + 9 * DAY)).toBe(0); // a quiet week
+  waiting(3, NOW + 10 * DAY);
+  expect(alerted(NOW + 10 * DAY)).toBe(0);
+  pass(3, 20_000, NOW + 18 * DAY, 'npm run wait'); // now quick, with no long run left this week
+  expect(alerted(NOW + 18 * DAY)).toBe(0);
+  waiting(3, NOW + 19 * DAY);
+  expect(alerted(NOW + 19 * DAY)).toBe(1);
 });

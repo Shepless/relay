@@ -186,7 +186,7 @@ const TRIGGERS = statementsOf({
   eligible: "NOT (r.state = 'failed' AND r.workflow_kind = 'thinking' AND r.slice_id IS NULL)",
 });
 
-/** The Check Health alert, at most one row: it is taken down while put off, and raised again by a later check. */
+/** The Check Health alert, at most one row: dismissing takes it down, and a later check raises it again for a new or worse finding. */
 const found = (kind: string): string => `CASE WHEN json_valid(h.value) THEN json_array_length(h.value, '$.health.${kind}') END AS ${kind}`;
 const CHECKS = statementsOf({
   columns: `${found('waits')}, ${found('slowdowns')}, ${found('flakes')}`,

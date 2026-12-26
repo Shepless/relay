@@ -5,7 +5,7 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { EfficiencyStore, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import {
-  addRun, checkFindingsOf, checkHealthOf, failingTestFiles, FLAKY_SLICES, HEALTH_WEEK_MS, listedFindings,
+  addRun, checkFindingsOf, checkHealthOf, failingTestFiles, FLAKY_SLICES, HEALTH_WEEK_MS, listedFindings, unclearedSuites,
   type CheckFindings, type FlakeHistory, type Kept, type OpenName, type SuiteHistory,
 } from './advisor';
 
@@ -20,7 +20,7 @@ const WORSE_MS = 30_000;
 const INLINE_BYTES = 3_800;
 /** A longer folder and command, or file path, goes to a blob; under it, a full history stays within 4 KiB. */
 const INLINE_NAME_BYTES = 512;
-/** Oversized alerts point to the same histories read by readCheckHealth. */
+/** The raised alert, without the dismissed findings. An oversized one names the report instead, which lists those too. */
 export const CHECK_ALERT_KEY = 'health:checks';
 /** The last check run folded into the histories. */
 const CURSOR_KEY = 'health:checksCursor';
@@ -29,6 +29,8 @@ const SUITE_PREFIX = 'health:suite:';
 const FLAKE_PREFIX = 'health:flake:';
 /** One row for each finding the owner dismissed, under its signal. */
 const DISMISSED_PREFIX = 'health:dismissed:';
+/** Where older versions kept the seven-day mute; nothing reads it, so a saved one is removed. */
+const OLD_SNOOZE_KEY = 'health:checksSnoozedAt';
 /** Most rows of each kind; the suites run longest ago, and the files seen on fewest slices, go first. */
 const MAX_SUITES = 200;
 const MAX_FLAKES = 500;
@@ -57,6 +59,9 @@ interface Dismissal {
 /** A finding and the history it came from have one identity, so either names its dismissal. */
 const dismissalKey = (signal: keyof CheckFindings, { identity }: { readonly identity: object }): string =>
   keyOf(`${DISMISSED_PREFIX}${signal}:`, JSON.stringify(identity));
+/** A slowdown is dismissed on its own processor grant: times on different grants never compare. */
+const slowdownKey = ({ identity, cpuBudget }: Pick<SuiteHistory, 'identity' | 'cpuBudget'>): string =>
+  dismissalKey('slowdowns', { identity: { identity, cpuBudget } });
 
 /** The rows under `prefix`, which ends in `:` (`;` is the character after it). */
 const rangeOf = (conn: Pick<SqlConnection, 'prepare'>, prefix: string) =>
@@ -134,7 +139,7 @@ function undismissed(
   return {
     waits: found.waits.filter((wait) => !dismissals.has(dismissalKey('waits', wait))),
     slowdowns: found.slowdowns.filter((slow) => {
-      const seen = dismissals.get(dismissalKey('slowdowns', slow))?.recentMs;
+      const seen = dismissals.get(slowdownKey(slow))?.recentMs;
       return seen === undefined || slow.recentMs >= seen * WORSE_BY || slow.recentMs - seen >= WORSE_MS;
     }),
     flakes: found.flakes,
@@ -144,27 +149,34 @@ function undismissed(
 const keptFindings = (conn: Pick<SqlConnection, 'prepare'>, now: number): CheckFindings =>
   undismissed(readRows<SuiteHistory>(conn, SUITE_PREFIX).values(), readRows<FlakeHistory>(conn, FLAKE_PREFIX).values(), readDismissals(conn), now);
 
-/** "Not now": remembers exactly the findings the alert shows and takes it down. Call inside a transaction. */
+/**
+ * "Not now": remembers exactly the findings the alert shows and takes it down. A command shown as slower is remembered
+ * on each grant that would alert, not only the worst one listed. Call inside a transaction.
+ */
 export function dismissCheckAlert(conn: Pick<SqlConnection, 'prepare' | 'changed'>, now: number): void {
-  const { waits, slowdowns, flakes } = listedFindings(keptFindings(conn, now));
+  const findings = keptFindings(conn, now);
+  const { waits, slowdowns, flakes } = listedFindings(findings);
+  const slower = new Set(slowdowns.map(({ identity }) => JSON.stringify(identity)));
   const write = conn.prepare(WRITE);
   const remember = (key: string, seen: Omit<Dismissal, 'dismissedAt'> = {}) =>
     write.run(key, 'Check health finding dismissed', JSON.stringify({ dismissedAt: now, ...seen }), now, null);
   for (const wait of waits) remember(dismissalKey('waits', wait));
-  for (const slow of slowdowns) remember(dismissalKey('slowdowns', slow), { baselineMs: slow.baselineMs, recentMs: slow.recentMs });
+  for (const slow of findings.slowdowns) {
+    if (slower.has(JSON.stringify(slow.identity))) remember(slowdownKey(slow), { baselineMs: slow.baselineMs, recentMs: slow.recentMs });
+  }
   for (const flake of flakes) remember(dismissalKey('flakes', flake));
   conn.prepare(CLEAR).run(CHECK_ALERT_KEY);
   conn.changed('standing_consents', CHECK_ALERT_KEY);
 }
 
 /**
- * Forgets a wait or slowdown that has cleared, so its return is new, and a flaky file's dismissal once every strike
- * from before it is over a week old.
+ * Forgets a wait or slowdown once its runs show it has cleared, so its return is new, or its history is gone; one with
+ * too few runs to tell stays dismissed. A flaky file's dismissal goes once every strike from before it is over a week old.
  */
 function forgetDismissals(conn: SqlConnection, suites: Iterable<SuiteHistory>, now: number): void {
-  const { waits, slowdowns } = checkFindingsOf(suites, [], now);
+  const { waits, slowdowns } = unclearedSuites(suites, now);
   const lasting = new Set([
-    ...waits.map((wait) => dismissalKey('waits', wait)), ...slowdowns.map((slow) => dismissalKey('slowdowns', slow)),
+    ...waits.map((wait) => dismissalKey('waits', wait)), ...slowdowns.map(slowdownKey),
   ]);
   const clear = conn.prepare(CLEAR);
   for (const [key, { dismissedAt }] of readDismissals(conn)) {
@@ -199,6 +211,7 @@ export function evaluateCheckHealth(conn: SqlConnection, blobs: BlobStore, now: 
         saveRows(conn, suites, now);
         saveRows(conn, flakes, now);
         conn.prepare(WRITE).run(CURSOR_KEY, 'Check health read up to', String(last), now, null);
+        conn.prepare(CLEAR).run(OLD_SNOOZE_KEY);
         forgetDismissals(conn, suites.after.values(), now);
         keepAlert(conn, health, now);
       });

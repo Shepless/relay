@@ -613,4 +613,5 @@ test('"Fix it" starts one reviewed build held to the safety rules, and "Ask Lead
   for (const rule of [/critical guard/, /must not drop silently/, /matched timings/]) expect(slice.spec).toMatch(rule);
   expect(alerts(engine)).toEqual([]);
   await expect(rpc(engine, 'chat.inbox', { op: 'fixChecks' })).rejects.toThrow('no check alert');
+  await expect(rpc(engine, 'chat.inbox', { op: 'askChecks', sessionId })).rejects.toThrow('no check alert');
 });
