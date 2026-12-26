@@ -8,7 +8,8 @@ import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, 
 export const mentionCandidate = discriminated(
   'kind',
   object({ kind: literal('milestone'), milestoneId, code: nullable(name), title: string() }),
-  object({ kind: literal('slice'), sliceId, milestoneId, code: nullable(name), title: string() }),
+  /** `milestoneId` and `code` are null for a standalone quick task. */
+  object({ kind: literal('slice'), sliceId, milestoneId: nullable(milestoneId), code: nullable(name), title: string() }),
 );
 
 /** Where a pull request Relay raised stands. */

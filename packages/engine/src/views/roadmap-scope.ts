@@ -61,7 +61,8 @@ const WORKFLOWS = 'workflows';
 
 interface SliceRow extends HoldColumns {
   readonly sliceId: SliceId;
-  readonly milestoneId: MilestoneId;
+  /** Null for a standalone quick task. */
+  readonly milestoneId: MilestoneId | null;
   readonly position: number;
   readonly title: string;
   readonly state: LifecycleState;
@@ -238,7 +239,7 @@ export function roadmapScopeSource(
 
   const load = (): Scope => {
     const rows = sliceIds.size === 0 ? [] : conn.prepare(SLICES).all(sliceIdsJson) as unknown as SliceRow[];
-    const milestoneIds = [...new Set<string>([...scope.milestoneIds, ...rows.map((row) => row.milestoneId)])];
+    const milestoneIds = [...new Set<string>([...scope.milestoneIds, ...rows.flatMap((row) => (row.milestoneId === null ? [] : [row.milestoneId]))])];
     const milestones = milestoneIds.length === 0 ? [] : conn.prepare(MILESTONES).all(JSON.stringify(milestoneIds)) as unknown as MilestoneRow[];
     const runIds = rows.flatMap((row) => (row.runId === null ? [] : [row.runId]));
     const runsJson = JSON.stringify(runIds);

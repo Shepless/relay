@@ -356,3 +356,20 @@ test('a long brief is read only through its own chat, refused when damaged, and 
     expect(() => new ChatReads(engine.conn, () => damaged).itemBlob(sessionId as SessionId, itemId)).toThrow('damaged');
   }
 });
+
+test('a standalone quick task keeps its null milestone in a turn\'s roadmap changes and mentions', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  seedMigratedChat(engine.conn, engine.blobs, 'Planned.');
+  const sliceId = '00000000-0000-4000-8001-000000000001';
+  const change = { sliceId, milestoneId: null, op: 'created', title: 'Quick fix' };
+  const mention = { kind: 'slice', sliceId, milestoneId: null, code: null, title: 'Quick fix' };
+  const insert = engine.conn.prepare(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, ?, 1, ?, ?, ?, ?, 13, 13)`);
+  insert.run(4, lead, 'r', 4, 'roadmap_changes', JSON.stringify({ milestones: [], slices: [change] }));
+  insert.run(5, lead, 'u', 5, 'user_message', JSON.stringify({ text: '@Quick fix', mentions: [mention] }));
+  const { items } = await rpc(engine, 'chat.transcript', { sessionId: lead });
+
+  expect(items?.find((item) => item.id === 4)).toMatchObject({ slices: [change] });
+  expect(items?.find((item) => item.id === 5)).toMatchObject({ mentions: [mention] });
+});

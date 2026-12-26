@@ -88,6 +88,8 @@ const ROADMAP_OPS = ['created', 'edited', 'removed'] as const;
 const STRATEGIES = ['native_compact', 'fresh_handoff', 'same_provider_switch'] as const;
 const named = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
 const id = <K extends 'milestone' | 'slice'>(kind: K, value: unknown): value is Id<K> => typeof value === 'string' && isId(kind, value);
+/** A slice's milestone: null for a standalone quick task, a real id otherwise. */
+const sliceParent = (value: unknown): value is Id<'milestone'> | null => value === null || id('milestone', value);
 
 /** A milestone or slice the owner `@`-named in a message, as `roadmap.search` offered it. */
 export type Mention = RpcOutput<'roadmap.search'>['candidates'][number];
@@ -102,7 +104,7 @@ function roadmapChanges(p: Payload): Fields {
   const slices = records(p.slices).flatMap((s) => {
     const op = opOf(s);
     const workflowSlug = named(s.workflowSlug);
-    if (!op || !id('slice', s.sliceId) || !id('milestone', s.milestoneId)) return [];
+    if (!op || !id('slice', s.sliceId) || !sliceParent(s.milestoneId)) return [];
     return [{ sliceId: s.sliceId, milestoneId: s.milestoneId, op, title: text(s.title), ...(workflowSlug === null ? {} : { workflowSlug }) }];
   });
   return { kind: 'roadmap_changes', milestones, slices } as Fields;
@@ -265,7 +267,7 @@ function mentionsOf(value: unknown): Mention[] {
   return records(value).flatMap((m): Mention[] => {
     const [code, title] = [named(m.code), text(m.title)];
     if (m.kind === 'milestone' && id('milestone', m.milestoneId)) return [{ kind: 'milestone', milestoneId: m.milestoneId, code, title }];
-    if (m.kind === 'slice' && id('slice', m.sliceId) && id('milestone', m.milestoneId)) {
+    if (m.kind === 'slice' && id('slice', m.sliceId) && sliceParent(m.milestoneId)) {
       return [{ kind: 'slice', sliceId: m.sliceId, milestoneId: m.milestoneId, code, title }];
     }
     return [];

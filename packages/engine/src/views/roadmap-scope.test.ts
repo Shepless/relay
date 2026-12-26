@@ -197,3 +197,14 @@ test('a card shows each slice\'s hold, due retry and gate wait, and its mileston
     total: 10, planned: 1, queued: 1, active: 2, waitingOwner: 2, stopped: 1, held: 1, completed: 1, released: 1,
   });
 });
+
+test('a standalone quick task loads with no milestone, beside milestone slices', () => {
+  const engine = engineOf();
+  seedSlices(engine, M1, 1, 1);
+  engine.conn.db.exec(`INSERT INTO slices (id, title, position, spec_markdown, created_at, updated_at) VALUES ('${slice(2)}', 'Quick fix', 0, 'x', 1, 1)`);
+
+  const scope = roadmapScopeSource(engine.conn, { sliceIds: [slice(1), slice(2)], milestoneIds: [] }, () => null).load();
+
+  expect(scope.slices.map((s) => [s.sliceId, s.milestoneId])).toEqual([[slice(2), null], [slice(1), M1]]);
+  expect(scope.milestones.map((m) => m.milestoneId)).toEqual([M1]);
+});

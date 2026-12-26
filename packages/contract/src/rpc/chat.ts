@@ -144,7 +144,7 @@ export type CardBinding = Infer<typeof cardBinding>;
 const roadmapOp = oneOf(['created', 'edited', 'removed']);
 const roadmapMilestoneChange = object({ milestoneId, op: roadmapOp, code: nullable(name), title: string() });
 /** `workflowSlug`: the slice's workflow when it changed, shown only once the slice itself is gone. */
-const roadmapSliceChange = object({ sliceId, milestoneId, op: roadmapOp, title: string(), workflowSlug: optional(name) });
+const roadmapSliceChange = object({ sliceId, milestoneId: nullable(milestoneId), op: roadmapOp, title: string(), workflowSlug: optional(name) });
 
 /**
  * One item of a chat as `project.db` holds it, its payload read from `blobs/` when kept there. A revised item (a tool

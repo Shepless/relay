@@ -291,7 +291,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       /** Adds the revert slice, shown as a roadmap card in the caller's turn as any slice Lead adds is. */
       revert: async (args, caller) => {
         const { sliceId } = await pipeline['pipeline.revert']({ sliceId: idOf(args, 'sliceId', 'slice') });
-        const added = conn.prepare(CARD_SLICE).get(sliceId) as { milestoneId: string; title: string; workflowSlug: string } | undefined;
+        const added = conn.prepare(CARD_SLICE).get(sliceId) as { milestoneId: string | null; title: string; workflowSlug: string } | undefined;
         if (added) post(caller.sessionId, { sessionUpdate: 'roadmap_change', entity: 'slice', op: 'created', sliceId, ...added });
         return { sliceId };
       },

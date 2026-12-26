@@ -90,7 +90,7 @@ type RoadmapOp = 'created' | 'edited' | 'removed';
 /** One milestone or slice a Lead roadmap tool changed, as `lead-tools` posts it into the turn in flight. */
 export type RoadmapChange = { readonly sessionUpdate: 'roadmap_change'; readonly op: RoadmapOp; readonly title: string } & (
   | { readonly entity: 'milestone'; readonly milestoneId: string; readonly code: string | null }
-  | { readonly entity: 'slice'; readonly sliceId: string; readonly milestoneId: string; readonly workflowSlug?: string });
+  | { readonly entity: 'slice'; readonly sliceId: string; readonly milestoneId: string | null; readonly workflowSlug?: string });
 
 /** What an entity changed `prior` and then `next` in one turn nets to; null when the two cancel out (created, then removed). */
 function netOp(prior: RoadmapOp | undefined, next: RoadmapOp): RoadmapOp | null {

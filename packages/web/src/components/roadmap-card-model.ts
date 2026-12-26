@@ -53,7 +53,10 @@ const sortedUnique = <T extends string>(ids: readonly T[]): T[] => [...new Set(i
 export function scopeIds({ milestones, slices }: Changes): { readonly sliceIds: SliceId[]; readonly milestoneIds: MilestoneId[] } {
   return {
     sliceIds: sortedUnique(slices.map((change) => change.sliceId)),
-    milestoneIds: sortedUnique([...milestones.map((change) => change.milestoneId), ...slices.map((change) => change.milestoneId)]),
+    milestoneIds: sortedUnique([
+      ...milestones.map((change) => change.milestoneId),
+      ...slices.flatMap((change) => (change.milestoneId === null ? [] : [change.milestoneId])),
+    ]),
   };
 }
 
@@ -88,8 +91,9 @@ export interface Row {
   readonly status: SliceStatus | null;
 }
 
+/** A milestone's changed slices, or the standalone quick tasks (`milestoneId` null). */
 export interface Group {
-  readonly milestoneId: MilestoneId;
+  readonly milestoneId: MilestoneId | null;
   readonly code: string | null;
   readonly title: string;
   /** Null for a milestone shown only because its slices changed. */
@@ -97,6 +101,8 @@ export interface Group {
   readonly live: ScopeMilestone | null;
   readonly rows: readonly Row[];
 }
+
+const QUICK_TASKS_TITLE = 'Quick tasks';
 
 const markOf = (op: Op, live: unknown, loaded: boolean): Mark => (op !== 'removed' && loaded && live === undefined ? '−' : MARK[op]);
 
@@ -113,27 +119,31 @@ export function cardGroups(changes: Changes, scope: Scope | null, loaded: boolea
   const liveMilestones = new Map(scope?.milestones.map((milestone) => [milestone.milestoneId, milestone]));
   const liveSlices = new Map(scope?.slices.map((slice) => [slice.sliceId, slice]));
   const milestoneChanges = new Map(changes.milestones.map((change) => [change.milestoneId, change]));
-  const sliceChanges = new Map<MilestoneId, SliceChange[]>();
+  const sliceChanges = new Map<MilestoneId | null, SliceChange[]>();
   for (const slice of changes.slices) {
-    const milestoneId = liveSlices.get(slice.sliceId)?.milestoneId ?? slice.milestoneId;
+    const live = liveSlices.get(slice.sliceId);
+    const milestoneId = live === undefined ? slice.milestoneId : live.milestoneId;
     const bucket = sliceChanges.get(milestoneId);
     if (bucket === undefined) sliceChanges.set(milestoneId, [slice]);
     else bucket.push(slice);
   }
-  const ids = new Set([...milestoneChanges.keys(), ...sliceChanges.keys()]);
+  const ids = new Set<MilestoneId | null>([...milestoneChanges.keys(), ...sliceChanges.keys()]);
   const groups = [...ids].map((milestoneId): Group => {
-    const live = liveMilestones.get(milestoneId);
-    const change = milestoneChanges.get(milestoneId);
+    const live = milestoneId === null ? undefined : liveMilestones.get(milestoneId);
+    const change = milestoneId === null ? undefined : milestoneChanges.get(milestoneId);
     const code = live?.code ?? change?.code ?? null;
     const rows = (sliceChanges.get(milestoneId) ?? []).map((slice) => rowOf(slice, liveSlices.get(slice.sliceId), code, loaded));
+    const title = milestoneId === null ? QUICK_TASKS_TITLE : live?.title ?? change?.title ?? '';
     rows.sort((a, b) => position(a.live) - position(b.live) || a.title.localeCompare(b.title));
-    return { milestoneId, code, title: live?.title ?? change?.title ?? '', mark: change === undefined ? null : markOf(change.op, live, loaded), live: live ?? null, rows };
+    return { milestoneId, code, title, mark: change === undefined ? null : markOf(change.op, live, loaded), live: live ?? null, rows };
   });
-  return groups.sort((a, b) => position(a.live) - position(b.live) || byCode(a.code, b.code));
+  const quickLast = (group: Group): number => (group.milestoneId === null ? 1 : 0);
+  return groups.sort((a, b) => quickLast(a) - quickLast(b) || position(a.live) - position(b.live) || byCode(a.code, b.code));
 }
 
 function rowOf(change: SliceChange, live: ScopeSlice | undefined, milestoneCode: string | null, loaded: boolean): Row {
-  const code = live === undefined ? null : `${milestoneCode ?? '—'} · ${live.position}`;
+  // a quick task sits in no milestone, so it has no code
+  const code = live === undefined || live.milestoneId === null ? null : `${milestoneCode ?? '—'} · ${live.position}`;
   return {
     sliceId: change.sliceId, title: live?.title ?? change.title, mark: markOf(change.op, live, loaded), code,
     workflowSlug: live?.workflowSlug ?? change.workflowSlug ?? null, live: live ?? null,

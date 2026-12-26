@@ -66,7 +66,7 @@ const activeDispatch = {
 };
 const scopeSlice = object({
   ...activeDispatch,
-  sliceId, milestoneId, position: count, title: string(), state: lifecycleState, hold: nullable(sliceHold), nextRetryAt: nullable(timestamp),
+  sliceId, milestoneId: nullable(milestoneId), position: count, title: string(), state: lifecycleState, hold: nullable(sliceHold), nextRetryAt: nullable(timestamp),
   workflowSlug: name, currentStep: nullable(name),
   /** The plan's one-line outcome, never its whole Markdown. */
   outcome: string(),

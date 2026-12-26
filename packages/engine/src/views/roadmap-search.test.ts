@@ -15,6 +15,7 @@ const slice = (n: number): string => id('001', n);
 const allowScans = {
   milestones: 'live milestones only, in order, through the partial milestones_active_position index',
   found: 'the live candidates just numbered, filtered once',
+  slices: 'standalone quick tasks only, through the partial slices_standalone index',
 };
 
 /** `LIVE` (M36) holds 30 slices; `NO_CODE` (a blank code), ahead of it, one; `ARCHIVED` (M35) one titled like the live ones. */
@@ -58,4 +59,17 @@ test('a search answers at most 20 rows in one statement through milestones_activ
   expect(statements.join()).not.toContain('spec_markdown');
   const plan = engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${statements[0] ?? ''}`).all('x%', '%x%', 20) as { detail: string }[];
   expect(plan.map((row) => row.detail).join('\n')).toMatch(/USING INDEX milestones_active_position/);
+});
+
+test('standalone quick tasks are found by title with no milestone or code, after the roadmap, newest first', async () => {
+  const engine = seeded();
+  engine.conn.db.exec(`INSERT INTO slices (id, title, position, spec_markdown, created_at, updated_at) VALUES
+    ('${slice(70)}', 'Mention older task', 0, 'x', 1, 2), ('${slice(71)}', 'Mention newer task', 0, 'x', 1, 3);`);
+  const { candidates } = await rpc(engine, 'roadmap.search', { query: 'task' });
+  expect(candidates).toEqual([
+    { kind: 'slice', sliceId: slice(71), milestoneId: null, code: null, title: 'Mention newer task' },
+    { kind: 'slice', sliceId: slice(70), milestoneId: null, code: null, title: 'Mention older task' },
+  ]);
+  const mixed = (await rpc(engine, 'roadmap.search', { query: 'Mention 1' })).candidates;
+  expect(mixed.every((c) => c.milestoneId === LIVE)).toBe(true);
 });

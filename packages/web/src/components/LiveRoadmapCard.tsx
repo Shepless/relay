@@ -187,7 +187,7 @@ function ChangesCard({ mode, changes, groups, onOpenSlice, onOpenRoadmap }: Open
         <>
           <p className="small text-muted-foreground">{summaryLine(changes)}</p>
           <ul className="flex min-w-0 flex-col gap-2">
-            {groups.map((group) => <MilestoneGroup key={group.milestoneId} group={group} onOpenSlice={onOpenSlice} />)}
+            {groups.map((group) => <MilestoneGroup key={group.milestoneId ?? 'quick'} group={group} onOpenSlice={onOpenSlice} />)}
           </ul>
         </>
       )}
@@ -210,7 +210,7 @@ function MilestoneGroup({ group, onOpenSlice }: { readonly group: Group; readonl
   // a milestone changed without slices has nothing to open: its row says where it stands instead
   if (group.rows.length === 0) {
     return (
-      <li data-milestone={group.milestoneId} className="min-w-0">
+      <li data-milestone={group.milestoneId ?? 'quick'} className="min-w-0">
         <div className={frame}>
           {head}
           <MilestoneStatus live={group.live} />
@@ -220,7 +220,7 @@ function MilestoneGroup({ group, onOpenSlice }: { readonly group: Group; readonl
   }
   const rows = all ? group.rows : group.rows.slice(0, SHOWN_ROWS);
   return (
-    <li data-milestone={group.milestoneId} className="min-w-0">
+    <li data-milestone={group.milestoneId ?? 'quick'} className="min-w-0">
       <button type="button" aria-expanded={open} className={cn(frame, 'cursor-pointer hover:bg-secondary focus-visible:outline-2 focus-visible:outline-primary')} onClick={() => setOpen(!open)}>
         <Icon name="chevron-right" className={cn('text-muted-foreground transition-transform', open && 'rotate-90')} />
         {head}
