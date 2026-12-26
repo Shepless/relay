@@ -213,7 +213,7 @@ test('an approved command_run tells Lead only the command, its exit code and its
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: engine.lead, answers });
   await engine.runner.sent(engine.lead);
 
-  expect(engine.conn.prepare('SELECT payload_json AS p FROM items WHERE item_key LIKE \'question:%\' ORDER BY ordinal LIMIT 1').get()).toEqual({ p: null });
+  expect(engine.conn.prepare('SELECT b.item_id IS NOT NULL AS held FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id WHERE i.item_key LIKE \'question:%\' ORDER BY i.ordinal LIMIT 1').get()).toEqual({ held: 1 });
   expect(live.prompts).toEqual([
     'Check the build',
     `The owner approved, and Relay ran:\n- command_run: \`${command}\` exited 0:\nstdout:\n${big}\nstderr:\nwarned\n\n${wipe.title}\nAnswer: Cancel\n\nWhich branch?\nAnswer: main\nFiles attached:\nuploads/branches.txt`,

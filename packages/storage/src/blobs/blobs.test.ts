@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { backfillToolCallSummaries, BlobStore, ItemPayloads, pruneWorkerItems, sweepOrphanBlobs } from '../index';
+import { backfillQuestionSummaries, backfillToolCallSummaries, BlobStore, ItemPayloads, pruneWorkerItems, sweepOrphanBlobs } from '../index';
 import { count, migratedProjectDb, seedProject } from '../project/fixture';
 import { plainConnection } from '../roadmap/fixture';
 
@@ -219,6 +219,47 @@ test('the backfill summarises blob-held tool calls lacking a summary once, keepi
   expect([inlineOf(db, 10), inlineOf(db, 11), reads.mock.calls.length]).toEqual([LONG_CALL_SUMMARY, null, 1]);
   expect(db.prepare('SELECT updated_at FROM items WHERE id = 10').get()).toEqual({ updated_at: 7 });
   await withinBudget(db, { maxQueries: 1 }, (counted) => backfillToolCallSummaries(plainConnection(counted), blobs));
+  expect(reads).toHaveBeenCalledTimes(1);
+});
+
+/** An approval card too large to keep inline, asked by the owner to be claimed once answered. */
+const card = (extra: Record<string, unknown> = {}): string => JSON.stringify({
+  sessionUpdate: 'question', title: 'Remove slice?', questionKind: 'approval', state: 'open', answer: null,
+  binding: { kind: 'slice', id: 's1' }, approval: { tool: 'slice', args: { note: 'x'.repeat(5000) } }, ...extra,
+});
+const CARD_SUMMARY = { title: 'Remove slice?', questionKind: 'approval', state: 'open', binding: { kind: 'slice', id: 's1' }, approval: {} };
+// Migration 018's predicate, spelled as readers spell it so the partial index serves the list.
+const OPEN_CARDS = `SELECT id FROM items INDEXED BY items_open_questions WHERE kind = 'question' AND (payload_json IS NULL
+  OR NOT json_valid(payload_json) OR json_extract(payload_json, '$.state') IS NULL OR json_extract(payload_json, '$.state') = 'open')`;
+
+test('a blob-held question card keeps a summary inline, so open cards are listed exactly without reading its blob', () => {
+  const db = migratedProjectDb();
+  seedProject(db);
+  for (const id of [10, 11]) addItem(db, id, 'w', null, 'question');
+  const payloads = new ItemPayloads(plainConnection(db), blobs);
+  const settled = card({ state: 'answered', answer: 'Remove slice', answeredBy: 7 });
+  payloads.write(10, card());
+  payloads.write(11, settled);
+  const reads = vi.spyOn(blobs, 'read');
+
+  expect(db.prepare(OPEN_CARDS).all()).toEqual([{ id: 10 }]);
+  expect([inlineOf(db, 10), inlineOf(db, 11)]).toEqual([CARD_SUMMARY, { ...CARD_SUMMARY, state: 'answered', answeredBy: 7 }]);
+  expect(reads).not.toHaveBeenCalled();
+  expect([payloads.read(10), payloads.read(11)]).toEqual([card(), settled]);
+});
+
+test('the backfill summarises blob-held question cards lacking a summary once, keeping updated_at', async () => {
+  const db = migratedProjectDb();
+  seedProject(db);
+  addItem(db, 10, 'w', null, 'question');
+  new ItemPayloads(plainConnection(db), blobs, () => 7).write(10, card());
+  db.exec('UPDATE items SET payload_json = NULL WHERE id = 10'); // as a store written before summaries were kept
+  const reads = vi.spyOn(blobs, 'read');
+
+  backfillQuestionSummaries(plainConnection(db), blobs);
+  expect(inlineOf(db, 10)).toEqual(CARD_SUMMARY);
+  expect(db.prepare('SELECT updated_at FROM items WHERE id = 10').get()).toEqual({ updated_at: 7 });
+  await withinBudget(db, { maxQueries: 1 }, (counted) => backfillQuestionSummaries(plainConnection(counted), blobs));
   expect(reads).toHaveBeenCalledTimes(1);
 });
 

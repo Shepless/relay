@@ -14,6 +14,10 @@ const SUMMARIES_BACKFILLED = 'SELECT tool_call_summaries_backfilled AS done FROM
 const MARK_SUMMARIES_BACKFILLED = 'UPDATE project_settings SET tool_call_summaries_backfilled = 1 WHERE id = 1';
 const UNSUMMARIZED = `SELECT b.item_id AS id, b.hash AS hash FROM item_blobs AS b JOIN items AS i ON i.id = b.item_id
   WHERE i.kind = 'tool_call' AND i.payload_json IS NULL`;
+// Every blob-held question not yet summarised sits in \`items_open_questions\` (a NULL payload reads as open), so this
+// seeks only the open cards and those stragglers, never the chat history. CROSS JOIN keeps \`items\` the outer table.
+const UNSUMMARIZED_QUESTIONS = `SELECT b.item_id AS id, b.hash AS hash FROM items AS i INDEXED BY items_open_questions
+  CROSS JOIN item_blobs AS b ON b.item_id = i.id WHERE i.kind = 'question' AND i.payload_json IS NULL`;
 const READ = `SELECT i.payload_json AS inline, b.hash AS hash
   FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id WHERE i.id = ?`;
 
@@ -33,7 +37,8 @@ export class ItemPayloads {
    * revised) stays inline whatever its size, so it goes to `blobs/` once, on its last write. A blob is written before
    * the transaction; if the transaction fails it stays unreferenced until the next orphan sweep removes it. The blob
    * the item named before, when it named another, is swept once the transaction is in, so a revision leaves no orphan.
-   * An externalized `tool_call` keeps its `toolCallSummary` inline, so a chat page draws it without reading the blob.
+   * An externalized `tool_call` keeps its `toolCallSummary` inline, so a chat page draws it without reading the blob,
+   * and an externalized `question` its `questionSummary`, so open cards are told from settled ones without reading it.
    * The chat search index is brought up to date in the same transaction unless `indexSearch` is false, which it is by
    * default for a `streaming` write, so a message being streamed is indexed once, when it is final.
    */
@@ -59,7 +64,8 @@ export class ItemPayloads {
     if (!item) throw new Error(`No such item: ${itemId}`);
     if (blob) {
       this.conn.prepare(SET_REFERENCE).run(itemId, blob.hash, blob.sizeBytes);
-      if (item.kind === 'tool_call') this.conn.prepare(SET_SUMMARY).run(toolCallSummary(payloadJson), itemId);
+      const summarise = SUMMARIES.get(item.kind);
+      if (summarise) this.conn.prepare(SET_SUMMARY).run(summarise(payloadJson), itemId);
     } else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
     if (indexSearch) upsertItemSearch(this.conn, item, payloadJson);
     this.conn.changed('items', itemId);
@@ -78,7 +84,7 @@ export class ItemPayloads {
   }
 }
 
-/** The most of a tool call's output (and of its title, which a command can make as long) its inline summary keeps, in UTF-8 bytes. */
+/** The most of a title, a binding's id or a tool call's output an inline summary keeps of each, in UTF-8 bytes. */
 const PREVIEW_BYTES = 512;
 
 type Payload = Readonly<Record<string, unknown>>;
@@ -92,10 +98,33 @@ export function toolCallSummary(payloadJson: string): string {
   const p = parseObject(payloadJson);
   const output = toolCallOutput(p);
   return JSON.stringify({
-    callId: p['callId'] ?? p['toolCallId'], title: typeof p['title'] === 'string' ? clipUtf8(p['title'], PREVIEW_BYTES) : p['title'], toolKind: p['toolKind'] ?? p['kind'], state: p['state'] ?? p['status'],
+    callId: p['callId'] ?? p['toolCallId'], title: clipString(p['title']), toolKind: p['toolKind'] ?? p['kind'], state: p['state'] ?? p['status'],
     rawOutput: output === null ? undefined : clipUtf8(output, PREVIEW_BYTES),
   });
 }
+
+/**
+ * What queries need of a question or approval card held in `blobs/`, as the JSON kept inline in `items.payload_json`:
+ * its title, kind, state, the answer that settled it, the one target it is bound to, and, for an approval, only whether
+ * it has been claimed (`approval.settledAt`), which `unclaimed_approval` and the claim query test. A payload with no
+ * state stays without one, so it still reads as open; one that is not a JSON object summarises as `{}`.
+ */
+function questionSummary(payloadJson: string): string {
+  const p = parseObject(payloadJson);
+  const approval = asObject(p['approval']);
+  const binding = asObject(p['binding']);
+  return JSON.stringify({
+    title: clipString(p['title']), questionKind: p['questionKind'], state: p['state'], answeredBy: p['answeredBy'],
+    binding: binding && { kind: binding['kind'], id: clipString(binding['id']) },
+    approval: approval && { settledAt: approval['settledAt'] },
+  });
+}
+
+/** The kinds whose externalized payload keeps a summary inline, and how each is summarised. */
+const SUMMARIES: ReadonlyMap<string, (payloadJson: string) => string> = new Map([
+  ['tool_call', toolCallSummary],
+  ['question', questionSummary],
+]);
 
 /** Records that every blob-held tool call has its inline summary, so `backfillToolCallSummaries` has nothing left to do. */
 export function markToolCallSummariesBackfilled(conn: SqlConnection): void {
@@ -117,10 +146,28 @@ export function backfillToolCallSummaries(conn: SqlConnection, blobs: BlobStore)
   });
 }
 
+/**
+ * Gives each blob-held `question` item written before summaries were kept its inline summary, keeping its `updated_at`.
+ * Needs no record of having run: a summarised card no longer matches, so afterwards it costs one indexed read.
+ */
+export function backfillQuestionSummaries(conn: SqlConnection, blobs: BlobStore): void {
+  const pending = conn.prepare(UNSUMMARIZED_QUESTIONS).all() as unknown as { id: number; hash: string }[];
+  if (pending.length === 0) return;
+  conn.transaction(() => {
+    const set = conn.prepare(SET_SUMMARY);
+    for (const { id, hash } of pending) set.run(questionSummary(blobs.read(hash)), id);
+  });
+}
+
+const asObject = (value: unknown): Payload | undefined =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Payload : undefined;
+
+/** A string cut to `PREVIEW_BYTES`; any other value as it is. */
+const clipString = (value: unknown): unknown => (typeof value === 'string' ? clipUtf8(value, PREVIEW_BYTES) : value);
+
 function parseObject(json: string): Payload {
   try {
-    const parsed: unknown = JSON.parse(json);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Payload : {};
+    return asObject(JSON.parse(json)) ?? {};
   } catch {
     return {}; // not JSON: nothing to summarise
   }

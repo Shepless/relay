@@ -17,7 +17,7 @@ export { readSliceWaterfall } from './project/efficiency-waterfall';
 export { kindOfStored, readEffectiveAttachments } from './roadmap/attachments';
 export { OPEN_RELEASE, RevisionConflict, RoadmapStore, writeLanded, type LandedRange } from './roadmap/store';
 export { BlobStore } from './blobs/store';
-export { backfillToolCallSummaries, ItemPayloads, toolCallOutput } from './blobs/payloads';
+export { backfillQuestionSummaries, backfillToolCallSummaries, ItemPayloads, toolCallOutput } from './blobs/payloads';
 export { backfillBlobSearch, searchChatItems, upsertItemSearch } from './blobs/search';
 export { sweepOrphanBlobs } from './blobs/sweep';
 export { pruneWorkerItems } from './blobs/retention';

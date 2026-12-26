@@ -228,7 +228,7 @@ test('supersedeOpenQuestions and dismissOpenCards handle inline and blob-backed 
     .get(sessionId, turn2) as { id: number; ordinal: number };
   const sameTurnQ = insertCard('question:current', { title: 'Same turn?', questionKind: 'choice' }, turn2);
   const approval = insertCard('question:approval', { title: 'Remove slice?', questionKind: 'approval' }, turn1);
-  expect(conn.prepare('SELECT payload_json FROM items WHERE id = ?').get(blobQ)).toEqual({ payload_json: null });
+  expect(conn.prepare('SELECT count(*) AS held FROM item_blobs WHERE item_id = ?').get(blobQ)).toEqual({ held: 1 });
   const stateOf = (id: number) => (JSON.parse(payloads.read(id) ?? '{}') as { state: string; answer: unknown });
 
   expect(supersedeOpenQuestions(conn, blobs, sessionId, () => 60, firstMessage)).toEqual(['Which view?', `Long choice? ${pad}`]);

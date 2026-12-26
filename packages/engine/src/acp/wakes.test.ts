@@ -314,7 +314,7 @@ test('a worker\'s report wakes Lead without skipping the owner\'s open question 
   const payloads = new ItemPayloads(engine.conn, blobs, () => 42);
   const largeCard = { title: 'Run long command?', state: 'open', approval: { tool: 'command_run', args: { command: `echo ${'x'.repeat(5000)}` }, approveLabel: 'Run' } };
   payloads.write(blobId, JSON.stringify(largeCard));
-  expect(engine.conn.prepare('SELECT payload_json FROM items WHERE id = ?').get(blobId)).toEqual({ payload_json: null });
+  expect(engine.conn.prepare('SELECT count(*) AS held FROM item_blobs WHERE item_id = ?').get(blobId)).toEqual({ held: 1 });
   engine.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(lead);
 
   report('Task t2 "Verify" completed.');
