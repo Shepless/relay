@@ -16,9 +16,10 @@ import { ReminderEngine } from '../pipeline/reminders';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { HostBridge } from '../tools/preview';
 import { ToolServer } from '../tools/server';
+import { summarizeArchitectureHealth } from './health-summary';
 import { parseReviewResponse, sanitizePlainEnglish } from './review';
 import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
-import { saveSnapshotRow } from './store';
+import { latestSnapshotRow, parseStoredSnapshot, readSuppressions, saveSnapshotRow } from './store';
 import { architectureHandlers, ArchitectureService } from './service';
 
 const cleanups: (() => void)[] = [];
@@ -1936,6 +1937,78 @@ function leadChat(conn: ReturnType<typeof testProject>, create = true) {
   };
 }
 
+function addChat(conn: ReturnType<typeof testProject>, id: string): void {
+  conn.db.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES (?, 'Chat', 'claude', 'open', 1, 1)").run(id);
+}
+
+const storedReviews = (conn: ReturnType<typeof testProject>) => conn.db.prepare(`SELECT json_extract(detail, '$.windowDays') AS windowDays,
+  (SELECT count(*) FROM lead_watch AS w WHERE w.work_key = b.work_key) AS watchers FROM lead_background AS b ORDER BY windowDays`).all();
+
+const cardStates = (conn: ReturnType<typeof testProject>, sessionId: string) => (conn.db
+  .prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE session_id = ? AND item_key LIKE 'architecture:%'")
+  .all(sessionId) as { state: string }[]).map(({ state }) => state);
+
+const mailCount = (conn: ReturnType<typeof testProject>, sessionId: string): number =>
+  (conn.db.prepare('SELECT count(*) AS n FROM agent_mail WHERE recipient_session_id = ?').get(sessionId) as { n: number }).n;
+
+test('a review follows its stored watchers when they move, and a queued quiet one is stored until it settles', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  for (const id of ['source', 'successor', 'other']) addChat(conn, id);
+  let release = (): void => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { entered, started } = runnerEntry();
+  const mailed: string[] = [];
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir, onMail: (sessionId) => mailed.push(sessionId),
+    analyzeRunner: async (request) => {
+      entered();
+      await gate;
+      return { model: null, text: cleanReply(request) };
+    },
+  });
+  cleanups.push(() => { void service.close(); });
+  for (const sessionId of ['source', 'other', 'source']) service.startAnalyzeAsync({ sessionId });
+  const quiet = service.analyze(7);
+  await started;
+  expect(storedReviews(conn)).toEqual([{ windowDays: 7, watchers: 0 }, { windowDays: 30, watchers: 2 }]);
+
+  // What a handover does to the stored subscription.
+  conn.db.exec("UPDATE lead_watch SET session_id = 'successor' WHERE session_id = 'source'; UPDATE sessions SET archived_at = 2 WHERE id = 'source'");
+  release();
+  await quiet;
+
+  expect(mailed.sort()).toEqual(['other', 'successor']);
+  expect(['source', 'successor', 'other'].map((id) => [mailCount(conn, id), cardStates(conn, id)])).toEqual([
+    [0, ['running']], [1, ['completed']], [1, ['completed']],
+  ]);
+  expect(storedReviews(conn)).toEqual([]);
+});
+
+test('the shared health summary matches the view and the report, and follows "Keep as-is"', async () => {
+  const { repoDir, recordsDir, conn } = makeFixture();
+  const chat = leadChat(conn);
+  const service = new ArchitectureService({
+    conn, repoDir, recordsDir, onMail: chat.onMail,
+    analyzeRunner: async ({ pass }) => ({
+      model: null, text: pass === 'quality' ? JSON.stringify({ approaches: [], bugs: [{ ...homeClaim, severity: 'trouble' }], structure: [] }) : DRAWN_MAP,
+    }),
+  });
+  cleanups.push(() => { void service.close(); });
+  const woken = chat.woken();
+  service.startAnalyzeAsync({ sessionId: chat.id });
+  await woken;
+  const summary = () => summarizeArchitectureHealth(parseStoredSnapshot(latestSnapshotRow(conn, 30)!.snapshotJson)!, readSuppressions(conn));
+
+  const view = await service.get();
+  expect(summary()).toMatchObject({ openHighCount: 1, health: { healthPct: view.healthPct } });
+  expect(view.healthPct).toBeLessThan(100);
+  expect(chat.reports().at(-1)!.body).toContain('High priority: 1,');
+
+  const kept = await service.keepAsIs({ findingKey: view.findings[0]!.key, keptAsIs: true });
+  expect(summary()).toMatchObject({ openHighCount: 0, health: { healthPct: kept.healthPct } });
+  expect(kept.healthPct).toBe(100);
+});
+
 test('startAnalyzeAsync returns at once, keeps one live card in the calling chat and mails it the report', async () => {
   const { repoDir, recordsDir, conn } = makeFixture();
   const chat = leadChat(conn);
@@ -2006,6 +2079,7 @@ test('a background review that fails or is cancelled says so in the card and the
   await woken;
   expect(chat.cards().at(-1)).toMatchObject({ state: 'cancelled' });
   expect(chat.reports().at(-1)!.body).toBe('Architecture Fast review was cancelled.');
+  expect(storedReviews(conn)).toEqual([]);
 
   entry = runnerEntry();
   woken = chat.woken();
@@ -2063,8 +2137,13 @@ test.each(['crash', 'drain'])('a review cut short by an engine %s is settled, re
     }),
   });
   cleanups.push(() => { void service.close(); });
+  addChat(conn, 'old');
   service.startAnalyzeAsync({ depth: 'deep', sessionId: chat.id });
+  service.startAnalyzeAsync({ depth: 'deep', sessionId: 'old' });
+  // A queued review nobody watches is kept too.
+  service.startAnalyzeAsync({ windowDays: 7 });
   await started;
+  conn.db.exec("UPDATE sessions SET archived_at = 2 WHERE id = 'old'");
   if (stop === 'drain') await service.close();
   conn.db.close();
 
@@ -2082,6 +2161,9 @@ test.each(['crash', 'drain'])('a review cut short by an engine %s is settled, re
   expect(mailed).toEqual([chat.id]);
   expect(after.cards()).toEqual([expect.objectContaining({ state: 'failed', endedAt: expect.any(Number), error: 'The engine restarted while this review ran.' })]);
   expect(after.reports()).toEqual([{ kind: 'report', body: 'Architecture Deep audit failed: The engine restarted while this review ran.' }]);
+  expect(storedReviews(reopened)).toEqual([]);
+  expect(cardStates(reopened, 'old')).toEqual(['running']);
+  expect(mailCount(reopened, 'old')).toBe(0);
 });
 
 test('a review that waited for another window shows as under way as soon as it takes over, through its rescan', async () => {

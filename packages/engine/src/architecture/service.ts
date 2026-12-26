@@ -24,22 +24,26 @@ import { AuditProgress, type AuditPass } from './audit-progress';
 import { askAuditPass, auditOutcome, type AuditContext, type AuditOutcome, type PassLaunch } from './audit-run';
 import {
   buildBlueprintPrompt, buildCheckingSteps, buildRepoInventory, extractToolCallTarget,
-  countOpenAreas, foldAiFindings, fuseFindings, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
+  countOpenAreas, mapSignature, mergeBlueprintData, parseBlueprintResponse, resolveBlueprintView, type RepoInventory,
 } from './blueprint';
 import { scheduleAudit } from './deep-review';
 import {
   AUTO_REFRESH_RETRY_MS, isReviewVersionStale, mergeScopedQuality, reverifyStoredReviewQuotes, reviewedPaths, scopeReview, shouldAutoRecheckFast, shouldAutoRefreshDaily,
   stillQuoted,
 } from './freshness';
+import { summarizeArchitectureHealth } from './health-summary';
 import {
   buildQualityReviewPrompt, finishQualityReview, parseQualityReviewResponse, passBudget, qualityLimits, splitAccepted, trimToVerified,
 } from './quality-review';
 import { addReadPaths, eligiblePaths, stillAudited, toolCallReads, unionReceipts } from './read-coverage';
-import { chatsWithUnreadReport, endedCard, reportReview, saveReviewCard, settleInterruptedReviews, type ReviewCardRoute, type ReviewEnd } from './review-report';
-import { boundViewSize, compactPartsView, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
+import {
+  chatsWithUnreadReport, endedCard, saveReviewProgress, settleInterruptedReviews, settleReview, watchReview,
+  type ReviewCardRoute, type ReviewEnd,
+} from './review-report';
+import { boundViewSize, mapBaseline, type ArchitectureReviewData, type ReviewDepth } from './review';
 import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
-  ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM, TOOL_CALL_ITEMS,
+  addActiveReview, ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM, TOOL_CALL_ITEMS,
   listedFindingCount, isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
   latestReview, readAutoRefresh, readHistory, readSuppressions, recordAutoRefresh, saveSnapshotRow, setArchitectureEnabled,
   saveSkippedAudit, setAutoRefresh, updateSnapshotReview, upsertSuppression, writeSnapshotReview,
@@ -171,11 +175,10 @@ interface AsyncAnalyzeStart extends ReviewCardRoute {
 interface ReviewRun extends ReviewCardRoute {
   readonly runId: string;
   readonly depth: ReviewDepth;
+  readonly windowDays: ArchitectureWindowDays;
   readonly startedAt: number;
   /** What `checking` reads as this review begins. */
   readonly checking: CheckingProgress;
-  /** The chats that asked for it: each has its card and is told how it ends. */
-  readonly watchers: Set<string>;
   readonly request: DeepRequest;
   /** Why the audit was not started, when its plan did not allow it. */
   refusal?: string;
@@ -407,9 +410,8 @@ function buildView(
 ): ArchitectureView {
   const review = stored.review ?? null;
   const auditable = eligiblePaths(stored.files);
-  const findings = fuseFindings(stored.findings, review?.semanticFindings ?? [], stored.files, suppressions, review?.findings ?? {});
+  const { health: { parts, ...health }, findings } = summarizeArchitectureHealth(stored, suppressions);
   const blueprint = resolveBlueprintView(stored, review, findings);
-  const { parts, ...health } = foldAiFindings(stored, compactPartsView(stored.parts, stored.files, review, stored.folders), findings);
   return boundViewSize({
     ...settings, hasSnapshot: true, commitSha: stored.commitSha, reviewCommitId: review?.reviewCommitId ?? null,
     historyUnavailable: stored.historyUnavailable, hasBuildHistory: hasBuildHistoryOf(stored), truncated: stored.truncated, windowDays, scannedAt: stored.scannedAt,
@@ -589,7 +591,7 @@ export class ArchitectureService {
     // A refused Deep audit leaves the running review as it was.
     const refused = depth === 'deep' && analysis !== undefined && (analysis.run.depth === 'fast' || conflicts(analysis.run.request, request));
     const sessionId = liveLeadSession(this.options.conn);
-    if (analysis && !refused && sessionId !== undefined && !analysis.run.watchers.has(sessionId)) this.watch(analysis, sessionId);
+    if (analysis && !refused && sessionId !== undefined) this.watch(analysis.run, sessionId);
     const view = await work;
     // A plan in this reply means the audit was refused; one saved for a skipped automatic audit is left to `get`.
     if (analysis?.run.refusal !== undefined) return view;
@@ -629,9 +631,8 @@ export class ArchitectureService {
     void this.startAnalysis(windowDays, depth, true, request).catch((error: unknown) => {
       if (!this.closed) console.warn('relay-engine: background architecture review failed', error);
     });
-    const analysis = this.analyses.get(windowDays)!;
-    const { run } = analysis;
-    if (sessionId !== undefined && !run.watchers.has(sessionId)) this.watch(analysis, sessionId);
+    const { run } = this.analyses.get(windowDays)!;
+    if (sessionId !== undefined) this.watch(run, sessionId);
     const { runId, runner, model, effort } = run;
     return { started: true, alreadyRunning, runId, depth: run.depth, runner, model, effort };
   }
@@ -677,37 +678,41 @@ export class ArchitectureService {
     return { ...this.cardOf(run), state: 'running' as const, endedAt: null };
   }
 
-  private watch({ work, controller, run }: Analysis, sessionId: string): void {
-    run.watchers.add(sessionId);
+  private watch(run: ReviewRun, sessionId: string): void {
+    watchReview(this.options.conn, sessionId, this.runningCard(run), this.now());
+  }
+
+  /** Once the review ends, however it was started, tells whoever watches it by then and forgets it. */
+  private reportWhenDone({ work, controller, run }: Analysis): void {
     const { conn, blobs, onMail } = this.options;
-    conn.transaction(() => saveReviewCard(conn, sessionId, this.runningCard(run), this.now()));
     const tell = (end: ReviewEnd): void => {
-      // A review the engine's stop cut short keeps its running card, which `recover` settles on the next start.
+      // A review the engine's stop cut short stays stored, and `recover` settles it on the next start.
       if (!conn.db.isOpen || (controller.signal.reason as Error | undefined)?.message === ENGINE_STOPPING) return;
       const at = this.now();
-      // Closing leaves nothing to wake: `start` wakes the chat on the next start.
-      if (reportReview(conn, sessionId, endedCard(this.cardOf(run), end, at), at, blobs) && !this.closed) onMail?.(sessionId);
+      const watchers = settleReview(conn, endedCard(this.cardOf(run), end, at), at, blobs);
+      // Closing leaves nothing to wake: `start` wakes the chats on the next start.
+      if (!this.closed) for (const sessionId of watchers) onMail?.(sessionId);
     };
     const ended = (view: ArchitectureView): ReviewEnd => (run.refusal ? { state: 'failed', error: run.refusal } : { state: 'completed', view });
     void work
       .then((view) => tell(controller.signal.aborted ? { state: 'cancelled' } : ended(view)),
-        (error: unknown) => tell(controller.signal.aborted ? { state: 'cancelled' } : { state: 'failed', error: error instanceof Error ? error.message : String(error) }))
+        (error: unknown) => tell(controller.signal.aborted ? { state: 'cancelled' } : { state: 'failed', error: messageFrom(error) }))
       .catch((error: unknown) => console.warn('relay-engine: reporting an architecture review failed', error));
   }
 
-  /** Tells the work rail the review moved, and rewrites the cards of the chats watching it. */
+  /** Tells the work rail the review moved, saves how far it got and rewrites the cards of the chats watching it. */
   private publish(): void {
     const { conn } = this.options;
     if (!conn.db.isOpen) return;
     const run = this.checking.active ? this.current : null;
     conn.transaction(() => {
       conn.changed('architecture_checking', '1');
-      for (const sessionId of run?.watchers ?? []) saveReviewCard(conn, sessionId, this.runningCard(run!), this.now());
+      if (run) saveReviewProgress(conn, this.runningCard(run), run.windowDays, this.now);
     });
   }
 
   /** A review on the model routed for `depth`, with the `checking` it begins on. */
-  private newRun(depth: ReviewDepth, request: DeepRequest): ReviewRun {
+  private newRun(windowDays: ArchitectureWindowDays, depth: ReviewDepth, request: DeepRequest): ReviewRun {
     const picked = depth === 'deep' ? request.architectModel : undefined;
     const route = picked ?? (this.options.snapshots ? architectureRoute(this.options.snapshots(), depth) : null);
     const startedAt = this.now();
@@ -716,7 +721,7 @@ export class ArchitectureService {
       ...(route ? { runner: route.runner, model: route.model, effort: route.effort ?? null } : {}),
     };
     return {
-      runId: randomUUID(), depth, startedAt, checking, watchers: new Set(), request,
+      runId: randomUUID(), depth, windowDays, startedAt, checking, request,
       runner: route?.runner ?? null, model: route?.model ?? null, effort: route?.effort ?? null,
     };
   }
@@ -732,7 +737,7 @@ export class ArchitectureService {
       return active.work;
     }
     const controller = new AbortController();
-    const run = this.newRun(depth, request);
+    const run = this.newRun(windowDays, depth, request);
     if (this.analyses.size === 0) this.current = run;
     // A review of another window still under way owns `checking` until it settles.
     if ([...this.analyses.values()].every((pass) => pass.controller.signal.aborted)) this.checking = run.checking;
@@ -749,9 +754,20 @@ export class ArchitectureService {
       if (this.analyses.get(windowDays)?.work === work) this.analyses.delete(windowDays);
       this.publish();
     });
-    this.analyses.set(windowDays, { work, controller, run });
+    const analysis: Analysis = { work, controller, run };
+    this.analyses.set(windowDays, analysis);
+    this.store(run);
     this.publish();
+    this.reportWhenDone(analysis);
     return work;
+  }
+
+  /** Keeps a review, watched or quiet and queued or running, across a restart until it is settled. */
+  private store(run: ReviewRun): void {
+    const { conn } = this.options;
+    if (!conn.db.isOpen) return;
+    const { runId, ...card } = this.cardOf(run);
+    conn.transaction(() => addActiveReview(conn, runId, { windowDays: run.windowDays, ...card }));
   }
 
   async close(): Promise<void> {

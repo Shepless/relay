@@ -513,7 +513,8 @@ function roleCovers(role: StoredBlueprintRole, part: PartInput | undefined, part
   ));
 }
 
-const isOpen = (f: ViewFinding): boolean => !f.keptAsIs && f.status !== 'may_be_fixed';
+/** Neither kept as-is nor possibly fixed. */
+export const isOpen = (f: Pick<ViewFinding, 'keptAsIs' | 'status'>): boolean => !f.keptAsIs && f.status !== 'may_be_fixed';
 
 /** A finding that still counts against health: open, more than a note, and not a design issue, which never lowers it. */
 const countsAgainstHealth = (f: ViewFinding): boolean => isOpen(f) && f.severity !== 'info' && findingAreaOf(f) !== 'structure';

@@ -3,7 +3,7 @@
 import type { ArchitectureWindowDays, RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import type { ArchitectureReviewData } from './review';
+import type { ArchitectureReviewData, ReviewDepth } from './review';
 import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
 
 type HistoryPoint = RpcOutput<'architecture.get'>['history'][number];
@@ -50,6 +50,16 @@ const SET_LAST_AUTO_REFRESH = 'UPDATE project_settings SET architecture_last_aut
 const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?) ON CONFLICT(finding_key) DO UPDATE SET kept_as_is = excluded.kept_as_is, note = excluded.note, updated_at = excluded.updated_at`;
 
+const ADD_ACTIVE_REVIEW = "INSERT INTO lead_background (kind, work_key, started_at, detail) VALUES ('review', ?, ?, ?)";
+const SET_REVIEW_DETAIL = "UPDATE lead_background SET detail = ? WHERE kind = 'review' AND work_key = ?";
+const ACTIVE_REVIEWS = "SELECT work_key AS runId, detail FROM lead_background WHERE kind = 'review'";
+const REMOVE_ACTIVE_REVIEW = "DELETE FROM lead_background WHERE kind = 'review' AND work_key = ?";
+/** Selecting from `sessions` makes a chat that no longer exists subscribe nothing. */
+const ADD_REVIEW_WATCH = `INSERT INTO lead_watch (kind, work_key, session_id) SELECT 'review', ?, id FROM sessions WHERE id = ?
+  ON CONFLICT DO NOTHING`;
+const LIVE_REVIEW_WATCHERS = `SELECT s.id FROM lead_watch AS w JOIN sessions AS s ON s.id = w.session_id
+  WHERE w.kind = 'review' AND w.work_key = ? AND s.ended_at IS NULL AND s.archived_at IS NULL`;
+
 export const ENSURE_BACKGROUND_OWNER = `INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at, ended_at)
   VALUES (?, 'Background', 'internal', 'closed', ?, ?, ?) ON CONFLICT (id) DO NOTHING`;
 export const ADD_REVIEW_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, parent_session_id, title, state, created_at, updated_at)
@@ -58,6 +68,46 @@ export const CLOSE_REVIEW_SESSION = "UPDATE sessions SET state = 'closed', updat
 export const LAST_ASSISTANT_ITEM = `SELECT id FROM items WHERE session_id = ? AND kind IN ('assistant_message', 'agent_message_chunk') ORDER BY ordinal DESC LIMIT 1`;
 export const TOOL_CALL_ITEMS = `SELECT id FROM items WHERE session_id = ? AND kind = 'tool_call' ORDER BY ordinal`;
 export const LAST_TOOL_CALL_ITEM = `SELECT id FROM items WHERE session_id = ? AND kind = 'tool_call' ORDER BY ordinal DESC LIMIT 1`;
+
+/** What is kept of a queued or running review, enough to write its card after a restart. Stays under 2 KB. */
+export interface ActiveReviewDetail {
+  readonly windowDays: ArchitectureWindowDays;
+  readonly depth: ReviewDepth;
+  readonly startedAt: number;
+  readonly runner: string | null;
+  readonly model: string | null;
+  readonly effort: string | null;
+  readonly label: string;
+  readonly progressPct: number;
+}
+
+/** A label names a file being read, so it is cut to keep the detail within its bound. */
+const detailJson = (detail: ActiveReviewDetail): string => JSON.stringify({ ...detail, label: detail.label.slice(0, 200) });
+
+// The four writes below belong to the caller's transaction.
+export const addActiveReview = (conn: Pick<SqlConnection, 'prepare'>, runId: string, detail: ActiveReviewDetail): void => {
+  conn.prepare(ADD_ACTIVE_REVIEW).run(runId, detail.startedAt, detailJson(detail));
+};
+
+export const setReviewDetail = (conn: Pick<SqlConnection, 'prepare'>, runId: string, detail: ActiveReviewDetail): void => {
+  conn.prepare(SET_REVIEW_DETAIL).run(detailJson(detail), runId);
+};
+
+/** Its watchers go with it. */
+export const removeActiveReview = (conn: Pick<SqlConnection, 'prepare'>, runId: string): void => {
+  conn.prepare(REMOVE_ACTIVE_REVIEW).run(runId);
+};
+
+/** False when the chat already watches the review, or is gone. */
+export const addReviewWatch = (conn: Pick<SqlConnection, 'prepare'>, runId: string, sessionId: string): boolean =>
+  Number(conn.prepare(ADD_REVIEW_WATCH).run(runId, sessionId).changes) > 0;
+
+export const liveReviewWatchers = (conn: Pick<SqlConnection, 'prepare'>, runId: string): string[] =>
+  (conn.prepare(LIVE_REVIEW_WATCHERS).all(runId) as { id: string }[]).map(({ id }) => id);
+
+export const activeReviews = (conn: Pick<SqlConnection, 'prepare'>): { runId: string; detail: ActiveReviewDetail }[] =>
+  (conn.prepare(ACTIVE_REVIEWS).all() as { runId: string; detail: string }[])
+    .map(({ runId, detail }) => ({ runId, detail: JSON.parse(detail) as ActiveReviewDetail }));
 
 export interface SnapshotRow {
   readonly id: string;
