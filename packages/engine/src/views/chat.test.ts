@@ -666,7 +666,7 @@ test('reading a chat from the Inbox moves only as far as what was viewed', async
   expect(cursor()).toBe(3);
   await markRead();
   expect(cursor()).toBe(4);
-  await rpc(engine, 'chat.update', { set: 'read', sessionId: LEAD_CHAT, upToOrdinal: 9 }); // a later reply may still take these positions
+  await rpc(engine, 'chat.update', { set: 'read', sessionId: lead, upToOrdinal: 9 }); // a later reply may still take these positions
   expect(cursor()).toBe(4);
 });
 
