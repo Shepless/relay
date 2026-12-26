@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { enqueueLeadDraftHandoff } from './architecture/lead-draft-handoff';
 import { Button } from './relay/Button';
@@ -21,7 +21,7 @@ export interface SendTargets {
  * Reads the shared projects view for a whole feed and reports it, or null when there is nowhere to send. It reports
  * only when a name or the set of projects changes, so the view's live counts never redraw the chat.
  */
-export function SendTargetsReader({ projectId, onRead }: { readonly projectId: string; readonly onRead: (targets: SendTargets | null) => void }) {
+function SendTargetsReader({ projectId, onRead }: { readonly projectId: string; readonly onRead: (targets: SendTargets | null) => void }) {
   const projects = useLastReady(useView(PROJECTS_VIEW))?.projects ?? [];
   const key = JSON.stringify(projects.map((project) => ({ projectId: project.projectId, title: project.summary.title || project.projectId })));
   const targets = useMemo<SendTargets | null>(() => {
@@ -34,6 +34,16 @@ export function SendTargetsReader({ projectId, onRead }: { readonly projectId: s
     return () => onRead(null);
   }, [targets, onRead]);
   return null;
+}
+
+/**
+ * A feed's send targets, and the reader the feed must render to keep them current. A read-only feed, or one without a
+ * project, gets no reader, so it never needs the transport.
+ */
+export function useSendTargets(projectId: string | undefined, readOnly: boolean): { readonly sendTargets: SendTargets | null; readonly sendTargetsReader: ReactNode } {
+  const [sendTargets, setSendTargets] = useState<SendTargets | null>(null);
+  const sendTargetsReader = readOnly || projectId === undefined ? null : <SendTargetsReader projectId={projectId} onRead={setSendTargets} />;
+  return { sendTargets, sendTargetsReader };
 }
 
 /** Drafts a reply into another project's Lead chat composer, for the owner to edit and send. */

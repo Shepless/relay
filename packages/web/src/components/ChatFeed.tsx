@@ -23,7 +23,7 @@ import { HandoffCard, ReplanCard } from './InlineCard';
 import { LiveRoadmapCard } from './LiveRoadmapCard';
 import { ModelSwitchDivider } from './ModelSwitchDivider';
 import { ReplyFooter } from './ReplyFooter';
-import { SendTargetsReader, SendToProjectButton, type SendTargets } from './SendToProject';
+import { SendToProjectButton, useSendTargets, type SendTargets } from './SendToProject';
 import { PlaybookRunCard, type PlaybookActions } from './PlaybookRunCard';
 import { Badge } from './relay/Badge';
 import { IconButton, Button } from './relay/Button';
@@ -230,7 +230,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const reads = props.actions;
   const actions = useMemo<ChatActions>(() => writes ?? { ...reads, ...UNOFFERED }, [writes, reads]);
   const { draftStore, attachStore, chatKey, projectId, resolved, onResolve } = useFeedDrafts(props.draftScope);
-  const [sendTargets, setSendTargets] = useState<SendTargets | null>(null);
+  const { sendTargets, sendTargetsReader } = useSendTargets(projectId, readOnly);
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
   // the exchange holding Lead's newest answer: the only one whose release and handoff cards are offered
@@ -253,7 +253,7 @@ export function ChatFeed(props: ChatFeedProps) {
     // A pinned search bar already clears the header when it precedes the feed.
     <div className={cn('relative flex min-h-0 flex-1 flex-col bg-background', !readOnly && 'first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]')}>
       {paging.outrun && <LoadingOlder />}
-      {!readOnly && projectId !== undefined && <SendTargetsReader projectId={projectId} onRead={setSendTargets} />}
+      {sendTargetsReader}
       <VirtualList
         ref={list}
         label="Chat"
