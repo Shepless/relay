@@ -377,7 +377,7 @@ function shownFields(row: ItemRow, readBlob: ReadBlob): Fields | null {
   if (row.kind === 'model_switch') return pick(payloadOf(row.payload));
   if (row.kind === 'lead_handover') {
     const preview = pick(payloadOf(row.payload));
-    return preview && { ...preview, textBlobHash: row.hash } as Fields;
+    return preview && { ...preview, ...(row.hash === null ? {} : { textBlobHash: row.hash }) } as Fields;
   }
   return pick(payloadOf(readBlob(row.hash)));
 }

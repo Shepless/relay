@@ -190,7 +190,7 @@ const lead = assembleLeadTools({
   // A tool posts into a chat's turn, else a playbook step's (which keeps the report or design it names as the step's output).
   post: (sessionId, update): boolean => runner.post(sessionId, update) || playbooks.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
-  worktrees, leases, reminders, architecture,
+  worktrees, leases, reminders, architecture, handovers,
 });
 const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);

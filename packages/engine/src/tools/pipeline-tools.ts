@@ -2,13 +2,15 @@
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
 // slice's copy or the repository, house rules, set-up items, and chats and their needs (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
-import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
+import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import type { HandoverRunner } from '../acp/handover-runner';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
 import { checkRepository, insertCheckRun, runChecks, type CheckBlobs, type RanCheck } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
+import { askingTurn } from '../views/handover-cutover';
 import { leasedBy, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolParts } from './actions';
@@ -20,7 +22,8 @@ export type Args = Readonly<Record<string, unknown>>;
 export type HostCall = (call: Extract<EngineToServer, { type: 'host.call' }>['call']) => Promise<unknown>;
 
 type PipelineProcedures = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert'>;
-type ChatProcedures = Pick<RpcHandlerMap, 'chat.list' | 'chat.transcript' | 'chat.inbox' | 'chat.send' | 'chat.end' | 'chat.update'>;
+type ChatProcedures = Pick<RpcHandlerMap,
+  'chat.list' | 'chat.item' | 'chat.transcript' | 'chat.itemBlob' | 'chat.inbox' | 'chat.send' | 'chat.end' | 'chat.update'>;
 
 /** A step's or consult's session (`sessions` by primary key): read as a chat is, but never sent to, steered or stopped as one. */
 const AGENT_SESSION = 'SELECT 1 AS found FROM sessions WHERE id = ? AND (parent_session_id IS NOT NULL OR dispatch_id IS NOT NULL)';
@@ -35,6 +38,8 @@ interface PipelineToolPlaces {
   readonly recordsDir: string;
   readonly pipeline: PipelineProcedures;
   readonly chats: ChatProcedures;
+  /** Takes the handover Lead asks of its own chat, to start once its reply ends; an engine that runs no chats has none. */
+  readonly handovers?: Pick<HandoverRunner, 'start'>;
   readonly host: HostCall;
   /** Global concurrency leases: each `tests_run` check runs under a `test` lease, as the pipeline's command step does. */
   readonly leases?: LeaseClient;
@@ -297,6 +302,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     project: { house_rules: houseRules, setup: projectSetup },
     chat: {
       ...chatActs(conn, chats),
+      ...handoverActs(conn, chats, places.handovers),
       dismiss_need: async (args) => {
         const named = chatIdsOf(args);
         const question = optionalText(args, 'question');
@@ -353,5 +359,42 @@ function chatActs(conn: SqlConnection, chats: ChatProcedures): Record<string, To
     list: (args) => chats['chat.list'](args.includeArchived === true ? { archived: 'all' } : {}),
     rename: (args) => chats['chat.update']({ set: 'title', sessionId: chatIdOf(text(args, 'chatId')), title: text(args, 'title') }),
     ...Object.fromEntries(Object.entries(acts).map(([name, act]) => [name, each(act)])),
+  };
+}
+
+/**
+ * `chat`'s handover actions, each through what the owner's window calls. Only a start asked of the caller's own chat
+ * goes to the runner itself, since it must wait for the asking turn to end.
+ */
+function handoverActs(conn: SqlConnection, chats: ChatProcedures, handovers: PipelineToolPlaces['handovers']): Record<string, ToolHandler> {
+  const chatOf = (args: Args): SessionId => chatIdOf(text(args, 'chatId'));
+  return {
+    handover_status: async (args) => {
+      const { chat, draftRevision } = await chats['chat.item']({ sessionId: chatOf(args) });
+      return { chatId: chat.sessionId, handover: chat.handover ?? null, draftRevision };
+    },
+    handover_start: async (args, caller) => {
+      const sessionId = chatOf(args);
+      // A wake is nobody asking, whichever chat would be handed over.
+      const originTurnId = askingTurn(conn, caller.sessionId);
+      if (originTurnId === null) throw new Error('A handover starts only from a turn the owner asked for');
+      const request = { sessionId, requestId: text(args, 'requestId'), previousRequestId: args.previousRequestId as string | null, draftRevision: args.draftRevision as number };
+      if (sessionId !== caller.sessionId) return chats['chat.update']({ set: 'handoverStart', ...request } as RpcInput<'chat.update'>);
+      if (!handovers) throw new Error('This engine runs no chats');
+      handovers.start({ ...request, originTurnId });
+      return { ok: true, next: 'The handover starts once your reply ends: finish it now and change nothing else.' };
+    },
+    handover_cancel: (args) => chats['chat.update']({ set: 'handoverCancel', sessionId: chatOf(args), requestId: text(args, 'requestId') } as RpcInput<'chat.update'>),
+    handover_suggestion: (args) => chats['chat.update']({ set: 'handoverSuggestion', sessionId: chatOf(args), choice: 'not_now' }),
+    handover_read: async (args) => {
+      const sessionId = chatOf(args);
+      const incoming = (await chats['chat.item']({ sessionId })).chat.handover?.incoming;
+      if (!incoming) throw new Error(`Chat ${sessionId} took over from no other chat`);
+      // The brief is the first item of the chat that took over.
+      const brief = (await chats['chat.transcript']({ sessionId, after: 0, limit: 1 })).items?.[0];
+      if (brief?.kind !== 'lead_handover') throw new Error('The handover brief of this chat is missing');
+      const full = brief.text ?? (await chats['chat.itemBlob']({ sessionId, itemId: brief.id })).text;
+      return { from: incoming.from, capturedAt: incoming.capturedAt, sourceMode: incoming.sourceMode, text: full };
+    },
   };
 }

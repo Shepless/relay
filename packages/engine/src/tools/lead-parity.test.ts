@@ -128,9 +128,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'chat.list#before': 'The chat rail\'s lazy paging: chat list answers every chat.',
   'chat.list#limit': 'The chat rail\'s lazy paging: chat list answers every chat.',
   'chat.transcript#before': 'The chat window\'s lazy scroll: chat read answers the latest page, chat_history searches the rest.',
-  'chat.transcript#after': 'The chat window\'s lazy scroll: chat read answers the latest page, chat_history searches the rest.',
   'chat.transcript#around': 'The chat window\'s jump to a search hit: chat_history searches transcripts itself.',
-  'chat.transcript#limit': 'The chat window\'s lazy scroll: chat read answers the latest page, chat_history searches the rest.',
   'roadmap.item#target=milestone': 'roadmap milestone reads a milestone straight from project.db, with its slices and decisions besides its plan.',
   'roadmap.item#target=milestone.milestoneId': 'roadmap milestone reads a milestone straight from project.db, above.',
   'pipeline.slice#before': 'The slice panel\'s lazy scroll of its events: roadmap slice reads the newest window.',
@@ -166,17 +164,6 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
-  'chat.update#set=handoverStart': 'Starting a Lead chat handover.',
-  'chat.update#set=handoverStart.sessionId': 'Starting a Lead chat handover.',
-  'chat.update#set=handoverStart.requestId': 'Starting a Lead chat handover.',
-  'chat.update#set=handoverStart.previousRequestId': 'Starting a Lead chat handover.',
-  'chat.update#set=handoverStart.draftRevision': 'Starting a Lead chat handover.',
-  'chat.update#set=handoverCancel': 'Cancelling a Lead chat handover.',
-  'chat.update#set=handoverCancel.sessionId': 'Cancelling a Lead chat handover.',
-  'chat.update#set=handoverCancel.requestId': 'Cancelling a Lead chat handover.',
-  'chat.update#set=handoverSuggestion': 'Putting off the handover suggestion.',
-  'chat.update#set=handoverSuggestion.sessionId': 'Putting off the handover suggestion.',
-  'chat.update#set=handoverSuggestion.choice': 'Putting off the handover suggestion.',
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
@@ -235,7 +222,9 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
-  'pipeline.dispatchHandoff': { dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'Do it', fromStep: null }, 'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
+  'pipeline.dispatchHandoff': { dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'Do it', fromStep: null }, 'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 
+  'chat.item': { chat: { sessionId: LEAD, handover: { phase: 'idle', incoming: { from: CHAT, itemId: 7, capturedAt: 1, sourceMode: 'fork' } } }, draftRevision: 0 },
+  'chat.transcript': { items: [{ id: 7, kind: 'lead_handover', text: 'The brief' }] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
   'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
   'files.cleanup': {
     buckets: {
@@ -654,6 +643,18 @@ const PLAN: readonly Plan[] = [
     calls: () => [...acts('list', {}, { includeArchived: true }), ...acts('read', { chatIds: [LEAD] }), ...acts('send', { chatIds: [LEAD], text: 'Go on' }), ...acts('steer', { chatIds: [LEAD], text: 'Hi' }), ...acts('stop', { chatIds: [LEAD] })],
   },
   { tool: 'chat', calls: one({ action: 'dismiss_need', chatIds: [LEAD] }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
+  {
+    tool: 'chat',
+    calls: (p) => {
+      p.conn.db.exec(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${LEAD}', 90, 'owner', 'running', 1)`);
+      const requestId = '00000000-0000-4000-8000-0000000000b1';
+      return [
+        { action: 'handover_status', chatId: LEAD }, { action: 'handover_start', chatId: CHAT, requestId, previousRequestId: null, draftRevision: 0 },
+        { action: 'handover_cancel', chatId: CHAT, requestId }, { action: 'handover_suggestion', chatId: LEAD, choice: 'not_now' }, { action: 'handover_read', chatId: LEAD },
+      ];
+    },
+    proves: (answers) => expect(answers.at(-1)).toMatchObject({ from: CHAT, text: 'The brief' }),
+  },
   { tool: 'chat', calls: () => [{ action: 'rename', chatId: CHAT, title: 'Notes' }, ...['archive', 'unarchive', 'delete'].flatMap((action) => acts(action, { chatIds: [CHAT] }))] },
   {
     tool: 'reminder', calls: () => [{ action: 'cancel', reminderId: 'rem-1' }, { action: 'clear_sent' }],

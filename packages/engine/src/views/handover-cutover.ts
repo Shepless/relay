@@ -54,7 +54,7 @@ const RESERVE = `INSERT INTO lead_handover (source, request, phase, started_at, 
 const SETTLE = `UPDATE lead_handover SET phase = ?3, reason = ?4, finished_at = ?5, origin_turn_id = NULL
   WHERE source = ?1 AND request = ?2 AND phase = 'preparing'`;
 /** Only a turn the owner asked for may ask Lead to hand itself over: never a wake or a compaction. */
-const ASKING_TURN = `SELECT 1 AS yes FROM turns WHERE id = ? AND session_id = ? AND state = 'running'
+const ASKING_TURN = `SELECT id FROM turns WHERE session_id = ? AND state = 'running'
   AND source IN ('owner', 'user', 'answer', 'retry', 'steer')`;
 const PENDING = "SELECT request FROM lead_handover WHERE source = ? AND phase = 'preparing' AND origin_turn_id IS NOT NULL";
 /** The intent's turn ended cleanly and nothing waits behind it. */
@@ -135,6 +135,11 @@ interface Reservation extends Guards {
   readonly originTurnId?: number;
 }
 
+/** Chat `sessionId`'s turn in flight when the owner asked for it; null when it has none, or runs on a wake or compaction. */
+export function askingTurn(conn: Reader, sessionId: string): number | null {
+  return (conn.prepare(ASKING_TURN).get(sessionId) as { id: number } | undefined)?.id ?? null;
+}
+
 /** Records the attempt, or throws {@link HandoverRefused} and writes nothing. */
 export function reserveHandover(conn: Conn, input: Reservation): void {
   const { sessionId, requestId, previousRequestId, originTurnId, draftRevision, now } = input;
@@ -144,7 +149,7 @@ export function reserveHandover(conn: Conn, input: Reservation): void {
     if (conn.prepare(PREPARING).get()) throw new HandoverRefused('busy');
     if (originTurnId === undefined) assertStartable(conn, input);
     else {
-      if (!conn.prepare(ASKING_TURN).get(originTurnId, sessionId)) throw new HandoverRefused('busy');
+      if (askingTurn(conn, sessionId) !== originTurnId) throw new HandoverRefused('busy');
       if (sourceOf(conn, sessionId).draftRevision !== draftRevision) throw new HandoverRefused('draft_changed');
     }
     conn.prepare(RESERVE).run(sessionId, requestId, now, originTurnId ?? null);
@@ -198,6 +203,13 @@ export function failAbandonedHandovers(conn: Conn, now: number): void {
 export function cancelPendingHandover(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: string, now: number): void {
   const request = pendingHandover(conn, sessionId);
   if (request !== null) settle(conn, sessionId, request, 'cancelled', now);
+}
+
+const TOOK_OVER = "SELECT 1 AS yes FROM lead_handover WHERE source = ? AND target = ? AND phase = 'committed'";
+
+/** Whether chat `successorId` took over directly from chat `sourceId`. */
+export function tookOverFrom(conn: Reader, successorId: string, sourceId: string): boolean {
+  return conn.prepare(TOOK_OVER).get(sourceId, successorId) !== undefined;
 }
 
 /** Throws while chat `sessionId` is being handed over, and for good once it has been. */

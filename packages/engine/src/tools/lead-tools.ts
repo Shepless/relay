@@ -13,6 +13,8 @@ import { runVisualQa } from '../visual-qa/runner';
 import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { settleCards, supersedeOpenQuestions } from '../views/chat-queue';
+import { tookOverFrom } from '../views/handover-cutover';
+import type { HandoverRunner } from '../acp/handover-runner';
 import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
@@ -36,7 +38,7 @@ import { workerReadTool } from './worker-read';
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'pipeline.abTest', 'release.decide', 'release.cut', 'release.editNotes', 'release.setVersion', 'release.landMilestone', 'release.pullRequests',
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
-  'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
+  'chat.list', 'chat.item', 'chat.transcript', 'chat.itemBlob', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
   'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff',
   'architecture.get', 'architecture.act'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
@@ -209,13 +211,19 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
       save_design: (args, caller) => keep('design', args, caller),
       visual_qa: visualQa,
     },
-    /** A bounded page of this chat, newest last, with the cursor to the page before it; or its newest matches of `query`. */
+    /**
+     * A bounded page of this chat (or of the one it took over from, `previousSessionId`), newest last, with the cursor to
+     * the page before it; or its newest matches of `query`.
+     */
     chat_history: (args, caller) => {
       const query = optionalText(args, 'query');
-      if (query === undefined) return transcriptPage(reads, caller.sessionId, args);
+      const previous = optionalText(args, 'previousSessionId');
+      if (previous !== undefined && !tookOverFrom(conn, caller.sessionId, previous)) throw new Error('previousSessionId must be the chat this one took over from');
+      const sessionId = previous ?? caller.sessionId;
+      if (query === undefined) return transcriptPage(reads, sessionId, args);
       // A match names its ordinal: reading with `before` just past it shows its context.
       if (args.before !== undefined) throw new Error('before pages the latest messages, not a search: read with before set past a match\'s ordinal instead');
-      return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, limit: limitOf(args) }));
+      return searchChat(conn, input('chat.search', { sessionId, query, limit: limitOf(args) }));
     },
   };
 }
@@ -669,6 +677,8 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly leases?: LeaseClient;
   readonly reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel' | 'clearSent'>;
   readonly architecture: Pick<ArchitectureService, 'startAnalyzeAsync' | 'checkDeep'>;
+  /** Takes the handover Lead asks of its own chat; an engine that runs no chats has none. */
+  readonly handovers?: Pick<HandoverRunner, 'start'>;
 }
 
 /** Every Lead tool, the drain that ends the project checks they started, and the run of approved cards. */
@@ -692,7 +702,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       architectureTools(procedures, places.architecture),
       reminderTools(places.reminders),
       releaseTools(procedures),
-      pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
+      pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.handovers ? { handovers: places.handovers } : {}), ...(places.leases ? { leases: places.leases } : {}), now }),
       opsTools({ conn, repoDir, worktrees, host, procedures, now }),
       { worker_read: workerReadTool({ conn, blobs, pipeline: procedures }), task_done: taskDoneTool(conn, now) },
       hostTools({ conn, bridge, projectId, repoDir, recordsDir: places.recordsDir, snapshots, pipeline: procedures, triggers: procedures, now }),
