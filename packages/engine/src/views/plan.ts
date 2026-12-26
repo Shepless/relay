@@ -333,7 +333,7 @@ const QUICK_FINISHED_SHOWN = 50;
 const INTENT_SHOWN = 200;
 const QUICK_COLUMNS = `s.id AS sliceId, s.title, substr(s.spec_markdown, 1, ${INTENT_SHOWN}) AS intent, s.state, ${HOLD_COLUMNS},
     s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.queued_seq AS queuedSeq,
-    s.updated_at AS updatedAt, s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl,
+    s.updated_at AS updatedAt, s.revision, s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl,
     s.pr_state AS prState, s.landed_branch AS landedBranch, s.release_id AS releaseId`;
 /**
  * Unfinished tasks seek `slices_active` by state, so their cost grows with live work only: walking `slices_standalone`

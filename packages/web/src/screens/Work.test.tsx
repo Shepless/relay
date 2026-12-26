@@ -134,7 +134,8 @@ test('Work has no view switch, and main tests show as `main passing`, a failing 
   expect(document.body.textContent).toContain('failed when checked 2h ago');
   // Run again runs the check on main, held while it runs, and says inline why it could not
   await click(button('Run again'));
-  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'run' }]);
+  // the composer's one read for a missing check, then the run
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'run' }]);
   expect(button('Running…').disabled).toBe(true);
   await screen.fail('pipeline.tests', 'The project has no check command');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('The project has no check command');
@@ -540,4 +541,51 @@ test('at 390px the milestone list places Build ready in the footer outside the s
   } finally {
     delete (window as Partial<Window>).matchMedia;
   }
+});
+
+const QUICK = sid(50);
+const quickTask = { sliceId: QUICK, title: 'Fix a typo', intent: 'Fix a typo', state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'quick', queuedSeq: null, updatedAt: 1, revision: 3, deliveryBranch: null, prNumber: null, prUrl: null, prState: null, landedBranch: null, releaseId: null };
+/** The one input of a quick task launcher. */
+const launcher = () => byLabel<HTMLInputElement>('What should change?');
+
+test('quick-composer-start: the line builds a standalone task, and a retry sends the same key', async () => {
+  const screen = await render();
+  await screen.answer('pipeline.tests', { checks: [], command: null, standing: 'unknown', detectedChecks: [] });
+  expect(document.body.textContent).toContain('No project check is set up');
+  type(launcher(), 'Fix a typo');
+  await click(button('Build'));
+  await screen.fail('pipeline.build', 'Lost');
+  await click(button('Build'));
+  const [first, second] = screen.calls('pipeline.build') as { target: string; intent: string; requestKey: string }[];
+  expect(first).toMatchObject({ target: 'quick', intent: 'Fix a typo' });
+  expect(second).toEqual(first);
+  await screen.answer('pipeline.build', { queued: [QUICK] });
+  expect(launcher().value).toBe('');
+  expect(window.location.hash).toContain('view=quick');
+});
+
+test('quick-list-and-detail / promote-ui-warning: desktop lists it beside the milestones, opens it, and warns before stopping its build', async () => {
+  const screen = await render('#/p/p1/work?view=quick');
+  await screen.show('quickTasks', { tasks: [quickTask] });
+  expect(railItem('Quick tasks').textContent).toContain('1 building');
+  await click(pressable(QUICK));
+  await go(window.location.hash);
+  expect(detailHeader()?.textContent).toContain('Quick task');
+  await click(byLabel('Back to Quick tasks'));
+  await go(window.location.hash);
+  await click(button('Promote to milestone', card(QUICK)));
+  expect(dialog()?.textContent).toContain('This stops the build and discards unfinished changes.');
+  expect(screen.calls('roadmap.promote')).toEqual([]);
+  await click(button('Stop and promote'));
+  expect(screen.calls('roadmap.promote')).toEqual([{ sliceId: QUICK, revision: 3, stopIfActive: true }]);
+});
+
+test('quick-list-and-detail: a phone opens the list as its own page, then the task', async () => {
+  vi.stubGlobal('matchMedia', PHONE);
+  const screen = await render('#/p/p1/work?view=quick');
+  await screen.show('quickTasks', { tasks: [quickTask] });
+  await click(pressable(QUICK));
+  await go(window.location.hash);
+  expect(window.location.hash).toContain(`slice=${QUICK}`);
+  expect(byLabel('Back to Quick tasks')).not.toBeNull();
 });

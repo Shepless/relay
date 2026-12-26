@@ -2,11 +2,13 @@ import { isId, type MilestoneId, type SliceId } from '@relay-v3/contract';
 import { useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { ArchiveToast, PlanError, shownMilestoneCode, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
 import { Button } from '../components/relay/Button';
-import { MobileBody } from '../components/relay/Mobile';
+import { DrillPage, MobileBody } from '../components/relay/Mobile';
 import { Skeleton } from '../components/relay/Extras';
 import { FlatList, FlatListRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
+import { QuickTaskComposer } from '../components/QuickTaskComposer';
+import { QuickTaskEntry, QuickTaskSection } from '../components/QuickTaskSection';
 import { MasterDetail, Rail } from '../components/relay/Templates';
 import { SliceDetailPage } from '../components/SliceSlideOver';
 import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
@@ -62,6 +64,9 @@ function useWorkLocation(projectId: string) {
     clearHighlight: () => navigate(projectHref(projectId, 'work'), { replace: true }),
     clearSlice,
     openSlice,
+    quickPicked: params.get('view') === 'quick',
+    pickQuick: () => navigate(projectHref(projectId, 'work', { view: 'quick' })),
+    leaveQuick: () => navigate(hrefFor(new URLSearchParams([...params].filter(([key]) => key !== 'view' && key !== 'slice' && key !== 'milestone')))),
   };
 }
 
@@ -98,17 +103,20 @@ function phoneSliceBack(projectId: string, plan: Plan | null, sliceMilestone: Pl
 }
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
-  const { highlight, linked, linkedSlice, clearHighlight, clearSlice, openSlice } = useWorkLocation(projectId);
+  const { highlight, linked, linkedSlice, clearHighlight, clearSlice, openSlice, quickPicked, pickQuick, leaveQuick } = useWorkLocation(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const data = useWorkData(projectId);
   const sliceEntry = linkedSlice === null ? undefined : data.index.entries.get(linkedSlice);
   const open = (sliceId: SliceId | null) => {
     if (sliceId === null) clearSlice();
-    else openSlice(sliceId, data.index.entries.get(sliceId)?.milestone.milestoneId ?? linked);
+    // a quick task is in no milestone, so its link names none
+    else openSlice(sliceId, data.index.entries.get(sliceId)?.milestone.milestoneId ?? (quickPicked ? null : linked));
   };
   // on a phone, `?slice=` takes precedence over milestone list/detail as the top pushed DrillPage
   if (phone && linkedSlice !== null) {
-    const back = phoneSliceBack(projectId, data.plan, sliceEntry?.milestone, linked);
+    const back = quickPicked && sliceEntry === undefined
+      ? { backLabel: 'Quick tasks', backTo: projectHref(projectId, 'work', { view: 'quick' }) }
+      : phoneSliceBack(projectId, data.plan, sliceEntry?.milestone, linked);
     return (
       <>
         <SliceDetailPage projectId={projectId} sliceId={linkedSlice} {...sliceDetailOf(data.index, linkedSlice)} {...back} onClose={() => navigate(back.backTo)} onOpenSlice={open} />
@@ -116,6 +124,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
       </>
     );
   }
+  if (phone && quickPicked) return <PhoneQuickTasks projectId={projectId} onOpen={open} onStarted={pickQuick} />;
   return (
     <ProjectRoadmapShell
       {...data}
@@ -128,6 +137,7 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
       onOpen={open}
       onCloseSlice={clearSlice}
       onClearHighlight={clearHighlight}
+      quick={{ picked: quickPicked, onPick: pickQuick, onLeave: leaveQuick }}
     />
   );
 }
@@ -142,9 +152,10 @@ interface ProjectRoadmapShellProps extends ReturnType<typeof useWorkData> {
   readonly onOpen: (sliceId: SliceId) => void;
   readonly onCloseSlice: () => void;
   readonly onClearHighlight: () => void;
+  readonly quick: NonNullable<ComponentProps<typeof WorkRoadmap>['quick']>;
 }
 
-function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types, highlight, linked, linkedSlice, initialMilestoneId, onOpen, onCloseSlice, onClearHighlight }: ProjectRoadmapShellProps) {
+function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilter, query, setQuery, archived, changes, index, types, highlight, linked, linkedSlice, initialMilestoneId, onOpen, onCloseSlice, onClearHighlight, quick }: ProjectRoadmapShellProps) {
   const scope = <WorkScope filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} phone={false} />;
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
   const drilled = phone && filter.scope === 'active' && pending.error === null ? milestoneOf(plan, linked) : undefined;
@@ -171,15 +182,27 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
       drilled={drilled}
       onDrill={(milestoneId) => navigate(projectHref(projectId, 'work', { milestone: milestoneId }))}
       backTo={projectHref(projectId, 'work')}
+      quick={quick}
+      lead={<QuickTaskEntry projectId={projectId} onClick={quick.onPick} />}
     />
   );
+  const composer = <QuickTaskComposer projectId={projectId} onStarted={quick.onPick} />;
   const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
   const phoneHeader = drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null;
   return (
     <>
-      {phone ? <PhoneWork header={phoneHeader}>{body}</PhoneWork> : <DesktopWork projectId={projectId}>{body}</DesktopWork>}
+      {phone ? <PhoneWork header={phoneHeader}>{drilled === undefined && composer}{body}</PhoneWork> : <DesktopWork projectId={projectId}>{composer}{body}</DesktopWork>}
       <ArchiveToast changes={changes} />
     </>
+  );
+}
+
+/** Quick tasks as a phone's own page: the launcher over the list, Back to the milestones. */
+function PhoneQuickTasks({ projectId, onOpen, onStarted }: { readonly projectId: string; readonly onOpen: (sliceId: SliceId) => void; readonly onStarted: () => void }) {
+  return (
+    <DrillPage title="Quick tasks" backLabel="Work" backTo={projectHref(projectId, 'work')} below={<QuickTaskComposer projectId={projectId} onStarted={onStarted} />} flush>
+      <QuickTaskSection projectId={projectId} opened={null} onOpen={onOpen} />
+    </DrillPage>
   );
 }
 

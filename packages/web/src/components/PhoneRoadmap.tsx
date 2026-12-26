@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ArchivedMilestones, MilestoneAttachments, MilestoneMenu, MilestoneProgress, shownMilestoneCode, type ArchivedPlan } from './MilestoneParts';
 import { Button } from './relay/Button';
 import { Text } from './relay/Layout';
@@ -39,14 +39,17 @@ interface PhoneRoadmapProps {
   /** The slice rows a link highlights, exactly these. */
   readonly highlighted: ReadonlySet<SliceId>;
   readonly types: readonly string[];
+  /** Above the live milestone list. */
+  readonly lead?: ReactNode;
 }
 
-export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, opened, onOpen, highlighted, types }: PhoneRoadmapProps) {
+export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo, index, filter, onFilter, archived, archiveBusy, onArchive, onUnarchive, opened, onOpen, highlighted, types, lead }: PhoneRoadmapProps) {
   if (milestone !== undefined) return <MilestonePage projectId={projectId} milestone={milestone} backTo={backTo} index={index} filter={filter} onFilter={onFilter} onArchive={onArchive} opened={opened} onOpen={onOpen} highlighted={highlighted} types={types} />;
   const ready = filter.scope === 'active' && milestones.length > 0 ? readyIn(index) : 0;
   return (
     <>
       <MobileBody flush>
+        {filter.scope === 'active' ? lead : null}
         {filter.scope === 'archived' ? (
           <div className="flex min-w-0 flex-col gap-3 p-4">
             <Text variant="small" muted as="p">Showing archived milestones</Text>

@@ -145,6 +145,8 @@ const workRail = projectView('workRail', {}, object({
 const quickTask = object({
   sliceId, title: string(), intent: string(), state: lifecycleState, hold: nullable(sliceHold), nextRetryAt: nullable(timestamp),
   currentStep: nullable(name), workflowSlug: name, queuedSeq: nullable(count), updatedAt: timestamp,
+  /** What `roadmap.promote` names, so a task changed since it was shown is not promoted blind. */
+  revision: count,
   deliveryBranch: nullable(name), prNumber: nullable(count), prUrl: nullable(string()), prState: nullable(prState),
   landedBranch: nullable(name), releaseId: nullable(name),
 });

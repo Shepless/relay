@@ -20,6 +20,7 @@ import { SegmentedControl } from './relay/SegmentedControl';
 import { TabViewport } from './relay/Tabs';
 import { httpUrl } from './preview/EmbedCanvas';
 import { NoteForm } from './release-parts';
+import { PromoteQuickTask, useQuickTasks } from './QuickTaskSection';
 import { SliceChangesTab, useSliceDiff, type SliceDiff } from './diff/SliceChangesTab';
 import type { ReviewMode } from './diff/ReviewFooter';
 import { lookItemsOf } from './diff/LookClosely';
@@ -182,17 +183,19 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const changes = useSliceDiff(projectId, sliceId, movedKey(shown));
   const { pr, code, place } = usePlanSlice(projectId, sliceId, suppliedPlace);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
+  const quick = useQuickPromotion(projectId, sliceId, actions.fail);
+  const label = place ?? quick.label;
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
   const note = putting && canPutBack(shown) ? (
     <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} onCancel={() => setPutting(false)}
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
   ) : null;
-  const controls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} />;
-  const headerControls = shown === null ? null : <SliceActions status={shown.status} actions={actions} touch={false} inHeader onPutBack={() => setPutting(true)} />;
+  const controls = shown === null ? null : <>{quick.button('md')}<SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} /></>;
+  const headerControls = shown === null ? null : <>{quick.button('sm')}<SliceActions status={shown.status} actions={actions} touch={false} inHeader onPutBack={() => setPutting(true)} /></>;
   const title = sliceTitle(item.value);
   const notice = holdOf({ tab, shown, projectId, actions, phone, changes });
-  const header = sliceHeader(place, shown, pr);
+  const header = sliceHeader(label, shown, pr);
   const navigation = <SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />;
   const body = (
     <TabViewport order={SLICE_TAB_ORDER} value={tab} className={SLICE_BODY_CLASS}>
@@ -203,7 +206,16 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
     </TabViewport>
   );
   const transcriptOverlay = <AgentTranscriptSlideOver projectId={projectId} agent={liveTranscriptOf(opened, detail, code, title)} onClose={() => setOpened(null)} />;
-  return { phone, place, title, ...header, note, controls, headerControls, navigation, body, transcriptOverlay };
+  return { phone, place: label, title, ...header, note, controls, headerControls, navigation, body, transcriptOverlay };
+}
+
+/** What a standalone quick task adds to its detail: what it is called in place of a roadmap place, and its promotion. */
+function useQuickPromotion(projectId: string, sliceId: SliceId, onError: (message: string | null) => void) {
+  const task = useQuickTasks(projectId).tasks?.find((each) => each.sliceId === sliceId);
+  return {
+    label: task === undefined ? undefined : 'Quick task',
+    button: (size: 'sm' | 'md') => task && <PromoteQuickTask projectId={projectId} task={task} size={size} onError={onError} />,
+  };
 }
 
 function SliceBody(props: SliceDetailProps) {

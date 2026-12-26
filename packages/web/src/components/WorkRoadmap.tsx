@@ -10,7 +10,8 @@ import { Row, Spacer, Text } from './relay/Layout';
 import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { MILESTONE_STATUS_TONE } from './relay/Status';
-import { MasterDetail, Rail, RailItem } from './relay/Templates';
+import { MasterDetail, Rail, RailItem, RailLabel } from './relay/Templates';
+import { QuickTaskRailItem, QuickTaskSection } from './QuickTaskSection';
 import { RoadmapGraph } from './RoadmapGraph';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { SliceDetailPane } from './SliceSlideOver';
@@ -69,6 +70,10 @@ interface WorkRoadmapProps {
   readonly onDrill: (milestoneId: MilestoneId) => void;
   /** Phone: where the milestone page's Back goes. */
   readonly backTo: string;
+  /** Quick tasks beside the milestones: whether their list is picked, and the moves to it and back off it. */
+  readonly quick?: { readonly picked: boolean; readonly onPick: () => void; readonly onLeave: () => void };
+  /** Phone: what sits above the milestone list. */
+  readonly lead?: ReactNode;
 }
 
 /** The milestone the owner picked, or the one the latest link named; a link without one leaves the pick alone. */
@@ -121,7 +126,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
     <>
       {empty && !props.drilled ? empty : <PhoneRoadmap
         projectId={props.projectId} milestones={milestones} milestone={props.drilled} onDrill={props.onDrill} backTo={props.backTo} index={index} filter={filter} onFilter={onFilter}
-        archived={archiveList} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} opened={props.opened ?? null} onOpen={onOpen} highlighted={highlightSliceIds} types={props.types}
+        lead={props.lead} archived={archiveList} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} opened={props.opened ?? null} onOpen={onOpen} highlighted={highlightSliceIds} types={props.types}
       />}
     </>
   ) : (
@@ -146,31 +151,44 @@ function ArchivedDetail({ layout, projectId, milestone, empty, archived, changes
   );
 }
 
-type DesktopProps = WorkRoadmapProps & { readonly railHeader: ReactNode; readonly empty: ReactNode; readonly milestone: Milestone | undefined; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
+type Quick = WorkRoadmapProps['quick'];
 
-const milestoneLabel = (milestone: Milestone) => {
-  const code = shownMilestoneCode(milestone);
-  return code === null ? milestone.title : `${code} · ${milestone.title}`;
-};
+/** An opened slice says which list it is from; else the owner's pick does. */
+const showsQuick = (quick: Quick, opened: SliceId | null, index: PlanIndex): boolean =>
+  quick !== undefined && (opened === null ? quick.picked : !index.entries.has(opened));
 
-/** The rail of live milestones beside the chosen one's header (its progress, layout, Build ready and `⋯`) and rows or graph, or the inline drilled slice. */
-function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onCloseSlice, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, types, archived, changes, railHeader, empty, milestone, onChoose, onArchive }: DesktopProps) {
-  const [mode, setMode] = useState<Mode>('list');
-  const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
-  const choose = (milestoneId: MilestoneId) => {
-    onChoose(milestoneId);
-    if (opened !== null) onCloseSlice();
-  };
+/** One move off the quick list drops it and an opened slice together. */
+function leaveForMilestone(showing: boolean, quick: Quick, opened: SliceId | null, closeSlice: () => void): void {
+  if (quick !== undefined && (showing || quick.picked)) quick.onLeave();
+  else if (opened !== null) closeSlice();
+}
 
-  const rail = (
-    <Rail label="Milestones" count={plan.milestones.length}>
-      {plan.milestones.map((each) => {
+interface MilestoneRailProps {
+  readonly projectId: string;
+  readonly milestones: readonly Milestone[];
+  readonly selected: MilestoneId | undefined;
+  readonly highlighted: ReadonlySet<MilestoneId>;
+  readonly onChoose: (milestoneId: MilestoneId) => void;
+  readonly quick: { readonly selected: boolean; readonly onPick: () => void } | undefined;
+}
+
+/** Quick tasks, then the milestones with their progress. */
+function MilestoneRail({ projectId, milestones, selected, highlighted, onChoose, quick }: MilestoneRailProps) {
+  return (
+    <Rail label="Milestones" count={milestones.length}>
+      {quick !== undefined && (
+        <>
+          <QuickTaskRailItem projectId={projectId} selected={quick.selected} onClick={quick.onPick} />
+          <RailLabel>Milestones</RailLabel>
+        </>
+      )}
+      {milestones.map((each) => {
         const tone = MILESTONE_STATUS_TONE[each.status];
         const code = shownMilestoneCode(each);
-        const highlighted = highlightMilestoneIds.has(each.milestoneId);
+        const marked = highlighted.has(each.milestoneId);
         return (
-          <RailItem key={each.milestoneId} selected={each.milestoneId === milestone?.milestoneId} onClick={() => choose(each.milestoneId)}>
-            <span data-highlighted={highlighted || undefined} className={cn('flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-1 tabular-nums', highlighted && HIGHLIGHT)}>
+          <RailItem key={each.milestoneId} selected={each.milestoneId === selected} onClick={() => onChoose(each.milestoneId)}>
+            <span data-highlighted={marked || undefined} className={cn('flex min-w-0 flex-1 flex-col gap-1.5 rounded-md p-1 tabular-nums', marked && HIGHLIGHT)}>
               <Row gap={2}>
                 {code !== null && <Text variant="caption" muted>{code}</Text>}
                 <Text variant="label" truncate className="flex-1">{each.title}</Text>
@@ -186,7 +204,54 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onClose
       })}
     </Rail>
   );
+}
+
+type QuickPaneProps = Pick<DesktopProps, 'projectId' | 'index' | 'onOpen' | 'onCloseSlice'> & { readonly layout: ArchivedProps['layout']; readonly opened: SliceId | null };
+
+/** The quick task list, or the opened one's detail, in the rail's right pane. */
+function QuickPane({ layout, projectId, index, opened, onOpen, onCloseSlice }: QuickPaneProps) {
+  const drill = opened === null ? undefined : (
+    <SliceDetailPane projectId={projectId} sliceId={opened} {...sliceDetailOf(index, opened)} backLabel="Quick tasks" onClose={onCloseSlice} onOpenSlice={onOpen} />
+  );
+  return (
+    <MasterDetail {...layout} detailHeader={<Text as="h2" variant="title">Quick tasks</Text>} drill={drill}>
+      <QuickTaskSection projectId={projectId} opened={opened} onOpen={onOpen} />
+    </MasterDetail>
+  );
+}
+
+type DesktopProps = WorkRoadmapProps & { readonly railHeader: ReactNode; readonly empty: ReactNode; readonly milestone: Milestone | undefined; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
+
+const milestoneLabel = (milestone: Milestone) => {
+  const code = shownMilestoneCode(milestone);
+  return code === null ? milestone.title : `${code} · ${milestone.title}`;
+};
+
+/** The rail beside the quick task list when that is what shows, else beside the chosen milestone. */
+function DesktopRoadmap(props: DesktopProps) {
+  const { projectId, plan, index, opened = null, onOpen, onCloseSlice, highlightMilestoneIds, filter, milestone, onChoose, quick, railHeader } = props;
+  const [mode, setMode] = useState<Mode>('list');
+  // quick tasks sit beside the live milestones only
+  const offered = filter.scope === 'active' ? quick : undefined;
+  const showQuick = showsQuick(offered, opened, index);
+  const choose = (milestoneId: MilestoneId) => {
+    onChoose(milestoneId);
+    leaveForMilestone(showQuick, offered, opened, onCloseSlice);
+  };
+  const rail = (
+    <MilestoneRail projectId={projectId} milestones={plan.milestones} selected={showQuick ? undefined : milestone?.milestoneId} highlighted={highlightMilestoneIds} onChoose={choose}
+      quick={offered && { selected: showQuick, onPick: offered.onPick }} />
+  );
   const layout = { railHeader, rail };
+  if (showQuick) return <QuickPane layout={layout} projectId={projectId} index={index} opened={opened} onOpen={onOpen} onCloseSlice={onCloseSlice} />;
+  return <MilestoneDetail {...props} layout={layout} mode={mode} onMode={setMode} />;
+}
+
+type MilestoneDetailProps = DesktopProps & { readonly layout: ArchivedProps['layout']; readonly mode: Mode; readonly onMode: (mode: Mode) => void };
+
+/** The chosen milestone's header (its progress, layout, Build ready and `⋯`) and rows or graph, or the inline drilled slice. */
+function MilestoneDetail({ projectId, index, opened = null, onOpen, onCloseSlice, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, types, archived, changes, empty, milestone, onArchive, layout, mode, onMode }: MilestoneDetailProps) {
+  const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
   if (filter.scope === 'archived') return <ArchivedDetail layout={layout} projectId={projectId} milestone={milestone} empty={empty} archived={archived} changes={changes} />;
   if (!milestone) return <MasterDetail {...layout}>{empty ?? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />}</MasterDetail>;
   const entries = matchingEntries(milestone, index, filter);
@@ -201,7 +266,7 @@ function DesktopRoadmap({ projectId, plan, index, opened = null, onOpen, onClose
         <WorkStatus {...status} />
         <Spacer />
         <ButtonGroup>
-          <SegmentedControl aria-label="Roadmap layout" items={modes} value={shownMode} onValueChange={(next) => setMode(next as Mode)} />
+          <SegmentedControl aria-label="Roadmap layout" items={modes} value={shownMode} onValueChange={(next) => onMode(next as Mode)} />
           <BuildReady key={milestone.milestoneId} projectId={projectId} count={plannedIn(milestone, index)} milestoneId={milestone.milestoneId} />
           <MilestoneMenu milestone={milestone} onArchive={onArchive} />
         </ButtonGroup>
