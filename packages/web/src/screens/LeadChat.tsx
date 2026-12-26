@@ -1,11 +1,12 @@
 import { Skeleton } from '../components/relay/Extras';
 import { recordUrlOf, type AbTestCard, type AbTestTrial, type RunId, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { findAbTestRun, findPlaybookRun, type ChatItem, type ModelSwitchItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
+import { ArchivedChatBar } from '../components/LeadHandoverCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import type { ReleaseActions } from '../components/ChatReleaseCard';
 import { ChatSearchBar } from '../components/ChatSearchBar';
@@ -14,7 +15,7 @@ import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
-import { attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
+import { attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, handoverReference, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
 import { LeadActivity, LeadRail, type ChatJumpTarget } from '../components/LeadRail';
 import type { ArchitectureReviewActions } from '../components/ArchitectureReviewCard';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
@@ -91,17 +92,18 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
 
   const onboarding = useLeadOnboarding(socket, projectId, thread, stream, sessionFor, history.add, fail);
 
-  const stop = () => {
-    if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
-  };
-
   const newChat = () => {
     picked.reset();
     thread.startNew();
   };
 
+  const stop = () => {
+    if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
+  };
+
   const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
+  const { archived, handover, back } = useHandedOver(socket, projectId, thread, picked.item, () => newChat());
   const attachmentScope = useMemo(
     () => ({ store: attachmentStore(socket), key: thread.known ? `${projectId}:${opened ?? 'new'}` : null }),
     [socket, projectId, thread.known, opened],
@@ -170,48 +172,50 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         footer={
           <>
             <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
-            <ProjectOnboardingCard card={onboarding} />
-            <Composer
-              running={running}
-              onSend={send}
-              onStop={stop}
-              upload={actions.upload}
-              attachmentScope={attachmentScope}
-              picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
-              queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
-              meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
-              chat={opened}
-              openedBySend={openedBySend}
-              savedDraft={savedDraft}
-              onDraft={draft.change}
-              history={history.messages}
-              editing={editing.shown}
-              onCancelEdit={editing.cancel}
-              rewound={rewound}
-              onUnsent={giveBack}
-              {...steeringOf(providers, picked.route.runner)}
-              mentionSource={mentionSource}
-              slash={slash}
-              onEscape={cards.close}
-              diffChips={{ chips: pendingDiff.chips, onRemove: pendingDiff.remove, onClear: pendingDiff.clear }}
-              cards={
-                <ComposerCards
-                  cards={cards}
-                  projectId={projectId}
-                  context={statusContext}
-                  threadUsage={threadUsage}
+            <ArchivedOr archived={archived} onBack={back}>
+                <ProjectOnboardingCard card={onboarding} />
+                <Composer
                   running={running}
-                  providers={providers}
-                  route={picked.route}
-                  opened={opened}
-                  compact={compact}
-                  compacting={activeCompact}
-                  workflows={workflows}
-                  abTestPicker={abTestPicker}
-                  onProvidersOpen={onOpenChange}
+                  onSend={send}
+                  onStop={stop}
+                  upload={actions.upload}
+                  attachmentScope={attachmentScope}
+                  picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
+                  queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
+                  meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
+                  chat={opened}
+                  openedBySend={openedBySend}
+                  savedDraft={savedDraft}
+                  onDraft={draft.change}
+                  history={history.messages}
+                  editing={editing.shown}
+                  onCancelEdit={editing.cancel}
+                  rewound={rewound}
+                  onUnsent={giveBack}
+                  {...steeringOf(providers, picked.route.runner)}
+                  mentionSource={mentionSource}
+                  slash={slash}
+                  onEscape={cards.close}
+                  diffChips={{ chips: pendingDiff.chips, onRemove: pendingDiff.remove, onClear: pendingDiff.clear }}
+                  cards={
+                    <ComposerCards
+                      cards={cards}
+                      projectId={projectId}
+                      context={statusContext}
+                      threadUsage={threadUsage}
+                      running={running}
+                      providers={providers}
+                      route={picked.route}
+                      opened={opened}
+                      compact={compact}
+                      compacting={activeCompact}
+                      workflows={workflows}
+                      abTestPicker={abTestPicker}
+                      onProvidersOpen={onOpenChange}
+                    />
+                  }
                 />
-              }
-            />
+            </ArchivedOr>
           </>
         }
       >
@@ -220,7 +224,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || feed.length === 0 ? (
           <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} />
+          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} readOnly={archived} handover={handover} onOpenChat={thread.select} />
         )}
       </WorkspaceSplit>
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
@@ -230,6 +234,21 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       <AgentTranscriptSlideOver projectId={projectId} agent={abTest.watched} onClose={abTest.close} />
     </>
   );
+}
+
+/** What the open chat's handover changes: an archived chat is only read, and leads back to the current one. */
+function useHandedOver(socket: RelaySocket, projectId: string, thread: ReturnType<typeof useLeadThread>, item: ReturnType<typeof useLeadRoute>['item'], startNew: () => void) {
+  const { opened } = thread;
+  const incoming = item?.incoming;
+  const handover = useMemo(() => handoverReference(socket, projectId, opened, incoming), [socket, projectId, opened, incoming]);
+  const current = thread.leadChats.find((chat) => chat.isPrimaryLead === true) ?? thread.leadChats[0];
+  const back = () => (current === undefined ? startNew() : thread.select(current.sessionId));
+  return { archived: item?.archived === true, handover, back };
+}
+
+/** An archived chat has the way back where the composer would be. */
+function ArchivedOr({ archived, onBack, children }: { readonly archived: boolean; readonly onBack: () => void; readonly children: ReactNode }) {
+  return archived ? <ArchivedChatBar onBack={onBack} /> : children;
 }
 
 /**

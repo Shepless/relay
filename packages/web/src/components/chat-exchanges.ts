@@ -15,6 +15,8 @@ export type ActivityItem = Of<'notice'> | Of<'user_message'>;
 export type ModelSwitchItem = Of<'model_switch'>;
 /** The milestones and slices one Lead turn saved or removed. */
 export type RoadmapItem = Of<'roadmap_changes'>;
+/** The brief a fresh Lead chat opens with. */
+export type HandoverItem = Of<'lead_handover'>;
 
 /** What one exchange shows below its prompt, in the order it happened. */
 export type ExchangeEntry =
@@ -283,6 +285,51 @@ function reviewResultOf({ stats, error }: Record<string, unknown>): Pick<Archite
   return { ...(isRecord(stats) ? { stats: stats as NonNullable<ArchitectureReview['stats']> } : {}), ...(str(error) ? { error } : {}) };
 }
 
+/** One of the five parts of the outgoing Lead's recollection, a line to an item. */
+export interface RecollectionSection {
+  readonly key: string;
+  readonly title: string;
+  readonly lines: readonly string[];
+}
+
+/** A handover brief's two parts: the facts Relay read when it was captured, and what the outgoing Lead recalled. */
+export interface HandoverBrief {
+  readonly facts: Readonly<Record<string, unknown>>;
+  readonly recollection: readonly RecollectionSection[];
+}
+
+const RECOLLECTION = [
+  ['focus', 'Current focus'],
+  ['decisions', 'Recent decisions'],
+  ['deferredRejected', 'Deferred or rejected'],
+  ['preferences', 'Your preferences'],
+  ['openQuestions', 'Open questions and risks'],
+] as const;
+
+/** A written list's marker (`- `, `* `, `• `, `1. `), dropped since each line is drawn as its own item. */
+const LIST_MARKER = /^(?:[-*•]|\d+[.)])\s+/;
+
+/** The brief's parts from its carried text (the engine's JSON envelope); null when it cannot be split into them. */
+export function parseHandoverBrief(text: string): HandoverBrief | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(raw) || !isRecord(raw['snapshot']) || !isRecord(raw['conversation'])) return null;
+  const said = raw['conversation'];
+  if (!RECOLLECTION.every(([key]) => str(said[key]))) return null;
+  return {
+    facts: raw['snapshot'],
+    recollection: RECOLLECTION.map(([key, title]) => ({
+      key,
+      title,
+      lines: String(said[key]).split('\n').map((line) => line.trim().replace(LIST_MARKER, '')).filter(Boolean),
+    })),
+  };
+}
+
 /** One turn of the conversation: what the owner asked (null before the first prompt) and everything Lead did about it. */
 export interface Exchange {
   readonly key: number;
@@ -378,6 +425,8 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
   const groups: Grouping[] = [];
   let current: Grouping | null = null;
   for (const item of items) {
+    // the handover brief has its own card above the feed, never a row of it
+    if (item.kind === 'lead_handover') continue;
     if (item.kind === 'user_message' && item.source === 'owner') {
       current = { key: item.id, prompt: item, entries: [], items: [item], streaming: item.streaming, turnId: null };
       groups.push(current);
@@ -477,7 +526,7 @@ function appendRelease(entries: Building[], item: ChatItem): boolean {
   return true;
 }
 
-function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> & { source: 'owner' }>): void {
+function append(entries: Building[], item: Exclude<ChatItem, HandoverItem | (Of<'user_message'> & { source: 'owner' })>): void {
   if (appendRelease(entries, item)) {
     return;
   } else if (isWork(item) || item.kind === 'question') {
@@ -492,8 +541,7 @@ function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> 
     const card = entries.findLast((entry) => entry.type === 'roadmap' && entry.items[0]?.turnId === item.turnId);
     if (card?.type === 'roadmap') card.items.push(item);
     else entries.push({ type: 'roadmap', key: item.id, items: [item] });
-  } else if (item.kind !== 'lead_handover') {
-    // The handover brief has its own card, not a timeline divider.
+  } else {
     entries.push({ type: 'activity', key: item.id, item });
   }
 }

@@ -1725,3 +1725,14 @@ test('a message rewound after the screen was left is in its box when the screen 
   await screen.read(CHAT, '');
   expect(screen.box().value).toBe('Queued');
 });
+
+test('an archived chat is read, not written to: the way back stands where the composer was', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  expect(document.querySelector('textarea[aria-label="Message Lead"]')).not.toBeNull();
+  act(() => screen.root.unmount());
+  screen.mount();
+  await screen.answer('chat.item', { chat: { ...summary('closed'), archivedAt: 5 }, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  expect(document.querySelector('textarea[aria-label="Message Lead"]')).toBeNull();
+  expect(textButton('Back to current chat')).toBeDefined();
+});

@@ -1,6 +1,6 @@
-import type { MilestoneId, RunId, SliceId } from '@relay-v3/contract';
+import type { MilestoneId, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { findAbTestRun, findPlaybookRun, groupExchanges, mergeItems, wakeOf, writingEntry, type ChatItem } from './chat-exchanges';
+import { findAbTestRun, findPlaybookRun, groupExchanges, mergeItems, parseHandoverBrief, wakeOf, writingEntry, type ChatItem } from './chat-exchanges';
 import { netChanges } from './roadmap-card-model';
 
 const answer = (text: string, streaming = true): ChatItem => ({ kind: 'assistant_message', id: 7, ordinal: 3, turnId: 1, at: 1, streaming, text });
@@ -202,4 +202,16 @@ test('a Lead wake reads as one entry per note, each with its sender, tone and on
   ]);
   expect(wakeOf(said('system', 'Checks passed'))).toBeNull(); // a plain system message
   expect(wakeOf(said('owner', wakeText('[note from Relay] hi')))).toBeNull(); // the owner's own words are never a wake
+});
+
+test('the handover brief is never a feed row, and its envelope splits into facts and five recollections or not at all', () => {
+  const brief: ChatItem = { kind: 'lead_handover', id: 1, ordinal: 1, turnId: null, at: 1, streaming: false, from: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as SessionId, capturedAt: 1, sourceMode: 'fork', text: '{}' };
+  expect(groupExchanges([brief])).toEqual([]);
+  expect(groupExchanges([brief, asked]).map((exchange) => exchange.items)).toEqual([[asked]]);
+
+  const conversation = { focus: 'Ship it', decisions: '- One\n2. Two\n', deferredRejected: 'None known', preferences: 'Plain English', openQuestions: 'None known' };
+  const parsed = parseHandoverBrief(JSON.stringify({ version: 1, snapshot: { activeSlices: [] }, conversation }));
+  expect(parsed?.facts).toEqual({ activeSlices: [] });
+  expect(parsed?.recollection.map((section) => section.lines)).toEqual([['Ship it'], ['One', 'Two'], ['None known'], ['Plain English'], ['None known']]);
+  for (const bad of ['not json', '[]', JSON.stringify({ snapshot: {}, conversation: { ...conversation, focus: '' } })]) expect(parseHandoverBrief(bad)).toBeNull();
 });

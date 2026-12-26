@@ -1,4 +1,4 @@
-import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import type { WorkTarget } from '../layouts/nav';
 import { cn } from '../ui/cn';
@@ -9,7 +9,7 @@ import { parseAnnotation, type AnnotationView } from './annotation-card-parse';
 import { attachmentUrl, AttachmentStore, kindOfName, SentAttachments, type Upload } from './attachments';
 import { CardDraftStore, type CardDraftScope } from './card-draft-store';
 import { mentionSpans, type Mention } from './composer-trigger';
-import { groupExchanges, writingEntry, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
+import { groupExchanges, writingEntry, type ChatItem, type HandoverItem, type Exchange, type ExchangeEntry, type QuestionItem, type RoadmapItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
 import { ChatReleaseCard, type ReleaseActions } from './ChatReleaseCard';
@@ -20,6 +20,7 @@ import { CopyButton } from './CodeBlock';
 import { useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
 import { HandoffCard, ReplanCard } from './InlineCard';
+import { LeadHandoverCard, type HandoverReference } from './LeadHandoverCard';
 import { LiveRoadmapCard } from './LiveRoadmapCard';
 import { ModelSwitchDivider } from './ModelSwitchDivider';
 import { ReplyFooter } from './ReplyFooter';
@@ -126,6 +127,10 @@ interface FeedProps {
   readonly releases?: ReleaseActions | null;
   /** Persists interactive chat card state across chat switches, navigation, and virtualized unmounts. */
   readonly draftScope?: CardDraftScope;
+  /** The brief this chat took over with, named even while its item lies outside the items loaded. */
+  readonly handover?: HandoverReference | undefined;
+  /** Opens the chat a handover brief came from; without it, its card offers no link. */
+  readonly onOpenChat?: ((sessionId: SessionId) => void) | undefined;
 }
 
 /** A feed the owner acts in, given what its cards do; or a read-only one, given only what they read, its cards all settled. */
@@ -233,6 +238,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const { sendTargets, sendTargetsReader } = useSendTargets(projectId, readOnly);
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
+  const brief = useMemo(() => items.find((item): item is HandoverItem => item.kind === 'lead_handover'), [items]);
+  const handover = briefOf(brief, props.handover, reads.loadItemBlob);
   // the exchange holding Lead's newest answer: the only one whose release and handoff cards are offered
   const newestExchange = useMemo(() => (atLive ? exchanges.findLast((exchange) => exchange.entries.some(isAnswer)) : undefined), [exchanges, atLive]);
   const [opened, setOpened] = useState<OpenedFile | null>(null);
@@ -252,33 +259,67 @@ export function ChatFeed(props: ChatFeedProps) {
   return (
     // A pinned search bar already clears the header when it precedes the feed.
     <div className={cn('relative flex min-h-0 flex-1 flex-col bg-background', !readOnly && 'first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]')}>
-      {paging.outrun && <LoadingOlder />}
-      {sendTargetsReader}
-      <VirtualList
-        ref={list}
-        label="Chat"
-        className="chat-scroll min-h-0 flex-1 scroll-pt-(--feed-inset)"
-        {...paging.edges}
-        items={exchanges}
-        estimateSize={160}
-        getKey={(exchange) => exchange.key}
-        renderItem={(exchange) => (
-          <div className={cn('mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6', !readOnly && exchange === exchanges[0] && 'pt-[var(--feed-inset,11px)]')}>
-            <ExchangeView
-              exchange={exchange}
-              turns={turns}
-              live={exchange.streaming || (running && atLive && exchange === last)}
-              offers={exchange === last ? offers : null}
-              highlight={jump !== null && exchange === exchanges[jumped] ? jump.itemId : null}
-              isNewest={exchange === newestExchange}
-              context={context}
-            />
-          </div>
-        )}
-      />
-      {paging.latest !== null && <ScrollToLatest unread={paging.latest.unread} onClick={paging.latest.go} />}
+      <BriefedFeed handover={handover} onOpenChat={props.onOpenChat} rows={exchanges.length} running={running}>
+        {paging.outrun && <LoadingOlder />}
+        {sendTargetsReader}
+        <VirtualList
+          ref={list}
+          label="Chat"
+          className="chat-scroll min-h-0 flex-1 scroll-pt-(--feed-inset)"
+          {...paging.edges}
+          items={exchanges}
+          estimateSize={160}
+          getKey={(exchange) => exchange.key}
+          renderItem={(exchange) => (
+            <div className={cn('mx-auto w-full max-w-[44rem] min-w-0 px-[13px] py-[11px] md:px-6', !readOnly && exchange === exchanges[0] && 'pt-[var(--feed-inset,11px)]')}>
+              <ExchangeView
+                exchange={exchange}
+                turns={turns}
+                live={exchange.streaming || (running && atLive && exchange === last)}
+                offers={exchange === last ? offers : null}
+                highlight={jump !== null && exchange === exchanges[jumped] ? jump.itemId : null}
+                isNewest={exchange === newestExchange}
+                context={context}
+              />
+            </div>
+          )}
+        />
+        {paging.latest !== null && <ScrollToLatest unread={paging.latest.unread} onClick={paging.latest.go} />}
+      </BriefedFeed>
       {opened !== null && <OpenedFileViewer key={`${opened.url}:${opened.line ?? ''}`} file={opened} onClose={() => setOpened(null)} />}
     </div>
+  );
+}
+
+/** The brief to show: the loaded item's own text, else as the chat names it, read only when its card is opened. */
+function briefOf(item: HandoverItem | undefined, named: HandoverReference | undefined, loadItemBlob: FeedReads['loadItemBlob']) {
+  if (item === undefined) return named ?? null;
+  const { id: itemId, from, capturedAt, sourceMode, text } = item;
+  return { itemId, from, capturedAt, sourceMode, text, load: () => loadItemBlob(itemId) };
+}
+
+/**
+ * The feed under its handover brief, when it has one. The card sits above the list, not in a row of it, so it stays put
+ * however far the conversation scrolls or pages.
+ */
+function BriefedFeed({ handover, onOpenChat, rows, running, children }: { readonly handover: HandoverReference | null; readonly onOpenChat: FeedProps['onOpenChat']; readonly rows: number; readonly running: boolean; readonly children: ReactNode }) {
+  return (
+    <>
+      {handover !== null && (
+        <div className="mx-auto w-full max-w-[44rem] shrink-0 px-[13px] pt-[var(--feed-inset,11px)] md:px-6">
+          <LeadHandoverCard key={handover.itemId} handover={handover} onOpenChat={onOpenChat} />
+        </div>
+      )}
+      <div className={cn('relative flex min-h-0 flex-1 flex-col', handover !== null && '[--feed-inset:0px]')}>
+        {handover !== null && rows === 0 && !running && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-4 text-center">
+            <p className="body font-semibold text-foreground">Lead is ready to carry on</p>
+            <p className="small text-muted-foreground">Ask anything, or pick up where you left off.</p>
+          </div>
+        )}
+        {children}
+      </div>
+    </>
   );
 }
 

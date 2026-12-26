@@ -9,6 +9,7 @@ import { CardDraftStore } from './card-draft-store';
 import { mergeItems, type ChatItem, type ModelSwitchItem, type TurnMeta } from './chat-exchanges';
 import { ChatTailCache, chatKey, tailOf, type ChatTail } from './chat-tail-cache';
 import type { FeedHistory, FeedReads } from './ChatFeed';
+import type { HandoverReference } from './LeadHandoverCard';
 import type { ContextUse, ThreadUsage } from './ContextMeter';
 import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 import { messageOf } from '../transport/error';
@@ -394,6 +395,21 @@ export function feedReads(socket: RelaySocket, projectId: string, sessionId: Ses
   };
 }
 
+/**
+ * Chat `sessionId`'s handover brief as its card names it. Its item is the chat's first, read here when the feed does not
+ * hold it: a short brief comes whole on the item, a long one from `blobs/`.
+ */
+export function handoverReference(socket: RelaySocket, projectId: string, sessionId: SessionId | null, incoming: ChatOpening['incoming']): HandoverReference | undefined {
+  if (sessionId === null || incoming === undefined) return undefined;
+  const load = async () => {
+    const { items = [] } = await socket.call('chat.transcript', { sessionId, around: 1, limit: 2 }, projectId);
+    const brief = items.find((item) => item.id === incoming.itemId);
+    if (brief?.kind !== 'lead_handover') throw new Error('The handover brief was not found');
+    return brief.text ?? feedReads(socket, projectId, sessionId).loadItemBlob(brief.id);
+  };
+  return { ...incoming, load };
+}
+
 /** A live agent session of Lead's work (a worker, a consult or a side chat), as the `chats` view lists it under `running`. */
 export type RunningAgent = NonNullable<RpcOutput<'chat.list'>['running']>[number];
 const NONE_RUNNING: readonly RunningAgent[] = [];
@@ -524,7 +540,7 @@ export function useLeadRoute(
       const during = visit.current;
       socket.call('chat.item', { sessionId }, projectId).then(
         (item) => {
-          if (during === visit.current) setOpening({ chat: sessionId, read: { draftText: item.draftText ?? '', context: item.context ?? null, threadUsage: item.threadUsage } });
+          if (during === visit.current) setOpening({ chat: sessionId, read: { draftText: item.draftText ?? '', context: item.context ?? null, threadUsage: item.threadUsage, archived: item.chat?.archivedAt != null, incoming: item.chat?.handover?.incoming } });
           if (request === latest.current) keep({ chat: sessionId, route: routeOf(item.options) });
         },
         (failure: unknown) => request === latest.current && fail(failure),
@@ -582,6 +598,10 @@ interface ChatOpening {
   readonly draftText: string;
   readonly context: ContextUse | null;
   readonly threadUsage: ThreadUsage | undefined;
+  /** An archived chat is only read. */
+  readonly archived: boolean;
+  /** What it took over from the chat before it, when it was handed over to. */
+  readonly incoming: NonNullable<LeadChatSummary['handover']>['incoming'];
 }
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
