@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Leased } from '../pipeline/containment';
 import { addSlice, runtimeRow, scriptedAdapters, testProject, testRunner, workflow } from '../pipeline/fixture';
-import { addOrigin, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
+import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
 import { MergeQueue } from './merge-queue';
 import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, milestoneBranchName, syncOpenPrStates } from './milestone-branch';
@@ -197,6 +197,24 @@ test('landing as a pull request pushes the branch and opens one combined pull re
   open = '[{"number":5,"url":"https://github.com/o/r/pull/5"}]';
   expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
   expect(calls.filter((call) => call.startsWith('gh pr edit 5'))).toHaveLength(1);
+});
+
+test('a pull request with no recorded push is not forced, records what it pushes, and then never overwrites a colleague', async () => {
+  const origin = addOrigin(repo.root, repo.repo);
+  const { run } = fakeGitHub((args) => ({ ok: true, stdout: args.startsWith('pr create') ? 'https://github.com/o/r/pull/5\n' : '[]' }));
+  const { conn, deps, preview } = await milestone(run);
+  const pushed = (): unknown => conn.prepare("SELECT pr_pushed_sha AS sha FROM milestones WHERE id = 'm1'").get();
+  sh(repo.repo, 'push', '--quiet', 'origin', BRANCH);
+  conn.db.exec("UPDATE milestones SET pr_number = 5, pr_state = 'open' WHERE id = 'm1'");
+  const tip = commit(preview, { 'n.txt': 'n' }, 'more work');
+
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
+  expect([pushed(), sh(origin, 'rev-parse', BRANCH)]).toEqual([{ sha: tip }, tip]);
+
+  const theirs = colleaguePush(repo.root, repo.repo, origin, BRANCH);
+  commit(preview, { 'o.txt': 'o' }, 'even more work');
+  expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toEqual({ ok: false, reason: expect.stringContaining('changes Relay did not push') });
+  expect([pushed(), sh(origin, 'rev-parse', BRANCH)]).toEqual([{ sha: tip }, theirs]);
 });
 
 test('landing as a pull request is refused where GitHub is not available', async () => {

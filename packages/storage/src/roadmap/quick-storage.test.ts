@@ -36,7 +36,7 @@ test('a populated 039 project keeps every slice, column, index and linked row', 
   const before = dump();
   expect(indexes(db)).toEqual(INDEXES);
 
-  migrate(plainConnection(db), PROJECT_MIGRATIONS);
+  migrate(plainConnection(db), PROJECT_MIGRATIONS.slice(0, 40));
 
   expect(dump()).toEqual(before);
   healthy(db);

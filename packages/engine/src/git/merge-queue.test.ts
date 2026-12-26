@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
-import { addOrigin, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
+import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
 import { liveAdapters } from '../pipeline/adapters';
 import { PipelineCoordinator } from '../pipeline/coordinator';
@@ -346,6 +346,7 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   expect(await runner.run('s1')).toEqual({ status: 'done' });
   expect(slice(conn, 's1')).toEqual({ branch: 'relay/slice-s1', number: 7, url: 'https://github.com/o/r/pull/7', state: 'open', landed: null });
   expect(sh(origin, 'log', '-1', '--format=%s', 'relay/slice-s1')).toBe('s1');
+  expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM slices WHERE id = 's1'").get()).toEqual({ sha: sh(origin, 'rev-parse', 'relay/slice-s1') });
   expect(calls).toContain('git fetch origin main');
   expect(calls.some((call) => call.startsWith('gh pr create --head relay/slice-s1 --base main'))).toBe(true);
 
@@ -382,7 +383,7 @@ test('a pull request GitHub merges at once stays open while local changes keep i
     if (args.startsWith('pr list')) return { ok: true, stdout: '[]' };
     if (args.startsWith('pr create')) return { ok: true, stdout: 'https://github.com/o/r/pull/7\n' };
     if (args.includes('--auto')) return { ok: false, reason: 'Pull request is in clean status' };
-    sh(repo.repo, 'push', '--quiet', 'origin', 'relay/slice-s1:main');
+    sh(repo.repo, 'push', '--quiet', 'origin', 'origin/relay/slice-s1:main');
     return { ok: true, stdout: '' };
   });
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
@@ -395,6 +396,25 @@ test('a pull request GitHub merges at once stays open while local changes keep i
 
   expect(slice(conn, 's1')).toMatchObject({ number: 7, state: 'open', landed: null });
   expect([sh(repo.repo, 'rev-parse', 'main'), landed]).toEqual([main, []]);
+});
+
+test('re-delivering a slice refuses to overwrite a colleague’s commit on its pull request branch, even once fetched', async () => {
+  const origin = addOrigin(repo.root, repo.repo);
+  const conn = testProject();
+  setSettings(conn, "delivery_mode = 'pull_request'");
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { queue } = testQueue(conn, worktrees, [], undefined, fakeGitHub(() => undefined).run);
+  const clock = testClock();
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' } });
+  sh(repo.repo, 'push', '--quiet', 'origin', 'main:refs/heads/relay/slice-s1');
+  conn.prepare("UPDATE slices SET pr_number = 7, pr_pushed_sha = ? WHERE id = 's1'").run(sh(origin, 'rev-parse', 'relay/slice-s1'));
+  const theirs = colleaguePush(repo.root, repo.repo, origin, 'relay/slice-s1');
+
+  await drive(runner, clock, 's1');
+
+  expect(lastError(conn, 's1')).toEqual({ error: expect.stringContaining('changes Relay did not push') });
+  expect(sh(origin, 'rev-parse', 'relay/slice-s1')).toBe(theirs);
 });
 
 test('pull_request mode rebases a build onto origin/main, re-tests it, and gives way on a conflict', async () => {

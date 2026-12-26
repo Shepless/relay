@@ -96,11 +96,45 @@ export async function repoOf(repoDir: string, run: RunCommand): Promise<Outcome<
   return { ok: true, value: { repo: data.nameWithOwner, autoMergeAllowed: data.autoMergeAllowed === true } };
 }
 
-/** Pushes local `branch` to `origin`; `forceWithLease` lets a rebuilt branch replace its earlier push but never someone else's. */
-export async function pushBranch(repoDir: string, run: RunCommand, branch: string, forceWithLease: boolean): Promise<Outcome<null>> {
+/**
+ * What `origin`'s branch must be for a push to move it: exactly the commit Relay last pushed (`expect`), not there at all
+ * (`create`), or, when Relay never recorded what it pushed, anything the new commit builds on (`fast-forward`).
+ */
+type PushLease = { readonly expect: string } | 'create' | 'fast-forward';
+
+/** The lease for a branch Relay last pushed at `pushedSha`; a pull request older than that record is never forced. */
+export const pushLeaseFor = (pushedSha: string | null, prNumber: number | null): PushLease => {
+  if (pushedSha !== null) return { expect: pushedSha };
+  return prNumber === null ? 'create' : 'fast-forward';
+};
+
+/** The push flag for `lease`: always an explicit expected commit, as a bare `--force-with-lease` trusts whatever was last fetched. */
+const leaseArgs = (ref: string, lease: PushLease): readonly string[] => {
+  if (lease === 'fast-forward') return [];
+  return [`--force-with-lease=${ref}:${lease === 'create' ? '' : lease.expect}`];
+};
+
+/**
+ * Pushes `commit` to `branch` on `origin`, never over commits Relay did not push. A branch deleted on `origin` (GitHub
+ * does so after a merge) holds nothing to overwrite, so it is created again.
+ */
+export async function pushBranch(repoDir: string, run: RunCommand, branch: string, commit: string, lease: PushLease): Promise<Outcome<null>> {
   const ref = `refs/heads/${branch}`;
-  const pushed = await run('git', ['push', '--porcelain', ...(forceWithLease ? ['--force-with-lease'] : []), 'origin', `${ref}:${ref}`], repoDir);
-  return pushed.ok ? { ok: true, value: null } : pushed;
+  const push = (using: PushLease): Promise<CommandResult> => run('git', ['push', '--porcelain', ...leaseArgs(ref, using), 'origin', `${commit}:${ref}`], repoDir);
+  const pushed = await push(lease);
+  if (pushed.ok) return { ok: true, value: null };
+  // Ask `origin` what it holds, rather than reading git's wording, to tell a moved branch from any other failure.
+  const listed = await run('git', ['ls-remote', 'origin', ref], repoDir);
+  if (!listed.ok) return pushed;
+  const at = listed.stdout.split('\n').map((line) => line.split('\t')).find(([, name]) => name === ref)?.[0];
+  if (at === undefined) {
+    if (typeof lease !== 'object') return pushed;
+    const created = await push('create');
+    return created.ok ? { ok: true, value: null } : created;
+  }
+  if (typeof lease === 'object' && at === lease.expect) return pushed;
+  if (lease === 'fast-forward' && (await run('git', ['merge-base', '--is-ancestor', at, commit], repoDir)).ok) return pushed;
+  return failed(`${branch} on origin is at ${at.slice(0, 12)}, which holds changes Relay did not push, so nothing was overwritten. Save any commits you want to keep, delete the branch on GitHub, then retry.`);
 }
 
 /** A pull request as Relay tracks it. */

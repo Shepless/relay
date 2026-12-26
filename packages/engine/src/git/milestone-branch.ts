@@ -3,7 +3,7 @@
 // open pull requests Relay raised once GitHub reports them merged or closed.
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { backToBranch, changedPaths, currentBranch, gitStatus, gitTest, isAncestor, refOf, revParse, runGit } from './git';
-import { listPullRequestsForSync, probeGitHub, pushBranch, upsertPullRequest, type PullRequestRef, type RunCommand } from './github';
+import { listPullRequestsForSync, probeGitHub, pushBranch, pushLeaseFor, upsertPullRequest, type PullRequestRef, type RunCommand } from './github';
 import type { Worktree, Worktrees } from './worktrees';
 
 interface MilestoneRow {
@@ -11,12 +11,15 @@ interface MilestoneRow {
   readonly code: string | null;
   readonly title: string;
   readonly branchName: string | null;
+  readonly prNumber: number | null;
+  readonly pushedSha: string | null;
 }
 
-const MILESTONE = 'SELECT id, code, title, branch_name AS branchName FROM milestones WHERE id = ?';
+const MILESTONE = 'SELECT id, code, title, branch_name AS branchName, pr_number AS prNumber, pr_pushed_sha AS pushedSha FROM milestones WHERE id = ?';
 const SET_BRANCH = 'UPDATE milestones SET branch_name = ? WHERE id = ? AND branch_name IS NULL';
 const CLEAR_BRANCH = 'UPDATE milestones SET branch_name = NULL WHERE id = ?';
 const SET_PR = 'UPDATE milestones SET pr_number = ?, pr_url = ?, pr_state = ? WHERE id = ?';
+const SET_PUSHED = 'UPDATE milestones SET pr_pushed_sha = ? WHERE id = ?';
 const UNFINISHED = "SELECT count(*) AS n FROM slices WHERE milestone_id = ? AND state IN ('queued', 'active')";
 const LANDED_SLICES = "SELECT id, title FROM slices WHERE milestone_id = ? AND landed_branch = ? AND state IN ('completed', 'released') ORDER BY position, id";
 const SLICES_ON_BRANCH = 'SELECT id, landed_to AS landedTo FROM slices WHERE milestone_id = ? AND landed_branch = ?';
@@ -233,8 +236,11 @@ async function landAsPullRequest(deps: MilestoneLandingDeps, milestone: Mileston
   const repo = worktrees.project.repoDir;
   const probe = await probeGitHub(repo, run);
   if (!probe.canOpen) return refuse(probe.reason ?? 'GitHub is not available');
-  const pushed = await pushBranch(repo, run, branch, true);
+  // Pushed by commit, so what is recorded is what `origin` got even if a slice lands on the branch meanwhile.
+  const tip = await revParse(repo, `refs/heads/${branch}`);
+  const pushed = await pushBranch(repo, run, branch, tip, pushLeaseFor(milestone.pushedSha, milestone.prNumber));
   if (!pushed.ok) return refuse(`Could not push ${branch}: ${pushed.reason}`);
+  conn.transaction(() => conn.prepare(SET_PUSHED).run(tip, milestone.id));
   const slices = conn.prepare(LANDED_SLICES).all(milestone.id, branch) as { id: string; title: string }[];
   const heading = milestone.code ? `${milestone.code}: ${milestone.title}` : milestone.title;
   const body = `${heading}\n\n${slices.map((slice) => `- ${slice.title} (${slice.id})`).join('\n')}`;

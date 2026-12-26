@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { enableAutoMerge, listPullRequestsForSync, probeGitHub, pushBranch, repoOf, upsertPullRequest, type RunCommand } from './github';
+import { addOrigin, colleaguePush, commit, sh, tempRepo } from './fixture';
+import { enableAutoMerge, listPullRequestsForSync, probeGitHub, pushBranch, pushLeaseFor, repoOf, runCommand, upsertPullRequest, type RunCommand } from './github';
 
 type Call = { command: string; args: readonly string[]; input: string | undefined };
 type Reply = { ok: true; stdout: string } | { ok: false; reason: string };
@@ -32,12 +33,42 @@ test('repoOf reads owner/repo and auto-merge permission; a non-GitHub origin is 
   expect(await repoOf('/r', fake(out('https://gitlab.com/o/r.git')).run)).toEqual({ ok: false, reason: 'The repository has no GitHub remote named origin' });
 });
 
-test('pushBranch pushes one explicit refspec, with a lease only when asked', async () => {
-  const { run, calls } = fake(out(''), out(''));
-  await pushBranch('/r', run, 'relay/slice-ab12cd34', true);
-  await pushBranch('/r', run, 'relay/slice-ab12cd34', false);
-  expect(calls[0]!.args).toEqual(['push', '--porcelain', '--force-with-lease', 'origin', 'refs/heads/relay/slice-ab12cd34:refs/heads/relay/slice-ab12cd34']);
-  expect(calls[1]!.args).not.toContain('--force-with-lease');
+test('pushBranch creates a branch, moves it only from the commit expected, and never over someone else’s', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  try {
+    const origin = addOrigin(root, repo);
+    const at = (): string => sh(origin, 'rev-parse', 'topic');
+    const push = (tip: string, lease: Parameters<typeof pushBranch>[4]) => pushBranch(repo, runCommand, 'topic', tip, lease);
+    const refusal = { ok: false, reason: expect.stringContaining('topic on origin is at') as string };
+    const base = sh(repo, 'rev-parse', 'main');
+    sh(repo, 'checkout', '--quiet', '-b', 'work');
+    const first = commit(repo, { 'a.txt': 'a' });
+    sh(repo, 'commit', '--quiet', '--amend', '-m', 'rebuilt');
+    const rebuilt = sh(repo, 'rev-parse', 'HEAD');
+
+    expect(await push(first, 'create')).toEqual({ ok: true, value: null });
+    expect(await push(rebuilt, 'create')).toEqual(refusal);
+    expect(await push(rebuilt, 'fast-forward')).toEqual(refusal);
+    expect(await push(rebuilt, { expect: first })).toEqual({ ok: true, value: null });
+    expect(at()).toBe(rebuilt);
+
+    const theirs = colleaguePush(root, repo, origin, 'topic');
+    expect(await push(first, { expect: rebuilt })).toEqual(refusal);
+    expect(at()).toBe(theirs);
+
+    // Deleted on origin, as GitHub does after a merge: nothing to overwrite, so it is created again.
+    sh(origin, 'update-ref', '-d', 'refs/heads/topic');
+    expect(await push(first, { expect: rebuilt })).toEqual({ ok: true, value: null });
+    expect([at(), sh(origin, 'rev-parse', 'main')]).toEqual([first, base]);
+  } finally {
+    cleanup();
+  }
+});
+
+test('pushBranch reports a failure that is not a moved branch in git’s own words; an unrecorded pull request is never forced', async () => {
+  const { run } = fake(err('remote: permission denied'), out('abc123\trefs/heads/topic\n'));
+  expect(await pushBranch('/r', run, 'topic', 'def456', { expect: 'abc123' })).toEqual({ ok: false, reason: 'remote: permission denied' });
+  expect([pushLeaseFor('abc', 1), pushLeaseFor(null, 1), pushLeaseFor(null, null)]).toEqual([{ expect: 'abc' }, 'fast-forward', 'create']);
 });
 
 test('upsertPullRequest creates a pull request with its body on stdin and reads the number from the printed URL', async () => {

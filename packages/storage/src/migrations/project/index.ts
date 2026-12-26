@@ -39,6 +39,7 @@ import architectureCheckpointHash from './037_architecture_checkpoint_hash';
 import architectureAuditSlots from './038_architecture_audit_slots';
 import leadHandover from './039_lead_handover';
 import nullableSliceMilestone from './040_nullable_slice_milestone';
+import prPushedSha from './041_pr_pushed_sha';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -82,4 +83,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 38, name: 'architecture_audit_slots', sql: architectureAuditSlots },
   { version: 39, name: 'lead_handover', sql: leadHandover },
   { version: 40, name: 'nullable_slice_milestone', sql: nullableSliceMilestone, disableForeignKeys: true },
+  { version: 41, name: 'pr_pushed_sha', sql: prPushedSha },
 ];

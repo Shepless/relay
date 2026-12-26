@@ -52,6 +52,18 @@ export function addOrigin(root: string, repo: string): string {
   return origin;
 }
 
+/** Another person pushes a commit on top of `origin`'s `branch`, then the repository fetches it. Returns that commit. */
+export function colleaguePush(root: string, repo: string, origin: string, branch: string): string {
+  const clone = join(root, 'colleague');
+  sh(root, 'clone', '--quiet', '--branch', branch, origin, clone);
+  sh(clone, 'config', 'user.name', 'Colleague');
+  sh(clone, 'config', 'user.email', 'colleague@relay.invalid');
+  const tip = commit(clone, { 'theirs.txt': 'theirs' }, 'colleague work');
+  sh(clone, 'push', '--quiet', 'origin', branch);
+  sh(repo, 'fetch', '--quiet', 'origin');
+  return tip;
+}
+
 /**
  * A `RunCommand` that runs `git` for real (so pushes reach the bare `origin`), except that `remote get-url origin` names a
  * GitHub URL, and answers `gh` from `reply` (each call's arguments joined by spaces; unanswered calls fail). `calls` records both.

@@ -8,7 +8,7 @@ import type { FailureKind } from '../pipeline/policy';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
-import { enableAutoMerge, pushBranch, runCommand, upsertPullRequest, type RunCommand } from './github';
+import { enableAutoMerge, pushBranch, pushLeaseFor, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { ensureMilestoneBranch, fastForwardBranch, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
@@ -54,6 +54,8 @@ interface Lane {
 
 const RELEASE = 'UPDATE pipeline_runtime SET merge_queue_seq = NULL WHERE slice_id = ?';
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
+const PUSHED = 'SELECT pr_number AS prNumber, pr_pushed_sha AS pushedSha FROM slices WHERE id = ?';
+const SET_PUSHED = 'UPDATE slices SET pr_pushed_sha = ? WHERE id = ?';
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
 const SET_LANDED_TIP = 'UPDATE slices SET landed_to = ? WHERE id = ?';
 const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
@@ -299,29 +301,26 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const branch = `relay/slice-${context.sliceId.slice(0, 8)}`;
     const { title, intent } = this.deliveryOf(context.sliceId);
     const body = [intent, `Slice: ${context.sliceId}`, 'Opened by Relay.'].filter(Boolean).join('\n\n');
-    // A local branch under the pushed name, dropped once pushed: the build's own branch is named for the run.
-    await runGit(repo, ['branch', '-f', branch, tip]);
-    try {
-      const pushed = await pushBranch(repo, run, branch, true);
-      if (!pushed.ok) return refused(lane, `Could not push ${branch}: ${pushed.reason}`);
-      const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body });
-      if (!pr.ok) return refused(lane, `Could not open the pull request: ${pr.reason}`);
-      const { state, summary, moved }: AutoMerged = lane.autoMerge
-        ? await autoMergeOutcome(repo, run, pr.value.number, lane.target)
-        : { state: 'open', summary: `Opened pull request #${pr.value.number}` };
-      conn.transaction(() => {
-        conn.prepare(SET_DELIVERY).run(branch, pr.value.number, pr.value.url, state, state === 'merged' ? lane.target : null, context.sliceId);
-        conn.changed('slices', context.sliceId);
-      });
-      if (!moved) return { ok: true, summary, landed: null };
-      this.options.worktrees.events.emit({ type: 'branch.moved', branch: lane.target });
-      // A local target lagging behind the base this lane pushed onto (an earlier pull request not yet synced) would
-      // otherwise credit that earlier work to this slice: the range starts at the base when the move passed it.
-      const from = lane.base !== moved.to && (await isAncestor(repo, lane.base, moved.to)) && (await isAncestor(repo, moved.from, lane.base)) ? lane.base : moved.from;
-      return { ok: true, summary, landed: { from, to: moved.to, paths: await changedPaths(repo, from, moved.to) } };
-    } finally {
-      await gitTest(repo, ['branch', '-D', branch]);
-    }
+    const last = conn.prepare(PUSHED).get(context.sliceId) as { prNumber: number | null; pushedSha: string | null };
+    const pushed = await pushBranch(repo, run, branch, tip, pushLeaseFor(last.pushedSha, last.prNumber));
+    if (!pushed.ok) return refused(lane, `Could not push ${branch}: ${pushed.reason}`);
+    // Recorded before the pull request: a failure past here must not forget what `origin` now holds.
+    conn.transaction(() => conn.prepare(SET_PUSHED).run(tip, context.sliceId));
+    const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body });
+    if (!pr.ok) return refused(lane, `Could not open the pull request: ${pr.reason}`);
+    const { state, summary, moved }: AutoMerged = lane.autoMerge
+      ? await autoMergeOutcome(repo, run, pr.value.number, lane.target)
+      : { state: 'open', summary: `Opened pull request #${pr.value.number}` };
+    conn.transaction(() => {
+      conn.prepare(SET_DELIVERY).run(branch, pr.value.number, pr.value.url, state, state === 'merged' ? lane.target : null, context.sliceId);
+      conn.changed('slices', context.sliceId);
+    });
+    if (!moved) return { ok: true, summary, landed: null };
+    this.options.worktrees.events.emit({ type: 'branch.moved', branch: lane.target });
+    // A local target lagging behind the base this lane pushed onto (an earlier pull request not yet synced) would
+    // otherwise credit that earlier work to this slice: the range starts at the base when the move passed it.
+    const from = lane.base !== moved.to && (await isAncestor(repo, lane.base, moved.to)) && (await isAncestor(repo, moved.from, lane.base)) ? lane.base : moved.from;
+    return { ok: true, summary, landed: { from, to: moved.to, paths: await changedPaths(repo, from, moved.to) } };
   }
 
   private release(sliceId: string): void {
