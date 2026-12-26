@@ -9,13 +9,13 @@ export const RELEASED = (milestone: string): string =>
     AND NOT EXISTS (SELECT 1 FROM slices AS rs WHERE rs.milestone_id = ${milestone}.id AND rs.state <> 'released'))`;
 /**
  * The slice, and its revert's home: its own milestone until released or archived, then the first live (unarchived,
- * unreleased) one after it through `milestones_active_position` ('' for none).
+ * unreleased) one after it through `milestones_active_position` ('' for none). A standalone quick task has no home (NULL).
  */
 const SLICE = `SELECT s.title, s.state, s.landed_from AS landedFrom, s.landed_to AS landedTo, s.landed_paths_json AS paths,
-    m.title AS milestoneTitle, CASE WHEN m.archived_at IS NULL AND NOT ${RELEASED('m')} THEN m.id ELSE coalesce((SELECT m2.id
+    m.title AS milestoneTitle, CASE WHEN s.milestone_id IS NULL THEN NULL WHEN m.archived_at IS NULL AND NOT ${RELEASED('m')} THEN m.id ELSE coalesce((SELECT m2.id
       FROM milestones AS m2 WHERE m2.archived_at IS NULL AND m2.position >= m.position AND m2.id <> m.id AND NOT ${RELEASED('m2')}
       ORDER BY m2.position, m2.id LIMIT 1), '') END AS home
-  FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
+  FROM slices AS s LEFT JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
 const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
 interface Source {
   readonly title: string;
@@ -23,8 +23,8 @@ interface Source {
   readonly landedFrom: string | null;
   readonly landedTo: string | null;
   readonly paths: string | null;
-  readonly milestoneTitle: string;
-  readonly home: string;
+  readonly milestoneTitle: string | null;
+  readonly home: string | null;
 }
 
 const newId = (): string => {
@@ -37,6 +37,7 @@ const newId = (): string => {
  * Adds a revert slice for a finished one, naming the commits and paths it landed; returns the new slice's id. It goes
  * in the slice's milestone, or once that is released or archived in the first live one after it, or a new follow-up one.
  * Its plan is valid as any saved plan is, and its checks and tasks are written with it, in one transaction.
+ * A standalone quick task's revert is another quick task: the plan is its intent, with no checks or tasks of its own.
  */
 export function addRevertSlice(conn: SqlConnection, now: () => number, sliceId: string): SliceId {
   const slice = conn.prepare(SLICE).get(sliceId) as Source | undefined;
@@ -45,6 +46,12 @@ export function addRevertSlice(conn: SqlConnection, now: () => number, sliceId: 
   const paths = JSON.parse(slice.paths ?? '[]') as string[];
   const plan = revertPlan(sliceId, slice, paths);
   const roadmap = new RoadmapStore(conn, now);
+  const id = newId() as SliceId;
+  const title = `Revert: ${slice.title}`;
+  if (slice.home === null) {
+    roadmap.createQuickTask({ id, title, intent: plan, kind: 'revert', lanes: paths });
+    return id;
+  }
   // The follow-up milestone is written apart: one left empty by a failed add is reused next time.
   let milestoneId = slice.home;
   if (milestoneId === '') {
@@ -52,8 +59,7 @@ export function addRevertSlice(conn: SqlConnection, now: () => number, sliceId: 
     const { n } = conn.prepare(NEXT_MILESTONE).get() as { n: number };
     roadmap.addMilestone({ id: milestoneId, title: `Follow-up: ${slice.milestoneTitle}`, position: n });
   }
-  const id = newId() as SliceId;
-  roadmap.addPlannedSlices(milestoneId, [{ id, title: `Revert: ${slice.title}`, plan, kind: 'revert', workflow: null, lanes: paths }]);
+  roadmap.addPlannedSlices(milestoneId, [{ id, title, plan, kind: 'revert', workflow: null, lanes: paths }]);
   return id;
 }
 

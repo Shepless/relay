@@ -126,7 +126,7 @@ function checkPlaces(conn: SqlConnection, repoDir: string, args: Args): CheckPla
 const SLICE_STATE = 'SELECT state FROM slices WHERE id = ?';
 /** Whether milestone row `m` is shipped (released). Nothing is moved into or out of it. */
 const SHIPPED = RELEASED('m');
-const MOVING = `SELECT s.milestone_id AS milestoneId, s.state, ${SHIPPED} AS shipped FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
+const MOVING = `SELECT s.milestone_id AS milestoneId, s.state, ${SHIPPED} AS shipped FROM slices AS s LEFT JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
 const TARGET = `SELECT ${SHIPPED} AS shipped FROM milestones AS m WHERE m.id = ?`;
 /** A slice as a roadmap card names it, by primary key. */
 const CARD_SLICE = 'SELECT milestone_id AS milestoneId, title, coalesce(workflow_slug, slice_kind) AS workflowSlug FROM slices WHERE id = ?';

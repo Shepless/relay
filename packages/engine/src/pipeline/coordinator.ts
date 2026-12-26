@@ -94,8 +94,8 @@ const UNMET_DEPENDENCIES = `SELECT d.depends_on_id AS id FROM slice_dependencies
 const DEPENDENCIES_MET = `NOT EXISTS (SELECT 1 FROM slice_dependencies AS d JOIN slices AS o ON o.id = d.depends_on_id
   WHERE d.slice_id = s.id AND o.state NOT IN ('completed', 'released'))`;
 const PLANNED = "SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL";
-/** Archived milestones are history: building everything ready never reaches into them. */
-const IN_LIVE_MILESTONE = '(SELECT archived_at FROM milestones WHERE id = s.milestone_id) IS NULL';
+/** Building everything ready is milestone work only: a standalone quick task starts when launched itself, and archived milestones are history. */
+const IN_LIVE_MILESTONE = 's.milestone_id IS NOT NULL AND (SELECT archived_at FROM milestones WHERE id = s.milestone_id) IS NULL';
 const READY_ALL = `${PLANNED} AND ${IN_LIVE_MILESTONE} AND ${DEPENDENCIES_MET} ORDER BY s.milestone_id, s.position`;
 /** The title of the archived milestone a targeted build names (`milestone`) or holds the named slice (`slice`); none when live. */
 const ARCHIVED_TARGET = {

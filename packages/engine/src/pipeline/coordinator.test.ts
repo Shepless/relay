@@ -1,5 +1,5 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RunId, type DeploymentTarget, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -52,7 +52,7 @@ const dualOnCodex: Workflow = workflow('bugfix', { id: 'wf-dual-codex', slug: 'd
   { build: { models: CODEX }, repair: { models: CODEX }, review: { models: [OPUS, ...CODEX], parallelReviewers: 2 } });
 /** Bug fix built in place whose review may spend at most 1 before the owner decides. */
 const reviewCapped: Workflow = workflow('bugfix', { id: 'wf-review-capped', slug: 'review-capped', usesWorktree: false }, { review: { models: CODEX, token_or_cost_cap: 1 } });
-const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, cappedWithoutRetries, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release')];
+const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, cappedWithoutRetries, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release'), workflow('quick', {}, { build: { models: CODEX }, repair: { models: CODEX } })];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -790,6 +790,18 @@ describe('Work mutations run live through relay-engine', () => {
     await expect(rpc(e, 'pipeline.revert', { sliceId: ids.s2 as never })).rejects.toThrow(/only a finished slice/);
   });
 
+  test('project-wide build-ready queues milestone slices only, leaving planned and put-back quick tasks alone', async () => {
+    const e = await engine(project({ s1: 'docs' }));
+    const store = new RoadmapStore(e.conn, () => 1);
+    for (const id of [ids.s2, ids.s3]) store.createQuickTask({ id, title: 'Quick', intent: 'Fix it' });
+    await e.connect(100);
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s3 as never });
+    await rpc(e, 'pipeline.putBack', { sliceId: ids.s3 as never, reason: 'Later' });
+
+    expect(await rpc(e, 'pipeline.build', { target: 'ready' })).toEqual({ queued: [ids.s1] });
+    expect([state(e, 's2'), state(e, 's3')]).toEqual(['planned', 'planned']);
+  });
+
   test('archived milestones are history: build-ready skips them, targeted builds refuse them, and a revert never lands in one', async () => {
     const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'docs' }));
     const [archived, live] = ['00000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000a3'];
@@ -901,6 +913,20 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare("SELECT runner_kind AS runner, verdict, summary FROM step_dispatches WHERE step_name = 'review'").all())
       .toEqual([{ runner: 'codex', verdict: 'approve', summary: 'Reads well.' }]);
     expect(state(e, 's1')).toBe('completed');
+  });
+
+  // Under the other delivery modes a quick task opens its own pull request: `merge-queue.test.ts`.
+  test('a quick task with no checks is built, checked and landed on main without a hold', async () => {
+    const e = await engine(project({}), {}, NO_DEPLOYMENT);
+    e.conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test -f feature.txt')").run();
+    new RoadmapStore(e.conn, () => 1).createQuickTask({ id: ids.s1, title: 'Quick', intent: 'Add the file' });
+    await e.connect();
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed' || sliceRow(e.conn, ids.s1).hold !== null, true);
+
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'completed', hold: null });
+    expect(read(e.repo, 'feature.txt')).toBe(`built by ${ids.s1}\n`);
   });
 
   test('release.landMilestone rebases a milestone branch onto a moved main, retests it with the project check, lands it, and prepares its milestone release', async () => {
