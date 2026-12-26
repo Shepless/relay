@@ -1,6 +1,7 @@
 import type { ProjectCheck } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { commit, tempRepo } from '../git/fixture';
@@ -14,6 +15,27 @@ vi.mock('./run-command', async (original) => {
   const real = await original<typeof import('./run-command')>();
   return { ...real, runCommand: vi.fn(real.runCommand) };
 });
+
+// Files are really written; a test may hold one write open.
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return { ...real, writeFile: vi.fn(real.writeFile) };
+});
+
+/** Runs `work`, calling `ended` with each command as its run is answered. */
+async function watching<T>(ended: (command: string) => void, work: () => Promise<T>): Promise<T> {
+  const real = vi.mocked(runCommand).getMockImplementation()!;
+  vi.mocked(runCommand).mockImplementation(async (options) => {
+    const result = await real(options);
+    ended(options.command);
+    return result;
+  });
+  try {
+    return await work();
+  } finally {
+    vi.mocked(runCommand).mockImplementation(real);
+  }
+}
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => {
@@ -248,6 +270,32 @@ test('two names of one folder never run at once, and another name of the root is
   expect(order.at(-1)).toBe(alone);
 });
 
+test('a check whose link is moved to a folder in use, or whose folder is only made meanwhile, waits until the folders are done', async () => {
+  folder('a');
+  folder('b');
+  symlinkSync('a', join(repo.repo, 'alias'));
+  const move = 'until [ -f ../b.up ]; do sleep 0.01; done; ln -sfn b ../alias && mkdir ../made';
+  // b is let go only after whatever follows the move had its chance to start; `mkdir` fails if both are in b at once.
+  const ran = await watching((command) => { if (command === move) setImmediate(() => writeFileSync(join(repo.repo, 'go'), '')); }, () => runChecks({
+    checks: [
+      { cwd: 'made', command: 'true' },
+      { cwd: 'a', command: move },
+      { cwd: 'alias', command: 'mkdir busy && touch moved' },
+      { cwd: 'b', command: 'mkdir busy; touch ../b.up; until [ -f ../go ]; do sleep 0.01; done; rmdir busy' },
+    ],
+    rootDir: repo.repo, parallel: never, timeoutMs: 20_000,
+  }));
+  expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'passed', 'passed', 'passed']);
+  expect(existsSync(join(repo.repo, 'b', 'moved'))).toBe(true);
+});
+
+test('a name a root check turns into the root\'s is a root check: its failure stops the run before any folder starts', async () => {
+  folder('a');
+  folder('b');
+  const ran = await runChecks({ checks: [A, B, { cwd: 'top', command: 'exit 1' }, { cwd: '.', command: 'ln -s . top' }], rootDir: repo.repo, parallel: never });
+  expect(ran.map(({ check, result }) => [check.cwd, result.classification])).toEqual([['top', 'tests_failed'], ['.', 'passed']]);
+});
+
 /** Fails beside `b` the first time (once both are running) and passes ever after. */
 const FLAKY = `test -f flaked || { ${meets('a', 'b')}; touch flaked; echo first failure; exit 1; }`;
 const COLLIDING: ProjectCheck[] = [{ cwd: 'a', command: FLAKY }, { cwd: 'b', command: `echo x >> runs; ${meets('b', 'a')}` }];
@@ -299,22 +347,30 @@ test('a folder that also fails alone is a real failure, not a collision', async 
 test('a check that failed after every other folder had finished is neither tried again nor a collision', async () => {
   folder('a');
   folder('b');
-  const real = vi.mocked(runCommand).getMockImplementation()!;
-  vi.mocked(runCommand).mockImplementation(async (options) => {
-    const result = await real(options);
-    if (options.command === 'true') writeFileSync(join(repo.repo, 'b.ended'), '');
-    return result;
-  });
-  try {
-    const ran = await runChecks({
-      checks: [{ cwd: 'a', command: 'until [ -f ../b.ended ]; do sleep 0.01; done' }, { cwd: 'b', command: 'true' }, { cwd: 'a', command: 'test -f flaked || { touch flaked; exit 1; }' }],
-      rootDir: repo.repo, parallel: never, timeoutMs: 20_000,
-    });
-    expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'passed', 'tests_failed']);
-    expect(vi.mocked(runCommand)).toHaveBeenCalledTimes(3);
-  } finally {
-    vi.mocked(runCommand).mockImplementation(real);
-  }
+  const ran = await watching((command) => { if (command === 'true') writeFileSync(join(repo.repo, 'b.ended'), ''); }, () => runChecks({
+    checks: [{ cwd: 'a', command: 'until [ -f ../b.ended ]; do sleep 0.01; done' }, { cwd: 'b', command: 'true' }, { cwd: 'a', command: 'test -f flaked || { touch flaked; exit 1; }' }],
+    rootDir: repo.repo, parallel: never, timeoutMs: 20_000,
+  }));
+  expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'passed', 'tests_failed']);
+  expect(vi.mocked(runCommand)).toHaveBeenCalledTimes(3);
+});
+
+test('a check that failed while another folder\'s ended check was still saving its log did not run beside it', async () => {
+  folder('a');
+  folder('b');
+  const flaky = 'test -f flaked || { touch flaked; exit 1; }';
+  const logDir = join(repo.root, 'logs');
+  let save = (): void => undefined;
+  const saved = new Promise<void>((resolve) => (save = resolve));
+  // The first log written is b's, once its process is over: it stays open until a's second check has failed.
+  vi.mocked(writeFile).mockImplementationOnce(async () => { writeFileSync(join(repo.repo, 'b.over'), ''); await saved; });
+  const ran = await watching((command) => { if (command === flaky) save(); }, () => runChecks({
+    checks: [{ cwd: 'a', command: 'touch ../a.up; until [ -f ../b.over ]; do sleep 0.01; done' }, { cwd: 'b', command: 'until [ -f ../a.up ]; do sleep 0.01; done; exit 1' }, { cwd: 'a', command: flaky }],
+    rootDir: repo.repo, parallel: never, logDir, timeoutMs: 20_000,
+  }));
+  expect(ran.map(({ result }) => result.classification)).toEqual(['passed', 'tests_failed', 'tests_failed']);
+  // Only b, which failed beside a's first check, is tried alone.
+  expect(vi.mocked(runCommand).mock.calls.map(([{ logPath }]) => logPath).slice(3)).toEqual([join(logDir, 'check-1-alone.log')]);
 });
 
 test('a run that waited for its lease follows the setting as it is when granted, not as it was when asked', async () => {
