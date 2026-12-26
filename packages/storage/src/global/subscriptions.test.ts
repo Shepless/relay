@@ -214,3 +214,43 @@ test('a subscription\'s tool bridge defaults to mcp, is set on add or edit, and 
   store.subscriptions.save({ id: 'claude', label: 'Claude 2', providerKey: 'claude', launch: launch('claude'), toolBridge: 'mcp' });
   expect(store.subscriptions.get('claude')?.toolBridge).toBe('mcp');
 });
+
+test('a lapsed sign-in is stamped once, whatever probes are running, and forgotten on sign-in, sign-out or removal', () => {
+  const clock = { now: 1_000 };
+  const store = storeAt(migratedGlobalDb(), clock);
+  const subs = store.subscriptions;
+  subs.save({ id: 'claude', label: 'Claude', providerKey: 'claude', launch: launch('claude') });
+  const probe = (signedIn: boolean) => subs.recordProbe('claude', {
+    status: signedIn ? 'ready' : 'auth_required', lastError: null, versionCurrent: null, options: [],
+    capabilities: { loadSession: true, resumeSession: false, closeSession: false, images: false, steer: false, additionalDirectories: false },
+    auth: { signedIn, account: null, signInCommand: null, authMethods: [] },
+  });
+  const lost = () => subs.authLosses().map(({ lostAt }) => lostAt);
+
+  probe(false); // never signed in: nothing was lost
+  expect(lost()).toEqual([]);
+
+  const lapses = [() => subs.markAuthRequired('claude', 'expired'), () => probe(false), () => subs.replaceQuotaWindows('claude', [], 0, false)];
+  for (const [at, lapse] of lapses.entries()) {
+    probe(true);
+    expect(lost()).toEqual([]);
+    clock.now = 2_000 + at;
+    lapse();
+    clock.now = 5_000;
+    subs.setStatus('claude', 'probing');
+    probe(false);
+    subs.replaceQuotaWindows('claude', [], 0);
+    subs.markAuthRequired('claude', 'again');
+    expect(subs.authLosses()).toEqual([{ id: 'claude', label: 'Claude', lostAt: 2_000 + at }]);
+  }
+
+  subs.replaceQuotaWindows('claude', [], 0, true);
+  expect(lost()).toEqual([]);
+  subs.markAuthRequired('claude', 'expired');
+  subs.markAuthRequired('claude', null, true); // signing out
+  expect(lost()).toEqual([]);
+  probe(true);
+  probe(false);
+  subs.remove('claude');
+  expect(lost()).toEqual([]);
+});

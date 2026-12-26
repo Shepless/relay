@@ -2,6 +2,7 @@ import { openConnection } from '../core/connection';
 import { GLOBAL_MIGRATIONS } from '../migrations/global';
 import { migrate, type SqlConnection } from '../migrations/runner';
 import { HostAccessStore } from './host-access';
+import { HostInboxState } from './host-inbox-state';
 import { InboxHeadStore } from './inbox-head';
 import { IntegrationsStore } from './integrations';
 import { Leases } from './leases';
@@ -22,6 +23,7 @@ export class GlobalStore {
   readonly previews: Previews;
   readonly subscriptions: SubscriptionsStore;
   readonly hostAccess: HostAccessStore;
+  readonly hostInbox: HostInboxState;
   readonly inboxHead: InboxHeadStore;
   readonly integrations: IntegrationsStore;
   readonly mcpServers: McpServersStore;
@@ -39,6 +41,7 @@ export class GlobalStore {
     this.previews = new Previews(conn);
     this.subscriptions = new SubscriptionsStore(conn, now);
     this.hostAccess = new HostAccessStore(conn, now);
+    this.hostInbox = new HostInboxState(conn, now);
     this.inboxHead = new InboxHeadStore(conn);
     this.integrations = new IntegrationsStore(conn, now);
     this.mcpServers = new McpServersStore(conn, now);

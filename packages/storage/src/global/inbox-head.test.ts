@@ -31,23 +31,36 @@ test('replace swaps one project\'s head whole, keeps the most important rows, an
   const db = migratedGlobalDb();
   const announced: (readonly [string, string | number])[] = [];
 
-  await withinBudget(db, { maxQueries: 160, allowScans }, (counted) => {
+  await withinBudget(db, { maxQueries: 700, allowScans }, (counted) => {
     const store = storeAt(counted, { now: 0 }, announced);
     addProject(store, 'p1');
     addProject(store, 'p2', 1);
     store.inboxHead.replace('p2', [item('other')], counts, 5);
 
-    const activity = Array.from({ length: 50 }, (_, i) => item(`a${i}`, { occurredAt: 100 + i }));
+    const activity = Array.from({ length: 51 }, (_, i) => item(`a${i}`, { occurredAt: 100 + i }));
     const question = item('old-question', { bucket: 'needs_you', snoozedUntil: 900 });
-    expect(store.inboxHead.replace('p1', [...activity, question], counts, 10)).toBe(true);
-    const ids = (now: number): string[] => store.inboxHead.listAll(now).find((head) => head.projectId === 'p1')!.items.map((row) => row.entityId);
-    expect(ids(899)).toHaveLength(49); // the snoozed question holds its place in the cap, unseen
+    const card = item('card', { priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion', actions: [{ verb: 'open', label: 'Open' }] });
+    expect(store.inboxHead.highItems('p1')).toEqual([]);
+    expect(store.inboxHead.replace('p1', [...activity, question, card], { ...counts, high: 1 }, 10)).toBe(true);
+    const head = (now: number) => store.inboxHead.listAll(now).find((row) => row.projectId === 'p1')!;
+    const ids = (now: number): string[] => head(now).items.map((row) => row.entityId);
+    expect(ids(899)).toHaveLength(51); // High rows sit beside the cap of the rest
     expect(ids(899)).not.toContain('a0');
     expect(ids(900)).toContain('old-question');
+    expect(head(0).counts).toEqual({ ...counts, high: 1 });
+    expect(head(0).items.find((row) => row.entityId === 'card')).toEqual(card);
+    expect(store.inboxHead.highItems('p1').map((row) => row.entityId).sort()).toEqual(['card', 'old-question']);
+
+    // the High rows have their own cap
+    const many = Array.from({ length: 201 }, (_, i) => item(`h${i}`, { priority: 'high', occurredAt: i }));
+    store.inboxHead.replace('p1', [...many, ...activity], counts, 11);
+    expect(store.inboxHead.highItems('p1')).toHaveLength(200);
+    expect(ids(0)).toHaveLength(250);
+    store.inboxHead.replace('p1', [...activity, question], counts, 12);
 
     // a failing replace leaves the last head standing
     expect(() => store.inboxHead.replace('p1', [item('x'), item('x')], { needs: 0, ready: 0, unread: 0 }, 20)).toThrow(/UNIQUE/);
-    expect(ids(900)).toHaveLength(50);
+    expect(ids(900)).toHaveLength(51);
 
     expect(store.inboxHead.replace('p1', [], { needs: 0, ready: 0, unread: 0 }, 30)).toBe(true);
     expect(ids(900)).toEqual([]);
@@ -77,7 +90,7 @@ test('a stale mark keeps the rows until the next sync, and the earliest future w
   store.inboxHead.markStale('gone');
   expect(announced).toEqual([['inbox_head', 'p1'], ['inbox_head', 'p2']]);
   expect(store.inboxHead.listAll(0)).toEqual([
-    { projectId: 'p1', syncedAt: 10, stale: true, counts, items: [item('c')] },
+    { projectId: 'p1', syncedAt: 10, stale: true, counts, items: [item('c', { priority: 'low' })] },
     { projectId: 'p2', syncedAt: null, stale: true, counts: { needs: 0, ready: 0, unread: 0 }, items: [] },
   ]);
   store.inboxHead.replace('p1', [item('a', { snoozedUntil: 300 }), item('b', { snoozedUntil: 200 })], counts, 20);

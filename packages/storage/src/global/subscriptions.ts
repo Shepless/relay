@@ -57,6 +57,13 @@ interface SubscriptionSecretRow {
   readonly keyVersion: number;
 }
 
+/** A sign-in that lapsed, and when. */
+interface AuthLoss {
+  readonly id: string;
+  readonly label: string;
+  readonly lostAt: number;
+}
+
 /** The built-in subscriptions, by runner: the one place what each is (its launch, sign-in and update path) is said. */
 const BUILT_IN_SUBSCRIPTIONS: Readonly<Record<string, Omit<SubscriptionInput, 'id'>>> = {
   claude: {
@@ -292,6 +299,16 @@ export class SubscriptionsStore {
     );
   }
 
+  /**
+   * Every subscription whose sign-in lapsed and is not yet restored, oldest first. The stamp follows `signed_in` going
+   * from true to false, so a probe in flight (which changes only `status`) neither sets nor moves it.
+   */
+  authLosses(): AuthLoss[] {
+    return this.conn
+      .prepare('SELECT id, label, auth_lost_at AS lostAt FROM subscriptions WHERE auth_lost_at IS NOT NULL ORDER BY auth_lost_at, id')
+      .all() as unknown as AuthLoss[];
+  }
+
   /** What a probe of the subscription's tool found; true when the subscription exists. */
   recordProbe(id: string, probe: ProbeRecord): boolean {
     const now = this.now();
@@ -299,9 +316,12 @@ export class SubscriptionsStore {
       this.conn,
       TABLE,
       id,
-      `UPDATE subscriptions SET status = ?, last_error = ?, last_probed_at = ?, signed_in = ?, account_json = ?,
+      `UPDATE subscriptions SET auth_lost_at = CASE WHEN ? = 1 THEN NULL WHEN signed_in = 1 THEN ? ELSE auth_lost_at END,
+        status = ?, last_error = ?, last_probed_at = ?, signed_in = ?, account_json = ?,
         sign_in_command = ?, auth_methods_json = ?, capabilities_json = ?, options_json = ?,
         version_current = COALESCE(?, version_current), updated_at = ? WHERE id = ?`,
+      flag(probe.auth.signedIn),
+      now,
       probe.status,
       probe.lastError,
       now,
@@ -341,14 +361,18 @@ export class SubscriptionsStore {
     );
   }
 
-  /** Marks `id` as needing authentication and clears `signed_in` (and `account_json` when `clearAccount` is set); false when absent. */
+  /**
+   * Marks `id` as needing authentication and clears `signed_in`; false when absent. `clearAccount` is the owner signing
+   * out: the account goes too, and nothing counts as lost. Without it, a signed-in subscription is stamped as lapsed.
+   */
   markAuthRequired(id: string, lastError: string | null, clearAccount = false): boolean {
     return writeOne(
       this.conn,
       TABLE,
       id,
-      `UPDATE subscriptions SET status = 'auth_required', signed_in = 0, last_error = ?,
-        account_json = CASE WHEN ? = 1 THEN NULL ELSE account_json END, updated_at = ? WHERE id = ?`,
+      `UPDATE subscriptions SET status = 'auth_required', signed_in = 0, last_error = ?1,
+        auth_lost_at = CASE WHEN ?2 = 1 THEN NULL WHEN signed_in = 1 THEN ?3 ELSE auth_lost_at END,
+        account_json = CASE WHEN ?2 = 1 THEN NULL ELSE account_json END, updated_at = ?3 WHERE id = ?4`,
       lastError,
       flag(clearAccount),
       this.now(),
@@ -418,6 +442,7 @@ export class SubscriptionsStore {
     return this.conn.transaction(() => {
       const touched = this.conn
         .prepare(`UPDATE subscriptions SET signed_in = COALESCE(?1, signed_in),
+          auth_lost_at = CASE WHEN ?1 = 1 THEN NULL WHEN ?1 = 0 AND signed_in = 1 THEN ?4 ELSE auth_lost_at END,
           status = CASE WHEN ?1 = 0 THEN 'auth_required' WHEN ?1 = 1 AND status = 'auth_required' THEN 'ready' ELSE status END,
           account_json = CASE WHEN ?2 = 1 THEN ?3 ELSE account_json END,
           updated_at = ?4 WHERE id = ?5 RETURNING provider_key AS providerKey`)

@@ -1,4 +1,4 @@
-import { normalizeTint, type InboxAlertKey, type RpcOutput } from '@relay-v3/contract';
+import { INBOX_ALERT_KEYS, normalizeTint, type InboxAlertKey, type RpcOutput } from '@relay-v3/contract';
 import type { SQLOutputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
 import { slotOf } from './workflows';
@@ -6,7 +6,7 @@ import { flag } from './write';
 
 /** Relay's own settings, the one typed object `global.settings.get` answers and `global.settings.set` changes. */
 type Settings = RpcOutput<'global.settings.get'>['settings'];
-/** The priority-grouped Inbox switches have no column yet, so they are not saved here. */
+/** The switches with a column each; the Inbox's per-type ones share `notify_inbox_json`. */
 type NotifyEvent = Exclude<keyof NonNullable<Settings['notifyEvents']>, InboxAlertKey>;
 type Theme = NonNullable<Settings['theme']>;
 type Accent = NonNullable<Settings['accent']>;
@@ -31,7 +31,7 @@ interface Stored {
   theme: Theme;
   accent: Accent;
   notify: boolean;
-  notifyEvents: Record<NotifyEvent, boolean>;
+  notifyEvents: Record<NotifyEvent | InboxAlertKey, boolean>;
   leadDefault: Slot | null;
   architectureModel: Slot | null;
   architectureDeepModel: Slot | null;
@@ -65,9 +65,12 @@ const SLOT_PREFIX = {
 type SlotField = keyof typeof SLOT_PREFIX;
 const SLOT_FIELDS = Object.keys(SLOT_PREFIX) as SlotField[];
 const SLOT_COLUMNS = SLOT_FIELDS.flatMap((field) => ['runner', 'model', 'effort', 'speed'].map((part) => `${SLOT_PREFIX[field]}_${part}`));
-const COLUMNS = ['theme', 'accent', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...SLOT_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column), 'update_connection_id'];
+const COLUMNS = ['theme', 'accent', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...SLOT_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column), 'update_connection_id', 'notify_inbox_json'];
 const SELECT_ROW = `SELECT ${COLUMNS.join(', ')} FROM settings WHERE id = 1`;
 const UPDATE_ROW = `UPDATE settings SET ${COLUMNS.map((column) => `${column} = ?`).join(', ')} WHERE id = 1`;
+
+/** An Inbox switch the owner never touched is on for a High type and off for a Normal or Low one. */
+const INBOX_DEFAULTS = Object.fromEntries(INBOX_ALERT_KEYS.map((key) => [key, key.startsWith('high')])) as Record<InboxAlertKey, boolean>;
 
 /** The singleton `settings` row, read and changed as one typed object. */
 export class SettingsStore {
@@ -84,6 +87,8 @@ export class SettingsStore {
   set(changes: Settings): void {
     this.conn.transaction(() => {
       const next = merge(this.stored(), changes);
+      // only what the owner has set is kept, so the rest keep following the defaults
+      const inbox = { ...this.inboxChoices(), ...definedOnly(pickInbox(changes.notifyEvents)) };
       this.conn.prepare(UPDATE_ROW).run(
         next.theme,
         next.accent,
@@ -96,9 +101,15 @@ export class SettingsStore {
         next.spillWatermarkPercent,
         ...GOVERNOR_COLUMNS.map(([field]) => next[field]),
         next.updateConnectionId,
+        JSON.stringify(inbox),
       );
       this.conn.changed('settings', 1);
     });
+  }
+
+  private inboxChoices(): Partial<Record<InboxAlertKey, boolean>> {
+    const row = this.conn.prepare('SELECT notify_inbox_json AS json FROM settings WHERE id = 1').get() as { json: string };
+    return JSON.parse(row.json) as Partial<Record<InboxAlertKey, boolean>>;
   }
 
   private stored(): Stored {
@@ -108,13 +119,22 @@ export class SettingsStore {
       theme: normalizeTint(row['theme']),
       accent: row['accent'] as Accent,
       notify: row['notify'] === 1,
-      notifyEvents: mapValues(EVENT_COLUMN, (column) => row[column] === 1),
+      notifyEvents: {
+        ...mapValues(EVENT_COLUMN, (column) => row[column] === 1),
+        ...INBOX_DEFAULTS,
+        ...(JSON.parse(row['notify_inbox_json'] as string) as Partial<Record<InboxAlertKey, boolean>>),
+      },
       ...mapValues(SLOT_PREFIX, (prefix) => storedSlot(row, prefix)),
       spillWatermarkPercent: row['spill_watermark_percent'] as number,
       ...mapValues(GOVERNOR_COLUMN, (column) => row[column] as number | null),
       updateConnectionId: row['update_connection_id'] as string | null,
     };
   }
+}
+
+/** The Inbox switches among `events`. */
+function pickInbox(events: Settings['notifyEvents']): Partial<Record<InboxAlertKey, boolean | undefined>> {
+  return Object.fromEntries(INBOX_ALERT_KEYS.map((key) => [key, events?.[key]]));
 }
 
 /** The model the row holds under `prefix`; null when it holds none. */

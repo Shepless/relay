@@ -81,7 +81,7 @@ test('the global Inbox over 20 projects wakes no sleeping engine and lists each 
   const { store, supervisor, spawn, wake, follow } = host();
   for (const id of COLD) storeInboxHead(store.inboxHead, id, questions(3), Date.now());
   for (const id of WARM) (await wake(id)).say({ type: 'sync.inbox', head: questions(50) });
-  // the wire format caps a head at 50; the store holds the same bound against a larger one
+  // High items have their own, larger cap, so all 60 are kept
   storeInboxHead(store.inboxHead, COLD[0]!, questions(60), Date.now());
 
   const view = follow();
@@ -91,7 +91,7 @@ test('the global Inbox over 20 projects wakes no sleeping engine and lists each 
   expect(spawn).toHaveBeenCalledTimes(WARM.length);
   expect(COLD.filter((id) => supervisor.state(id) !== 'cold')).toEqual([]);
   expect(view.project(COLD[0]!)).toMatchObject({ counts: { needs: 60 } });
-  expect(view.project(COLD[0]!)!.items.map((item) => item.title)).toEqual(Array.from({ length: 50 }, (_, at) => `Q${60 - at}`));
+  expect(view.project(COLD[0]!)!.items.map((item) => item.title)).toEqual(Array.from({ length: 60 }, (_, at) => `Q${60 - at}`));
   expect(view.project(COLD[1]!)!.items.map((item) => item.title)).toEqual(['Q3', 'Q2', 'Q1']);
   view.close();
 });
