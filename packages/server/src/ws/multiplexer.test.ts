@@ -4,12 +4,14 @@ import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
 import { expect, test, vi } from 'vitest';
+import { snoozeTimer } from '../control/inbox-head';
 import { PreviewManager } from '../previews/manager';
 import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';
 import type { ProjectServices } from './project-served';
 import { PolledViewService } from './server-view';
 import { acceptWebSocket } from './socket';
+import { systemViews } from './system-views';
 import { workflowServices } from './workflows-served';
 
 const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
@@ -561,4 +563,34 @@ test('a stalled socket can queue a full terminal snapshot but is disconnected be
   expect(socket.destroyed).toBe(true);
   expect(holds.held).toBe(0);
   expect(sent.at(-1)).toEqual(['p', { type: 'stream.unsub', subId: sub.subId }]);
+});
+
+test('the global Inbox is served with every engine asleep, and one timer brings each snoozed item back when due', async () => {
+  vi.useFakeTimers({ now: 1_000 });
+  const { store } = openGlobalStore(':memory:');
+  store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
+  const later = (entityId: string, snoozedUntil: number) => ({
+    kind: 'slice', entityId, occurrence: 'o', bucket: 'needs_you' as const, title: entityId, subtitle: '', occurredAt: 1, readAt: null, snoozedUntil, metaJson: null,
+  });
+  store.inboxHead.replace('p-a', [later('first', 2_000), later('second', 5_000)], { needs: 0, ready: 0, unread: 0 }, 1_000);
+  const hold = vi.fn();
+  const mux = new Multiplexer({
+    global: {}, engines: { hold, send: () => true }, project: { rpcs: {}, views: {}, streams: {} },
+    readView: systemViews(store, () => 'cold'),
+  });
+  const timer = snoozeTimer(store.inboxHead, () => mux.changed('globalInbox'));
+  timer.arm();
+  const got: { view: { value: { projects: { counts: { needs: number }; items: { entityId: string }[] }[] } } }[] = [];
+  mux.connect({ isLocal: true, send: (text) => void got.push(JSON.parse(text) as (typeof got)[number]), close: () => undefined })
+    .message(JSON.stringify({ type: 'view.sub', subId: 'i', view: { name: 'globalInbox' } }));
+  const shown = () => got.at(-1)?.view.value.projects.map((head) => [head.counts.needs, head.items.map((item) => item.entityId)]);
+
+  expect(shown()).toEqual([[0, []]]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(shown()).toEqual([[1, ['first']]]);
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(shown()).toEqual([[2, expect.arrayContaining(['first', 'second'])]]);
+  expect(hold).not.toHaveBeenCalled();
+  timer.close();
+  vi.useRealTimers();
 });

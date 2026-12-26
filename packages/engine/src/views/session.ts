@@ -1,6 +1,6 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { isId, serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
+import { isId, serverToEngine, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, QUESTION_CARDS, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
@@ -18,9 +18,9 @@ import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
 import { liveSource } from './source';
-import { HOLD_ASKED, inboxSource, OPEN_CARDS_FROM } from './inbox';
+import { HOLD_ASKED, inboxHeadSource, inboxSource, OPEN_CARDS_FROM } from './inbox';
 import { gitHandlers } from './git-handlers';
-import { ViewHub, type ViewSources } from './hub';
+import { ViewHub, type ViewSource, type ViewSources } from './hub';
 import type { MergedPullRequests } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
 import { planSource, quickTasksSource, roadmapPlan } from './plan';
@@ -261,7 +261,7 @@ export interface EngineSessionOptions {
   readonly onQuota?: () => void;
   /** Called once the drain has closed the database: the process may exit. */
   readonly onClosed: () => void;
-  /** Debounce window for `sync.summary` and `sync.triggers` pushes after the changes each sums up. */
+  /** The longest a `sync.summary`, `sync.triggers` or `sync.inbox` push waits after the first change it sums up. */
   readonly summaryDebounceMs?: number;
   /** Global concurrency leases: a run of the project check (`pipeline.tests` `run`) holds a `test` lease; without it, it runs unleased. */
   readonly leases?: LeaseClient;
@@ -303,8 +303,12 @@ export class EngineSession {
   /** Cleans up old unlinked screenshots and uploads while this engine is awake; absent without `recordsDir`. */
   private readonly autoCleanup: AutoCleanupScheduler | undefined;
   private summaryTimer: NodeJS.Timeout | undefined;
-  /** The `sync.*` messages the debounce sends when it fires. */
-  private readonly unsynced = new Set<'sync.summary' | 'sync.triggers'>();
+  /** The `sync.*` messages the pending timer sends when it fires. */
+  private readonly unsynced = new Set<'sync.summary' | 'sync.triggers' | 'sync.inbox'>();
+  private readonly inboxHead: ViewSource<InboxHead>;
+  /** The head last read, and the changes to its tables since. */
+  private head: InboxHead | undefined;
+  private readonly headChanges = new Map<string, Set<string | number>>();
   private draining: Promise<void> | null = null;
   private readonly now: () => number;
 
@@ -323,6 +327,7 @@ export class EngineSession {
       views: { source: liveSource(conn, worktrees, repoDir, this.stopCalls.signal, call => this.track(call)) },
       handlers: gitHandlers({ conn, repoDir, worktrees, signal: this.stopCalls.signal }),
     } : { views: {}, handlers: {} };
+    this.inboxHead = inboxHeadSource(conn, this.now);
     this.hub = new ViewHub(conn, {
       plan: () => planSource(conn),
       slice: ({ sliceId }) => sliceSource(conn, sliceId, options.blobs),
@@ -414,6 +419,7 @@ export class EngineSession {
       this.wakeWatermark = usageWatermark ?? null;
       if (this.snapshots.quota) this.backfillPending();
       this.options.send({ type: 'sync.summary', summary: this.summary() });
+      this.syncInbox(true); // also clears the host's mark that the head may be out of date
     },
     'event.internal': ({ event, detail, at }) => this.options.triggers?.onEvent(event, { detail, at: new Date(at).toISOString() }),
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
@@ -530,6 +536,7 @@ export class EngineSession {
         await Promise.allSettled([cleaning, archClosing]);
         this.hub.flush();
         conn.maintain();
+        this.syncInbox(true);
         send({ type: 'sync.summary', summary: this.summary() });
         this.sendTriggersSync();
       } finally {
@@ -577,16 +584,25 @@ export class EngineSession {
     this.leases.delete(requestId);
   }
 
-  private scheduleSync(type: 'sync.summary' | 'sync.triggers'): void {
+  /** Reports the Inbox head when it differs from the one last read, or `always`. */
+  private syncInbox(always = false): void {
+    const before = this.head;
+    this.head = before === undefined ? this.inboxHead.load() : this.inboxHead.update(before, this.headChanges);
+    this.headChanges.clear();
+    if (always || this.head !== before) this.options.send({ type: 'sync.inbox', head: this.head });
+  }
+
+  /** A pending timer is never pushed back, so sustained writes cannot starve what it sends. */
+  private scheduleSync(type: 'sync.summary' | 'sync.triggers' | 'sync.inbox'): void {
     if (this.draining) return;
     this.unsynced.add(type);
-    clearTimeout(this.summaryTimer);
-    this.summaryTimer = setTimeout(() => {
+    this.summaryTimer ??= setTimeout(() => {
       this.summaryTimer = undefined;
       const { send, conn } = this.options;
       if (!this.draining && conn.db.isOpen) {
         if (this.unsynced.has('sync.summary')) send({ type: 'sync.summary', summary: this.summary() });
         if (this.unsynced.has('sync.triggers')) this.sendTriggersSync();
+        if (this.unsynced.has('sync.inbox')) this.syncInbox();
       }
       this.unsynced.clear();
     }, this.options.summaryDebounceMs ?? SUMMARY_DEBOUNCE_MS);
@@ -599,6 +615,11 @@ export class EngineSession {
     if (['slices', 'releases', 'project_settings', 'sessions', QUESTION_CARDS].includes(change.table)) this.scheduleSync('sync.summary');
     if ((change.table === 'workflow_triggers' && triggers) || (change.table === 'chat_reminders' && reminders)) {
       this.scheduleSync('sync.triggers');
+    }
+    if (this.inboxHead.tables.has(change.table)) {
+      const ids = this.headChanges.get(change.table) ?? new Set();
+      this.headChanges.set(change.table, ids.add(change.entityId));
+      this.scheduleSync('sync.inbox');
     }
     // After the committer's own work: a trigger's run is its own transaction, and its failure is never the committer's.
     if (triggers && change.table === 'baselines') queueMicrotask(() => this.fireOnBaseline(triggers, change.entityId));

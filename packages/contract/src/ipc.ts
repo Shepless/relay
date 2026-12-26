@@ -1,4 +1,5 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
+import { inboxHead } from './rpc/inbox';
 import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, sliceId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
 import { MCP_ROLE_SCOPES, resolvedMcpServer } from './mcp';
@@ -313,6 +314,8 @@ export const engineToServer = discriminated(
   object({ type: literal('lifecycle.ready'), version: name }),
   object({ type: literal('lifecycle.drained') }),
   object({ type: literal('sync.summary'), summary: projectSummary }),
+  /** The project's Inbox as the host keeps it while this engine sleeps: each replaces the one before. */
+  object({ type: literal('sync.inbox'), head: inboxHead }),
   object({ type: literal('sync.models'), models: array(modelAvailability) }),
   /**
    * What the server needs to wake this engine once it hibernates: when its next scheduled trigger comes due, and

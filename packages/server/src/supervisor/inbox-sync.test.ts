@@ -1,0 +1,81 @@
+import type { EngineToServer, InboxHead } from '@relay-v3/contract';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { controlStore, testGovernor } from '../control/fixture';
+import { globalInbox } from '../control/inbox-head';
+import { EngineSupervisor, LeaseArbiter, type EngineChild } from '../index';
+
+beforeEach(() => void vi.useFakeTimers({ now: 5_000 }));
+afterEach(() => void vi.useRealTimers());
+
+function fakeChild() {
+  const emitter = new EventEmitter();
+  const exit = (): void => void emitter.emit('exit', 1, null);
+  const child = Object.assign(emitter, { connected: true, send: () => true, kill: () => (exit(), true) });
+  return { child: child as unknown as EngineChild, exit, say: (message: EngineToServer) => void emitter.emit('message', message) };
+}
+
+function host() {
+  const store = controlStore({ now: 1_000 });
+  const spawned: ReturnType<typeof fakeChild>[] = [];
+  const leases = new LeaseArbiter(store, { governor: testGovernor().governor, ttlMs: 60_000, send: () => true, now: () => 1_000 });
+  const supervisor = new EngineSupervisor({
+    store, leases, route: () => undefined, catalog: () => [], subscriptions: () => [],
+    spawn: () => {
+      const engine = fakeChild();
+      spawned.push(engine);
+      return engine.child;
+    },
+  });
+  const start = async () => {
+    const held = supervisor.hold('p-a');
+    const engine = spawned.at(-1)!;
+    engine.say({ type: 'lifecycle.ready', version: '3.0.0' });
+    await held;
+    return engine;
+  };
+  return { store, supervisor, spawned, start };
+}
+
+const head: InboxHead = {
+  items: [{
+    kind: 'question', entityId: '7', occurrence: '40', bucket: 'needs_you', title: 'Which colour?', subtitle: 'Lead', occurredAt: 40,
+    readAt: null, snoozedUntil: null, sessionId: '00000000-0000-4000-8000-000000000001' as never,
+  }],
+  counts: { needs: 1, ready: 0, unread: 0 },
+};
+
+test('a reported head is stored with where each item leads, and replaced whole by the next', async () => {
+  const { store, start } = host();
+  const engine = await start();
+
+  engine.say({ type: 'sync.inbox', head });
+  const item = Object.fromEntries(Object.entries(head.items[0]!).filter(([field]) => field !== 'snoozedUntil'));
+  expect(globalInbox(store.inboxHead, 5_000).projects).toEqual([{ projectId: 'p-a', syncedAt: 5_000, stale: false, counts: head.counts, items: [item] }]);
+
+  engine.say({ type: 'sync.inbox', head: { items: [], counts: { needs: 0, ready: 0, unread: 0 } } });
+  expect(globalInbox(store.inboxHead, 5_000).projects[0]?.items).toEqual([]);
+});
+
+test('a crash marks the head stale without restarting an engine that only waits on the owner, until the next report', async () => {
+  const { store, supervisor, spawned, start } = host();
+  const stale = () => store.inboxHead.listAll(Date.now())[0]?.stale;
+  const engine = await start();
+  engine.say({ type: 'sync.summary', summary: { title: '', active: 0, queued: 0, needs: 1, releaseReady: 0, updatedAt: 5_000 } });
+  engine.say({ type: 'sync.inbox', head });
+
+  engine.exit();
+  expect(stale()).toBe(true);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(spawned).toHaveLength(1);
+
+  const next = await start();
+  next.say({ type: 'sync.inbox', head });
+  expect(stale()).toBe(false);
+
+  // a stop the server asked for is not a crash
+  const stopped = supervisor.stop('p-a');
+  next.exit();
+  await stopped;
+  expect(stale()).toBe(false);
+});

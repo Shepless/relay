@@ -61,6 +61,7 @@ import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
 import type { ProjectServices } from './ws/project-served';
 import { PolledViewService } from './ws/server-view';
+import { snoozeTimer } from './control/inbox-head';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 
@@ -576,12 +577,17 @@ const stopUpdateChecks = repeat(15 * 60_000, checkUpdateAvailable);
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
+const snoozes = snoozeTimer(store.inboxHead, () => mux.changed('globalInbox'));
+snoozes.arm();
 conn.onChange((change) => {
   const { table, entityId } = change;
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
+  if (table === 'inbox_head') snoozes.arm();
+  // removing a project takes its Inbox head with it, by cascade
+  if (table === 'projects') mux.changed('globalInbox');
   watchUpdateStatus(change);
   // a binding is one project's; any other MCP write may change what every active engine can attach
   if (table === 'project_mcp_servers') pushMcp(store, supervisor, String(entityId));
@@ -667,6 +673,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   clearInterval(previewSweep);
   stopUpdateChecks();
   stopUsageRefresh();
+  snoozes.close();
   await server.close();
   // one teardown failing never keeps the others, or the database, from being closed
   for (const result of await Promise.allSettled([supervisor.shutdown(), releases instanceof LocalDockerReleases ? releases.shutdown() : undefined, subscriptions.close(), webProcesses.stopAll(), consoles.stopAll(), previews.closeAll()])) {

@@ -1,6 +1,7 @@
 import { engineToServer, type EngineToServer, type ServerToEngine, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { ChildProcess } from 'node:child_process';
+import { storeInboxHead } from '../control/inbox-head';
 import { configSnapshot, pushMcp, pushQuota, pushSecrets, pushTo, pushWorkflows, type ActiveEngines, type Catalog, type SecretsSnapshot } from '../control/engines';
 import type { LeaseArbiter } from '../control/leases';
 
@@ -8,7 +9,7 @@ import type { LeaseArbiter } from '../control/leases';
 export type EngineChild = Pick<ChildProcess, 'send' | 'on' | 'kill' | 'connected'>;
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
-type Handled = LeaseMessage | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' | 'usage.turn' | 'usage.backfill' }>;
+type Handled = LeaseMessage | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' | 'sync.inbox' | 'usage.turn' | 'usage.backfill' }>;
 /** What the bridge does not answer itself: RPC, view and stream answers, models and preview calls, for the server's router. */
 type Routed = Exclude<EngineToServer, Handled>;
 
@@ -109,6 +110,7 @@ export class EngineLink {
     // The drain's end is the process exiting, which the supervisor watches: a failed drain sends no `drained` but still exits.
     'lifecycle.drained': () => undefined,
     'sync.summary': ({ summary }) => writeSummary(this.options.store, this.projectId, summary),
+    'sync.inbox': ({ head }) => storeInboxHead(this.options.store.inboxHead, this.projectId, head, Date.now()),
     // fire-and-forget: a repeat of either is counted once by the ledger's watermark
     'usage.turn': ({ turnId, minActiveTurnId, bucket }) => this.recordTurn({ turnId, minActiveTurnId, bucket }),
     'usage.backfill': ({ upToTurnId, buckets, final }) => {

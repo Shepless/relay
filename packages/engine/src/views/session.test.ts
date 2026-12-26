@@ -175,7 +175,7 @@ test('a drain waits for an RPC still being answered and expires pending leases, 
 
   await expect(drained).rejects.toThrow('Channel closed');
   expect(await lease).toBe('expired');
-  expect(sent.map((message) => message.type)).toEqual(['lifecycle.ready', 'lease.renew', 'rpc.answer']);
+  expect(sent.map((message) => message.type)).toEqual(['lifecycle.ready', 'lease.renew', 'rpc.answer', 'sync.inbox']);
   expect(conn.db.isOpen).toBe(false);
   expect(closed()).toBe(true);
 });
@@ -442,4 +442,35 @@ test('a restarted engine settles a legacy standalone-agent card as retired and c
   expect(cardOf(second.conn, agentCard)).toMatchObject({ state: 'settled', answer: 'Standalone agents were retired' });
   expect(cardOf(second.conn, stale)).toMatchObject({ state: 'settled', answer: 'Already removed' });
   expect(second.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(chat)).toEqual({ state: 'idle' });
+});
+
+test('the Inbox head is reported on wake, within 250 ms under sustained writes, and last on a clean drain, snoozed rows included', async () => {
+  vi.useFakeTimers();
+  const { session, conn, sent } = engine();
+  const heads = () => sent.flatMap((message) => (message.type === 'sync.inbox' ? [message.head] : []));
+  await session.receive({ type: 'lifecycle.wake', projectId: 'p1' });
+  expect(heads()).toEqual([{ items: [], counts: { needs: 0, ready: 0, unread: 0 } }]);
+
+  const roadmap = new RoadmapStore(conn, () => 1);
+  roadmap.addMilestone({ id: 'm1', title: 'Engine', position: 1 });
+  const hold = (id: string, position: number): void => {
+    roadmap.addSlice({ id, milestoneId: 'm1', title: id, position });
+    conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'why', hold_since = ${position} WHERE id = '${id}'`);
+    conn.transaction(() => conn.changed('slices', id));
+  };
+  conn.db.exec(`INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('slice', 'later', 'waiting_owner:1', 1000)`);
+  hold('later', 1);
+  // a write every 100 ms never leaves 250 ms of quiet
+  for (let position = 2; position <= 4; position += 1) {
+    await vi.advanceTimersByTimeAsync(100);
+    hold(`s${position}`, position);
+  }
+  expect(heads()).toHaveLength(2);
+
+  vi.useRealTimers();
+  await session.drain();
+  expect(sent.slice(-3).map((message) => message.type)).toEqual(['sync.inbox', 'sync.summary', 'lifecycle.drained']);
+  const last = heads().at(-1);
+  expect(last?.counts).toEqual({ needs: 3, ready: 0, unread: 0 });
+  expect(last?.items.map((item) => [item.entityId, item.snoozedUntil])).toEqual([['s4', null], ['s3', null], ['s2', null], ['later', 1000]]);
 });

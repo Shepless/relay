@@ -179,7 +179,9 @@ export class EngineSupervisor implements ActiveEngines {
         const unexpected = !this.stopping && !this.barriers.has(projectId) && !run.intentionalStop && this.state(projectId) !== 'draining';
         this.stopped(projectId, run);
         reject(new Error(`The engine of ${project.name} exited before it was ready`));
-        if (unexpected) this.scheduleRestart(projectId);
+        if (!unexpected) return;
+        this.markInboxStale(projectId);
+        this.scheduleRestart(projectId);
       });
       child.on('error', (error) => {
         console.error(`relay-server: the engine of ${project.name} failed:`, error);
@@ -233,6 +235,15 @@ export class EngineSupervisor implements ActiveEngines {
     run.link.close();
     this.lifecycle.move(projectId, 'cold');
     run.markExited();
+  }
+
+  /** An engine that died may not have reported its last changes. */
+  private markInboxStale(projectId: string): void {
+    try {
+      this.options.store.inboxHead.markStale(projectId);
+    } catch (error) {
+      console.error(`relay-server: could not mark the Inbox of ${projectId} as out of date:`, error);
+    }
   }
 
   private hasActiveWork(projectId: string): boolean {

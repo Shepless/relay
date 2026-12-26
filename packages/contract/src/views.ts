@@ -1,5 +1,5 @@
 import { RPC_CATALOG } from './rpc/catalog';
-import { inboxCursor, projectInbox } from './rpc/inbox';
+import { globalInbox, inboxCursor, projectInbox } from './rpc/inbox';
 import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
 import { prState } from './rpc/roadmap';
@@ -56,6 +56,7 @@ const server = systemView('server', RPC_CATALOG['global.server.status'].output);
 /** What seldom changes about the host (its version, an update to install, its local registry, where previews live): re-read every few minutes. */
 const host = systemView('host', object({ version: name, updateAvailable: nullable(name), localRegistry: optional(name), projectsDir: optional(name), previewDomain: optional(name), relayHost: optional(name), ...hostFacts }));
 const integrations = systemView('integrations', integrationsListing);
+const hostInbox = systemView('globalInbox', globalInbox);
 /** One step of a slice's workflow, with how it stands. */
 const scopeStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting', 'skipped']) });
 const stateCounts = object({
@@ -179,7 +180,7 @@ const viewRef = discriminated(
   'name',
   source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, inbox.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
   projectWorkflows.ref, triggers.ref,
-  all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref,
+  all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref, hostInbox.ref,
 );
 
 /** A view's name with its current value. */
@@ -187,7 +188,7 @@ const viewValue = discriminated(
   'name',
   source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, inbox.value, baseline.value, releases.value,
   quickTasks.value, preview.value, projectWorkflows.value, triggers.value,
-  all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value,
+  all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value, hostInbox.value,
 );
 
 /** Names one subscription on one socket; the client picks it and every later message about it carries it. */

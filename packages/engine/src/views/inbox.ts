@@ -5,7 +5,7 @@
 // way no index can tell) are passed over a page at a time, up to a bound; a source that stops there or fills its share
 // says where, so the next read carries on from that place. Nothing here writes: state kept for an earlier occurrence of
 // an item is simply ignored.
-import { cleanPlainText, isId, sliceStatusOf, type InboxCursor, type InboxItem, type LifecycleState, type ProjectInbox, type SliceHold } from '@relay-v3/contract';
+import { cleanPlainText, INBOX_HEAD_CAP, isId, sliceStatusOf, type InboxCursor, type InboxHead, type InboxItem, type LifecycleState, type ProjectInbox, type SliceHold } from '@relay-v3/contract';
 import { QUESTION_CARDS, type SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
 import { RELEASE_NOT_YET, readySlice } from '../release/store';
@@ -218,9 +218,13 @@ interface PageRow {
   readonly archivedAt: number | null;
 }
 
+type SnoozedItem = InboxItem & { readonly snoozedUntil: number };
+
 /** What one source lists, and where its next page starts when it was not read to its end. */
 interface Part {
   readonly items: readonly InboxItem[];
+  /** The rows passed over as still snoozed, for the host's head. */
+  readonly snoozed: readonly SnoozedItem[];
   readonly more: InboxCursor | null;
   /** The rows it could have listed, hidden by the owner or not: for the questions, the cards that can stand for another item. */
   readonly eligible: readonly (string | number)[];
@@ -240,6 +244,10 @@ function shown(row: PageRow, item: Candidate, now: number): InboxItem | null {
   return row.archivedAt !== null || (row.snoozedUntil ?? 0) > now ? null : { ...item, readAt: row.readAt };
 }
 
+/** A hidden row that is not done is snoozed: the host's head carries it, to bring it back while the engine sleeps. */
+const snoozedOf = (row: PageRow, item: Candidate): SnoozedItem[] =>
+  (row.archivedAt === null && row.snoozedUntil !== null ? [{ ...item, readAt: row.readAt, snoozedUntil: row.snoozedUntil }] : []);
+
 /** Before every row: a first page starts here. */
 const NEWEST = { at: Number.MAX_SAFE_INTEGER, id: '' };
 
@@ -250,6 +258,7 @@ function sourceOf<Row extends object>(
   const { limit = LISTED, ...listens } = options;
   const read = (conn: Conn, now: number, after: Pick<InboxCursor, 'at' | 'id'> = NEWEST): Part => {
     const items: InboxItem[] = [];
+    const snoozed: SnoozedItem[] = [];
     const eligible: (string | number)[] = [];
     let last = after;
     for (let page = 0; page < PAGES; page += 1) {
@@ -260,17 +269,19 @@ function sourceOf<Row extends object>(
           last = cursor;
           continue;
         }
-        const item = shown(row, itemOf(row), now);
-        if (item && items.length === limit) return { items, eligible, more: { source: name, ...last } };
+        const candidate = itemOf(row);
+        const item = shown(row, candidate, now);
+        if (item && items.length === limit) return { items, snoozed, eligible, more: { source: name, ...last } };
         if (item) items.push(item);
+        else if (snoozed.length < limit) snoozed.push(...snoozedOf(row, candidate));
         eligible.push(row.cursorId);
         // Older slices are never separate hints, even when the newest hint is hidden.
-        if (name === 'train') return { items, eligible, more: null };
+        if (name === 'train') return { items, snoozed, eligible, more: null };
         last = cursor;
       }
-      if (rows.length < PAGE) return { items, eligible, more: null };
+      if (rows.length < PAGE) return { items, snoozed, eligible, more: null };
     }
-    return { items, eligible, more: { source: name, ...last } };
+    return { items, snoozed, eligible, more: { source: name, ...last } };
   };
   return { ...listens, read };
 }
@@ -307,15 +318,24 @@ function combined(parts: readonly Part[]): ProjectInbox {
   };
 }
 
+/** What the host keeps of the Inbox: the most important items, snoozed ones included, under the engine's own counts. */
+function headOf(parts: readonly Part[]): InboxHead {
+  const items = [
+    ...parts.flatMap((part) => part.items).map((item) => ({ ...item, snoozedUntil: null })),
+    ...parts.flatMap((part) => part.snoozed),
+  ];
+  return { items: items.sort(order).slice(0, INBOX_HEAD_CAP), counts: combined(parts).counts };
+}
+
 /** Whether `changes` can alter what `source` lists; `cardsMoved`: whether the open cards that may stand for its items changed. */
 const altered = ({ tables, folds }: Source, changes: Changes, cardsMoved: boolean): boolean =>
   changes.has('inbox_state') || (folds === true && cardsMoved) || tables.some((table) => changes.has(table));
 
 /**
- * The `inbox` view: the newest of every source, or the one page `after` names. It keeps what each source last listed, so
- * a commit reads again only the sources it can alter, and publishes only when what they list differs.
+ * The newest of every source, or the one page `after` names, as `draw` puts it together. It keeps what each source last
+ * listed, so a commit reads again only the sources it can alter, and answers a new value only when that value differs.
  */
-export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> {
+function projection<V>(conn: Conn, now: () => number, draw: (parts: readonly Part[]) => V, after?: InboxCursor): ViewSource<V> {
   const names = after ? [after.source] : NAMES;
   const parts = new Map<SourceName, Part>();
   /** Reads `name` again; answers whether what it lists changed, and whether what it could list did. */
@@ -324,10 +344,10 @@ export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor):
     const next = SOURCES[name].read(conn, now(), after);
     parts.set(name, next);
     return {
-      listed: !isDeepStrictEqual([next.items, next.more], [before?.items, before?.more]), eligible: !isDeepStrictEqual(next.eligible, before?.eligible),
+      listed: !isDeepStrictEqual([next.items, next.snoozed, next.more], [before?.items, before?.snoozed, before?.more]), eligible: !isDeepStrictEqual(next.eligible, before?.eligible),
     };
   };
-  const value = (): ProjectInbox => combined([...parts.values()]);
+  const value = (): V => draw([...parts.values()]);
   return {
     tables: new Set(['inbox_state', ...names.flatMap((name) => [...SOURCES[name].tables, ...(SOURCES[name].folds ? [QUESTION_CARDS, 'sessions'] : [])])]),
     load() {
@@ -344,7 +364,15 @@ export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor):
         changed ||= moved.listed;
         if (name === 'question') cardsMoved ||= moved.eligible || parts.get(name)?.more !== null;
       }
-      return changed ? value() : current;
+      if (!changed) return current;
+      const next = value();
+      return isDeepStrictEqual(next, current) ? current : next;
     },
   };
 }
+
+/** The `inbox` view. */
+export const inboxSource = (conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> => projection(conn, now, combined, after);
+
+/** The head the engine reports to the host, kept up to date the same way as the view. */
+export const inboxHeadSource = (conn: Conn, now: () => number): ViewSource<InboxHead> => projection(conn, now, headOf);

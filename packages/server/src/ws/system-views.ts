@@ -1,6 +1,7 @@
 import { INTEGRATION_CATALOG, type IntegrationConnection,
   type McpServer, type Subscription, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
+import { globalInbox } from '../control/inbox-head';
 import { projectIconUrl } from '../control/project-icon';
 import type { EngineState } from '../supervisor/lifecycle';
 
@@ -8,7 +9,7 @@ type ViewRef = ViewSub['view'];
 type ViewValue = ViewPatch['view'];
 
 /** The host-wide views the server serves itself from `global.db`, without waking an engine. */
-const SERVED = ['projects', 'workflows', 'subscriptions', 'integrations'] as const;
+const SERVED = ['projects', 'workflows', 'subscriptions', 'integrations', 'globalInbox'] as const;
 export type SystemViewName = (typeof SERVED)[number];
 
 /** Which served view a committed write to a `global.db` table changes. */
@@ -21,6 +22,8 @@ const VIEW_OF_TABLE: Readonly<Record<string, SystemViewName>> = {
   mcp_server_secrets: 'integrations',
   mcp_oauth: 'integrations',
   project_mcp_servers: 'integrations',
+  inbox_head: 'globalInbox',
+  inbox_head_meta: 'globalInbox',
 };
 
 export const viewOfTable = (table: string): SystemViewName | undefined => VIEW_OF_TABLE[table];
@@ -41,6 +44,7 @@ export function systemViews(
   engineState: (projectId: string) => EngineState,
   listSubscriptions: () => Subscription[] = () => store.subscriptions.list(),
   listMcpServers: () => McpServer[] = () => store.mcpServers.list(),
+  now: () => number = Date.now,
 ): (name: SystemViewName) => ViewValue {
   return (name) => {
     switch (name) {
@@ -55,6 +59,8 @@ export function systemViews(
         return { name, value: { subscriptions: listSubscriptions() } };
       case 'integrations':
         return { name, value: integrationsListing(store.integrations.list(), listMcpServers()) };
+      case 'globalInbox':
+        return { name, value: globalInbox(store.inboxHead, now()) };
     }
   };
 }
