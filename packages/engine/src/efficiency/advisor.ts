@@ -179,7 +179,7 @@ const checkOversubscribed = (checks: readonly CheckStat[]): Suggestion[] => wors
     && check.avgCpuBudget > 0 && check.cpuParallelism > check.avgCpuBudget * OVERSUBSCRIBED_BY,
   oversubscription,
   (check) => aboutCheck('check_oversubscribed', check,
-    `Runs ${(check.cpuParallelism ?? 0).toFixed(1)} CPUs in parallel on a budget of ${(check.avgCpuBudget ?? 0).toFixed(1)}: cap its workers to RELAY_CPU_BUDGET (e.g. VITEST_MAX_WORKERS, PYTEST_XDIST_WORKERS) instead of a hard-coded count`));
+    `Runs ${(check.cpuParallelism ?? 0).toFixed(1)} CPUs in parallel on a budget of ${(check.avgCpuBudget ?? 0).toFixed(1)}: cap its workers to RELAY_CPU_BUDGET (e.g. VITEST_MAX_WORKERS, or PYTEST_XDIST_AUTO_NUM_WORKERS with pytest -n auto) instead of a hard-coded count`));
 
 const checkContention = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
   (check) => check.measuredRuns >= MIN_MEASURED_RUNS && check.avgLeaseWaitMs !== null && check.avgLeaseWaitMs >= CONTENTION_WAIT_MS
