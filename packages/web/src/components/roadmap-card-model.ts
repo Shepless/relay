@@ -129,16 +129,26 @@ export function cardGroups(changes: Changes, scope: Scope | null, loaded: boolea
   }
   const ids = new Set<MilestoneId | null>([...milestoneChanges.keys(), ...sliceChanges.keys()]);
   const groups = [...ids].map((milestoneId): Group => {
-    const live = milestoneId === null ? undefined : liveMilestones.get(milestoneId);
-    const change = milestoneId === null ? undefined : milestoneChanges.get(milestoneId);
-    const code = live?.code ?? change?.code ?? null;
-    const rows = (sliceChanges.get(milestoneId) ?? []).map((slice) => rowOf(slice, liveSlices.get(slice.sliceId), code, loaded));
-    const title = milestoneId === null ? QUICK_TASKS_TITLE : live?.title ?? change?.title ?? '';
+    const head = groupHead(milestoneId, milestoneChanges, liveMilestones, loaded);
+    const rows = (sliceChanges.get(milestoneId) ?? []).map((slice) => rowOf(slice, liveSlices.get(slice.sliceId), head.code, loaded));
     rows.sort((a, b) => position(a.live) - position(b.live) || a.title.localeCompare(b.title));
-    return { milestoneId, code, title, mark: change === undefined ? null : markOf(change.op, live, loaded), live: live ?? null, rows };
+    return { ...head, rows };
   });
   const quickLast = (group: Group): number => (group.milestoneId === null ? 1 : 0);
   return groups.sort((a, b) => quickLast(a) - quickLast(b) || position(a.live) - position(b.live) || byCode(a.code, b.code));
+}
+
+/** What a group says of itself, beside its rows: the quick tasks have no milestone to read, so only a title. */
+function groupHead(
+  milestoneId: MilestoneId | null, changes: ReadonlyMap<MilestoneId, MilestoneChange>, milestones: ReadonlyMap<MilestoneId, ScopeMilestone>, loaded: boolean,
+): Omit<Group, 'rows'> {
+  if (milestoneId === null) return { milestoneId, code: null, title: QUICK_TASKS_TITLE, mark: null, live: null };
+  const live = milestones.get(milestoneId);
+  const change = changes.get(milestoneId);
+  return {
+    milestoneId, code: live?.code ?? change?.code ?? null, title: live?.title ?? change?.title ?? '',
+    mark: change === undefined ? null : markOf(change.op, live, loaded), live: live ?? null,
+  };
 }
 
 function rowOf(change: SliceChange, live: ScopeSlice | undefined, milestoneCode: string | null, loaded: boolean): Row {
