@@ -14,12 +14,13 @@ const TABLES = [
   ...['sessions', 'turns', 'items', 'item_blobs', 'agent_mail'],
   ...['worktrees', 'check_runs', 'file_changes', 'releases'],
   ...['knowledge_deliveries', 'investigations', 'decisions', 'proposals', 'baselines', 'standing_consents', 'active_processes', 'project_settings', 'workflow_triggers', 'record_attachments', 'project_integrations', 'project_checks', 'chat_reminders', 'architecture_snapshots', 'architecture_suppressions', 'architecture_audit_slots'],
+  ...['lead_background', 'lead_watch', 'record_index_state', 'saved_record', 'lead_handover'],
 ];
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 34 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 39 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -68,6 +69,7 @@ test('project.db migrates once, idempotently, into 34 strict tables and one FTS5
     { version: 36, name: 'project_onboarding_and_legacy_relay' },
     { version: 37, name: 'architecture_checkpoint_hash' },
     { version: 38, name: 'architecture_audit_slots' },
+    { version: 39, name: 'lead_handover' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -874,11 +876,12 @@ test('hot lookups use their index with no table scan, every foreign key is index
     .all() as { tbl: string; col: string }[];
   expect(columns.filter(({ col }) => col === 'project')).toEqual([]);
 
-  // Every foreign key leads an index (or the primary key), so a parent's delete never scans the child.
+  // Every foreign key leads an index (or the primary key), so a parent's delete never scans the child. A composite
+  // key is checked on its first column.
   const unindexed = db
     .prepare(
       `SELECT t.name AS tbl, fk."from" AS col FROM pragma_table_list AS t, pragma_foreign_key_list(t.name) AS fk
-       WHERE t.schema = 'main' AND NOT EXISTS (
+       WHERE t.schema = 'main' AND fk.seq = 0 AND NOT EXISTS (
          SELECT 1 FROM pragma_index_list(t.name) AS il, pragma_index_info(il.name) AS ii
          WHERE il.partial = 0 AND ii.seqno = 0 AND ii.name = fk."from")
        AND NOT EXISTS (SELECT 1 FROM pragma_table_info(t.name) AS c WHERE c.name = fk."from" AND c.pk = 1)`,
