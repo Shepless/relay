@@ -8,7 +8,7 @@ import { FlatList, FlatListRow } from '../components/relay/Panel';
 import { PageHeader } from '../components/relay/Shell';
 import { StatusDot } from '../components/relay/Status';
 import { QuickTaskComposer } from '../components/QuickTaskComposer';
-import { QuickTaskEntry, QuickTaskSection } from '../components/QuickTaskSection';
+import { QuickTaskEntry, QuickTaskSection, useQuickTasks } from '../components/QuickTaskSection';
 import { MasterDetail, Rail } from '../components/relay/Templates';
 import { SliceDetailPage } from '../components/SliceSlideOver';
 import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
@@ -102,21 +102,35 @@ function phoneSliceBack(projectId: string, plan: Plan | null, sliceMilestone: Pl
   };
 }
 
+/** Whether the opened slice is a quick task. A notification's link names only the slice, so the quick task list says. */
+function useQuickOpened(projectId: string, opened: SliceId | null, planned: boolean, quickPicked: boolean): boolean {
+  const { tasks } = useQuickTasks(projectId);
+  if (opened === null || planned) return false;
+  return quickPicked || (tasks ?? []).some((task) => task.sliceId === opened);
+}
+
+/** Where a phone's opened slice goes back to: the quick task list, or its milestone. */
+function phoneBack(quickOpened: boolean, projectId: string, plan: Plan | null, sliceMilestone: Plan['milestones'][number] | undefined, linked: MilestoneId | null) {
+  if (quickOpened) return { backLabel: 'Quick tasks', backTo: projectHref(projectId, 'work', { view: 'quick' }) };
+  return phoneSliceBack(projectId, plan, sliceMilestone, linked);
+}
+
 function ProjectWork({ projectId }: { readonly projectId: string }) {
   const { highlight, linked, linkedSlice, clearHighlight, clearSlice, openSlice, quickPicked, pickQuick, leaveQuick } = useWorkLocation(projectId);
   const phone = useMediaQuery(BELOW_MD);
   const data = useWorkData(projectId);
   const sliceEntry = linkedSlice === null ? undefined : data.index.entries.get(linkedSlice);
+  const quickOpened = useQuickOpened(projectId, linkedSlice, sliceEntry !== undefined, quickPicked);
+  // closing goes to the list the back control names; a task promoted while open has left the quick list
+  const closeSlice = quickOpened ? pickQuick : quickPicked ? leaveQuick : clearSlice;
   const open = (sliceId: SliceId | null) => {
-    if (sliceId === null) clearSlice();
+    if (sliceId === null) closeSlice();
     // a quick task is in no milestone, so its link names none
     else openSlice(sliceId, data.index.entries.get(sliceId)?.milestone.milestoneId ?? (quickPicked ? null : linked));
   };
   // on a phone, `?slice=` takes precedence over milestone list/detail as the top pushed DrillPage
   if (phone && linkedSlice !== null) {
-    const back = quickPicked && sliceEntry === undefined
-      ? { backLabel: 'Quick tasks', backTo: projectHref(projectId, 'work', { view: 'quick' }) }
-      : phoneSliceBack(projectId, data.plan, sliceEntry?.milestone, linked);
+    const back = phoneBack(quickOpened, projectId, data.plan, sliceEntry?.milestone, linked);
     return (
       <>
         <SliceDetailPage projectId={projectId} sliceId={linkedSlice} {...sliceDetailOf(data.index, linkedSlice)} {...back} onClose={() => navigate(back.backTo)} onOpenSlice={open} />
@@ -135,9 +149,9 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
       linkedSlice={linkedSlice}
       initialMilestoneId={sliceEntry?.milestone.milestoneId ?? linked}
       onOpen={open}
-      onCloseSlice={clearSlice}
+      onCloseSlice={closeSlice}
       onClearHighlight={clearHighlight}
-      quick={{ picked: quickPicked, onPick: pickQuick, onLeave: leaveQuick }}
+      quick={{ picked: linkedSlice === null ? quickPicked : quickOpened, onPick: pickQuick, onLeave: leaveQuick }}
     />
   );
 }
@@ -186,7 +200,12 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
       lead={<QuickTaskEntry projectId={projectId} onClick={quick.onPick} />}
     />
   );
-  const composer = <QuickTaskComposer projectId={projectId} onStarted={quick.onPick} />;
+  // quick tasks sit beside the live milestones, so a start from the archived ones returns there to show it
+  const showStarted = () => {
+    setFilter((now) => ({ ...now, scope: 'active' }));
+    quick.onPick();
+  };
+  const composer = <QuickTaskComposer projectId={projectId} onStarted={showStarted} />;
   const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
   const phoneHeader = drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null;
   return (

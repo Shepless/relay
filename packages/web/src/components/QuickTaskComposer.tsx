@@ -54,14 +54,15 @@ export function QuickTaskComposer({ projectId, onStarted }: { readonly projectId
   const noCheck = useNoCheck(projectId);
   const [naming, setNaming] = useState(false);
   const warning = noCheck ? NO_CHECK_WARNING : notice;
+  // read-only while sending: a started task clears the line, which would take words typed for the next one with it
   return (
     <form aria-label="New quick task" onSubmit={(event) => void start(event)} className="flex shrink-0 flex-col gap-2 px-4 py-2 md:px-6">
       <div className="flex min-w-0 items-center gap-2">
-        <Input className="min-w-0 flex-1" aria-label="What should change?" placeholder="Quick task: what should change?" value={intent} onChange={(event) => setIntent(event.target.value)} enterKeyHint="go" />
+        <Input className="min-w-0 flex-1" aria-label="What should change?" placeholder="Quick task: what should change?" value={intent} readOnly={busy} onChange={(event) => setIntent(event.target.value)} enterKeyHint="go" />
         <IconButton icon="folder" label="Add a folder or file" aria-expanded={naming} onClick={() => setNaming((shown) => !shown)} />
         <Button type="submit" variant="primary" loading={busy} disabled={intent.trim() === ''}>Build</Button>
       </div>
-      {naming && <Input code aria-label="Files or folders" placeholder="Relative paths, separated by commas" value={hints} onChange={(event) => setHints(event.target.value)} />}
+      {naming && <Input code aria-label="Files or folders" placeholder="Relative paths, separated by commas" value={hints} readOnly={busy} onChange={(event) => setHints(event.target.value)} />}
       {warning !== null && <p role="status" className="text-xs text-warning">{warning}</p>}
       {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </form>

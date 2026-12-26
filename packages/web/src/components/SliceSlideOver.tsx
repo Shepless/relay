@@ -32,6 +32,8 @@ import { ExitPresence } from '../ui/presence';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
+/** The pull request a planned slice or a quick task carries. */
+type PullRequest = Pick<PlanSlice, 'prNumber' | 'prUrl' | 'prState'>;
 type HoldDetail = NonNullable<Detail['holdDetail']>;
 /** Every hold with a reason card: all but the gate, which has its own. */
 type CardCode = Exclude<Extract<SliceStatus, { readonly code: string }>['code'], 'waiting_owner'>;
@@ -181,9 +183,10 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
   const changes = useSliceDiff(projectId, sliceId, movedKey(shown));
-  const { pr, code, place } = usePlanSlice(projectId, sliceId, suppliedPlace);
+  const { pr: planned, code, place } = usePlanSlice(projectId, sliceId, suppliedPlace);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
-  const quick = useQuickPromotion(projectId, sliceId, actions.fail);
+  const quick = useQuickPromotion(projectId, sliceId, planned, actions.fail);
+  const { pr } = quick;
   const label = place ?? quick.label;
   const failed = entry.status === 'error' && detail === null ? entry.message : firstError(item.error, actions.error, runs.error);
   // a slice that moved on (put back, built) no longer offers the note it was asked for
@@ -191,7 +194,9 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
     <NoteForm confirm="Put back" prompt="Why put it back" busy={actions.busy} onCancel={() => setPutting(false)}
       onSend={(reason) => { setPutting(false); void actions.putBack(reason); }} />
   ) : null;
-  const controls = shown === null ? null : <>{quick.button('md')}<SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} /></>;
+  const controls = shown === null ? null : (
+    <FooterControls phone={phone} promote={quick.button('md')}><SliceActions status={shown.status} actions={actions} touch={phone} onPutBack={() => setPutting(true)} /></FooterControls>
+  );
   const headerControls = shown === null ? null : <>{quick.button('sm')}<SliceActions status={shown.status} actions={actions} touch={false} inHeader onPutBack={() => setPutting(true)} /></>;
   const title = sliceTitle(item.value);
   const notice = holdOf({ tab, shown, projectId, actions, phone, changes });
@@ -209,10 +214,22 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   return { phone, place: label, title, ...header, note, controls, headerControls, navigation, body, transcriptOverlay };
 }
 
-/** What a standalone quick task adds to its detail: what it is called in place of a roadmap place, and its promotion. */
-function useQuickPromotion(projectId: string, sliceId: SliceId, onError: (message: string | null) => void) {
+/** The footer's buttons; a phone gives `promote` a row of its own, since beside three actions it is wider than 390px. */
+function FooterControls({ phone, promote, children }: { readonly phone: boolean; readonly promote: ReactNode; readonly children: ReactNode }) {
+  if (!phone || !promote) return <>{promote}{children}</>;
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-2">
+      {promote}
+      <div className="flex min-w-0 gap-2 [&>button]:flex-1">{children}</div>
+    </div>
+  );
+}
+
+/** What a standalone quick task adds to its detail: its pull request, what it is called in place of a roadmap place, and its promotion. */
+function useQuickPromotion(projectId: string, sliceId: SliceId, planned: PlanSlice | undefined, onError: (message: string | null) => void) {
   const task = useQuickTasks(projectId).tasks?.find((each) => each.sliceId === sliceId);
   return {
+    pr: planned ?? task,
     label: task === undefined ? undefined : 'Quick task',
     button: (size: 'sm' | 'md') => task && <PromoteQuickTask projectId={projectId} task={task} size={size} onError={onError} />,
   };
@@ -313,7 +330,7 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch,
   );
 }
 
-function sliceHeader(place: string | undefined, shown: Shown | null, pr: PlanSlice | undefined) {
+function sliceHeader(place: string | undefined, shown: Shown | null, pr: PullRequest | undefined) {
   return {
     breadcrumb: place && crumbsOf(place).filter(Boolean).join(' › '),
     badges: shown && <SliceMetadata {...shown} pr={pr} />,
@@ -321,7 +338,7 @@ function sliceHeader(place: string | undefined, shown: Shown | null, pr: PlanSli
 }
 
 /** Its work type, its one status, then its pull request when it has one. */
-function SliceMetadata({ detail, status, pr }: Shown & { readonly pr: PlanSlice | undefined }) {
+function SliceMetadata({ detail, status, pr }: Shown & { readonly pr: PullRequest | undefined }) {
   const url = httpUrl(pr?.prUrl ?? null);
   return (
     <>

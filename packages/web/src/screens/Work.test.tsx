@@ -559,6 +559,7 @@ test('quick-composer-start: the line builds a standalone task, and a retry sends
   const [first, second] = screen.calls('pipeline.build') as { target: string; intent: string; requestKey: string }[];
   expect(first).toMatchObject({ target: 'quick', intent: 'Fix a typo' });
   expect(second).toEqual(first);
+  expect(launcher().readOnly).toBe(true);
   await screen.answer('pipeline.build', { queued: [QUICK] });
   expect(launcher().value).toBe('');
   expect(window.location.hash).toContain('view=quick');
@@ -588,4 +589,36 @@ test('quick-list-and-detail: a phone opens the list as its own page, then the ta
   await go(window.location.hash);
   expect(window.location.hash).toContain(`slice=${QUICK}`);
   expect(byLabel('Back to Quick tasks')).not.toBeNull();
+});
+
+test.each([['desktop', false], ['phone', true]])('quick-list-and-detail: on %s a notification link to a quick task goes back to the quick task list', async (_where, phone) => {
+  if (phone) vi.stubGlobal('matchMedia', PHONE);
+  const screen = await render(`#/p/p1/work?slice=${QUICK}`);
+  await screen.show('quickTasks', { tasks: [{ ...quickTask, prNumber: 12, prUrl: 'https://github.com/o/r/pull/12', prState: 'open' }] });
+  await screen.show('slice', { ...DETAIL, sliceId: QUICK, state: 'active' });
+  expect(document.body.textContent).toContain('#12');
+  await click(byLabel('Back to Quick tasks'));
+  await go(window.location.hash);
+  expect(window.location.hash).toBe('#/p/p1/work?view=quick');
+  expect(card(QUICK)).not.toBeNull();
+});
+
+test('a linked slice in neither the plan nor the quick tasks, such as an archived milestone\'s, is not shown as a quick task', async () => {
+  const screen = await render(`#/p/p1/work?slice=${sid(60)}`);
+  await screen.show('quickTasks', { tasks: [quickTask] });
+  expect(railItem('Quick tasks').getAttribute('aria-selected')).toBe('false');
+  expect(byLabel('Back to Quick tasks')).toBeNull();
+  expect(detailHeader()).not.toBeNull();
+});
+
+test('quick-composer-start: a task started from the Archived scope shows in the quick task list', async () => {
+  const screen = await render();
+  await screen.show('quickTasks', { tasks: [quickTask] });
+  await click(seg('Archived'));
+  type(launcher(), 'Fix a typo');
+  await click(button('Build'));
+  await screen.answer('pipeline.build', { queued: [QUICK] });
+  await go(window.location.hash);
+  expect(railItem('Quick tasks').getAttribute('aria-selected')).toBe('true');
+  expect(card(QUICK)).not.toBeNull();
 });

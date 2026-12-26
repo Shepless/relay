@@ -70,7 +70,7 @@ interface WorkRoadmapProps {
   readonly onDrill: (milestoneId: MilestoneId) => void;
   /** Phone: where the milestone page's Back goes. */
   readonly backTo: string;
-  /** Quick tasks beside the milestones: whether their list is picked, and the moves to it and back off it. */
+  /** Quick tasks beside the milestones: whether their list, or one opened from it, is what shows, and the moves to it and back off it. */
   readonly quick?: { readonly picked: boolean; readonly onPick: () => void; readonly onLeave: () => void };
   /** Phone: what sits above the milestone list. */
   readonly lead?: ReactNode;
@@ -153,13 +153,9 @@ function ArchivedDetail({ layout, projectId, milestone, empty, archived, changes
 
 type Quick = WorkRoadmapProps['quick'];
 
-/** An opened slice says which list it is from; else the owner's pick does. */
-const showsQuick = (quick: Quick, opened: SliceId | null, index: PlanIndex): boolean =>
-  quick !== undefined && (opened === null ? quick.picked : !index.entries.has(opened));
-
 /** One move off the quick list drops it and an opened slice together. */
-function leaveForMilestone(showing: boolean, quick: Quick, opened: SliceId | null, closeSlice: () => void): void {
-  if (quick !== undefined && (showing || quick.picked)) quick.onLeave();
+function leaveForMilestone(quick: Quick, opened: SliceId | null, closeSlice: () => void): void {
+  if (quick?.picked) quick.onLeave();
   else if (opened !== null) closeSlice();
 }
 
@@ -233,10 +229,10 @@ function DesktopRoadmap(props: DesktopProps) {
   const [mode, setMode] = useState<Mode>('list');
   // quick tasks sit beside the live milestones only
   const offered = filter.scope === 'active' ? quick : undefined;
-  const showQuick = showsQuick(offered, opened, index);
+  const showQuick = offered?.picked ?? false;
   const choose = (milestoneId: MilestoneId) => {
     onChoose(milestoneId);
-    leaveForMilestone(showQuick, offered, opened, onCloseSlice);
+    leaveForMilestone(offered, opened, onCloseSlice);
   };
   const rail = (
     <MilestoneRail projectId={projectId} milestones={plan.milestones} selected={showQuick ? undefined : milestone?.milestoneId} highlighted={highlightMilestoneIds} onChoose={choose}
