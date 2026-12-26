@@ -24,7 +24,7 @@ const QUEUED_SHOWN = 50;
 const RECENT_SHOWN = 4;
 
 // WorkBoard numbers all siblings in plan order, including slices outside this view.
-const RANK = `(SELECT count(*) FROM slices AS sibling WHERE sibling.milestone_id = s.milestone_id
+export const RANK = `(SELECT count(*) FROM slices AS sibling WHERE sibling.milestone_id = s.milestone_id
     AND (sibling.position, sibling.id) <= (s.position, s.id))`;
 // Older budget holds recorded the cap only in the runner's lastError.
 const COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS milestoneCode, m.title AS milestoneTitle,

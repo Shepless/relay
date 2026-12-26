@@ -144,7 +144,7 @@ export const latestReview = (conn: Pick<SqlConnection, 'prepare'>): Architecture
 export const latestSnapshotRow = (conn: Pick<SqlConnection, 'prepare'>, windowDays: ArchitectureWindowDays) =>
   conn.prepare(LATEST_SNAPSHOT_BY_WINDOW).get(windowDays) as SnapshotRow | undefined;
 
-const latestAnySnapshotRow = (conn: Pick<SqlConnection, 'prepare'>) =>
+export const latestAnySnapshotRow = (conn: Pick<SqlConnection, 'prepare'>) =>
   conn.prepare(LATEST_SNAPSHOT_ANY).get() as SnapshotRow | undefined;
 
 /** Moves a review written against an older scanner's part IDs onto the parts now at the same paths, clearing IDs with no match. */

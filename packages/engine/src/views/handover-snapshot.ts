@@ -1,0 +1,234 @@
+// Part A of a handover brief: the project's live facts, read from project.db (never asked of a model) when a fresh
+// Lead chat is made. Every list is read one past its limit and an overflow refuses the handover, so work is never left
+// out unsaid; only descriptive text is shortened, and each row keeps the id to read the rest by.
+import {
+  recordTitleOf, sliceStatusOf, type LifecycleState, type SliceHold,
+} from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { isReviewVersionStale } from '../architecture/freshness';
+import { summarizeArchitectureHealth } from '../architecture/health-summary';
+import { isArchitectureEnabled, latestAnySnapshotRow, parseStoredSnapshot, readSuppressions, type StoredSnapshot } from '../architecture/store';
+import { recentRecords } from '../files/record-index';
+import { releaseMembers } from '../release/store';
+import { clip } from './chat-items';
+import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
+import { RANK } from './work-rail';
+
+/** What a handover may carry of each, and the bytes of Part A and of the whole brief. Safety budgets, not limits on work. */
+const LIMITS = { slices: 100, milestones: 50, releases: 32, runs: 32, decisions: 32, observers: 64, reminders: 100, unread: 500 } as const;
+const SNAPSHOT_MAX_BYTES = 20 * 1024;
+const ENVELOPE_MAX_BYTES = 32 * 1024;
+/** Completed work not yet in a release is counted in full and this many of its newest are named. */
+const AWAITING_NAMED = 20;
+const [TITLE_BYTES, NOTE_BYTES] = [120, 200];
+
+/** The facts do not fit a handover; `category` says which of them, and the old chat stays in charge. */
+export class HandoverTooLargeError extends Error {
+  constructor(readonly category: keyof typeof LIMITS | 'snapshot' | 'brief') {
+    super(`Too much to hand over: ${category}`);
+  }
+}
+
+const SLICE_COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS milestoneCode, ${RANK} AS rank, s.title, s.state,
+  ${HOLD_COLUMNS}, s.current_step AS step, s.queued_seq AS queuedSeq, s.updated_at AS updatedAt, pr.run_id AS runId,
+  s.delivery_branch AS branch, s.pr_url AS pr`;
+const SLICE_FROM = `JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
+/** Queued and running work (\`slices_active\`), then anything else held (\`slices_held\`). */
+const LIVE_SLICES = `SELECT ${SLICE_COLUMNS} FROM slices AS s ${SLICE_FROM} WHERE s.state IN ('queued', 'active')
+  UNION ALL SELECT ${SLICE_COLUMNS} FROM slices AS s INDEXED BY slices_held ${SLICE_FROM}
+    WHERE s.hold_code IS NOT NULL AND s.state IN ('planned', 'completed')
+  LIMIT ${LIMITS.slices + 1}`;
+const UNRELEASED = "FROM slices AS s INDEXED BY slices_unreleased_completed WHERE s.state = 'completed' AND s.release_id IS NULL";
+const AWAITING_COUNT = `SELECT count(*) AS total ${UNRELEASED}`;
+const AWAITING = `SELECT s.id AS sliceId, s.title ${UNRELEASED} ORDER BY s.updated_at DESC, s.id LIMIT ${AWAITING_NAMED}`;
+const MILESTONES = 'SELECT id AS milestoneId, code, title FROM milestones WHERE id IN (SELECT value FROM json_each(?)) ORDER BY position, id';
+const LATEST_STEP = 'FROM step_dispatches AS d WHERE d.run_id = u.id ORDER BY d.rowid DESC LIMIT 1';
+const OPEN_RELEASES = `SELECT g.id AS releaseId, g.version, g.title, g.target, g.state, g.milestone_id AS milestoneId, u.id AS runId,
+    (SELECT d.step_name ${LATEST_STEP}) AS step, CASE WHEN g.state = 'held' THEN (SELECT d.last_error ${LATEST_STEP}) END AS blocker,
+    (SELECT json_group_array(json_object('sliceId', x.id, 'title', x.title)) FROM slices AS x WHERE x.id IN (${releaseMembers('g.id')})) AS members
+  FROM releases AS g INDEXED BY releases_open LEFT JOIN runs AS u ON u.release_id = g.id AND u.ended_at IS NULL
+  WHERE g.released_at IS NULL ORDER BY g.updated_at DESC, g.id LIMIT ${LIMITS.releases + 1}`;
+const LAST_SHIPPED = `SELECT id AS releaseId, version, title, released_at AS releasedAt, commit_id AS "commit" FROM releases
+  WHERE released_at IS NOT NULL ORDER BY released_at DESC, id DESC LIMIT 1`;
+/** Open Playbooks and A/B tests; a slice's run and a release's are told with their slice and release. */
+const RUNS = `SELECT r.id AS runId, r.workflow_kind AS kind, r.objective, r.state, r.lead_session_id AS chatId,
+    CASE WHEN r.trigger_id IS NOT NULL THEN 'trigger' WHEN json_valid(r.pipeline_json) THEN json_extract(r.pipeline_json, '$.card.initiatedBy') END AS initiator,
+    CASE WHEN r.workflow_kind = 'delivery' AND json_valid(r.pipeline_json) THEN json_extract(r.pipeline_json, '$.card.state') END AS trial,
+    (SELECT d.step_name FROM step_dispatches AS d WHERE d.run_id = r.id ORDER BY d.rowid DESC LIMIT 1) AS step
+  FROM runs AS r INDEXED BY runs_open
+  WHERE r.ended_at IS NULL AND +r.slice_id IS NULL AND +r.release_id IS NULL AND +r.workflow_kind IN ('delivery', 'thinking')
+  ORDER BY r.created_at, r.id LIMIT ${LIMITS.runs + 1}`;
+/** The chat's ended A/B tests still awaiting a choice, through \`unsettled_trials\`, whose predicate is spelled exactly. */
+const DECISIONS = `SELECT id AS runId, objective FROM runs INDEXED BY unsettled_trials
+  WHERE lead_session_id = ? AND slice_id IS NULL AND release_id IS NULL AND workflow_kind = 'delivery'
+    AND CASE WHEN json_valid(pipeline_json) THEN json_type(pipeline_json, '$.card.decision') = 'null' ELSE 0 END
+    AND ended_at IS NOT NULL LIMIT ${LIMITS.decisions + 1}`;
+/** Every detached landing and Architecture review under way, and whether this chat is waiting on it. */
+const OBSERVED = `SELECT b.kind, b.work_key AS workId, b.started_at AS startedAt, b.detail,
+    EXISTS (SELECT 1 FROM lead_watch AS w WHERE w.kind = b.kind AND w.work_key = b.work_key AND w.session_id = ?) AS reportsHere
+  FROM lead_background AS b ORDER BY b.kind, b.work_key LIMIT ${LIMITS.observers + 1}`;
+const REMINDERS = `SELECT id AS reminderId, note, cron_expr AS repeats, due_at AS dueAt FROM chat_reminders
+  WHERE session_id = ? AND enabled = 1 ORDER BY due_at, id LIMIT ${LIMITS.reminders + 1}`;
+const UNREAD = `SELECT count(*) AS unread FROM (SELECT 1 FROM agent_mail WHERE recipient_session_id = ? AND read_at IS NULL
+  LIMIT ${LIMITS.unread + 1})`;
+const UNREAD_REPLIES = `SELECT EXISTS (SELECT 1 FROM items WHERE session_id = ?1
+  AND ordinal > (SELECT last_read_ordinal FROM sessions WHERE id = ?1)
+  AND kind IN ('assistant_message', 'agent_message_chunk')) AS unread`;
+
+interface SliceRow extends HoldColumns {
+  readonly sliceId: string;
+  readonly milestoneId: string;
+  readonly milestoneCode: string | null;
+  readonly rank: number;
+  readonly title: string;
+  readonly state: LifecycleState;
+  readonly step: string | null;
+  readonly queuedSeq: number | null;
+  readonly updatedAt: number;
+  readonly runId: string | null;
+  readonly branch: string | null;
+  readonly pr: string | null;
+}
+
+type Reader = Pick<SqlConnection, 'prepare'>;
+type Row = Record<string, unknown>;
+
+const rows = (conn: Reader, sql: string, ...args: string[]): Row[] => conn.prepare(sql).all(...args) as Row[];
+
+function within<T>(found: T[], category: keyof typeof LIMITS): T[] {
+  if (found.length > LIMITS[category]) throw new HandoverTooLargeError(category);
+  return found;
+}
+
+const short = (value: unknown, bytes = TITLE_BYTES): string => clip(String(value).replace(/\s+/gu, ' ').trim(), bytes);
+
+/** \`row\` without the fields that say nothing. */
+const said = (row: Row): Row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null && value !== undefined && value !== ''));
+
+/** Held first, then running, then the queue in its order. */
+const groupOf = (row: SliceRow): number => (row.unifiedCode !== null ? 0 : row.state === 'active' ? 1 : 2);
+const inOrder = (a: SliceRow, b: SliceRow): number => groupOf(a) - groupOf(b)
+  || (a.queuedSeq ?? 0) - (b.queuedSeq ?? 0) || a.updatedAt - b.updatedAt || (a.sliceId < b.sliceId ? -1 : 1);
+
+function sliceFact(row: SliceRow, hold: SliceHold | null, queuePosition: number | undefined): Row {
+  const status = sliceStatusOf({ state: row.state, hold, nextRetryAt: row.nextRetryAt }, queuePosition === undefined ? {} : { queuePosition });
+  return said({
+    sliceId: row.sliceId, code: row.milestoneCode && `${row.milestoneCode}-${row.rank}`, title: short(row.title), status: status.label,
+    milestoneId: row.milestoneId, step: row.step, runId: row.runId, holdCode: hold?.code, holdReason: hold && short(hold.reason, NOTE_BYTES),
+    heldSince: hold?.since, retryAt: row.nextRetryAt, queuePosition, branch: row.branch, pullRequest: row.pr,
+  });
+}
+
+function slicesOf(conn: Reader): { readonly liveSlices: Row[]; readonly milestones: Row[] } {
+  const found = within(rows(conn, LIVE_SLICES) as unknown as SliceRow[], 'slices').sort(inOrder);
+  let queued = 0;
+  const liveSlices = found.map((row) => {
+    const hold = holdOf(row);
+    return sliceFact(row, hold, row.state === 'queued' && hold === null ? (queued += 1) : undefined);
+  });
+  const ids = [...new Set(found.map((row) => row.milestoneId))];
+  within(ids, 'milestones');
+  const milestones = rows(conn, MILESTONES, JSON.stringify(ids)).map((row) => said({ ...row, title: short(row['title']) }));
+  return { liveSlices, milestones };
+}
+
+function awaitingOf(conn: Reader): Row {
+  const { total } = conn.prepare(AWAITING_COUNT).get() as { total: number };
+  const newest = rows(conn, AWAITING).map((row) => ({ ...row, title: short(row['title'], 80) }));
+  return { total, newest, ...(total > newest.length ? { more: `${total - newest.length} more: read the roadmap` } : {}) };
+}
+
+function releasesOf(conn: Reader): Row[] {
+  return within(rows(conn, OPEN_RELEASES), 'releases').map(({ members, title, blocker, ...release }) => said({
+    ...release, title: short(title), blocker: blocker === null ? null : short(blocker, NOTE_BYTES),
+    members: (JSON.parse(String(members)) as { sliceId: string; title: string }[]).map(({ sliceId, title: name }) => ({ sliceId, title: short(name, 80) })),
+  }));
+}
+
+function runsOf(conn: Reader): Row[] {
+  return within(rows(conn, RUNS), 'runs').map(({ kind, objective, state, trial, ...run }) => said({
+    ...run, kind: kind === 'thinking' ? 'playbook' : 'A/B test', objective: short(objective, NOTE_BYTES), state: trial ?? state,
+  }));
+}
+
+function observedOf(conn: Reader, sessionId: string): Row[] {
+  return within(rows(conn, OBSERVED, sessionId), 'observers').map(({ detail, reportsHere, kind, ...work }) => {
+    const { depth, windowDays, progressPct, label, milestoneId } = JSON.parse(String(detail)) as Row;
+    return said({
+      ...work, kind: kind === 'review' ? 'Architecture review' : 'milestone landing', reportsHere: reportsHere === 1,
+      depth, windowDays, progressPct, doing: label === undefined ? undefined : short(label, 80), milestoneId,
+    });
+  });
+}
+
+/** What the latest review says of itself; nothing of one never made. */
+const reviewFacts = (review: StoredSnapshot['review']): Row =>
+  (review ? { status: 'reviewed', reviewedAt: review.reviewedAt, depth: review.depth } : { status: 'never reviewed' });
+
+/** Stored facts only: no scan, Git or model. What is not known is said so, never shown as healthy. */
+function architectureOf(conn: Reader): Row {
+  if (!isArchitectureEnabled(conn)) return { status: 'off' };
+  const row = latestAnySnapshotRow(conn);
+  if (!row) return { status: 'never scanned' };
+  const stored = parseStoredSnapshot(row.snapshotJson);
+  if (!stored) return { status: 'unreadable' };
+  const review = stored.review ?? null;
+  const { openHighCount } = summarizeArchitectureHealth(stored, readSuppressions(conn));
+  return said({
+    ...reviewFacts(review), snapshotId: row.id, windowDays: row.windowDays, commit: stored.commitSha, scannedAt: stored.scannedAt,
+    openHighFindings: review || openHighCount > 0 ? openHighCount : null,
+    partial: Boolean(stored.truncated) || review?.deepAudit?.state === 'partial', stale: isReviewVersionStale(review),
+  });
+}
+
+async function recordsOf(conn: SqlConnection, recordsDir: string, kind: 'report' | 'design'): Promise<Row[]> {
+  const found = await recentRecords(conn, recordsDir, kind, 3);
+  return found.map(({ path, mtimeMs }) => ({ title: short(recordTitleOf(path)), path, modifiedAt: mtimeMs }));
+}
+
+/**
+ * The live facts chat \`sessionId\` hands to its successor. Refuses with {@link HandoverTooLargeError} rather than leave
+ * work out; a record index that cannot be read rejects. The database is read in one turn of the event loop.
+ */
+export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, sessionId: string) {
+  const latestReports = await recordsOf(conn, recordsDir, 'report');
+  const latestDesigns = await recordsOf(conn, recordsDir, 'design');
+  const shipped = conn.prepare(LAST_SHIPPED).get() as Row | undefined;
+  const { unread } = conn.prepare(UNREAD).get(sessionId) as { unread: number };
+  if (unread > LIMITS.unread) throw new HandoverTooLargeError('unread');
+  const snapshot = {
+    previousChat: {
+      sessionId,
+      search: `Read or search it with chat_history, previousSessionId ${sessionId}.`,
+      unreadReplies: (conn.prepare(UNREAD_REPLIES).get(sessionId) as { unread: number }).unread === 1,
+      unreadReports: unread,
+    },
+    ...slicesOf(conn),
+    awaitingRelease: awaitingOf(conn),
+    openReleases: releasesOf(conn),
+    lastShipment: shipped ? said({ ...shipped, title: short(shipped['title']) }) : null,
+    activeRuns: runsOf(conn),
+    pendingDecisions: within(rows(conn, DECISIONS, sessionId), 'decisions').map((row) => ({ ...row, objective: short(row['objective'], NOTE_BYTES) })),
+    backgroundWork: observedOf(conn, sessionId),
+    reminders: within(rows(conn, REMINDERS, sessionId), 'reminders').map((row) => said({ ...row, note: short(row['note'], NOTE_BYTES) })),
+    architecture: architectureOf(conn),
+    latestReports,
+    latestDesigns,
+  };
+  if (Buffer.byteLength(JSON.stringify(snapshot), 'utf8') > SNAPSHOT_MAX_BYTES) throw new HandoverTooLargeError('snapshot');
+  return snapshot;
+}
+
+/** The canonical brief: what the successor is shown and prompted with, byte for byte. */
+export function handoverEnvelope(brief: {
+  readonly from: string;
+  readonly to: string;
+  readonly capturedAt: number;
+  readonly sourceOrdinal: number;
+  readonly snapshot: Awaited<ReturnType<typeof handoverSnapshot>>;
+  readonly conversation: Readonly<Record<string, string>>;
+}): string {
+  const text = JSON.stringify({ version: 1, ...brief });
+  if (Buffer.byteLength(text, 'utf8') > ENVELOPE_MAX_BYTES) throw new HandoverTooLargeError('brief');
+  return text;
+}

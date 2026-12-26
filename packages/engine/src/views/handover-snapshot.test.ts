@@ -1,0 +1,121 @@
+import type { SqlConnection } from '@relay-v3/storage';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { testProject } from '../pipeline/fixture';
+import { handoverEnvelope, handoverSnapshot, HandoverTooLargeError } from './handover-snapshot';
+
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+function project() {
+  const conn = testProject();
+  conn.db.exec(`UPDATE milestones SET code = 'M1';
+    INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'idle', 1, 1)`);
+  const recordsDir = mkdtempSync(join(tmpdir(), 'relay-snapshot-'));
+  dirs.push(recordsDir);
+  return { conn, recordsDir, snapshot: () => handoverSnapshot(conn, recordsDir, 'lead') };
+}
+
+function slices(conn: SqlConnection, prefix: string, count: number, state: string): void {
+  const insert = conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, queued_seq, created_at, updated_at)
+    VALUES (?, 'm1', ?, ?, ?, ?, 1, ?)`);
+  for (let n = 1; n <= count; n += 1) insert.run(`${prefix}${n}`, `${prefix} ${n}`, n, state, n, n);
+}
+
+const hold = (conn: SqlConnection, id: string): void => void conn.prepare(
+  "UPDATE slices SET hold_code = 'quota', hold_message = 'No quota', hold_since = 5 WHERE id = ?").run(id);
+
+test('every live, held and queued slice is carried past the rail\'s 50, held first, with releases and the last shipment', async () => {
+  const p = project();
+  slices(p.conn, 'q', 60, 'queued');
+  slices(p.conn, 'a', 1, 'active');
+  slices(p.conn, 'h', 1, 'planned');
+  hold(p.conn, 'h1');
+  p.conn.db.exec(`INSERT INTO releases (id, idempotency_key, title, target, state, version, created_at, updated_at, released_at) VALUES
+    ('open', 'open', 'Next', 'x', 'held', 'v2', 1, 2, NULL), ('old', 'old', 'First', 'x', 'released', 'v0', 1, 1, 10),
+    ('last', 'last', 'Second', 'x', 'released', 'v1', 1, 1, 20)`);
+  slices(p.conn, 'c', 25, 'completed');
+  p.conn.db.exec("UPDATE slices SET release_id = 'open' WHERE id = 'c1'");
+
+  const facts = await p.snapshot();
+
+  expect(facts.liveSlices).toHaveLength(62);
+  expect(facts.liveSlices.slice(0, 3)).toMatchObject([
+    { sliceId: 'h1', status: 'Waiting for quota', holdReason: 'No quota', heldSince: 5 },
+    { sliceId: 'a1', status: 'Running' },
+    { sliceId: 'q1', status: 'Queued', queuePosition: 1 },
+  ]);
+  expect(facts.liveSlices.at(-1)).toMatchObject({ sliceId: 'q60', queuePosition: 60 });
+  expect(facts.milestones).toEqual([{ milestoneId: 'm1', code: 'M1', title: 'Engine' }]);
+  expect(facts.openReleases).toMatchObject([{ releaseId: 'open', state: 'held', version: 'v2', members: [{ sliceId: 'c1' }] }]);
+  expect(facts.lastShipment).toEqual({ releaseId: 'last', version: 'v1', title: 'Second', releasedAt: 20 });
+  expect(facts.awaitingRelease).toMatchObject({ total: 24, more: '4 more: read the roadmap' });
+});
+
+test('runs, the chat\'s undecided tests, background work, reminders, unread mail and the newest 3 records are carried', async () => {
+  const p = project();
+  p.conn.db.exec(`INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at) VALUES
+      ('play', 'lead', 'Research', '{}', 'awaiting_gate', 'thinking', 1, 1, NULL),
+      ('trial', 'lead', 'Compare', '{"card":{"state":"done","decision":null}}', 'completed', 'delivery', 1, 1, 9);
+    INSERT INTO lead_background (kind, work_key, started_at, detail) VALUES ('review', 'w', 3, '{"depth":"deep","progressPct":40}');
+    INSERT INTO lead_watch (kind, work_key, session_id) VALUES ('review', 'w', 'lead');
+    INSERT INTO chat_reminders (id, session_id, note, due_at, created_at, updated_at) VALUES ('rem', 'lead', 'Check CI', 99, 1, 1);
+    INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES ('lead', 'report', 'x', 1)`);
+  mkdirSync(join(p.recordsDir, 'reports'));
+  for (const n of [1, 2, 3, 4]) {
+    writeFileSync(join(p.recordsDir, 'reports', `note-${n}.md`), 'x');
+    utimesSync(join(p.recordsDir, 'reports', `note-${n}.md`), n, n);
+  }
+
+  const facts = await p.snapshot();
+
+  expect(facts.activeRuns).toEqual([{ runId: 'play', chatId: 'lead', kind: 'playbook', objective: 'Research', state: 'awaiting_gate' }]);
+  expect(facts.pendingDecisions).toEqual([{ runId: 'trial', objective: 'Compare' }]);
+  expect(facts.backgroundWork).toEqual([{ workId: 'w', startedAt: 3, kind: 'Architecture review', reportsHere: true, depth: 'deep', progressPct: 40 }]);
+  expect(facts.reminders).toEqual([{ reminderId: 'rem', note: 'Check CI', dueAt: 99 }]);
+  expect(facts.previousChat.unreadReports).toBe(1);
+  expect(facts.latestReports.map((report) => report.title)).toEqual(['Note 4', 'Note 3', 'Note 2']);
+  expect(facts.latestDesigns).toEqual([]);
+});
+
+test('Architecture health counts open High findings less those kept as-is, and says when it is off or unknown', async () => {
+  const p = project();
+  const health = async () => (await p.snapshot()).architecture;
+  expect(await health()).toEqual({ status: 'off' });
+  p.conn.db.exec('UPDATE project_settings SET architecture_enabled = 1');
+  expect(await health()).toEqual({ status: 'never scanned' });
+  const finding = (key: string) => ({ key, severity: 'trouble', path: 'a.ts', why: 'x' });
+  p.conn.prepare("INSERT INTO architecture_snapshots (id, snapshot_json, scanned_at) VALUES ('snap', ?, 5)").run(JSON.stringify(
+    { commitSha: 'abc', scannedAt: 5, truncated: false, files: [], parts: [], findings: [finding('one'), finding('two')] }));
+  p.conn.db.exec("INSERT INTO architecture_suppressions (finding_key, kept_as_is, created_at, updated_at) VALUES ('one', 1, 1, 1)");
+  expect(await health()).toMatchObject({ status: 'never reviewed', commit: 'abc', openHighFindings: 1, partial: false });
+});
+
+test('facts past a limit refuse the handover instead of being dropped, as does an oversized snapshot or brief', async () => {
+  const many = project();
+  slices(many.conn, 'q', 101, 'queued');
+  await expect(many.snapshot()).rejects.toMatchObject({ category: 'slices' });
+
+  const long = project();
+  slices(long.conn, 'q', 100, 'queued');
+  long.conn.prepare('UPDATE slices SET title = ?').run('é'.repeat(200));
+  await expect(long.snapshot()).rejects.toMatchObject({ category: 'snapshot' });
+
+  const brief = { from: 'a', to: 'b', capturedAt: 1, sourceOrdinal: 2, snapshot: await project().snapshot() };
+  expect(JSON.parse(handoverEnvelope({ ...brief, conversation: { focus: 'f' } }))).toMatchObject({ version: 1, from: 'a', snapshot: { liveSlices: [] } });
+  expect(() => handoverEnvelope({ ...brief, conversation: { focus: 'x'.repeat(32 * 1024) } })).toThrow(HandoverTooLargeError);
+});
+
+test('the snapshot runs the same number of statements at 100x the history', async () => {
+  const count = async (size: number) => {
+    const p = project();
+    slices(p.conn, 'c', size, 'completed');
+    const prepare = p.conn.prepare.bind(p.conn);
+    let statements = 0;
+    await handoverSnapshot(Object.assign(Object.create(p.conn) as SqlConnection, { prepare: (sql: string) => ((statements += 1), prepare(sql)) }), p.recordsDir, 'lead');
+    return statements;
+  };
+  expect(await count(300)).toBe(await count(3));
+});

@@ -71,6 +71,9 @@ export const releaseMembers = (release: string): string => `SELECT id FROM slice
     WHERE legacy.id = ${release} AND l.state = 'completed' AND l.release_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM slices WHERE release_id = ${release})`;
 
+/** Whether a release row's extra JSON marks it deferred by the owner ("Not yet"). */
+export const RELEASE_NOT_YET = `coalesce(CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.notYet') END, 0) = 1`;
+
 /** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */
 const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
 

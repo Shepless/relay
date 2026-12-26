@@ -4,6 +4,7 @@ import { isId, serverToEngine, type EngineToServer, type RpcHandlerMap, type Rpc
 import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
+import { RELEASE_NOT_YET } from '../release/store';
 import { CardReconciler } from './card-reconciler';
 import { AutoCleanupScheduler } from '../files/cleanup';
 import { architectureHandlers, type ArchitectureService } from '../architecture/service';
@@ -266,8 +267,6 @@ export interface EngineSessionOptions {
   readonly checkInFull?: boolean;
 }
 
-/** Whether a release row's extra JSON marks it deferred by the owner ("Not yet"). */
-const RELEASE_NOT_YET = `coalesce(CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.notYet') END, 0) = 1`;
 
 /** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`.
  *  In-flight releases (`pending`, `running`) count as `active`; only releases waiting on the owner (`held`, or
