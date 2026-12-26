@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import { cn } from '../ui/cn';
+import { heirOf } from './draft-transfer';
 import { fileKindOf, type FileKind } from './FileViewerModal';
 import { IconButton } from './relay/Button';
 import { Icon, Spinner, type IconName } from './relay/Icon';
@@ -116,7 +117,7 @@ export class AttachmentStore {
   restore(scopeKey: string | null, saved: readonly Attachment[]): void {
     if (saved.length === 0) return;
     for (const file of saved) this.detached.delete(file);
-    const scope = scopeKey === null ? null : (this.moved.get(scopeKey) ?? scopeKey);
+    const scope = scopeKey === null ? null : heirOf(this.moved, scopeKey);
     this.set(scope, [...saved, ...this.get(scope)]);
     this.emit();
   }

@@ -19,13 +19,16 @@ vi.stubGlobal('matchMedia', (query: string) => ({ matches: false, media: query, 
 
 const OLD = '11111111-2222-4333-8444-555555555555' as SessionId;
 const NEW = '66666666-7777-4888-8999-000000000000' as SessionId;
+const NEXT = '77777777-7777-4888-8999-000000000000' as SessionId;
 const OTHER = '99999999-7777-4888-8999-000000000000' as SessionId;
 const REQUEST = '0b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f';
 
 const chat = (sessionId: SessionId, extra: object = {}) => ({ sessionId, title: 'Lead', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 0, ...extra });
-const handover = (phase: string, successorId: SessionId | null = null) => ({ phase, requestId: REQUEST, reason: null, successorId, sourceMode: null });
+const RETRY = '1c6d4b2f-8e3a-4f9b-8d7c-2b3c4d5e6f70';
+const handover = (phase: string, successorId: SessionId | null = null, requestId = REQUEST) => ({ phase, requestId, reason: null, successorId, sourceMode: null });
 const preparing = chat(OLD, { isPrimaryLead: true, handover: handover('preparing') });
-const successor = chat(NEW, { isPrimaryLead: true, handover: { ...handover('idle'), incoming: { from: OLD, itemId: 1, capturedAt: 0, sourceMode: 'fork' } } });
+const tookOver = (sessionId: SessionId, from: SessionId) => chat(sessionId, { isPrimaryLead: true, handover: { ...handover('idle'), incoming: { from, itemId: 1, capturedAt: 0, sourceMode: 'fork' } } });
+const successor = tookOver(NEW, OLD);
 /** Newer than either Lead chat, so a fallback to the newest would land here. */
 const other = chat(OTHER, { isPrimaryLead: false });
 
@@ -75,6 +78,9 @@ function tab() {
     await act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: call?.callId, answer: { name: 'chat.item', output } })));
   };
   const committed = (archived = chat(OLD, { handover: handover('committed', NEW), archivedAt: 5 })) => read(OLD, archived);
+  /** Refuses the latest call `name` about `sessionId`. */
+  const refuse = (name: string, sessionId: SessionId) =>
+    act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: calls(name, sessionId).at(-1)?.callId, error: { code: 'failed', message: 'No' } })));
   /** Delivers the followed chat's catch-up: its handover brief alone, as a chat just taken over holds. */
   const brief = () => {
     const subId = sent.findLast((message) => message.type === 'stream.sub')?.subId;
@@ -92,7 +98,7 @@ function tab() {
     return () => act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message: 'No' } })));
   };
   return {
-    box, send, socket, brief, sent, list, calls, read, committed, host,
+    box, send, socket, brief, sent, list, calls, read, committed, refuse, host,
     /** The chat whose stream the tab last followed. */
     open: () => sent.findLast((message) => message.type === 'stream.sub')?.stream?.sessionId,
     watching: () => sent.findLast((message) => message.type === 'client.watching')?.sessionId,
@@ -104,7 +110,7 @@ function tab() {
 
 const button = (host: HTMLElement, text: string) => Array.from(host.querySelectorAll('button')).find((each) => each.textContent?.trim() === text);
 
-test('a committed handover moves each tab to its successor, never to the newest chat, and only once it is named', async () => {
+test('a committed handover moves each tab to its successor, never to the newest chat', async () => {
   const first = tab();
   const second = tab();
   for (const each of [first, second]) {
@@ -112,15 +118,37 @@ test('a committed handover moves each tab to its successor, never to the newest 
     await each.read(OLD, preparing);
   }
   second.list(other, preparing);
-  first.list(other, successor);
-  // the old chat stays, watched and streamed, until the server says where it went
-  expect(first.open()).toBe(OLD);
-  expect(first.watching()).toBe(OLD);
-  await first.committed();
+  first.list(other, successor); // the list itself names the successor
   expect(first.open()).toBe(NEW);
   expect(first.watching()).toBe(NEW);
   expect(second.open()).toBe(OLD);
   expect(second.watching()).toBe(OLD);
+  // a list that does not name it: the old chat stays, watched and streamed, until the server says where it went
+  second.list(other);
+  expect(second.open()).toBe(OLD);
+  expect(second.watching()).toBe(OLD);
+  await second.committed();
+  await second.read(NEW, successor);
+  expect(second.open()).toBe(NEW);
+});
+
+test('a tab that missed two handovers lands on the current chat, and a refused lookup is asked again by itself', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const screen = tab();
+    screen.list(preparing);
+    await screen.read(OLD, preparing);
+    screen.list(other, tookOver(NEXT, NEW));
+    await screen.refuse('chat.item', OLD);
+    expect(screen.open()).toBe(OLD);
+    const asked = screen.calls('chat.item', OLD).length;
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(screen.calls('chat.item', OLD)).toHaveLength(asked + 1);
+    await screen.committed();
+    expect(screen.open()).toBe(NEXT);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test('the running attempt outlives a dropped connection and a reload, and a lookup lost on the wire is asked again', async () => {
@@ -129,13 +157,14 @@ test('the running attempt outlives a dropped connection and a reload, and a look
   expect(trackedHandover('p-a')).toEqual({ sourceId: OLD, requestId: REQUEST });
   before.unmount();
   const after = tab();
-  after.list(other, successor);
+  after.list(other);
   expect(after.open()).toBe(OLD);
   after.lose();
   await act(async () => undefined);
   after.reopen();
   await act(async () => undefined);
   await after.committed();
+  await after.read(NEW, successor);
   expect(after.open()).toBe(NEW);
   after.list(other, successor);
   expect(trackedHandover('p-a')).toBeNull();
@@ -146,7 +175,6 @@ test('an archived chat stays open read-only in its tab, with a way back to the c
   screen.list(preparing);
   await screen.read(OLD, preparing);
   screen.list(successor);
-  await screen.committed();
   await screen.read(NEW, successor);
   screen.brief();
   await act(async () => button(screen.host, 'Open archived chat')?.click());
@@ -169,14 +197,73 @@ test('unsent files and unsaved or returned text follow the chat that took over',
   act(() => files.add(attachmentKey('p-a', OLD), file));
   const drafts = draftChannel(screen.socket, 'p-a');
   act(() => drafts.change(OLD, 'half typed', () => undefined));
-  screen.list(successor);
+  screen.list(other);
   // nothing moves while the switch is still being looked up
   expect(files.get(attachmentKey('p-a', OLD))).toHaveLength(1);
   await screen.committed();
+  await screen.read(NEW, successor);
+  screen.list(other, successor);
   expect(files.get(attachmentKey('p-a', NEW))).toEqual([file]);
   expect(drafts.recovery(NEW)?.text).toBe('half typed');
   // the send from the old chat fails late: its text comes back to the box the owner is now in
   await screen.read(NEW, successor);
   await refuse();
   expect(screen.box().value).toContain('Ship it');
+});
+
+test("an old chat's draft save refused after its successor was read is offered there at once", async () => {
+  const screen = tab();
+  screen.list(preparing);
+  await screen.read(OLD, preparing);
+  const drafts = draftChannel(screen.socket, 'p-a');
+  act(() => { drafts.change(OLD, 'saved plus new words', () => undefined); drafts.flushPending(); });
+  screen.list(successor);
+  await screen.read(NEW, successor, { draftText: 'saved' });
+  await screen.refuse('chat.update', OLD);
+  await screen.committed(); // the read after a refusal: the revision has not moved
+  expect(drafts.recovery(NEW)).toEqual({ text: 'saved plus new words', theirs: 'saved' });
+  expect(button(screen.host, 'Restore mine')).toBeDefined();
+  expect(await drafts.flush(NEW)).toEqual({ ok: false, reason: 'conflict' });
+});
+
+test("text carried into a box whose own save failed stays recoverable once that save lands, through a second handover too", async () => {
+  const saves = { refused: true };
+  const call = async (name: string) => {
+    if (name === 'chat.item') return { draftText: '', draftRevision: 1 };
+    if (saves.refused) throw new Error('refused');
+    return { ok: true, draftRevision: 2 };
+  };
+  const drafts = draftChannel({ call } as unknown as RelaySocket, 'p-b');
+  drafts.move(OLD, NEW);
+  drafts.move(NEW, NEXT);
+  drafts.observe(NEXT, 1, '');
+  drafts.change(NEXT, 'typed here', () => undefined);
+  await drafts.flush(NEXT);
+  drafts.change(OLD, 'late words', () => undefined);
+  await drafts.flush(OLD);
+  expect(drafts.recovery(NEXT)).toEqual({ text: 'typed here\nlate words', theirs: '' });
+  saves.refused = false;
+  await drafts.flush(NEXT);
+  expect(drafts.recovery(NEXT)).toEqual({ text: 'late words', theirs: 'typed here' });
+});
+
+test('a handover that fails and is retried leaves files and recovery text with the source chat', async () => {
+  const screen = tab();
+  screen.list(preparing);
+  await screen.read(OLD, preparing);
+  const files = attachmentStore(screen.socket);
+  const file = { key: files.allocateKey(), name: 'a.txt', kind: 'code' as const, preview: null, path: 'uploads/a.txt', error: null };
+  act(() => files.add(attachmentKey('p-a', OLD), file));
+  const drafts = draftChannel(screen.socket, 'p-a');
+  act(() => { drafts.change(OLD, 'unsaved', () => undefined); drafts.flushPending(); });
+  await screen.refuse('chat.update', OLD);
+  await screen.read(OLD, preparing);
+  const attempts = [['failed', REQUEST, null], ['preparing', RETRY, { sourceId: OLD, requestId: RETRY }], ['cancelled', RETRY, null]] as const;
+  for (const [phase, requestId, tracked] of attempts) {
+    screen.list(other, chat(OLD, { isPrimaryLead: true, handover: handover(phase, null, requestId) }));
+    expect(trackedHandover('p-a')).toEqual(tracked);
+    expect(screen.open()).toBe(OLD);
+    expect(files.get(attachmentKey('p-a', OLD))).toEqual([file]);
+    expect(drafts.recovery(OLD)?.text).toBe('unsaved');
+  }
 });

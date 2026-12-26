@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Store, useStore } from '../transport/store';
 import type { RelaySocket } from '../transport/ws';
 import type { Mention } from './composer-trigger';
-import { draftChannel } from './draft-transfer';
+import { draftChannel, heirOf } from './draft-transfer';
 
 /** Text put back in the box: a queued message taken back (added after what is typed), or an unsent one (put ahead of it). */
 export interface RewoundMessage {
@@ -48,7 +48,7 @@ class ReturnedTexts {
   private readonly moved = new Map<SessionId, SessionId>();
 
   add(chat: SessionId | null, message: RewoundMessage): void {
-    const owner = chat === null ? null : (this.moved.get(chat) ?? chat);
+    const owner = chat === null ? null : heirOf(this.moved, chat);
     this.waiting.update((now) => [...now, { chat: owner, message }]);
   }
 

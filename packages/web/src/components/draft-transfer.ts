@@ -127,10 +127,16 @@ class DraftChannel {
     state.unsaved = undefined;
   }
 
-  private carry(chat: SessionId, text: string): void {
-    if (text === '') return;
-    const record = this.recovery(chat);
-    this.keep(chat, { text: record === null ? text : combined(record.text, text), theirs: record?.theirs ?? null });
+  private carry(to: SessionId, text: string): void {
+    const chat = heirOf(this.moved, to);
+    const state = this.state(chat);
+    // an open box was already set against its saved draft, so the owner is asked now; a closed one is when it opens
+    const saved = state.observed ? (state.base?.text ?? '') : null;
+    if (text === '' || text === saved) return;
+    const join = (record: RecoveryDraft | null): RecoveryDraft => ({ text: record === null ? text : combined(record.text, text), theirs: record?.theirs ?? saved });
+    // the box's own unsaved text leaves the recovery draft once saved; what is carried in stays
+    if (state.held || state.unsaved !== undefined) state.earlier = join(state.earlier ?? null);
+    this.keep(chat, join(this.recovery(chat)));
   }
 
   /** `text` was sent, which cleared the saved draft: a conflict over it is over, and what was typed since is saved. */
@@ -347,8 +353,7 @@ class DraftChannel {
 
   /** Keeps the box's `text` across a reload, joined to what was already waiting for the owner; `theirs` null if its save only failed. */
   private setAside(chat: SessionId, text: string, theirs: string | null): void {
-    const successor = this.moved.get(chat);
-    if (successor !== undefined) return this.carry(successor, text);
+    if (this.moved.has(chat)) return this.carry(chat, text);
     const state = this.state(chat);
     const earlier = this.earlier(chat);
     state.earlier = earlier;
@@ -377,6 +382,13 @@ class DraftChannel {
   private key(chat: SessionId): string {
     return `relay:draft-recovery:${this.projectId}:${chat}`;
   }
+}
+
+/** The chat (or its scope) that holds `from`'s work now, after every handover in `moved`: `from` itself when there was none. */
+export function heirOf<T>(moved: ReadonlyMap<T, T>, from: T): T {
+  let heir = from;
+  for (let next = moved.get(heir); next !== undefined; next = moved.get(heir)) heir = next;
+  return heir;
 }
 
 /** Whether `text` carries all of `kept`, continued or on lines of its own. */
