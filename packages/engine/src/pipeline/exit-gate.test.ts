@@ -99,13 +99,19 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
     ('s-mixed', 1, 'still-passes', 'The project check still passes', 'tests', 0),
     ('s-mixed', 2, 'guide-written', 'docs/guide.md updated', 'git diff', 0),
     ('s-mixed', 3, 'reads-well', 'The guide reads well', 'review of docs/guide.md', 0),
-    ('s-mixed', 4, 'accurate', 'docs/guide.md is accurate', 'review the git diff', 0)`).run();
+    ('s-mixed', 4, 'accurate', 'docs/guide.md is accurate', 'review the git diff', 0),
+    ('s-mixed', 5, 'human-review', 'docs/guide.md is accurate', '人工审核 git diff', 0),
+    ('s-mixed', 6, 'verify-links', 'docs/guide.md links work', 'git diff 人工审核', 0)`).run();
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-mixed' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-mixed').hold !== null);
 
   expect(sliceRow(engine.conn, 's-mixed')).toMatchObject({
     state: 'active',
-    hold: { code: 'owner_requested', reason: 'Checks not ruled: reads-well (The guide reads well); accurate (docs/guide.md is accurate)' },
+    hold: {
+      code: 'owner_requested',
+      reason: 'Checks not ruled: reads-well (The guide reads well); accurate (docs/guide.md is accurate); '
+        + 'human-review (docs/guide.md is accurate); verify-links (docs/guide.md links work)',
+    },
   });
   expect(sh(repo, 'rev-parse', 'HEAD')).toBe(landed);
 });

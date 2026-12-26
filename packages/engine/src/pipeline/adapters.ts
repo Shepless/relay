@@ -95,7 +95,7 @@ const DOCS_FAST_WORKFLOWS = new Set(['docs', 'revert']);
  * A proof a docs-scoped check can rule, its own doc paths taken out: nothing but a path kind, met by the diff (`git diff`) or on disk (`file`,
  * `docs`). Any other word (`review of docs/a.md`, `review the git diff`) asks for a judgement, which stays for a reviewer or the owner.
  */
-const PATH_PROOF = /^\W*(?:(git diff|diff|git)|(?:docs?|markdown)(?: files?)?|files?)(?: exists?)?\W*$/i;
+const PATH_PROOF = /^[\s:,.`()-]*(?:(git diff|diff|git)|(?:docs?|markdown)(?: files?)?|files?)(?: exists?)?[\s:,.`()-]*$/i;
 /** A doc path a check names, relative and inside the worktree: no segment starts with `.`, so no `..`, and never absolute. */
 const DOC_PATH = /(?<![\w./-])(?:\.\/)?((?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:md|mdx|txt|rst))\b/gi;
 const RUN_WORKFLOW = 'SELECT workflow_slug AS slug FROM runs WHERE id = ?';
