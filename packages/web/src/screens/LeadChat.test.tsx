@@ -1056,12 +1056,18 @@ test('a tool-posted release approval is one live card that follows the releases 
   expect(feedText()).toContain('Needs approval');
   act(() => textButton('Publish').click());
   const decide = screen.callOf('release.decide');
-  expect(decide).toMatchObject({ projectId: 'p-a', call: { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'go' } } });
+  expect(decide).toMatchObject({ projectId: 'p-a', call: { name: 'release.decide', input: { releaseId: 'rel-1', decision: 'go' } } });
   await screen.answerCall(decide, { ok: true });
+  // the engine settles the approval as its release starts; the card goes on following the release
+  screen.say({
+    type: 'stream.delta', subId: screen.subOf('chat'), seq: 3,
+    stream: { name: 'chat', chunk: { items: [{ ...releaseApproval('settled', 'Releasing'), releaseOutcome: 'releasing' }], more: false } },
+  });
+  screen.flush();
   show([releaseRow({ state: 'held', lastError: 'docker push refused' })]);
   expect(feedText()).toContain('Release failed: docker push refused');
   act(() => textButton('Retry').click());
-  expect(screen.callOf('pipeline.retry')).toMatchObject({ call: { input: { target: 'milestone', milestoneId: MILESTONE } } });
+  expect(screen.callOf('release.decide')).toMatchObject({ projectId: 'p-a', call: { input: { releaseId: 'rel-1', decision: 'retry' } } });
   show([releaseRow({ state: 'released', releasedAt: 6_000, commitId: 'abcdef1234567890' })]);
   const strip = document.querySelector<HTMLElement>('[role="list"] details:not([open]) > summary');
   expect(strip?.textContent).toContain('Released v1.2.0');
