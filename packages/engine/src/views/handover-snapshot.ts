@@ -21,6 +21,9 @@ const ENVELOPE_MAX_BYTES = 32 * 1024;
 /** Completed work not yet in a release is counted in full and this many of its newest are named. */
 const AWAITING_NAMED = 20;
 const [TITLE_BYTES, NOTE_BYTES] = [120, 200];
+/** Over budget, every descriptive text is cut to the first of these that fits; ids, states and counts stay whole. */
+const TIGHTER_BYTES = [64, 32] as const;
+const DESCRIPTIVE: ReadonlySet<string> = new Set(['title', 'holdReason', 'blocker', 'objective', 'note', 'doing']);
 
 /** The facts do not fit a handover; `category` says which of them, and the old chat stays in charge. */
 export class HandoverTooLargeError extends Error {
@@ -33,7 +36,7 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.milestone_id AS milestoneId, m.code AS
   ${HOLD_COLUMNS}, pr.next_retry_at AS retryAt, s.current_step AS step, s.queued_seq AS queuedSeq, s.updated_at AS updatedAt, pr.run_id AS runId,
   s.delivery_branch AS branch, s.pr_url AS pr`;
 const SLICE_FROM = `JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
-/** Queued and running work (\`slices_active\`), then anything else held (\`slices_held\`). */
+/** Queued and running work (`slices_active`), then anything else held (`slices_held`). */
 const LIVE_SLICES = `SELECT ${SLICE_COLUMNS} FROM slices AS s ${SLICE_FROM} WHERE s.state IN ('queued', 'active')
   UNION ALL SELECT ${SLICE_COLUMNS} FROM slices AS s INDEXED BY slices_held ${SLICE_FROM}
     WHERE s.hold_code IS NOT NULL AND s.state IN ('planned', 'completed')
@@ -50,16 +53,19 @@ const OPEN_RELEASES = `SELECT g.id AS releaseId, g.version, g.title, g.target, g
   WHERE g.released_at IS NULL ORDER BY g.updated_at DESC, g.id LIMIT ${LIMITS.releases + 1}`;
 const LAST_SHIPPED = `SELECT id AS releaseId, version, title, released_at AS releasedAt, commit_id AS "commit" FROM releases
   WHERE released_at IS NOT NULL ORDER BY released_at DESC, id DESC LIMIT 1`;
-/** Open Playbooks and A/B tests; a slice's run and a release's are told with their slice and release. */
+/** Open Playbooks and A/B tests; a slice's run and a release's are told with their slice and release. An A/B test keeps
+ *  who started it on its card, a Playbook beside its workflow. */
 const RUNS = `SELECT r.id AS runId, r.workflow_kind AS kind, r.objective, r.state, r.lead_session_id AS chatId,
-    CASE WHEN r.trigger_id IS NOT NULL THEN 'trigger' WHEN json_valid(r.pipeline_json) THEN json_extract(r.pipeline_json, '$.card.initiatedBy') END AS initiator,
+    CASE WHEN r.trigger_id IS NOT NULL THEN 'trigger' WHEN json_valid(r.pipeline_json)
+      THEN coalesce(json_extract(r.pipeline_json, '$.card.initiatedBy'), json_extract(r.pipeline_json, '$.initiatedBy')) END AS initiator,
     CASE WHEN r.workflow_kind = 'delivery' AND json_valid(r.pipeline_json) THEN json_extract(r.pipeline_json, '$.card.state') END AS trial,
     (SELECT d.step_name FROM step_dispatches AS d WHERE d.run_id = r.id ORDER BY d.rowid DESC LIMIT 1) AS step
   FROM runs AS r INDEXED BY runs_open
   WHERE r.ended_at IS NULL AND +r.slice_id IS NULL AND +r.release_id IS NULL AND +r.workflow_kind IN ('delivery', 'thinking')
   ORDER BY r.created_at, r.id LIMIT ${LIMITS.runs + 1}`;
-/** The chat's ended A/B tests still awaiting a choice, through \`unsettled_trials\`, whose predicate is spelled exactly. */
-const DECISIONS = `SELECT id AS runId, objective FROM runs INDEXED BY unsettled_trials
+/** The chat's ended A/B tests still awaiting a choice, stopped and failed ones too, each with how it ended. Read through
+ *  `unsettled_trials`, whose predicate is spelled exactly. */
+const DECISIONS = `SELECT id AS runId, objective, state FROM runs INDEXED BY unsettled_trials
   WHERE lead_session_id = ? AND slice_id IS NULL AND release_id IS NULL AND workflow_kind = 'delivery'
     AND CASE WHEN json_valid(pipeline_json) THEN json_type(pipeline_json, '$.card.decision') = 'null' ELSE 0 END
     AND ended_at IS NOT NULL LIMIT ${LIMITS.decisions + 1}`;
@@ -103,7 +109,7 @@ function within<T>(found: T[], category: keyof typeof LIMITS): T[] {
 
 const short = (value: unknown, bytes = TITLE_BYTES): string => clip(String(value).replace(/\s+/gu, ' ').trim(), bytes);
 
-/** \`row\` without the fields that say nothing. */
+/** `row` without the fields that say nothing. */
 const said = (row: Row): Row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null && value !== undefined && value !== ''));
 
 /** A live slice with its hold and the one display status everything here is told from. */
@@ -123,10 +129,11 @@ const groupOf = ({ held, status }: LiveSlice): number => (held !== null ? 0 : is
 const inOrder = (a: LiveSlice, b: LiveSlice): number => groupOf(a) - groupOf(b)
   || (a.row.queuedSeq ?? 0) - (b.row.queuedSeq ?? 0) || a.row.updatedAt - b.row.updatedAt || (a.row.sliceId < b.row.sliceId ? -1 : 1);
 
+/** Its milestone is told by `code`, which `milestones` gives the id of; the id is spelled out only without one. */
 function sliceFact({ row, held, status }: LiveSlice, queuePosition: number | undefined): Row {
   return said({
     sliceId: row.sliceId, code: row.milestoneCode && `${row.milestoneCode}-${row.rank}`, title: short(row.title), status: status.label,
-    milestoneId: row.milestoneId, step: row.step, runId: row.runId, holdCode: held?.code, holdReason: held && short(held.reason, NOTE_BYTES),
+    milestoneId: row.milestoneCode ? null : row.milestoneId, step: row.step, runId: row.runId, holdCode: held?.code, holdReason: held && short(held.reason, NOTE_BYTES),
     heldSince: held?.since, retryAt: row.retryAt, queuePosition, branch: row.branch, pullRequest: row.pr,
   });
 }
@@ -195,8 +202,21 @@ async function recordsOf(conn: SqlConnection, recordsDir: string, kind: 'report'
   return found.map(({ path, mtimeMs }) => ({ title: short(recordTitleOf(path)), path, modifiedAt: mtimeMs }));
 }
 
+const fits = (snapshot: object): boolean => Buffer.byteLength(JSON.stringify(snapshot), 'utf8') <= SNAPSHOT_MAX_BYTES;
+
+/** `snapshot` within its byte budget, its descriptive texts cut no further than they must be; refused if that is not enough. */
+function fitted<T extends object>(snapshot: T): T {
+  if (fits(snapshot)) return snapshot;
+  for (const bytes of TIGHTER_BYTES) {
+    const tighter = JSON.parse(JSON.stringify(snapshot, (key, value: unknown) =>
+      (typeof value === 'string' && DESCRIPTIVE.has(key) ? clip(value, bytes) : value))) as T;
+    if (fits(tighter)) return tighter;
+  }
+  throw new HandoverTooLargeError('snapshot');
+}
+
 /**
- * The live facts chat \`sessionId\` hands to its successor. Refuses with {@link HandoverTooLargeError} rather than leave
+ * The live facts chat `sessionId` hands to its successor. Refuses with {@link HandoverTooLargeError} rather than leave
  * work out; a record index that cannot be read rejects. The database is read in one turn of the event loop.
  */
 export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, sessionId: string) {
@@ -205,7 +225,7 @@ export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, 
   const shipped = conn.prepare(LAST_SHIPPED).get() as Row | undefined;
   const { unread } = conn.prepare(UNREAD).get(sessionId) as { unread: number };
   if (unread > LIMITS.unread) throw new HandoverTooLargeError('unread');
-  const snapshot = {
+  return fitted({
     previousChat: {
       sessionId,
       search: `Read or search it with chat_history, previousSessionId ${sessionId}.`,
@@ -223,9 +243,7 @@ export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, 
     architecture: architectureOf(conn),
     latestReports,
     latestDesigns,
-  };
-  if (Buffer.byteLength(JSON.stringify(snapshot), 'utf8') > SNAPSHOT_MAX_BYTES) throw new HandoverTooLargeError('snapshot');
-  return snapshot;
+  });
 }
 
 /** The canonical brief: what the successor is shown and prompted with, byte for byte. */

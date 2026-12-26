@@ -1,5 +1,6 @@
 // Whether the primary Lead chat has grown long enough to suggest a fresh one, and what stops a handover right now.
-// Every count is bounded and every probe goes through an index, so it costs the same however long the chat or project.
+// Every count is bounded and every probe goes through an index, so it runs the same statements however long the chat or
+// project. Only the question cards kept in `blobs/` add to it: each is read, through BlobStore's cache, to tell if it is settled.
 // A partial index is only used by a query that spells its predicate exactly.
 import { RELEASE_NOT_YET, releaseMembers } from '../release/store';
 import type { RpcOutput } from '@relay-v3/contract';
@@ -38,9 +39,9 @@ const BLOCKERS = `SELECT
     AND (state IN ('queued', 'active', 'completed') OR hold_code IS NOT NULL) AND hold_code IN ('waiting_owner', 'needs_decision')) AS sliceGate,
   EXISTS (SELECT 1 FROM releases AS g INDEXED BY releases_open WHERE g.released_at IS NULL AND g.state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET})
     AND EXISTS (SELECT 1 FROM slices AS m WHERE m.id IN (${releaseMembers('g.id')}) AND m.queued_by_session_id = ?1)) AS releaseGate`;
-/** No build queued or running, and no release, Playbook, A/B test or Architecture review under way. */
+/** No build queued or running (one the owner stopped is neither), and no release, Playbook, A/B test or Architecture review under way. */
 const QUIET = `SELECT
-  NOT EXISTS (SELECT 1 FROM slices WHERE state IN ('queued', 'active'))
+  NOT EXISTS (SELECT 1 FROM slices WHERE state IN ('queued', 'active') AND hold_code IS NOT 'stopped')
   AND NOT EXISTS (SELECT 1 FROM releases WHERE released_at IS NULL AND updated_at >= 0 AND state = 'running')
   AND NOT EXISTS (SELECT 1 FROM runs WHERE ended_at IS NULL AND slice_id IS NULL AND release_id IS NULL
     AND ((workflow_kind = 'thinking' AND state <> 'awaiting_gate')

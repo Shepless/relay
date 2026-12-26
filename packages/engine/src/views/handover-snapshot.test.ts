@@ -57,8 +57,9 @@ test('every live, held and queued slice is carried past the rail\'s 50, held fir
 test('runs, the chat\'s undecided tests, background work, reminders, unread mail and the newest 3 records are carried', async () => {
   const p = project();
   p.conn.db.exec(`INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at) VALUES
-      ('play', 'lead', 'Research', '{}', 'awaiting_gate', 'thinking', 1, 1, NULL),
-      ('trial', 'lead', 'Compare', '{"card":{"state":"done","decision":null}}', 'completed', 'delivery', 1, 1, 9);
+      ('play', 'lead', 'Research', '{"initiatedBy":"lead"}', 'awaiting_gate', 'thinking', 1, 1, NULL),
+      ('live', 'lead', 'Try', '{"card":{"state":"running","initiatedBy":"owner","decision":null}}', 'active', 'delivery', 2, 2, NULL),
+      ('trial', 'lead', 'Compare', '{"card":{"state":"stopped","decision":null}}', 'stopped', 'delivery', 1, 1, 9);
     INSERT INTO lead_background (kind, work_key, started_at, detail) VALUES ('review', 'w', 3, '{"depth":"deep","progressPct":40}');
     INSERT INTO lead_watch (kind, work_key, session_id) VALUES ('review', 'w', 'lead');
     INSERT INTO chat_reminders (id, session_id, note, due_at, created_at, updated_at) VALUES ('rem', 'lead', 'Check CI', 99, 1, 1);
@@ -71,8 +72,11 @@ test('runs, the chat\'s undecided tests, background work, reminders, unread mail
 
   const facts = await p.snapshot();
 
-  expect(facts.activeRuns).toEqual([{ runId: 'play', chatId: 'lead', kind: 'playbook', objective: 'Research', state: 'awaiting_gate' }]);
-  expect(facts.pendingDecisions).toEqual([{ runId: 'trial', objective: 'Compare' }]);
+  expect(facts.activeRuns).toEqual([
+    { runId: 'play', chatId: 'lead', kind: 'playbook', objective: 'Research', state: 'awaiting_gate', initiator: 'lead' },
+    { runId: 'live', chatId: 'lead', kind: 'A/B test', objective: 'Try', state: 'running', initiator: 'owner' },
+  ]);
+  expect(facts.pendingDecisions).toEqual([{ runId: 'trial', objective: 'Compare', state: 'stopped' }]);
   expect(facts.backgroundWork).toEqual([{ workId: 'w', startedAt: 3, kind: 'Architecture review', reportsHere: true, depth: 'deep', progressPct: 40 }]);
   expect(facts.reminders).toEqual([{ reminderId: 'rem', note: 'Check CI', dueAt: 99 }]);
   expect(facts.previousChat.unreadReports).toBe(1);
@@ -93,6 +97,24 @@ test('Architecture health counts open High findings less those kept as-is, and s
   expect(await health()).toMatchObject({ status: 'never reviewed', commit: 'abc', openHighFindings: 1, partial: false });
 });
 
+test('100 queued slices and a 40-slice release with real-sized ids and titles fit: titles are cut before the handover is refused', async () => {
+  const p = project();
+  p.conn.db.exec("INSERT INTO releases (id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('open', 'open', 'Next', 'x', 'held', 1, 2)");
+  const insert = p.conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, queued_seq, release_id, created_at, updated_at)
+    VALUES (?, 'm1', 'Compute calibrated chat freshness, quiet-pause gating, and live handover snapshots', ?, ?, ?, ?, 1, 1)`);
+  const ids = Array.from({ length: 140 }, (_, n) => `05058c46-2834-423c-b069-${String(n).padStart(12, '0')}`);
+  ids.forEach((id, n) => (n < 100 ? insert.run(id, n, 'queued', n + 1, null) : insert.run(id, n, 'completed', null, 'open')));
+
+  const facts = await p.snapshot();
+
+  expect(facts.liveSlices.map((slice) => slice['sliceId'])).toEqual(ids.slice(0, 100));
+  expect(facts.openReleases[0]?.['members']).toHaveLength(40);
+  expect(facts.liveSlices[0]).toEqual({
+    sliceId: ids[0], code: 'M1-1', title: expect.stringMatching(/^Compute calibrated.*…$/) as string, status: 'Queued', queuePosition: 1,
+  });
+  expect(Buffer.byteLength(JSON.stringify(facts))).toBeLessThanOrEqual(20 * 1024);
+});
+
 test('facts past a limit refuse the handover instead of being dropped, as does an oversized snapshot or brief', async () => {
   const many = project();
   slices(many.conn, 'q', 101, 'queued');
@@ -100,7 +122,7 @@ test('facts past a limit refuse the handover instead of being dropped, as does a
 
   const long = project();
   slices(long.conn, 'q', 100, 'queued');
-  long.conn.prepare('UPDATE slices SET title = ?').run('é'.repeat(200));
+  long.conn.prepare('UPDATE slices SET delivery_branch = ?').run('b'.repeat(200));
   await expect(long.snapshot()).rejects.toMatchObject({ category: 'snapshot' });
 
   const brief = { from: 'a', to: 'b', capturedAt: 1, sourceOrdinal: 2, snapshot: await project().snapshot() };

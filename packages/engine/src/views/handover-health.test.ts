@@ -75,6 +75,13 @@ test.each([
   expect(health(conn)).toMatchObject({ compactions: 10, suggest: true });
 });
 
+test('a slice the owner stopped is no build under way, so the project is still quiet', () => {
+  const conn = project();
+  compact(conn, 5);
+  slice(conn, 's1', 'active', "hold_code = 'stopped', hold_message = 'Stopped', hold_since = 1");
+  expect(health(conn)).toMatchObject({ quietProject: true, suggest: true });
+});
+
 test('"Not now" waits a day and then for 3 more compactions or 120 more turns', () => {
   const conn = project();
   compact(conn, 5);

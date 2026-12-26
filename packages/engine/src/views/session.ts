@@ -267,7 +267,6 @@ export interface EngineSessionOptions {
   readonly checkInFull?: boolean;
 }
 
-
 /** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`.
  *  In-flight releases (`pending`, `running`) count as `active`; only releases waiting on the owner (`held`, or
  *  non-`notYet` `awaiting_gate`) count as `releaseReady`. */
