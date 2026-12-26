@@ -5,7 +5,8 @@
 // when one of those runs or cards changed (or a dispatch of an open one), or a thinking run was added. A dispatch of an
 // active slice's run (its route stamped, say) re-reads the slices; a commit with no dispatch of a shown run costs none.
 // The releases at their gate are a statement of their own, read again when a release or a shown one's milestone changes.
-import { enabledSteps, stepOutputOf, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
+// So are the open A/B tests (their cards, off `runs`), read again only when one of their runs changes.
+import { enabledSteps, stepOutputOf, type AbTestCard, type LifecycleState, type MilestoneId, type ReviewVerdict, type SliceId, type ViewPatch, type Workflow } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 import { parkedStepName, stepStatusOf } from '../pipeline/playbook-steps';
@@ -19,6 +20,7 @@ type RailPlaybook = WorkRail['playbooks'][number];
 type RailStep = RailPlaybook['steps'][number];
 type RailGate = WorkRail['gates'][number];
 type RailArchitecture = NonNullable<WorkRail['architecture']>;
+type RailAbTest = NonNullable<WorkRail['abTests']>[number];
 
 const QUEUED_SHOWN = 50;
 const RECENT_SHOWN = 4;
@@ -148,6 +150,27 @@ const GATES = `SELECT g.id AS releaseId, g.milestone_id AS milestoneId, nullif(m
     coalesce(m.title, g.title) AS milestoneTitle, nullif(g.version, '') AS version, g.updated_at AS updatedAt
   FROM releases AS g INDEXED BY releases_open LEFT JOIN milestones AS m ON m.id = g.milestone_id
   WHERE g.released_at IS NULL AND g.state = 'awaiting_gate' ORDER BY g.updated_at DESC`;
+
+/** An A/B test is a delivery run of no slice and no release; its whole card is kept on the run. */
+const AB_TEST = "r.slice_id IS NULL AND r.release_id IS NULL AND r.workflow_kind = 'delivery'";
+/** The open A/B runs, newest first, through `runs_open`. */
+const AB_TESTS = `SELECT r.created_at AS startedAt, json_extract(r.pipeline_json, '$.card') AS card FROM runs AS r INDEXED BY runs_open
+  WHERE r.ended_at IS NULL AND ${AB_TEST} AND json_extract(r.pipeline_json, '$.card') IS NOT NULL ORDER BY r.created_at DESC`;
+/** Whether any changed run is an A/B run: one primary-key lookup per changed id. */
+const PROBE_AB_TESTS = `SELECT 1 FROM runs AS r WHERE r.id IN (SELECT value FROM json_each(?)) AND ${AB_TEST} LIMIT 1`;
+
+/** What the rail shows of an A/B test's stored card: its progress and the trial now running. */
+function abTestOf({ startedAt, card }: { readonly startedAt: number; readonly card: string }): RailAbTest {
+  const { runId, workflowSlug, workflowTitle, stepName, challenger, trials } = JSON.parse(card) as AbTestCard;
+  const current = trials.find((trial) => trial.status === 'running');
+  const ended = trials.filter((trial) => trial.status !== 'pending' && trial.status !== 'running');
+  const passed = ended.filter((trial) => trial.challenger?.passed).length;
+  return {
+    runId, workflowSlug, workflowTitle, stepName, challenger,
+    completedTrials: ended.length, totalTrials: trials.length, passedTrials: passed, failedTrials: ended.length - passed,
+    currentTrialTitle: current?.title ?? null, currentSessionId: current?.challenger?.sessionId ?? null, startedAt,
+  };
+}
 
 interface GateRow extends RailGate {
   readonly milestoneId: string | null;
@@ -318,6 +341,8 @@ class WorkRailSource implements ViewSource<WorkRail> {
   private readonly openRuns = new Set<string>();
   /** The runs of the slices shown live: a change to one of their dispatches (a step opened, its route stamped) re-reads the slices. */
   private readonly liveRuns = new Set<string>();
+  /** The open A/B runs shown: a change to one of them always re-reads them. */
+  private readonly shownAbTests = new Set<string>();
   /** The milestones the gates name: a change to one of them re-reads the gates. */
   private readonly gateMilestones = new Set<string>();
 
@@ -329,7 +354,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
   private hasRanks = false;
 
   load(): WorkRail {
-    return this.withArchitecture({ ...this.readSlices(null), playbooks: this.readPlaybooks([]), gates: this.readGates([]) });
+    return this.withArchitecture({ ...this.readSlices(null), playbooks: this.readPlaybooks([]), gates: this.readGates([]), abTests: this.readAbTests([]) });
   }
 
   private withArchitecture(value: WorkRail): WorkRail {
@@ -348,12 +373,23 @@ class WorkRailSource implements ViewSource<WorkRail> {
     const slicesTouched = this.slicesTouched(changes, owners);
     const playbooksTouched = this.playbooksTouched(changes, owners);
     const gatesTouched = this.gatesTouched(changes);
-    if (!slicesTouched && !playbooksTouched && !gatesTouched) return current;
+    const abTestsTouched = this.abTestsTouched(changes);
+    if (!slicesTouched && !playbooksTouched && !gatesTouched && !abTestsTouched) return current;
     const lists = slicesTouched ? this.readSlices(current) : current;
-    const playbooks = playbooksTouched ? this.readPlaybooks(current.playbooks) : current.playbooks;
-    const gates = gatesTouched ? this.readGates(current.gates) : current.gates;
-    return lists.active === current.active && lists.queued === current.queued && lists.recent === current.recent && playbooks === current.playbooks && gates === current.gates
-      ? current : { ...current, active: lists.active, queued: lists.queued, recent: lists.recent, playbooks, gates };
+    const next = {
+      active: lists.active, queued: lists.queued, recent: lists.recent,
+      playbooks: playbooksTouched ? this.readPlaybooks(current.playbooks) : current.playbooks,
+      gates: gatesTouched ? this.readGates(current.gates) : current.gates,
+      abTests: abTestsTouched ? this.readAbTests(current.abTests ?? []) : current.abTests ?? [],
+    };
+    return (Object.keys(next) as (keyof typeof next)[]).every((key) => next[key] === current[key]) ? current : { ...current, ...next };
+  }
+
+  /** Whether `changes` touch a shown A/B run, or an A/B run not yet shown. */
+  private abTestsTouched(changes: Changes): boolean {
+    const runs = [...(changes.get('runs') ?? [])].map(String);
+    return runs.some((id) => this.shownAbTests.has(id))
+      || (runs.length > 0 && this.conn.prepare(PROBE_AB_TESTS).get(JSON.stringify(runs)) !== undefined);
   }
 
   /** Whether `changes` touch a shown slice or milestone, a dispatch of a live slice's run, or a slice that could now be on the rail. */
@@ -388,7 +424,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
   }
 
   /** The slice lists as stored, reusing every slice and list of `old` that shows the same. */
-  private readSlices(old: Omit<WorkRail, 'playbooks' | 'gates'> | null): Omit<WorkRail, 'playbooks' | 'gates'> {
+  private readSlices(old: Pick<WorkRail, 'active' | 'queued' | 'recent'> | null): Pick<WorkRail, 'active' | 'queued' | 'recent'> {
     const rows = this.conn.prepare(LOAD).all() as unknown as RailRow[];
     const was = old ?? { active: [], queued: [], recent: [] };
     const before = new Map([...was.active, ...was.queued, ...was.recent].map((slice) => [slice.sliceId, slice]));
@@ -411,6 +447,14 @@ class WorkRailSource implements ViewSource<WorkRail> {
       queued: keepList(was.queued, queued.sort(ORDERS[1])),
       recent: keepList(was.recent, recent.sort(ORDERS[2])),
     };
+  }
+
+  /** The open A/B tests as stored, keeping `old` itself when they show the same. */
+  private readAbTests(old: readonly RailAbTest[]): readonly RailAbTest[] {
+    const next = (this.conn.prepare(AB_TESTS).all() as unknown as Parameters<typeof abTestOf>[0][]).map(abTestOf);
+    this.shownAbTests.clear();
+    for (const { runId } of next) this.shownAbTests.add(runId);
+    return JSON.stringify(old) === JSON.stringify(next) ? old : next;
   }
 
   /** The gates as stored, reusing every one of `old` that shows the same, and the list itself when none changed. */

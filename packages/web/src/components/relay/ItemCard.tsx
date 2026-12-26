@@ -3,13 +3,14 @@ import { cn } from '../../ui/cn';
 import { pressable } from './Panel';
 
 interface ItemCardProps {
-  readonly kind: 'slice' | 'playbook' | 'architecture';
+  readonly kind: 'slice' | 'playbook' | 'architecture' | 'abtest';
   readonly indicator: ReactNode;
   readonly title: string;
   /** Keeps the title on one line, cut with an ellipsis; the full title stays in the tooltip. */
   readonly singleLine?: boolean;
   readonly cue: string | undefined;
-  readonly onClick: () => void;
+  /** Absent while there is nothing to open: the card is then not a button. */
+  readonly onClick?: (() => void) | undefined;
   readonly expanded?: boolean;
   readonly actions?: ReactNode;
   readonly children: ReactNode;
@@ -17,8 +18,8 @@ interface ItemCardProps {
 
 export function ItemCard({ kind, indicator, title, singleLine, cue, onClick, expanded, actions, children }: ItemCardProps) {
   const summary = (
-    <div {...pressable(onClick)} data-kind={kind} aria-expanded={expanded}
-      className="flex min-w-0 cursor-pointer flex-col gap-4 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+    <div {...(onClick ? pressable(onClick) : {})} data-kind={kind} aria-expanded={expanded}
+      className={cn('flex min-w-0 flex-col gap-4 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary', onClick && 'cursor-pointer')}>
       <div className="flex items-center gap-1.5">
         {indicator}
         <p title={singleLine ? title : undefined}

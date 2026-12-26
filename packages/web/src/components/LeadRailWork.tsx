@@ -15,6 +15,7 @@ import { Progress } from './relay/Form';
 import type { RunningAgent } from './lead-chat-state';
 import { CardError, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
+import { Icon } from './relay/Icon';
 import { ItemCard } from './relay/ItemCard';
 import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, StatusDot, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
@@ -26,6 +27,7 @@ type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 export type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
 export type RailGate = ViewValue<'workRail'>['gates'][number];
 type RailArchitecture = NonNullable<ViewValue<'workRail'>['architecture']>;
+export type RailAbTest = NonNullable<ViewValue<'workRail'>['abTests']>[number];
 export interface RailSlice { readonly slice: WorkRailSlice; readonly status: SliceStatus }
 
 /** The work rail's slices by where the rail shows them, each with its one status. */
@@ -43,7 +45,9 @@ export interface RailWork {
   };
   /** The Architecture review under way; null when none is. */
   readonly architecture: RailArchitecture | null;
-  /** The sessions the playbooks' steps and the review's pass run in: the rail shows each once, as its card, not again as an agent. */
+  /** The open A/B tests. */
+  readonly abTests: readonly RailAbTest[];
+  /** The sessions the playbooks' steps, the review's pass and the A/B tests' current trials run in: the rail shows each once, as its card, not again as an agent. */
   readonly shownSessions: ReadonlySet<SessionId>;
 }
 
@@ -67,7 +71,9 @@ function railWorkOf(value: ViewValue<'workRail'>): RailWork {
   const architecture = value.architecture ?? null;
   const shownSessions = new Set(value.playbooks.flatMap((run) => run.steps.flatMap((step) => (step.sessionId === null ? [] : [step.sessionId]))));
   if (architecture?.sessionId) shownSessions.add(architecture.sessionId);
-  return { owner, queued, running, gates: value.gates, playbooks, architecture, shownSessions };
+  const abTests = value.abTests ?? [];
+  for (const { currentSessionId } of abTests) if (currentSessionId !== null) shownSessions.add(currentSessionId);
+  return { owner, queued, running, gates: value.gates, playbooks, architecture, abTests, shownSessions };
 }
 
 /** The project's live work for the Lead rail, from the bounded `workRail` view; null until it first arrives. */
@@ -257,6 +263,41 @@ function ArchitectureRow({ review, now, onOpenAgent, projectId }: ArchitectureRo
   );
 }
 
+interface AbTestRowProps {
+  readonly test: RailAbTest;
+  readonly now: number;
+  readonly onOpenAgent: (agent: RunningAgent) => void;
+  readonly projectId: string;
+}
+
+/** An open A/B test: its challenger and trial progress; opens the current trial's transcript once it has one. */
+function AbTestRow({ test, now, onOpenAgent, projectId }: AbTestRowProps) {
+  const socket = useTransport();
+  const action = useCardAction();
+  const onStop = () => socket.call('pipeline.stop', { target: 'run', runId: test.runId }, projectId);
+  const title = `A/B test · ${plainTitle(test.workflowTitle)} ${test.stepName}`;
+  const { currentSessionId: sessionId, currentTrialTitle, challenger, startedAt, completedTrials, totalTrials } = test;
+  const trial = `Trial ${Math.min(completedTrials + 1, totalTrials)} of ${totalTrials}`;
+  return (
+    <ItemCard kind="abtest" singleLine title={title} cue={formatElapsed(now - startedAt)} indicator={<Icon name="flask-conical" size={14} />}
+      onClick={sessionId === null ? undefined : () => onOpenAgent({ sessionId, agent: 'A/B test', title, kind: 'worker', state: 'running', startedAt, endedAt: null })}
+      actions={<div className="flex flex-wrap items-center gap-1">
+        <Button size="sm" variant="ghost" icon="square" loading={action.pending} onClick={() => action.run(onStop)}>Stop</Button>
+        <CardError error={action.error} />
+      </div>}>
+      <ModelBadge model={challenger.model} runner={challenger.runner} effort={challenger.effort ?? undefined} size={14} className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground" />
+      <div className="caption flex flex-col gap-1 text-muted-foreground">
+        {currentTrialTitle !== null && <p className="truncate" title={plainTitle(currentTrialTitle)}>{plainTitle(currentTrialTitle)}</p>}
+        <p className="flex flex-wrap justify-between gap-x-2 tabular-nums">
+          <span>{trial}</span>
+          <span>{test.passedTrials} passed · {test.failedTrials} failed</span>
+        </p>
+      </div>
+      <Progress value={totalTrials === 0 ? 0 : (completedTrials / totalTrials) * 100} aria-label="A/B test progress" />
+    </ItemCard>
+  );
+}
+
 type Card = { element: ReactElement; phase: 'still' | 'enter' | 'exit' };
 
 function cardsOf(children: React.ReactNode, previous: readonly Card[], animate: boolean): Card[] {
@@ -318,15 +359,16 @@ interface ActiveProps {
   readonly playbooks: readonly RailPlaybook[];
   readonly agents: readonly RunningAgent[];
   readonly architecture: RailArchitecture | null;
+  readonly abTests: readonly RailAbTest[];
   readonly projectId: string;
   readonly onOpenSlice: (sliceId: SliceId) => void;
   readonly onOpenPlaybook: (runId: RunId) => void;
   readonly onOpenAgent: (agent: RunningAgent) => void;
 }
 
-/** Active: the slices in flight, the playbook runs, the Architecture review, then the other agents working for Lead; a click opens the slice, the run or the agent's transcript. */
-export function ActiveWork({ running, playbooks, agents, architecture, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent, projectId }: ActiveProps) {
-  const count = running.length + playbooks.length + agents.length + (architecture ? 1 : 0);
+/** Active: the slices in flight, the playbook runs, the A/B tests, the Architecture review, then the other agents working for Lead; a click opens the slice, the run or the agent's transcript. */
+export function ActiveWork({ running, playbooks, abTests, agents, architecture, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent, projectId }: ActiveProps) {
+  const count = running.length + playbooks.length + abTests.length + agents.length + (architecture ? 1 : 0);
   const now = useNow(ticking);
   return (
     <WorkGroup title="Active" count={count}>
@@ -335,6 +377,9 @@ export function ActiveWork({ running, playbooks, agents, architecture, ticking, 
       ))}
       {playbooks.map((run) => (
         <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} />
+      ))}
+      {abTests.map((test) => (
+        <AbTestRow key={test.runId} test={test} now={now} onOpenAgent={onOpenAgent} projectId={projectId} />
       ))}
       {architecture && (
         <ArchitectureRow key={architecture.runId} review={architecture} now={now} onOpenAgent={onOpenAgent} projectId={projectId} />

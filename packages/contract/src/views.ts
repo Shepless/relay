@@ -2,8 +2,9 @@ import { RPC_CATALOG } from './rpc/catalog';
 import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
 import { prState } from './rpc/roadmap';
+import { ABTEST_STEPS } from './abtest';
 import { STEP_OUTPUT_KINDS } from './pipeline';
-import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, timestamp } from './rpc/common';
+import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
 /**
@@ -129,17 +130,26 @@ const workRailArchitecture = object({
   runId: name, depth: oneOf(['fast', 'deep']), label: string(), progressPct: count, startedAt: timestamp, sessionId: nullable(sessionId),
   runner: optional(name), model: optional(string()), effort: optional(nullable(string())),
 });
+/** An open A/B test: the challenger's replay progress and the trial now running, with the session that trial runs in. */
+const workRailAbTest = object({
+  runId, workflowSlug: name, workflowTitle: name, stepName: oneOf(ABTEST_STEPS), challenger: stepSlotConfig,
+  /** Trials no longer pending or running, split into those the challenger passed and the rest. */
+  completedTrials: count, totalTrials: count, passedTrials: count, failedTrials: count,
+  currentTrialTitle: nullable(name), currentSessionId: nullable(sessionId), startedAt: timestamp,
+});
 /**
  * The work Lead Chat's rail shows, bounded whatever the roadmap's size: every running slice and every held one not yet
  * finished (`active`, least recently changed first), the first 50 unheld queued slices in queue order (`queued`), and
  * the 4 most recently finished (`recent`, newest first). An unheld planned slice is never on it. `playbooks` lists every
  * open playbook run (running or awaiting its gate, newest started first) and then the 4 most recently started of the finished.
- * `gates` lists every release awaiting its gate, most recently changed first.
+ * `gates` lists every release awaiting its gate, most recently changed first. `abTests` lists every open A/B test, newest
+ * started first.
  */
 const workRail = projectView('workRail', {}, object({
   active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice), playbooks: array(workRailPlaybook),
   gates: array(workRailGate),
   architecture: optional(nullable(workRailArchitecture)),
+  abTests: optional(array(workRailAbTest)),
 }));
 /** A standalone quick task: a slice in no milestone. `intent` is the start of its plain-text intent, never all of it. */
 const quickTask = object({

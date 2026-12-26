@@ -5,7 +5,7 @@ import { useRightRailSlot } from '../layouts/header-slot';
 import { navigate, projectHref } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
-import { ActiveWork, WorkGroup, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailGate, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
+import { ActiveWork, WorkGroup, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailAbTest, type RailGate, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState, StatusRow } from './relay/Panel';
 import { StatusBadge, StatusDot } from './relay/Status';
@@ -202,6 +202,7 @@ const NO_GATES: readonly RailGate[] = [];
 const NO_NEEDS: readonly Need[] = [];
 const NO_SLICES: readonly RailSlice[] = [];
 const NO_PLAYBOOKS: readonly RailPlaybook[] = [];
+const NO_AB_TESTS: readonly RailAbTest[] = [];
 
 /** The rail's facts: what needs the owner, what runs and what is queued. */
 function useRailFacts(projectId: string, needList: readonly Need[] | null, agents: readonly RunningAgent[]) {
@@ -215,19 +216,19 @@ function useRailFacts(projectId: string, needList: readonly Need[] | null, agent
   }, [needList, ownerSlices]);
   const running = work?.running ?? NO_SLICES;
   const queued = work?.queued ?? NO_SLICES;
-  const { ownerPlaybooks, runningPlaybooks, architecture, otherAgents } = usePlaybookFacts(work, agents);
-  const runningCount = running.length + runningPlaybooks.length + Number(architecture !== null);
+  const { ownerPlaybooks, runningPlaybooks, architecture, abTests, otherAgents } = usePlaybookFacts(work, agents);
+  const runningCount = running.length + runningPlaybooks.length + abTests.length + Number(architecture !== null);
   const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
   return {
     loadingWork: work === null,
-    gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, architecture, otherAgents, queued, needCount,
+    gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, architecture, abTests, otherAgents, queued, needCount,
     activeCount: runningCount + otherAgents.filter(agent => agent.state === 'running').length,
     liveCount: needCount + runningCount + otherAgents.length + queued.length,
     loading: needList === null || work === null,
   };
 }
 
-/** The rail's playbook runs by group, and the running agents that are not already a card (a playbook step, the Architecture review). */
+/** The rail's playbook runs by group, and the running agents that are not already a card (a playbook step, the Architecture review, an A/B trial). */
 function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]) {
   // The chats view keeps each worker until its run closes, even after its own dispatch ends.
   const otherAgents = useMemo(() => work === null ? agents : agents.filter(agent => !work.shownSessions.has(agent.sessionId)), [agents, work]);
@@ -235,6 +236,7 @@ function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]
     ownerPlaybooks: work?.playbooks.owner ?? NO_PLAYBOOKS,
     runningPlaybooks: work?.playbooks.running ?? NO_PLAYBOOKS,
     architecture: work?.architecture ?? null,
+    abTests: work?.abTests ?? NO_AB_TESTS,
     otherAgents,
   };
 }
@@ -297,7 +299,7 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
           {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} projectId={projectId} onOpenSlice={onOpenSlice} />)}
           {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
         </WorkGroup>
-        <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} architecture={facts.architecture} projectId={projectId} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
+        <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} architecture={facts.architecture} abTests={facts.abTests} projectId={projectId} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
         <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
       </div>
       {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : (

@@ -164,3 +164,21 @@ test('a Fast review shows no percentage', () => {
   expect(section('Active')?.textContent).toContain('Checking code quality…');
   expect(section('Active')?.textContent).not.toContain('%');
 });
+
+const AB_RUN = '33333333-4444-4555-8666-777777777777';
+test('an A/B test is one card with its progress, opening its trial and stopping its run, with no second agent row', () => {
+  const abTest = {
+    runId: AB_RUN, workflowSlug: 'feature', workflowTitle: 'Feature', stepName: 'build', challenger: { runner: 'codex', model: 'gpt-5' },
+    completedTrials: 1, totalTrials: 3, passedTrials: 1, failedTrials: 0, currentTrialTitle: 'Parser slice', currentSessionId: AGENT.sessionId, startedAt: 0,
+  };
+  const { agents, sent } = renderRail({ work: { ...WORK, active: [], gates: [], abTests: [abTest] }, needs: [], agents: [AGENT] });
+  expect(rows('Active')).toHaveLength(1);
+  expect(texts('Active')[0]).toContain('A/B test · Feature build');
+  expect(texts('Active')[0]).toContain('Trial 2 of 31 passed · 0 failed');
+  act(() => rows('Active')[0]!.click());
+  expect(agents).toEqual(['A/B test · Feature build']);
+  act(() => link('Stop').click());
+  expect(sent.filter(frame => frame.type === 'rpc.call')).toEqual([
+    expect.objectContaining({ projectId: 'p1', call: { name: 'pipeline.stop', input: { target: 'run', runId: AB_RUN } } }),
+  ]);
+});

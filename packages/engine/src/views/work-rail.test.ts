@@ -116,7 +116,7 @@ test('runs starting together tie-break by slice id', () => {
   expect(ids(source.load().active)).toEqual([slice(1), slice(2)]);
 });
 
-test('at 100x history the rail loads in 3 indexed statements under 5 ms, at most 50 queued and 4 finished', async () => {
+test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most 50 queued and 4 finished', async () => {
   const rows: Row[] = Array.from({ length: 10_000 }, (_, i) => {
     const n = i + 1;
     if (n <= 3) return { n, state: 'active', updatedAt: n };
@@ -131,7 +131,7 @@ test('at 100x history the rail loads in 3 indexed statements under 5 ms, at most
     r: 'only open runs (runs_open) and the finished arm walking runs_playbook_recent in order, stopping at its LIMIT (asserted in the playbook test)',
   };
   const statements: string[] = [];
-  const rail = await withinBudget(engine.conn.db, { maxQueries: 3, allowScans }, (db) => workRailSource({
+  const rail = await withinBudget(engine.conn.db, { maxQueries: 4, allowScans }, (db) => workRailSource({
     prepare: (sql) => {
       statements.push(sql);
       return db.prepare(sql);
@@ -635,7 +635,7 @@ test('a run snapshot with no step list leaves the slice without step progress', 
 test('the Architecture review under way rides the rail from memory, and leaves it when the review ends', async () => {
   const engine = engineWith([]);
   let live: ReturnType<NonNullable<Parameters<typeof workRailSource>[1]>> = null;
-  const source = await withinBudget(engine.conn.db, { maxQueries: 3, allowScans: { g: 'releases_open', s: 'slices_done_recent', r: 'runs_open' } },
+  const source = await withinBudget(engine.conn.db, { maxQueries: 4, allowScans: { g: 'releases_open', s: 'slices_done_recent', r: 'runs_open' } },
     (db) => workRailSource(db, () => live));
   const idle = source.load();
   expect(idle.architecture).toBeNull();
@@ -646,4 +646,31 @@ test('the Architecture review under way rides the rail from memory, and leaves i
   expect(source.update(running, changes)).toBe(running);
   live = null;
   expect(source.update(running, changes).architecture).toBeNull();
+});
+
+test('open A/B tests ride the rail with their trial progress, and only a change to their run re-reads them', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(1);
+  const { conn } = engine;
+  const challenger = { runner: 'codex', model: 'gpt-5', effort: 'high' };
+  const trial = (title: string, status: string, arm: object | null) => ({ title, status, challenger: arm });
+  const card = (...trials: object[]) => JSON.stringify({ workflow: {}, card: { runId: RUN(2), workflowSlug: 'feature', workflowTitle: 'Feature', stepName: 'build', challenger, trials } });
+  const source = workRailSource(conn);
+  const before = source.load();
+  expect(before.abTests).toEqual([]);
+
+  conn.db.prepare(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES (?, 'ab', ?, 'active', 'delivery', 7, 7)`)
+    .run(RUN(2), card(trial('One', 'completed', { passed: true }), trial('Two', 'failed', { passed: false }),
+      trial('Three', 'running', { passed: false, sessionId: STEP_SESSION }), trial('Four', 'pending', null)));
+  const changes = new Map([['runs', new Set([RUN(2)])]]);
+  const running = source.update(before, changes);
+  expect(running.abTests).toEqual([{
+    runId: RUN(2), workflowSlug: 'feature', workflowTitle: 'Feature', stepName: 'build', challenger, completedTrials: 2, totalTrials: 4, passedTrials: 1, failedTrials: 1,
+    currentTrialTitle: 'Three', currentSessionId: STEP_SESSION, startedAt: 7,
+  }]);
+  expect(running.playbooks).toBe(before.playbooks);
+  expect(source.update(running, changes)).toBe(running);
+
+  conn.db.exec(`UPDATE runs SET state = 'completed', ended_at = 9 WHERE id = '${RUN(2)}'`);
+  expect(source.update(running, changes).abTests).toEqual([]);
 });
