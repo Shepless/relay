@@ -3,10 +3,23 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTransport } from '../transport/react';
 import { uploadFile } from '../transport/uploads';
 import { ApprovalCard, asQuestionKind } from './ApprovalCard';
+import type { useInboxActions } from './inbox-actions';
+import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
 import type { IconName } from './relay/Icon';
 
 /** What the project Inbox and Home's Inbox say alike of one item. */
+
+/** The Check Health card's three choices, in place of the usual ones. Nothing starts unless one is pressed. */
+export function CheckChoices({ projectId, actions }: { readonly projectId: string; readonly actions: ReturnType<typeof useInboxActions> }) {
+  return (
+    <>
+      <Button variant="outline" size="sm" onClick={() => actions.fixChecks(projectId)}>Fix it</Button>
+      <Button variant="ghost" size="sm" onClick={() => actions.askChecks(projectId)}>Ask Lead</Button>
+      <Button variant="ghost" size="sm" onClick={() => actions.snoozeChecks(projectId)}>Not now</Button>
+    </>
+  );
+}
 
 const KIND_ICON: Readonly<Record<string, { readonly name: IconName; readonly tone: string }>> = {
   question: { name: 'message-circle-question', tone: 'text-warning' },
@@ -18,6 +31,7 @@ const KIND_ICON: Readonly<Record<string, { readonly name: IconName; readonly ton
   chat: { name: 'message-square', tone: 'text-muted-foreground' },
   trigger: { name: 'zap', tone: 'text-muted-foreground' },
   playbook: { name: 'workflow', tone: 'text-muted-foreground' },
+  checks: { name: 'gauge', tone: 'text-muted-foreground' },
 };
 const OTHER_KIND = { name: 'inbox', tone: 'text-muted-foreground' } as const;
 

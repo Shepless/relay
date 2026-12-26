@@ -7,6 +7,7 @@ import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '
 import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { hasCheckAlert } from '../efficiency/check-health';
 import { checkedBuckets, type CleanupBucket } from '../files/cleanup';
 import { checkedPaths } from '../files/store';
 import { GATE_NOTE_MAX_CHARS } from '../pipeline/playbook-runner';
@@ -26,7 +27,7 @@ import type { ToolParts } from './actions';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
-type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'files.delete' | 'files.cleanup'>;
+type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'chat.inbox' | 'files.delete' | 'files.cleanup'>;
 
 interface ApprovalPlaces {
   readonly conn: SqlConnection;
@@ -627,6 +628,17 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return { title: `Remove ${what}?`, approveLabel: 'Remove workflow', bindings: [{ kind: 'workflow', id: slug }], targetWorkflowId: found.workflow.id };
       },
       run: async (args) => (await bridge.host('global.workflows.change', { op: 'remove', slug: text(args, 'slug'), ...scopeOf(args, projectId) }), 'removed'),
+    },
+    // Lead's "Fix it": it starts paid work, so only the owner's click does; the alert is checked again as it runs
+    'chat.fix_checks': {
+      card: () => {
+        if (!hasCheckAlert(conn)) throw new Error('There is no check alert to fix');
+        return { title: "Start a reviewed build to speed up this project's checks, without weakening any test or safety guard?", approveLabel: 'Start build' };
+      },
+      run: async (_args, sessionId) => {
+        await pipeline['chat.inbox']({ op: 'fixChecks', ...(isId('session', sessionId) ? { sessionId } : {}) });
+        return 'started';
+      },
     },
     // chat.end guards the deletion again, inside the transaction that deletes, so a chat busy since the card went up is kept
     'chat.delete': {

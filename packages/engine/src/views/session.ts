@@ -7,6 +7,7 @@ import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '.
 import { RELEASE_NOT_YET } from '../release/store';
 import { CardReconciler } from './card-reconciler';
 import { AutoCleanupScheduler } from '../files/cleanup';
+import { checkActions } from '../efficiency/check-fix';
 import { architectureHandlers, type ArchitectureService } from '../architecture/service';
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns, type Handovers, type SideQuestions } from './chat-handlers';
@@ -359,7 +360,10 @@ export class EngineSession {
       this.autoCleanup = new AutoCleanupScheduler({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted });
       this.autoCleanup.start();
     }
-    const chat = chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw, options.handovers);
+    const checks = checkActions({
+      conn, blobs: options.blobs, now: this.now, workflows: () => this.snapshots.workflows?.workflows, handlers: options.handlers,
+    });
+    const chat = chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw, options.handovers, checks);
     this.handlers = {
       'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),

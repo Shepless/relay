@@ -54,6 +54,7 @@ export function activitySections(items: readonly InboxItem[], now: number): { re
 /** Where opening an item leads. */
 export function inboxHref(projectId: string, item: InboxItem): string {
   const { kind, sessionId, sliceId, releaseId, runId, entityId } = item;
+  if (kind === 'checks') return projectHref(projectId, 'efficiency');
   if (kind === 'trigger') return projectHref(projectId, 'triggers', { trigger: entityId, run: runId });
   if (kind === 'release' || kind === 'train') return projectHref(projectId, 'releases', { release: releaseId });
   // A card or a playbook is answered in its chat, even when it is about one build.
@@ -80,6 +81,7 @@ const SOURCES: Readonly<Record<Source, { readonly tab: InboxTab; readonly label:
   archived: { tab: 'done', label: 'items marked done' },
   snoozed: { tab: 'needs', label: 'snoozed items' },
   trigger: { tab: 'activity', label: 'triggered runs' },
+  checks: { tab: 'needs', label: 'check alerts' },
 };
 export const olderLabel = (source: Source): string => `Show ${source === 'snoozed' ? 'more' : 'older'} ${SOURCES[source].label}`;
 

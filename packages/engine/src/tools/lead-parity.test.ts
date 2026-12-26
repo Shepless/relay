@@ -90,6 +90,8 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'pipeline.resolve#of=gate.note': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.revise': 'The owner\'s gate approval, above.',
   'pipeline.tests#op=run': 'tests_run runs the project checks on the repository or a slice copy directly.',
+  'chat.inbox#op=askChecks': 'Ask Lead only fills the owner\'s message box; Lead reads the same figures with efficiency_report.',
+  'chat.inbox#op=askChecks.sessionId': 'Ask Lead, above.',
   'chat.send#kind=answer': 'Answers to a question card are the owner\'s: an agent never answers for them.',
   'chat.send#kind=answer.sessionId': 'The owner\'s answers, above.',
   'chat.send#kind=answer.answers': 'The owner\'s answers, above.',
@@ -676,6 +678,12 @@ const PLAN: readonly Plan[] = [
   { tool: 'chat', calls: one({ action: 'dismiss_need', chatIds: [LEAD] }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
   {
     tool: 'chat',
+    calls: () => [{ action: 'snooze_checks' }, { action: 'fix_checks' }],
+    proves: () => expect(reached.filter(({ name }) => name === 'chat.inbox').map(({ input }) => input)).toEqual(
+      expect.arrayContaining([{ op: 'snoozeChecks' }, { op: 'fixChecks', sessionId: LEAD }])),
+  },
+  {
+    tool: 'chat',
     calls: (p) => {
       p.conn.db.exec(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${LEAD}', 90, 'owner', 'running', 1)`);
       const requestId = '00000000-0000-4000-8000-0000000000b1';
@@ -722,7 +730,8 @@ function made(parity: Parity): void {
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at)
       VALUES ('${WORKER}', 'Coder', 'claude', 'opus', '${DISPATCH}', '${LEAD}', 'open', 1, 1);
     INSERT INTO chat_reminders (id, session_id, note, due_at, created_at, updated_at) VALUES ('rem-1', '${LEAD}', 'Report back', 100, 1, 1);
-    INSERT INTO chat_reminders (id, session_id, note, enabled, created_at, updated_at) VALUES ('rem-2', '${LEAD}', 'Sent', 0, 1, 1);`);
+    INSERT INTO chat_reminders (id, session_id, note, enabled, created_at, updated_at) VALUES ('rem-2', '${LEAD}', 'Sent', 0, 1, 1);
+    INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:checks', 'Check health alert', '{}', 1);`);
   // a stash for git_status to list
   writeFileSync(join(parity.repo, 'shared.txt'), 'changed\n');
   execFileSync('git', ['stash', '--quiet'], { cwd: parity.repo });

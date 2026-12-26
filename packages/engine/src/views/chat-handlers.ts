@@ -4,6 +4,7 @@
 import type { RpcHandlerMap, RpcInput, RpcOutput, SessionId } from '@relay-v3/contract';
 import type { ChatQueue } from './chat-queue';
 import type { ChatReads } from './chat-reads';
+import type { CheckActions } from '../efficiency/check-fix';
 import type { ChatWrites, NotifyEvent } from './chat-writes';
 import type { ViewSource, ViewSources } from './hub';
 
@@ -48,7 +49,7 @@ export interface Handovers {
 }
 
 export function chatHandlers(
-  reads: ChatReads, writes: ChatWrites, queue: ChatQueue, turns?: ChatTurns, btw?: SideQuestions, handovers?: Handovers,
+  reads: ChatReads, writes: ChatWrites, queue: ChatQueue, turns?: ChatTurns, btw?: SideQuestions, handovers?: Handovers, checks?: CheckActions,
 ): ChatProcedures {
   const handingOver = (): Handovers => {
     if (!handovers) throw new Error('This engine runs no chats');
@@ -82,14 +83,21 @@ export function chatHandlers(
     'chat.transcript': ({ sessionId, ...cursor }) => Promise.resolve(reads.transcriptPage(sessionId, cursor)),
     'chat.itemBlob': ({ sessionId, itemId }) => Promise.resolve(reads.itemBlob(sessionId, itemId)),
     'chat.sentHistory': (input) => Promise.resolve(reads.sent(input)),
-    'chat.inbox': (input) => {
+    'chat.inbox': async (input) => {
+      if (input.op === 'fixChecks' || input.op === 'snoozeChecks' || input.op === 'askChecks') {
+        if (!checks) throw new Error('This engine keeps no Check Health');
+        if (input.op === 'fixChecks') return { needs: [], sliceId: await checks.fix(input.sessionId) };
+        if (input.op === 'snoozeChecks') checks.snooze();
+        else writes.addToDraft(input.sessionId, checks.question());
+        return { needs: [] };
+      }
       if (input.op === 'dismiss') writes.dismiss(input.needId);
       else if (input.op !== 'list') {
         writes.markInbox(input);
         // The `inbox` view shows the change: listing every waiting chat here would cost more with each and could fail a kept write.
-        return Promise.resolve({ needs: [] });
+        return { needs: [] };
       }
-      return Promise.resolve(reads.needs());
+      return reads.needs();
     },
     'chat.open': (input) => {
       const opened = writes.open(input);

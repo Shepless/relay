@@ -1,10 +1,11 @@
-import type { EngineToServer, InboxCursor, ProjectInbox, ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type InboxCursor, type ProjectInbox, type RpcHandlerMap, type ViewPatch } from '@relay-v3/contract';
 import { backfillQuestionSummaries, BlobStore, ItemPayloads, migrate, openConnection, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
+import { snoozeCheckAlert } from '../efficiency/check-health';
 import { EngineSession } from '../index';
 import { ReleaseStore } from '../release/store';
 import { rpc, testEngine } from './fixture';
@@ -409,7 +410,7 @@ test('the head counts all that waits behind a deep hidden prefix, by as few stat
   const counts = { needs: 5 + 55 + 55 + 28, ready: 1 + 27, unread: 5 };
   const few = behind(1001, 1600, () => source.load());
   expect(few.counts).toEqual(counts);
-  expect(few.statements).toBe(17); // five pages of questions, one of each other source, and four counts
+  expect(few.statements).toBe(18); // five pages of questions, one of each other source, and four counts
   expect(few.rows).toBeLessThanOrEqual(1000);
   source.load();
   const plans = reads.filter(({ sql }) => sql.includes('count(*) FILTER')).flatMap(({ sql }) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(({ detail }) => detail));
@@ -448,7 +449,7 @@ test('lists triggers by when their result came, and reads no row of those alread
   expect(inbox.more.map((cursor) => cursor.source)).toEqual(['completion', 'trigger']);
   expect(reads.find(({ sql }) => sql.includes('workflow_triggers_unread'))?.rows).toBe(61); // the unread ones alone
   expect(reads.find(({ sql }) => sql.includes('slices_unpinned_recent'))?.rows).toBe(0);
-  expect(reads).toHaveLength(12); // one statement a source, and three for what was set aside
+  expect(reads).toHaveLength(13); // one statement a source, and three for what was set aside
 });
 
 test('stops looking for a shippable slice after a bounded number of rows, yet acts on the train listed past them until a newer one', async () => {
@@ -570,4 +571,46 @@ test('a held build shows again once the chat asking about it is archived, though
   expect(needing(current)).not.toContain('slice Held build');
   engine.conn.db.prepare('UPDATE sessions SET archived_at = 1 WHERE id = ?').run(ASKING);
   expect(needing(source.update(current, new Map([['sessions', new Set([ASKING])]])))).toContain('slice Held build');
+});
+
+/** A raised Check Health alert, as `evaluateCheckHealth` keeps it. */
+const raise = (conn: SqlConnection): void => void conn.db.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:checks', 'Check health alert', ?, 900)")
+  .run(JSON.stringify({ raisedAt: 900, health: { waits: [], slowdowns: [], flakes: [{ file: 'a.test.ts', slices: 3, lastSeenAt: 900 }] } }));
+const alerts = (engine: Engine) => load(engine).items.filter((item) => item.kind === 'checks');
+
+test('a raised check alert is one card, which "Not now" takes down for 7 days without starting anything', async () => {
+  const engine = seeded();
+  expect(alerts(engine)).toEqual([]);
+  raise(engine.conn);
+  expect(alerts(engine)).toMatchObject([{ bucket: 'needs_you', title: 'Your checks could run better', subtitle: '1 flaky test file', occurrence: '900' }]);
+  expect(inboxHeadSource(engine.conn, () => 1000).load().items.filter((item) => item.kind === 'checks')).toHaveLength(1);
+  await rpc(engine, 'chat.inbox', { op: 'snoozeChecks' });
+  expect(alerts(engine)).toEqual([]);
+  expect(engine.conn.db.prepare("SELECT value FROM standing_consents WHERE key = 'health:checksSnoozedAt'").get()).toEqual({ value: '42' });
+  expect(engine.conn.db.prepare("SELECT count(*) AS n FROM slices WHERE workflow_slug = 'bugfix'").get()).toEqual({ n: 0 });
+  engine.conn.transaction(() => snoozeCheckAlert(engine.conn, 50)); // putting it off again moves the window
+  expect(engine.conn.db.prepare("SELECT value FROM standing_consents WHERE key = 'health:checksSnoozedAt'").get()).toEqual({ value: '50' });
+});
+
+test('"Fix it" starts one reviewed build held to the safety rules, and "Ask Lead" only fills the message box', async () => {
+  const build = vi.fn<RpcHandlerMap['pipeline.build']>(() => Promise.resolve({ queued: [] }));
+  const engine = testEngine({ 'pipeline.build': build });
+  engines.push(engine);
+  const bugfix = { id: id(70), ...DEFAULT_WORKFLOW_TEMPLATES.bugfix };
+  await engine.session.receive({ type: 'snapshot.workflows', workflows: [bugfix], catalog: [] });
+  raise(engine.conn);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const draft = () => engine.conn.db.prepare('SELECT draft_text AS text FROM sessions WHERE id = ?').get(sessionId) as { text: string };
+  await rpc(engine, 'chat.inbox', { op: 'askChecks', sessionId });
+  await rpc(engine, 'chat.inbox', { op: 'askChecks', sessionId });
+  expect(draft().text.match(/Check Health findings/g)).toHaveLength(1);
+  expect(build).not.toHaveBeenCalled();
+
+  const { sliceId } = await rpc(engine, 'chat.inbox', { op: 'fixChecks' });
+  expect(build).toHaveBeenCalledExactlyOnceWith({ target: 'slice', sliceId });
+  const slice = engine.conn.db.prepare('SELECT workflow_slug AS workflow, spec_markdown AS spec, milestone_id AS milestone FROM slices WHERE id = ?').get(sliceId!) as { workflow: string; spec: string; milestone: null };
+  expect(slice).toMatchObject({ workflow: 'bugfix', milestone: null });
+  for (const rule of [/critical guard/, /must not drop silently/, /matched timings/]) expect(slice.spec).toMatch(rule);
+  expect(alerts(engine)).toEqual([]);
+  await expect(rpc(engine, 'chat.inbox', { op: 'fixChecks' })).rejects.toThrow('no check alert');
 });

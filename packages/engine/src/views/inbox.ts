@@ -1,6 +1,6 @@
 // The project's one Inbox reader, projected live from the tables that own each item: open question and approval cards,
-// owner holds, parked and failed Playbook runs, releases waiting on the owner, finished work, unread chats and trigger
-// results. Each source is one statement that seeks an index newest first, joins the owner's sparse `inbox_state` by
+// owner holds, parked and failed Playbook runs, releases waiting on the owner, finished work, unread chats, trigger
+// results and the Check Health alert. Each source is one statement that seeks an index newest first, joins the owner's sparse `inbox_state` by
 // primary key and reads only inline columns (never `blobs/`). Rows not to be listed (snoozed, done, or ineligible in a
 // way no index can tell) are passed over a page at a time, up to a bound; a source that stops there or fills its share
 // says where, so the next read carries on from that place. For the host's totals, SQL alone counts what waits on the owner
@@ -9,6 +9,7 @@
 import { cleanPlainText, INBOX_HEAD_CAP, isId, sliceStatusOf, type InboxCursor, type InboxHead, type InboxItem, type LifecycleState, type ProjectInbox, type SliceHold } from '@relay-v3/contract';
 import { QUESTION_CARDS, type SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
+import { CHECK_ALERT_KEY } from '../efficiency/check-health';
 import { NEXT_TRAIN_HEAD, RELEASE_NOT_YET, readySlice, workFinished } from '../release/store';
 import { OPEN_QUESTION } from './chat-queue';
 import { OWNER_HELD } from './chat-reads';
@@ -184,6 +185,14 @@ const TRIGGERS = statementsOf({
   eligible: "NOT (r.state = 'failed' AND r.workflow_kind = 'thinking' AND r.slice_id IS NULL)",
 });
 
+/** The Check Health alert, at most one row: it is taken down while put off, and raised again by a later check. */
+const found = (kind: string): string => `CASE WHEN json_valid(h.value) THEN json_array_length(h.value, '$.health.${kind}') END AS ${kind}`;
+const CHECKS = statementsOf({
+  columns: `${found('waits')}, ${found('slowdowns')}, ${found('flakes')}`,
+  table: 'standing_consents AS h', index: 'sqlite_autoindex_standing_consents_1', where: `h.key = '${CHECK_ALERT_KEY}'`,
+  at: 'h.created_at', id: 'h.key', kind: "'checks'", entityId: 'h.key', occurrence: 'CAST(h.created_at AS TEXT)',
+});
+
 const plain = (text: string | null, fallback: string): string => cleanPlainText(text ?? '').slice(0, TITLE_CHARS) || fallback;
 
 type SessionRef = NonNullable<Candidate['sessionId']>;
@@ -243,6 +252,20 @@ const chatItem = (row: { sessionId: SessionRef; title: string; occurrence: strin
   kind: 'chat', entityId: row.sessionId, occurrence: row.occurrence, bucket: 'activity', title: plain(row.title, 'Chat'),
   subtitle: 'New reply', occurredAt: row.at, sessionId: row.sessionId,
 });
+
+/** The counts are null when the alert was too long to keep whole. */
+interface ChecksRow { occurrence: string; at: number; waits: number | null; slowdowns: number | null; flakes: number | null }
+function checksItem(row: ChecksRow): Candidate {
+  const found = [
+    row.waits ? `${row.waits} mostly waiting` : '',
+    row.slowdowns ? `${row.slowdowns} got slower` : '',
+    row.flakes ? `${row.flakes} flaky test ${row.flakes === 1 ? 'file' : 'files'}` : '',
+  ].filter(Boolean).join(' · ');
+  return {
+    kind: 'checks', entityId: CHECK_ALERT_KEY, occurrence: row.occurrence, bucket: 'needs_you', title: 'Your checks could run better',
+    subtitle: found || 'Several checks need attention', occurredAt: row.at,
+  };
+}
 
 const triggerItem = (row: { triggerId: string; occurrence: string; title: string; runId: RunRef; state: string; at: number }): Candidate => ({
   kind: 'trigger', entityId: row.triggerId, occurrence: row.occurrence, bucket: 'activity', title: plain(row.title, 'Trigger'),
@@ -343,6 +366,7 @@ const SOURCES: Readonly<Record<SourceName, Source>> = {
   completion: sourceOf('completion', COMPLETED, completedItem, { kinds: ['completion'], tables: ['slices', 'milestones'], limit: FINISHED }),
   chat: sourceOf('chat', UNREAD, chatItem, { kinds: ['chat'], tables: ['sessions', QUESTION_CARDS] }),
   trigger: sourceOf('trigger', TRIGGERS, triggerItem, { kinds: ['trigger'], tables: ['workflow_triggers', 'runs'] }),
+  checks: sourceOf('checks', CHECKS, checksItem, { kinds: ['checks'], tables: ['standing_consents'] }),
 };
 /** `question` comes first: whether it changed says whether the sources its cards stand in for must be read again. */
 const NAMES = Object.keys(SOURCES) as SourceName[];

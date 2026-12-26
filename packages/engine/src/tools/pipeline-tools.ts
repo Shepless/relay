@@ -314,6 +314,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     chat: {
       ...chatActs(conn, chats),
       ...handoverActs(conn, chats, places.handovers),
+      snooze_checks: () => chats['chat.inbox']({ op: 'snoozeChecks' }),
       dismiss_need: async (args) => {
         const named = chatIdsOf(args);
         const question = optionalText(args, 'question');

@@ -49,13 +49,13 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
     hostCalls.push(message.call);
     queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: { ok: true } } as never }));
   });
-  const record = (name: string) => (input: unknown) => (pipelineCalls.push({ name, input }), Promise.resolve({ ok: true as const }));
+  const record = (name: string) => (input: unknown) => (pipelineCalls.push({ name, input }), Promise.resolve({ ok: true as const, needs: [] }));
   let turnId = records.startTurn('user');
   let segment = 0;
   const places = {
     conn, blobs, bridge, projectId: 'p1', snapshots: () => ({ workflows: null, config: null, quota: { subscriptions: [{ id: 'work', label: 'Work', options: [] } as never] } }), repoDir: join(dir, 'repo'), recordsDir: join(dir, 'records'), now,
     pipeline: {
-      'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'),
+      'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'), 'chat.inbox': record('chat.inbox'),
       'files.delete': (input: { paths: readonly string[] }) => (pipelineCalls.push({ name: 'files.delete', input }), Promise.resolve({ deleted: input.paths, detached: 1, freedBytes: 0 })),
       'files.cleanup': (input: { op: 'preview' | 'run' }) => (pipelineCalls.push({ name: 'files.cleanup', input }), Promise.resolve({
         buckets: {

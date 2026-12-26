@@ -5,7 +5,7 @@ import type { ViewValue } from '../../transport/ws';
 import { cn } from '../../ui/cn';
 import { BELOW_DESKTOP, useMediaQuery } from '../../ui/use-media-query';
 import { useInboxActions } from '../inbox-actions';
-import { asksOwner, InlineAnswer, kindIcon, openLabel } from '../inbox-item-parts';
+import { asksOwner, CheckChoices, InlineAnswer, kindIcon, openLabel } from '../inbox-item-parts';
 import { inboxHref, inboxKey } from '../inbox-model';
 import { Monogram } from '../relay/Badge';
 import { Button, IconButton } from '../relay/Button';
@@ -195,10 +195,12 @@ function ItemRow({ row, actions }: { readonly row: GlobalRow; readonly actions: 
             </div>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-7 md:pl-0">
-            {asksOwner(item) && <Button variant="outline" size="sm" aria-expanded={answering} onClick={() => setAnswering(!answering)}>{answering ? 'Close' : item.kind === 'approval' ? 'Review' : 'Answer'}</Button>}
-            <Button variant="ghost" size="sm" className="max-w-full min-w-0" onClick={() => navigate(inboxHref(projectId, item))}><span className="truncate">{openLabel(item) ?? `Open ${project}`}</span></Button>
-            <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(projectId, item)} />
-            <IconButton icon="check" size="sm" label="Done" onClick={() => actions.done(projectId, item)} />
+            {item.kind === 'checks' ? <CheckChoices projectId={projectId} actions={actions} /> : <>
+              {asksOwner(item) && <Button variant="outline" size="sm" aria-expanded={answering} onClick={() => setAnswering(!answering)}>{answering ? 'Close' : item.kind === 'approval' ? 'Review' : 'Answer'}</Button>}
+              <Button variant="ghost" size="sm" className="max-w-full min-w-0" onClick={() => navigate(inboxHref(projectId, item))}><span className="truncate">{openLabel(item) ?? `Open ${project}`}</span></Button>
+              <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(projectId, item)} />
+              <IconButton icon="check" size="sm" label="Done" onClick={() => actions.done(projectId, item)} />
+            </>}
           </div>
         </div>
         {answering && <InlineAnswer projectId={projectId} item={item} />}

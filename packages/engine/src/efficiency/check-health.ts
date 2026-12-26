@@ -16,7 +16,7 @@ const INLINE_BYTES = 3_800;
 /** A longer folder and command, or file path, goes to a blob; under it, a full history stays within 4 KiB. */
 const INLINE_NAME_BYTES = 512;
 /** Oversized alerts point to the same histories read by readCheckHealth. */
-const ALERT_KEY = 'health:checks';
+export const CHECK_ALERT_KEY = 'health:checks';
 /** When the owner last put the alert off, epoch ms. */
 const SNOOZED_KEY = 'health:checksSnoozedAt';
 /** The last check run folded into the histories. */
@@ -93,6 +93,16 @@ function changedBlobs({ before, after }: Folded<History>): string[] {
   const names = (from: ReadonlyMap<string, History>, other: ReadonlyMap<string, History>) =>
     [...from].flatMap(([key, history]) => (other.has(key) ? [] : blobOf(history) ?? []));
   return [...names(before, after), ...names(after, before)];
+}
+
+export const hasCheckAlert = (conn: Pick<SqlConnection, 'prepare'>): boolean => conn.prepare(READ).get(CHECK_ALERT_KEY) !== undefined;
+
+/** "Not now": takes the alert down and keeps it down for `SNOOZE_MS`. Call inside a transaction. */
+export function snoozeCheckAlert(conn: Pick<SqlConnection, 'prepare' | 'changed'>, now: number): void {
+  conn.prepare(WRITE).run(SNOOZED_KEY, 'Check health put off', String(now), now, null);
+  // `WRITE` keeps an existing row's creation time, so only the value says when it was last put off.
+  conn.prepare(CLEAR).run(CHECK_ALERT_KEY);
+  conn.changed('standing_consents', CHECK_ALERT_KEY);
 }
 
 /** Check Health as of the last check a slice finished. */
@@ -187,20 +197,20 @@ export function keptOutput(blobs: Pick<BlobStore, 'read'>, hash: string): string
 }
 
 function keepAlert(conn: SqlConnection, health: CheckHealth, now: number): void {
-  const kept = read(conn, ALERT_KEY);
+  const kept = read(conn, CHECK_ALERT_KEY);
   const snoozedAt = read(conn, SNOOZED_KEY);
   const snoozed = snoozedAt !== undefined && now - Number(snoozedAt) < SNOOZE_MS;
   const found = health.waits.length + health.slowdowns.length + health.flakes.length > 0;
   if (!found || snoozed) {
     if (kept === undefined) return;
-    conn.prepare(CLEAR).run(ALERT_KEY);
+    conn.prepare(CLEAR).run(CHECK_ALERT_KEY);
   } else {
     const raisedAt = kept === undefined ? now : (JSON.parse(kept) as { raisedAt: number }).raisedAt;
     const inline = JSON.stringify({ raisedAt, health });
     const value = Buffer.byteLength(inline) <= INLINE_BYTES ? inline
       : JSON.stringify({ raisedAt, healthRef: 'efficiency.report.checkHealth', digest: keyOf('', inline) });
     if (value === kept) return;
-    conn.prepare(WRITE).run(ALERT_KEY, 'Check health alert', value, now, null);
+    conn.prepare(WRITE).run(CHECK_ALERT_KEY, 'Check health alert', value, now, null);
   }
-  conn.changed('standing_consents', ALERT_KEY);
+  conn.changed('standing_consents', CHECK_ALERT_KEY);
 }

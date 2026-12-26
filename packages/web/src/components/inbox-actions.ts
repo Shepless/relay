@@ -1,5 +1,6 @@
 import type { InboxItem } from '@relay-v3/contract';
 import { useRef, useState } from 'react';
+import { navigate, projectHref } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { backAt, inboxRefOf, tomorrow9am } from './inbox-model';
 
@@ -11,9 +12,10 @@ export function useInboxActions() {
   const socket = useTransport();
   const [error, setError] = useState<string | null>(null);
   const undoToast = useRef<string | null>(null);
+  const fail = (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure));
   const run = (call: Promise<unknown>, then?: () => void) => {
     setError(null);
-    call.then(then, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)));
+    call.then(then, fail);
   };
   const act = (op: 'archive' | 'unarchive' | 'unsnooze', projectId: string, item: InboxItem, then?: () => void) =>
     run(socket.call('chat.inbox', { op, ...inboxRefOf(item) }, projectId), then);
@@ -24,6 +26,27 @@ export function useInboxActions() {
   };
   return {
     error,
+    /** Starts the reviewed speed-up build the Check Health alert offers. */
+    fixChecks(projectId: string) {
+      setError(null);
+      socket.call('chat.inbox', { op: 'fixChecks' }, projectId).then(({ sliceId }) => {
+        socket.pushToast({
+          tone: 'success', title: 'Speed-up build started', body: 'It is reviewed before it is merged.',
+          ...(sliceId === undefined ? {} : { action: { label: 'Open', run: () => navigate(projectHref(projectId, 'work', { slice: sliceId })) } }),
+        });
+      }, fail);
+    },
+    /** Opens Lead Chat with the findings in the message box, for the owner to send. */
+    askChecks(projectId: string) {
+      run(socket.call('chat.open', { kind: 'lead' }, projectId).then(async ({ sessionId }) => {
+        await socket.call('chat.inbox', { op: 'askChecks', sessionId }, projectId);
+        navigate(projectHref(projectId, 'lead', { chat: sessionId }));
+      }));
+    },
+    snoozeChecks(projectId: string) {
+      run(socket.call('chat.inbox', { op: 'snoozeChecks' }, projectId),
+        () => socket.pushToast({ tone: 'success', title: 'Put off', body: 'Relay will not raise this for 7 days.' }));
+    },
     moveBack: (projectId: string, item: InboxItem) => act('unarchive', projectId, item),
     bringBack: (projectId: string, item: InboxItem) => act('unsnooze', projectId, item),
     done: (projectId: string, item: InboxItem) =>

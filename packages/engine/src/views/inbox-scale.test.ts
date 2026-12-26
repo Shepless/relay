@@ -34,8 +34,8 @@ const allowScans = { json_each: 'the at most 50 ids of one set-aside page' };
 const read = <T>(maxQueries: number, work: (db: DatabaseSync) => T) => withinBudget(engine.conn.db, { maxQueries, allowScans }, work);
 
 test('the Project Inbox over 12,000 finished builds reads a bounded page of each list by index', async () => {
-  // nine sources, two more pages past the done builds, two set-aside pages with a lookup each, and the answered questions
-  const inbox = await read(16, (db) => inboxSource(db, () => 1000).load());
+  // ten sources, two more pages past the done builds, two set-aside pages with a lookup each, and the answered questions
+  const inbox = await read(17, (db) => inboxSource(db, () => 1000).load());
   const finished = inbox.items.filter((item) => item.kind === 'completion');
   expect([finished.length, finished[0]?.entityId]).toEqual([25, 'f11800']);
   expect(inbox.items.filter((item) => item.kind === 'slice')).toHaveLength(50);
@@ -49,8 +49,8 @@ test('the Project Inbox over 12,000 finished builds reads a bounded page of each
 });
 
 test('the head the host keeps is read within the same bounds, and counts all the held builds', async () => {
-  // the eleven source pages, and one count for the held builds past their page
-  const head = await read(12, (db) => inboxHeadSource(db, () => 1000).load());
+  // the twelve source pages, and one count for the held builds past their page
+  const head = await read(13, (db) => inboxHeadSource(db, () => 1000).load());
   expect(head.items).toHaveLength(50);
   expect(head.counts.needs).toBe(60);
 });

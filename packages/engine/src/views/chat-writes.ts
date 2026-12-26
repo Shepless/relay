@@ -19,7 +19,7 @@ type Update = RpcInput<'chat.update'>;
 type Move = Extract<Update, { set: 'move' }>;
 type Retry = RpcInput<'chat.retry'>;
 type Edit = RpcInput<'chat.edit'>;
-type InboxMark = Exclude<RpcInput<'chat.inbox'>, { op: 'list' | 'dismiss' }>;
+type InboxMark = Extract<RpcInput<'chat.inbox'>, { occurrence: string }>;
 /** Messages taken together as one turn (payloads as stored), as one message: their texts, attachments, mentions and answers, in order. */
 function asOne(stored: readonly (string | null)[]): Record<string, unknown> {
   const messages = stored.map((raw) => ({ ...messageOf(raw), answers: payloadOf(raw).answers }));
@@ -399,6 +399,16 @@ export class ChatWrites {
           break;
       }
       return {};
+    });
+  }
+
+  /** Adds `text` to the end of chat `sessionId`'s unsent message, once: for the owner to read, edit and send. */
+  addToDraft(sessionId: string, text: string): void {
+    assertChatOpenToChange(this.conn, sessionId);
+    this.conn.transaction(() => {
+      const chat = this.conn.prepare('SELECT draft_text AS draft FROM sessions WHERE id = ?').get(sessionId) as { draft: string } | undefined;
+      if (!chat) throw new Error(`No chat ${sessionId}`);
+      if (!chat.draft.includes(text)) this.saveDraft(sessionId, [chat.draft, text].filter(Boolean).join('\n\n'), undefined);
     });
   }
 

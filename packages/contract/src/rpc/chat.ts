@@ -326,6 +326,10 @@ export const CHAT_PROCEDURES = {
    * `unarchive` to take either back. Each names the item's `occurrence` as the `inbox` view listed it and is refused once
    * the item has changed; none answers or settles it. Only `list` and `dismiss` answer the needs: the rest answer none,
    * as the `inbox` view shows what they did.
+   *
+   * The Check Health alert has its own three: `fixChecks` creates and starts a reviewed speed-up build (answering its
+   * `sliceId`; `sessionId` is the Lead chat that asked), `snoozeChecks` puts the alert off for 7 days, and `askChecks`
+   * adds its figures to the unsent message of chat `sessionId`.
    */
   'chat.inbox': procedure(
     discriminated(
@@ -337,8 +341,11 @@ export const CHAT_PROCEDURES = {
       object({ op: literal('unsnooze'), ...inboxRef }),
       object({ op: literal('archive'), ...inboxRef }),
       object({ op: literal('unarchive'), ...inboxRef }),
+      object({ op: literal('fixChecks'), sessionId: optional(sessionId) }),
+      object({ op: literal('snoozeChecks') }),
+      object({ op: literal('askChecks'), sessionId }),
     ),
-    object({ needs: array(need) }),
+    object({ needs: array(need), sliceId: optional(sliceId) }),
   ),
   'chat.open': procedure(
     discriminated(

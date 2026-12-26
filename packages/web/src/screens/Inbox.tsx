@@ -1,7 +1,7 @@
 import type { InboxCursor, InboxItem, ProjectInbox } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { useInboxActions } from '../components/inbox-actions';
-import { asksOwner, InlineAnswer, kindIcon, openLabel } from '../components/inbox-item-parts';
+import { asksOwner, CheckChoices, InlineAnswer, kindIcon, openLabel } from '../components/inbox-item-parts';
 import {
   activityOf, activitySections, backAt, grouped, inboxHref, inboxKey, inboxTab, needsOf, olderLabel, olderOf,
   type ActivityEntry, type InboxTab,
@@ -85,6 +85,7 @@ function useProjectActions(projectId: string) {
   return {
     projectId,
     error: actions.error,
+    checks: actions,
     moveBack: (item: InboxItem) => actions.moveBack(projectId, item),
     bringBack: (item: InboxItem) => actions.bringBack(projectId, item),
     done: (item: InboxItem) => actions.done(projectId, item),
@@ -254,11 +255,13 @@ function ItemRow({ item, actions }: { readonly item: InboxItem; readonly actions
             </div>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-7 md:pl-0">
-            {asks && <Button variant="outline" size="sm" aria-expanded={answering} onClick={() => setAnswering(!answering)}>{answering ? 'Close' : item.kind === 'approval' ? 'Review' : 'Answer'}</Button>}
-            <Button variant="ghost" size="sm" onClick={() => navigate(inboxHref(actions.projectId, item))}>{openLabel(item) ?? 'Open'}</Button>
-            <Button variant="ghost" size="sm" onClick={() => actions.markRead(item)}>{unread ? 'Mark read' : 'Mark unread'}</Button>
-            <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(item)} />
-            <IconButton icon="check" size="sm" label="Done" onClick={() => actions.done(item)} />
+            {item.kind === 'checks' ? <CheckChoices projectId={actions.projectId} actions={actions.checks} /> : <>
+              {asks && <Button variant="outline" size="sm" aria-expanded={answering} onClick={() => setAnswering(!answering)}>{answering ? 'Close' : item.kind === 'approval' ? 'Review' : 'Answer'}</Button>}
+              <Button variant="ghost" size="sm" onClick={() => navigate(inboxHref(actions.projectId, item))}>{openLabel(item) ?? 'Open'}</Button>
+              <Button variant="ghost" size="sm" onClick={() => actions.markRead(item)}>{unread ? 'Mark read' : 'Mark unread'}</Button>
+              <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(item)} />
+              <IconButton icon="check" size="sm" label="Done" onClick={() => actions.done(item)} />
+            </>}
           </div>
         </div>
         {answering && <InlineAnswer projectId={actions.projectId} item={item} />}

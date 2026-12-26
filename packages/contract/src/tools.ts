@@ -122,7 +122,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   files: destroy(ANY, ['files.saveDoc', 'files.delete', 'files.cleanup'], {}, { delete: LEAD_CARD, cleanup: LEAD_CARD }),
   chat_history: { ...look(CHAT, ['chat.transcript', 'chat.search']), leadFields: ['previousSessionId'] },
   reminder: destroy(CHAT, ['triggers.cancelReminder', 'triggers.clearSentReminders']),
-  chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER }),
+  chat: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end', 'chat.update', 'chat.inbox'], {}, { delete: OWNER, fix_checks: OWNER }),
   // Step dispatches of slices, playbooks, A/B tests and releases
   worker_read: look(LEAD, ['pipeline.runs', 'pipeline.dispatchHandoff']),
   // The running product: only `exec` is a worker's
