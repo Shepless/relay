@@ -241,11 +241,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const { sendTargets, sendTargetsReader } = useSendTargets(projectId, readOnly);
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
-  const carried = useMemo(() => items.find((item): item is HandoverItem => item.kind === 'lead_handover'), [items]);
-  // the brief opens the thread, so it is a row only once the thread's start is loaded; `null` is that row
-  const brief = history?.hasMoreBefore === true ? null : briefOf(carried, props.handover, reads.loadItemBlob);
-  const briefed = brief !== null;
-  const rows = useMemo<readonly (Exchange | null)[]>(() => (briefed ? [null, ...exchanges] : exchanges), [briefed, exchanges]);
+  const { brief, rows } = useFeedRows(props, exchanges);
   // the exchange holding Lead's newest answer: the only one whose release and handoff cards are offered
   const newestExchange = useMemo(() => (atLive ? exchanges.findLast((exchange) => exchange.entries.some(isAnswer)) : undefined), [exchanges, atLive]);
   const [opened, setOpened] = useState<OpenedFile | null>(null);
@@ -297,6 +293,16 @@ export function ChatFeed(props: ChatFeedProps) {
       {opened !== null && <OpenedFileViewer key={`${opened.url}:${opened.line ?? ''}`} file={opened} onClose={() => setOpened(null)} />}
     </div>
   );
+}
+
+/** The feed's rows: its exchanges, after the handover brief's own row (`null`) when the chat took over with one. */
+function useFeedRows({ items, history, handover, actions }: ChatFeedProps, exchanges: readonly Exchange[]) {
+  const carried = useMemo(() => items.find((item): item is HandoverItem => item.kind === 'lead_handover'), [items]);
+  // the brief opens the thread, so it is a row only once the thread's start is loaded
+  const brief = history?.hasMoreBefore === true ? null : briefOf(carried, handover, actions.loadItemBlob);
+  const briefed = brief !== null;
+  const rows = useMemo<readonly (Exchange | null)[]>(() => (briefed ? [null, ...exchanges] : exchanges), [briefed, exchanges]);
+  return { brief, rows };
 }
 
 /** The brief to show: the loaded item's own text, else as the chat names it, read only when its card is opened. */
