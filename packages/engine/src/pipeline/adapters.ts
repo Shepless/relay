@@ -42,6 +42,7 @@ import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtim
 import { checkRepairScope, pathsIn, type ScopeInput } from './scope-guard';
 import { stepIdentity } from './step-prompts';
 import { buildSliceTask } from './slice-prompt';
+import { readSliceDelivery } from './delivery-target';
 
 export interface LiveDeps {
   readonly conn: SqlConnection;
@@ -512,13 +513,13 @@ interface RecoveryTurn {
 }
 
 /**
- * What a recovery replays the slice's build onto, and its name: its milestone branch's tip; under `pull_request` delivery
- * the target branch as the merge queue reads it from origin; else main (no commit given).
+ * What a recovery replays the slice's build onto, and its name: its milestone branch's tip; for a pull request
+ * (`delivery-target`) the target branch as the merge queue reads it from origin; else main (no commit given).
  */
 async function recoveryTarget({ conn, worktrees }: LiveDeps, sliceId: string): Promise<{ targetCommit: string | undefined; onto: RecoveryOnto }> {
   const milestoneTip = await milestoneBase(conn, worktrees, sliceId);
   if (milestoneTip !== undefined) return { targetCommit: milestoneTip, onto: 'the milestone branch' };
-  const remote = deliveryMode(conn) === 'pull_request' ? await fetchRemoteTarget(worktrees, runGitHub) : null;
+  const remote = readSliceDelivery(conn, sliceId)?.target.mode === 'pull_request' ? await fetchRemoteTarget(worktrees, runGitHub) : null;
   return { targetCommit: remote ?? undefined, onto: 'main' };
 }
 
@@ -610,17 +611,11 @@ async function workplace({ conn, worktrees }: LiveDeps, context: StepContext, so
   return { cwd: build.path, writable: context.step.step_type !== 'review' && context.step.step_name !== REPLAN, build };
 }
 
-const DELIVERY_MODE = 'SELECT delivery_mode AS mode FROM project_settings WHERE id = 1';
-const deliveryMode = (conn: SqlConnection): string => (conn.prepare(DELIVERY_MODE).get() as { mode: string }).mode;
-const MILESTONE_OF_SLICE = `SELECT m.id AS id, m.code AS code, m.branch_name AS branchName
-  FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
-
 /** Where a slice's build starts (and is replayed onto when it recovers) under `milestone_branch` delivery: the tip of its milestone's branch (made on first use), so it lands on what its milestone already holds. Undefined (main) otherwise. */
 async function milestoneBase(conn: SqlConnection, worktrees: Worktrees, sliceId: string): Promise<string | undefined> {
-  if (deliveryMode(conn) !== 'milestone_branch') return undefined;
-  const milestone = conn.prepare(MILESTONE_OF_SLICE).get(sliceId) as { id: string; code: string | null; branchName: string | null } | undefined;
-  if (!milestone) return undefined;
-  const { branch } = await ensureMilestoneBranch(conn, worktrees, milestone);
+  const target = readSliceDelivery(conn, sliceId)?.target;
+  if (target?.mode !== 'milestone_branch') return undefined;
+  const { branch } = await ensureMilestoneBranch(conn, worktrees, target.milestone);
   return revParse(worktrees.project.repoDir, `refs/heads/${branch}`);
 }
 
@@ -690,14 +685,25 @@ export const OUTPUT_DONE: Readonly<Record<Exclude<StepOutputKind, 'verdict' | 'c
  * How a model step says it is done: what its `output` names, or else what it implies (committed code for a delivery build,
  * a report otherwise). Only a delivery build's code is committed and checked by Relay.
  */
-function doneLine(output: StepOutputKind | undefined, builds: boolean): string {
+function doneLine(output: StepOutputKind | undefined, builds: boolean, quick: boolean): string {
   const kind = output ?? (builds ? 'code' : 'report');
-  if (kind === 'code' || kind === 'verdict') return builds ? `${TICK_TASKS}: Relay commits and checks what you leave.` : `${TICK_TASKS}.`;
+  const end = quick ? 'When you are done, end your reply' : TICK_TASKS;
+  if (kind === 'code' || kind === 'verdict') return builds ? `${end}: Relay commits and checks what you leave.` : `${end}.`;
   return OUTPUT_DONE[kind];
 }
 
 /** A step's playbook brief, as a section of its task; '' when it has none. */
 export const briefOf = (step: Pick<WorkflowStep, 'brief'>): string => (step.brief === undefined ? '' : `\n\nThis step's brief:\n${step.brief}`);
+
+/** What a reviewer is asked: the change against the plan (a quick task's intent), then one verdict. */
+function reviewTask(conn: SqlConnection, context: StepContext, quick: boolean, reviewed: ReviewScope | undefined): string {
+  const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
+  const against = quick ? "the task's intent above." : `the slice's plan and the milestone's decisions:\n${decisions}`;
+  const rulings = quick ? '' : ' and your ruling on each acceptance check in `checks` (checkId, met, reason)';
+  return `Review the change in this folder against ${against}${briefOf(context.step)}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
+    + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
+    + `with your \`summary\`, each of your \`findings\` (text, file, line, severity)${rulings}. Optionally add up to 5 \`lookClosely\` hunks (file, line, note) the owner should read closely.`;
+}
 
 /** What a model step is asked to do, with its playbook brief, ending with how it says it is done: a `verdict`, or what its output names. `onto` is what a rebase repair's build was replayed onto. */
 export function stepTask(
@@ -706,13 +712,10 @@ export function stepTask(
   const { conn } = deps;
   const { step } = context;
   const brief = briefOf(step);
-  if (step.step_type === 'review') {
-    const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
-    return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}${brief}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
-      + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
-      + 'with your `summary`, each of your `findings` (text, file, line, severity) and your ruling on each acceptance check in `checks` (checkId, met, reason). Optionally add up to 5 `lookClosely` hunks (file, line, note) the owner should read closely.';
-  }
-  const done = doneLine(step.output, builds);
+  // A quick task is its plain intent: it has no milestone decisions, plan tasks or acceptance checks to speak of.
+  const quick = readSliceDelivery(conn, context.sliceId)?.intent != null;
+  if (step.step_type === 'review') return reviewTask(conn, context, quick, reviewed);
+  const done = doneLine(step.output, builds, quick);
   if (step.step_name === REPLAN) {
     return `This slice's work in this folder failed and its repairs ran out. ${lastFailure(deps, context.runId).why}\n\nWork out why, and a better approach. `
       + 'Change nothing: end your reply with the revised approach, step by step. The slice is then built again from its plan, following it.';

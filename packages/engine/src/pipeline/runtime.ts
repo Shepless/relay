@@ -46,7 +46,8 @@ export interface Counters {
 /** One slice in flight: its lifecycle row, its counters and the workflow snapshot its run started on. */
 export interface SliceRuntime extends Counters {
   readonly sliceId: string;
-  readonly milestoneId: string;
+  /** Null for a standalone quick task. */
+  readonly milestoneId: string | null;
   readonly state: LifecycleState;
   readonly currentStep: string | null;
   /** The slice's one active hold, or null while nothing holds it. */
@@ -591,8 +592,8 @@ export class RuntimeStore {
     return (this.conn.prepare(MERGE_HEAD).get() as { n: number | null }).n;
   }
 
-  /** The milestone's decisions, in order: the packet a reviewer checks the change against. */
-  decisions(milestoneId: string): Decision[] {
+  /** The milestone's decisions, in order: the packet a reviewer checks the change against. A quick task has none. */
+  decisions(milestoneId: string | null): Decision[] {
     return this.conn.prepare(DECISIONS).all(milestoneId) as unknown as Decision[];
   }
 

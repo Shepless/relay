@@ -442,3 +442,61 @@ test('milestone_branch mode lands slices one after another on the milestone bran
   expect(slice(conn, 's2')).toMatchObject({ landed: 'relay/milestone-m1' });
   expect([sh(repo.repo, 'rev-parse', 'main'), landed]).toEqual([main, []]);
 });
+
+/** A committed build for a standalone quick task `q`: a slice in no milestone. */
+async function startQuick(conn: SqlConnection, runner: WorkflowRunner, worktrees: Worktrees): Promise<void> {
+  addSlice(conn, 'q');
+  conn.prepare("UPDATE slices SET milestone_id = NULL, title = 'Fix the header', spec_markdown = 'Stop the header wrapping' WHERE id = 'q'").run();
+  runner.start('q', FLOW);
+  const build = await worktrees.createBuild(String(runtimeRow(conn, 'q').run_id), 'relay/q');
+  writeFileSync(join(build.path, 'q.txt'), 'q');
+}
+
+test('a quick task merges straight onto the target branch in a direct project, under its own title', async () => {
+  const conn = testProject();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { queue, landed } = testQueue(conn, worktrees);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
+  await startQuick(conn, runner, worktrees);
+
+  expect(await runner.run('q')).toEqual({ status: 'done' });
+  expect(sh(repo.repo, 'log', '-1', '--format=%s', 'main')).toBe('Fix the header');
+  expect(landed.map(({ sliceId }) => sliceId)).toEqual(['q']);
+});
+
+test.each(['pull_request', 'milestone_branch'])('a quick task in a %s project opens its own pull request, leaving the target branch alone', async (mode) => {
+  addOrigin(repo.root, repo.repo);
+  const conn = testProject();
+  setSettings(conn, `delivery_mode = '${mode}'`);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const bodies: (string | undefined)[] = [];
+  const github = fakeGitHub((args) => ({ ok: true, stdout: args.startsWith('pr list') ? '[]' : 'https://github.com/o/r/pull/7\n' }));
+  const run: RunCommand = (command, args, cwd, input) => (input === undefined ? undefined : bodies.push(input), github.run(command, args, cwd, input));
+  const { queue } = testQueue(conn, worktrees, [], undefined, run);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
+  await startQuick(conn, runner, worktrees);
+  const main = sh(repo.repo, 'rev-parse', 'main');
+
+  expect(await runner.run('q')).toEqual({ status: 'done' });
+  expect(github.calls).toContainEqual(expect.stringContaining('pr create --head relay/slice-q --base main --title Fix the header'));
+  expect(bodies).toEqual(['Stop the header wrapping\n\nSlice: q\n\nOpened by Relay.']);
+  expect(conn.prepare("SELECT pr_number AS pr, pr_state AS state FROM slices WHERE id = 'q'").get()).toEqual({ pr: 7, state: 'open' });
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
+});
+
+test('a quick task that cannot open a pull request in a milestone_branch project holds with what to do', async () => {
+  const conn = testProject();
+  setSettings(conn, "delivery_mode = 'milestone_branch'");
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  // No origin remote, so the push fails.
+  const { queue } = testQueue(conn, worktrees);
+  const clock = testClock();
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  await startQuick(conn, runner, worktrees);
+  const main = sh(repo.repo, 'rev-parse', 'main');
+
+  await drive(runner, clock, 'q');
+  expect(sliceRow(conn, 'q')).toMatchObject({ hold: { code: 'merge_failed' } });
+  expect(lastError(conn, 'q')).toEqual({ error: expect.stringMatching(/needs its own pull request.*then retry\. Could not push/s) });
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
+});

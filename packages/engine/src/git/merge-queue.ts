@@ -3,6 +3,7 @@
 // position and wakes the next head by event. A position is in `project.db`, so a crash keeps the order; nothing polls.
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
+import { readSliceDelivery, type DeliveryTarget, type SliceDelivery } from '../pipeline/delivery-target';
 import type { FailureKind } from '../pipeline/policy';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
@@ -41,27 +42,18 @@ interface MergeQueueOptions {
 
 /** Where a slice lands: the branch it fast-forwards (null for a pull request, which lands remotely) and the commit that branch is at. */
 interface Lane {
-  readonly mode: 'direct' | 'pull_request' | 'milestone_branch';
+  readonly mode: DeliveryTarget['mode'];
   readonly target: string;
   readonly branch: string | null;
   readonly base: string;
   /** Where the lane's branch is checked out when it is a milestone's preview worktree. */
   readonly worktreeDir?: string;
   readonly autoMerge: boolean;
-}
-
-interface SliceRow {
-  readonly title: string;
-  readonly id: string;
-  readonly code: string | null;
-  readonly branchName: string | null;
+  readonly standsInForBranch: boolean;
 }
 
 const RELEASE = 'UPDATE pipeline_runtime SET merge_queue_seq = NULL WHERE slice_id = ?';
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
-const SLICE_ROW = `SELECT s.title AS title, m.id AS id, m.code AS code, m.branch_name AS branchName
-  FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
-const SETTINGS = 'SELECT delivery_mode AS mode, pr_merge_mode AS prMergeMode FROM project_settings WHERE id = 1';
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
 const SET_LANDED_TIP = 'UPDATE slices SET landed_to = ? WHERE id = ?';
 const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
@@ -81,8 +73,12 @@ export function sliceCommitMessage(title: string | null | undefined, sliceId: st
   return `${subject}\n\nSlice: ${sliceId}`;
 }
 
+/** Why a quick task holds in a milestone-branch project that cannot open pull requests; the cause follows. */
+const NO_QUICK_PR = 'This project merges through milestone branches, so a quick task needs its own pull request. Connect GitHub (an `origin` remote and `gh auth login`), then retry.';
+
 const failed = (summary: string, failureKind?: FailureKind, files?: readonly string[]): StepResult =>
   ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}), ...(files ? { files } : {}) });
+const refused = (lane: Lane, why: string): { ok: false; reason: string } => ({ ok: false, reason: lane.standsInForBranch ? `${NO_QUICK_PR} ${why}` : why });
 interface AutoMerged {
   readonly state: 'open' | 'merged';
   readonly summary: string;
@@ -152,25 +148,28 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   }
 
   /**
-   * Where this slice lands under the project's delivery mode: `main`'s target branch (`direct`), the milestone's branch,
-   * made with its preview worktree on first use (`milestone_branch`), or the target branch as GitHub has it (`pull_request`).
+   * Where this slice lands (`delivery-target`): the target branch (`direct`), the milestone's branch, made with its
+   * preview worktree on first use (`milestone_branch`), or the target branch as GitHub has it (`pull_request`).
    */
   private async laneOf(sliceId: string): Promise<Lane> {
     const { conn, worktrees } = this.options;
-    const settings = conn.prepare(SETTINGS).get() as { mode: Lane['mode']; prMergeMode: string };
+    const delivery = this.deliveryOf(sliceId);
+    const to = delivery.target;
     const target = worktrees.project.mainBranch;
-    const lane = { mode: settings.mode, target, autoMerge: settings.prMergeMode === 'auto' };
-    if (settings.mode === 'direct') return { ...lane, branch: target, base: await worktrees.mainHead() };
-    if (settings.mode === 'milestone_branch') {
-      const { branch, worktree } = await ensureMilestoneBranch(conn, worktrees, this.sliceRow(sliceId));
+    const lane = { mode: to.mode, target, autoMerge: delivery.autoMerge, standsInForBranch: delivery.standsInForBranch };
+    if (to.mode === 'direct') return { ...lane, branch: target, base: await worktrees.mainHead() };
+    if (to.mode === 'milestone_branch') {
+      const { branch, worktree } = await ensureMilestoneBranch(conn, worktrees, to.milestone);
       return { ...lane, branch, worktreeDir: worktree.path, base: await revParse(worktrees.project.repoDir, `refs/heads/${branch}`) };
     }
     const remote = await fetchRemoteTarget(worktrees, this.options.run ?? runCommand);
     return { ...lane, branch: null, base: remote ?? (await worktrees.mainHead()) };
   }
 
-  private sliceRow(sliceId: string): SliceRow {
-    return this.options.conn.prepare(SLICE_ROW).get(sliceId) as unknown as SliceRow;
+  private deliveryOf(sliceId: string): SliceDelivery {
+    const delivery = readSliceDelivery(this.options.conn, sliceId);
+    if (!delivery) throw new Error(`No slice ${sliceId} to merge`);
+    return delivery;
   }
 
   /**
@@ -216,7 +215,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       if ((await runGit(build.path, ['status', '--porcelain'], context.signal)).trim() !== '') {
         await runGit(build.path, ['update-ref', UNTESTED_REF(context.runId), 'HEAD'], context.signal);
       }
-      await this.options.worktrees.commitPending(build, sliceCommitMessage(this.sliceRow(context.sliceId).title, context.sliceId));
+      await this.options.worktrees.commitPending(build, sliceCommitMessage(this.deliveryOf(context.sliceId).title, context.sliceId));
     } else {
       await backToBranch(build.path, branch, context.signal);
     }
@@ -298,14 +297,15 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const run = this.options.run ?? runCommand;
     const repo = worktrees.project.repoDir;
     const branch = `relay/slice-${context.sliceId.slice(0, 8)}`;
-    const { title } = this.sliceRow(context.sliceId);
+    const { title, intent } = this.deliveryOf(context.sliceId);
+    const body = [intent, `Slice: ${context.sliceId}`, 'Opened by Relay.'].filter(Boolean).join('\n\n');
     // A local branch under the pushed name, dropped once pushed: the build's own branch is named for the run.
     await runGit(repo, ['branch', '-f', branch, tip]);
     try {
       const pushed = await pushBranch(repo, run, branch, true);
-      if (!pushed.ok) return { ok: false, reason: `Could not push ${branch}: ${pushed.reason}` };
-      const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body: `Slice: ${context.sliceId}\n\nOpened by Relay.` });
-      if (!pr.ok) return { ok: false, reason: `Could not open the pull request: ${pr.reason}` };
+      if (!pushed.ok) return refused(lane, `Could not push ${branch}: ${pushed.reason}`);
+      const pr = await upsertPullRequest(repo, run, { head: branch, base: lane.target, title: title.trim() || `Relay: ${context.sliceId}`, body });
+      if (!pr.ok) return refused(lane, `Could not open the pull request: ${pr.reason}`);
       const { state, summary, moved }: AutoMerged = lane.autoMerge
         ? await autoMergeOutcome(repo, run, pr.value.number, lane.target)
         : { state: 'open', summary: `Opened pull request #${pr.value.number}` };
