@@ -105,9 +105,9 @@ function questions(conn: Conn): Candidate[] {
 
 function heldSlices(conn: Conn): Candidate[] {
   type Row = SliceHold & { sliceId: NonNullable<Candidate['sliceId']>; title: string; state: LifecycleState };
-  return rows<Row>(conn, HELD).map(({ sliceId, title, state, code, reason, since }) => ({
-    kind: 'slice', entityId: sliceId, occurrence: `${code}:${since}`, bucket: 'needs_you', title: plain(title, 'Build'),
-    subtitle: sliceStatusOf({ state, hold: { code, reason, since } }).label, occurredAt: since, sliceId,
+  return rows<Row>(conn, HELD).map((row) => ({
+    kind: 'slice', entityId: row.sliceId, occurrence: `${row.code}:${row.since}`, bucket: 'needs_you', title: plain(row.title, 'Build'),
+    subtitle: sliceStatusOf({ ...row, hold: row }).label, occurredAt: row.since, sliceId: row.sliceId,
   }));
 }
 
