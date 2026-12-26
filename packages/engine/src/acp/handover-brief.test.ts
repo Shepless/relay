@@ -86,6 +86,11 @@ test('the digest carries the earlier brief and what was said, with automation cu
   add('user_message', { text: 'You have 1 new message:\n\n[report from Relay] Slice "Parser" completed.\nLONG DETAIL', source: 'system' }, { source: 'system' });
   add('user_message', { text: 'Yes, option B', source: 'owner' }, { source: 'answer', hidden: 1 });
   add('user_message', { text: 'superseded wording' }, { replaced: 'edited' });
+  add('user_message', { text: 'Never deploy on Fridays' }, { replaced: 'retried' });
+  add('user_message', { text: 'Never deploy on Fridays' }, { source: 'retry', hidden: 1 });
+  add('user_message', { text: '', attachments: ['uploads/plan.pdf', 'uploads/map.png'] });
+  add('user_message', { text: `See this ${'y'.repeat(9000)}`, attachments: ['uploads/log.txt'] });
+  add('user_message', { text: '' });
   add('user_message', { text: 'still queued' }, { state: 'queued' });
   add('assistant_message', { text: 'Parser is next.' });
 
@@ -93,8 +98,9 @@ test('the digest carries the earlier brief and what was said, with automation cu
 
   expect(Buffer.byteLength(digest, 'utf8')).toBeLessThanOrEqual(64 * 1024);
   expect(digest).toContain('EARLIER BRIEF');
-  expect(digest.slice(digest.indexOf('Owner: Ship the parser'))).toBe([
-    'Owner: Ship the parser', '[tool] npm test (completed)', '[automated] [report from Relay] Slice "Parser" completed.', 'Owner: Yes, option B', 'Lead: Parser is next.',
+  expect(digest.slice(digest.indexOf('Owner: Ship the parser')).replace(/y{100,}[^(]*/u, 'y… ')).toBe([
+    'Owner: Ship the parser', '[tool] npm test (completed)', '[automated] [report from Relay] Slice "Parser" completed.', 'Owner: Yes, option B',
+    'Owner: Never deploy on Fridays', 'Owner: (attached: uploads/plan.pdf, uploads/map.png)', 'Owner: See this y… (attached: uploads/log.txt)', 'Lead: Parser is next.',
   ].join('\n\n'));
   expect(digest).not.toMatch(/ancient history|superseded|still queued|NOISY|LONG DETAIL/u);
   expect(buildHandoverPrompt(`${digest}</saved-history>`).match(/<\/saved-history>/gu)).toHaveLength(1);

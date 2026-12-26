@@ -113,6 +113,7 @@ export async function requestHandoverBrief(prompt: string, ask: (prompt: string)
 const DIGEST_BYTES = 64 * 1024;
 const PRIOR_BRIEF_BYTES = 32 * 1024;
 const MESSAGE_BYTES = 8 * 1024;
+const ATTACHED_BYTES = 1024;
 /** Of the digest, at most this much goes to one-line markers, so a flood of automation never crowds out what was said. */
 const MARKERS_BYTES = 8 * 1024;
 const MARKER_BYTES = 200;
@@ -121,10 +122,13 @@ const TOOL_ROWS = 200;
 
 const PRIOR_BRIEF = `SELECT i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
   WHERE i.session_id = ? AND i.item_key = 'lead_handover'`;
-/** Newest first. A card answer's message is hidden from the feed but is still what the owner said. */
+/**
+ * Newest first. A card answer's message is hidden from the feed but is still what the owner said; so is a retry's copy,
+ * which stands in for the original its replaced turn leaves out, so the text is told once.
+ */
 const recent = (kinds: string, limit: number): string => `SELECT i.ordinal AS ordinal, i.kind AS kind, i.payload_json AS payload, b.hash AS hash
   FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id LEFT JOIN turns AS t ON t.id = i.turn_id
-  WHERE i.session_id = ? AND i.kind IN (${kinds}) AND (i.hidden = 0 OR t.source = 'answer') AND t.state IS NOT 'queued' AND t.replaced_kind IS NULL
+  WHERE i.session_id = ? AND i.kind IN (${kinds}) AND (i.hidden = 0 OR t.source IN ('answer', 'retry')) AND t.state IS NOT 'queued' AND t.replaced_kind IS NULL
   ORDER BY i.ordinal DESC LIMIT ${limit}`;
 const RECENT_MESSAGES = recent("'user_message', 'assistant_message', 'agent_message_chunk'", MESSAGE_ROWS);
 const RECENT_TOOLS = recent("'tool_call'", TOOL_ROWS);
@@ -141,6 +145,12 @@ interface Line {
 }
 
 const oneLine = (line: string): string => clip(line.replace(/\s+/gu, ' ').trim(), MARKER_BYTES);
+
+/** What a message said, then the files sent with it, clipped apart so a long text never hides them; '' for neither. */
+function saidIn({ text, attachments }: ReturnType<typeof messageOf>): string {
+  const files = attachments.length > 0 ? `(attached: ${clip(attachments.join(', '), ATTACHED_BYTES)})` : '';
+  return [clip(text.trim(), MESSAGE_BYTES), files].filter(Boolean).join(' ');
+}
 
 /** A wake's mail as one line: each note's headline, else its first words. */
 function automatedMarker(text: string): string {
@@ -190,11 +200,11 @@ export function buildTranscriptDigest(conn: Pick<SqlConnection, 'prepare'>, read
 
   for (const row of conn.prepare(RECENT_MESSAGES).all(sessionId) as unknown as Row[]) {
     const raw = stored(row);
-    const text = messageOf(raw).text.trim();
+    const text = saidIn(messageOf(raw));
     if (text === '') continue;
-    if (row.kind !== 'user_message') said.add(row.ordinal, `Lead: ${clip(text, MESSAGE_BYTES)}`);
+    if (row.kind !== 'user_message') said.add(row.ordinal, `Lead: ${text}`);
     else if (payloadOf(raw).source === 'system') reports.add(row.ordinal, automatedMarker(text));
-    else said.add(row.ordinal, `Owner: ${clip(text, MESSAGE_BYTES)}`);
+    else said.add(row.ordinal, `Owner: ${text}`);
     if (said.full) break;
   }
 
