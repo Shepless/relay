@@ -65,7 +65,7 @@ const CHAT_TITLE = "coalesce(nullif(c.title, ''), c.agent_name)";
 interface Read {
   readonly columns: string;
   readonly table: string;
-  /** The index a page seeks; a lookup of one row by `id` leaves the choice to the planner. */
+  /** The index a page seeks; a lookup of rows by `id` leaves the choice to the planner. */
   readonly index: string;
   readonly joins?: string;
   /** What the index holds: a row it excludes is never visited. */
@@ -83,8 +83,8 @@ interface Read {
 
 interface Statements {
   readonly page: string;
-  /** The row item `?` (its entity id) stands as, whatever the owner did with it. */
-  readonly row: string;
+  /** The rows items `?` (a JSON array of entity ids) stand as, whatever the owner did with them. */
+  readonly rows: string;
 }
 
 function statementsOf({ columns, table, index, joins = '', where, at, id, kind, entityId, eligible = '1', head }: Read): Statements {
@@ -93,14 +93,15 @@ function statementsOf({ columns, table, index, joins = '', where, at, id, kind, 
     page: `${select}, x.occurrence AS seen, x.read_at AS readAt, x.snoozed_until AS snoozedUntil, x.archived_at AS archivedAt
   FROM ${table} INDEXED BY ${index} ${joins} LEFT JOIN inbox_state AS x ON x.kind = ${kind} AND x.entity_id = ${entityId}
   WHERE ${where} AND (${at}, ${id}) < (?, ?) ORDER BY ${at} DESC, ${id} DESC LIMIT ${PAGE}`,
-    row: `${select} FROM ${table} ${joins} WHERE ${where} AND ${head === undefined ? `${id} = ?` : `${id} = ${head} AND ${entityId} = ?`}`,
+    rows: `${select} FROM ${table} ${joins} WHERE ${where} AND ${head === undefined ? id : `${id} = ${head} AND ${entityId}`} IN (SELECT value FROM json_each(?))`,
   };
 }
 
 const QUESTION_KIND = `CASE WHEN ${card('$.questionKind')} = 'approval' THEN 'approval' ELSE 'question' END`;
+const QUESTION_COLUMNS = `i.id, i.revision, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,
+    ${card('$.binding.kind')} AS boundKind, ${card('$.binding.id')} AS boundId`;
 const QUESTIONS = statementsOf({
-  columns: `i.id, i.revision, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,
-    ${card('$.binding.kind')} AS boundKind, ${card('$.binding.id')} AS boundId`,
+  columns: QUESTION_COLUMNS,
   table: 'items AS i', index: 'items_open_recent', joins: 'CROSS JOIN sessions AS c ON c.id = i.session_id',
   where: OPEN_QUESTION, at: 'i.updated_at', id: 'i.id', kind: QUESTION_KIND, entityId: 'CAST(i.id AS TEXT)', eligible: ANSWERABLE,
 });
@@ -254,8 +255,8 @@ interface Source {
   read(conn: Conn, now: number, after?: InboxCursor): Part;
   /** The kinds of the items it lists. */
   readonly kinds: readonly string[];
-  /** Its item with entity id `entityId` as it now stands, hidden by the owner or not; null when it would list none. */
-  find(conn: Conn, entityId: string): Candidate | null;
+  /** Its items among `entityIds` as they now stand, hidden by the owner or not, without those it would not list. */
+  find(conn: Conn, entityIds: readonly string[]): Candidate[];
 }
 
 /** An eligible row as the owner sees it at `now`: null when done or still snoozed. */
@@ -303,10 +304,8 @@ function sourceOf<Row extends object>(
     }
     return { items, snoozed, eligible, more: { source: name, ...last } };
   };
-  const find = (conn: Conn, entityId: string): Candidate | null => {
-    const row = conn.prepare(sql.row).get(entityId) as unknown as (Row & PageRow) | undefined;
-    return row?.eligible ? itemOf(row) : null;
-  };
+  const find = (conn: Conn, entityIds: readonly string[]): Candidate[] =>
+    (conn.prepare(sql.rows).all(JSON.stringify(entityIds)) as unknown as (Row & PageRow)[]).filter((row) => row.eligible).map(itemOf);
   return { ...listens, read, find };
 }
 
@@ -328,8 +327,8 @@ const NAMES = Object.keys(SOURCES) as SourceName[];
 export function inboxOccurrence(conn: Conn, kind: string, entityId: string): string | null {
   for (const source of Object.values(SOURCES)) {
     if (!source.kinds.includes(kind)) continue;
-    const item = source.find(conn, entityId);
-    if (item?.kind === kind && item.entityId === entityId) return item.occurrence;
+    const item = source.find(conn, [entityId]).find((each) => each.kind === kind && each.entityId === entityId);
+    if (item) return item.occurrence;
   }
   return null;
 }
@@ -348,7 +347,7 @@ function combined(parts: readonly Part[]): ProjectInbox {
       needs: inBucket('needs_you').length, ready: inBucket('ready_to_land').length,
       unread: inBucket('activity').filter((item) => item.readAt === null).length,
     },
-    more: parts.flatMap((part) => part.more ?? []),
+    more: parts.flatMap((part) => part.more ?? []), done: [], snoozed: [],
   };
 }
 
@@ -405,8 +404,62 @@ function projection<V>(conn: Conn, now: () => number, draw: (parts: readonly Par
   };
 }
 
-/** The `inbox` view. */
-export const inboxSource = (conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> => projection(conn, now, combined, after);
+/** What the owner did with an item, and when: marked it done at `at`, or snoozed it until then. */
+interface SetAside { readonly kind: string; readonly entityId: string; readonly occurrence: string; readonly readAt: number | null; readonly at: number }
+const SET_ASIDE = 'SELECT kind, entity_id AS entityId, occurrence, read_at AS readAt';
+const DONE = `${SET_ASIDE}, archived_at AS at FROM inbox_state INDEXED BY inbox_state_archived
+  WHERE archived_at IS NOT NULL ORDER BY archived_at DESC LIMIT ${PAGE}`;
+const SNOOZED = `${SET_ASIDE}, snoozed_until AS at FROM inbox_state INDEXED BY inbox_state_snooze
+  WHERE snoozed_until > ? AND archived_at IS NULL ORDER BY snoozed_until LIMIT ${PAGE}`;
+const ANSWERED = `SELECT ${QUESTION_COLUMNS}, i.updated_at AS at, substr(${card('$.answer')}, 1, ${TITLE_CHARS}) AS answer
+  FROM items AS i INDEXED BY items_answered_recent CROSS JOIN sessions AS c ON c.id = i.session_id
+  WHERE i.kind = 'question' AND ${card('$.state')} = 'answered' AND i.updated_at >= 0 AND i.hidden = 0 ORDER BY i.updated_at DESC, i.id DESC LIMIT ${LISTED}`;
+
+/** The items `states` still hold for, in their order: one that changed or went since is no longer set aside. One lookup a source. */
+function heldAside(conn: Conn, states: readonly SetAside[]): { readonly item: InboxItem; readonly at: number }[] {
+  const items = new Map(Object.values(SOURCES).flatMap((source) => {
+    const ids = states.filter((state) => source.kinds.includes(state.kind)).map((state) => state.entityId);
+    return ids.length === 0 ? [] : source.find(conn, ids).map((item) => [`${item.kind}:${item.entityId}`, item] as const);
+  }));
+  return states.flatMap(({ kind, entityId, occurrence, readAt, at }) => {
+    const item = items.get(`${kind}:${entityId}`);
+    return item?.occurrence === occurrence ? [{ item: { ...item, readAt }, at }] : [];
+  }).slice(0, LISTED);
+}
+
+function setAside(conn: Conn, now: number): Pick<ProjectInbox, 'done' | 'snoozed'> {
+  const done = heldAside(conn, conn.prepare(DONE).all() as unknown as SetAside[]).map((entry) => ({ ...entry, how: 'done' as const }));
+  const answered = (conn.prepare(ANSWERED).all() as unknown as (QuestionRow & { answer: string | null })[]).map((row) => {
+    const answer = plain(row.answer, '');
+    return { item: { ...questionItem(row), readAt: null }, at: row.at, how: 'answered' as const, ...(answer === '' ? {} : { answer }) };
+  });
+  const snoozed = heldAside(conn, conn.prepare(SNOOZED).all(now) as unknown as SetAside[]);
+  return { done: [...done, ...answered].sort((a, b) => b.at - a.at).slice(0, LISTED), snoozed: snoozed.map(({ item, at }) => ({ item, until: at })) };
+}
+
+/** The earliest snooze still ahead at `now`: when the view must be read again though nothing is written. */
+export const earliestSnooze = (conn: Conn, now: number): number | null =>
+  (conn.prepare('SELECT min(snoozed_until) AS at FROM inbox_state WHERE snoozed_until > ?').get(now) as { at: number | null }).at;
+
+/** The `inbox` view: the newest of every source and what the owner set aside, or the one page `after` names. */
+export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> {
+  const open = projection(conn, now, combined, after);
+  if (after !== undefined) return open;
+  let listed: ProjectInbox;
+  const value = (): ProjectInbox => ({ ...listed, ...setAside(conn, now()) });
+  return {
+    tables: open.tables,
+    load() {
+      listed = open.load();
+      return value();
+    },
+    update(current, changes) {
+      listed = open.update(listed, changes);
+      const next = value();
+      return isDeepStrictEqual(next, current) ? current : next;
+    },
+  };
+}
 
 /**
  * Sends the newest offered value once the one before it has flushed: at most one is in flight and one waits, which a

@@ -1,13 +1,9 @@
-// The host's side of the Inbox heads: how a reported head is stored, how the stored ones are served, and the one timer
-// that brings a sleeping project's snoozed item back when it comes due.
+// The host's side of the Inbox heads: how a reported head is stored and how the stored ones are served.
 import type { GlobalInbox, InboxHead } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 
 type Heads = GlobalStore['inboxHead'];
 type StoredItem = Parameters<Heads['replace']>[1][number];
-
-/** The longest delay `setTimeout` takes; a later wake time is re-armed when this runs out. */
-const MAX_DELAY_MS = 2 ** 31 - 1;
 
 /** Stores the head `projectId`'s engine reported, replacing its last one and marking it fresh. */
 export function storeInboxHead(heads: Heads, projectId: string, { items, counts }: InboxHead, now: number): void {
@@ -42,29 +38,4 @@ export function globalInbox(heads: Heads, now: number): GlobalInbox {
       };
     }),
   };
-}
-
-/**
- * One timer for the earliest snooze still ahead, so `onDue` runs when it comes due with every engine asleep. `arm` after
- * any head changes; `close` stops it for good, so heads stored during shutdown arm nothing.
- */
-export function snoozeTimer(heads: Pick<Heads, 'earliestSnooze'>, onDue: () => void, now: () => number = Date.now): { arm(): void; close(): void } {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let closed = false;
-  const arm = (): void => {
-    clearTimeout(timer);
-    if (closed) return;
-    const at = heads.earliestSnooze(now());
-    if (at === null) return;
-    timer = setTimeout(() => {
-      onDue();
-      arm();
-    }, Math.min(at - now(), MAX_DELAY_MS));
-    timer.unref();
-  };
-  const close = (): void => {
-    closed = true;
-    clearTimeout(timer);
-  };
-  return { arm, close };
 }

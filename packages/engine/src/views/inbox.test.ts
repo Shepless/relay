@@ -1,10 +1,11 @@
-import type { InboxCursor, ProjectInbox, ViewPatch } from '@relay-v3/contract';
+import type { EngineToServer, InboxCursor, ProjectInbox, ViewPatch } from '@relay-v3/contract';
 import { backfillQuestionSummaries, BlobStore, ItemPayloads, migrate, openConnection, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
+import { EngineSession } from '../index';
 import { ReleaseStore } from '../release/store';
 import { rpc, testEngine } from './fixture';
 import { inboxOccurrence, inboxSource } from './inbox';
@@ -128,6 +129,42 @@ test('hides done and snoozed items, marks read ones, and forgets all of it once 
 
   engine.conn.db.exec('UPDATE items SET updated_at = 101 WHERE id = 1');
   expect(load(engine).items.find((item) => item.title === 'Ship it?')).toMatchObject({ occurrence: '101:1', readAt: null });
+});
+
+test('what one client marks done, snoozes or answers is listed for every other, which can take it back', async () => {
+  const engine = seeded();
+  const act = (op: 'archive' | 'unarchive', kind: string, entityId: string, occurrence: string) => rpc(engine, 'chat.inbox', { op, kind, entityId, occurrence });
+  await act('archive', 'question', '1', '100:1');
+  await rpc(engine, 'chat.inbox', { op: 'snooze', until: 5000, kind: 'slice', entityId: id(10), occurrence: 'needs_decision:80' });
+  new ItemPayloads(engine.conn, engine.blobs, () => 300).write(2, '{"title":"Run it","questionKind":"approval","state":"answered","answer":"Yes"}');
+
+  const other = load(engine);
+  expect(other.done).toMatchObject([{ how: 'answered', answer: 'Yes', at: 300, item: { title: 'Run it' } }, { how: 'answered', item: { title: 'Done' } }, { how: 'done', item: { title: 'Ship it?', occurrence: '100:1' } }]);
+  expect(other.snoozed).toMatchObject([{ until: 5000, item: { title: 'Held build' } }]);
+  await act('unarchive', 'question', '1', other.done[2]!.item.occurrence);
+  expect(listed(load(engine))).toContain('needs_you question Ship it?');
+  expect(load(engine).done.map(({ how }) => how)).toEqual(['answered', 'answered']);
+});
+
+test('a snoozed item returns to the live view when it comes due, with nothing written', async () => {
+  const engine = seeded();
+  engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('question', '1', '100:1', 5000)");
+  vi.useFakeTimers({ now: 1000, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const sent: EngineToServer[] = [];
+    const session = new EngineSession({ conn: engine.conn, blobs: engine.blobs, version: '3.0.0', send: (message) => sent.push(message), onClosed: () => undefined });
+    await session.receive({ type: 'view.sub', subId: 's', view: { name: 'inbox', projectId: 'p' } });
+    const asked = () => (sent.findLast((message): message is ViewPatch => message.type === 'view.patch')!.view.value as ProjectInbox).items.some((item) => item.title === 'Ship it?');
+    vi.advanceTimersByTime(3999);
+    await new Promise(setImmediate);
+    expect(asked()).toBe(false);
+    vi.advanceTimersByTime(1);
+    await new Promise(setImmediate);
+    expect(asked()).toBe(true);
+    await session.drain();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 /** Puts approval card `payload` up in the asking chat as `approval-tools` posts it, with `n` as its id and time. */
@@ -299,7 +336,7 @@ test('lists triggers by when their result came, and reads no row of those alread
   expect(inbox.more.map((cursor) => cursor.source)).toEqual(['completion', 'trigger']);
   expect(reads.find(({ sql }) => sql.includes('workflow_triggers_unread'))?.rows).toBe(61); // the unread ones alone
   expect(reads.find(({ sql }) => sql.includes('slices_unpinned_recent'))?.rows).toBe(0);
-  expect(reads).toHaveLength(9); // one statement a source
+  expect(reads).toHaveLength(12); // one statement a source, and three for what was set aside
 });
 
 test('stops looking for a shippable slice after a bounded number of rows, yet acts on the train listed past them until a newer one', async () => {
@@ -376,9 +413,11 @@ test('acting on the train visits as few rows however many newer finished slices 
 test('every read seeks its index in order, with no scan, sort or blob', () => {
   const engine = seeded();
   const { conn, reads } = watched(engine);
+  engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at) VALUES ('question', '1', '100:1', 1), ('slice', 'x', 'x', 1), ('completion', 'x', 'x', 1)");
   inboxSource(conn, () => 1).load();
-  const plans = reads.flatMap(({ sql }) => (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(1, 'x') as { detail: string }[]).map((row) => row.detail));
-  expect(plans.filter((detail) => /^SCAN (?!CONSTANT)|TEMP B-TREE|AUTOMATIC/.test(detail))).toEqual([]);
+  const params = (sql: string) => [1, 'x'].slice(0, sql.split('?').length - 1);
+  const plans = reads.flatMap(({ sql }) => (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params(sql)) as { detail: string }[]).map((row) => row.detail));
+  expect(plans.filter((detail) => /^SCAN (?!CONSTANT|json_each)|TEMP B-TREE|AUTOMATIC/.test(detail))).toEqual([]);
   expect(reads.map(({ sql }) => sql).join()).not.toContain('item_blobs');
 });
 

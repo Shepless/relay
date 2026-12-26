@@ -1,4 +1,4 @@
-import type { InboxItem } from '@relay-v3/contract';
+import type { InboxCursor, InboxItem } from '@relay-v3/contract';
 import { projectHref } from '../layouts/nav';
 
 export type InboxTab = 'needs' | 'activity' | 'done';
@@ -29,7 +29,7 @@ export type ActivityEntry =
   | { readonly type: 'group'; readonly key: string; readonly title: string; readonly items: readonly InboxItem[]; readonly occurredAt: number };
 
 /** `items` newest first, the routine finishes of one milestone folded into one entry where the newest of them stood. */
-function grouped(items: readonly InboxItem[]): ActivityEntry[] {
+export function grouped(items: readonly InboxItem[]): ActivityEntry[] {
   const newest = [...items].sort((a, b) => b.occurredAt - a.occurredAt);
   const places = new Map<string, InboxItem[]>();
   for (const item of newest.filter(isRoutine)) places.set(item.subtitle, [...(places.get(item.subtitle) ?? []), item]);
@@ -62,48 +62,24 @@ export function inboxHref(projectId: string, item: InboxItem): string {
   return projectHref(projectId, 'lead');
 }
 
-/**
- * What the owner dealt with from this screen. The `inbox` view lists neither done nor snoozed items, so this device keeps
- * them: it is what Done and Snoozed show and what takes them back.
- */
-export interface Dealt {
-  readonly item: InboxItem;
-  readonly how: 'done' | 'snoozed' | 'answered';
-  readonly at: number;
-  /** When a snoozed item comes back. */
-  readonly until?: number;
-  /** What was answered. */
-  readonly answer?: string;
-}
+/** When a snoozed item comes back, as a date rather than "tomorrow", so it stays true however long the page is open. */
+export const backAt = (until: number): string =>
+  `Back ${new Date(until).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`;
 
-const DEALT_CAP = 50;
-
-export const forgetDealt = (list: readonly Dealt[], item: InboxItem): Dealt[] => list.filter((entry) => inboxKey(entry.item) !== inboxKey(item));
-
-/** Newest first, one entry an item, bounded. */
-export const rememberDealt = (list: readonly Dealt[], entry: Dealt): Dealt[] => [entry, ...forgetDealt(list, entry.item)].slice(0, DEALT_CAP);
-
-/**
- * The entries that still hold. An item listed again at the same occurrence was taken back elsewhere, and a snooze whose
- * time has passed is over.
- */
-export function standingDealt(list: readonly Dealt[], listed: readonly InboxItem[], now: number): Dealt[] {
-  const back = new Set(listed.map((item) => `${inboxKey(item)}:${item.occurrence}`));
-  return list.filter((entry) => !back.has(`${inboxKey(entry.item)}:${entry.item.occurrence}`) && (entry.how !== 'snoozed' || (entry.until ?? 0) > now));
-}
-
-const isDealt = (value: unknown): value is Dealt => {
-  const entry = value as Partial<Dealt> | null;
-  return typeof entry?.at === 'number' && typeof entry.how === 'string' && typeof entry.item?.kind === 'string'
-    && typeof entry.item.entityId === 'string' && typeof entry.item.title === 'string';
+type Source = InboxCursor['source'];
+/** The tab each source's items are listed under, and what they are called when older ones are offered. */
+const SOURCES: Readonly<Record<Source, { readonly tab: InboxTab; readonly label: string }>> = {
+  question: { tab: 'needs', label: 'questions' },
+  slice: { tab: 'needs', label: 'builds on hold' },
+  parkedPlaybook: { tab: 'needs', label: 'playbook approvals' },
+  release: { tab: 'needs', label: 'releases' },
+  train: { tab: 'needs', label: 'work to release' },
+  failedPlaybook: { tab: 'activity', label: 'failed playbooks' },
+  completion: { tab: 'activity', label: 'finished builds' },
+  chat: { tab: 'activity', label: 'replies' },
+  trigger: { tab: 'activity', label: 'triggered runs' },
 };
+export const olderLabel = (source: Source): string => `Show older ${SOURCES[source].label}`;
 
-/** What was saved, or nothing when it cannot be read. */
-export function parseDealt(saved: string | null): Dealt[] {
-  try {
-    const value: unknown = JSON.parse(saved ?? '[]');
-    return Array.isArray(value) ? value.filter(isDealt).slice(0, DEALT_CAP) : [];
-  } catch {
-    return [];
-  }
-}
+/** Where `tab`'s own sources carry on: another tab's say nothing about this one. */
+export const olderOf = (more: readonly InboxCursor[], tab: InboxTab): InboxCursor[] => more.filter(({ source }) => SOURCES[source].tab === tab);

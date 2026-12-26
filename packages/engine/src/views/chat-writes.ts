@@ -279,7 +279,7 @@ export class ChatWrites {
       const replaced: string[] = [];
       this.conn.transaction(() => {
         const { itemId } = this.append(input.sessionId, stored, false, 'answer');
-        this.queue.settle(input.sessionId, input.answers, itemId, input.cardIds, replaced);
+        this.queue.settle(input.sessionId, input.answers, itemId, input.cardIds, replaced, input.leaveOthers);
       });
       this.queue.sweepBlobs(replaced);
       return;

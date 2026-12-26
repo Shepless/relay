@@ -1,6 +1,6 @@
-import type { InboxItem } from '@relay-v3/contract';
+import type { InboxCursor, InboxItem } from '@relay-v3/contract';
 import { describe, expect, test } from 'vitest';
-import { activitySections, inboxHref, needsOf, parseDealt, rememberDealt, standingDealt, tomorrow9am, type Dealt } from './inbox-model';
+import { activitySections, inboxHref, needsOf, olderOf, tomorrow9am } from './inbox-model';
 
 const NOW = new Date(2026, 11, 31, 23, 30).getTime();
 const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
@@ -44,14 +44,8 @@ describe('project Inbox filters', () => {
   });
 });
 
-test('Done and Snoozed keep one entry an item until it is listed again or its snooze ends, and unreadable storage is empty', () => {
-  const done: Dealt = { item: item('a'), how: 'done', at: NOW };
-  const snoozed: Dealt = { item: item('b'), how: 'snoozed', at: NOW, until: tomorrow9am(NOW) };
-  const list = rememberDealt(rememberDealt([done], snoozed), done);
-  expect(list).toEqual([done, snoozed]);
-  expect(standingDealt(list, [], NOW)).toEqual([done, snoozed]);
-  expect(standingDealt(list, [item('a')], tomorrow9am(NOW))).toEqual([]);
-  expect(standingDealt(list, [item('a', { occurrence: '2' })], NOW)).toEqual([done, snoozed]);
-  expect(parseDealt(JSON.stringify(list))).toEqual(list);
-  expect([parseDealt('{'), parseDealt(null), parseDealt('[{"how":"done"}]')]).toEqual([[], [], []]);
+test('only the tab a source lists under carries on from it', () => {
+  const more: InboxCursor[] = [{ source: 'completion', at: 1, id: 'a' }, { source: 'question', at: 1, id: '7' }];
+  expect(olderOf(more, 'needs')).toEqual([more[1]]);
+  expect(olderOf(more, 'activity')).toEqual([more[0]]);
 });

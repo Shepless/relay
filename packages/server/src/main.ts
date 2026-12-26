@@ -1,7 +1,7 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
 import { normalizeRegistry, type RpcOutput, type ServerLifecycle } from '@relay-v3/contract';
-import { openGlobalStore, type GlobalStore } from '@relay-v3/storage';
+import { openGlobalStore, snoozeTimer, type GlobalStore } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
@@ -61,7 +61,6 @@ import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
 import type { ProjectServices } from './ws/project-served';
 import { PolledViewService } from './ws/server-view';
-import { snoozeTimer } from './control/inbox-head';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 

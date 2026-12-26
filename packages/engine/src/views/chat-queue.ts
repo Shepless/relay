@@ -168,8 +168,10 @@ function exactCards(open: readonly OpenCard[], cardIds: readonly number[], named
 /**
  * The turns whose questions an answer to `targeted` steps past when it does not name them: those shown as one card. With
  * `exact` cards, a turn with open cards of the same title is shown as several, so an answer to one says nothing of the rest.
+ * With `leaveOthers` only the answered cards were shown, so none was stepped past.
  */
-function steppedThrough(targeted: ReadonlySet<OpenCard>, open: readonly OpenCard[], exact: boolean): Set<number> {
+function steppedThrough(targeted: ReadonlySet<OpenCard>, open: readonly OpenCard[], exact: boolean, leaveOthers: boolean): Set<number> {
+  if (leaveOthers) return new Set();
   const turns = new Set([...targeted].flatMap(({ turnId }) => (turnId === null ? [] : [turnId])));
   if (!exact) return turns;
   return new Set([...turns].filter((turnId) => {
@@ -193,7 +195,7 @@ function steppedThrough(targeted: ReadonlySet<OpenCard>, open: readonly OpenCard
  */
 export function settleCards(
   conn: SqlConnection, blobs: BlobStore, sessionId: string, answers: Readonly<Record<string, unknown>>, now: () => number, by?: number,
-  cardIds?: readonly number[], replaced: string[] = [],
+  cardIds?: readonly number[], replaced: string[] = [], leaveOthers = false,
 ): string[] {
   if (cardIds === undefined && Object.keys(answers).length === 0) return [];
   const payloads = new ItemPayloads(conn, blobs, now);
@@ -208,7 +210,7 @@ export function settleCards(
   });
   const named = (title: string): boolean => Object.hasOwn(answers, title) || Object.hasOwn(answers, `${title}${FILES}`);
   const targeted = cardIds === undefined ? newestOfEachTitle(open.filter((card) => named(card.title))) : exactCards(open, cardIds, named);
-  const askedWith = steppedThrough(targeted, open, cardIds !== undefined);
+  const askedWith = steppedThrough(targeted, open, cardIds !== undefined, leaveOthers);
   const settled = open.filter((each) => targeted.has(each)
     || (!named(each.title) && each.turnId !== null && askedWith.has(each.turnId) && each.card.questionKind !== 'approval'));
   for (const { id, card, title } of settled) {
@@ -431,8 +433,8 @@ export class ChatQueue {
    * Settles, on the cards themselves, chat `sessionId`'s open cards the owner's card `answers` (message item `by`) answers (`settleCards`),
    * the moment it is sent and inside the caller's transaction.
    */
-  settle(sessionId: string, answers: Readonly<Record<string, unknown>>, by?: number, cardIds?: readonly number[], replaced?: string[]): string[] {
-    return settleCards(this.conn, this.blobs, sessionId, answers, this.now, by, cardIds, replaced);
+  settle(sessionId: string, answers: Readonly<Record<string, unknown>>, by?: number, cardIds?: readonly number[], replaced?: string[], leaveOthers?: boolean): string[] {
+    return settleCards(this.conn, this.blobs, sessionId, answers, this.now, by, cardIds, replaced, leaveOthers);
   }
 
   /** Permanently dismisses all open question and approval cards in chat `sessionId` as `'skipped'`. */

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { navigate } from '../../layouts/nav';
 import type { ToastItem } from '../../transport/ws';
 import { cn } from '../../ui/cn';
-import { IconButton } from './Button';
+import { Button, IconButton } from './Button';
 import { Icon, type IconName } from './Icon';
 
 const MAX_VISIBLE = 4;
@@ -94,7 +94,8 @@ function ToastCard({ toast, onDismiss, onNavigate }: ToastCardProps) {
         syncPaused();
       }}
       className={cn(
-        'pointer-events-auto flex w-full items-start gap-2.5 rounded-md border border-raised-edge bg-composer p-3 shadow-window',
+        toast.action === undefined ? 'hidden md:flex' : 'flex',
+        'pointer-events-auto w-full items-start gap-2.5 rounded-md border border-raised-edge bg-composer p-3 shadow-window',
         'motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-150',
       )}
     >
@@ -111,6 +112,19 @@ function ToastCard({ toast, onDismiss, onNavigate }: ToastCardProps) {
         </button>
       ) : (
         <div className="flex min-w-0 flex-1 items-start gap-2.5">{content}</div>
+      )}
+      {toast.action !== undefined && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+          onClick={() => {
+            toast.action?.run();
+            onDismiss(toast.id);
+          }}
+        >
+          {toast.action.label}
+        </Button>
       )}
       <IconButton
         icon="x"
@@ -130,7 +144,7 @@ interface ToastRegionProps {
 }
 
 /**
- * Raycast Native desktop bottom-right floating notification stack (`md+`). Shows up to 4 newest toasts, supports
+ * Raycast Native bottom-right floating notification stack. Phones show only toasts with an action (Undo). Shows up to 4 newest toasts, supports
  * click-to-navigate on in-app hash routes, pauses auto-dismiss while hovered or focused, and respects reduced motion.
  */
 export function ToastRegion({ toasts, onDismiss, onNavigate = navigate }: ToastRegionProps) {
@@ -141,7 +155,7 @@ export function ToastRegion({ toasts, onDismiss, onNavigate = navigate }: ToastR
       role="region"
       aria-live="polite"
       aria-label="Notifications"
-      className="pointer-events-none fixed right-4 bottom-4 z-[60] hidden w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 md:flex"
+      className="pointer-events-none fixed right-4 bottom-4 z-[60] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
     >
       {visible.map((toast) => (
         <ToastCard key={toast.id} toast={toast} onDismiss={onDismiss} onNavigate={onNavigate} />

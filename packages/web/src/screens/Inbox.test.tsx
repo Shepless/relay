@@ -1,13 +1,17 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { ToastRegion } from '../components/relay/ToastRegion';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { useTransport } from '../transport/react';
+import { useStore } from '../transport/store';
 import { Inbox } from './Inbox';
 
 const NOW = new Date(2026, 11, 26, 12).getTime();
+const TOMORROW = new Date(2026, 11, 27, 9).getTime();
 const SESSION = '00000000-0000-4000-8000-000000000001';
 const ASK = { kind: 'question', entityId: '7', occurrence: '1:1', bucket: 'needs_you', title: 'Any day?', subtitle: 'Lead', occurredAt: NOW, readAt: null, sessionId: SESSION };
-const INBOX = { items: [ASK], counts: { needs: 1, ready: 0, unread: 0 }, more: [] };
+const INBOX = { items: [ASK], counts: { needs: 1, ready: 0, unread: 0 }, more: [], done: [], snoozed: [] };
 const REF = { kind: 'question', entityId: '7', occurrence: '1:1' };
 
 // an icon button's name first: the "Done" tab reads the same as the Done action
@@ -24,23 +28,69 @@ beforeEach(() => {
 afterEach(() => {
   unmountPages();
   vi.useRealTimers();
-  localStorage.clear();
   window.location.hash = '';
 });
 
-test('Snooze is one tap to tomorrow 9:00 AM and Done is one tap, each taken back by Undo with the same item identity', async () => {
-  const screen = renderOnWire(<Inbox projectId="p1" />);
+/** The Inbox beside the app's one toast stack, as `App` mounts them. */
+function Beside() {
+  const socket = useTransport();
+  const toasts = useStore(socket.toasts, (all) => all);
+  useEffect(() => void socket.pushToast({ tone: 'warning', title: 'High load', body: 'CPU 95%' }), [socket]);
+  return <><Inbox projectId="p1" /><ToastRegion toasts={toasts} onDismiss={(id) => socket.dismissToast(id)} /></>;
+}
+const text = () => document.body.textContent;
+
+test('Snooze is one tap to tomorrow 9:00 AM and Done is one tap, each taken back by an Undo that shares the notifications\' stack', async () => {
+  const screen = renderOnWire(<Beside />);
   expect(document.querySelector('[aria-label="Loading inbox"]')).not.toBeNull();
   await screen.show('inbox', INBOX);
-  for (const [tap, op, undo, extra] of [['Snooze until tomorrow 9:00 AM', 'snooze', 'unsnooze', { until: new Date(2026, 11, 27, 9).getTime() }], ['Done', 'archive', 'unarchive', {}]] as const) {
+  for (const [tap, op, undo, extra] of [['Snooze until tomorrow 9:00 AM', 'snooze', 'unsnooze', { until: TOMORROW }], ['Done', 'archive', 'unarchive', {}]] as const) {
     await press(tap);
     expect(screen.calls('chat.inbox').at(-1)).toEqual({ op, ...REF, ...extra });
     await screen.answer('chat.inbox', { needs: [] });
+    expect(button('Undo').closest('[aria-label="Notifications"]')?.textContent).toContain('High load');
     await press('Undo');
     expect(screen.calls('chat.inbox').at(-1)).toEqual({ op: undo, ...REF });
     await screen.answer('chat.inbox', { needs: [] });
     expect(button('Undo')).toBeUndefined();
   }
+});
+
+test('Done and Snoozed list what the project says, on a device that did neither, and take it back from there', async () => {
+  const screen = renderOnWire(<Inbox projectId="p1" />);
+  await screen.show('inbox', { ...INBOX, items: [], snoozed: [{ item: ASK, until: TOMORROW }], done: [{ item: ASK, at: NOW, how: 'done' }] });
+  await press('Bring back now');
+  expect(screen.calls('chat.inbox').at(-1)).toEqual({ op: 'unsnooze', ...REF });
+  act(() => {
+    window.location.hash = '#/p/p1/inbox?tab=done';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  });
+  await press('Move back');
+  expect(screen.calls('chat.inbox').at(-1)).toEqual({ op: 'unarchive', ...REF });
+});
+
+test('older finished builds never hide that nothing needs the owner, and an empty first page still leads to older questions', async () => {
+  const screen = renderOnWire(<Inbox projectId="p1" />);
+  const older = { source: 'question', at: 1201, id: '1201' };
+  await screen.show('inbox', { ...INBOX, items: [], more: [{ source: 'completion', at: 5, id: 'x' }] });
+  expect(text()).toContain('All caught up');
+  await screen.show('inbox', { ...INBOX, items: [], more: [older] });
+  expect(text()).not.toContain('All caught up');
+  await press('Show older questions');
+  await screen.show('inbox', { ...INBOX, more: [{ ...older, at: 9, id: '9' }] }); // the page just subscribed to
+  expect(text()).toContain('Any day?');
+  expect(button('Show older questions')).toBeDefined();
+});
+
+test('a view that fails after it was read says so and offers Retry, until it recovers', async () => {
+  const screen = renderOnWire(<Inbox projectId="p1" />);
+  await screen.show('inbox', INBOX);
+  await screen.failView('inbox', 'Engine stopped');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Engine stopped');
+  expect(text()).toContain('Any day?');
+  await press('Retry');
+  await screen.show('inbox', INBOX);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
 });
 
 test('an inline answer is sent to the exact card the item stands for', async () => {
@@ -52,5 +102,5 @@ test('an inline answer is sent to the exact card the item stands for', async () 
     items: [{ ...card, id: 6 }, { ...card, id: 7 }], turnMeta: [], queued: [], more: false, hasMoreBefore: false, hasMoreAfter: false, oldestOrdinal: 1, newestOrdinal: 2,
   });
   await press('Yes');
-  expect(screen.calls('chat.send')).toEqual([{ kind: 'answer', sessionId: SESSION, answers: { 'Any day?': 'Yes' }, cardIds: [7] }]);
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'answer', sessionId: SESSION, answers: { 'Any day?': 'Yes' }, cardIds: [7], leaveOthers: true }]);
 });

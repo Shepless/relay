@@ -94,6 +94,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'chat.send#kind=answer.sessionId': 'The owner\'s answers, above.',
   'chat.send#kind=answer.answers': 'The owner\'s answers, above.',
   'chat.send#kind=answer.cardIds': 'The owner\'s answers, above.',
+  'chat.send#kind=answer.leaveOthers': 'The owner\'s answers, above.',
   'chat.send#kind=message.attachments': 'Attachments are files uploaded from the owner\'s browser; agents name files by path.',
   'chat.send#kind=steer.attachments': 'Attachments are files uploaded from the owner\'s browser; agents name files by path.',
   'chat.send#kind=message.mentions': 'Mentions are the owner\'s `@` picks in the message box; agents name roadmap items by id in their text.',

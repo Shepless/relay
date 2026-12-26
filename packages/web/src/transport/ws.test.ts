@@ -615,4 +615,8 @@ test('server.toast and local toasts are deduplicated by id, bounded to 4 newest,
   expect(socket.toasts.get().map((toast) => toast.id)).toEqual(['local-1', 'local-2', 't5']);
   socket.dismissToast('missing');
   expect(socket.toasts.get()).toHaveLength(3);
+
+  const undo = socket.pushToast({ tone: 'success', title: 'Done', body: '', action: { label: 'Undo', run: () => undefined } });
+  for (const id of ['t6', 't7', 't8', 't9']) say({ ...base, id });
+  expect(socket.toasts.get().map((toast) => toast.id)).toEqual([undo, 't7', 't8', 't9']);
 });

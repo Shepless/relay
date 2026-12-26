@@ -1,10 +1,9 @@
 import { ADAPTER_CAPABILITIES, DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type ServerLifecycle, type ServerToEngine, type SessionId, type ViewPatch } from '@relay-v3/contract';
-import { openGlobalStore } from '@relay-v3/storage';
+import { openGlobalStore, snoozeTimer } from '@relay-v3/storage';
 import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
 import { expect, test, vi } from 'vitest';
-import { snoozeTimer } from '../control/inbox-head';
 import { PreviewManager } from '../previews/manager';
 import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';

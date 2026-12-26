@@ -1,9 +1,9 @@
-import type { InboxItem, ProjectInbox, RpcOutput } from '@relay-v3/contract';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import type { InboxCursor, InboxItem, ProjectInbox, RpcOutput } from '@relay-v3/contract';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ApprovalCard, asQuestionKind } from '../components/ApprovalCard';
 import {
-  activityOf, activitySections, forgetDealt, inboxHref, inboxKey, inboxRefOf, inboxTab, needsOf, parseDealt, rememberDealt, standingDealt, tomorrow9am,
-  type ActivityEntry, type Dealt, type InboxTab,
+  activityOf, activitySections, backAt, grouped, inboxHref, inboxKey, inboxRefOf, inboxTab, needsOf, olderLabel, olderOf, tomorrow9am,
+  type ActivityEntry, type InboxTab,
 } from '../components/inbox-model';
 import { Button, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
@@ -17,19 +17,15 @@ import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { uploadFile } from '../transport/uploads';
 import { cn } from '../ui/cn';
-import { UndoToast } from '../ui/undo-toast';
 import { BELOW_DESKTOP, useMediaQuery } from '../ui/use-media-query';
 
 /**
  * Inbox (`#/p/<id>/inbox[?tab=activity|done]`): what waits on the owner, what happened and what they dealt with, over
- * the live project `inbox` view.
+ * the live project `inbox` view, which every device shares.
  */
 export function Inbox({ projectId }: { readonly projectId: string }) {
   const tab = inboxTab(useLocation().params.get('tab'));
-  const view = { name: 'inbox', projectId } as const;
-  const entry = useView(view);
-  const retry = useRetryView(view);
-  const inbox = useLastReady(entry);
+  const { inbox, failed, retry } = useInbox(projectId);
   const phone = useMediaQuery(BELOW_DESKTOP);
   const actions = useInboxActions(projectId);
   const needs = inbox === null ? undefined : needsOf(inbox.items).length;
@@ -49,17 +45,29 @@ export function Inbox({ projectId }: { readonly projectId: string }) {
       <Page>
         {phone && tabs}
         {actions.error !== null && <p role="alert" className="caption text-destructive wrap-anywhere">{actions.error}</p>}
-        {inbox !== null ? <Tab tab={tab} inbox={inbox} actions={actions} />
-          : entry.status === 'error' ? (
-            <EmptyState tone="error" icon="circle-alert" title="Couldn't load the Inbox" description={entry.message}
-              action={<Button variant="primary" size="sm" icon="rotate-cw" onClick={retry}>Retry</Button>} />
-          ) : <Loading />}
+        {failed !== null && <Failed message={failed} stale={inbox !== null} onRetry={retry} />}
+        {inbox !== null ? <Tab tab={tab} inbox={inbox} actions={actions} /> : failed === null && <Loading />}
       </Page>
-      {actions.undo !== null && (
-        <UndoToast key={actions.undo.at} text={actions.undo.how === 'done' ? 'Marked done' : 'Snoozed until 9:00 AM tomorrow'}
-          onUndo={actions.undoLast} onExpire={actions.expireUndo} className="fixed right-3 bottom-3 z-50" />
-      )}
     </>
+  );
+}
+
+/** The project's Inbox, or its page after `after`: the last value read, and why it is no longer kept up to date, if so. */
+function useInbox(projectId: string, after?: InboxCursor) {
+  const view = { name: 'inbox', projectId, ...(after === undefined ? {} : { after }) } as const;
+  const entry = useView(view);
+  return { inbox: useLastReady(entry), failed: entry.status === 'error' ? entry.message : null, retry: useRetryView(view) };
+}
+
+/** A failed read. With a `stale` value still shown beneath, it is one line that says so. */
+function Failed({ message, stale, onRetry }: { readonly message: string; readonly stale: boolean; readonly onRetry: () => void }) {
+  const again = <Button variant={stale ? 'outline' : 'primary'} size="sm" icon="rotate-cw" onClick={onRetry}>Retry</Button>;
+  if (!stale) return <EmptyState tone="error" icon="circle-alert" title="Couldn't load the Inbox" description={message} action={again} />;
+  return (
+    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-3">
+      <p className="caption min-w-0 flex-1 text-destructive wrap-anywhere">Couldn't update the Inbox, so this may be out of date. {message}</p>
+      {again}
+    </div>
   );
 }
 
@@ -71,58 +79,34 @@ function Loading() {
   );
 }
 
-const storageKey = (projectId: string): string => `relay.inbox.dealt.${projectId}`;
-
-/** The items this device dealt with, kept in local storage; a full or blocked store only loses the list. */
-function useDealt(projectId: string) {
-  const [dealt, setDealt] = useState(() => parseDealt(localStorage.getItem(storageKey(projectId))));
-  useEffect(() => {
-    try {
-      localStorage.setItem(storageKey(projectId), JSON.stringify(dealt));
-    } catch (failure) {
-      console.warn('Inbox: could not keep the Done list', failure);
-    }
-  }, [projectId, dealt]);
-  const remember = useCallback((entry: Dealt) => setDealt((list) => rememberDealt(list, entry)), []);
-  const forget = useCallback((item: InboxItem) => setDealt((list) => forgetDealt(list, item)), []);
-  return { dealt, remember, forget };
-}
-
-/** Each thing the owner can do with an item. A refusal (it changed meanwhile) is shown, and nothing is recorded. */
+/** Each thing the owner can do with an item. A refusal (it changed meanwhile) is shown, and nothing is offered to undo. */
 function useInboxActions(projectId: string) {
   const socket = useTransport();
-  const { dealt, remember, forget } = useDealt(projectId);
   const [error, setError] = useState<string | null>(null);
-  const [undo, setUndo] = useState<Dealt | null>(null);
-  const expireUndo = useCallback(() => setUndo(null), []);
+  const undoToast = useRef<string | null>(null);
   const run = (call: Promise<unknown>, then?: () => void) => {
     setError(null);
     call.then(then, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)));
   };
-  const settle = (entry: Dealt) => {
-    remember(entry);
-    setUndo(entry);
-  };
-  const takeBack = (entry: Dealt) => {
-    setUndo((current) => (current !== null && inboxKey(current.item) === inboxKey(entry.item) ? null : current));
-    run(socket.call('chat.inbox', { op: entry.how === 'snoozed' ? 'unsnooze' : 'unarchive', ...inboxRefOf(entry.item) }, projectId), () => forget(entry.item));
+  const act = (op: 'archive' | 'unarchive' | 'unsnooze', item: InboxItem, then?: () => void) =>
+    run(socket.call('chat.inbox', { op, ...inboxRefOf(item) }, projectId), then);
+  /** Undo is for the last change only, in the app's one toast stack, so no notification covers it. */
+  const offerUndo = (title: string, body: string, undo: () => void) => {
+    if (undoToast.current !== null) socket.dismissToast(undoToast.current);
+    undoToast.current = socket.pushToast({ tone: 'success', title, body, action: { label: 'Undo', run: undo } });
   };
   return {
-    projectId, dealt, error, undo, expireUndo, takeBack,
-    undoLast: () => undo !== null && takeBack(undo),
-    done(item: InboxItem) {
-      run(socket.call('chat.inbox', { op: 'archive', ...inboxRefOf(item) }, projectId), () => settle({ item, how: 'done', at: Date.now() }));
-    },
+    projectId, error,
+    moveBack: (item: InboxItem) => act('unarchive', item),
+    bringBack: (item: InboxItem) => act('unsnooze', item),
+    done: (item: InboxItem) => act('archive', item, () => offerUndo('Marked done', item.title, () => act('unarchive', item))),
     snooze(item: InboxItem) {
-      const at = Date.now();
-      const until = tomorrow9am(at);
-      run(socket.call('chat.inbox', { op: 'snooze', until, ...inboxRefOf(item) }, projectId), () => settle({ item, how: 'snoozed', at, until }));
+      const until = tomorrow9am(Date.now());
+      run(socket.call('chat.inbox', { op: 'snooze', until, ...inboxRefOf(item) }, projectId),
+        () => offerUndo('Snoozed', backAt(until), () => act('unsnooze', item)));
     },
     markRead(item: InboxItem) {
       run(socket.call('chat.inbox', { op: 'markRead', read: item.readAt === null, ...inboxRefOf(item) }, projectId));
-    },
-    answered(item: InboxItem, answer: string) {
-      remember({ item, how: 'answered', at: Date.now(), answer });
     },
   };
 }
@@ -130,14 +114,20 @@ function useInboxActions(projectId: string) {
 type Actions = ReturnType<typeof useInboxActions>;
 
 function Tab({ tab, inbox, actions }: { readonly tab: InboxTab; readonly inbox: ProjectInbox; readonly actions: Actions }) {
-  const standing = standingDealt(actions.dealt, inbox.items, Date.now());
-  if (tab === 'done') return <Done entries={standing.filter((entry) => entry.how !== 'snoozed')} actions={actions} />;
-  // A source not read to its end may still hold items, so an empty page of it is not "all caught up".
-  const partial = inbox.more.length > 0;
-  if (tab === 'activity') return <Activity items={inbox.items} partial={partial} actions={actions} />;
+  if (tab === 'done') return <Done entries={inbox.done} actions={actions} />;
+  const older = olderOf(inbox.more, tab);
+  return tab === 'activity' ? <Activity items={inbox.items} older={older} actions={actions} /> : <Needs inbox={inbox} older={older} actions={actions} />;
+}
+
+interface ListProps {
+  /** Where the tab's sources carry on; one not read to its end may still hold items, so an empty list is not "all caught up". */
+  readonly older: readonly InboxCursor[];
+  readonly actions: Actions;
+}
+
+function Needs({ inbox, older, actions }: ListProps & { readonly inbox: ProjectInbox }) {
   const needs = needsOf(inbox.items);
-  const snoozed = standing.filter((entry) => entry.how === 'snoozed');
-  if (needs.length === 0 && snoozed.length === 0 && !partial) {
+  if (needs.length === 0 && inbox.snoozed.length === 0 && older.length === 0) {
     return (
       <EmptyState icon="inbox" title="All caught up" description="Questions, approvals and finished work will show up here."
         action={<Button size="sm" onClick={() => navigate(projectHref(actions.projectId, 'work'))}>See work</Button>} />
@@ -146,14 +136,15 @@ function Tab({ tab, inbox, actions }: { readonly tab: InboxTab; readonly inbox: 
   return (
     <div className="flex flex-col">
       {needs.length > 0 && <FlatList aria-label="Needs you">{needs.map((item) => <ItemRow key={inboxKey(item)} item={item} actions={actions} />)}</FlatList>}
-      {partial && <More />}
-      {snoozed.length > 0 && (
-        <FlatGroup label="Snoozed" count={snoozed.length} icon="clock">
+      {needs.length === 0 && older.length > 0 && <NothingRecent />}
+      <Older cursors={older} actions={actions} />
+      {inbox.snoozed.length > 0 && (
+        <FlatGroup label="Snoozed" count={inbox.snoozed.length} icon="clock">
           <FlatList>
-            {snoozed.map((entry) => (
-              <DealtRow key={inboxKey(entry.item)} icon="clock" title={entry.item.title} note="Back at 9:00 AM tomorrow">
-                <Button variant="ghost" size="sm" onClick={() => actions.takeBack(entry)}>Bring back now</Button>
-              </DealtRow>
+            {inbox.snoozed.map(({ item, until }) => (
+              <SetAsideRow key={inboxKey(item)} icon="clock" title={item.title} note={backAt(until)}>
+                <Button variant="ghost" size="sm" onClick={() => actions.bringBack(item)}>Bring back now</Button>
+              </SetAsideRow>
             ))}
           </FlatList>
         </FlatGroup>
@@ -162,22 +153,53 @@ function Tab({ tab, inbox, actions }: { readonly tab: InboxTab; readonly inbox: 
   );
 }
 
-const More = () => <p className="caption py-2 text-muted-foreground">Showing the newest items. Older ones appear as you clear these.</p>;
+const NothingRecent = () => <p className="caption py-2 text-muted-foreground">Nothing among the newest items. There may be older ones.</p>;
 
-function Activity({ items, partial, actions }: { readonly items: readonly InboxItem[]; readonly partial: boolean; readonly actions: Actions }) {
-  if (activityOf(items).length === 0 && !partial) return <EmptyState icon="inbox" title="No activity yet" description="Finished work and new replies will show up here." />;
+/** One button for each source with older items; each press reads one more bounded page of it. */
+function Older({ cursors, actions }: { readonly cursors: readonly InboxCursor[]; readonly actions: Actions }) {
+  return cursors.map((cursor) => <OlderSource key={cursor.source} cursor={cursor} actions={actions} />);
+}
+
+function OlderSource({ cursor, actions }: { readonly cursor: InboxCursor; readonly actions: Actions }) {
+  const [open, setOpen] = useState(false);
+  if (open) return <OlderPage cursor={cursor} actions={actions} />;
+  return <Button variant="ghost" size="sm" className="my-1 self-start" onClick={() => setOpen(true)}>{olderLabel(cursor.source)}</Button>;
+}
+
+function OlderPage({ cursor, actions }: { readonly cursor: InboxCursor; readonly actions: Actions }) {
+  const { inbox, failed, retry } = useInbox(actions.projectId, cursor);
+  return (
+    <>
+      {failed !== null && <Failed message={failed} stale={inbox !== null} onRetry={retry} />}
+      {inbox === null ? failed === null && <Loading /> : (
+        <>
+          {inbox.items.length > 0 ? <FlatList aria-label="Older"><Entries entries={grouped(inbox.items)} actions={actions} /></FlatList>
+            : <p className="caption py-2 text-muted-foreground">Nothing open here.</p>}
+          <Older cursors={inbox.more} actions={actions} />
+        </>
+      )}
+    </>
+  );
+}
+
+function Entries({ entries, actions }: { readonly entries: readonly ActivityEntry[]; readonly actions: Actions }) {
+  return entries.map((entry) => (entry.type === 'item'
+    ? <ItemRow key={inboxKey(entry.item)} item={entry.item} actions={actions} />
+    : <GroupRow key={entry.key} group={entry} actions={actions} />));
+}
+
+function Activity({ items, older, actions }: ListProps & { readonly items: readonly InboxItem[] }) {
+  const empty = activityOf(items).length === 0;
+  if (empty && older.length === 0) return <EmptyState icon="inbox" title="No activity yet" description="Finished work and new replies will show up here." />;
   return (
     <div className="flex flex-col">
+      {empty && <NothingRecent />}
       {activitySections(items, Date.now()).map((section) => (
         <FlatGroup key={section.label} label={section.label}>
-          <FlatList aria-label={section.label}>
-            {section.entries.map((entry) => (entry.type === 'item'
-              ? <ItemRow key={inboxKey(entry.item)} item={entry.item} actions={actions} />
-              : <GroupRow key={entry.key} group={entry} actions={actions} />))}
-          </FlatList>
+          <FlatList aria-label={section.label}><Entries entries={section.entries} actions={actions} /></FlatList>
         </FlatGroup>
       ))}
-      {partial && <More />}
+      <Older cursors={older} actions={actions} />
     </div>
   );
 }
@@ -190,7 +212,7 @@ function GroupRow({ group, actions }: { readonly group: Extract<ActivityEntry, {
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
           className="flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded-md px-4 py-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:min-h-10 md:px-3">
           <Icon name="circle-check" className="text-success" />
-          <span className="min-w-0 flex-1 text-[13px] font-medium tabular-nums">{group.title}</span>
+          <span className="min-w-0 flex-1 text-[13px] font-medium tabular-nums wrap-anywhere">{group.title}</span>
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{ago(group.occurredAt)}</span>
           <Icon name="chevron-down" size={14} className={cn('text-muted-foreground transition-transform duration-150', !open && '-rotate-90')} />
         </button>
@@ -269,7 +291,7 @@ function InlineAnswer({ item, actions }: { readonly item: InboxItem; readonly ac
   }, [socket, projectId, sessionId, item.entityId, item.occurrence]);
   const upload = useCallback((file: File) => uploadFile(projectId, file), [projectId]);
   if (card === null) return <Skeleton className="h-16 w-full" />;
-  if ('failure' in card) return <p role="alert" className="caption text-destructive">{card.failure}</p>;
+  if ('failure' in card) return <p role="alert" className="caption text-destructive wrap-anywhere">{card.failure}</p>;
   const question = card.question;
   // A release is decided on its own live card, and a card further back than the latest page is answered in its chat.
   if (question === null || question.binding?.kind === 'release') return <p className="caption text-muted-foreground">Open the chat to answer this one.</p>;
@@ -280,35 +302,35 @@ function InlineAnswer({ item, actions }: { readonly item: InboxItem; readonly ac
         questions={[{ key, title: question.title, options: question.options.map((option) => ({ label: option.label, description: '' })), questionKind: asQuestionKind(question.questionKind) }]}
         open={question.state === 'open' && question.answer === null}
         resolved={sent ?? question.answer ?? undefined}
-        onResolved={(summary) => {
-          setSent(summary);
-          actions.answered(item, summary);
-        }}
-        answer={(answers) => socket.call('chat.send', { kind: 'answer', sessionId, answers: { ...answers }, cardIds: [question.id] }, projectId)}
+        onResolved={setSent}
+        answer={(answers) => socket.call('chat.send', { kind: 'answer', sessionId, answers: { ...answers }, cardIds: [question.id], leaveOthers: true }, projectId)}
         upload={upload}
       />
     </div>
   );
 }
 
-function Done({ entries, actions }: { readonly entries: readonly Dealt[]; readonly actions: Actions }) {
-  if (entries.length === 0) return <EmptyState icon="inbox" title="Nothing done yet" description="Items you mark done or answer here will show up on this device." />;
+type DoneEntry = ProjectInbox['done'][number];
+
+const doneNote = ({ how, answer }: DoneEntry): string => (how === 'done' ? 'Marked done' : answer === undefined ? 'You answered' : `You answered: ${answer}`);
+
+function Done({ entries, actions }: { readonly entries: readonly DoneEntry[]; readonly actions: Actions }) {
+  if (entries.length === 0) return <EmptyState icon="inbox" title="Nothing done yet" description="Items you mark done and questions you answer will show up here." />;
   return (
     <FlatGroup label="Dealt with">
       <FlatList aria-label="Dealt with">
         {entries.map((entry) => (
-          <DealtRow key={inboxKey(entry.item)} icon="circle-check" title={entry.item.title}
-            note={`${entry.how === 'answered' ? `You answered: ${entry.answer ?? ''}` : 'Marked done'} · ${ago(entry.at)}`}>
+          <SetAsideRow key={inboxKey(entry.item)} icon="circle-check" title={entry.item.title} note={`${doneNote(entry)} · ${ago(entry.at)}`}>
             <Button variant="ghost" size="sm" onClick={() => navigate(inboxHref(actions.projectId, entry.item))}>Open</Button>
-            {entry.how === 'done' && <Button variant="ghost" size="sm" onClick={() => actions.takeBack(entry)}>Move back</Button>}
-          </DealtRow>
+            {entry.how === 'done' && <Button variant="ghost" size="sm" onClick={() => actions.moveBack(entry.item)}>Move back</Button>}
+          </SetAsideRow>
         ))}
       </FlatList>
     </FlatGroup>
   );
 }
 
-function DealtRow({ icon, title, note, children }: { readonly icon: IconName; readonly title: string; readonly note: string; readonly children: ReactNode }) {
+function SetAsideRow({ icon, title, note, children }: { readonly icon: IconName; readonly title: string; readonly note: string; readonly children: ReactNode }) {
   return (
     <FlatListRow>
       <div className="flex min-w-0 flex-col gap-2 px-4 py-2 md:flex-row md:items-center md:gap-3 md:px-3">

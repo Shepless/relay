@@ -354,8 +354,10 @@ export const CHAT_PROCEDURES = {
     discriminated(
       'kind',
       object({ kind: literal('message'), sessionId, text: string(), attachments, mentions }),
-      /** `cardIds`: the question and approval items these answers are for; without them, cards are matched by title. */
-      object({ kind: literal('answer'), sessionId, answers: record(string()), cardIds: optional(array(count)) }),
+      /** `cardIds`: the question and approval items these answers are for; without them, cards are matched by title.
+       *  An answer skips the questions asked beside it that it does not name, as the chat's card steps through them all; `leaveOthers`
+       *  says only the named cards were shown, so the rest stay open. */
+      object({ kind: literal('answer'), sessionId, answers: record(string()), cardIds: optional(array(count)), leaveOthers: optional(boolean()) }),
       object({ kind: literal('steer'), sessionId, text: string(), attachments, mentions }),
     ),
     done,

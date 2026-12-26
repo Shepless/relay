@@ -108,11 +108,20 @@ export interface ToastItem {
   readonly title: string;
   readonly body: string;
   readonly url?: string;
+  /** A button on a local toast, such as Undo; such a toast shows on phones too. */
+  readonly action?: { readonly label: string; readonly run: () => void };
   readonly at: number;
 }
 
-/** At most this many desktop toasts are kept and shown at once; newer arrivals evict the oldest. */
+/** At most this many toasts are kept and shown at once; newer arrivals evict the oldest. */
 const TOAST_MAX = 4;
+
+/** `toasts`, one over the bound at most, without the oldest: one with an action goes last, as nothing else offers it. */
+function withinBound(toasts: readonly ToastItem[]): readonly ToastItem[] {
+  if (toasts.length <= TOAST_MAX) return toasts;
+  const oldest = toasts.find((toast) => toast.action === undefined) ?? toasts[0];
+  return toasts.filter((toast) => toast !== oldest);
+}
 
 /** How long a live view outlives its last reader, so a screen returned to within it shows live data at once. */
 const LINGER_MS = 5 * 60_000;
@@ -302,12 +311,12 @@ export class RelaySocket {
       title: toast.title,
       body: toast.body,
       ...(toast.url === undefined ? {} : { url: toast.url }),
+      ...(toast.action === undefined ? {} : { action: toast.action }),
       at: toast.at ?? Date.now(),
     };
     this.toasts.update((current) => {
       if (current.some((each) => each.id === id)) return current;
-      const next = [...current, entry];
-      return next.length > TOAST_MAX ? next.slice(-TOAST_MAX) : next;
+      return withinBound([...current, entry]);
     });
     return id;
   }

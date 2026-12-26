@@ -1,7 +1,7 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
 import { isId, serverToEngine, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
-import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, QUESTION_CARDS, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
+import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, QUESTION_CARDS, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
 import { RELEASE_NOT_YET } from '../release/store';
@@ -18,7 +18,7 @@ import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
 import { liveSource } from './source';
-import { HOLD_ASKED, inboxHeadSource, inboxSource, latestSender, OPEN_CARDS_FROM } from './inbox';
+import { earliestSnooze, HOLD_ASKED, inboxHeadSource, inboxSource, latestSender, OPEN_CARDS_FROM } from './inbox';
 import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSource, type ViewSources } from './hub';
 import type { MergedPullRequests } from '../git/milestone-branch';
@@ -310,6 +310,8 @@ export class EngineSession {
   /** The head last read, and the changes to its tables since. */
   private head: InboxHead | undefined;
   private readonly headChanges = new Map<string, Set<string | number>>();
+  /** Brings a snoozed item back to the `inbox` view when it comes due with nothing written. */
+  private readonly snoozes: ReturnType<typeof snoozeTimer>;
   private draining: Promise<void> | null = null;
   private readonly now: () => number;
 
@@ -344,6 +346,8 @@ export class EngineSession {
       ...chatViews(reads),
       ...options.views,
     }, send);
+    this.snoozes = snoozeTimer({ earliestSnooze: (now) => earliestSnooze(conn, now) }, () => this.hub.notify('inbox_state', '*'), this.now);
+    this.snoozes.arm();
     this.streams = new ChatStreams(conn, reads, send);
     this.cards = new CardReconciler({
       conn, bus: conn, blobs: options.blobs, now: this.now, ...(options.recordsDir ? { recordsDir: options.recordsDir } : {}),
@@ -619,6 +623,7 @@ export class EngineSession {
     if ((change.table === 'workflow_triggers' && triggers) || (change.table === 'chat_reminders' && reminders)) {
       this.scheduleSync('sync.triggers');
     }
+    if (change.table === 'inbox_state') this.snoozes.arm();
     if (this.inboxHead.tables.has(change.table)) {
       const ids = this.headChanges.get(change.table) ?? new Set();
       this.headChanges.set(change.table, ids.add(change.entityId));
@@ -629,6 +634,7 @@ export class EngineSession {
   }
 
   private closeSchedulers(): void {
+    this.snoozes.close();
     this.options.wakes?.close();
     this.options.triggers?.close(); // no schedule or event starts a run while the drain ends the rest
     this.options.reminders?.close(); // no reminder wakes a chat while the drain ends the rest

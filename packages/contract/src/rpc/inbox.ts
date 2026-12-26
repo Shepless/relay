@@ -28,11 +28,15 @@ export const inboxCursor = object({
  * within a bucket. An approval card asking about a held build, a parked playbook or a waiting release stands for it, so
  * the two are one item. `more` names each source not read to its end: it may hold older items, which the `inbox` view
  * lists given that entry as `after`. The counts cover the listed items only, so they are a minimum while `more` has any.
+ * `done` (newest first) is what the owner marked done, which can be brought back, and the cards they answered; `snoozed`
+ * (soonest first) comes back at `until`. Both are bounded, the same for every client, and empty on an `after` page.
  */
 export const projectInbox = object({
   items: array(inboxItem),
   counts: inboxCounts,
   more: array(inboxCursor),
+  done: array(object({ item: inboxItem, at: timestamp, how: oneOf(['done', 'answered']), answer: optional(string()) })),
+  snoozed: array(object({ item: inboxItem, until: timestamp })),
 });
 
 /** The most items one project's head carries to the host. */

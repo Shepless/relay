@@ -42,6 +42,7 @@ import nullableSliceMilestone from './040_nullable_slice_milestone';
 import prPushedSha from './041_pr_pushed_sha';
 import inboxState from './042_inbox_state';
 import trainHead from './043_train_head';
+import inboxSetAside from './044_inbox_set_aside';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -88,4 +89,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 41, name: 'pr_pushed_sha', sql: prPushedSha },
   { version: 42, name: 'inbox_state', sql: inboxState },
   { version: 43, name: 'train_head', sql: trainHead },
+  { version: 44, name: 'inbox_set_aside', sql: inboxSetAside },
 ];

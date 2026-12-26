@@ -132,6 +132,20 @@ test('an answer to one of a turn\'s same-titled cards leaves the turn\'s other q
   expect(cardStates(engine)).toEqual(['answered:by', 'answered:by', 'skipped:by']);
 });
 
+test('an answer given where only its card is shown leaves the turn\'s other question open, though their titles differ', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Tidy up' });
+  const [first, second] = withCards(engine, sessionId, [{ title: 'Which day?' }, { title: 'Which view?' }]) as [number, number];
+  engine.conn.prepare("UPDATE items SET turn_id = ? WHERE kind = 'question'").run(new ChatQueue(engine.conn, engine.blobs, () => 42).take(sessionId) ?? 0);
+
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Which day?': 'Monday' }, cardIds: [first], leaveOthers: true });
+  expect(cardStates(engine)).toEqual(['answered:by', 'open']);
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Which view?': 'List' }, cardIds: [second], leaveOthers: true });
+  expect(cardStates(engine)).toEqual(['answered:by', 'answered:by']);
+});
+
 test('closing a chat drops the answers still queued and opens again the cards they settled, so none shows an approval that will never run', async () => {
   const engine = testEngine();
   made.push(engine);
