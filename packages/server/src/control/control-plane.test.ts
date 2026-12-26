@@ -9,6 +9,7 @@ import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type Re
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild, type ProviderTools } from '../index';
+import { openStoreOrExit } from '../main';
 import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import type { RunCommand } from '../updater/commands';
@@ -977,19 +978,44 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   const slugsIn = (patch: ViewPatch | undefined) =>
     patch?.view.name === 'workflows' ? patch.view.value.workflows.map(({ workflow }) => workflow.slug).sort() : null;
   const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
-  const quick = { slug: 'quick', title: 'Quick', kind: feature.kind, usesWorktree: feature.usesWorktree, onFailure: feature.onFailure, steps: feature.steps };
+  const custom = { slug: 'fast_check', title: 'Fast check', kind: feature.kind, usesWorktree: feature.usesWorktree, onFailure: feature.onFailure, steps: feature.steps };
 
-  await hostCall({ name: 'global.workflows.change', input: { op: 'save', workflow: quick } });
-  expect(store.workflows.list().some(({ workflow }) => workflow.slug === 'quick')).toBe(true);
+  await hostCall({ name: 'global.workflows.change', input: { op: 'save', workflow: custom } });
+  expect(store.workflows.list().some(({ workflow }) => workflow.slug === 'fast_check')).toBe(true);
   expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.workflows']]);
   expect(got).toHaveLength(2);
-  expect(slugsIn(got[1])).toContain('quick');
+  expect(slugsIn(got[1])).toContain('fast_check');
   expect(got[1]!.rev).toBeGreaterThan(got[0]!.rev);
 
-  await hostCall({ name: 'global.workflows.change', input: { op: 'remove', slug: 'quick' } });
+  await hostCall({ name: 'global.workflows.change', input: { op: 'remove', slug: 'fast_check' } });
   expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.workflows'], ['p-a', 'snapshot.workflows']]);
   expect(got).toHaveLength(3);
   expect(slugsIn(got[2])).toEqual(slugsIn(got[0]));
+});
+
+test('startup gives a fresh and an upgraded host the built-in workflows, and a reset never replaces an owner\'s quick', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'relay-seed-'));
+  try {
+    const dbPath = join(home, 'global.db');
+    const first = openStoreOrExit(dbPath, home);
+    expect(first.store.workflows.list().map(({ workflow }) => workflow.slug)).toContain('quick');
+    // an older host: no Quick task, but the owner's own workflow of that name
+    first.conn.db.prepare("DELETE FROM workflows WHERE slug IN ('quick', 'docs')").run();
+    const research = first.store.workflows.list().find(({ workflow }) => workflow.slug === 'research')!.workflow;
+    first.store.workflows.save({ ...research, slug: 'quick', title: 'Mine' });
+    first.conn.db.prepare("UPDATE workflows SET built_in = 0 WHERE slug = 'quick'").run();
+    first.conn.db.close();
+
+    const { store, conn } = openStoreOrExit(dbPath, home);
+    const titles = Object.fromEntries(store.workflows.list().map(({ workflow }) => [workflow.slug, workflow.title]));
+    expect(titles).toMatchObject({ docs: 'Documentation', quick: 'Mine' });
+    const engines = fakeEngines([]);
+    const rpc = globalHandlers({ store, engines, subscriptions: new SubscriptionService(store, engines, fakeTools()) });
+    await expect(rpc['global.workflows.change']({ op: 'reset', slug: 'quick' })).rejects.toThrow('not built in');
+    conn.db.close();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('a workflows change patches its followers, while an unchanged workflows view is not re-sent', async () => {

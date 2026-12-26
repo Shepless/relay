@@ -60,7 +60,7 @@ export const SLICE_KINDS = ['feature', 'bugfix', 'docs', 'revert'] as const;
 export const SLICE_BATCH_MAX = 25;
 
 export const BUILT_IN_WORKFLOW_SLUGS = [
-  'feature', 'bugfix', 'docs', 'revert',
+  'feature', 'bugfix', 'docs', 'revert', 'quick',
   'research', 'architecture', 'ui_design',
   'release',
 ] as const;
@@ -168,6 +168,7 @@ function adapterStep(
 const BUILD_BRIEF = `Read the surrounding modules, callers, types and tests before writing, so the change fits what is there. Change only the files your task allows. Follow any attached spec or UI mock-up faithfully, and reuse existing primitives and semantic design tokens instead of writing new ones. Verify with targeted checks, then prune duplicate or superfluous tests.`;
 const DOCS_BRIEF = `Ground every statement in the real code, flags and paths, and read them rather than recalling them. Keep the project's terminology and heading style. Edit only the files your task allows.`;
 const REVERT_BRIEF = `Revert cleanly: leave no dead exports, broken imports or orphaned tests behind. Verify with targeted checks that nothing still refers to what was removed.`;
+const QUICK_BRIEF = `Make the one small change asked for. Read the code around it first, keep the edit narrow and verify with targeted checks.`;
 const REVIEW_BRIEF = `Read the whole diff with its callers, types and the slice plan. Hunt real defects: logic errors, boundary cases, races, leaks, stale state, contract drift, missing error handling, broken compatibility and tests that only assert mocks. For each, cite the file and line, the concrete failure and the minimal fix, and mark it "must" (a defect that blocks approval) or "small" (optional polish). Give approve when every acceptance check is met and no finding is "must", with any "small" notes; changes_needed for any "must" defect or unmet check; needs_decision only for a product question. On a re-review, verify the prior findings and audit the repair diff; raise new findings on untouched code only if they are severe. Skip what linters and the type checker already cover.`;
 const REPAIR_BRIEF = `Fix the exact root causes the failing check or reviewer findings report, without redoing what is sound. Keep every edit strictly in scope and verify with targeted checks.`;
 const RESEARCH_BRIEF = `Scope the question by the decision that depends on it. Honour any stop rule, and list what you did not examine. Trace primary sources in code, configs and official docs, and separate confirmed facts from inferences with a file:line or URL and version for each. Lead with the direct answer, then the evidence, the trade-offs and a recommendation.`;
@@ -189,7 +190,7 @@ const thinking = (slug: string, title: string, usesWorktree: boolean, steps: Wor
   ({ slug, title, kind: 'thinking', usesWorktree, onFailure: 'pause_owner', builtIn: true, steps });
 
 /**
- * The eight built-in workflows, seeded with no models: a step's models come from the owner, the v2 tiers or the
+ * The nine built-in workflows, seeded with no models: a step's models come from the owner, the v2 tiers or the
  * signed-in catalog, and a step with none pauses for the owner before dispatch. Optional steps ship disabled.
  */
 export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Template>> = {
@@ -199,6 +200,7 @@ export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Te
   bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1, 60), test(20), REVIEW, repair(2, 45), MERGE]),
   docs: delivery('docs', 'Documentation', 'repair_only', [build(1, 30, DOCS_BRIEF), test(15), repair(1, 20), MERGE]),
   revert: delivery('revert', 'Revert', 'repair_only', [build(1, 30, REVERT_BRIEF), test(15), repair(1, 20), MERGE]),
+  quick: delivery('quick', 'Quick task', 'repair_only', [build(1, 30, QUICK_BRIEF), test(15), repair(1, 20), MERGE]),
   research: thinking('research', 'Research', false, [modelStep('investigate', 'agent', 1, 30, 10, RESEARCH_BRIEF, 'report')]),
   architecture: thinking('architecture', 'Architecture', false, [modelStep('design', 'agent', 1, 45, 10, ARCHITECTURE_BRIEF, 'report')]),
   ui_design: thinking('ui_design', 'UI Design', false, [modelStep('design', 'agent', 1, 45, 10, UI_DESIGN_BRIEF, 'design')]),

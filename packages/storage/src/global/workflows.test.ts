@@ -22,7 +22,7 @@ function seededHost() {
   const clock = { now: 1_000 };
   const store = storeAt(db, clock);
   for (const id of ['p1', 'p2', 'p3']) store.projects.add({ id, name: id, path: `/w/${id}`, position: 1 });
-  expect(store.workflows.seedDefaults()).toBe(8);
+  expect(store.workflows.seedDefaults()).toBe(9);
   return { db, clock, store };
 }
 
@@ -61,7 +61,27 @@ test('the built-in workflows seed once, and a project override replaces the host
 
   // An invalid workflow is refused before anything is written.
   expect(() => store.workflows.save({ ...DEFAULT_WORKFLOW_TEMPLATES.feature, onFailure: 'repair_only', steps: [] })).toThrow(/needs an enabled repair step/);
-  expect(store.workflows.list()).toHaveLength(8);
+  expect(store.workflows.list()).toHaveLength(9);
+});
+
+test('a Quick task added to a set-up host takes Bug fix\'s models, else Feature\'s, step by step', () => {
+  const { db, store } = seededHost();
+  db.prepare("DELETE FROM workflows WHERE slug = 'quick'").run(); // a host from before Quick task shipped
+  store.workflows.save(withModels(DEFAULT_WORKFLOW_TEMPLATES.bugfix, 'build', [OPUS, GPT]));
+  store.workflows.save(withModels(withModels(DEFAULT_WORKFLOW_TEMPLATES.feature, 'build', [SONNET]), 'repair', [SONNET]));
+  expect(store.workflows.seedDefaults()).toBe(1);
+  expect(models(store, 'quick', 'build')).toEqual([OPUS, GPT]);
+  expect(models(store, 'quick', 'repair')).toEqual([SONNET]);
+});
+
+test('an owner\'s own workflow named quick is never overwritten and stays removable', () => {
+  const { db, store } = seededHost();
+  db.prepare("DELETE FROM workflows WHERE slug = 'quick'").run();
+  store.workflows.save({ ...DEFAULT_WORKFLOW_TEMPLATES.research, slug: 'quick', title: 'Mine' });
+  db.prepare("UPDATE workflows SET built_in = 0 WHERE slug = 'quick'").run(); // as it was saved before the slug was built in
+  expect(store.workflows.seedDefaults()).toBe(0);
+  expect(store.workflows.list().find((scoped) => scoped.workflow.slug === 'quick')?.workflow).toMatchObject({ title: 'Mine', builtIn: false });
+  expect(store.workflows.remove('quick')).toBe(true);
 });
 
 test('a model step\'s brief and output round-trip, and a save without them clears them', () => {

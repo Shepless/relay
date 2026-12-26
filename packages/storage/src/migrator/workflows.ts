@@ -1,4 +1,4 @@
-// v2's three model tiers (`modelTiers.fast|standard|deep` and their efforts) translated into the models of v3's eight
+// v2's three model tiers (`modelTiers.fast|standard|deep` and their efforts) translated into the models of v3's nine
 // built-in workflows, per Section 3.1–3.2 of the unified-workflows spec. Deterministic: same settings, same slots.
 import { DEFAULT_WORKFLOW_TEMPLATES, EFFORTS, withoutRepeatedSlots, type StepSlotConfig, type WorkflowDefinition } from '@relay-v3/contract';
 import type { MigrationReport } from './report';
@@ -15,6 +15,7 @@ const STEP_TIERS: Readonly<Record<BuiltInSlug, Readonly<Record<string, readonly 
   bugfix: { build: ['standard'], review: ['standard'], repair: ['deep', 'standard'] },
   docs: { build: ['fast', 'standard'], repair: ['standard'] },
   revert: { build: ['fast', 'standard'], repair: ['standard'] },
+  quick: { build: ['standard', 'fast'], repair: ['standard'] },
   research: { investigate: ['standard', 'fast'] },
   architecture: { design: ['deep', 'standard'] },
   ui_design: { design: ['standard', 'deep'] },
@@ -67,7 +68,7 @@ export function readTiers(settings: V2Settings, report: MigrationReport): Record
   return { fast: tier('fast'), standard: tier('standard'), deep: tier('deep') };
 }
 
-/** All ten built-in workflows, each model step listing its tiers' slots merged in order without repeats. */
+/** All the built-in workflows, each model step listing its tiers' slots merged in order without repeats. */
 export function builtInWorkflows(tiers: Readonly<Record<Tier, readonly StepSlotConfig[]>>): WorkflowDefinition[] {
   return (Object.keys(STEP_TIERS) as BuiltInSlug[]).map((slug) => {
     const template = DEFAULT_WORKFLOW_TEMPLATES[slug];

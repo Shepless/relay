@@ -124,7 +124,9 @@ function resetWorkflow(store: GlobalStore, slug: string, projectId: string | und
     return;
   }
   const template = Object.hasOwn(DEFAULT_WORKFLOW_TEMPLATES, slug) ? DEFAULT_WORKFLOW_TEMPLATES[slug as keyof typeof DEFAULT_WORKFLOW_TEMPLATES] : undefined;
-  if (!template) throw new Error(`Workflow ${slug} is not built in: it has no defaults to reset to`);
+  // an owner's workflow may share a built-in's slug (one made before that built-in shipped): a reset never replaces it
+  const owned = store.workflows.list().some(({ workflow }) => workflow.slug === slug && !workflow.builtIn);
+  if (!template || owned) throw new Error(`Workflow ${slug} is not built in: it has no defaults to reset to`);
   store.workflows.save(template);
 }
 

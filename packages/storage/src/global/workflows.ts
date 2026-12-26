@@ -146,10 +146,16 @@ export class Workflows {
     });
   }
 
-  /** Removes a custom host workflow or a project's override (so the project runs the host's again); a built-in one is reset, never removed. */
+  /**
+   * Removes a custom host workflow or a project's override (so the project runs the host's again); a built-in one is
+   * reset, never removed. Built-in is what the stored row says: an owner's workflow may predate a built-in of its slug.
+   */
   remove(slug: string, projectId?: string): boolean {
-    if (projectId === undefined && isBuiltIn(slug)) throw new Error(`Workflow ${slug} is built in: it can be reset, not removed`);
     return this.conn.transaction(() => {
+      if (projectId === undefined) {
+        const stored = this.conn.prepare('SELECT built_in FROM workflows WHERE project_id IS NULL AND slug = ?').get(slug) as { built_in: number } | undefined;
+        if (stored?.built_in === 1) throw new Error(`Workflow ${slug} is built in: it can be reset, not removed`);
+      }
       const removed = (
         projectId === undefined
           ? this.conn.prepare('DELETE FROM workflows WHERE project_id IS NULL AND slug = ? RETURNING id').get(slug)
@@ -194,12 +200,25 @@ export class Workflows {
       for (const template of Object.values(DEFAULT_WORKFLOW_TEMPLATES)) {
         const id = this.insert(INSERT_MISSING, template, null);
         if (id === undefined) continue;
-        this.insertSteps(id, template.steps);
+        this.insertSteps(id, template.slug === 'quick' ? this.withDeliveryModels(template.steps) : template.steps);
         this.conn.changed('workflows', id);
         seeded++;
       }
       return seeded;
     });
+  }
+
+  /**
+   * `steps`, each taking the models the host already gives the step of its name in Bug fix (else Feature), so a
+   * workflow added to a host that is already set up can run without waiting for the owner to pick models.
+   */
+  private withDeliveryModels(steps: readonly WorkflowStep[]): WorkflowStep[] {
+    const host = this.list();
+    const donors = ['bugfix', 'feature'].flatMap((slug) => host.find((scoped) => scoped.workflow.slug === slug)?.workflow.steps ?? []);
+    return steps.map((step) => ({
+      ...step,
+      models: donors.find((donor) => donor.step_name === step.step_name && donor.models.length > 0)?.models ?? step.models,
+    }));
   }
 
   /** The workflow's id: a new one, or on a conflict that updates, the one already stored; undefined when the conflict did nothing. */

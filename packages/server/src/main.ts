@@ -234,10 +234,13 @@ function serverEnv() {
   return resolveServerEnv(process.env);
 }
 
-function openStoreOrExit(globalDbPath: string, home: string) {
+/** Opens `global.db` and adds any built-in workflow the host lacks, so fresh and upgraded hosts both have them all. */
+export function openStoreOrExit(globalDbPath: string, home: string) {
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    return openGlobalStore(globalDbPath);
+    const opened = openGlobalStore(globalDbPath);
+    opened.store.workflows.seedDefaults();
+    return opened;
   } catch (error) {
     process.stderr.write(`relay-server: cannot open ${globalDbPath}: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

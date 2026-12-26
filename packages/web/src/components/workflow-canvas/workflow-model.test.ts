@@ -35,7 +35,7 @@ test('every built-in, under every onFailure its kind allows and with 0 to 3 mode
       }
     }
   }
-  expect(layouts).toBe(8 * 2 * 3 + 4 * 1 * 3); // four delivery built-ins also take repair_then_replan
+  expect(layouts).toBe(9 * 2 * 3 + 5 * 1 * 3); // five delivery built-ins also take repair_then_replan
   expect(layoutWorkflow(FEATURE)).toEqual(layoutWorkflow(FEATURE)); // deterministic
 });
 

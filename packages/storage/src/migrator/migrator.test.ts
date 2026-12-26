@@ -42,7 +42,7 @@ const WORKFLOW_SLOTS = `SELECT w.slug, w.kind, w.on_failure AS onFailure, s.step
   FROM workflows AS w JOIN workflow_steps AS s ON s.workflow_id = w.id ORDER BY w.slug, s.position`;
 
 describe('v2 → v3 migrator core', () => {
-  it('migrates a v2 home read-only into whole v3 stores with eight workflows and every known anomaly healed', async () => {
+  it('migrates a v2 home read-only into whole v3 stores with nine workflows and every known anomaly healed', async () => {
     const root = tempRoot();
     const v2 = writeV2Home(root);
     const before = snapshot(v2);
@@ -57,8 +57,8 @@ describe('v2 → v3 migrator core', () => {
       expect(rows(db, 'PRAGMA foreign_key_check')).toEqual([]);
     }
 
-    // Tiers → all eight built-in workflows; unknown tools and blank models are skipped and reported.
-    expect(report.workflows).toBe(8);
+    // Tiers → all nine built-in workflows; unknown tools and blank models are skipped and reported.
+    expect(report.workflows).toBe(9);
     const slots = rows(global, WORKFLOW_SLOTS) as { slug: string; step: string; models: string | null }[];
     const modelsOf = (slug: string, step: string): string | null | undefined => slots.find((row) => row.slug === slug && row.step === step)?.models;
     expect(modelsOf('feature', 'build')).toBe('claude/opus:medium, agy/gemini-4-neon:medium');
@@ -67,7 +67,7 @@ describe('v2 → v3 migrator core', () => {
     expect(modelsOf('release', 'release_notes')).toBe('claude/haiku, agy/gemini-4-hydrogen, claude/opus:medium, agy/gemini-4-neon:medium');
     expect(modelsOf('feature', 'merge')).toBeNull();
     expect(slots.some((row) => row.step === 'knowledge')).toBe(false);
-    expect(new Set(slots.map((row) => row.slug)).size).toBe(8);
+    expect(new Set(slots.map((row) => row.slug)).size).toBe(9);
     expect(report.anomalies).toEqual(expect.arrayContaining([expect.stringContaining('"Cursor/composer" skipped'), expect.stringContaining('"Codex/" skipped')]));
 
     // Settings: graphite carried forward as ash, notification choices kept, Lead default from the standard tier, the explicit spill override

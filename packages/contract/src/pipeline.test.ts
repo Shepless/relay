@@ -20,8 +20,8 @@ const { feature, research, release, architecture } = DEFAULT_WORKFLOW_TEMPLATES;
 const step = (workflow: WorkflowDefinition, name: string): WorkflowStep => workflow.steps.find((s) => s.step_name === name)!;
 const without = (workflow: WorkflowDefinition, name: string): WorkflowStep[] => workflow.steps.filter((s) => s.step_name !== name);
 
-test('all eight built-in workflows validate, and only the delivery ones merge', () => {
-  expect([...BUILT_IN_WORKFLOW_SLUGS]).toEqual(['feature', 'bugfix', 'docs', 'revert', 'research', 'architecture', 'ui_design', 'release']);
+test('all nine built-in workflows validate, and only the delivery ones merge', () => {
+  expect([...BUILT_IN_WORKFLOW_SLUGS]).toEqual(['feature', 'bugfix', 'docs', 'revert', 'quick', 'research', 'architecture', 'ui_design', 'release']);
   expect([...SLICE_KINDS]).toEqual(['feature', 'bugfix', 'docs', 'revert']);
   expect(Object.keys(DEFAULT_WORKFLOW_TEMPLATES)).toEqual([...BUILT_IN_WORKFLOW_SLUGS]);
   for (const slug of BUILT_IN_WORKFLOW_SLUGS) {
@@ -38,6 +38,14 @@ test('all eight built-in workflows validate, and only the delivery ones merge', 
   }
   // an optional step ships disabled, so a toggle keeps its models
   expect(step(feature, 'human_gate').enabled).toBe(false);
+});
+
+test('Quick task builds, checks, repairs once and merges without an AI review', () => {
+  const { quick } = DEFAULT_WORKFLOW_TEMPLATES;
+  expect(quick.steps.map((each) => each.step_name)).toEqual(['build', 'test', 'repair', 'merge']);
+  expect(quick).toMatchObject({ kind: 'delivery', onFailure: 'repair_only' });
+  expect(step(quick, 'test').adapter).toBe('project-check');
+  expect(step(quick, 'repair').max_retries).toBe(1);
 });
 
 test('a step\'s allowed outputs follow its type, then its workflow kind and whether it has a worktree', () => {
