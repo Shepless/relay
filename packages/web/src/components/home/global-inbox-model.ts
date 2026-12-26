@@ -1,6 +1,6 @@
-import type { GlobalInbox, InboxItem } from '@relay-v3/contract';
+import type { GlobalInbox, InboxItem, InboxPriority } from '@relay-v3/contract';
 import type { ViewValue } from '../../transport/ws';
-import { grouped, type ActivityEntry } from '../inbox-model';
+import { byPriority, grouped, priorityOf, type ActivityEntry, type PriorityGroups } from '../inbox-model';
 
 /** The pure side of Home's Inbox: every project's last reported items, in the order the owner reads them. */
 
@@ -97,3 +97,50 @@ export function leftOut({ more }: GlobalInboxModel, filter: GlobalFilter): (Proj
 export function waitingOn(project: Project, head: Head | undefined): number {
   return head === undefined || head.syncedAt === null ? project.summary.needs : head.counts.needs;
 }
+
+/** The pill Home is narrowed to: everything, what belongs to no project, or one project. */
+export type HomeScope = 'all' | 'host' | { readonly projectId: string };
+
+export interface PriorityRow extends Omit<ProjectRef, 'projectId'> {
+  /** Null for a host alert that belongs to no project. */
+  readonly projectId: string | null;
+  readonly item: InboxItem;
+}
+
+export interface HomeInbox {
+  readonly groups: PriorityGroups<PriorityRow>;
+  /** `high` is exact, and may count more than the rows carried; `normal` and `low` count the rows. */
+  readonly counts: Readonly<Record<InboxPriority, number>>;
+}
+
+const inScope = (scope: HomeScope, projectId: string | null): boolean =>
+  scope === 'all' || (scope === 'host' ? projectId === null : projectId === scope.projectId);
+
+/**
+ * Home's Inbox by priority, narrowed to `scope`. A host alert naming a project (a crashed preview) is that project's;
+ * one naming none is the Host's. Each is carried once, beside the projects' own heads.
+ */
+export function homeInbox(inbox: GlobalInbox, projects: readonly Project[], scope: HomeScope = 'all'): HomeInbox {
+  const heads = headsByProject(inbox);
+  const refs = new Map(projects.map((project): [string, Omit<PriorityRow, 'item'>] => [
+    project.projectId,
+    { projectId: project.projectId, project: titleOf(project), iconUrl: project.iconUrl ?? null, stale: heads.get(project.projectId)?.stale ?? false },
+  ]));
+  const listed = [...refs.values()].flatMap((ref) => {
+    const head = heads.get(ref.projectId!);
+    return head !== undefined && inScope(scope, ref.projectId) ? [{ ref, head }] : [];
+  });
+  const hosted = (inbox.host?.items ?? []).flatMap(({ projectId, item }): PriorityRow[] => {
+    const ref = projectId === undefined ? { projectId: null, project: 'Host', iconUrl: null, stale: false } : refs.get(projectId);
+    return ref !== undefined && inScope(scope, ref.projectId) ? [{ ...ref, item }] : [];
+  });
+  const groups = byPriority([...listed.flatMap(({ ref, head }) => head.items.map((item): PriorityRow => ({ ...ref, item }))), ...hosted], (row) => row.item);
+  // a head is cut short, so its own High total counts; one not reporting it yet is counted by what it lists
+  const high = listed.reduce((total, { head }) => total + (head.counts.high ?? head.items.filter((item) => priorityOf(item) === 'high').length), 0)
+    + hosted.filter((row) => priorityOf(row.item) === 'high').length;
+  return { groups, counts: { high, normal: groups.normal.length, low: groups.low.length } };
+}
+
+/** The one number every attention badge shows. */
+export const highBadge = (inbox: GlobalInbox, projects: readonly Project[], scope?: HomeScope): number =>
+  homeInbox(inbox, projects, scope).counts.high;

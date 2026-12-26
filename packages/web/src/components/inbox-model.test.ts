@@ -1,6 +1,6 @@
 import type { InboxCursor, InboxItem } from '@relay-v3/contract';
 import { describe, expect, test } from 'vitest';
-import { activitySections, inboxHref, needsOf, olderOf, tomorrow9am } from './inbox-model';
+import { activitySections, byPriority, inboxHref, needsOf, olderOf, tomorrow9am } from './inbox-model';
 
 const NOW = new Date(2026, 11, 31, 23, 30).getTime();
 const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
@@ -48,4 +48,15 @@ test('only the tab a source lists under carries on from it', () => {
   const more: InboxCursor[] = [{ source: 'completion', at: 1, id: 'a' }, { source: 'question', at: 1, id: '7' }];
   expect(olderOf(more, 'needs')).toEqual([more[1]]);
   expect(olderOf(more, 'activity')).toEqual([more[0]]);
+});
+
+test('rows group by priority, newest first within one; a source still filing only a bucket is placed by it', () => {
+  const groups = byPriority([
+    item('done'),
+    item('reply', { priority: 'normal' }),
+    item('older', { priority: 'high', occurredAt: NOW - 5000 }),
+    item('ask', { bucket: 'needs_you' }),
+    item('land', { bucket: 'ready_to_land', occurredAt: NOW - 2000 }),
+  ], (each) => each);
+  expect(Object.values(groups).map((rows) => rows.map((each) => each.entityId))).toEqual([['ask', 'land', 'older'], ['reply'], ['done']]);
 });

@@ -1,6 +1,6 @@
 import type { GlobalInbox, InboxItem } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { globalInboxModel, headsByProject, leftOut, waitingOn } from './global-inbox-model';
+import { globalInboxModel, headsByProject, highBadge, homeInbox, leftOut, waitingOn, type HomeScope } from './global-inbox-model';
 
 const item = (entityId: string, occurredAt: number, over: Partial<InboxItem> = {}): InboxItem => ({
   kind: 'completion', entityId, occurrence: '1', bucket: 'activity', title: entityId, subtitle: 'Inbox', occurredAt, readAt: null, ...over,
@@ -43,4 +43,24 @@ test('each filter says only what its own section leaves out of a full head', () 
 test('a card counts what the reported head counts, and the summary until there is one', () => {
   const inbox: GlobalInbox = { projects: [head('a', [], { counts: { needs: 3, ready: 0, unread: 0 } }), head('b', [], { syncedAt: null, stale: true })] };
   expect([project('a', 1), project('b', 2), project('c', 5)].map((each) => waitingOn(each, headsByProject(inbox).get(each.projectId)))).toEqual([3, 2, 5]);
+});
+
+test('each pill narrows rows and counts alike, and a host alert counts once, under the project it names or the Host', () => {
+  const high = (entityId: string, at = 1) => item(entityId, at, { priority: 'high' });
+  const inbox: GlobalInbox = {
+    host: { items: [{ item: high('sign-in', 9) }, { projectId: 'a', item: high('preview', 8) }, { projectId: 'gone', item: high('ghost') }], snoozed: [], done: [] },
+    projects: [
+      // the head carries fewer High items than the engine counted
+      head('a', [high('ask'), item('reply', 2, { priority: 'normal' })], { counts: { needs: 0, ready: 0, unread: 0, high: 4 } }),
+      head('b', [high('held'), item('shipped', 3, { priority: 'low' })]),
+    ],
+  };
+  const projects = [project('a'), project('b')];
+  const shown = (scope?: HomeScope) => {
+    const { groups, counts } = homeInbox(inbox, projects, scope);
+    return [Object.values(groups).flat().map((row) => `${row.project}:${row.item.entityId}`), counts, highBadge(inbox, projects, scope)];
+  };
+  expect(shown()).toEqual([['Host:sign-in', 'A:preview', 'A:ask', 'B:held', 'A:reply', 'B:shipped'], { high: 7, normal: 1, low: 1 }, 7]);
+  expect(shown({ projectId: 'a' })).toEqual([['A:preview', 'A:ask', 'A:reply'], { high: 5, normal: 1, low: 0 }, 5]);
+  expect(shown('host')).toEqual([['Host:sign-in'], { high: 1, normal: 0, low: 0 }, 1]);
 });
