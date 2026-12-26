@@ -219,12 +219,12 @@ test('a refused call names the tool, lists every issue with a "did you mean" for
     'slice_run was called with invalid arguments:',
     '- sliceid: unknown field (did you mean "sliceId"?)',
     '- reson: unknown field (did you mean "reason"?)',
-    '- arguments: expected exactly one of action "build" | action "retry" | action "put_back" with sliceId, reason | action "stop" with sliceId '
+    '- arguments: expected exactly one of action "build" | action "quick" with intent | action "retry" | action "put_back" with sliceId, reason | action "stop" with sliceId '
       + '| action "revert" with sliceId | action "settle" with decision, got none',
   ]);
-  expect(refused).toContain('\nslice_run takes these fields:\n  action (required): "build" | "retry" | "put_back" | "stop" | "revert" | "settle"\n  sliceId: string\n');
-  expect(refused).toContain('\nGive exactly one of: action "build" | action "retry" | action "put_back" with sliceId, reason');
-  expect(issues('slice_run', { action: 'put-back', sliceId: 's-1' })?.[0]).toBe('action: expected one of build, retry, put_back, stop, revert, settle, got "put-back" (did you mean "put_back"?)');
+  expect(refused).toContain('\nslice_run takes these fields:\n  action (required): "build" | "quick" | "retry" | "put_back" | "stop" | "revert" | "settle"\n  sliceId: string\n');
+  expect(refused).toContain('\nGive exactly one of: action "build" | action "quick" with intent | action "retry" | action "put_back" with sliceId, reason');
+  expect(issues('slice_run', { action: 'put-back', sliceId: 's-1' })?.[0]).toBe('action: expected one of build, quick, retry, put_back, stop, revert, settle, got "put-back" (did you mean "put_back"?)');
   expect(issues('slice_run', { action: 'put_back', sliceId: 's-1', reason: 'Plan changed' })).toBeNull();
   expect(issues('project', { action: 'set_setting', setting: 'governorTestSlot', value: '2' })?.[0]).toMatch(/^setting: expected one of .*\(did you mean "governorTestSlots"\?\)$/);
   for (const setting of ['governorReservedCores', 'governorTestSlots', 'governorCoresPerTest', 'notifyEvents.leadReplied', 'check_command']) {

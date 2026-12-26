@@ -258,7 +258,7 @@ const CHAT_DETAIL = [
 const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   lead: [
     `Relay tools for Lead. ${RELAY_WORDS} Read the roadmap with \`roadmap\`; subscriptions and workflows with \`ai_tools\`. `
-      + 'Ask the owner with `ask_user`. Never edit project files yourself: for one small change, save a slice (`slice`), then build it (`slice_run`).',
+      + 'Ask the owner with `ask_user`. Never edit project files yourself: for one small change, skip the `slice` plan: use `slice_run` "quick".',
     'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Have the owner run any other '
       + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects the steps of slices, playbooks, A/B tests and releases.',
     ...CHAT_DETAIL,
@@ -267,7 +267,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
   ].join('\n\n'),
   chat: [
     `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `
-      + 'Never edit project files yourself: for one small change, save a slice (`slice`), then build it (`slice_run`).',
+      + 'Never edit project files yourself: for one small change, skip the `slice` plan: use `slice_run` "quick".',
     ...CHAT_DETAIL,
   ].join('\n\n'),
   worker: [

@@ -277,6 +277,16 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
           ? pipeline['pipeline.build']({ target: 'slice', sliceId: target.sliceId, ...(args.whenReady === true ? { whenReady: true } : {}), ...lead })
           : pipeline['pipeline.build']({ target: 'ready', milestoneId: target.milestoneId, ...lead });
       },
+      /** A standalone quick task, started at once. */
+      quick: (args, caller) => {
+        const requestKey = optionalText(args, 'requestKey');
+        return pipeline['pipeline.build']({
+          target: 'quick', intent: text(args, 'intent'),
+          ...(args.fileHints === undefined ? {} : { fileHints: args.fileHints as string[] }),
+          ...(requestKey === undefined ? {} : { requestKey }),
+          ...(isId('session', caller.sessionId) ? { leadSessionId: caller.sessionId } : {}),
+        });
+      },
       retry: (args) => {
         const target = sliceOrMilestone(args);
         return pipeline['pipeline.retry']('sliceId' in target ? { target: 'slice', sliceId: target.sliceId } : { target: 'milestone', milestoneId: target.milestoneId });

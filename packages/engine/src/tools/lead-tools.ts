@@ -14,7 +14,7 @@ import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { settleCards, supersedeOpenQuestions } from '../views/chat-queue';
 import { tookOverFrom } from '../views/handover-cutover';
-import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
+import { planSource, quickTasksSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
 import type { ReminderEngine } from '../pipeline/reminders';
@@ -490,6 +490,19 @@ function compactMilestones(shown: readonly MilestoneView[], kept: (slice: SliceV
   });
 }
 
+/** Finished quick tasks a status read shows beside the unfinished ones, unless it asks for one state. */
+const QUICK_RECENT = 5;
+
+/** The standalone quick tasks a status read names: every unfinished one and the latest finished, or those in `state`. */
+function statusQuickTasks(conn: SqlConnection, state: string | undefined) {
+  let finished = 0;
+  return quickTasksSource(conn).load().tasks
+    .filter((task) => state === undefined
+      ? (task.state !== 'completed' && task.state !== 'released') || task.hold !== null || finished++ < QUICK_RECENT
+      : task.state === state)
+    .map(({ sliceId, title, state: at, currentStep, hold }) => ({ sliceId, title, state: at, currentStep, hold }));
+}
+
 function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows']): ToolParts {
   const roadmap = new RoadmapStore(conn, now);
   const project = projectHandlers(conn, now, blobs, recordsDir);
@@ -539,11 +552,13 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
           : [roadmapMilestone(conn, only)].filter((each) => each !== undefined);
         const shown = found.filter((each) => only !== undefined || args.includeShipped === true || each.archivedAt != null || each.status !== 'shipped');
         const kept = (slice: SliceView): boolean => state === undefined || slice.state === state;
+        // A read of one milestone names no standalone task.
+        const quick = only === undefined ? { quickTasks: statusQuickTasks(conn, state) } : {};
         if (args.verbose === true) {
           const full = shown.map((each) => ({ ...each, parallelism: milestoneParallelism(each), ...(state === undefined ? {} : { slices: each.slices.filter(kept) }) }));
-          return { milestones: full.filter((each) => state === undefined || each.slices.length > 0) };
+          return { milestones: full.filter((each) => state === undefined || each.slices.length > 0), ...quick };
         }
-        return { milestones: compactMilestones(shown.filter((each) => state === undefined || each.slices.some(kept)), kept, state !== undefined || only !== undefined, conn, now()) };
+        return { milestones: compactMilestones(shown.filter((each) => state === undefined || each.slices.some(kept)), kept, state !== undefined || only !== undefined, conn, now()), ...quick };
       },
       /** A slice's plan, with the revision a `slice` "save" names, and where it stands. */
       slice: async (args) => {

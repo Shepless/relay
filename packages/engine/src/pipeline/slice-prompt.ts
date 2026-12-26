@@ -35,6 +35,16 @@ function describe(recordsDir: string, { path, kind, note, source }: SliceAttachm
   return `- ${KIND_LABEL[kind]}: ${diskPath(recordsDir, path)} (from ${source})${present ? '' : ' (missing on disk)'}${note ? ` — ${note}` : ''}`;
 }
 
+/** A revert's plan already lists its paths, so only other standalone tasks are told their files here. */
+const QUICK_HINTS = "SELECT lanes_json AS hints FROM slices WHERE id = ? AND milestone_id IS NULL AND slice_kind <> 'revert'";
+
+/** The files named with a standalone quick task, whose plain intent has nowhere else to say them; '' for any other slice. */
+function fileHintsSection(conn: SqlConnection, sliceId: string): string {
+  const row = conn.prepare(QUICK_HINTS).get(sliceId) as { hints: string } | undefined;
+  const hints = JSON.parse(row?.hints ?? '[]') as string[];
+  return hints.length === 0 ? '' : `Files named with this task (start there):\n${hints.map((hint) => `- ${hint}`).join('\n')}\n\n`;
+}
+
 /**
  * `# Slice: <title>`, the plan, the attached records, then `# Step` and `ask`. Without `recordsDir`, with `'none'`, or
  * when nothing is attached the text is exactly the plan-and-step prompt that never knew of attachments.
@@ -44,5 +54,5 @@ export async function buildSliceTask(
   slice: { readonly id: string; readonly title: string; readonly plan: string }, audience: Audience, ask: string,
 ): Promise<string> {
   const records = recordsDir !== undefined && audience !== 'none' ? await attachmentsSection(conn, recordsDir, slice.id, audience) : '';
-  return `# Slice: ${slice.title}\n\n${slice.plan.trim()}\n\n${records}# Step\n\n${ask}`;
+  return `# Slice: ${slice.title}\n\n${slice.plan.trim()}\n\n${fileHintsSection(conn, slice.id)}${records}# Step\n\n${ask}`;
 }

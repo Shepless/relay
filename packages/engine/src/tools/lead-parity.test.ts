@@ -6,7 +6,7 @@
 // reached to its catalog input: every op/action branch and key field of it is sent by some Lead call, or is named in the
 // field exceptions (the owner's by design) or field gaps (to close), under the same shrink-only rule.
 import { DEFAULT_WORKFLOW_TEMPLATES, RPC_CATALOG, TOOL_REGISTRY, type EngineToServer, type Workflow } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -174,6 +174,7 @@ const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
+const QUICK = '00000000-0000-4000-8000-0000000000f1';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
 const [S1, S2] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
 const LEAD = '00000000-0000-4000-8000-00000000000f';
@@ -352,9 +353,16 @@ const PLAN: readonly Plan[] = [
   { tool: 'chat_history', calls: () => [{}, { query: 'milestone' }], proves: ([transcript]) => expect(JSON.stringify(transcript)).toContain('Remove milestone') },
   { tool: 'milestone', calls: one({ action: 'archive', milestoneId: M1 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE archived_at = 42')).toBe(1) },
   {
-    tool: 'roadmap', calls: () => [...acts('status', {}, { includeArchived: true }), { action: 'slice', sliceId: S1 }, { action: 'releases' }],
-    proves: ([live, all]) => expect([live, (all as { milestones: { code: string; archivedAt?: number }[] }).milestones.map(({ code, archivedAt }) => ({ code, archivedAt }))])
-      .toEqual([{ milestones: [] }, [{ code: 'M1', archivedAt: 42 }]]),
+    tool: 'roadmap',
+    calls: (p) => {
+      new RoadmapStore(p.conn).createQuickTask({ id: QUICK, title: 'Fix a typo', intent: 'Fix a typo' });
+      return [...acts('status', {}, { includeArchived: true }), { action: 'slice', sliceId: S1 }, { action: 'releases' }];
+    },
+    proves: ([live, all], p) => {
+      expect([live, (all as { milestones: { code: string; archivedAt?: number }[] }).milestones.map(({ code, archivedAt }) => ({ code, archivedAt }))])
+        .toEqual([{ milestones: [], quickTasks: [{ sliceId: QUICK, title: 'Fix a typo', state: 'planned', currentStep: null, hold: null }] }, [{ code: 'M1', archivedAt: 42 }]]);
+      p.conn.prepare('DELETE FROM slices WHERE id = ?').run(QUICK);
+    },
   },
   {
     tool: 'milestone', calls: one({ action: 'unarchive', milestoneId: M1 }),
@@ -383,6 +391,7 @@ const PLAN: readonly Plan[] = [
     calls: () => [
       ...acts('build', { sliceId: S1 }, { sliceId: S1, whenReady: true }, { milestoneId: M1 }, { whenReady: true }),
       ...acts('retry', { sliceId: S1 }, { milestoneId: M1 }), { action: 'put_back', sliceId: S1, reason: 'Wrong plan' },
+      { action: 'quick', intent: 'Fix a typo', fileHints: ['src/a.ts'], requestKey: 'typo-1' },
     ],
   },
   // the pipeline procedures answer without changing anything here: S1 is queued as a build leaves it, so stopping it

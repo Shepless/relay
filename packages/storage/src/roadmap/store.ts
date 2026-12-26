@@ -268,8 +268,8 @@ export class RoadmapStore {
     });
   }
 
-  /** Adds a planned standalone task, in no milestone and so in no sibling order. */
-  createQuickTask(task: NewQuickTask): void {
+  /** Adds a planned standalone task, in no milestone and so in no sibling order. `then` runs after it in the same transaction. */
+  createQuickTask(task: NewQuickTask, then?: () => void): void {
     const { id, title, intent, kind, workflow, lanes } = task;
     this.conn.transaction(() => {
       const now = this.now();
@@ -278,6 +278,7 @@ export class RoadmapStore {
           VALUES (?, NULL, ?, 0, ?, ?, ?, ?, ?, ?)`)
         .run(id, title, kind ?? 'bugfix', intent, workflow ?? 'quick', JSON.stringify(lanes ?? []), now, now);
       this.conn.changed('slices', id);
+      then?.();
     });
   }
 

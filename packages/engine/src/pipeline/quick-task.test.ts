@@ -1,0 +1,71 @@
+import type { RpcInput, Workflow } from '@relay-v3/contract';
+import { openProjectDatabase } from '@relay-v3/storage';
+import { expect, test } from 'vitest';
+import type { Snapshots } from '../views/session';
+import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
+import { workflow } from './fixture';
+import { buildSliceTask } from './slice-prompt';
+
+type Quick = Omit<Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>, 'target'>;
+
+/** A coordinator the host has sent no quota yet, so what is queued stays queued and no step runs. */
+function engine(quick: Workflow = workflow('quick')) {
+  const conn = openProjectDatabase(':memory:', () => 1);
+  const pipeline = new PipelineCoordinator({
+    conn, mergeQueue: { on: () => undefined, resume: () => undefined },
+    snapshots: () => ({ workflows: { workflows: [quick], catalog: [] } }) as unknown as Snapshots,
+  } as unknown as CoordinatorOptions);
+  const start = (input: Quick) => pipeline.handlers['pipeline.build']({ target: 'quick', ...input });
+  const all = (sql: string) => conn.prepare(sql).all() as Record<string, unknown>[];
+  return { conn, start, all };
+}
+
+test('a quick task is created queued with no checks, and a retried request key answers it again', async () => {
+  const { start, all, conn } = engine();
+  const input = { intent: ' **Fix** the typo in the header\n\nIt says "Recieve". ', fileHints: ['src/header.ts'], requestKey: 'typo-1' };
+  const first = await start(input);
+  expect(first.notice).toMatch(/no check set up/);
+  expect(await start(input)).toEqual(first);
+  expect(all('SELECT id, milestone_id, title, state, workflow_slug, slice_kind, spec_markdown FROM slices')).toEqual([{
+    id: first.queued[0], milestone_id: null, title: 'Fix the typo in the header', state: 'queued', workflow_slug: 'quick', slice_kind: 'bugfix',
+    spec_markdown: input.intent.trim(),
+  }]);
+  expect(all('SELECT * FROM acceptance_checks')).toEqual([]);
+  expect(all("SELECT data_json ->> '$.notice' AS notice FROM pipeline_events WHERE kind = 'queued'")).toEqual([{ notice: first.notice }]);
+  await expect(start({ ...input, intent: 'Something else' })).rejects.toThrow('already used');
+  const task = await buildSliceTask(conn, undefined, { id: first.queued[0] as string, title: 'T', plan: input.intent }, 'none', 'Build it');
+  expect(task).toContain('Files named with this task (start there):\n- src/header.ts');
+});
+
+test('a task that cannot be queued is not left behind', async () => {
+  const { start, all, conn } = engine();
+  // The queued event is written after the task is inserted: its failure takes the task with it.
+  conn.db.exec("CREATE TRIGGER no_queue BEFORE INSERT ON pipeline_events BEGIN SELECT RAISE(ABORT, 'queue failed'); END");
+  await expect(start({ intent: 'Fix it' })).rejects.toThrow('queue failed');
+  expect(all('SELECT id FROM slices')).toEqual([]);
+});
+
+test.each([
+  [{ intent: '   ' }, 'needs an intent'],
+  [{ intent: 'é'.repeat(751) }, 'at most 1500 bytes'],
+  [{ intent: 'x', fileHints: ['src/../../secret'] }, 'relative path'],
+  [{ intent: 'x', fileHints: ['/etc/passwd'] }, 'relative path'],
+  [{ intent: 'x', fileHints: ['C:\\temp\\a'] }, 'relative path'],
+  [{ intent: 'x', fileHints: ['\\\\host\\share'] }, 'relative path'],
+  [{ intent: 'x', fileHints: ['a\u0000b'] }, 'relative path'],
+  [{ intent: 'x', fileHints: Array.from({ length: 13 }, () => 'a') }, 'at most 12 files'],
+  [{ intent: 'x', fileHints: ['a'.repeat(1_025)] }, 'at most 1024 bytes'],
+] as [Quick, string][])('refuses %j', async (input, why) => {
+  const { start, all } = engine();
+  await expect(start(input)).rejects.toThrow(why);
+  expect(all('SELECT id FROM slices')).toEqual([]);
+});
+
+test.each([
+  ['its merge step is off', workflow('quick', {}, { merge: { enabled: false } })],
+  ['it is not a delivery workflow', workflow('research', { slug: 'quick' })],
+])('a custom quick workflow is refused when %s', async (_, quick) => {
+  const { start, all } = engine(quick);
+  await expect(start({ intent: 'Fix it' })).rejects.toThrow('merge step on');
+  expect(all('SELECT id FROM slices')).toEqual([]);
+});

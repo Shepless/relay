@@ -1,6 +1,6 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
 import type { ReviewVerdict, RpcHandlerMap, RpcInput, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, readProjectChecks, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
 import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
@@ -13,6 +13,7 @@ import { approves } from './dual-review';
 import { commitMoves, writeMove, type Report, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
+import { quickFileHints, quickIntent, quickTaskId, quickTitle } from './quick-task';
 import { laneOf, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
@@ -102,6 +103,8 @@ const ARCHIVED_TARGET = {
   milestone: 'SELECT title FROM milestones WHERE id = ? AND archived_at IS NOT NULL',
   slice: 'SELECT m.title FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ? AND m.archived_at IS NOT NULL',
 } as const;
+const QUICK_MADE = 'SELECT spec_markdown AS intent, lanes_json AS hints FROM slices WHERE id = ?';
+const NO_CHECK_NOTICE = 'This project has no check set up, so nothing will verify this change before it is merged.';
 const PLANNED_IN = `${PLANNED} AND s.milestone_id = ? ORDER BY s.position`;
 const NEXT_PLACE = "SELECT coalesce(max(queued_seq), 0) + 1 AS n FROM slices WHERE state = 'queued'";
 /** Its queue place, and the Lead session that queued it (NULL when the owner did, or the session is gone). */
@@ -228,9 +231,11 @@ export class PipelineCoordinator {
     options.mergeQueue.on('wake', (sliceId) => this.drive(sliceId));
     options.mergeQueue.on('landed', (landed) => new RoadmapStore(conn, this.now).recordLanded(landed));
     this.handlers = {
-      'pipeline.build': (input) => Promise.resolve(
-        input.target === 'slice' ? this.build(input.sliceId, input.whenReady === true, input.leadSessionId) : this.buildReady(input.milestoneId, input.leadSessionId),
-      ),
+      // Async, so a refused request rejects rather than throws.
+      'pipeline.build': async (input) => {
+        if (input.target === 'quick') return this.buildQuick(input);
+        return input.target === 'slice' ? this.build(input.sliceId, input.whenReady === true, input.leadSessionId) : this.buildReady(input.milestoneId, input.leadSessionId);
+      },
       'pipeline.runWorkflow': (input) => {
         if (!options.playbooks) throw new Error('This engine runs no playbooks');
         return Promise.resolve(options.playbooks.run(input));
@@ -498,10 +503,35 @@ export class PipelineCoordinator {
     return { queued };
   }
 
-  private enqueue(sliceIds: readonly string[], leadSessionId?: string): void {
+  /** Creates a standalone quick task and queues it, both or neither; a retried `requestKey` answers the task already made. */
+  private buildQuick({ intent, fileHints, requestKey, leadSessionId }: Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>): { queued: SliceId[]; notice?: string } {
+    const task = { id: quickTaskId(requestKey), intent: quickIntent(intent), lanes: quickFileHints(fileHints) };
+    const notice = readProjectChecks(this.conn).length === 0 ? NO_CHECK_NOTICE : undefined;
+    const answer = { queued: [task.id], ...(notice ? { notice } : {}) };
+    const made = this.conn.prepare(QUICK_MADE).get(task.id) as { intent: string; hints: string } | undefined;
+    if (made) {
+      if (made.intent !== task.intent || made.hints !== JSON.stringify(task.lanes)) throw new Error(`requestKey ${requestKey} was already used for a different quick task`);
+      return answer;
+    }
+    this.assertQuickWorkflow();
+    new RoadmapStore(this.conn, this.now).createQuickTask({ ...task, title: quickTitle(task.intent) }, () => this.enqueue([task.id], leadSessionId, notice));
+    this.pump();
+    return answer;
+  }
+
+  /** A quick task must end merged, so a `quick` workflow the owner changed so it cannot is refused before anything is made. */
+  private assertQuickWorkflow(): void {
+    const quick = this.options.snapshots().workflows?.workflows.find((each) => each.slug === 'quick');
+    if (quick?.kind !== 'delivery' || !quick.steps.some((step) => step.step_type === 'merge' && step.enabled)) {
+      throw new Error('Quick tasks need the "Quick task" workflow to be a delivery workflow with its merge step on: fix or reset it in Workflows');
+    }
+  }
+
+  private enqueue(sliceIds: readonly string[], leadSessionId?: string, notice?: string): void {
     let place = (this.conn.prepare(NEXT_PLACE).get() as { n: number }).n;
     // Read once, before any of them is queued: the slices queued together are one batch.
-    const data = leadSessionId === undefined ? undefined : { batch: batchFor(this.conn, leadSessionId) };
+    const batch = leadSessionId === undefined ? undefined : { batch: batchFor(this.conn, leadSessionId) };
+    const data = notice === undefined ? batch : { ...batch, notice };
     for (const sliceId of sliceIds) {
       writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at: this.now(), data });
       this.conn.prepare(QUEUE_PLACE).run(place++, leadSessionId ?? null, sliceId);
