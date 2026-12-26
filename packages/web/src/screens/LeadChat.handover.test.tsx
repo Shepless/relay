@@ -36,7 +36,7 @@ afterEach(() => {
 });
 
 /** Lead Chat on the primary chat over a fake wire, its feed and draft read. */
-async function openChat() {
+async function openChat(items: readonly object[] = []) {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
   let retry: (() => void) | undefined;
@@ -57,12 +57,16 @@ async function openChat() {
   list(lead());
   const read = sent.findLast((message) => message.call?.name === 'chat.item');
   await act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: read?.callId, answer: { name: 'chat.item', output: { chat: lead(), options: {}, draftText: '', draftRevision: 3 } } })));
-  say({ type: 'stream.delta', subId: sent.findLast((message) => message.type === 'stream.sub')?.subId, seq: 1, stream: { name: 'chat', chunk: { items: [], more: false } } });
+  say({ type: 'stream.delta', subId: sent.findLast((message) => message.type === 'stream.sub')?.subId, seq: 1, stream: { name: 'chat', chunk: { items, more: false } } });
   act(() => frame?.());
   /** Answers the latest draft save, which a handover waits for. */
   const saved = () => say({ type: 'rpc.answer', callId: sent.findLast((message) => message.call?.input.set === 'draft')?.callId, answer: { name: 'chat.update', output: { ok: true, draftRevision: 4 } } });
+  /** Refuses the latest `chat.update` of one kind. */
+  const refuse = (set: string) =>
+    act(async () => events?.message(JSON.stringify({ type: 'rpc.error', callId: sent.findLast((message) => message.call?.input.set === set)?.callId, error: { code: 'failed', message: 'Refused' } })));
   return {
-    list, updates, saved,
+    list, updates, saved, refuse,
+    leave: () => act(() => root.render(null)),
     lose: () => act(() => events?.closed()),
     reopen: () => act(() => (retry?.(), events?.opened())),
   };
@@ -72,6 +76,7 @@ const find = (text: string) => Array.from(document.querySelectorAll('button')).f
 const click = (text: string) => act(async () => find(text)?.click());
 const openMeter = () => act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Context use unknown"]')?.click());
 const page = () => document.body.textContent ?? '';
+const alerts = () => Array.from(document.querySelectorAll('[role="alert"]'), (each) => each.textContent);
 const box = () => document.querySelector('textarea') as HTMLTextAreaElement;
 function type(text: string) {
   const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -113,7 +118,7 @@ test.each([
   expect(page()).not.toContain('This Lead chat is getting long');
   await openMeter();
   expect(find('Start fresh with handover')?.disabled).toBe(true);
-  expect(page()).toContain(why);
+  expect(document.getElementById(find('Start fresh with handover')?.getAttribute('aria-describedby') ?? '')?.textContent).toContain(why);
 });
 
 test('writing keeps the draft, holds sending, survives a reconnect and can be cancelled', async () => {
@@ -137,4 +142,81 @@ test('a failed handover says nothing was archived, and Retry follows on from tha
   expect(page()).toContain('Nothing was archived');
   await click('Retry');
   expect(screen.updates('handoverStart')).toEqual([expect.objectContaining({ previousRequestId: REQUEST })]);
+});
+
+test('a refused start is no longer shown once the next one goes through', async () => {
+  const screen = await openChat();
+  await click('Start fresh with handover');
+  await click('Start fresh');
+  await screen.refuse('handoverStart');
+  expect(alerts()).toEqual(['Refused']);
+  await click('Start fresh with handover');
+  await click('Start fresh');
+  screen.list(lead({ phase: 'preparing', requestId: REQUEST }));
+  expect(screen.updates('handoverStart')).toHaveLength(2);
+  expect(alerts()).toEqual([]);
+});
+
+test('a dismissed failure puts the suggestion off, and stays dismissed after leaving and returning', async () => {
+  const failed = (extra: object = {}) => lead({ phase: 'failed', requestId: REQUEST, reason: 'timeout', health: health(extra) });
+  const first = await openChat();
+  first.list(failed());
+  await click('Dismiss');
+  expect(first.updates('handoverSuggestion')).toHaveLength(1);
+  expect(alerts()).toEqual([]);
+  expect(page()).not.toContain('This Lead chat is getting long');
+  first.leave();
+  const again = await openChat();
+  again.list(failed({ suggest: false }));
+  expect(alerts()).toEqual([]);
+  again.list(lead({ phase: 'failed', requestId: '1c6d4b2f-8e3a-4f9b-8d7c-2b3c4d5e6f70', reason: 'timeout' }));
+  expect(alerts()).toHaveLength(1); // another attempt's failure is news
+});
+
+test('a failed handover says why Retry waits', async () => {
+  const screen = await openChat();
+  screen.list(lead({ phase: 'failed', requestId: REQUEST, reason: 'timeout', health: health({ suggest: false, blockedBy: 'busy' }) }));
+  expect(find('Retry')?.disabled).toBe(true);
+  expect(alerts()[0]).toContain('Lead is replying. Retry is ready when it finishes.');
+});
+
+test('a confirmation interrupted by a reply does not reopen by itself', async () => {
+  const screen = await openChat();
+  await click('Start fresh with handover');
+  expect(page()).toContain('Start fresh with handover?');
+  screen.list(lead({ health: health({ suggest: false, blockedBy: 'busy' }) }));
+  screen.list(lead());
+  expect(page()).toContain('This Lead chat is getting long');
+  expect(page()).not.toContain('Start fresh with handover?');
+});
+
+test('the suggestion returns once the server ends its own snooze', async () => {
+  const screen = await openChat();
+  await click('Not now');
+  screen.list(lead({ health: health({ suggest: false }) }));
+  screen.list(lead());
+  expect(page()).toContain('This Lead chat is getting long');
+});
+
+test('the suggestion hides while scrolled up, and returns once the feed rests at its end', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(5000);
+  try {
+    await openChat([{ id: 1, ordinal: 1, turnId: 1, at: 0, streaming: false, kind: 'assistant_message', text: 'Hello' }]);
+    const scroll = (top: number) => act(async () => {
+      const feed = document.querySelector('[role="list"][aria-label="Chat"]') as HTMLElement;
+      feed.scrollTop = top;
+      feed.dispatchEvent(new Event('scroll'));
+    });
+    expect(page()).toContain('This Lead chat is getting long');
+    await scroll(1000);
+    expect(page()).not.toContain('This Lead chat is getting long');
+    await scroll(4400);
+    expect(page()).not.toContain('This Lead chat is getting long');
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(page()).toContain('This Lead chat is getting long');
+  } finally {
+    height.mockRestore();
+    vi.useRealTimers();
+  }
 });

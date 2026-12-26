@@ -1,4 +1,5 @@
 import type { RpcOutput } from '@relay-v3/contract';
+import { useId } from 'react';
 import { Button as UiButton } from '../ui/button';
 import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import type { ModelSwitchItem, TurnMeta } from './chat-exchanges';
@@ -152,20 +153,24 @@ interface MeterActionsProps {
 
 /** Compact, and beside it the fresh start where one is offered, with what tells them apart or holds them back. */
 function MeterActions({ compacting, running, handover, onCompact, onStart }: MeterActionsProps) {
+  const captionId = useId();
+  const compactHeld = running || compacting || handover?.compactDisabled === true;
+  /** A held button names the reason below it. */
+  const reason = (held: boolean) => (held && handover !== undefined ? captionId : undefined);
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" className="touch-target" disabled={running || compacting || handover?.compactDisabled === true} onClick={onCompact}>
+        <Button size="sm" className="touch-target" disabled={compactHeld} aria-describedby={reason(compactHeld)} onClick={onCompact}>
           <Icon name="minimize-2" size={14} /> {compacting ? 'Compacting…' : 'Compact'}
         </Button>
         {handover !== undefined && (
-          <Button size="sm" className="touch-target" icon="square-plus" disabled={handover.disabled} onClick={onStart}>
+          <Button size="sm" className="touch-target" icon="square-plus" disabled={handover.disabled} aria-describedby={reason(handover.disabled)} onClick={onStart}>
             Start fresh with handover
           </Button>
         )}
       </div>
       {handover !== undefined && (
-        <p className="caption max-w-[19rem] text-muted-foreground">
+        <p id={captionId} className="caption max-w-[19rem] text-muted-foreground">
           {handover.why ?? 'Compact trims this chat in place. Start fresh archives it and opens a new chat with a full handover.'}
         </p>
       )}

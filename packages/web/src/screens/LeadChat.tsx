@@ -67,7 +67,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const { sessionFor, openedBySend } = useNewChat(socket, projectId, thread, picked);
   // the chat is locked while its handover is written, so a refused draft save then is expected: the text stays in the box
   const locked = isHandingOver(thread.summary);
-  const { draft, savedDraft, hydrated, history, context, statusContext, activeCompact, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError, locked);
+  const { draft, savedDraft, hydrated, history, context, statusContext, activeCompact, compactHeld, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError, locked);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   const needJump = useNeedJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
@@ -159,8 +159,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     fail,
   });
   const [typing, setTyping] = useState(false);
+  const [away, setAway] = useState(false);
   const fresh = useLeadHandover({
-    socket, projectId, thread, stream, compacting: activeCompact, hydrated, searching: search.shown, typing, flushDrafts: draft.flushDrafts, fail,
+    socket, projectId, thread, stream, compacting: activeCompact, hydrated, searching: search.shown, away, typing, flushDrafts: draft.flushDrafts, fail, clearError,
   });
   const rail = {
     projectId,
@@ -222,7 +223,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
                       route={picked.route}
                       opened={opened}
                       compact={compact}
-                      compacting={activeCompact}
+                      compacting={compactHeld}
                       workflows={workflows}
                       abTestPicker={abTestPicker}
                       onProvidersOpen={onOpenChange}
@@ -239,7 +240,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || feed.length === 0 ? (
           <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} readOnly={archived} handover={handover} onOpenChat={thread.select} />
+          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} onAwayChange={setAway} draftScope={draftScope} readOnly={archived} handover={handover} onOpenChat={thread.select} />
         )}
       </WorkspaceSplit>
       {fresh.dialog}
@@ -349,7 +350,7 @@ function useComposerChat(
   };
   const savedDraft = item === null ? null : item.draftText;
   // until the open chat's saved draft is read, text put in the box would replace it
-  return { draft, savedDraft, hydrated: opened === null || savedDraft !== null, history, context, statusContext: typeof context === 'string' ? null : context, activeCompact, feed, threadUsage, compact, startCompact };
+  return { draft, savedDraft, hydrated: opened === null || savedDraft !== null, history, context, statusContext: typeof context === 'string' ? null : context, activeCompact, compactHeld: activeCompact || locked, feed, threadUsage, compact, startCompact };
 }
 
 /** Whether the server's compaction past ordinal `since` is in: it may already have settled (or failed) by the time it is drawn. */

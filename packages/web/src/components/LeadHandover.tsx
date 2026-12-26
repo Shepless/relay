@@ -68,21 +68,30 @@ function newRequestId(): Id<'request'> {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}` as Id<'request'>;
 }
 
-/** When this tab first saw attempt `requestId` being written, kept across reloads. */
-function startedAt(requestId: string): number {
-  const key = `relay:handover-started:${requestId}`;
+type Moment = 'started' | 'dismissed';
+const momentKey = (moment: Moment, requestId: string): string => `relay:handover-${moment}:${requestId}`;
+
+/** When this tab first saw attempt `requestId` being written, or dismissed its failure; null when it has not. */
+function momentOf(moment: Moment, requestId: string): number | null {
   try {
-    const kept = Number(sessionStorage.getItem(key));
-    if (kept > 0) return kept;
-    sessionStorage.setItem(key, String(Date.now()));
+    return Number(sessionStorage.getItem(momentKey(moment, requestId))) || null;
   } catch {
-    // blocked storage: the timer starts again after a reload
+    return null; // blocked storage: forgotten once the screen is left
   }
-  return Date.now();
+}
+
+function keepMoment(moment: Moment, requestId: string): number {
+  const now = Date.now();
+  try {
+    sessionStorage.setItem(momentKey(moment, requestId), String(now));
+  } catch {
+    // blocked or full storage: forgotten once the screen is left
+  }
+  return now;
 }
 
 function useElapsed(requestId: string): string {
-  const [since] = useState(() => startedAt(requestId));
+  const [since] = useState(() => momentOf('started', requestId) ?? keepMoment('started', requestId));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -112,6 +121,31 @@ function HandoverCard({ label, alert, lead, title, detail, children }: {
   );
 }
 
+interface FailedCardProps {
+  readonly reason: Reason | null;
+  /** Why Retry waits; null when it does not. */
+  readonly why: string | null;
+  readonly online: boolean;
+  readonly blocked: boolean;
+  readonly onDismiss: () => void;
+  readonly onRetry: () => void;
+}
+
+function FailedCard({ reason, why, online, blocked, onDismiss, onRetry }: FailedCardProps) {
+  const held = why === REPLYING ? 'Lead is replying. Retry is ready when it finishes.' : why;
+  return (
+    <HandoverCard
+      label="Handover failed"
+      alert
+      title={<span className="inline-flex items-center gap-1.5 text-destructive"><Icon name="circle-alert" size={14} />The handover couldn’t be written</span>}
+      detail={`${reason === null ? '' : `${FAILURES[reason]} `}Nothing was archived, so you can keep using this chat.${held === null ? '' : ` ${held}`}`}
+    >
+      <Button size="sm" variant="ghost" className="touch-target" disabled={!online} onClick={onDismiss}>Dismiss</Button>
+      <Button size="sm" variant="primary" className="touch-target" disabled={blocked} onClick={onRetry}>Retry</Button>
+    </HandoverCard>
+  );
+}
+
 function WritingCard({ requestId, online, onCancel }: { readonly requestId: string; readonly online: boolean; readonly onCancel: () => void }) {
   const elapsed = useElapsed(requestId);
   return (
@@ -130,16 +164,22 @@ interface HandoverInput {
   readonly socket: RelaySocket;
   readonly projectId: string;
   readonly thread: { readonly opened: SessionId | null; readonly summary: LeadChatSummary | undefined };
-  readonly stream: { readonly caughtUp: boolean; readonly hasGapAfter: boolean; readonly queued: readonly unknown[] };
+  readonly stream: { readonly caughtUp: boolean; readonly queued: readonly unknown[] };
   readonly compacting: boolean;
   /** The chat's saved draft has been read. */
   readonly hydrated: boolean;
   readonly searching: boolean;
+  /** The feed is scrolled up, or paged away from the newest messages. */
+  readonly away: boolean;
   /** The message box holds something. */
   readonly typing: boolean;
   readonly flushDrafts: () => Promise<Flushed | null>;
   readonly fail: (failure: unknown) => void;
+  readonly clearError: () => void;
 }
+
+/** The meter's words, where Compact waits too. */
+const REPLYING = 'Lead is replying. Both are ready when it finishes.';
 
 /** Whether the chat is locked while its handover brief is written. */
 export const isHandingOver = (summary: LeadChatSummary | undefined): boolean => summary?.handover?.phase === 'preparing';
@@ -149,20 +189,23 @@ function refusal({ thread, stream, compacting, hydrated }: HandoverInput, health
   if (!online) return 'Reconnect to start fresh.';
   if (isHandingOver(thread.summary)) return 'A handover is being written.';
   if (!hydrated || !stream.caughtUp) return 'This chat is still loading.';
-  if (thread.summary?.state === 'running' || health.blockedBy === 'busy') return 'Lead is replying. Both are ready when it finishes.';
+  if (thread.summary?.state === 'running' || health.blockedBy === 'busy') return REPLYING;
   if (health.blockedBy === 'needs_owner') return 'Answer Lead’s question or approval first, then you can start fresh.';
   if (stream.queued.length > 0 || health.blockedBy === 'queued') return 'Send or remove the queued messages first, then you can start fresh.';
   return compacting ? 'This chat is compacting. Start fresh once it finishes.' : null;
 }
 
 /** What is asked of the server about chat `opened`'s handover. */
-function useHandoverCalls({ socket, projectId, thread, flushDrafts, fail }: HandoverInput) {
+function useHandoverCalls({ socket, projectId, thread, flushDrafts, fail, clearError }: HandoverInput) {
   const [starting, setStarting] = useState(false);
   const [putOff, setPutOff] = useState<SessionId | null>(null);
   const { opened } = thread;
   const requestId = (thread.summary?.handover?.requestId ?? null) as Id<'request'> | null;
+  // put off here only until the server's own snooze shows; when that ends, the suggestion may come back
+  if (putOff !== null && putOff === opened && thread.summary?.handover?.health?.suggest === false) setPutOff(null);
   const start = async () => {
     if (opened === null) return;
+    clearError();
     setStarting(true);
     try {
       const flushed = await flushDrafts();
@@ -177,10 +220,12 @@ function useHandoverCalls({ socket, projectId, thread, flushDrafts, fail }: Hand
   };
   const cancel = () => {
     if (opened === null || requestId === null) return;
+    clearError();
     socket.call('chat.update', { set: 'handoverCancel', sessionId: opened, requestId }, projectId).catch(fail);
   };
   const notNow = () => {
     if (opened === null) return;
+    clearError();
     setPutOff(opened);
     socket.call('chat.update', { set: 'handoverSuggestion', sessionId: opened, choice: 'not_now' }, projectId).catch((failure: unknown) => {
       setPutOff(null);
@@ -190,10 +235,29 @@ function useHandoverCalls({ socket, projectId, thread, flushDrafts, fail }: Hand
   return { starting, start, cancel, notNow, putOff: putOff !== null && putOff === opened };
 }
 
+/** How long the feed rests at its end before the suggestion returns. */
+const SETTLE_MS = 1000;
+
+/**
+ * Whether the owner is reading back. It outlasts the return to the end a little: hiding the card makes the feed taller,
+ * which alone can put a short scroll up back at the end, and a card returning at once would undo that scroll.
+ */
+function useReadingBack(away: boolean): boolean {
+  const [reading, setReading] = useState(away);
+  if (away && !reading) setReading(true);
+  useEffect(() => {
+    if (away || !reading) return undefined;
+    const timer = setTimeout(() => setReading(false), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [away, reading]);
+  return away || reading;
+}
+
 interface CardProps {
   readonly handover: Handover;
   readonly health: Health;
   readonly online: boolean;
+  readonly why: string | null;
   /** A handover cannot start now. */
   readonly blocked: boolean;
   /** The owner is busy with something else, or has put the suggestion off. */
@@ -203,22 +267,18 @@ interface CardProps {
 }
 
 /** The one card above the message box: the attempt being written, the one that failed, or the suggestion. */
-function StateCard({ handover, health, online, blocked, quiet, calls, onAsk }: CardProps) {
+function StateCard({ handover, health, online, why, blocked, quiet, calls, onAsk }: CardProps) {
   const [dismissed, setDismissed] = useState<string | null>(null);
   const { phase, requestId, reason } = handover;
   if (phase === 'preparing') return requestId === null ? null : <WritingCard key={requestId} requestId={requestId} online={online} onCancel={calls.cancel} />;
-  if (phase === 'failed' && requestId !== dismissed) {
-    return (
-      <HandoverCard
-        label="Handover failed"
-        alert
-        title={<span className="inline-flex items-center gap-1.5 text-destructive"><Icon name="circle-alert" size={14} />The handover couldn’t be written</span>}
-        detail={`${reason === null ? '' : `${FAILURES[reason]} `}Nothing was archived, so you can keep using this chat.`}
-      >
-        <Button size="sm" variant="ghost" className="touch-target" onClick={() => setDismissed(requestId)}>Dismiss</Button>
-        <Button size="sm" variant="primary" className="touch-target" disabled={blocked} onClick={() => void calls.start()}>Retry</Button>
-      </HandoverCard>
-    );
+  if (phase === 'failed' && requestId !== null && requestId !== dismissed && momentOf('dismissed', requestId) === null) {
+    // the server keeps the failure until another attempt, so this tab remembers; the suggestion is put off with it
+    const dismiss = () => {
+      keepMoment('dismissed', requestId);
+      setDismissed(requestId);
+      if (health.eligible) calls.notNow();
+    };
+    return <FailedCard reason={reason} why={why} online={online} blocked={blocked} onDismiss={dismiss} onRetry={() => void calls.start()} />;
   }
   if (!health.suggest || blocked || quiet) return null;
   return (
@@ -229,36 +289,42 @@ function StateCard({ handover, health, online, blocked, quiet, calls, onAsk }: C
   );
 }
 
+/** The confirmation, asked about chat `opened`. Once held back it is dropped, never asked again by itself when the hold lifts. */
+function useQuestion(opened: SessionId | null, blocked: boolean) {
+  const [asked, setAsked] = useState<SessionId | null>(null);
+  if (asked !== null && (asked !== opened || blocked)) setAsked(null);
+  return { open: asked !== null, ask: () => setAsked(opened), close: () => setAsked(null) };
+}
+
 /** The handover of the open chat: nothing for any chat but the primary Lead one. */
 export function useLeadHandover(input: HandoverInput) {
   const { opened, summary } = input.thread;
   const online = useStore(input.socket.connection, (status) => status === 'open');
-  const [asked, setAsked] = useState<SessionId | null>(null);
   const calls = useHandoverCalls(input);
+  const readingBack = useReadingBack(input.away);
   const handover = summary?.handover;
   const health = handover?.health;
+  const why = health === undefined ? null : refusal(input, health, online);
+  const blocked = health === undefined || why !== null || calls.starting;
+  const question = useQuestion(opened, blocked);
   if (opened === null || handover === undefined || health === undefined) return { card: null, dialog: null, meter: undefined };
-  const why = refusal(input, health, online);
-  const blocked = why !== null || calls.starting;
-  const ask = () => setAsked(opened);
   const confirm = () => {
-    setAsked(null);
+    question.close();
     void calls.start();
   };
-  // looking back means searching, or paged away from the newest messages
-  const quiet = input.typing || input.searching || input.stream.hasGapAfter || calls.putOff;
-  const card = <StateCard key={opened} handover={handover} health={health} online={online} blocked={blocked} quiet={quiet} calls={calls} onAsk={ask} />;
+  const quiet = [input.typing, input.searching, readingBack, calls.putOff].includes(true);
+  const card = <StateCard key={opened} handover={handover} health={health} online={online} why={why} blocked={blocked} quiet={quiet} calls={calls} onAsk={question.ask} />;
   const dialog = (
     <ConfirmModal
-      open={asked === opened && !blocked}
+      open={question.open}
       title="Start fresh with handover?"
       message="Lead writes a handover brief from this chat, which takes one extra turn. Your unsent draft moves to the new chat, this chat is kept in the archive, and work already running carries on."
       action="Start fresh"
       destructive={false}
       onConfirm={confirm}
-      onCancel={() => setAsked(null)}
+      onCancel={question.close}
     />
   );
-  const meter: MeterHandover = { onStart: ask, why, disabled: blocked, compactDisabled: isHandingOver(summary) };
+  const meter: MeterHandover = { onStart: question.ask, why, disabled: blocked, compactDisabled: isHandingOver(summary) };
   return { card, dialog, meter };
 }

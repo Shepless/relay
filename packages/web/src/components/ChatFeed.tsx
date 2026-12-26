@@ -123,6 +123,8 @@ interface FeedProps {
   readonly roadmap?: RoadmapOpens | null;
   /** Older and newer pages read as the reader scrolls; without it, the feed shows only the items it is given. */
   readonly history?: FeedHistory | null;
+  /** Told when the reader scrolls up or is moved back from the newest messages, and when they return or the feed closes. */
+  readonly onAwayChange?: (away: boolean) => void;
   /** Release cards follow the `releases` view and decide there; without it, a release card is the plain offer. */
   readonly releases?: ReleaseActions | null;
   /** Persists interactive chat card state across chat switches, navigation, and virtualized unmounts. */
@@ -231,6 +233,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const paging = useFeedPaging(history, items, list);
   // a feed moved back from the newest end (a search jump) shows none of the newest exchange's live state or offers
   const { atLive } = paging;
+  useAwayReport(paging.latest !== null, props.onAwayChange);
   const { readOnly, writes, turnActions, playbook, abTest, architecture } = feedAccess(props);
   const reads = props.actions;
   const actions = useMemo<ChatActions>(() => writes ?? { ...reads, ...UNOFFERED }, [writes, reads]);
@@ -406,6 +409,14 @@ function useFeedPaging(history: FeedHistory | null, items: readonly ChatItem[], 
     },
     latest: leftAt === null && atLive ? null : { unread: leftAt !== null && leftAt.newest !== newest, go },
   };
+}
+
+function useAwayReport(away: boolean, onAwayChange: ((away: boolean) => void) | undefined) {
+  useEffect(() => {
+    if (!away || onAwayChange === undefined) return undefined;
+    onAwayChange(true);
+    return () => onAwayChange(false);
+  }, [away, onAwayChange]);
 }
 
 /** Reads the page before the first loaded item once the browser is idle after the feed opens, ahead of any scroll. */
