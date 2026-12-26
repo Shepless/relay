@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { MilestoneId, SessionId, SliceId } from '@relay-v3/contract';
-import { act, type ReactNode } from 'react';
+import { act, useMemo, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { RelaySocket } from '../transport/ws';
@@ -166,7 +166,8 @@ test("Up and Down in an empty box step through this chat's earlier messages; typ
 
 /** The screen's draft keeping: a composer on `chat`, saving through `useDraftSaver`, given `saved` as the chat's read draft. */
 function DraftedComposer({ socket, chat, saved }: { readonly socket: RelaySocket; readonly chat: SessionId | null; readonly saved: string | null }) {
-  const draft = useDraftSaver(socket, 'p', chat, () => {});
+  const read = useMemo(() => (saved === null ? null : { draftText: saved }), [saved]);
+  const draft = useDraftSaver(socket, 'p', chat, () => {}, read);
   return <Composer {...BARE} onSend={async () => undefined} chat={chat} savedDraft={saved} onDraft={draft.change} />;
 }
 test("a chat's unsent text is saved once typing pauses and at once when the chat is left; changing chat empties the box and its files, and shows that chat's own draft", async () => {

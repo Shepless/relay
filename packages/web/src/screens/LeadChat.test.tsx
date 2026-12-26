@@ -753,6 +753,7 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   type('unsent');
   followChat(FRESH);
   expect(calls('chat.update').at(-1)).toEqual({ set: 'draft', sessionId: CHAT, text: 'unsent' });
+  await screen.answer('chat.update', { ok: true }); // the next save waits its turn behind this one
   followChat(CHAT);
   expect(box().value).toBe('');
   await read(2, 'unsent');
@@ -1620,6 +1621,7 @@ test("a handoff brief waits for the chat's saved draft, and a message rewound af
   act(() => button('Return to composer').click());
   const rewind = screen.callOf('chat.rewind');
   followChat(FRESH);
+  await screen.answer('chat.update', { ok: true }); // the brief, saved as its chat was left
   await screen.answer('chat.item', { chat: other, options, draftText: '' });
   await screen.answerCall(rewind, { text: 'Queued' });
   expect(box().value).toBe('');

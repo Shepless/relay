@@ -542,7 +542,7 @@ export function useLeadRoute(
       const during = visit.current;
       socket.call('chat.item', { sessionId }, projectId).then(
         (item) => {
-          if (during === visit.current) setOpening({ chat: sessionId, read: { draftText: item.draftText ?? '', context: item.context ?? null, threadUsage: item.threadUsage, archived: item.chat?.archivedAt != null, incoming: item.chat?.handover?.incoming } });
+          if (during === visit.current) setOpening({ chat: sessionId, read: { draftText: item.draftText ?? '', draftRevision: item.draftRevision, context: item.context ?? null, threadUsage: item.threadUsage, archived: item.chat?.archivedAt != null, incoming: item.chat?.handover?.incoming } });
           if (request === latest.current) keep({ chat: sessionId, route: routeOf(item.options) });
         },
         (failure: unknown) => request === latest.current && fail(failure),
@@ -598,6 +598,7 @@ export function useLeadRoute(
 /** What `chat.item` says of an opened chat besides its route: the owner's unsent draft and how full its context is. */
 interface ChatOpening {
   readonly draftText: string;
+  readonly draftRevision: number | undefined;
   readonly context: ContextUse | null;
   readonly threadUsage: ThreadUsage | undefined;
   /** An archived chat is only read. */

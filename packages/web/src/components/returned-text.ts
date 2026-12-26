@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Store, useStore } from '../transport/store';
 import type { RelaySocket } from '../transport/ws';
 import type { Mention } from './composer-trigger';
+import { draftChannel } from './draft-transfer';
 
 /** Text put back in the box: a queued message taken back (added after what is typed), or an unsent one (put ahead of it). */
 export interface RewoundMessage {
@@ -74,11 +75,12 @@ class ReturnedTexts {
     this.saving = saving;
     let saved: readonly Returned[] = [];
     try {
-      const { draftText = '' } = await socket.call('chat.item', { sessionId: chat }, projectId);
-      if (saving.reopened) return; // its box takes the text, or the draft is read afresh once it is closed again
-      const batch = this.waiting.get().filter((each) => each.chat === chat);
-      const text = batch.reduce((draft, { message }) => withReturned(draft, message), draftText);
-      await socket.call('chat.update', { set: 'draft', sessionId: chat, text }, projectId);
+      let batch: readonly Returned[] = [];
+      await draftChannel(socket, projectId).append(chat, (draftText) => {
+        if (saving.reopened) return null; // its box takes the text, or the draft is read afresh once it is closed again
+        batch = this.waiting.get().filter((each) => each.chat === chat);
+        return batch.reduce((draft, { message }) => withReturned(draft, message), draftText);
+      });
       saved = batch;
     } catch (failure) {
       this.failed.add(chat);
@@ -96,7 +98,11 @@ function returnedTexts(socket: RelaySocket, projectId: string): ReturnedTexts {
   let projects = kept.get(socket);
   if (projects === undefined) kept.set(socket, (projects = new Map()));
   let texts = projects.get(projectId);
-  if (texts === undefined) projects.set(projectId, (texts = new ReturnedTexts()));
+  if (texts === undefined) {
+    const created = new ReturnedTexts();
+    projects.set(projectId, (texts = created));
+    draftChannel(socket, projectId).watchReturning((chat) => created.waiting.get().some((each) => each.chat === chat));
+  }
   return texts;
 }
 

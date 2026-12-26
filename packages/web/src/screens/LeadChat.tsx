@@ -80,8 +80,10 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     try {
       const sessionId = await sessionFor();
       const edit = editing.shown;
-      if (edit === null) await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles, ...withMentions }, projectId);
-      else await socket.call('chat.edit', { sessionId, turnId: edit.turnId, text, attachments: [...edit.attachments, ...attachments], ...withMentions }, projectId);
+      if (edit === null) {
+        await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles, ...withMentions }, projectId);
+        draft.sent(text);
+      } else await socket.call('chat.edit', { sessionId, turnId: edit.turnId, text, attachments: [...edit.attachments, ...attachments], ...withMentions }, projectId);
       editing.cancel();
       history.add(sessionId, text);
     } catch (failure) {
@@ -187,6 +189,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
                 openedBySend={openedBySend}
                 savedDraft={savedDraft}
                 onDraft={draft.change}
+                transfer={draft.transfer}
                 history={history.messages}
                 editing={editing.shown}
                 onCancelEdit={editing.cancel}
@@ -316,7 +319,7 @@ function useComposerChat(
   clearError: () => void,
 ) {
   const { turns, compacted } = stream;
-  const draft = useDraftSaver(socket, projectId, opened, fail);
+  const draft = useDraftSaver(socket, projectId, opened, fail, item);
   const history = useSentHistory(socket, projectId, opened, fail);
   const read = item === null ? null : item.context;
   const context = useMemo(() => latestContext(turns, read, compacted), [turns, read, compacted]);

@@ -1,11 +1,12 @@
 import type { SessionId } from '@relay-v3/contract';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import type { RelaySocket } from '../transport/ws';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type AttachmentScope, type Upload } from './attachments';
 import { insertMention, mentionSpans, mentionsIn, mentionTrigger, type Mention, type MentionSpan } from './composer-trigger';
 import { chipLabel, formatDrafts, type Draft } from './diff/diff-state';
+import { draftChannel, type ComposerBlocker, type RecoveryDraft } from './draft-transfer';
 import type { QueuedMessage } from './lead-chat-state';
 import { mergeUnsent, withReturned, type RewoundMessage } from './returned-text';
 import { Badge } from './relay/Badge';
@@ -68,6 +69,17 @@ interface ComposerProps {
   readonly onUnsent?: (chat: SessionId | null, message: RewoundMessage) => void;
   /** Diff comments handed over from a review: shown as chips, and sent after what is typed (never on their own). */
   readonly diffChips?: DiffChips;
+  /** The open chat's recovery draft, and what in the box holds a handover back. */
+  readonly transfer?: DraftTransfer;
+}
+
+interface DraftTransfer {
+  /** Text of this tab the saved draft does not hold, once the two differ. */
+  readonly recovery: RecoveryDraft | null;
+  readonly restore: (text: string) => void;
+  /** Answers the saved draft to show in place of the discarded text, if the box holds it. */
+  readonly discard: () => string | null;
+  readonly block: (blocker: ComposerBlocker | null) => void;
 }
 
 /** The diff comments waiting in the box, with their removal. */
@@ -92,7 +104,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, openedBySend, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, openedBySend, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS, transfer }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
@@ -193,6 +205,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
   const hasChips = visibleChips.length > 0;
   const hasMessage = isMessage(text, attachments.paths, visibleChips);
   const canSend = hasMessage && !attachments.uploading && !sending;
+  const recovery = useTransfer(transfer, { sending, editing: editing !== null, uploading: attachments.uploading, files: attachments.files.length > 0, mentions: mentionsIn(text, mentions.picked).length > 0 }, typed, show);
   const clearDraft = () => {
     typed.current = '';
     setText('');
@@ -294,6 +307,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
         )}
       >
         <EditingBanner editing={editing} busy={sending} onCancel={() => onCancelEdit?.()} />
+        <RecoveryBanner busy={sending} {...recovery} />
         <AttachmentChips attachments={attachments} className="w-full px-2 pt-3" />
         <DiffChipRow diff={{ ...diffChips, chips: visibleChips }} />
         <SlashCommandMenu menu={commands} anchor={caret.box} onPick={pickCommand} onBack={backToCommands} />
@@ -366,6 +380,40 @@ function isMessage(text: string, files: readonly string[], chips: readonly Draft
 }
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
+
+type BoxState = Record<'sending' | 'editing' | 'uploading' | 'files' | 'mentions', boolean>;
+
+function composerBlocker(box: BoxState): ComposerBlocker | null {
+  if (box.sending) return 'sending';
+  if (box.editing) return 'editing';
+  if (box.uploading) return 'uploading';
+  if (box.files) return 'unsent_files';
+  return box.mentions ? 'mentions' : null;
+}
+
+/** Tells the handover barrier what the box holds back, and answers what the recovery banner shows and does. */
+function useTransfer(transfer: DraftTransfer | undefined, box: BoxState, typed: { readonly current: string }, show: (text: string) => void) {
+  const blocker = composerBlocker(box);
+  const block = transfer?.block;
+  useEffect(() => {
+    block?.(blocker);
+    return () => block?.(null);
+  }, [block, blocker]);
+  return {
+    // while the last message is edited the box is not the draft
+    recovery: box.editing ? null : (transfer?.recovery ?? null),
+    onRestore: (recovered: string) => {
+      // nothing in the box is lost: what differs from the recovered text follows it
+      const next = mergeUnsent(recovered, typed.current);
+      show(next);
+      transfer?.restore(next);
+    },
+    onDiscard: () => {
+      const saved = transfer?.discard() ?? null;
+      if (saved !== null) show(saved);
+    },
+  };
+}
 type SlashCommandInput = Parameters<SlashSource['run']>[0];
 
 function addIds(set: ReadonlySet<string>, ids: readonly string[]): ReadonlySet<string> {
@@ -587,37 +635,88 @@ function EditingBanner({ editing, busy, onCancel }: { readonly editing: EditingM
   );
 }
 
-const DRAFT_SAVE_MS = 400;
+/** Text refused as stale or never saved, beside what the saved draft holds, until the owner picks. */
+function RecoveryBanner({ recovery, busy, onRestore, onDiscard }: { readonly recovery: RecoveryDraft | null; readonly busy: boolean; readonly onRestore: (text: string) => void; readonly onDiscard: () => void }) {
+  if (recovery === null || recovery.theirs === null) return null;
+  return (
+    <div role="alert" className="caption flex w-full flex-col gap-1.5 border-b border-border px-3.5 py-2 text-muted-foreground">
+      <p className="text-foreground">This draft changed elsewhere. Your unsaved text is kept in this tab.</p>
+      <dl className="flex max-h-32 flex-col gap-1 overflow-y-auto break-words whitespace-pre-wrap">
+        <dt>Your unsaved text</dt>
+        <dd className="text-foreground">{recovery.text || 'Empty'}</dd>
+        <dt>Saved draft</dt>
+        <dd className="text-foreground">{recovery.theirs || 'Empty'}</dd>
+      </dl>
+      <div className="flex justify-end gap-1">
+        <Button size="sm" variant="ghost" disabled={busy} onClick={onDiscard}>
+          Discard mine
+        </Button>
+        <Button size="sm" disabled={busy} onClick={() => onRestore(recovery.text)}>
+          Restore mine
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 /**
- * Saves what the owner types into chat `sessionId` as its draft (`chat.update` `draft`) once typing pauses, and at once
- * when the chat is left or the screen closes. A new chat not opened yet keeps no draft; files are never kept. `drop`
- * forgets a draft still waiting, before a send clears it on the server.
+ * Saves what the owner types into chat `sessionId` as its draft once typing pauses, and at once when the chat is left or
+ * the screen closes. A new chat not opened yet keeps no draft; files are never kept. `drop` forgets a draft still
+ * waiting, before a send clears it on the server, and `sent` ends a conflict over what that send carried. `read` is the chat's draft as read on this visit, and `flushDrafts`
+ * the barrier a handover waits on.
  */
-export function useDraftSaver(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void) {
-  const pending = useRef<{ readonly sessionId: SessionId; readonly text: string } | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const flush = useCallback(() => {
-    clearTimeout(timer.current);
-    const draft = pending.current;
-    pending.current = null;
-    if (draft !== null) socket.call('chat.update', { set: 'draft', ...draft }, projectId).catch(fail);
-  }, [socket, projectId, fail]);
+export function useDraftSaver(
+  socket: RelaySocket,
+  projectId: string,
+  sessionId: SessionId | null,
+  fail: (failure: unknown) => void,
+  read: { readonly draftText: string; readonly draftRevision?: number | undefined } | null,
+) {
+  const channel = draftChannel(socket, projectId);
+  // only the read that fills the box: a later one may hold text the box never showed
+  const observed = useRef<SessionId | null>(null);
   // leaving the chat (or the screen) saves its waiting draft at once
-  useEffect(() => flush, [sessionId, flush]);
+  useEffect(
+    () => () => {
+      observed.current = null;
+      channel.leave(sessionId);
+    },
+    [sessionId, channel],
+  );
+  useEffect(() => {
+    if (read === null) observed.current = null;
+    else if (sessionId !== null && observed.current !== sessionId) {
+      observed.current = sessionId;
+      channel.observe(sessionId, read.draftRevision, read.draftText);
+    }
+  }, [channel, sessionId, read]);
   const change = useCallback(
     (text: string) => {
-      clearTimeout(timer.current);
-      pending.current = sessionId === null ? null : { sessionId, text };
-      if (pending.current !== null) timer.current = setTimeout(flush, DRAFT_SAVE_MS);
+      if (sessionId !== null) channel.change(sessionId, text, fail);
     },
-    [sessionId, flush],
+    [channel, sessionId, fail],
   );
   const drop = useCallback(() => {
-    clearTimeout(timer.current);
-    pending.current = null;
-  }, []);
-  return { change, drop };
+    if (sessionId !== null) channel.drop(sessionId);
+  }, [channel, sessionId]);
+  const sent = useCallback(
+    (text: string) => {
+      if (sessionId !== null) channel.sent(sessionId, text).catch(fail);
+    },
+    [channel, sessionId, fail],
+  );
+  const recovery = useSyncExternalStore(channel.subscribe, () => (sessionId === null ? null : channel.recovery(sessionId)));
+  const transfer = useMemo<DraftTransfer>(
+    () => ({
+      recovery,
+      restore: (text) => void (sessionId !== null && channel.restore(sessionId, text).catch(fail)),
+      discard: () => (sessionId === null ? null : channel.discard(sessionId)),
+      block: (blocker) => void (sessionId !== null && channel.block(sessionId, blocker)),
+    }),
+    [channel, sessionId, recovery, fail],
+  );
+  const flushDrafts = useCallback(async () => (sessionId === null ? null : channel.flush(sessionId)), [channel, sessionId]);
+  return { change, drop, sent, transfer, flushDrafts };
 }
 
 const SENT_HISTORY = 50;
