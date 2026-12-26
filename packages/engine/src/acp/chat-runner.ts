@@ -13,6 +13,7 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { addCompacting, compactPrompt, completeCompacted, discardCompacting, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
+import { assertChatOpenToChange, handoverPreamble } from '../views/handover-cutover';
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { settleQuestions } from '../tools/lead-tools';
@@ -20,6 +21,7 @@ import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes'
 import { withLease, type LeaseClient } from '../views/session';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
 import { externalFor, type ExternalMcp } from './external-mcp';
+import type { TurnEnd } from './records';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from './spawn';
 
 interface ChatRunnerOptions {
@@ -101,6 +103,8 @@ function handoffSource(turnId: number, summary: { text: string; carriedTurns: nu
   return summary === null ? { strategy: 'same_provider_switch', turnId } : { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs };
 }
 
+const afterBrief = (brief: string, task: string): string => (brief ? `${brief}\n\n---\n\n${task}` : task);
+
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */
 export function routeOf({ runner, model, effort }: ChatRoute): StepSlotConfig | string {
   if (!model) return 'This chat has no model yet: pick one, then send again';
@@ -160,6 +164,14 @@ export class ChatRunner {
 
   /** Chat `sessionId` was stopped, closed or deleted (its turns already marked stopped): a runner still starting is ended at once; the turn in flight is cancelled and, once answered (or after STOP_GRACE_MS), its runner is ended. A message sent meanwhile waits, then starts it again. */
   async stopped(sessionId: string): Promise<void> { await holding(this.retiring, sessionId, this.halt(sessionId)); }
+
+  /** Ends chat `sessionId`'s idle runner for good (it was handed over): killed outright when it will not stop. */
+  async dispose(sessionId: string): Promise<void> {
+    const live = this.live.get(sessionId);
+    if (!live) return;
+    this.live.delete(sessionId);
+    await live.acp.shutdown();
+  }
 
   /**
    * Compacts chat `sessionId`'s context on its route (`compactPrompt`). The turn and its pending divider are written before
@@ -274,13 +286,12 @@ export class ChatRunner {
         if (flight?.turnId === turnId) flight.prompted = true;
         // A thread opened new (a first turn, a retry, a move, a runner that lost the conversation) is told the conversation so far.
         const { fresh } = acp;
-        const { prompt, summary } = this.handedOver(sessionId, turnId, fresh, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
+        const { prompt, summary, brief } = this.handedOver(sessionId, turnId, fresh, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
         const docs: { attached: readonly string[] } = { attached: [] };
         const sent = await framed(sessionId, chat, prompt, fresh, this.options, (attached) => { docs.attached = attached; });
         if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
         const end = await acp.prompt(sent, 'owner', turnId);
-        if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
-        else this.ran(sessionId, turnId, acp, handoffSource(turnId, summary, docs.attached));
+        await this.settleTurn(sessionId, turnId, acp, end, brief, handoffSource(turnId, summary, docs.attached));
       });
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error));
@@ -289,10 +300,21 @@ export class ChatRunner {
     }
   }
 
-  /** `body` for turn `turnId`, told the conversation so far first on a thread opened new (`fresh`); the summary is kept for the handoff it records. */
-  private handedOver(sessionId: string, turnId: number, fresh: boolean, body: string): { prompt: string; summary: { text: string; carriedTurns: number } | null } {
+  /** A thread told a handover brief is kept only once a turn on it finishes: else it goes, and a new one is told again. */
+  private async settleTurn(sessionId: string, turnId: number, acp: AcpSession, end: TurnEnd, brief: boolean, handoff: HandoffSource): Promise<void> {
+    if (end.state === 'failed') return this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
+    if (brief && (end.stopReason === 'cancelled' || !this.options.conn.prepare(TURN_DONE).get(turnId))) return this.retire(sessionId, acp);
+    this.ran(sessionId, turnId, acp, handoff);
+  }
+
+  /**
+   * `body` for turn `turnId`, told on a thread opened new (`fresh`) the brief this chat took over with, if any, then the
+   * conversation so far; the summary is kept for the handoff it records.
+   */
+  private handedOver(sessionId: string, turnId: number, fresh: boolean, body: string): { prompt: string; summary: { text: string; carriedTurns: number } | null; brief: boolean } {
+    const brief = fresh ? handoverPreamble(this.options.conn, this.readBlob, sessionId) : '';
     const summary = fresh ? handoffSummaryWithMeta(this.options.conn, this.readBlob, sessionId, turnId) : null;
-    return { prompt: withHandOver(summary?.text ?? '', body), summary };
+    return { prompt: afterBrief(brief, withHandOver(summary?.text ?? '', body)), summary, brief: brief !== '' };
   }
 
   /**
@@ -340,7 +362,10 @@ export class ChatRunner {
     if (this.busy(sessionId) || conn.prepare(BUSY).get(sessionId)) throw new Error('Wait until this chat has finished replying and its queue is empty');
     const row = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
     if (!row) throw new Error(`No chat ${sessionId}`);
+    assertChatOpenToChange(conn, sessionId);
     if (!conn.prepare(STILL_OPEN).get(sessionId)) throw new Error(HALTED);
+    // Compacting before the brief has reached a thread would keep a conversation that never heard it.
+    if (row.thread === null && handoverPreamble(conn, this.readBlob, sessionId) !== '') throw new Error('Send this chat a message before compacting it');
     const chat = this.withDefaultRoute(sessionId, row);
     const route = routeOf(chat);
     if (typeof route === 'string') throw new Error(route);
@@ -407,7 +432,8 @@ export class ChatRunner {
     const next = await this.sessionFor(sessionId, { ...chat, thread: null }, route, true);
     fresh(next);
     let attachedDocs: readonly string[] = [];
-    const prompt = await framed(sessionId, chat, compactPrompt(summary.text, 'handoff', instructions), true, this.options, (docs) => { attachedDocs = docs; });
+    const task = afterBrief(handoverPreamble(conn, this.readBlob, sessionId), compactPrompt(summary.text, 'handoff', instructions));
+    const prompt = await framed(sessionId, chat, task, true, this.options, (docs) => { attachedDocs = docs; });
     if (!(await this.stillRunning(sessionId, turnId, next))) return null;
     return { acp: next, prompt, source: { strategy: 'fresh_handoff', turnId, ...summary, attachedDocs } };
   }

@@ -25,6 +25,13 @@ const [TITLE_BYTES, NOTE_BYTES] = [120, 200];
 const TIGHTER_BYTES = [64, 32] as const;
 const DESCRIPTIVE: ReadonlySet<string> = new Set(['title', 'holdReason', 'blocker', 'objective', 'note', 'doing']);
 
+/** The stored review's identity, without reading it: enough to tell that the facts told from it moved. */
+const REVIEW_REVISION = `SELECT id, length(snapshot_json) AS bytes,
+    CASE WHEN json_valid(snapshot_json) THEN json_extract(snapshot_json, '$.review.reviewedAt') END AS reviewedAt
+  FROM architecture_snapshots ORDER BY scanned_at DESC, id DESC LIMIT 1`;
+const SUPPRESSION_REVISION = 'SELECT count(*) AS total, max(updated_at) AS latest FROM architecture_suppressions';
+const RECORD_REVISION = 'SELECT path, mtime_ms AS mtimeMs FROM saved_record WHERE kind = ? ORDER BY mtime_ms DESC, path LIMIT 3';
+
 /** The facts do not fit a handover; `category` says which of them, and the old chat stays in charge. */
 export class HandoverTooLargeError extends Error {
   constructor(readonly category: keyof typeof LIMITS | 'snapshot' | 'brief') {
@@ -215,17 +222,12 @@ function fitted<T extends object>(snapshot: T): T {
   throw new HandoverTooLargeError('snapshot');
 }
 
-/**
- * The live facts chat `sessionId` hands to its successor. Refuses with {@link HandoverTooLargeError} rather than leave
- * work out; a record index that cannot be read rejects. The database is read in one turn of the event loop.
- */
-export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, sessionId: string) {
-  const latestReports = await recordsOf(conn, recordsDir, 'report');
-  const latestDesigns = await recordsOf(conn, recordsDir, 'design');
+/** The facts read from the database alone: all of Part A but the architecture review and the saved records. */
+function storedFacts(conn: Reader, sessionId: string) {
   const shipped = conn.prepare(LAST_SHIPPED).get() as Row | undefined;
   const { unread } = conn.prepare(UNREAD).get(sessionId) as { unread: number };
   if (unread > LIMITS.unread) throw new HandoverTooLargeError('unread');
-  return fitted({
+  return {
     previousChat: {
       sessionId,
       search: `Read or search it with chat_history, previousSessionId ${sessionId}.`,
@@ -240,10 +242,29 @@ export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, 
     pendingDecisions: within(rows(conn, DECISIONS, sessionId), 'decisions').map((row) => ({ ...row, objective: short(row['objective'], NOTE_BYTES) })),
     backgroundWork: observedOf(conn, sessionId),
     reminders: within(rows(conn, REMINDERS, sessionId), 'reminders').map((row) => said({ ...row, note: short(row['note'], NOTE_BYTES) })),
-    architecture: architectureOf(conn),
-    latestReports,
-    latestDesigns,
-  });
+  };
+}
+
+/**
+ * Changes whenever what `handoverSnapshot` would tell does, but for a review's progress. Synchronous, so the cutover can
+ * check inside its transaction that the facts it commits are still true.
+ */
+export function snapshotRevision(conn: Reader, sessionId: string): string {
+  return JSON.stringify([
+    storedFacts(conn, sessionId),
+    isArchitectureEnabled(conn), conn.prepare(REVIEW_REVISION).get() ?? null, conn.prepare(SUPPRESSION_REVISION).get(),
+    conn.prepare(RECORD_REVISION).all('report'), conn.prepare(RECORD_REVISION).all('design'),
+  ], (key, value: unknown) => (key === 'progressPct' ? undefined : value));
+}
+
+/**
+ * The live facts chat `sessionId` hands to its successor. Refuses with {@link HandoverTooLargeError} rather than leave
+ * work out; a record index that cannot be read rejects. The database is read in one turn of the event loop.
+ */
+export async function handoverSnapshot(conn: SqlConnection, recordsDir: string, sessionId: string) {
+  const latestReports = await recordsOf(conn, recordsDir, 'report');
+  const latestDesigns = await recordsOf(conn, recordsDir, 'design');
+  return fitted({ ...storedFacts(conn, sessionId), architecture: architectureOf(conn), latestReports, latestDesigns });
 }
 
 /** The canonical brief: what the successor is shown and prompted with, byte for byte. */

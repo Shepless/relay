@@ -9,11 +9,14 @@ import { promptAssembler } from '../files/prompt';
 import { executeApproval } from '../tools/approval-tools';
 import { hostTools } from '../tools/host-tools';
 import { HostBridge } from '../tools/preview';
+import { ChatQueue } from '../views/chat-queue';
+import { wakeDelivery } from '../views/chat-writes';
 import { rpc, testEngine } from '../views/fixture';
 import type { LeaseClient } from '../views/session';
 import { externalMcp, type ExternalMcp } from './external-mcp';
 import type { ResolvedMcpServer } from '@relay-v3/contract';
 import { CAPTURED, mockRunner } from './fixture';
+import { HandoverRunner } from './handover-runner';
 import type { AcpSessionOptions, RunnerProcess } from './session';
 
 const made: { remove: () => void | Promise<void> }[] = [];
@@ -1063,4 +1066,148 @@ test.each([
   const items = (await rpc(engine, 'chat.transcript', { sessionId: engine.lead })).items ?? [];
   expect(items.flatMap((item) => (item.kind === 'notice' ? [item.text] : []))).toEqual(notices);
   expect(items.some((item) => item.kind === 'assistant_message')).toBe(false);
+});
+
+const HANDOVER_REPLY = JSON.stringify({
+  focus: 'Ship the needs view', decisions: 'Views first', deferredRejected: 'None known', preferences: 'Be terse', openQuestions: 'None known',
+});
+const BRIEF_TAG = '<handover-brief>';
+
+/**
+ * A primary Lead chat with one finished turn and its live runner, and a `HandoverRunner` over the same database. The mock
+ * offers no `session/fork`, so the brief is written from saved history; `answer` takes every later prompt.
+ */
+async function handingOver(answer: (turn: PromptTurn) => Promise<unknown> = async () => ({ stopReason: 'end_turn' }), brief: () => Promise<unknown> = async () => undefined) {
+  const recordsDir = mkdtempSync(join(tmpdir(), 'relay-handover-records-'));
+  made.push({ remove: () => rmSync(recordsDir, { recursive: true, force: true }) });
+  const live = runners(async (turn) => {
+    if (!turn.text.includes('handed over to a fresh Lead chat')) return answer(turn);
+    await brief();
+    turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: HANDOVER_REPLY } });
+    return { stopReason: 'end_turn' };
+  });
+  const engine = await liveEngine(live.spawn);
+  const say = async (sessionId: string, text: string): Promise<void> => {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: sessionId as SessionId, text });
+    await engine.runner.sent(sessionId);
+  };
+  await say(engine.lead, 'Plan the needs view');
+  const tools = new ToolServer({});
+  const woken: string[] = [];
+  const handover = new HandoverRunner({
+    conn: engine.conn, blobs: engine.blobs, recordsDir, chat: engine.runner, tools,
+    wakes: { isDelivering: () => false, notify: (sessionId) => void woken.push(sessionId) },
+    fork: { spawn: live.spawn, cwd: '/project', subscriptions: () => null },
+  });
+  const request = { sessionId: engine.lead as string, requestId: 'r1', previousRequestId: null, draftRevision: 0 };
+  const succeed = async (): Promise<SessionId> => {
+    const outcome = await handover.start(request)?.done;
+    expect(outcome).toMatchObject({ phase: 'committed' });
+    return (outcome as unknown as { successorId: SessionId }).successorId;
+  };
+  const source = (): unknown => [
+    engine.conn.prepare('SELECT * FROM sessions WHERE id = ?').get(engine.lead),
+    engine.conn.prepare('SELECT * FROM turns WHERE session_id = ?').all(engine.lead),
+    engine.conn.prepare('SELECT * FROM items WHERE session_id = ?').all(engine.lead),
+  ];
+  const thread = (sessionId: string): unknown => engine.conn.prepare('SELECT external_thread_id AS thread FROM sessions WHERE id = ?').get(sessionId);
+  return { ...engine, live, say, handover, request, succeed, source, thread, woken };
+}
+
+/** The prompts from number `from` on that carried the brief, as flags. */
+const briefed = (framings: readonly string[], from: number): boolean[] => framings.slice(from).map((text) => text.includes(BRIEF_TAG));
+
+test('a handover retires the old runner and tells the successor its brief once, on its first message, and never on a resume', async () => {
+  const h = await handingOver();
+  const successor = await h.succeed();
+  // The old Lead's runner is gone, and both of the brief's (the copy it was refused, then the fresh one).
+  expect(h.live.ended.size).toBe(3);
+  expect(h.conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
+  expect(h.woken).toEqual([successor]);
+
+  const before = h.live.framings.length;
+  await h.say(successor, 'What next?');
+  const first = h.live.framings[before] ?? '';
+  expect(first).toContain('"focus":"Ship the needs view"');
+  expect(first.indexOf(LEAD_INSTRUCTIONS)).toBeLessThan(first.indexOf(BRIEF_TAG));
+  expect(first.indexOf(BRIEF_TAG)).toBeLessThan(first.lastIndexOf('What next?'));
+  await h.say(successor, 'And then?');
+  await h.runner.dispose(successor);
+  await h.say(successor, 'Resumed');
+  expect(h.live.calls.at(-1)).toContain('session/load');
+  expect(briefed(h.live.framings, before)).toEqual([true, false, false]);
+  await expect(rpc(h, 'chat.send', { kind: 'message', sessionId: h.lead, text: 'Old' })).rejects.toThrow('only be read');
+});
+
+test.each([
+  ['fails', () => Promise.reject(new Error('runner crashed'))],
+  ['is cancelled by its runner', () => Promise.resolve({ stopReason: 'cancelled' })],
+])('a first turn that %s keeps no thread: a mail wake is told the brief again, and compaction waits', async (_how, first) => {
+  let turns = 0;
+  const h = await handingOver(async () => (turns++ === 1 ? first() : { stopReason: 'end_turn' }));
+  const successor = await h.succeed();
+  const before = h.live.framings.length;
+
+  await h.say(successor, 'First try');
+  expect(h.thread(successor)).toEqual({ thread: null });
+  await expect(rpc(h, 'chat.compact', { sessionId: successor })).rejects.toThrow('before compacting');
+  await wakeDelivery(h.conn, new ChatQueue(h.conn, h.blobs, () => 1), h.runner)(successor, 'You have 1 new message');
+  expect(h.thread(successor)).toEqual({ thread: 'thread-1' });
+  expect(briefed(h.live.framings, before)).toEqual([true, true]);
+});
+
+test('a damaged brief fails the turn before anything is prompted', async () => {
+  const h = await handingOver();
+  const successor = await h.succeed();
+  h.conn.prepare("UPDATE item_blobs SET hash = ? WHERE item_id IN (SELECT brief_id FROM lead_handover)").run('0'.repeat(64));
+  h.conn.prepare("UPDATE items SET payload_json = '{}' WHERE kind = 'lead_handover'").run();
+  const before = h.live.framings.length;
+
+  await h.say(successor, 'Hello');
+  expect(h.live.framings).toHaveLength(before);
+  expect(turnsOf(h, successor)).toEqual([{ state: 'failed', reason: 'The handover brief of this chat is missing or damaged' }]);
+});
+
+test('preparing locks the chat against changes, and a cancel leaves it as it was', async () => {
+  let release = (): void => undefined;
+  const h = await handingOver(undefined, () => new Promise<void>((resolve) => (release = resolve)));
+  const before = h.source();
+  const prompts = h.live.prompts.length;
+  const attempt = h.handover.start(h.request);
+  await until(() => h.live.prompts.length > prompts);
+
+  await expect(rpc(h, 'chat.send', { kind: 'message', sessionId: h.lead, text: 'Meanwhile' })).rejects.toThrow('being handed over');
+  await expect(rpc(h, 'chat.update', { set: 'draft', sessionId: h.lead, text: 'typing' })).rejects.toThrow('being handed over');
+  await expect(rpc(h, 'chat.compact', { sessionId: h.lead })).rejects.toThrow('being handed over');
+  expect(h.handover.cancel(h.lead, 'r1')).toBe(true);
+  await expect(attempt?.done).resolves.toEqual({ phase: 'cancelled', reason: 'cancelled' });
+  release();
+
+  expect(h.source()).toEqual(before);
+  expect(h.conn.prepare("SELECT count(*) AS n FROM sessions WHERE is_primary_lead = 1 AND id <> ?").get(h.lead)).toEqual({ n: 0 });
+  await h.say(h.lead, 'Carry on');
+  expect(turnsOf(h, h.lead).at(-1)).toEqual({ state: 'done', reason: 'end_turn' });
+});
+
+test('a request Lead makes of itself waits for its turn to end, and new owner work cancels it', async () => {
+  let release = (): void => undefined;
+  const h = await handingOver(({ text }) => (text.startsWith('Hand over') ? new Promise((resolve) => (release = () => resolve({ stopReason: 'end_turn' }))) : Promise.resolve({ stopReason: 'end_turn' })));
+  const ask = async (requestId: string, previousRequestId: string | null): Promise<void> => {
+    const prompts = h.live.prompts.length;
+    await rpc(h, 'chat.send', { kind: 'message', sessionId: h.lead, text: 'Hand over please' });
+    await until(() => h.live.prompts.length > prompts);
+    const originTurnId = (h.conn.prepare("SELECT id FROM turns WHERE session_id = ? AND state = 'running'").get(h.lead) as { id: number }).id;
+    expect(h.handover.start({ ...h.request, requestId, previousRequestId, originTurnId })).toBeNull();
+  };
+
+  await ask('r1', null);
+  await rpc(h, 'chat.send', { kind: 'message', sessionId: h.lead, text: 'Actually wait' });
+  release();
+  await h.runner.sent(h.lead);
+  expect(h.handover.idle(h.lead)).toBeNull();
+
+  await ask('r2', 'r1');
+  release();
+  await h.runner.sent(h.lead);
+  await expect(h.handover.idle(h.lead)?.done).resolves.toMatchObject({ phase: 'committed' });
 });

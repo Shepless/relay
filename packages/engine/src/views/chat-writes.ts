@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { addModelSwitch, messageOf, payloadOf, type ReadBlob } from './chat-items';
 import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
+import { assertChatOpenToChange, assertHandoverDeletable, cancelPendingHandover, dropHandoverAttempts } from './handover-cutover';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
 type Open = RpcInput<'chat.open'>;
@@ -119,7 +120,8 @@ interface Guard {
 
 /**
  * Throws unless every one of chats `sessionIds` may be deleted: never the primary Lead chat, a worker's or consult's
- * session (its run owns it), or a chat replying now (stop it first). An unknown chat is no obstacle: there is nothing to delete.
+ * session (its run owns it), a chat replying now (stop it first), or one a handover links or is preparing. An unknown chat
+ * is no obstacle: there is nothing to delete.
  */
 export function assertDeletableChats(conn: Pick<SqlConnection, 'prepare'>, sessionIds: readonly string[]): void {
   for (const guard of conn.prepare(GUARDS).all(JSON.stringify(sessionIds)) as unknown as Guard[]) {
@@ -127,6 +129,7 @@ export function assertDeletableChats(conn: Pick<SqlConnection, 'prepare'>, sessi
     if (guard.worker === 1) throw new Error(`Chat ${guard.id} belongs to a worker or consult and goes with its run`);
     if (guard.running === 1) throw new Error(`Chat ${guard.id} is replying; stop it before deleting it`);
   }
+  assertHandoverDeletable(conn, sessionIds);
 }
 
 const NOTIFIED = 'UPDATE sessions SET last_notify_ordinal = ?2 WHERE id = ?1 AND last_notify_ordinal < ?2';
@@ -257,12 +260,14 @@ export class ChatWrites {
 
   end(input: End): void {
     if (input.how === 'delete') return this.delete(input.sessionIds);
+    assertChatOpenToChange(this.conn, input.sessionId);
     // A stopped or closed chat drops its queued card answers, so the cards they settled are opened again first (each card is its own write, as when answered).
     this.queue.reopenQueuedAnswers(input.sessionId);
     const dropped = this.conn.transaction(() => {
       const now = this.now();
       // A stopped chat keeps its queued messages, still editable, taken once the owner writes again; a closed one drops them all.
       const hashes = this.stopTurns([input.sessionId], now, input.how === 'close' ? 'all' : 'answers');
+      cancelPendingHandover(this.conn, input.sessionId, now);
       if (input.how === 'stop') {
         // Nothing wakes a chat the owner stopped, nor takes its queue, until they write to it again (`WakeScheduler`, `ChatQueue.take`).
         this.setSession(input.sessionId, "state = 'idle', stopped_by_owner = 1", []);
@@ -288,6 +293,7 @@ export class ChatWrites {
     const held = this.conn.transaction(() => {
       assertDeletableChats(this.conn, sessionIds);
       const hashes = (this.conn.prepare(HELD_BLOBS).all(ids) as { hash: string }[]).map(({ hash }) => hash);
+      dropHandoverAttempts(this.conn, sessionIds);
       for (const { id } of this.conn.prepare(DELETE_CHATS).all(ids) as { id: string }[]) this.conn.changed('sessions', id);
       return hashes;
     });
@@ -320,6 +326,7 @@ export class ChatWrites {
 
   update(input: Update): void {
     this.conn.transaction(() => {
+      this.assertUpdatable(input);
       switch (input.set) {
         case 'title':
           return this.retitle(input.sessionId, input.title);
@@ -345,6 +352,11 @@ export class ChatWrites {
           throw new Error('Chat handover is not available yet');
       }
     });
+  }
+
+  /** A name and a read mark change nothing the conversation or a handover depends on; every other change does. */
+  private assertUpdatable(input: Update): void {
+    if (input.set !== 'title' && input.set !== 'read') assertChatOpenToChange(this.conn, input.sessionId);
   }
 
   /**
@@ -449,6 +461,7 @@ export class ChatWrites {
     // A slice held for the owner is settled from its own card: dismissing it here would leave the hold in place.
     if (!needId.startsWith(CHAT_NEED)) throw new Error('A slice waiting on you is settled from its card');
     const sessionId = needId.slice(CHAT_NEED.length);
+    assertChatOpenToChange(this.conn, sessionId);
     this.queue.dismissOpenCards(sessionId);
     this.conn.transaction(() => this.setSession(sessionId, "state = CASE WHEN state = 'needs_user' THEN 'idle' ELSE state END", []));
   }
@@ -497,7 +510,10 @@ export class ChatWrites {
   }
 
   private reopen(sessionId: string): SessionId {
-    this.conn.transaction(() => this.setSession(sessionId, "ended_at = NULL, state = CASE WHEN state = 'closed' THEN 'idle' ELSE state END", []));
+    this.conn.transaction(() => {
+      assertChatOpenToChange(this.conn, sessionId);
+      this.setSession(sessionId, "ended_at = NULL, state = CASE WHEN state = 'closed' THEN 'idle' ELSE state END", []);
+    });
     return sessionId as SessionId;
   }
 
@@ -511,7 +527,9 @@ export class ChatWrites {
 
   /** Queues a stored owner message; the owner writing lets the chat be woken again. */
   private append(sessionId: string, stored: Stored, steer: boolean, source: 'owner' | 'answer' = 'owner'): { turnId: number; itemId: number } {
+    assertChatOpenToChange(this.conn, sessionId);
     this.touch(sessionId, OWNER_SENT); // an unknown chat throws here, before anything is written for it
+    cancelPendingHandover(this.conn, sessionId, this.now());
     return this.queue.append(sessionId, stored, steer, source);
   }
 

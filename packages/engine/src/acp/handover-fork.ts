@@ -7,9 +7,10 @@ import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/stor
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { dialectFor } from '../dialects/registry';
-import { handoffSummary, messageOf } from '../views/chat-items';
+import { messageOf } from '../views/chat-items';
 import { withLease, type LeaseClient } from '../views/session';
 import { isLead, routeOf, type ChatRoute } from './chat-runner';
+import { buildTranscriptDigest } from './handover-brief';
 import { makeSessionDir } from './runtime-dir';
 import { AccountError, AcpSession, ForkError, type AcpSessionOptions } from './session';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from './spawn';
@@ -147,7 +148,7 @@ async function copyOrRetell(options: HandoverForkOptions, request: HandoverReque
 
 /** The fallback: a fresh session in an empty folder of its own (removed afterwards), told the chat's saved history first. */
 async function askFromHistory(options: HandoverForkOptions, request: HandoverRequest, attempt: Attempt, budget: AcpSessionOptions['budget']): Promise<string> {
-  const history = handoffSummary(options.conn, (hash) => options.blobs.read(hash), request.sourceSessionId, null);
+  const history = buildTranscriptDigest(options.conn, (hash) => options.blobs.read(hash), request.sourceSessionId);
   if (history === '') throw new HandoverError('history_unavailable', 'This chat has no saved history to hand over');
   const cwd = makeSessionDir(options.runtimeRoot, 'relay-handover-');
   try {

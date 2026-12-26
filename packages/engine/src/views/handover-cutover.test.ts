@@ -1,0 +1,183 @@
+import { BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { addSlice, testProject } from '../pipeline/fixture';
+import { ToolServer } from '../tools/server';
+import { stageHandover } from './chat-items';
+import { assertDeletableChats, ChatWrites } from './chat-writes';
+import { ChatQueue } from './chat-queue';
+import {
+  commitHandover, conversationMark, handoverPreamble, reserveHandover, settleHandover, type Cutover,
+} from './handover-cutover';
+import { handoverEnvelope, snapshotRevision } from './handover-snapshot';
+
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+const id = (letter: string): string => `${letter.repeat(8)}-${letter.repeat(4)}-4${letter.repeat(3)}-8${letter.repeat(3)}-${letter.repeat(12)}`;
+const [A, B, C] = [id('a'), id('b'), id('c')];
+
+/** A project whose primary Lead chat `A` owns one of everything that must follow it. */
+function project() {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-cutover-'));
+  dirs.push(dir);
+  const conn = testProject();
+  const blobs = new BlobStore(dir);
+  addSlice(conn, 'live', 'queued');
+  addSlice(conn, 'gone', 'released');
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, speed, title, is_primary_lead, draft_text, draft_revision, state, external_thread_id, created_at, updated_at)
+      VALUES ('${A}', 'Lead', 'claude', 'opus', 'high', 'fast', 'Lead', 1, 'unsent', 3, 'idle', 'thread-a', 1, 1);
+    INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${A}', 1, 'owner', 'done', 1);
+    UPDATE slices SET queued_by_session_id = '${A}';
+    INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at) VALUES
+      ('play', '${A}', 'Research', '{}', 'running', 'thinking', 1, 1, NULL),
+      ('trial', '${A}', 'A/B', '{"card":{"state":"done","decision":null}}', 'done', 'delivery', 1, 1, 2),
+      ('old', '${A}', 'Old', '{}', 'done', 'thinking', 1, 1, 2);
+    INSERT INTO lead_background (kind, work_key, started_at, detail) VALUES ('review', 'rev', 1, '{}'), ('landing', 'land', 1, '{"milestoneId":"m1"}');
+    INSERT INTO lead_watch (kind, work_key, session_id) VALUES ('review', 'rev', '${A}'), ('landing', 'land', '${A}');
+    INSERT INTO chat_reminders (id, session_id, note, due_at, enabled, fire_count, created_at, updated_at) VALUES
+      ('on', '${A}', 'Check CI', 99, 1, 2, 1, 1), ('off', '${A}', 'Done', NULL, 0, 1, 1, 1);
+    INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, read_at) VALUES ('${A}', 'report', 'unread', 1, NULL), ('${A}', 'report', 'read', 1, 2)`);
+  const card = conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, ?, ?, 'notice', '{"noticeKind":"x"}', 1, 1) RETURNING id`);
+  const ids = ['playbook:play', 'abtest:trial', 'architecture:rev', 'playbook:old'].map((key, at) => (card.get(A, key, at + 1) as { id: number }).id);
+  const blob = blobs.put('{"noticeKind":"big"}');
+  conn.prepare('INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)').run(ids[0] as number, blob.hash, blob.sizeBytes);
+  return { conn, blobs };
+}
+
+type Project = ReturnType<typeof project>;
+
+const guards = ({ blobs, conn }: Project, sessionId: string) => ({
+  sessionId, busy: () => false, readBlob: (hash: string) => blobs.read(hash), now: 100,
+  draftRevision: (conn.prepare('SELECT draft_revision AS n FROM sessions WHERE id = ?').get(sessionId) as { n: number }).n,
+});
+
+/** Reserves the handover of `from` and readies all the commit needs, as the runner does before it. */
+function prepared(p: Project, from: string, to: string, requestId: string): Cutover {
+  reserveHandover(p.conn, { ...guards(p, from), requestId, previousRequestId: null });
+  const said = { focus: 'Ship it', decisions: 'x'.repeat(2500), deferredRejected: 'None known', preferences: 'Terse', openQuestions: 'None known' };
+  const text = handoverEnvelope({ from, to, capturedAt: 100, sourceOrdinal: 4, snapshot: {} as never, conversation: said });
+  const brief = stageHandover(p.blobs, { from: from as never, capturedAt: 100, sourceMode: 'fork' }, text);
+  return {
+    ...guards(p, from), requestId, successorId: to, mark: conversationMark(p.conn, from), revision: snapshotRevision(p.conn, from), brief, sourceMode: 'fork',
+  };
+}
+
+const TABLES = ['sessions', 'items', 'item_blobs', 'slices', 'runs', 'lead_watch', 'chat_reminders', 'agent_mail', 'lead_handover'];
+const dump = (conn: SqlConnection): unknown => TABLES.map((table) => conn.db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2`).all());
+const all = (conn: SqlConnection, sql: string): unknown[] => conn.db.prepare(sql).all();
+
+test('the commit swaps the chats and moves every live address, leaving history behind', () => {
+  const p = project();
+  expect(commitHandover(p.conn, prepared(p, A, B, 'r1'))).toBe('committed');
+
+  expect(all(p.conn, `SELECT id, is_primary_lead AS lead, state, ended_at AS ended, archived_at AS archived, draft_text AS draft, draft_revision AS rev,
+      runner_kind AS runner, model_id AS model, effort, speed, external_thread_id AS thread FROM sessions ORDER BY id`)).toEqual([
+    { id: A, lead: 0, state: 'closed', ended: 100, archived: 100, draft: '', rev: 4, runner: 'claude', model: 'opus', effort: 'high', speed: 'fast', thread: 'thread-a' },
+    { id: B, lead: 1, state: 'idle', ended: null, archived: null, draft: 'unsent', rev: 3, runner: 'claude', model: 'opus', effort: 'high', speed: 'fast', thread: null },
+  ]);
+  expect(all(p.conn, `SELECT item_key AS key, ordinal FROM items WHERE session_id = '${B}' ORDER BY ordinal`)).toEqual([
+    { key: 'lead_handover', ordinal: 1 }, { key: 'playbook:play', ordinal: 2 }, { key: 'abtest:trial', ordinal: 3 }, { key: 'architecture:rev', ordinal: 4 },
+  ]);
+  expect(all(p.conn, `SELECT count(*) AS n FROM items AS i JOIN item_blobs AS b ON b.item_id = i.id WHERE i.session_id = '${B}'`)).toEqual([{ n: 2 }]);
+  expect(all(p.conn, `SELECT count(*) AS n FROM items WHERE session_id = '${A}'`)).toEqual([{ n: 4 }]);
+  expect(all(p.conn, 'SELECT id, queued_by_session_id AS chat, updated_at AS at FROM slices ORDER BY id'))
+    .toEqual([{ id: 'gone', chat: A, at: 1 }, { id: 'live', chat: B, at: 1 }]);
+  expect(all(p.conn, 'SELECT id, lead_session_id AS chat FROM runs ORDER BY id'))
+    .toEqual([{ id: 'old', chat: A }, { id: 'play', chat: B }, { id: 'trial', chat: B }]);
+  expect(all(p.conn, 'SELECT DISTINCT session_id AS chat FROM lead_watch')).toEqual([{ chat: B }]);
+  expect(all(p.conn, 'SELECT id, session_id AS chat, due_at AS due, fire_count AS fired FROM chat_reminders ORDER BY id'))
+    .toEqual([{ id: 'off', chat: A, due: null, fired: 1 }, { id: 'on', chat: B, due: 99, fired: 2 }]);
+  expect(all(p.conn, 'SELECT body, recipient_session_id AS chat FROM agent_mail ORDER BY id'))
+    .toEqual([{ body: 'unread', chat: B }, { body: 'read', chat: A }]);
+  expect(handoverPreamble(p.conn, (hash) => p.blobs.read(hash), B)).toContain('"focus":"Ship it"');
+  expect(all(p.conn, 'PRAGMA synchronous')).toEqual([{ synchronous: 1 }]);
+});
+
+test.each([
+  ['demoting the old chat', 'BEFORE UPDATE OF is_primary_lead ON sessions'],
+  ['adding the successor', 'BEFORE INSERT ON sessions'],
+  ['taking the draft', 'BEFORE UPDATE OF draft_text ON sessions'],
+  ['adding the brief', "BEFORE INSERT ON items WHEN new.kind = 'lead_handover'"],
+  ['copying a card', "BEFORE INSERT ON items WHEN new.kind = 'notice'"],
+  ['keeping a blob', 'BEFORE INSERT ON item_blobs'],
+  ['moving runs', 'BEFORE UPDATE ON runs'],
+  ['moving slices', 'BEFORE UPDATE ON slices'],
+  ['moving watches', 'BEFORE UPDATE ON lead_watch'],
+  ['moving reminders', 'BEFORE UPDATE ON chat_reminders'],
+  ['moving mail', 'BEFORE UPDATE ON agent_mail'],
+  ['committing the link', "BEFORE UPDATE ON lead_handover WHEN new.phase = 'committed'"],
+])('a failure while %s changes nothing', (_what, event) => {
+  const p = project();
+  const cutover = prepared(p, A, B, 'r1');
+  const before = dump(p.conn);
+  p.conn.db.exec(`CREATE TEMP TRIGGER boom ${event} BEGIN SELECT raise(ABORT, 'boom'); END`);
+
+  expect(() => commitHandover(p.conn, cutover)).toThrow('boom');
+  expect(dump(p.conn)).toEqual(before);
+  expect(all(p.conn, 'PRAGMA synchronous')).toEqual([{ synchronous: 1 }]);
+});
+
+test.each([
+  ['a cancel that committed first', 'cancelled', (p: Project) => settleHandover(p.conn, A, 'r1', 'cancelled', 1)],
+  ['a new message', 'changed', (p: Project) => p.conn.db.exec(
+    `INSERT INTO items (session_id, item_key, ordinal, kind, created_at, updated_at) VALUES ('${A}', 'm', 9, 'assistant_message', 1, 1)`)],
+  ['a saved draft', 'draft_changed', (p: Project) => p.conn.db.exec('UPDATE sessions SET draft_revision = 9')],
+  ['a queued turn', 'queued', (p: Project) => p.conn.db.exec(
+    `INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES ('${A}', 2, 'system', 'queued', 1)`)],
+])('%s stops the commit', (_what, reason, happen) => {
+  const p = project();
+  const cutover = prepared(p, A, B, 'r1');
+  happen(p);
+  const before = dump(p.conn);
+  expect(() => commitHandover(p.conn, cutover)).toThrow(expect.objectContaining({ reason }) as Error);
+  expect(dump(p.conn)).toEqual(before);
+});
+
+test('live facts that moved are reported stale, writing nothing', () => {
+  const p = project();
+  const cutover = prepared(p, A, B, 'r1');
+  p.conn.db.exec("UPDATE slices SET title = 'Renamed' WHERE id = 'live'");
+  const before = dump(p.conn);
+  expect(commitHandover(p.conn, cutover)).toBe('stale');
+  expect(dump(p.conn)).toEqual(before);
+});
+
+test('a chain A to B to C keeps every link, and no linked chat can be deleted, reopened or written to', () => {
+  const p = project();
+  commitHandover(p.conn, prepared(p, A, B, 'r1'));
+  commitHandover(p.conn, prepared(p, B, C, 'r2'));
+
+  expect(all(p.conn, 'SELECT source, target FROM lead_handover ORDER BY source')).toEqual([{ source: A, target: B }, { source: B, target: C }]);
+  expect(all(p.conn, `SELECT count(*) AS n FROM slices WHERE queued_by_session_id = '${C}'`)).toEqual([{ n: 1 }]);
+  const writes = new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1);
+  for (const chat of [A, B]) {
+    expect(() => assertDeletableChats(p.conn, [chat])).toThrow('kept as history');
+    expect(() => writes.open({ kind: 'resume', sessionId: chat as never, mode: 'resume' })).toThrow('only be read');
+    expect(() => writes.update({ set: 'archived', sessionId: chat as never, archived: false })).toThrow('only be read');
+    expect(() => writes.send({ kind: 'message', sessionId: chat as never, text: 'late' })).toThrow('only be read');
+  }
+});
+
+test('a failed attempt never holds up deleting its chat', () => {
+  const p = project();
+  p.conn.db.exec('UPDATE sessions SET is_primary_lead = 0');
+  p.conn.prepare("INSERT INTO lead_handover (source, request, phase, started_at, finished_at) VALUES (?, 'r', 'failed', 1, 2)").run(A);
+  new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1).end({ how: 'delete', sessionIds: [A as never] });
+  expect(all(p.conn, 'SELECT id FROM sessions')).toEqual([]);
+});
+
+test('a chat being handed over may only read, and cancel, through its tools, and a retired one not even that', async () => {
+  const tools = new ToolServer({ chat: () => 'ran' });
+  const token = tools.grant({ role: 'lead', sessionId: A, dispatchId: null });
+  const release = tools.fence(A);
+  await expect(tools.call(token, 'chat', { action: 'rename', chatId: B, title: 'x' })).resolves.toMatchObject({ ok: false });
+  await expect(tools.call(token, 'chat', { action: 'handover_status', chatId: A })).resolves.toEqual({ ok: true, value: 'ran' });
+  release();
+  await expect(tools.call(token, 'chat', { action: 'rename', chatId: B, title: 'x' })).resolves.toEqual({ ok: true, value: 'ran' });
+  tools.revokeSession(A);
+  expect(tools.has(token)).toBe(false);
+});

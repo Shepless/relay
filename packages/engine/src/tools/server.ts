@@ -43,10 +43,18 @@ export interface ToolListing {
 }
 
 const TOKEN_BYTES = 32;
+/** What a chat being handed over may still ask of its own handover, beside tools that only read. */
+const FENCED_CHAT_ACTIONS: ReadonlySet<unknown> = new Set(['handover_status', 'handover_cancel', 'handover_read']);
+
+function allowedWhileFenced(name: string, readOnly: boolean, args: unknown): boolean {
+  return readOnly || (name === 'chat' && FENCED_CHAT_ACTIONS.has((args as { action?: unknown } | null)?.action));
+}
 
 export class ToolServer {
   /** Callers by the SHA-256 of their token, so a lookup neither keeps raw tokens nor leaks them through timing. */
   private readonly callers = new Map<string, ToolCaller>();
+  /** Chats being handed over, which may change nothing meanwhile. */
+  private readonly fenced = new Set<string>();
 
   /** `handlers` may only serve tools the registry names; a registry tool with no handler is neither listed nor callable. */
   constructor(private readonly handlers: Readonly<Record<string, ToolHandler>>) {
@@ -64,6 +72,17 @@ export class ToolServer {
   /** Ends a token when its session ends; calls made with it are refused from now on. */
   revoke(token: string): void {
     this.callers.delete(digest(token));
+  }
+
+  /** Refuses every change session `sessionId` asks for until the returned release is called. */
+  fence(sessionId: string): () => void {
+    this.fenced.add(sessionId);
+    return () => this.fenced.delete(sessionId);
+  }
+
+  /** Ends every token of session `sessionId`, ahead of its runner exiting. */
+  revokeSession(sessionId: string): void {
+    for (const [key, caller] of this.callers) if (caller.sessionId === sessionId) this.callers.delete(key);
   }
 
   /** Whether `token` is one this server minted and has not revoked. */
@@ -97,6 +116,9 @@ export class ToolServer {
     if (!caller) return { ok: false, error: 'this session is not known to the ToolServer' };
     const allowed = authorizeTool(name, caller);
     if (!allowed.ok) return { ok: false, error: allowed.reason, unknownTool: true };
+    if (this.fenced.has(caller.sessionId) && !allowedWhileFenced(name, allowed.tool.annotations.readOnlyHint, args)) {
+      return { ok: false, error: 'this chat is being handed over to a new one: nothing can be changed until that ends' };
+    }
     const handler = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
     if (!handler) return { ok: false, error: `${name} is not available in this engine`, unknownTool: true };
     if (!shown(handler, caller)) return { ok: false, error: `${name} is not available to this session`, unknownTool: true };
