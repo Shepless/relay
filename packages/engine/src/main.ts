@@ -15,6 +15,7 @@ import { ArchitectureService } from './architecture/service';
 import { resolveTargetBranch } from './git/target-branch';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { externalMcp } from './acp/external-mcp';
+import { HandoverRunner } from './acp/handover-runner';
 import { sessionRuntimeRoot, sweepSessionRuntime } from './acp/runtime-dir';
 import { ProjectIntegrationsStore } from './integrations/registry';
 import { AbTestRunner } from './pipeline/abtest-runner';
@@ -29,6 +30,7 @@ import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
 import { wakeDelivery } from './views/chat-writes';
+import { recoverHandovers } from './views/handover-recovery';
 import { leasedBy, parallelSlicesOf, withLease, type LeaseClient } from './views/session';
 import { settingsHandlers } from './views/settings-handlers';
 import { ENGINE_VERSION } from './version';
@@ -48,6 +50,8 @@ await migrateKnowledgePacksToDocs(projectDir).catch(fail('migrating knowledge pa
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
 const recordsDir = join(projectDir, 'records');
+// Before anything can write a blob or start a handover: what the last engine was preparing is ended, its chat as it was.
+recoverHandovers(conn, blobs);
 // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
 const send = (message: EngineToServer): void => {
   if (process.connected) process.send?.(message);
@@ -99,8 +103,11 @@ const runner = new ChatRunner({
   leases,
   onAuthFailed,
   onTurnUsage,
-  // A chat with no turn left to take is woken by the mail kept for it meanwhile.
-  onIdle: (sessionId) => scheduler.notify(sessionId),
+  // A chat with no turn left to take starts the handover it asked for itself, else is woken by the mail kept for it meanwhile.
+  onIdle: (sessionId) => {
+    handovers.idle(sessionId);
+    scheduler.notify(sessionId);
+  },
 });
 // Mail wakes its recipient: at once when its chat is idle, else once its turn ends. The notes go in as Relay's own message,
 // queued in the chat and run as its own turn; a restart drops any untaken wake turn while keeping the unread mail in `agent_mail`.
@@ -108,6 +115,16 @@ const scheduler = new WakeScheduler(conn, {
   busy: (sessionId) => runner.busy(sessionId),
   deliver: wakeDelivery(conn, new ChatQueue(conn, blobs, Date.now), runner),
 }, blobs);
+const handovers = new HandoverRunner({
+  conn, blobs, recordsDir,
+  fork: {
+    spawn: spawnRunner, cwd: repoDir, runtimeRoot, leases, onAuthFailed, onTurnUsage,
+    subscriptions: () => session.snapshots.quota?.subscriptions ?? null, secrets: () => session.snapshots.secrets ?? {},
+  },
+  chat: runner,
+  wakes: scheduler,
+  tools: { fence: (sessionId) => tools.fence(sessionId), revokeSession: (sessionId) => tools.revokeSession(sessionId) },
+});
 // Slices build in worktrees made from the project's target branch, persisted on the first wake and read live, so a repository
 // later left on another branch never moves it. A folder that is no git repository has none (said in the log), and a
 // build there fails at its worktree with git's own error.
@@ -189,6 +206,7 @@ const session: EngineSession = new EngineSession({
   // The owner's `/btw` side questions to Lead: hidden one-shot sessions on the Lead chat's route, with no Relay tools.
   btw: new BtwRunner({ conn, blobs, spawn: spawnRunner, cwd: repoDir, subscriptions: () => session.snapshots.quota?.subscriptions ?? null, secrets: () => session.snapshots.secrets ?? {}, leases, onAuthFailed, onTurnUsage }),
   pipeline,
+  handovers,
   wakes: scheduler,
   triggers,
   reminders,

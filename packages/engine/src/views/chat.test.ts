@@ -1,11 +1,14 @@
-import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type MilestoneId, type RpcOutput, type SessionId, type SliceId, type StreamDelta } from '@relay-v3/contract';
+import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type Id, type MilestoneId, type RpcOutput, type SessionId, type SliceId, type StreamDelta } from '@relay-v3/contract';
 import { ItemPayloads, openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
+import { HandoverRunner } from '../acp/handover-runner';
 import { SessionRecords } from '../acp/records';
 import { TurnStream } from '../acp/stream';
 import { dialectFor } from '../dialects/registry';
+import { waitUntil } from '../pipeline/assembled.fixture';
+import { subscription } from '../routing/fixture';
 import { ChatRunner, ToolServer } from '../index';
 import { ChatQueue, queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
@@ -42,9 +45,11 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   const summary = {
     sessionId: lead, title: 'Plan the views', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 20, unread: false, archivedAt: null, isPrimaryLead: true,
   };
-  expect(patches(sent, 'chats')).toEqual([{ type: 'view.patch', subId: 'chats', rev: 1, view: { name: 'chats', value: { chats: [summary], folders: [], more: false } } }]);
+  // The primary Lead chat carries its handover health; a chat that is done or has no link carries none.
+  const handover = { phase: 'idle', requestId: null, reason: null, successorId: null, sourceMode: null, health: expect.objectContaining({ suggest: false }) as unknown };
+  expect(patches(sent, 'chats')).toEqual([{ type: 'view.patch', subId: 'chats', rev: 1, view: { name: 'chats', value: { chats: [{ ...summary, handover }], folders: [], more: false } } }]);
   expect(patches(sent, 'needs')[0]?.view).toEqual({ name: 'needs', value: { needs: [] } });
-  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, draftText: '', context: null, threadUsage: expect.objectContaining({ asOfTurnId: 1, totalTurns: 1 }) });
+  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: { ...summary, handover }, options: { runner: 'claude' }, draftText: '', draftRevision: 0, context: null, threadUsage: expect.objectContaining({ asOfTurnId: 1, totalTurns: 1 }) });
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: lead });
   const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
   expect(transcript).not.toHaveProperty('turns');
@@ -89,7 +94,7 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
     engine.conn.changed('sessions', lead);
   });
   await settle();
-  expect(patches(sent, 'chats').at(-1)?.view).toEqual({ name: 'chats', value: { chats: [{ ...summary, title: 'Views', state: 'waiting', updatedAt: 42 }], folders: [], more: false } });
+  expect(patches(sent, 'chats').at(-1)?.view).toEqual({ name: 'chats', value: { chats: [{ ...summary, title: 'Views', state: 'waiting', updatedAt: 42, handover }], folders: [], more: false } });
   const need = { id: `chat:${lead}`, sessionId: lead, sliceId: null, title: 'Views', at: 42 };
   expect(patches(sent, 'needs').at(-1)).toMatchObject({ rev: 2, view: { name: 'needs', value: { needs: [need] } } });
   expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', needId: need.id })).toEqual({ needs: [] });
@@ -330,7 +335,8 @@ test('a chat page reads one bounded seek whatever the chat holds, its turns\' me
 
   const first = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(lead, 0, [], 50));
   const revised = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(lead, 1000, [7, 1500], 50));
-  const item = await withinBudget(conn.db, { maxQueries: 3 }, (db) => reads(db).item(lead)); // the chat, its context, its usage by model
+  // the chat, its handover links, its context, its usage by model
+  const item = await withinBudget(conn.db, { maxQueries: 4, allowScans: { json_each: 'the one chat named' } }, (db) => reads(db).item(lead));
   const byChat = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => reads(db).revisedByChat([7], [5000]));
 
   expect(first.items?.map((item) => item.ordinal)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
@@ -807,4 +813,89 @@ test('chat.inbox returns the newest open question itemId, ordinal, and created_a
   for (let i = 0; i < 100 && conn.prepare("SELECT count(*) AS n FROM turns WHERE session_id = ? AND state = 'done'").get(sessionId)?.n === 0; i += 1) await settle();
   expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toEqual([]);
   expect(conn.prepare('SELECT state FROM sessions WHERE id = ?').get(sessionId)).toEqual({ state: 'idle' });
+});
+
+const [FIRST_TRY, SECOND_TRY] = ['00000000-0000-4000-8000-0000000000f1', '00000000-0000-4000-8000-0000000000f2'] as Id<'request'>[] as [Id<'request'>, Id<'request'>];
+const BRIEF = JSON.stringify({ focus: 'Ship it', decisions: 'SQLite', deferredRejected: 'None known', preferences: 'Terse', openQuestions: 'None known' });
+
+/** A real `HandoverRunner` whose brief writer answers once `gate` lets it. */
+function handingOver(gate: { wait: Promise<void> }): NonNullable<Parameters<typeof testEngine>[6]> {
+  return (conn, blobs, recordsDir) => new HandoverRunner({
+    conn, blobs, recordsDir,
+    fork: {
+      cwd: recordsDir, subscriptions: () => [subscription('claude', 0)],
+      spawn: () => {
+        const runner = mockRunner(0, {
+          notification: () => undefined,
+          request: async (method) => {
+            if (method === 'initialize') return { agentCapabilities: { loadSession: true } };
+            if (method === 'session/new') return { sessionId: 'brief', configOptions: [{ id: 'model', category: 'model' }] };
+            if (method !== 'session/prompt') return {};
+            await gate.wait;
+            runner.peer.notify('session/update', { sessionId: 'brief', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: BRIEF } } });
+            return { stopReason: 'end_turn' };
+          },
+        });
+        return runner.child;
+      },
+    },
+    chat: { busy: () => false, dispose: () => Promise.resolve() },
+    wakes: { isDelivering: () => false, notify: () => undefined },
+    tools: { fence: () => () => undefined, revokeSession: () => undefined },
+  });
+}
+
+test('chat.update starts, cancels and snoozes a handover and guards draft saves, the views following each step but no streamed text', async () => {
+  const gate = { wait: new Promise<void>(() => undefined) };
+  const engine = testEngine({}, undefined, undefined, undefined, undefined, undefined, handingOver(gate));
+  made.push(engine);
+  const { session, sent, conn } = engine;
+  seedMigratedChat(conn, engine.blobs, 'Done.');
+  conn.db.exec("UPDATE sessions SET model_id = 'opus'; INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'M', 1, 1, 1)");
+  await session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
+  const item = () => rpc(engine, 'chat.item', { sessionId: lead });
+
+  const draft = (text: string, expectedRevision: number) => rpc(engine, 'chat.update', { set: 'draft', sessionId: lead, text, expectedRevision });
+  expect(await draft('unsent', 0)).toEqual({ ok: true, draftRevision: 1 });
+  await expect(draft('stale', 0)).rejects.toThrow('message box changed');
+  expect(await item()).toMatchObject({ draftText: 'unsent', draftRevision: 1 });
+
+  await rpc(engine, 'chat.update', { set: 'handoverSuggestion', sessionId: lead, choice: 'not_now' });
+  expect((await item()).chat.handover?.health?.freshAfter).toBe(42 + 24 * 60 * 60 * 1000);
+
+  // What the health reads patches the view; an item revised, as streamed text is, does not.
+  await settle();
+  const before = patches(sent, 'chats').length;
+  conn.transaction(() => conn.changed('items', 3));
+  await settle();
+  expect(patches(sent, 'chats')).toHaveLength(before);
+  conn.transaction(() => {
+    conn.db.exec(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, state, created_at, updated_at)
+      VALUES ('s1', 'm1', 'S', 1, 'feature', 'queued', 1, 1)`);
+    conn.changed('slices', 's1');
+  });
+  await settle();
+  expect(patches(sent, 'chats').at(-1)?.view).toMatchObject({ value: { chats: [{ handover: { health: { quietProject: false } } }] } });
+
+  const start = (requestId: Id<'request'>, previousRequestId: Id<'request'> | null) =>
+    rpc(engine, 'chat.update', { set: 'handoverStart', sessionId: lead, requestId, previousRequestId, draftRevision: 1 });
+  const cancel = () => rpc(engine, 'chat.update', { set: 'handoverCancel', sessionId: lead, requestId: FIRST_TRY });
+  await start(FIRST_TRY, null);
+  expect((await item()).chat.handover).toMatchObject({ phase: 'preparing', requestId: FIRST_TRY });
+  await expect(draft('more', 1)).rejects.toThrow('being handed over');
+  await cancel();
+  expect((await item()).chat.handover).toMatchObject({ phase: 'cancelled', reason: 'cancelled' });
+  await expect(cancel()).rejects.toThrow('already ended');
+
+  gate.wait = Promise.resolve();
+  await start(SECOND_TRY, FIRST_TRY);
+  await waitUntil(() => conn.db.prepare("SELECT 1 FROM lead_handover WHERE phase = 'committed'").get() !== undefined);
+  const source = (await item()).chat;
+  const successorId = source.handover?.successorId as SessionId;
+  expect(source.handover).toMatchObject({ phase: 'committed', sourceMode: 'transcript' });
+  expect(source.handover).not.toHaveProperty('health');
+  const successor = await rpc(engine, 'chat.item', { sessionId: successorId });
+  expect(successor).toMatchObject({ draftText: 'unsent', chat: { handover: { phase: 'idle', incoming: { from: lead, sourceMode: 'transcript' }, health: {} } } });
+  await settle();
+  expect(patches(sent, 'chats').at(-1)?.view).toMatchObject({ value: { chats: [{ sessionId: successorId, handover: { incoming: { from: lead } } }] } });
 });

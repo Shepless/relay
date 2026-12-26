@@ -126,7 +126,7 @@ export function handoverHealth(conn: Pick<SqlConnection, 'prepare'>, readBlob: R
 }
 
 /** The owner's "Not now": no suggestion for a day, and then not before 3 more compactions or 120 more turns. */
-export function deferHandoverSuggestion(conn: SqlConnection, sessionId: string, now: number): void {
+export function deferHandoverSuggestion(conn: Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>, sessionId: string, now: number): void {
   conn.transaction(() => {
     const chat = chatOf(conn, sessionId);
     // Counted in full, once per click: a capped count would be passed the moment it was stored.

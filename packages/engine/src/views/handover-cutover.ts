@@ -46,8 +46,8 @@ const OUTSTANDING = `SELECT
 const HIGH_WATER = `SELECT (SELECT coalesce(max(ordinal), 0) FROM turns WHERE session_id = ?1) AS turn,
   (SELECT ordinal FROM items WHERE session_id = ?1 AND kind <> 'notice' ORDER BY ordinal DESC LIMIT 1) AS item`;
 const LAST_ORDINAL = 'SELECT coalesce(max(ordinal), 0) AS ordinal FROM items WHERE session_id = ?';
-const ATTEMPT = 'SELECT request, phase, origin_turn_id AS origin, started_at AS startedAt FROM lead_handover WHERE source = ?';
 const PREPARING = "SELECT 1 AS yes FROM lead_handover WHERE phase = 'preparing'";
+const ATTEMPT = 'SELECT request, phase, origin_turn_id AS origin, started_at AS startedAt FROM lead_handover WHERE source = ?';
 const RESERVE = `INSERT INTO lead_handover (source, request, phase, started_at, origin_turn_id) VALUES (?1, ?2, 'preparing', ?3, ?4)
   ON CONFLICT (source) DO UPDATE SET request = excluded.request, phase = excluded.phase, started_at = excluded.started_at,
     origin_turn_id = excluded.origin_turn_id, finished_at = NULL, reason = NULL, source_mode = NULL`;
@@ -177,6 +177,21 @@ function settle(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: str
 
 export function settleHandover(conn: Conn, sessionId: string, requestId: string, reason: HandoverReason, now: number): boolean {
   return conn.transaction(() => settle(conn, sessionId, requestId, reason, now));
+}
+
+const FAIL_ABANDONED = `UPDATE lead_handover SET phase = 'failed', reason = 'interrupted', finished_at = ?, origin_turn_id = NULL
+  WHERE phase = 'preparing' RETURNING source`;
+
+/** Whether an engine stopped while a handover was being prepared or waited for its turn (read before anything can start one). */
+export function hasAbandonedHandover(conn: Reader): boolean {
+  return conn.prepare(PREPARING).get() !== undefined;
+}
+
+/** Ends what the last engine left preparing as interrupted: nothing resumes it, and its chat stays as it was. */
+export function failAbandonedHandovers(conn: Conn, now: number): void {
+  conn.transaction(() => {
+    for (const { source } of conn.prepare(FAIL_ABANDONED).all(now) as { source: string }[]) conn.changed('sessions', source);
+  });
 }
 
 /** New work for the chat (or a stop) ends an intent still waiting on its turn, inside the caller's transaction. */

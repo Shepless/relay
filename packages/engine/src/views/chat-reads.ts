@@ -7,6 +7,7 @@ import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { blobText, chatItem, chunkOf, ITEM_COLUMNS, payloadOf, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 import { queuedMessages, WAITING_QUESTIONS } from './chat-queue';
+import { handoverHealth, type HandoverHealth } from './handover-health';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
@@ -73,7 +74,17 @@ const LISTS: Readonly<Record<NonNullable<RpcInput<'chat.list'>['archived']>, rea
   only: [LIST_ARCHIVED, LIST_ARCHIVED],
   all: [LIST_OPEN, LIST_ALL],
 };
-const ONE = `SELECT ${SUMMARY_COLUMNS}, runner_kind AS runner, model_id AS model, effort, draft_text AS draftText FROM sessions WHERE id = ?`;
+const ONE = `SELECT ${SUMMARY_COLUMNS}, runner_kind AS runner, model_id AS model, effort, draft_text AS draftText,
+  draft_revision AS draftRevision FROM sessions WHERE id = ?`;
+
+/** Both sides of each chat of ids `?` (a JSON array): its latest attempt to hand over, and the one it took over by. */
+const HANDOVERS = `SELECT json_each.value AS sessionId, o.request AS requestId, o.phase, o.reason, o.target AS successorId, o.source_mode AS sourceMode,
+    i.source AS incomingFrom, i.brief_id AS itemId, b.payload_json ->> 'capturedAt' AS capturedAt, i.source_mode AS incomingMode
+  FROM json_each(?)
+  LEFT JOIN lead_handover AS o ON o.source = json_each.value
+  LEFT JOIN lead_handover AS i ON i.target = json_each.value
+  LEFT JOIN items AS b ON b.id = i.brief_id
+  WHERE o.source IS NOT NULL OR i.source IS NOT NULL`;
 
 const ITEM_SELECT = `SELECT ${ITEM_COLUMNS}`;
 /** The items of chat `session` (an SQL parameter) a transcript shows: none of a message still queued. */
@@ -188,6 +199,31 @@ interface SummaryRow extends Omit<ChatSummary, 'done' | 'unread' | 'isPrimaryLea
 const summary = ({ done, unread, isPrimaryLead, ...row }: SummaryRow): ChatSummary =>
   ({ ...row, done: done === 1, unread: unread === 1, isPrimaryLead: isPrimaryLead === 1 });
 
+type Handover = NonNullable<ChatSummary['handover']>;
+type Incoming = NonNullable<Handover['incoming']>;
+
+interface HandoverRow {
+  readonly sessionId: string;
+  readonly requestId: Handover['requestId'];
+  readonly phase: Exclude<Handover['phase'], 'idle'> | null;
+  readonly reason: Handover['reason'];
+  readonly successorId: Handover['successorId'];
+  readonly sourceMode: Handover['sourceMode'];
+  readonly incomingFrom: Incoming['from'] | null;
+  readonly itemId: number;
+  readonly capturedAt: number;
+  readonly incomingMode: Incoming['sourceMode'];
+}
+
+function handoverOf(row: HandoverRow | undefined, health: HandoverHealth | undefined): Handover {
+  return {
+    phase: row?.phase ?? 'idle', requestId: row?.requestId ?? null, reason: row?.reason ?? null,
+    successorId: row?.successorId ?? null, sourceMode: row?.sourceMode ?? null,
+    ...(row?.incomingFrom ? { incoming: { from: row.incomingFrom, itemId: row.itemId, capturedAt: row.capturedAt, sourceMode: row.incomingMode } } : {}),
+    ...(health ? { health } : {}),
+  };
+}
+
 /** Where a transcript page lies: before, after or centred on an ordinal (the newest page without any), and its size. */
 type Cursor = { readonly [K in 'before' | 'after' | 'around' | 'limit']?: RpcInput<'chat.transcript'>[K] | undefined };
 
@@ -216,6 +252,7 @@ export class ChatReads {
   constructor(
     private readonly conn: Conn,
     private readonly readBlob: ReadBlob,
+    private readonly now: () => number = Date.now,
   ) {}
 
   /**
@@ -227,21 +264,40 @@ export class ChatReads {
     const limit = input.limit ?? PAGE;
     const [open, withDone] = LISTS[input.archived ?? 'active'];
     const rows = page(this.conn, input.includeDone ? withDone : open, [], input.before, limit) as unknown as SummaryRow[];
-    const chats = { chats: rows.slice(0, limit).map(summary), folders: [], more: rows.length > limit };
+    const chats = { chats: this.withHandovers(rows.slice(0, limit).map(summary)), folders: [], more: rows.length > limit };
     const running = input.before === undefined ? this.conn.prepare(RUNNING).all(PAGE) as unknown as RunningAgent[] : [];
     return running.length > 0 ? { ...chats, running } : chats;
   }
 
   /** One chat with the options it runs on; an unknown chat throws. */
   item(sessionId: string): RpcOutput<'chat.item'> {
-    const row = this.conn.prepare(ONE).get(sessionId) as (SummaryRow & { runner: string; model: string | null; effort: string | null; draftText: string }) | undefined;
+    const row = this.conn.prepare(ONE).get(sessionId) as
+      (SummaryRow & { runner: string; model: string | null; effort: string | null; draftText: string; draftRevision: number }) | undefined;
     if (!row) throw new Error(`No chat ${sessionId}`);
-    const { runner, model, effort, draftText, ...chat } = row;
+    const { runner, model, effort, draftText, draftRevision, ...chat } = row;
     const options: Record<string, string> = { runner };
     if (model !== null) options['model'] = model;
     if (effort !== null) options['effort'] = effort;
     const context = (this.conn.prepare(CONTEXT).get(sessionId) as NonNullable<ChatContext> | undefined) ?? null;
-    return { chat: summary(chat), options, draftText, context, threadUsage: this.threadUsage(sessionId, runner) };
+    const [shown] = this.withHandovers([summary(chat)]) as [ChatSummary];
+    return { chat: shown, options, draftText, draftRevision, context, threadUsage: this.threadUsage(sessionId, runner) };
+  }
+
+  /**
+   * `chats` with their handover links, read in one query, and the health of the one primary Lead chat among them (worked
+   * out once, however many are listed); a chat with neither is left as it is.
+   */
+  private withHandovers(chats: ChatSummary[]): ChatSummary[] {
+    if (chats.length === 0) return chats;
+    const rows = this.conn.prepare(HANDOVERS).all(JSON.stringify(chats.map((chat) => chat.sessionId))) as unknown as HandoverRow[];
+    const linked = new Map<string, HandoverRow>(rows.map((row) => [row.sessionId, row]));
+    const primary = chats.find((chat) => chat.isPrimaryLead === true && !chat.done && chat.archivedAt === null);
+    const health = primary && handoverHealth(this.conn, this.readBlob, primary.sessionId, this.now());
+    return chats.map((chat) => {
+      const row = linked.get(chat.sessionId);
+      const own = chat === primary ? health : undefined;
+      return row || own ? { ...chat, handover: handoverOf(row, own) } : chat;
+    });
   }
 
   /** What chat `sessionId` has used across every runner and model it ran on (a turn that named no runner ran on the chat's own `runner`). */

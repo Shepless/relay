@@ -8,6 +8,7 @@ import { addModelSwitch, messageOf, payloadOf, type ReadBlob } from './chat-item
 import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 import { assertChatOpenToChange, assertHandoverDeletable, cancelPendingHandover, dropHandoverAttempts } from './handover-cutover';
+import { deferHandoverSuggestion } from './handover-health';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
 type Open = RpcInput<'chat.open'>;
@@ -64,9 +65,12 @@ const REPLACE = 'UPDATE turns SET replaced_kind = ? WHERE id = ?';
 /** The turn just queued (the chat had none queued) runs as `source`, replacing turn `?`. */
 const SUPERSEDE = "UPDATE turns SET source = ?, supersedes_turn_id = ? WHERE session_id = ? AND state = 'queued' RETURNING id";
 const HIDE_MESSAGES = "UPDATE items SET hidden = 1 WHERE turn_id = ? AND kind = 'user_message'";
-const CLEAR_DRAFT = "UPDATE sessions SET draft_text = '' WHERE id = ?";
+/** A message sent takes the box's text with it: only clearing some moves the draft on. */
+const CLEAR_DRAFT = "UPDATE sessions SET draft_text = '', draft_revision = draft_revision + (draft_text <> '') WHERE id = ?";
 /** The owner's unsent draft: kept quietly, with no `updated_at` (which orders the chats) and nothing announced. */
-const SET_DRAFT = 'UPDATE sessions SET draft_text = ? WHERE id = ?';
+const SET_DRAFT = `UPDATE sessions SET draft_text = ?1, draft_revision = draft_revision + 1
+  WHERE id = ?2 AND (?3 IS NULL OR draft_revision = ?3) RETURNING draft_revision AS draftRevision`;
+const IS_PRIMARY = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND is_primary_lead = 1 AND ended_at IS NULL AND archived_at IS NULL';
 /** A chat with no title takes its first message's first line, once; the primary Lead chat is always just "Lead". */
 const AUTO_TITLE = "UPDATE sessions SET title = ? WHERE id = ? AND title = '' AND is_primary_lead = 0";
 const TITLE_CHARS = 120;
@@ -324,34 +328,55 @@ export class ChatWrites {
     return held;
   }
 
-  update(input: Update): void {
-    this.conn.transaction(() => {
+  /** The owner's "Not now" to the suggestion of a fresh Lead chat. */
+  deferHandover(sessionId: string): void {
+    assertChatOpenToChange(this.conn, sessionId);
+    if (!this.conn.prepare(IS_PRIMARY).get(sessionId)) throw new Error('Only the primary Lead chat can be handed over');
+    deferHandoverSuggestion(this.conn, sessionId, this.now());
+  }
+
+  /** Every change but the handover's own; a draft save answers the draft's new revision. */
+  update(input: Exclude<Update, { set: `handover${string}` }>): { draftRevision?: number } {
+    return this.conn.transaction(() => {
       this.assertUpdatable(input);
       switch (input.set) {
         case 'title':
-          return this.retitle(input.sessionId, input.title);
+          this.retitle(input.sessionId, input.title);
+          break;
         case 'archived':
-          return this.archive(input.sessionId, input.archived);
+          this.archive(input.sessionId, input.archived);
+          break;
         case 'done':
-          return input.done ? this.setSession(input.sessionId, 'ended_at = coalesce(ended_at, ?)', [this.now()]) : this.setSession(input.sessionId, 'ended_at = NULL', []);
+          if (input.done) this.setSession(input.sessionId, 'ended_at = coalesce(ended_at, ?)', [this.now()]);
+          else this.setSession(input.sessionId, 'ended_at = NULL', []);
+          break;
         case 'option': {
           const column = Object.hasOwn(RUN_OPTIONS, input.key) ? RUN_OPTIONS[input.key] : undefined;
           if (column === undefined) throw new Error(`A chat has no option "${input.key}"`);
           // The model a conversation runs on is fixed once it has begun: it carries on elsewhere by `move`, or anew.
           if (this.conn.prepare(UNDER_WAY).get(input.sessionId)) throw new Error(`A chat under way keeps its ${input.key}; move it or start a fresh chat`);
-          return this.setSession(input.sessionId, `${column} = ?`, [input.value]);
+          this.setSession(input.sessionId, `${column} = ?`, [input.value]);
+          break;
         }
         case 'move':
-          return this.move(input);
+          this.move(input);
+          break;
         case 'draft':
-          return this.known(input.sessionId, this.conn.prepare(SET_DRAFT).run(input.text, input.sessionId).changes);
+          return this.saveDraft(input.sessionId, input.text, input.expectedRevision);
         case 'read':
-          return this.read(input.sessionId, input.upToOrdinal);
-        // The contract names the handover sets ahead of the engine: refused, never answered as done.
-        default:
-          throw new Error('Chat handover is not available yet');
+          this.read(input.sessionId, input.upToOrdinal);
+          break;
       }
+      return {};
     });
+  }
+
+  /** Keeps the unsent draft; one written from a revision the draft has since left is refused. */
+  private saveDraft(sessionId: string, text: string, expected: number | undefined): { draftRevision: number } {
+    const saved = this.conn.prepare(SET_DRAFT).get(text, sessionId, expected ?? null) as { draftRevision: number } | undefined;
+    if (saved) return saved;
+    if (!this.conn.prepare('SELECT 1 AS yes FROM sessions WHERE id = ?').get(sessionId)) throw new Error(`No chat ${sessionId}`);
+    throw new Error('The message box changed since this draft was read');
   }
 
   /** A name and a read mark change nothing the conversation or a handover depends on; every other change does. */

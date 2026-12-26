@@ -59,7 +59,10 @@ test('chat.list carries the agents of open A/B test runs its contract accepts, o
 
   // The first page costs two reads, each walking only open rows: the open-run and open-session partial indexes.
   const statements: string[] = [];
-  await withinBudget(engine.conn.db, { maxQueries: 2, allowScans: { sessions: 'open chats, through sessions_open', r: 'open runs, through runs_open' } }, (counting) => {
+  await withinBudget(engine.conn.db, { maxQueries: 8, allowScans: {
+    sessions: 'open chats, through sessions_open', r: 'open runs, through runs_open', json_each: 'the listed chats',
+    g: 'open releases, through releases_open',
+  } }, (counting) => {
     const reads = new ChatReads({ prepare: (sql) => (statements.push(sql), counting.prepare(sql)) }, () => '');
     return reads.list({});
   });

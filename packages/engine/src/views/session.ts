@@ -9,7 +9,7 @@ import { CardReconciler } from './card-reconciler';
 import { AutoCleanupScheduler } from '../files/cleanup';
 import { architectureHandlers, type ArchitectureService } from '../architecture/service';
 import { chatFileHandlers } from './chat-files';
-import { chatHandlers, chatViews, type ChatTurns, type SideQuestions } from './chat-handlers';
+import { chatHandlers, chatViews, type ChatTurns, type Handovers, type SideQuestions } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
 import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
 import { backfillTurnUsage, type UsageWatermark } from '../acp/usage-sync';
@@ -221,6 +221,8 @@ export interface EngineSessionOptions {
   readonly runner?: ChatTurns;
   /** Answers the owner's `/btw` side questions (`chat.btw`); without it they are refused. Closed by the drain, with the chats' runners. */
   readonly btw?: SideQuestions;
+  /** Hands the primary Lead chat over to a fresh one; without it a handover cannot start. Closed by the drain, before the chats' runners. */
+  readonly handovers?: Handovers;
   /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
@@ -308,7 +310,7 @@ export class EngineSession {
     this.now = options.now ?? Date.now;
     backfillBlobSearch(conn, options.blobs); // once per project; afterwards one lookup by key
     backfillToolCallSummaries(conn, options.blobs); // reads only the blobs of tool calls still lacking their summary
-    const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
+    const reads = new ChatReads(conn, (hash) => options.blobs.read(hash), this.now);
     const queue = new ChatQueue(conn, options.blobs, this.now);
     const { worktrees, repoDir } = options;
     const { terminal, handlers: terminalHandlers } = terminalSession(options, this.stopCalls.signal);
@@ -340,7 +342,7 @@ export class EngineSession {
       this.autoCleanup = new AutoCleanupScheduler({ conn, recordsDir: options.recordsDir, now: this.now, onDeleted });
       this.autoCleanup.start();
     }
-    const chat = chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw);
+    const chat = chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw, options.handovers);
     this.handlers = {
       'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
@@ -513,6 +515,7 @@ export class EngineSession {
     try {
       try {
         // A failed terminal teardown must not skip the other runners or close SQLite under them.
+        await this.options.handovers?.close(); // an attempt under way ends first: it retires a chat's runner
         const terminal = this.terminal.close().catch(error => console.error('relay-engine: closing terminal failed', error));
         await Promise.all([terminal, this.options.runner?.close(), this.options.btw?.close()]);
         await this.options.tools?.drain();

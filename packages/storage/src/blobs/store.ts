@@ -118,6 +118,14 @@ export class BlobStore {
       .filter((name) => HASH.test(name));
   }
 
+  /** Removes the files a write killed midway left behind. Call only while nothing is writing, as at engine start. */
+  removeUnfinished(): void {
+    if (!existsSync(this.dir)) return;
+    for (const entry of readdirSync(this.dir, { recursive: true, encoding: 'utf8' })) {
+      if (entry.endsWith('.tmp')) rmSync(join(this.dir, entry), { force: true });
+    }
+  }
+
   /** Makes `hash` the most recently used entry, then drops the least recently used until the cache fits. */
   private remember(hash: string, content: string, bytes: number): void {
     this.forget(hash);

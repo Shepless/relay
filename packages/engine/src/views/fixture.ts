@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EngineSession } from '../index';
-import type { ChatTurns } from './chat-handlers';
+import type { ChatTurns, Handovers } from './chat-handlers';
 
 /** A session in the canonical id form, as migrated chats carry. */
 export const LEAD_CHAT = '00000000-0000-4000-8000-000000000001';
@@ -24,7 +24,7 @@ interface TestEngine {
 /**
  * An engine session on a fresh project folder, with every message it sends and whether it has closed. `goneBy`: the
  * message the IPC channel has closed by, which then throws like `process.send` does. `runner`: what runs its chats. `onCarryOn`: told of the owner's carry-ons. `existingDir`: an
- * existing project folder to open again, as a restarted engine does; its owner removes it.
+ * existing project folder to open again, as a restarted engine does; its owner removes it. `handovers`: what hands its Lead chat over.
  */
 export function testEngine(
   handlers: Partial<RpcHandlerMap> = {},
@@ -33,6 +33,7 @@ export function testEngine(
   onCarryOn?: (subscriptionId?: string) => void,
   existingDir?: string,
   wakes?: { close(): void },
+  handovers?: (conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, recordsDir: string) => Handovers,
 ): TestEngine {
   const dir = existingDir ?? mkdtempSync(join(tmpdir(), 'relay-engine-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -45,7 +46,7 @@ export function testEngine(
     sent.push(message);
   };
   const session = new EngineSession({
-    conn, blobs, repoDir: dir, recordsDir, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}),
+    conn, blobs, repoDir: dir, recordsDir, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}), ...(handovers ? { handovers: handovers(conn, blobs, recordsDir) } : {}),
     version: '3.0.0', onClosed: () => (closed = true), now: () => 42,
   });
   const remove = async (): Promise<void> => {

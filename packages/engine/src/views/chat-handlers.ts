@@ -1,7 +1,7 @@
 // The `chat.*` procedures and the `chats` and `needs` views, answered from `project.db`; a message the owner sends is
 // handed to the chat runner once it is queued, a steer interrupts the reply in flight, and a stop, close or delete ends
-// the chat's runner. `chat.files` is answered from the repository folder (`chat-files.ts`).
-import type { RpcHandlerMap, RpcOutput, SessionId } from '@relay-v3/contract';
+// the chat's runner. A handover's start and cancel go to what runs it (`Handovers`). `chat.files` is answered from the repository folder (`chat-files.ts`).
+import type { RpcHandlerMap, RpcInput, RpcOutput, SessionId } from '@relay-v3/contract';
 import type { ChatQueue } from './chat-queue';
 import type { ChatReads } from './chat-reads';
 import type { ChatWrites, NotifyEvent } from './chat-writes';
@@ -38,7 +38,39 @@ export interface SideQuestions {
   close(): Promise<void>;
 }
 
-export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQueue, turns?: ChatTurns, btw?: SideQuestions): ChatProcedures {
+/** What hands the primary Lead chat over to a fresh one (`HandoverRunner`). */
+export interface Handovers {
+  /** Reserves the attempt, throwing when it may not start; the brief is then written in the background. */
+  start(request: { sessionId: string; requestId: string; previousRequestId: string | null; draftRevision: number }): unknown;
+  /** False when that attempt had already ended. */
+  cancel(sessionId: string, requestId: string): boolean;
+  close(): Promise<void>;
+}
+
+export function chatHandlers(
+  reads: ChatReads, writes: ChatWrites, queue: ChatQueue, turns?: ChatTurns, btw?: SideQuestions, handovers?: Handovers,
+): ChatProcedures {
+  const handingOver = (): Handovers => {
+    if (!handovers) throw new Error('This engine runs no chats');
+    return handovers;
+  };
+  const update = (input: RpcInput<'chat.update'>): RpcOutput<'chat.update'> => {
+    switch (input.set) {
+      case 'handoverStart': {
+        const { sessionId, requestId, previousRequestId, draftRevision } = input;
+        handingOver().start({ sessionId, requestId, previousRequestId, draftRevision });
+        return DONE;
+      }
+      case 'handoverCancel':
+        if (!handingOver().cancel(input.sessionId, input.requestId)) throw new Error('That handover has already ended');
+        return DONE;
+      case 'handoverSuggestion':
+        writes.deferHandover(input.sessionId);
+        return DONE;
+      default:
+        return { ...DONE, ...writes.update(input) };
+    }
+  };
   /** Runs (or steers) the chat's queue in the background: the call answers once the message is kept, not answered. */
   const run = (sessionId: string, steer = false): void => {
     // A chat's failure is its own: it is logged, never left to end the engine.
@@ -76,7 +108,7 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQu
       if (input.how === 'delete') writes.end(input);
       return DONE;
     },
-    'chat.update': (input) => Promise.resolve(writes.update(input)).then(() => DONE),
+    'chat.update': (input) => Promise.resolve().then(() => update(input)),
     'chat.queue': (input) => {
       if (input.op === 'edit') queue.edit(input.sessionId, input.turnId, { text: input.text, attachments: input.attachments, mentions: input.mentions });
       else if (input.op === 'remove') queue.remove(input.sessionId, input.turnId);
@@ -122,7 +154,8 @@ function reread<V>(tables: readonly string[], read: () => V): ViewSource<V> {
 
 export function chatViews(reads: ChatReads): Pick<ViewSources, 'chats' | 'needs'> {
   return {
-    chats: () => reread(['sessions', 'runs', 'step_dispatches'], () => reads.list({})),
+    // Beside the chats, what the primary Lead chat's handover health reads; never `items`, which change as a reply streams.
+    chats: () => reread(['sessions', 'runs', 'step_dispatches', 'slices', 'releases', 'architecture_snapshots', 'architecture_checking'], () => reads.list({})),
     needs: () => reread(['sessions', 'slices'], () => reads.needs()),
   };
 }

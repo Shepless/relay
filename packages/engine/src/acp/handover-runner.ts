@@ -3,7 +3,7 @@
 // the old chat is left as it was, whatever fails. What a restart needs is in `lead_handover`; only the attempt in flight
 // and a waiting request's draft revision are held here.
 import type { SessionId } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { ensureRecordIndex } from '../files/record-index';
 import { stageHandover } from '../views/chat-items';
@@ -167,11 +167,14 @@ export class HandoverRunner {
       const capturedAt = this.now();
       const text = handoverEnvelope({ from: sessionId, to: successorId, capturedAt, sourceOrdinal: lastOrdinal(conn, sessionId), snapshot, conversation: parsed.brief });
       const brief = stageHandover(blobs, { from: sessionId as SessionId, capturedAt, sourceMode: reply.mode }, text);
+      let committed = false;
       try {
         const cutover = { ...this.guards(sessionId, draftRevision), requestId, successorId, mark, revision, brief, sourceMode: reply.mode };
-        if (commitHandover(conn, cutover) === 'committed') return successorId;
+        committed = commitHandover(conn, cutover) === 'committed';
+        if (committed) return successorId;
       } finally {
         brief.release();
+        if (!committed && brief.blob) sweepOrphanBlobs(conn, blobs, [brief.blob.hash]);
       }
     }
     throw new HandoverRefused('changed');
