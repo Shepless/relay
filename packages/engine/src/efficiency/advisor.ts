@@ -4,7 +4,7 @@ import type { RpcOutput } from '@relay-v3/contract';
 import type { EfficiencyStore, HealthRun } from '@relay-v3/storage';
 import { stripAnsi, VERDICT } from '../pipeline/log-excerpt';
 import { CHANGED_FILES_ENV } from '../pipeline/project-check';
-import { isTestFile, pathsIn, rootedPath } from '../pipeline/scope-guard';
+import { isTestFile, rootedPath } from '../pipeline/scope-guard';
 import type { StepRanking, StepTime } from './rollups';
 
 /** Fewest dispatches a route needs before a rule judges it. */
@@ -347,7 +347,7 @@ function waitingSuite(grants: readonly SuiteHistory[], now: number): CheckHealth
   if (long.length < MIN_WAITING_RUNS) return [];
   const total = long.reduce((sum, run) => sum + run.ms, 0);
   const cpuParallelism = long.reduce((sum, run) => sum + run.cpuMs, 0) / total;
-  const avgCpuBudget = long.reduce((sum, run) => sum + run.budget, 0) / long.length;
+  const avgCpuBudget = long.reduce((sum, run) => sum + run.budget * run.ms, 0) / total;
   if (cpuParallelism >= WAITING_BELOW * avgCpuBudget) return [];
   const { cwd, command } = grants[0]!;
   return [{ cwd, command, runs: long.length, avgDurationMs: Math.round(total / long.length), cpuParallelism, avgCpuBudget }];
@@ -369,12 +369,19 @@ const slowedBy = ({ recentMs, baselineMs }: CheckHealth['slowdowns'][number]): n
 const slowedSuite = (grants: readonly SuiteHistory[], now: number): CheckHealth['slowdowns'] =>
   grants.flatMap((grant) => slowedGrant(grant, now)).sort((a, b) => slowedBy(b) - slowedBy(a)).slice(0, 1);
 
-/** Test files, from the repository root, that a check run in `cwd` names on its own verdict lines, so a passing test's stderr never counts. */
-export const failingTestFiles = (cwd: string, output: string): string[] => [...new Set(stripAnsi(output).split('\n')
-  .filter((line) => VERDICT.test(line))
-  .flatMap(pathsIn)
-  .filter(isTestFile)
-  .map((path) => rootedPath(cwd, path)))];
+// Only a single relative file in the verdict's subject position is evidence. Test names,
+// assertion messages and stack traces can all mention unrelated files under tests/.
+const FAILED_SUBJECT = /^\s*(?:\[[^\]\n]*\]\s*)?(?:FAIL(?:ED)?|ERROR)\s+(?:\.\/)?((?:[\p{L}\p{N}_@-][\p{L}\p{N}_.@-]*\/)*[\p{L}\p{N}_@-][\p{L}\p{N}_.@-]*\.[a-zA-Z]\w{0,7})(?:::|\s+>\s|\s+-\s|\s*$)/u;
+
+export function failingTestFiles(cwd: string, output: string): string[] {
+  const files = new Set<string>();
+  for (const line of stripAnsi(output).split('\n')) {
+    if (!VERDICT.test(line)) continue;
+    const file = FAILED_SUBJECT.exec(line)?.[1];
+    if (file && isTestFile(file)) files.add(rootedPath(cwd, file));
+  }
+  return [...files];
+}
 
 const flakyTest = ({ file, slices }: FlakeHistory, now: number): CheckHealth['flakes'] => {
   const seen = Object.values(slices).filter((at) => at >= now - HEALTH_WEEK_MS);

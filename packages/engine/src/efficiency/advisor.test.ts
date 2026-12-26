@@ -232,6 +232,11 @@ test('check health calls a long run that mostly waits, never a short, busy or we
   expect(waits(passes(3, { cpuMs: 1_000, durationMs: 59_999 }))).toEqual([]);
   expect(waits(passes(2, { cpuMs: 70_000 }))).toEqual([]);
   expect(waits(passes(3, { cpuMs: 70_000, createdAt: NOW - 8 * DAY }))).toEqual([]);
+  // Both grants are half used for their full duration.
+  expect(waits([
+    ...passes(1, { durationMs: 60_000, cpuBudget: 6, cpuMs: 180_000 }),
+    ...passes(2, { durationMs: 180_000, cpuBudget: 2, cpuMs: 180_000 }),
+  ])).toEqual([]);
   // One suite on two grants is one entry.
   expect(waits([...passes(2, { cpuMs: 70_000 }), ...passes(2, { cpuMs: 70_000, cpuBudget: 6 })])).toMatchObject([{ runs: 4, avgCpuBudget: 5 }]);
 });
@@ -328,6 +333,39 @@ test('a test file is flaky once three slices saw it fail and pass with nothing c
   expect(readCheckHealth(conn, NOW + 8 * DAY).flakes).toEqual([]);
 });
 
+test('three distinct failures mentioning one fixture do not make the fixture flaky', () => {
+  const { conn, flake, evaluate, alerts } = healthProject();
+  // Short summary captured with pytest -q --tb=no, one verdict per slice.
+  const verdicts = [
+    'FAILED tests/test_a.py::test_a - AssertionError: tests/data/common.json',
+    'FAILED tests/test_b.py::test_b - AssertionError: tests/data/common.json',
+    'FAILED tests/test_c.py::test_c - AssertionError: tests/data/common.json',
+  ];
+  verdicts.forEach((line, i) => flake('s' + i, '.', line, NOW));
+  evaluate(NOW);
+  expect(alerts()).toEqual([]);
+  expect(conn.prepare("SELECT count(*) AS n FROM standing_consents WHERE key LIKE 'health:flake:%'").get()).toEqual({ n: 3 });
+});
+
+test('oversized histories and the alert stay under 4 KiB without shortening command or file identities', () => {
+  const { conn, pass, flake, evaluate, alerts } = healthProject();
+  const commands = Array.from({ length: 5 }, (_, i) => 'npm test ' + 'x'.repeat(i === 4 ? 5_000 : 900) + i);
+  const cwd = '測試/'.repeat(600) + 'api';
+  for (const command of commands) pass(10, 60_000, NOW, command);
+  evaluate(NOW);
+  for (const command of commands) pass(10, 95_000, NOW + 1, command);
+  for (const id of ['a', 'b', 'c']) flake(id, cwd, 'FAILED test_totals.py::test_adds_tax - assert 12 == 13', NOW + 1);
+  evaluate(NOW + 1);
+  const health = readCheckHealth(conn, NOW + 1);
+  expect(health.slowdowns.map(({ command }) => command).sort()).toEqual(commands.sort());
+  expect(health.flakes).toEqual([{ file: cwd + '/test_totals.py', slices: 3, lastSeenAt: NOW + 1 }]);
+  expect(alerts().map((value) => JSON.parse(value))).toMatchObject([{ raisedAt: NOW + 1, healthRef: 'efficiency.report.checkHealth' }]);
+  const rows = conn.prepare("SELECT value FROM standing_consents WHERE key LIKE 'health:%'").all() as { value: string }[];
+  expect(Math.max(...rows.map(({ value }) => Buffer.byteLength(value)))).toBeLessThan(4096);
+  evaluate(NOW + 8 * DAY);
+  expect(conn.prepare("SELECT count(*) AS n FROM standing_consents WHERE key LIKE 'health:flake:%'").get()).toEqual({ n: 0 });
+});
+
 test('a heavy week keeps every read, history and alert bounded', () => {
   const { conn, opened, flake, pass, evaluate, alerts } = healthProject();
   conn.transaction(() => {
@@ -340,7 +378,7 @@ test('a heavy week keeps every read, history and alert bounded', () => {
   evaluate(NOW + DAY);
   expect(opened).toHaveLength(200);
   expect(conn.prepare("SELECT count(*) AS n FROM standing_consents WHERE key LIKE 'health:flake:%'").get()).toEqual({ n: 500 });
-  expect(conn.prepare("SELECT max(length(value)) < 4096 AS small FROM standing_consents WHERE key LIKE 'health:%'").get()).toEqual({ small: 1 });
+  expect(conn.prepare("SELECT max(length(CAST(value AS BLOB))) < 4096 AS small FROM standing_consents WHERE key LIKE 'health:%'").get()).toEqual({ small: 1 });
   expect(alerts()).toHaveLength(1);
   expect(readCheckHealth(conn, NOW + DAY).flakes).toHaveLength(5);
 
