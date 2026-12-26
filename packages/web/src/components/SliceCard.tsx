@@ -103,6 +103,12 @@ function ActiveTrack({ slice, projectId }: { slice: ScopeSlice; projectId: strin
     elapsedMs={live.stepStartedAt == null ? undefined : now - live.stepStartedAt} />;
 }
 
+function LiveTrack({ slice, projectId, status }: { slice: ScopeSlice; projectId: string | null; status: Status }) {
+  if (projectId && isDone(status)) return <FinishedTrack slice={slice} projectId={projectId} />;
+  if (projectId && slice.currentStep) return <ActiveTrack slice={slice} projectId={projectId} />;
+  return <SliceTrack entries={slice.steps} current={slice.currentStep} status={status} />;
+}
+
 function SliceMetadata({ slice, status, children }: {
   slice: ScopeSlice; status: ReturnType<typeof sliceStatusOf>; children?: React.ReactNode;
 }) {
@@ -124,8 +130,10 @@ function SliceMetadata({ slice, status, children }: {
   );
 }
 
-export function LiveSliceCard({ slice, code, projectId, open, children }: {
+export function LiveSliceCard({ slice, code, projectId, readOnly, open, children }: {
   slice: ScopeSlice; code: string | null; projectId: string | null; open: () => void; children?: React.ReactNode;
+  /** Follows the slice live but offers no decision on it, as in an archived chat. */
+  readOnly?: boolean | undefined;
 }) {
   const status = sliceStatusOf(slice);
   const decision = status.kind === 'waiting_owner' && status.code === 'needs_decision';
@@ -142,11 +150,9 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
           {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}
           {!decision && <>
             {slice.outcome && <p className="text-muted-foreground">{plainTitle(slice.outcome)}</p>}
-            {projectId && isDone(status) ? <FinishedTrack slice={slice} projectId={projectId} />
-              : projectId && slice.currentStep ? <ActiveTrack slice={slice} projectId={projectId} />
-              : <SliceTrack entries={slice.steps} current={slice.currentStep} status={status} />}
+            <LiveTrack slice={slice} projectId={projectId} status={status} />
           </>}
-          {decision && projectId && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
+          {decision && projectId && !readOnly && <Decision key={status.reason} projectId={projectId} sliceId={slice.sliceId} />}
           <OpenSlice open={open} />
         </div>
       </div>

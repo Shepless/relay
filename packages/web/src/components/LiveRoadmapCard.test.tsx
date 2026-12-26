@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { openWire } from '../transport/fake-wire';
+import { openWire, renderOnWire, unmountPages } from '../transport/fake-wire';
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -29,7 +29,7 @@ const counts = { total: 0, planned: 0, queued: 0, active: 0, waitingOwner: 0, st
 const liveMilestone = (n: number, over: Partial<LiveMilestone> = {}): LiveMilestone =>
   ({ milestoneId: mid(n), code: `M${n}`, title: `Milestone ${n}`, position: n, status: 'active', stateCounts: counts, ...over });
 const roots: Root[] = [];
-afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; });
+afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); unmountPages(); });
 
 /** The card mounted on a fake wire: `show` pushes its `roadmapScope` view, `unmount` takes it away. */
 function mount(items: readonly RoadmapItem[]) {
@@ -109,4 +109,32 @@ test('a growing exchange keeps its new entities marked as theirs while their vie
   const none = mount([item(1, [], [sliceChange(1, 1)]), item(2, [], [sliceChange(1, 1, 'removed')])]);
   expect(none.subs()).toHaveLength(0);
   expect(document.body.textContent).toBe('');
+});
+test('a read-only card follows its slice through the slot queue but offers no decision', async () => {
+  const card = (readOnly: boolean) => renderOnWire(
+    <LiveRoadmapCard readOnly={readOnly} projectId="p1" items={[item(1, [], [sliceChange(1, 1)])]} onOpenSlice={() => undefined} onOpenRoadmap={() => undefined} />,
+  );
+  const running = live(1, 1, { state: 'active', currentStep: 'test', steps: [{ name: 'test', type: 'command', status: 'running' }] });
+  const rail = (waitingFor: 'test_slot' | 'agent_slot' | null) => ({
+    active: [{
+      sliceId: sid(1), milestoneId: mid(1), milestoneCode: 'M1', milestoneTitle: 'Milestone 1', title: 'Slice 1', state: 'active', hold: null, nextRetryAt: null,
+      currentStep: 'test', stepNames: ['test'], workflowSlug: 'feature', queuedSeq: null, updatedAt: 0, waitingFor,
+    }],
+    queued: [], recent: [], playbooks: [], gates: [],
+  });
+  const shown = () => [document.querySelector('[data-slot="card-head"]')?.textContent, document.querySelector('[aria-label^="Test · "]')?.getAttribute('aria-label')];
+  const archived = card(true);
+  await archived.show('roadmapScope', { milestones: [], slices: [running] });
+  for (const [slot, label] of [['test_slot', 'Waiting for test slot'], ['agent_slot', 'Waiting for build slot'], [null, 'Running']] as const) {
+    await archived.show('workRail', rail(slot));
+    expect(shown()).toEqual([expect.stringContaining(label), `Test · ${label}`]);
+  }
+
+  const undecided = { milestones: [], slices: [{ ...running, hold: { code: 'needs_decision', reason: 'Review keeps failing', since: 1 } }] };
+  await archived.show('roadmapScope', undecided);
+  expect(text()).toContain('Review keeps failing');
+  expect(all('button').map((each) => each.textContent)).toEqual(['Open slice']);
+  unmountPages();
+  await card(false).show('roadmapScope', undecided);
+  expect(button(/^Put back$/)).toBeDefined();
 });

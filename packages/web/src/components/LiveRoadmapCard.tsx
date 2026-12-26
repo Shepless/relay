@@ -71,7 +71,7 @@ function ScopedCard({ mode, changes, projectId, readOnly, onOpenSlice, onOpenRoa
       const milestone = groups.find(group => group.mark !== null);
       const context = milestone && <MilestoneLine group={milestone} marked={false} />;
       return row.live ? (
-        <LiveSliceCard slice={row.live} projectId={readOnly || !loaded ? null : projectId} code={row.code} open={() => onOpenSlice(row.sliceId)}>
+        <LiveSliceCard slice={row.live} projectId={loaded ? projectId : null} readOnly={readOnly} code={row.code} open={() => onOpenSlice(row.sliceId)}>
           {context}
         </LiveSliceCard>
       ) : (
