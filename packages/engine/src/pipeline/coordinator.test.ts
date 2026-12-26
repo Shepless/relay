@@ -1198,7 +1198,7 @@ describe('liveAdapters', () => {
 
   test('pipeline.build keeps the queuing Lead across a restart and mails + wakes it once on slice completion and hold', async () => {
     const leadId = '00000000-0000-4000-8000-00000000000f';
-    const dir = project({ s1: 'docs', s2: 'docs' });
+    const dir = project({ s1: 'docs' });
     const tools = (on: Engine) => composeTools(pipelineTools({
       conn: on.conn, repoDir: on.repo, blobs: on.blobs, recordsDir: join(on.repo, 'records'), pipeline: on.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
@@ -1213,13 +1213,14 @@ describe('liveAdapters', () => {
     before.crash();
 
     const e = await engine(dir, { test: ['ok', 'fail', 'fail', 'fail'] });
-    // s2's title is longer than a mail keeps inline, so its report goes to blobs/.
-    e.conn.prepare('UPDATE slices SET title = ? WHERE id = ?').run(`Slice s2 ${'x'.repeat(4000)}`, ids.s2);
     await e.connect();
     const pTools = tools(e);
     await until(() => state(e, 's1') === 'completed');
 
     expect(e.conn.prepare('SELECT lead_session_id AS lead FROM runs WHERE slice_id = ?').get(ids.s1)).toEqual({ lead: leadId });
+    // s2 joins the milestone only now, so s1 was its last slice. Its title is longer than a mail keeps inline, so its report goes to blobs/.
+    e.conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at)
+      VALUES (?, ?, ?, 2, 'docs', 'docs', 1, 1)`).run(ids.s2, M1, `Slice s2 ${'x'.repeat(4000)}`);
     await pTools.slice_run!({ action: 'build', sliceId: ids.s2 }, caller);
     await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'escalation_exhausted');
 
@@ -1242,6 +1243,113 @@ describe('liveAdapters', () => {
     expect(held).toContain('Slice s2');
     expect(held).toContain('failed (held)');
     expect(e.mailed).toEqual([leadId, leadId]);
+  });
+});
+
+describe('Lead hears of holds and finished milestones or batches, not of each success', () => {
+  const ALL = { s1: 'docs', s2: 'docs', s3: 'docs' } as const;
+  const BLOCKED = { outcome: 'failed' as const, summary: 'blocked', hold: { code: 'needs_decision' as const, reason: 'Which way?' } };
+
+  async function leadEngine(slices: Parameters<typeof project>[0] = ALL, script: Parameters<typeof engine>[1] = {}, dependsOn: [Name, Name][] = []) {
+    const e = await engine(project(slices, dependsOn), script);
+    e.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 'opus', 'idle', 1, 1)").run();
+    const mail = (): string[] => (e.conn.prepare('SELECT body FROM agent_mail ORDER BY id').all() as { body: string }[]).map(({ body }) => body);
+    const build = async (names: readonly Name[], leadSessionId: string | undefined = 'lead'): Promise<void> => {
+      for (const name of names) {
+        await e.pipeline.handlers['pipeline.build']({ target: 'slice', sliceId: ids[name] as never, whenReady: true, ...(leadSessionId ? { leadSessionId: leadSessionId as never } : {}) });
+      }
+    };
+    const finished = async (...names: Name[]): Promise<void> => {
+      // The scripted merge never wakes the next in the merge queue, as the real one does: resuming does.
+      await until(() => names.every((name) => state(e, name) !== 'queued' && state(e, name) !== 'active') || (e.pipeline.resume(), false), true);
+    };
+    return { e, mail, build, finished };
+  }
+
+  test('a green slice with unfinished siblings is silent, and the owner is still notified', async () => {
+    const { e, mail, build, finished } = await leadEngine();
+    await e.connect();
+    await build(['s1']);
+    await finished('s1');
+
+    expect(mail()).toEqual([]);
+    expect(e.mailed).toEqual([]);
+    expect(e.notified.map(({ event }) => event)).toEqual(['sliceCompleted']);
+  });
+
+  test('a standalone task is silent', async () => {
+    const { e, mail, build, finished } = await leadEngine({ s1: 'docs' });
+    // Standalone tasks have no milestone, which this schema still requires: lift that for this database only.
+    e.conn.db.exec(`PRAGMA writable_schema = ON;
+      UPDATE sqlite_schema SET sql = replace(sql, 'milestone_id TEXT NOT NULL', 'milestone_id TEXT') WHERE type = 'table' AND name = 'slices';
+      PRAGMA writable_schema = RESET;`);
+    e.conn.prepare('UPDATE slices SET milestone_id = NULL').run();
+    await e.connect();
+    await build(['s1']);
+    await finished('s1');
+
+    expect(mail()).toEqual([]);
+    expect(e.notified.map(({ event }) => event)).toEqual(['sliceCompleted']);
+  });
+
+  test.each([
+    ['a whole milestone', ['s1', 's2', 's3'], /Milestone "Engine" is complete: 3 slice\(s\) done\.\nYour queued batch has finished: 3 done, 0 held, 0 put back\.$/],
+    ['part of a milestone', ['s1', 's2'], /^Slice "Slice s\d" completed in \w+\.\nYour queued batch has finished: 2 done, 0 held, 0 put back\.$/],
+  ] as const)('a batch of %s sends one closing note', async (_case, names, note) => {
+    const { e, mail, build, finished } = await leadEngine();
+    await build(names);
+    await e.connect();
+    await finished(...names);
+
+    expect(mail()).toEqual([expect.stringMatching(note) as string]);
+    expect(e.mailed).toEqual(['lead']);
+  });
+
+  test("the owner's own builds mail no Lead", async () => {
+    const { e, mail, build, finished } = await leadEngine();
+    await build(['s1', 's2', 's3'], '');
+    await e.connect();
+    await finished('s1', 's2', 's3');
+
+    expect(mail()).toEqual([]);
+  });
+
+  test('a hold wakes Lead at once, and the batch closes when the rest finishes', async () => {
+    const { e, mail, build, finished } = await leadEngine({ s1: 'docs', s2: 'docs' }, { build: [BLOCKED] });
+    await build(['s1', 's2']);
+    await e.connect();
+    await finished('s2');
+
+    expect(mail()).toEqual([
+      expect.stringMatching(/held after .*Which way\?$/) as string,
+      expect.stringMatching(/completed in .*\nYour queued batch has finished: 1 done, 1 held, 0 put back\.$/) as string,
+    ]);
+  });
+
+  test('work queued behind a held slice, however indirectly, is stopped: the hold note closes the batch', async () => {
+    const { e, mail, build } = await leadEngine(ALL, { build: [BLOCKED] }, [['s2', 's1'], ['s3', 's2']]);
+    await build(['s1', 's2', 's3']);
+    await e.connect();
+    await until(() => mail().length > 0);
+
+    expect(mail()).toEqual([expect.stringMatching(/Which way\?\nYour queued batch has finished: 0 done, 3 held, 0 put back\.$/) as string]);
+  });
+
+  test.each(['put back', 'unqueued'] as const)('the last moving slice being %s closes the batch, unless a quota hold is still to be retried', async (how) => {
+    const remove = (e: Engine, name: Name) => how === 'put back'
+      ? e.pipeline.handlers['pipeline.putBack']({ sliceId: ids[name] as never, reason: 'Not now' })
+      : e.pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: ids[name] as never, unqueue: true });
+    // Never connected, so nothing starts: the other slices' ends are written as the engine would have left them.
+    for (const [other, notes] of [["state = 'completed'", 1], ["hold_code = 'quota', hold_message = 'Out of quota', hold_since = 1", 0]] as const) {
+      const { e, mail, build } = await leadEngine();
+      await build(['s1', 's2', 's3']);
+      e.conn.prepare("UPDATE slices SET state = 'completed' WHERE id = ?").run(ids.s1);
+      e.conn.prepare(`UPDATE slices SET ${other} WHERE id = ?`).run(ids.s2);
+      await remove(e, 's3');
+
+      expect(mail()).toEqual(notes ? [expect.stringMatching(/was put back\.\nYour queued batch has finished: 2 done, 0 held, 1 put back\.$/) as string] : []);
+      expect(e.mailed).toHaveLength(notes);
+    }
   });
 });
 

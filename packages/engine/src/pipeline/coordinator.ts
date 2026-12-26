@@ -17,9 +17,9 @@ import { laneOf, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepN
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { LandingWatch, type LandingEnd } from './landing-watch';
-import { keepMail } from './mail';
+import { batchFor, mailIfBatchEnds, mailOutcome, type OutcomeRow } from './outcome-mail';
 import type { NotifyEvent } from '../views/chat-writes';
-import { releaseStateEvent, sliceCompletedEvent, sliceEventKey, sliceHeldEvent, type SliceOutcome } from './notify-events';
+import { releaseStateEvent, sliceCompletedEvent, sliceHeldEvent, type SliceOutcome } from './notify-events';
 import { addRevertSlice } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
 import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
@@ -54,7 +54,6 @@ export interface CoordinatorOptions {
 type StopActor = 'owner' | 'lead' | 'relay';
 type SideRuns = Pick<PlaybookRunner, 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
 const STOP_REASON: Record<StopActor, string> = { owner: 'Stopped by the owner', lead: 'Stopped by Lead', relay: 'Stopped by Relay' };
-type OutcomeRow = { title: string; code: string | null; message: string | null; holdSince: number | null; landedTo: string | null; runId: string | null; leadSessionId: string | null; runCreatedAt: number | null };
 
 type OnUsage = { id: string; detail: string | null; slug: string };
 type Availability = NonNullable<ReturnType<typeof availabilityOf>>;
@@ -127,7 +126,8 @@ const LAST_STEP_DISPATCH = `SELECT rowid, outcome, verdict FROM step_dispatches
 const LAST_PASSING_REPAIR = `SELECT max(rowid) AS rowid FROM step_dispatches WHERE run_id = ? AND step_name = ? AND outcome = 'succeeded'`;
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
 const SLICE_OUTCOME = `SELECT s.title, s.hold_code AS code, s.hold_message AS message, s.landed_to AS landedTo,
-    s.hold_since AS holdSince, r.id AS runId, coalesce(r.lead_session_id, s.queued_by_session_id) AS leadSessionId, r.created_at AS runCreatedAt
+    s.hold_since AS holdSince, s.milestone_id AS milestoneId, r.id AS runId, coalesce(r.lead_session_id, s.queued_by_session_id) AS leadSessionId,
+    s.queued_by_session_id AS queuedBy, r.created_at AS runCreatedAt
   FROM slices AS s LEFT JOIN pipeline_runtime AS p ON p.slice_id = s.id LEFT JOIN runs AS r ON r.id = p.run_id
   WHERE s.id = ?`;
 const FORGET_RUNTIME = 'DELETE FROM pipeline_runtime WHERE slice_id = ?';
@@ -167,22 +167,6 @@ const LAST_SETTLED_DISPATCH = `SELECT step_name AS step, failure_kind AS failure
 const DONE = { ok: true } as const;
 const runnersOf = (detail: string | null): string[] => (detail === null ? [] : (JSON.parse(detail) as { runners?: string[] }).runners ?? []);
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
-const formatElapsed = (ms: number): string => {
-  const sec = Math.max(0, Math.round(ms / 1000));
-  if (sec < 60) return `${sec}s`;
-  const rem = sec % 60;
-  return rem === 0 ? `${Math.floor(sec / 60)}m` : `${Math.floor(sec / 60)}m ${rem}s`;
-};
-
-function outcomeNote(row: OutcomeRow, outcome: 'completed' | 'held', at: number): string {
-  const elapsed = formatElapsed(row.runCreatedAt === null ? 0 : at - row.runCreatedAt);
-  if (outcome === 'completed') {
-    return `Slice "${row.title}" completed in ${elapsed}${row.landedTo ? ` (commit ${row.landedTo})` : ''}.`;
-  }
-  const label = row.code === 'escalation_exhausted' ? 'failed (held)' : 'held';
-  return `Slice "${row.title}" ${label} after ${elapsed}: ${row.message ?? row.code ?? 'held'}`;
-}
-
 /** The `architecture` workflow's enabled `design` step, as the host last pushed it: what the one replan runs on; null holds for the owner instead. */
 function replanStepOf(snapshots: Snapshots): WorkflowStep | null {
   const design = snapshots.workflows?.workflows.find((each) => each.slug === 'architecture')?.steps.find((step) => step.step_name === 'design');
@@ -260,8 +244,8 @@ export class PipelineCoordinator {
         const own = input.target === 'run' ? this.sideRuns.find((side) => side.owns(input.runId)) : undefined;
         if (input.target === 'run' && own) return (await own.stop(input.runId, input.actor ?? 'owner'), DONE);
         const sliceId = input.target === 'slice' ? input.sliceId : this.sliceOfRun(input.runId);
-        const unqueue = () => this.conn.transaction(() => writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at: this.now() }));
-        await (input.target === 'slice' && input.unqueue ? unqueue() : this.stop(sliceId, input.actor ?? 'owner'));
+        if (input.target === 'slice' && input.unqueue) this.unqueue(sliceId);
+        else await this.stop(sliceId, input.actor ?? 'owner');
         return DONE;
       },
       'pipeline.retry': async (input) => {
@@ -516,10 +500,19 @@ export class PipelineCoordinator {
 
   private enqueue(sliceIds: readonly string[], leadSessionId?: string): void {
     let place = (this.conn.prepare(NEXT_PLACE).get() as { n: number }).n;
+    // Read once, before any of them is queued: the slices queued together are one batch.
+    const data = leadSessionId === undefined ? undefined : { batch: batchFor(this.conn, leadSessionId) };
     for (const sliceId of sliceIds) {
-      writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at: this.now() });
+      writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at: this.now(), data });
       this.conn.prepare(QUEUE_PLACE).run(place++, leadSessionId ?? null, sliceId);
     }
+  }
+
+  private unqueue(sliceId: string): void {
+    const at = this.now();
+    const to = this.conn.transaction(() => mailIfBatchEnds(this.conn, sliceId, at, this.options.blobs,
+      () => writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at })));
+    if (to !== null) this.options.onMail?.(to);
   }
 
   /** Aborts the slice's dispatch, closes its run, and holds it as stopped once settled; only a slice being built stops. */
@@ -542,16 +535,19 @@ export class PipelineCoordinator {
 
   /** Aborts the slice's dispatch, ends its run and puts it back to planned, freeing its queue and merge places and its worktree. */
   private async putBack(sliceId: string, reason: string): Promise<void> {
-    const runId = await this.halt(sliceId, () => this.conn.transaction(() => {
+    const { runId, to } = await this.halt(sliceId, () => this.conn.transaction(() => {
       const at = this.now();
       const run = this.runtime.load(sliceId)?.runId ?? null;
-      writeMove(this.conn, { sliceId, event: 'put_back', to: 'planned', step: null, hold: null, runId: run, at, data: { reason } });
-      if (run === null) return null;
-      this.conn.prepare(STOP_RUN).run(at, run);
-      this.conn.prepare(FORGET_RUNTIME).run(sliceId);
-      this.conn.changed('runs', run);
-      return run;
+      const mailed = mailIfBatchEnds(this.conn, sliceId, at, this.options.blobs, () => {
+        writeMove(this.conn, { sliceId, event: 'put_back', to: 'planned', step: null, hold: null, runId: run, at, data: { reason } });
+        if (run === null) return;
+        this.conn.prepare(STOP_RUN).run(at, run);
+        this.conn.prepare(FORGET_RUNTIME).run(sliceId);
+        this.conn.changed('runs', run);
+      });
+      return { runId: run, to: mailed };
     }));
+    if (to !== null) this.options.onMail?.(to);
     if (runId !== null) await this.options.worktrees.removeForRun(runId);
     this.options.mergeQueue.resume();
     this.pump();
@@ -840,7 +836,7 @@ export class PipelineCoordinator {
   }
 
   /**
-   * Inside the transaction that holds or completes `sliceId`: mails the Lead session that queued it a concise report.
+   * Inside the transaction that holds or completes `sliceId`: mails Lead what of it is news (`outcome-mail.ts`).
    * What it answers, run once that committed, tells the owner (`onNotify`) and wakes that session (`onMail`).
    */
   private readonly report: Report = (sliceId, outcome) => {
@@ -848,14 +844,10 @@ export class PipelineCoordinator {
     if (!row) return () => {};
     const slice: SliceOutcome = { sliceId, title: row.title, code: row.code, message: row.message, holdSince: row.holdSince, runId: row.runId };
     const event = outcome === 'completed' ? sliceCompletedEvent(slice) : sliceHeldEvent(slice);
-    const to = row.leadSessionId;
-    const at = this.now();
-    const mailed = to === null ? null : keepMail(this.conn, {
-      runId: row.runId, from: null, to, kind: 'report', body: outcomeNote(row, outcome, at), at, eventKey: sliceEventKey(slice, outcome),
-    }, this.options.blobs);
+    const to = mailOutcome(this.conn, sliceId, row, outcome, this.now(), this.options.blobs);
     return () => {
       if (event) this.options.onNotify?.(event);
-      if (to !== null && mailed !== null) this.options.onMail?.(to);
+      if (to !== null) this.options.onMail?.(to);
     };
   };
 
