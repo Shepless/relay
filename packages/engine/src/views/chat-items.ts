@@ -365,19 +365,27 @@ function lazyToolCall(summary: string | null, hash: string, readBlob: ReadBlob):
 }
 
 /**
- * One stored item as the chat shows it; null for a kind not shown, or a handover item whose preview is damaged. Reads
+ * What a stored item shows, by its kind; null for a kind not shown, or a handover item whose preview is damaged. Reads
  * `blobs/` for any blob-held payload but a summarised long tool call's, a switch's and a handover's.
  */
-export function chatItem(row: ItemRow, readBlob: ReadBlob): ChatItem | null {
+function shownFields(row: ItemRow, readBlob: ReadBlob): Fields | null {
   const pick = Object.hasOwn(SHOWN_AS, row.kind) ? SHOWN_AS[row.kind] : undefined;
   if (pick === undefined) return null;
-  const lazy = row.hash !== null && row.kind === 'tool_call' && (row.blobSize ?? 0) > LAZY_BYTES;
+  if (row.hash === null) return pick(payloadOf(row.payload));
+  if (row.kind === 'tool_call' && (row.blobSize ?? 0) > LAZY_BYTES) return lazyToolCall(row.payload, row.hash, readBlob);
   // A switch and a handover keep their preview inline: the blob beside them is only the full text, read when opened.
-  const inline = row.hash === null || row.kind === 'model_switch' || row.kind === 'lead_handover';
-  const fields = lazy ? lazyToolCall(row.payload, row.hash as string, readBlob) : pick(payloadOf(inline ? row.payload : readBlob(row.hash as string)));
-  if (fields === null) return null;
-  if (fields.kind === 'lead_handover' && row.hash !== null) Object.assign(fields, { textBlobHash: row.hash });
-  return { id: row.id, ordinal: row.ordinal, turnId: row.turnId, at: row.at, streaming: row.streaming === 1, ...fields } as ChatItem;
+  if (row.kind === 'model_switch') return pick(payloadOf(row.payload));
+  if (row.kind === 'lead_handover') {
+    const preview = pick(payloadOf(row.payload));
+    return preview && { ...preview, textBlobHash: row.hash } as Fields;
+  }
+  return pick(payloadOf(readBlob(row.hash)));
+}
+
+/** One stored item as the chat shows it; null when it shows nothing (see `shownFields`). */
+export function chatItem(row: ItemRow, readBlob: ReadBlob): ChatItem | null {
+  const fields = shownFields(row, readBlob);
+  return fields && { id: row.id, ordinal: row.ordinal, turnId: row.turnId, at: row.at, streaming: row.streaming === 1, ...fields } as ChatItem;
 }
 
 /**
