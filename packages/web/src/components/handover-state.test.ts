@@ -189,11 +189,14 @@ test('an archived chat stays open read-only in its tab, with a way back to the c
 
 test('unsent files and unsaved or returned text follow the chat that took over', async () => {
   const screen = tab();
-  screen.list(preparing);
-  await screen.read(OLD, preparing);
+  // the send goes out before the handover starts: nothing is sent while one is being written
+  const before = chat(OLD, { isPrimaryLead: true });
+  screen.list(before);
+  await screen.read(OLD, before);
   const files = attachmentStore(screen.socket);
   const file = { key: files.allocateKey(), name: 'a.txt', kind: 'code' as const, preview: null, path: 'uploads/a.txt', error: null };
   const refuse = await screen.send('Ship it');
+  screen.list(preparing);
   act(() => files.add(attachmentKey('p-a', OLD), file));
   const drafts = draftChannel(screen.socket, 'p-a');
   act(() => drafts.change(OLD, 'half typed', () => undefined));

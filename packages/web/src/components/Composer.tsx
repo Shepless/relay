@@ -71,6 +71,10 @@ interface ComposerProps {
   readonly diffChips?: DiffChips;
   /** The open chat's recovery draft, and what in the box holds a handover back. */
   readonly transfer?: DraftTransfer;
+  /** A handover is being written: nothing is sent meanwhile, and the box says why. */
+  readonly locked?: boolean;
+  /** Whether the box holds anything to send. */
+  readonly onContent?: (hasContent: boolean) => void;
 }
 
 interface DraftTransfer {
@@ -104,7 +108,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, openedBySend, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS, transfer }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, attachmentScope, picker, queued, meter, chat, openedBySend, savedDraft, onDraft, history, editing = null, onCancelEdit, rewound = null, provider, canSteer = false, mentionSource, slash, cards, onEscape, onUnsent, diffChips = NO_CHIPS, transfer, locked, onContent }: ComposerProps) {
   const touch = useMediaQuery(BELOW_MD);
   const [text, setText] = useState('');
   // the text as now typed, for a command that resolves after the owner typed on
@@ -204,7 +208,8 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
   const visibleChips = hiddenChipIds.size === 0 ? diffChips.chips : diffChips.chips.filter((chip) => !hiddenChipIds.has(chip.id));
   const hasChips = visibleChips.length > 0;
   const hasMessage = isMessage(text, attachments.paths, visibleChips);
-  const canSend = hasMessage && !attachments.uploading && !sending;
+  const canSend = isSendable(hasMessage, attachments.uploading, sending, locked);
+  useEffect(() => onContent?.(hasMessage), [hasMessage, onContent]);
   const recovery = useTransfer(transfer, { sending, editing: editing !== null, uploading: attachments.uploading, files: attachments.files.length > 0, mentions: mentionsIn(text, mentions.picked).length > 0 }, typed, show);
   const clearDraft = () => {
     typed.current = '';
@@ -317,7 +322,7 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
             <Textarea
               ref={caret.box}
               aria-label="Message Lead"
-              placeholder={running ? 'Queue a message for Lead…' : 'Ask anything…'}
+              placeholder={placeholderOf(running, locked)}
               rows={1}
               value={text}
               {...(commands.aria ?? mentions.aria)}
@@ -343,9 +348,19 @@ export function Composer({ running, onSend, onStop, upload, attachmentScope, pic
           <SendControls touch={touch} running={running} hasMessage={hasMessage || sending} canSend={canSend} onSubmit={submit} onStop={onStop} />
         </div>
       </div>
-      <ComposerFooter error={commandError} text={text} commands={commandSource !== undefined} running={running} provider={provider} canSteer={canSteer} />
+      <ComposerFooter locked={locked} error={commandError} text={text} commands={commandSource !== undefined} running={running} provider={provider} canSteer={canSteer} />
     </div>
   );
+}
+
+/** A message goes once its files are up, with no other send under way and the chat not locked. */
+function isSendable(hasMessage: boolean, uploading: boolean, sending: boolean, locked: boolean | undefined): boolean {
+  return hasMessage && !uploading && !sending && !locked;
+}
+
+function placeholderOf(running: boolean, locked: boolean | undefined): string {
+  if (locked) return 'Your draft moves to the new chat…';
+  return running ? 'Queue a message for Lead…' : 'Ask anything…';
 }
 
 /**
@@ -497,6 +512,7 @@ function SendControls({ touch, running, hasMessage, canSend, onSubmit, onStop }:
 }
 
 interface ComposerFooterProps {
+  readonly locked: boolean | undefined;
   /** Why the command typed cannot run. */
   readonly error: string | null;
   readonly text: string;
@@ -508,7 +524,8 @@ interface ComposerFooterProps {
 }
 
 /** Under the box, one line: why the command typed cannot run, else its argument hint, else the keys. */
-function ComposerFooter({ error, text, commands, running, provider, canSteer }: ComposerFooterProps) {
+function ComposerFooter({ locked, error, text, commands, running, provider, canSteer }: ComposerFooterProps) {
+  if (locked) return <p className="caption px-1 text-muted-foreground">You can type now and send once the new chat opens.</p>;
   if (error !== null) {
     return (
       <p role="alert" className="caption px-1 text-destructive">

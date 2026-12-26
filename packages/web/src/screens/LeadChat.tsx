@@ -6,6 +6,7 @@ import type { AbTestActions } from '../components/AbTestCard';
 import { AbTestPickerCard, type AbTestStart } from '../components/AbTestPickerCard';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
+import { isHandingOver, useLeadHandover } from '../components/LeadHandover';
 import { ArchivedChatBar } from '../components/LeadHandoverCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import type { ReleaseActions } from '../components/ChatReleaseCard';
@@ -64,7 +65,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const { sessionFor, openedBySend } = useNewChat(socket, projectId, thread, picked);
-  const { draft, savedDraft, hydrated, history, context, statusContext, activeCompact, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError);
+  // the chat is locked while its handover is written, so a refused draft save then is expected: the text stays in the box
+  const locked = isHandingOver(thread.summary);
+  const { draft, savedDraft, hydrated, history, context, statusContext, activeCompact, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError, locked);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   const needJump = useNeedJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
@@ -155,6 +158,10 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     compact: startCompact,
     fail,
   });
+  const [typing, setTyping] = useState(false);
+  const fresh = useLeadHandover({
+    socket, projectId, thread, stream, compacting: activeCompact, hydrated, searching: search.shown, typing, flushDrafts: draft.flushDrafts, fail,
+  });
   const rail = {
     projectId,
     needs: needs.list,
@@ -184,7 +191,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
                 attachmentScope={attachmentScope}
                 picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
                 queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onRewind={queue.rewind} onSteerNow={queue.steerNow} />}
-                meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} />}
+                meter={<ContextMeter key={opened} context={context} activeCompact={activeCompact} running={running} onCompact={compact} threadUsage={threadUsage} onOpenUsage={openUsageBurn} handover={fresh.meter} />}
+                locked={locked}
+                onContent={setTyping}
                 chat={opened}
                 openedBySend={openedBySend}
                 savedDraft={savedDraft}
@@ -201,21 +210,24 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
                 onEscape={cards.close}
                 diffChips={{ chips: pendingDiff.chips, onRemove: pendingDiff.remove, onClear: pendingDiff.clear }}
                 cards={
-                  <ComposerCards
-                    cards={cards}
-                    projectId={projectId}
-                    context={statusContext}
-                    threadUsage={threadUsage}
-                    running={running}
-                    providers={providers}
-                    route={picked.route}
-                    opened={opened}
-                    compact={compact}
-                    compacting={activeCompact}
-                    workflows={workflows}
-                    abTestPicker={abTestPicker}
-                    onProvidersOpen={onOpenChange}
-                  />
+                  <>
+                    {fresh.card}
+                    <ComposerCards
+                      cards={cards}
+                      projectId={projectId}
+                      context={statusContext}
+                      threadUsage={threadUsage}
+                      running={running}
+                      providers={providers}
+                      route={picked.route}
+                      opened={opened}
+                      compact={compact}
+                      compacting={activeCompact}
+                      workflows={workflows}
+                      abTestPicker={abTestPicker}
+                      onProvidersOpen={onOpenChange}
+                    />
+                  </>
                 }
               />
             </ArchivedOr>
@@ -230,6 +242,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} draftScope={draftScope} readOnly={archived} handover={handover} onOpenChat={thread.select} />
         )}
       </WorkspaceSplit>
+      {fresh.dialog}
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
       <PlaybookSlideOver projectId={projectId} runId={shownRun.shown} actions={playbook.actions} onClose={shownRun.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={agent.watched} onClose={agent.close} />
@@ -299,6 +312,8 @@ function useLeadOnboarding(
   return useProjectOnboarding(projectId, empty, deliver, fail);
 }
 
+const ignore = (): void => undefined;
+
 /**
  * What the composer keeps of the open chat: its draft, saved as the owner types and given back once read; the messages they sent, for Up and
  * Down; its context use, from the latest turn that reported one (else as the chat was read); and Compact on it.
@@ -317,9 +332,10 @@ function useComposerChat(
   stream: ReturnType<typeof useChatItems>,
   fail: (failure: unknown) => void,
   clearError: () => void,
+  locked: boolean,
 ) {
   const { turns, compacted } = stream;
-  const draft = useDraftSaver(socket, projectId, opened, fail, item);
+  const draft = useDraftSaver(socket, projectId, opened, locked ? ignore : fail, item);
   const history = useSentHistory(socket, projectId, opened, fail);
   const read = item === null ? null : item.context;
   const context = useMemo(() => latestContext(turns, read, compacted), [turns, read, compacted]);

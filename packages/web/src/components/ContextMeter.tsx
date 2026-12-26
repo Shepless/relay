@@ -18,6 +18,16 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 type MeterContext = ContextUse | string | null;
 
+/** Starting a fresh chat from this one, offered beside Compact on the primary Lead chat. */
+export interface MeterHandover {
+  readonly onStart: () => void;
+  readonly disabled: boolean;
+  /** Why it cannot start now; null when it can. */
+  readonly why: string | null;
+  /** A handover being written holds Compact back too. */
+  readonly compactDisabled: boolean;
+}
+
 /** A completed compaction invalidates every earlier count, including the snapshot from chat.item. */
 export function latestContext(turns: ReadonlyMap<number, TurnMeta>, read: ContextUse | null, compact?: ModelSwitchItem): MeterContext {
   let latest: MeterContext = read;
@@ -75,6 +85,8 @@ interface ContextMeterProps {
   readonly threadUsage?: ThreadUsage | undefined;
   /** Opens the usage summary; the action shows only with `threadUsage`. */
   readonly onOpenUsage?: () => void;
+  /** With it the meter shows even before any token use is reported. */
+  readonly handover?: MeterHandover | undefined;
 }
 
 const modelLabel = (entry: ThreadUsage['byModel'][number]): string => entry.model ?? entry.runner;
@@ -106,6 +118,11 @@ function ThreadTotals({ usage, onOpenUsage }: { readonly usage: ThreadUsage; rea
   );
 }
 
+const UNKNOWN = { percent: 0, label: 'Context use unknown', summary: <span data-context-summary>Token use not reported yet</span> };
+
+/** What the meter shows; with a handover to offer, it shows even when no token use is known. */
+const displayOf = (context: MeterContext, handover: MeterHandover | undefined) => meterDisplay(context) ?? (handover === undefined ? null : UNKNOWN);
+
 function meterDisplay(context: MeterContext) {
   if (context === null) return null;
   if (typeof context === 'string') return { percent: 0, label: context, summary: <span data-context-summary>{context}</span> };
@@ -125,9 +142,40 @@ function meterDisplay(context: MeterContext) {
   return { percent, label: `Context ${percent}% used`, summary };
 }
 
-export function ContextMeter({ context, activeCompact = false, running, onCompact, threadUsage, onOpenUsage }: ContextMeterProps) {
+interface MeterActionsProps {
+  readonly compacting: boolean;
+  readonly running: boolean;
+  readonly handover: MeterHandover | undefined;
+  readonly onCompact: () => void;
+  readonly onStart: () => void;
+}
+
+/** Compact, and beside it the fresh start where one is offered, with what tells them apart or holds them back. */
+function MeterActions({ compacting, running, handover, onCompact, onStart }: MeterActionsProps) {
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" className="touch-target" disabled={running || compacting || handover?.compactDisabled === true} onClick={onCompact}>
+          <Icon name="minimize-2" size={14} /> {compacting ? 'Compacting…' : 'Compact'}
+        </Button>
+        {handover !== undefined && (
+          <Button size="sm" className="touch-target" icon="square-plus" disabled={handover.disabled} onClick={onStart}>
+            Start fresh with handover
+          </Button>
+        )}
+      </div>
+      {handover !== undefined && (
+        <p className="caption max-w-[19rem] text-muted-foreground">
+          {handover.why ?? 'Compact trims this chat in place. Start fresh archives it and opens a new chat with a full handover.'}
+        </p>
+      )}
+    </>
+  );
+}
+
+export function ContextMeter({ context, activeCompact = false, running, onCompact, threadUsage, onOpenUsage, handover }: ContextMeterProps) {
   const popover = useHoverPopover();
-  const display = meterDisplay(context);
+  const display = displayOf(context, handover);
   if (!display) return null;
   const { percent, label, summary } = display;
   const shown = level(percent);
@@ -140,6 +188,10 @@ export function ContextMeter({ context, activeCompact = false, running, onCompac
   const compact = () => {
     popover.root.onOpenChange(false);
     void onCompact();
+  };
+  const startFresh = () => {
+    popover.root.onOpenChange(false);
+    handover?.onStart();
   };
   return (
     <Popover {...popover.root}>
@@ -159,9 +211,7 @@ export function ContextMeter({ context, activeCompact = false, running, onCompac
       </PopoverTrigger>
       <PopoverContent side="top" className="small flex flex-col items-start gap-1.5 tabular-nums" {...popover.content}>
         {summary}
-        <Button size="sm" disabled={running || activeCompact} onClick={compact}>
-          <Icon name="minimize-2" size={14} /> {activeCompact ? 'Compacting…' : 'Compact'}
-        </Button>
+        <MeterActions compacting={activeCompact} running={running} handover={handover} onCompact={compact} onStart={startFresh} />
         {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThreadTotals usage={threadUsage} onOpenUsage={openUsage} />}
       </PopoverContent>
     </Popover>
