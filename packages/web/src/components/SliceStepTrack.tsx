@@ -117,9 +117,16 @@ function visible(step: Entry, current: string | null) {
   return current === null ? mark !== 'pending' && mark !== undefined : mark === 'done' || mark === 'pending';
 }
 
-function trackStep(entry: Entry, state: TrackState, retrying: boolean, durations: boolean) {
+const SLOT_WAIT = { test_slot: 'Waiting for test slot', agent_slot: 'Waiting for build slot' };
+
+/** What a running slice says instead of "Running" while its step is queued on the Resource Governor. */
+export function slotWaitLabel(waitingFor: keyof typeof SLOT_WAIT | null | undefined, status: SliceStatus): string | undefined {
+  return waitingFor && status.kind === 'building' ? SLOT_WAIT[waitingFor] : undefined;
+}
+
+function trackStep(entry: Entry, state: TrackState, activeWord: string | undefined, durations: boolean) {
   const label = stepLabel(entry.name);
-  const word = state === 'active' && retrying ? 'Retrying' : WORD[state];
+  const word = (state === 'active' ? activeWord : undefined) ?? WORD[state];
   const ms = state === 'pending' ? null : entry.ms;
   const time = state === 'done' || state === 'active' || state === 'looped' ? spent(ms) : '';
   return { label, state, tooltip: `${label} · ${word}${time}`, ...(durations ? { duration: ms == null ? '—' : elapsed(ms) } : {}) };
@@ -155,12 +162,14 @@ export function trackLayout(
   return { steps, loopBack: arrow };
 }
 
-export function SliceTrack({ entries, current, status, loopBack, projected, durations = false }: {
+export function SliceTrack({ entries, current, status, loopBack, projected, durations = false, waiting }: {
   entries: readonly Entry[]; current: string | null; status: SliceStatus; loopBack?: TrackLoopBack | undefined; projected?: boolean; durations?: boolean;
+  /** Said of the active step in place of "Running" (`slotWaitLabel`). */
+  waiting?: string | undefined;
 }) {
   const { steps, loopBack: arrow } = trackLayout(entries, current, status, loopBack, projected);
   const shown = steps.map(({ entry, state }) => (
-    { ...trackStep(entry, state, status.kind === 'retrying', durations), inlineStatus: durations || current === null }));
+    { ...trackStep(entry, state, status.kind === 'retrying' ? 'Retrying' : waiting, durations), inlineStatus: durations || current === null }));
   return <TooltipProvider><S1StepTrack steps={shown} loopBack={arrow} /></TooltipProvider>;
 }
 
@@ -198,7 +207,8 @@ export function RailSliceTrack({ slice, status, elapsedMs }: {
   slice: RailSlice; status: SliceStatus; elapsedMs: number | undefined;
 }) {
   if (!slice.currentStep) return null;
-  return <SliceTrack entries={railEntries(slice, status, elapsedMs)} current={slice.currentStep} status={status} loopBack={slice.loopBack} projected />;
+  return <SliceTrack entries={railEntries(slice, status, elapsedMs)} current={slice.currentStep} status={status} loopBack={slice.loopBack} projected
+    waiting={slotWaitLabel(slice.waitingFor, status)} />;
 }
 
 function detailEntryStatus(

@@ -8,7 +8,7 @@ import { StepRunner } from './relay/StepRunner';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
 import { WorkTypeLabel, workTypeFromSlug, SLICE_STATUS_TONE } from './relay/Status';
-import { RailSliceTrack, SliceStepTrack, SliceTrack, useNow } from './SliceStepTrack';
+import { RailSliceTrack, slotWaitLabel, SliceStepTrack, SliceTrack, useNow } from './SliceStepTrack';
 import { stepLabel, timingLine, type ScopeSlice } from './roadmap-card-model';
 import { useEffect, useState } from 'react';
 import { Sheet } from './relay/Templates';
@@ -74,10 +74,32 @@ function FinishedTrack({ slice, projectId }: { slice: ScopeSlice; projectId: str
   return <SliceStepTrack detail={detail.value} status={status} now={slice.timing.endedAt ?? Date.now()} durations={false} />;
 }
 
-/** Share the Agents subscription for inserted recovery steps and per-attempt timings absent from roadmapScope. */
-function ActiveTrack({ slice, projectId }: { slice: ScopeSlice; projectId: string }) {
+/** Share the Agents subscription for what roadmapScope lacks: recovery steps, per-attempt timings and slot waits. */
+function useRailSlice(projectId: string, sliceId: SliceId) {
   const rail = useView({ name: 'workRail', projectId });
-  const live = rail.status === 'ready' && rail.value.active.find(item => item.sliceId === slice.sliceId);
+  return rail.status === 'ready' ? rail.value.active.find(item => item.sliceId === sliceId) : undefined;
+}
+
+type Status = ReturnType<typeof sliceStatusOf>;
+
+function StatusLabel({ status, label = status.label }: { status: Status; label?: string | undefined }) {
+  return <CardStatus tone={SLICE_STATUS_TONE[status.kind]}>{label}</CardStatus>;
+}
+
+function RunningBadge({ status, sliceId, projectId }: { status: Status; sliceId: SliceId; projectId: string }) {
+  const live = useRailSlice(projectId, sliceId);
+  return <StatusLabel status={status} label={slotWaitLabel(live?.waitingFor, status)} />;
+}
+
+/** The slice's status, which for a running one says when its step is still queued for a slot. */
+function SliceBadge({ status, sliceId, projectId }: { status: Status; sliceId: SliceId; projectId: string | null }) {
+  return status.kind === 'building' && projectId
+    ? <RunningBadge status={status} sliceId={sliceId} projectId={projectId} />
+    : <StatusLabel status={status} />;
+}
+
+function ActiveTrack({ slice, projectId }: { slice: ScopeSlice; projectId: string }) {
+  const live = useRailSlice(projectId, slice.sliceId);
   const status = sliceStatusOf(slice);
   const now = useNow(Boolean(live && live.stepStartedAt != null && isInFlight(status)));
   if (!live || !live.stepNames || live.currentStep !== slice.currentStep) {
@@ -120,7 +142,7 @@ export function LiveSliceCard({ slice, code, projectId, open, children }: {
           <div data-slot="card-head" data-tone="secondary" className="flex min-w-0 flex-wrap items-center gap-2">
             <Icon name="square-kanban" size={16} className="shrink-0 text-muted-foreground" />
             <strong className="min-w-0 flex-1">{code && `${code} · `}{plainTitle(slice.title)}</strong>
-            <CardStatus tone={SLICE_STATUS_TONE[status.kind]}>{status.label}</CardStatus>
+            <SliceBadge status={status} sliceId={slice.sliceId} projectId={projectId} />
           </div>
           <SliceMetadata slice={slice} status={status}>{children}</SliceMetadata>
           {'reason' in status && <p className="line-clamp-3 wrap-anywhere tabular-nums">{plainTitle(status.reason)}</p>}

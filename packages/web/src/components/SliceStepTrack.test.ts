@@ -218,3 +218,12 @@ describe('SliceStepTrack', () => {
     expect(projected.layout.steps.at(-1)?.state).toBe('done');
   });
 });
+
+it('says which slot a running step is queued for instead of "Running"', () => {
+  const tooltips = (waitingFor: 'test_slot' | 'agent_slot', status = building) => {
+    const track = RailSliceTrack({ slice: { ...railOf('test', names, { build: 'succeeded' }), waitingFor }, status, elapsedMs: undefined }) as TrackElement;
+    return track.props.waiting;
+  };
+  expect([tooltips('test_slot'), tooltips('agent_slot'), tooltips('test_slot', stopped)])
+    .toEqual(['Waiting for test slot', 'Waiting for build slot', undefined]);
+});

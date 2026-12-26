@@ -688,3 +688,15 @@ test('open A/B tests ride the rail with their trial progress, every session thei
   conn.db.exec(`UPDATE runs SET state = 'completed', ended_at = 9 WHERE id = '${RUN(2)}'`);
   expect(source.update(second, changes).abTests).toEqual([]);
 });
+
+test('a live step queued for a slot says which, until the wait is cleared', () => {
+  const { engine, source } = runningEngine({ 1: 10 });
+  const { conn } = engine;
+  conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, config_json, created_at, updated_at)
+    VALUES ('d1', '${RUN(1)}', 'test', 'command', 'tester', 1, 'running', '{"waitingFor":"test_slot"}', 1, 1)`);
+  const waiting = source.load();
+  expect(waiting.active[0]?.waitingFor).toBe('test_slot');
+
+  conn.db.exec(`UPDATE step_dispatches SET config_json = '{}' WHERE id = 'd1'`);
+  expect(source.update(waiting, new Map([['step_dispatches', new Set(['d1'])]])).active[0]).not.toHaveProperty('waitingFor');
+});

@@ -193,6 +193,41 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
   expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:test:2', 'rel:test:2']);
 });
 
+test('a check queued for its test lease is marked as waiting on its dispatch until the lease is granted or cancelled', async () => {
+  const conn = reviewRun();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-wait-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  conn.prepare("INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'true')").run();
+  const waiting = () => (conn.prepare("SELECT json_extract(config_json, '$.waitingFor') AS slot FROM step_dispatches WHERE id = ?").get(DISPATCH) as { slot: string | null }).slot;
+  const seen: (string | null)[] = [];
+  const cancel = new AbortController();
+  const leases: LeaseClient = {
+    requestLease: async (_kind, _runId, signal) => {
+      seen.push(waiting());
+      if (signal?.aborted) throw new Error('cancelled');
+      return { granted: true, leaseId: 'l1' };
+    },
+    renewLease: async () => 'granted',
+    releaseLease: () => { seen.push(waiting()); },
+  };
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, leases,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), changedFiles: async () => [] } as unknown as Worktrees,
+  } as unknown as LiveDeps);
+  const step = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
+  const check = (signal: AbortSignal) => adapters.steps.command.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal, heartbeat: () => undefined, routed: () => undefined,
+  });
+
+  await check(cancel.signal);
+  cancel.abort();
+  await expect(check(cancel.signal)).rejects.toThrow('cancelled');
+
+  expect(seen).toEqual(['test_slot', null, 'test_slot']);
+  expect(waiting()).toBeNull();
+});
+
 test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs takes the docs-scoped check: it rules deterministic docs/file/diff proofs, by whom and when, live, without spawning an agent', async () => {
   const conn = reviewRun();
   conn.db.exec(`UPDATE runs SET workflow_slug = 'revert' WHERE id = 'r1';

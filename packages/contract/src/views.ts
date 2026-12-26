@@ -94,6 +94,8 @@ const workRailSlice = object({
   queuedSeq: nullable(count), updatedAt: timestamp,
   /** For exhausted escalations, retrying a capped step would grant a fresh budget. */
   budgetCapReached: optional(boolean()),
+  /** The Resource Governor slot the live step is still waiting for; absent once granted. */
+  waitingFor: optional(nullable(oneOf(['test_slot', 'agent_slot']))),
   /** Live step metadata of an active slice: the running dispatch's runner and model, when it started, and the step's place in its workflow. */
   sliceCode: optional(string()), stepNames: optional(array(name)),
   /** Latest completed attempt elapsed time by stepNames index, null without a timed dispatch. */

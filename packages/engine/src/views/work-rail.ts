@@ -82,6 +82,7 @@ export const recoveryScopeWarnedSql = (run: string) => `EXISTS (SELECT 1 FROM st
  * The other arms carry NULLs. A change to one of that run's dispatches re-reads these.
  */
 const LIVE_COLUMNS = `pr.run_id AS liveRunId, coalesce(lr.created_at, s.updated_at) AS runStartedAt, d.runner_kind AS activeRunner, d.model_id AS activeModel, d.effort AS activeEffort,
+    json_extract(d.config_json, '$.waitingFor') AS waitingFor,
     coalesce(d.created_at, CASE WHEN pr.next_retry_at IS NOT NULL THEN (
       SELECT created_at FROM step_dispatches WHERE run_id = pr.run_id AND step_name = s.current_step
       ORDER BY attempt DESC LIMIT 1
@@ -99,7 +100,7 @@ const LIVE_COLUMNS = `pr.run_id AS liveRunId, coalesce(lr.created_at, s.updated_
       SELECT step_name, outcome, max(0, ended_at - created_at) AS elapsedMs, verdict AS resolvedVerdict, attempt
       FROM step_dispatches WHERE id = (${carriedReplan('pr.run_id', 'pr.replan_dispatch_id')})
     )) AS attempts`;
-const NO_LIVE = 'NULL AS liveRunId, NULL AS runStartedAt, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS stepStartedAt, NULL AS pipeline, NULL AS origin, 0 AS scopeWarned, NULL AS attempts';
+const NO_LIVE = 'NULL AS liveRunId, NULL AS runStartedAt, NULL AS activeRunner, NULL AS activeModel, NULL AS activeEffort, NULL AS waitingFor, NULL AS stepStartedAt, NULL AS pipeline, NULL AS origin, 0 AS scopeWarned, NULL AS attempts';
 const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step_dispatches WHERE run_id = pr.run_id AND ended_at IS NULL
       ORDER BY updated_at DESC LIMIT 1)
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
@@ -225,6 +226,7 @@ interface RailRow extends HoldColumns {
   readonly activeRunner: string | null;
   readonly sliceCode: string | null;
   readonly activeEffort: string | null;
+  readonly waitingFor: RailSlice['waitingFor'] | null;
   readonly activeModel: string | null;
   readonly stepStartedAt: number | null;
   readonly pipeline: string | null;
@@ -238,12 +240,12 @@ interface RailRow extends HoldColumns {
  * columns, folded into one hold, and its live columns, kept only when known.
  */
 const railEntry = (row: RailRow): readonly [RailRow['arm'], RailSlice, string | null] => {
-  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, stepStartedAt, pipeline, origin, scopeWarned, attempts, ...shown } = row;
+  const { arm, unifiedCode, holdMessage, holdSince, budgetCapReached, liveRunId, runStartedAt, sliceCode, activeEffort, activeRunner, activeModel, waitingFor, stepStartedAt, pipeline, origin, scopeWarned, attempts, ...shown } = row;
   const hold = holdOf({ ...shown, unifiedCode, holdMessage, holdSince });
   return [arm, { ...shown, hold,
     ...(budgetCapReached === null ? {} : { budgetCapReached: Boolean(budgetCapReached) }),
     ...(runStartedAt === null ? {} : { runStartedAt }), ...(sliceCode ? { sliceCode } : {}), ...(activeEffort ? { activeEffort } : {}),
-    ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}),
+    ...(activeRunner ? { activeRunner } : {}), ...(activeModel ? { activeModel } : {}), ...(waitingFor ? { waitingFor } : {}),
     ...(stepStartedAt === null ? {} : { stepStartedAt }), ...trackOf(pipeline, attempts, shown.currentStep, origin, scopeWarned === 1, hold?.code === 'stopped') }, liveRunId];
 };
 

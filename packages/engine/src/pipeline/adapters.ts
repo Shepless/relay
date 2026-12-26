@@ -323,6 +323,36 @@ function checkScope(deps: CheckDeps, record: CheckRecord | undefined, scope: Che
   return scope ? { diff: () => Promise.resolve(scope.changedFiles), limits: scope.step } : {};
 }
 
+const SET_WAITING = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.waitingFor', ?) WHERE id = ?`;
+const CLEAR_WAITING = `UPDATE step_dispatches SET config_json = json_remove(config_json, '$.waitingFor')
+  WHERE id = ? AND json_extract(config_json, '$.waitingFor') IS NOT NULL`;
+
+/** `lease`, with dispatch `dispatchId` marked as waiting for `slot` until the lease is granted, refused or cancelled. */
+function markingWait(conn: SqlConnection, dispatchId: string, slot: 'test_slot' | 'agent_slot', lease: Leased): Leased {
+  const clear = (): void => conn.transaction(() => {
+    if (conn.prepare(CLEAR_WAITING).run(dispatchId).changes !== 0) conn.changed('step_dispatches', dispatchId);
+  });
+  return async (work, signal) => {
+    conn.transaction(() => {
+      conn.prepare(SET_WAITING).run(slot, dispatchId);
+      conn.changed('step_dispatches', dispatchId);
+    });
+    try {
+      return await lease((grant) => {
+        clear();
+        return work(grant);
+      }, signal);
+    } finally {
+      clear();
+    }
+  };
+}
+
+/** A slice step's `agent` lease, its wait shown on the step's dispatch. */
+function agentLease({ conn, leases }: LiveDeps, { runId, dispatchId }: Pick<StepContext, 'runId' | 'dispatchId'>): Leased {
+  return markingWait(conn, dispatchId, 'agent_slot', (work, signal) => withLease(leases, 'agent', runId, work, signal));
+}
+
 /**
  * Runs the project's checks in `cwd` (or fast-passes a docs-only slice `docsFastCheck` accepts) under one `test` lease; beats `heartbeat` at most
  * every `HEARTBEAT_EVERY_MS`. With a `record`, the runs are kept as the slice's evidence and held to its step's limits, and a change
@@ -340,7 +370,8 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   const changed = diff ? await diff() : undefined;
   const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, changed).selected : checks;
   let beat = deps.now();
-  const lease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
+  const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
+  const lease = record ? markingWait(deps.conn, record.dispatchId, 'test_slot', testLease) : testLease;
   const ran = await runChecks({
     checks: selected, rootDir: cwd, lease, signal, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record), idleTimeoutMs: limits?.idle_timeout_ms || undefined,
     ...(limits ? { timeoutMs: limits.timeout_ms } : {}),
@@ -435,7 +466,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
       const routed = routeModelStep(deps, context);
       if ('outcome' in routed) return routed;
       try {
-        return await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget), context.signal);
+        return await agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget), context.signal);
       } catch (error) {
         return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : abortKind(context, 'runner_error'));
       }
@@ -519,7 +550,7 @@ async function recover(
   if (!conflicted && !repairs) return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, null, 'replayed cleanly');
   const routed = routeModelStep(deps, context);
   if ('outcome' in routed) throw new Error(routed.summary ?? 'No model can run the recovery now');
-  const turn = await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget, { onto, conflicted }), context.signal);
+  const turn = await agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget, { onto, conflicted }), context.signal);
   // A repair turn that failed (its scope guard reverted it, or its runner failed) keeps the rebased build for the next attempt.
   if (!conflicted) return turn.outcome === 'failed' ? turn : { ...turn, summary: `Rebased onto ${onto} at ${prepared.main.slice(0, 12)} and repaired: ${turn.summary ?? ''}`.trim() };
   if (turn.outcome === 'failed') throw new RecoveryError(turn.summary ?? 'The Coder could not resolve the conflict', routed.route);

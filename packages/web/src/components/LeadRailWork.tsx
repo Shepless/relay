@@ -21,7 +21,7 @@ import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, StatusDot, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ModelBadge, StepRunner } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
-import { duration, RailSliceTrack, retryableStep, StepGlyph } from './SliceStepTrack';
+import { duration, RailSliceTrack, retryableStep, slotWaitLabel, StepGlyph } from './SliceStepTrack';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 export type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
@@ -159,15 +159,16 @@ interface MetadataProps {
   readonly activeModel: string | undefined;
   readonly activeRunner: string | undefined;
   readonly activeEffort?: string | undefined;
+  readonly waiting?: string | undefined;
 }
 
-function WorkMetadata({ workflow, attention, stepType, activeModel, activeRunner, activeEffort }: MetadataProps) {
+function WorkMetadata({ workflow, attention, stepType, activeModel, activeRunner, activeEffort, waiting }: MetadataProps) {
   return (
     <div className={`flex min-w-0 items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground ${attention ? '' : 'flex-wrap'}`}>
       <span className="inline-flex max-w-full overflow-hidden text-foreground/80 *:text-inherit">
         {workflow}
       </span>
-      {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} />}
+      {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : waiting ? <span>{waiting}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} />}
     </div>
   );
 }
@@ -187,7 +188,7 @@ export function SliceCard({ slice, status, cue, now, onOpenSlice, projectId }: S
     <WorkCard kind="slice" title={sliceTitle(slice)} cue={age} onClick={() => onOpenSlice(slice.sliceId)}
       attention={attention} retry={projectId ? <RetryButton projectId={projectId} sliceId={slice.sliceId} /> : undefined}
       indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}>
-      <WorkMetadata attention={attention} stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort}
+      <WorkMetadata attention={attention} stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={slotWaitLabel(slice.waitingFor, status)}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </WorkCard>
