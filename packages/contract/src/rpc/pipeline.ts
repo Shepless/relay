@@ -121,7 +121,7 @@ export const PIPELINE_PROCEDURES = {
       object({ target: literal('slice'), sliceId, whenReady: optional(boolean()), leadSessionId: optional(sessionId) }),
       object({ target: literal('ready'), milestoneId: optional(milestoneId), leadSessionId: optional(sessionId) }),
       // A standalone quick task, created and queued at once; a repeated `requestKey` answers the task it already made.
-      object({ target: literal('quick'), intent: name, fileHints: optional(array(name)), requestKey: optional(name), leadSessionId: optional(sessionId) }),
+      object({ target: literal('quick'), intent: name, title: optional(name), fileHints: optional(array(name)), requestKey: optional(name), leadSessionId: optional(sessionId) }),
     ),
     // `notice` says what the owner should know of what was queued, as that no project check will verify it.
     object({ queued: array(sliceId), notice: optional(string()) }),

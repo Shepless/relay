@@ -401,7 +401,7 @@ const PLAN: readonly Plan[] = [
     calls: () => [
       ...acts('build', { sliceId: S1 }, { sliceId: S1, whenReady: true }, { milestoneId: M1 }, { whenReady: true }),
       ...acts('retry', { sliceId: S1 }, { milestoneId: M1 }), { action: 'put_back', sliceId: S1, reason: 'Wrong plan' },
-      { action: 'quick', intent: 'Fix a typo', fileHints: ['src/a.ts'], requestKey: 'typo-1' },
+      { action: 'quick', intent: 'Fix a typo', title: 'Fix the header typo', fileHints: ['src/a.ts'], requestKey: 'typo-1' },
     ],
   },
   // the pipeline procedures answer without changing anything here: S1 is queued as a build leaves it, so stopping it

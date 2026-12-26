@@ -354,6 +354,7 @@ const ACTION_SETS = {
       whenReady: bool('With sliceId: queue it to start once what it depends on is merged. With neither id: build every ready slice of the project.'),
       reason: text('Why it goes back ("put_back").'),
       intent: text('What to change, in a sentence or two of plain words, at most 1,500 bytes ("quick").'),
+      title: text('A short plain-English title for the Work list, with no file paths or code identifiers ("quick").'),
       fileHints: texts('Up to 12 files the change is likely in, as paths from the project\'s top folder ("quick").'),
       requestKey: text('Your own key for this request: sending it again answers the same task instead of making a second ("quick").'),
       decision: choice(['switch', 'allow', 'approve', 'request_changes'],
@@ -362,7 +363,7 @@ const ACTION_SETS = {
     },
     actions: {
       build: { does: 'Start building a slice (sliceId), or a milestone (milestoneId: queues all its unheld planned slices, each starting once its deps are merged); with neither, whenReady: true queues only the project\'s ready slices.', takes: ['sliceId', 'milestoneId', 'whenReady'] },
-      quick: { does: 'Fix one small thing: creates a standalone quick task (no milestone, plan or checks) and starts building it at once.', needs: ['intent'], takes: ['fileHints', 'requestKey'] },
+      quick: { does: 'Fix one small thing: creates a standalone quick task (no milestone, plan or checks) and starts building it at once.', needs: ['intent'], takes: ['title', 'fileHints', 'requestKey'] },
       retry: { does: 'Try a failed slice or milestone again: exactly one of sliceId or milestoneId.', takes: ['sliceId', 'milestoneId'] },
       put_back: { does: 'Put a slice being built back to Planned.', needs: ['sliceId', 'reason'] },
       stop: { does: 'Stop a slice being built, or take a queued one out of the queue.', needs: ['sliceId'] },

@@ -280,8 +280,10 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       /** A standalone quick task, started at once. */
       quick: (args, caller) => {
         const requestKey = optionalText(args, 'requestKey');
+        const title = optionalText(args, 'title');
         return pipeline['pipeline.build']({
           target: 'quick', intent: text(args, 'intent'),
+          ...(title === undefined ? {} : { title }),
           ...(args.fileHints === undefined ? {} : { fileHints: args.fileHints as string[] }),
           ...(requestKey === undefined ? {} : { requestKey }),
           ...(isId('session', caller.sessionId) ? { leadSessionId: caller.sessionId } : {}),

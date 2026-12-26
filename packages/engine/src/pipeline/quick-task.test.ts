@@ -37,6 +37,17 @@ test('a quick task is created queued with no checks, and a retried request key a
   expect(task).toContain('Files named with this task (start there):\n- src/header.ts');
 });
 
+test.each([
+  ['## Fix **the** `header`', undefined, 'Fix the header'],
+  ['- Fix it\n\nmore', '   ', 'Fix it'],
+  ['Fix it', ' **Correct** the header spelling ', 'Correct the header spelling'],
+  ['Fix it', 'word '.repeat(20), `${'word '.repeat(14).trim()}…`],
+])('titles %j with title %j as %j', async (intent, title, expected) => {
+  const { start, all } = engine();
+  await start({ intent, ...(title === undefined ? {} : { title }) });
+  expect(all('SELECT title FROM slices')).toEqual([{ title: expected }]);
+});
+
 test('a task that cannot be queued is not left behind', async () => {
   const { start, all, conn } = engine();
   // The queued event is written after the task is inserted: its failure takes the task with it.

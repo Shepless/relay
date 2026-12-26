@@ -1,6 +1,6 @@
 // What a standalone quick task is made from: its one-line intent, the files named with it, and the retry key that stops
 // a repeated request from creating it twice. Pure checks; `PipelineCoordinator` does the writing.
-import { isId, type SliceId } from '@relay-v3/contract';
+import { cleanPlainText, isId, type SliceId } from '@relay-v3/contract';
 import { createHash, randomUUID } from 'node:crypto';
 
 const INTENT_BYTES = 1_500;
@@ -34,14 +34,18 @@ export function quickFileHints(hints: readonly string[] = []): string[] {
   return kept;
 }
 
-/** The intent's first line without Markdown marks, cut at a word to fit a card. */
-export function quickTitle(intent: string): string {
-  const line = (intent.split('\n').find((each) => each.trim() !== '') ?? '')
-    .replace(/^[\s#>*-]+/, '').replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
-  if (line === '') return 'Quick task';
+/** One Markdown line as plain text, cut at a word to fit a card; empty when nothing but marks is left. */
+function cardTitle(markdown: string): string {
+  // `cleanPlainText` leaves list bullets, which a title does not want.
+  const line = cleanPlainText(markdown).replace(/^[-*+] /, '');
   if (line.length <= TITLE_CHARS) return line;
   const cut = line.slice(0, TITLE_CHARS);
   return `${cut.slice(0, cut.lastIndexOf(' ') > 0 ? cut.lastIndexOf(' ') : TITLE_CHARS)}…`;
+}
+
+/** The given `title`, else the intent's first line. */
+export function quickTitle(intent: string, title = ''): string {
+  return cardTitle(title) || cardTitle(intent.split('\n').find((each) => each.trim() !== '') ?? '') || 'Quick task';
 }
 
 /** The new task's id: the same for every retry of one `requestKey`, so the slice itself records that the request was served. */
