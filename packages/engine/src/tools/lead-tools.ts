@@ -39,7 +39,7 @@ const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeli
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.item', 'chat.transcript', 'chat.itemBlob', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
   'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff',
-  'architecture.get', 'architecture.act'] as const;
+  'architecture.get', 'architecture.act', 'roadmap.promote'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.cleanup' | 'files.settings';
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
@@ -66,9 +66,6 @@ type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly lin
 
 /** At most this many questions in one card, as the owner's card steps through them. */
 const MOST_QUESTIONS = 4;
-const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
-/** The next `M<n>` code: one past the highest `M`-number in use, read through the code's unique index. */
-const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
 const CURRENT = { slice: 'SELECT state, milestone_id AS milestoneId, revision FROM slices WHERE id = ?', milestone: 'SELECT revision, code FROM milestones WHERE id = ?' } as const;
 /** The slice the dispatch's run builds (none for a run Lead coordinates itself), through the dispatch's primary key. */
 const DISPATCH_SLICE = 'SELECT r.slice_id AS sliceId FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND r.slice_id IS NOT NULL';
@@ -133,7 +130,7 @@ function questionsOf(args: Args): Update[] {
   return questions;
 }
 
-function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesProcedure>): ToolParts {
+function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesProcedure | 'roadmap.promote'>): ToolParts {
   const { conn } = places;
   const now = places.now ?? Date.now;
   const attachments = new RoadmapStore(conn, now);
@@ -182,7 +179,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
     attachToSlice(caller, captures.map(({ path }) => path));
     return { ok: true, captures, issues: result.issues };
   };
-  const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows);
+  const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows, procedures['roadmap.promote']);
   return {
     ...roadmap,
     ...filesTools(procedures),
@@ -503,10 +500,9 @@ function statusQuickTasks(conn: SqlConnection, state: string | undefined) {
     .map(({ sliceId, title, state: at, currentStep, hold }) => ({ sliceId, title, state: at, currentStep, hold }));
 }
 
-function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows']): ToolParts {
+function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows'], promote: RpcHandlerMap['roadmap.promote']): ToolParts {
   const roadmap = new RoadmapStore(conn, now);
   const project = projectHandlers(conn, now, blobs, recordsDir);
-  const count = (sql: string, ...params: string[]): number => (conn.prepare(sql).get(...params) as { n: number }).n;
   const current = <K extends keyof Current>(kind: K, of: string): Current[K] => {
     const row = conn.prepare(CURRENT[kind]).get(of) as Current[K] | undefined;
     if (!row) throw new Error(`No ${kind} ${of}`);
@@ -582,11 +578,12 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         const existing = optionalId(args, 'milestoneId', 'milestone');
         const milestoneId = existing ?? randomUUID();
         const was = existing === undefined ? undefined : current('milestone', existing);
-        const code = was ? was.code : `M${count(NEXT_CODE)}`;
+        const next = roadmap.nextMilestone();
+        const code = was ? was.code : next.code;
         const { revision } = args;
         if (was && typeof revision !== 'number') throw new Error('changing a milestone needs its revision: read it with `roadmap` "milestone" first, then pass the revision shown');
         if (was) roadmap.updateMilestone(milestoneId, revision as number, { title, ...(goal === undefined ? {} : { goal }) });
-        else roadmap.addMilestone({ id: milestoneId, ...(code === null ? {} : { code }), title, position: count(NEXT_MILESTONE), ...(goal === undefined ? {} : { goal }) });
+        else roadmap.addMilestone({ id: milestoneId, ...(code === null ? {} : { code }), title, position: next.position, ...(goal === undefined ? {} : { goal }) });
         changed(caller, { sessionUpdate: 'roadmap_change', entity: 'milestone', milestoneId, op: was ? 'edited' : 'created', code, title });
         return was ? { milestoneId } : { milestoneId, code };
       },
@@ -604,6 +601,21 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
     },
     slice: {
       ...attachments('slice'),
+      /** A quick task that outgrew itself becomes a milestone of its own, through the owner's procedure. */
+      promote: async (args, caller) => {
+        const promoted = await promote(input('roadmap.promote', {
+          sliceId: args.sliceId, revision: args.revision,
+          ...(args.milestoneTitle === undefined ? {} : { milestoneTitle: args.milestoneTitle }),
+          ...(args.stopIfActive === undefined ? {} : { stopIfActive: args.stopIfActive }),
+        }));
+        const made = roadmapMilestone(conn, promoted.milestoneId);
+        if (made) {
+          changed(caller, { sessionUpdate: 'roadmap_change', entity: 'milestone', milestoneId: made.milestoneId, op: 'created', code: made.code, title: made.title });
+          const slice = made.slices[0];
+          if (slice) changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId: promoted.sliceId, milestoneId: made.milestoneId, title: slice.title, op: 'edited' });
+        }
+        return promoted;
+      },
       /** Saves a planned slice whose plan is valid, with its checks, tasks and deps, or nothing at all. */
       save: (args, caller) => {
         const [title, plan] = [text(args, 'title'), text(args, 'plan')];

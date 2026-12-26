@@ -1,6 +1,7 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
-import type { ReviewVerdict, RpcHandlerMap, RpcInput, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, readProjectChecks, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { isId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { EfficiencyStore, readProjectChecks, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
 import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
@@ -70,7 +71,7 @@ function restartMove(from: string | null, plan: RestartPlan | null): { event: st
     : { event: 'owner_feedback', step, data: { restartAt: step, from, reason, note } };
 }
 type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve'
-  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.setVersion' | 'release.landMilestone'>;
+  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'roadmap.promote' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.setVersion' | 'release.landMilestone'>;
 
 /** The `release.decide` decisions that carry the owner's choice of companion images. */
 const OVERRIDES_IMAGES: ReadonlySet<string> = new Set(['go', 'set_images']);
@@ -94,7 +95,11 @@ const UNMET_DEPENDENCIES = `SELECT d.depends_on_id AS id FROM slice_dependencies
   WHERE d.slice_id = ? AND o.state NOT IN ('completed', 'released')`;
 const DEPENDENCIES_MET = `NOT EXISTS (SELECT 1 FROM slice_dependencies AS d JOIN slices AS o ON o.id = d.depends_on_id
   WHERE d.slice_id = s.id AND o.state NOT IN ('completed', 'released'))`;
-const PLANNED = "SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL";
+/** A promoted quick task still has only its plain intent: it waits for a plan (which gives it checks) before "Build ready" takes it. */
+const AWAITS_PLAN = `EXISTS (SELECT 1 FROM pipeline_events WHERE slice_id = s.id AND kind = 'promoted')
+  AND NOT EXISTS (SELECT 1 FROM acceptance_checks WHERE slice_id = s.id)`;
+const PLANNED = `SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL AND NOT (${AWAITS_PLAN})`;
+const PROMOTING = 'SELECT title, state, hold_code AS hold, revision, milestone_id AS milestoneId FROM slices WHERE id = ?';
 /** Building everything ready is milestone work only: a standalone quick task starts when launched itself, and archived milestones are history. */
 const IN_LIVE_MILESTONE = 's.milestone_id IS NOT NULL AND (SELECT archived_at FROM milestones WHERE id = s.milestone_id) IS NULL';
 const READY_ALL = `${PLANNED} AND ${IN_LIVE_MILESTONE} AND ${DEPENDENCIES_MET} ORDER BY s.milestone_id, s.position`;
@@ -259,6 +264,7 @@ export class PipelineCoordinator {
         return DONE;
       },
       'pipeline.putBack': async ({ sliceId, reason }) => (await this.putBack(sliceId, reason), DONE),
+      'roadmap.promote': (input) => this.promoteQuickTask(input),
       'pipeline.revert': ({ sliceId }) => Promise.resolve({ sliceId: addRevertSlice(conn, this.now, sliceId) }),
       'pipeline.resolve': async (input) => {
         if (input.of === 'playbookGate') {
@@ -525,6 +531,30 @@ export class PipelineCoordinator {
     if (quick?.kind !== 'delivery' || !quick.steps.some((step) => step.step_type === 'merge' && step.enabled)) {
       throw new Error('Quick tasks need the "Quick task" workflow to be a delivery workflow with its merge step on: fix or reset it in Workflows');
     }
+  }
+
+  /**
+   * Moves a standalone quick task into a new milestone. Everything that would refuse it is checked before a run is stopped,
+   * so a refused request loses no work; the store checks the revision again as it writes.
+   */
+  private async promoteQuickTask({ sliceId, revision, milestoneTitle, stopIfActive }: RpcInput<'roadmap.promote'>): Promise<RpcOutput<'roadmap.promote'>> {
+    const task = this.conn.prepare(PROMOTING).get(sliceId) as
+      | { title: string; state: string; hold: string | null; revision: number; milestoneId: string | null }
+      | undefined;
+    if (!task) throw new Error(`No slice ${sliceId}`);
+    if (task.milestoneId !== null) throw new Error(`Slice "${task.title}" is already in a milestone`);
+    if (task.state === 'completed' || task.state === 'released') throw new Error(`Quick task "${task.title}" is ${task.state}: add new work to a milestone instead`);
+    if (task.revision !== revision) throw new RevisionConflict('slices', sliceId, revision, task.revision);
+    if (task.state !== 'planned' || task.hold !== null) {
+      if (!stopIfActive) throw new Error(`Quick task "${task.title}" is ${task.hold === null ? task.state : 'held'}: confirm stopping it (stopIfActive), which discards its unfinished work, to promote it`);
+      await this.putBack(sliceId, 'Promoted to a milestone');
+    }
+    const roadmap = new RoadmapStore(this.conn, this.now);
+    const milestoneId = randomUUID();
+    if (!isId('milestone', milestoneId)) throw new Error(`randomUUID gave a non-canonical id ${milestoneId}`);
+    const next = roadmap.promoteQuickTask(sliceId, revision, { id: milestoneId, title: milestoneTitle ?? task.title, ...roadmap.nextMilestone() },
+      () => void writeMove(this.conn, { sliceId, event: 'promoted', at: this.now() }));
+    return { milestoneId, sliceId, revision: next };
   }
 
   private enqueue(sliceIds: readonly string[], leadSessionId?: string, notice?: string): void {

@@ -131,6 +131,9 @@ const BUMP_OUTSIDE_DEPENDENTS = bumpDependents(`SELECT d.slice_id FROM slices AS
 /** Advances the revision of milestones `?2` and `?3` (the same id twice for one). */
 const BUMP_MEMBERSHIP = 'UPDATE milestones SET revision = revision + 1, updated_at = ?1 WHERE id IN (?2, ?3)';
 
+const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
+/** Read through the code's unique index. */
+const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
 const SET_LANDED = 'UPDATE slices SET landed_from = ?, landed_to = ?, landed_paths_json = ?, updated_at = ? WHERE id = ?';
 const SLICE_PLACE = 'SELECT milestone_id AS milestoneId, position FROM slices WHERE id = ?';
 const LAST_POSITION = 'SELECT coalesce(max(position), 0) AS n FROM slices WHERE milestone_id = ?';
@@ -184,6 +187,12 @@ export class RoadmapStore {
     private readonly conn: SqlConnection,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /** Where a new milestone goes: after the last one, with the next `M<n>` code (one past the highest in use). */
+  nextMilestone(): { code: string; position: number } {
+    const { n } = this.conn.prepare(NEXT_CODE).get() as { n: number };
+    return { code: `M${n}`, position: (this.conn.prepare(NEXT_MILESTONE).get() as { n: number }).n };
+  }
 
   addMilestone(milestone: NewMilestone): void {
     this.conn.transaction(() => {
@@ -285,9 +294,9 @@ export class RoadmapStore {
   /**
    * Creates `milestone` and moves standalone task `id` into it as its first slice, both or neither; returns the slice's
    * new revision. The slice keeps its id, so its attachments and run history go with it, and drops its quick workflow.
-   * Only a planned task that no release pins and no run is working on may be promoted.
+   * Only a planned task that no release pins and no run is working on may be promoted. `then` runs in the same transaction.
    */
-  promoteQuickTask(id: string, revision: number, milestone: NewMilestone): number {
+  promoteQuickTask(id: string, revision: number, milestone: NewMilestone, then?: () => void): number {
     return this.conn.transaction(() => {
       const task = this.conn.prepare(PROMOTABLE).get(id) as
         | { title: string; state: string; revision: number; milestoneId: string | null; releaseId: string | null; running: number }
@@ -304,6 +313,7 @@ export class RoadmapStore {
       bumpMilestones(this.conn, this.now(), milestone.id);
       this.conn.changed('slices', id);
       this.conn.changed('milestones', milestone.id);
+      then?.();
       return next;
     });
   }

@@ -224,7 +224,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
-  'pipeline.dispatchHandoff': { dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'Do it', fromStep: null }, 'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 
+  'pipeline.dispatchHandoff': { dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'Do it', fromStep: null }, 'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'roadmap.promote': { milestoneId: M1, sliceId: S1, revision: 2 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 
   'chat.item': { chat: { sessionId: LEAD, handover: { phase: 'idle', incoming: { from: CHAT, itemId: 7, capturedAt: 1, sourceMode: 'fork' } } }, draftRevision: 0 },
   'chat.transcript': { items: [{ id: 7, kind: 'lead_handover', text: 'The brief' }] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
   'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
@@ -367,6 +367,10 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'milestone', calls: one({ action: 'unarchive', milestoneId: M1 }),
     proves: async (_, p) => expect((await p.call('roadmap', { action: 'status' }) as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']),
+  },
+  {
+    // the pipeline procedures answer without changing anything here: only what Lead sends is at stake
+    tool: 'slice', calls: one({ action: 'promote', sliceId: S1, revision: 1, milestoneTitle: 'Bigger', stopIfActive: true }),
   },
   {
     tool: 'slice',

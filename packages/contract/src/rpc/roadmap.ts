@@ -80,6 +80,15 @@ export const ROADMAP_PROCEDURES = {
   'roadmap.item': procedure(sliceOrMilestone, object({ title: string(), plan: string() })),
   'roadmap.remove': procedure(sliceOrMilestone, done),
   /**
+   * Promotes a standalone quick task into a new milestone (`milestoneTitle`, else the task's title) as its first slice, keeping
+   * its id, history and attachments; it stays out of "Build ready" until planned. A queued, active or held task is refused
+   * unless `stopIfActive`, which stops it and removes its worktree first. `revision` is the slice's.
+   */
+  'roadmap.promote': procedure(
+    object({ sliceId, revision: count, milestoneTitle: optional(name), stopIfActive: optional(boolean()) }),
+    object({ milestoneId, sliceId, revision: count }),
+  ),
+  /**
    * Attaches kept record `path` (one that exists in the project's `records/`) to a slice or milestone with `note`, or
    * replaces the note of the one already attached there. A milestone's attachments reach each of its slices.
    */

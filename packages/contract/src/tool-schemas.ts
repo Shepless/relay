@@ -325,7 +325,7 @@ const ACTION_SETS = {
   },
   slice: {
     fields: {
-      sliceId: text('The slice: the one changed ("save"; none adds one), removed, moved, or attached to.'), title: text(`The slice\'s title, ${OWNER_WORDS}.`), plan: text(`The plan, in Markdown. ${PLAN_VOICE}`),
+      sliceId: text('The slice: the one changed ("save"; none adds one), removed, moved, promoted, or attached to.'), title: text(`The slice\'s title, ${OWNER_WORDS}.`), plan: text(`The plan, in Markdown. ${PLAN_VOICE}`),
       kind: choice(SLICE_KINDS, 'What kind of change the slice is.'),
       milestoneId: text('The milestone a new slice belongs to ("save") or new slices belong to ("save_batch"), or the one it moves to ("move").'),
       workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
@@ -333,7 +333,9 @@ const ACTION_SETS = {
       afterSliceId: text('The slice it goes after ("move"); none puts it first.'),
       slices: { ...list(BATCH_SLICE, `The planned slices, 1 to ${SLICE_BATCH_MAX}, each with its own title and plan ("save_batch").`, SLICE_BATCH_MAX), minItems: 1 },
       path: recordPath, note: str(`The note: ${ATTACH_NOTE}.`),
-      revision: int('The revision `roadmap` "slice" showed when its plan was read (required by "save" with sliceId): the save is refused if the slice changed since.', 1),
+      revision: int('The revision `roadmap` "slice" showed when its plan was read (required by "save" with sliceId, and by "promote"): refused if the slice changed since.', 1),
+      milestoneTitle: text(`The new milestone's title ("promote"; default the task's title), ${OWNER_WORDS}.`),
+      stopIfActive: bool('Stop a queued, building or held quick task and remove its unfinished worktree before promoting it ("promote").'),
     },
     actions: {
       save: { does: 'Add a slice, or change a planned one; to change one, its revision is required, so a newer edit is not overwritten.', needs: ['title', 'plan'], takes: ['sliceId', 'revision', 'kind', 'milestoneId', 'workflowSlug', 'deps'] },
@@ -341,6 +343,7 @@ const ACTION_SETS = {
       save_batch: { does: 'Add 1 to 25 planned slices to a milestone in one atomic write: all are saved or none. A slice\'s deps may name another slice of the batch by its key, or an existing slice id. '
         + 'Plan a contract-first diamond (A → {B, C} → D) so slices build in parallel: name the files each edits, and never chain them by list order. Answers each slice\'s wave and the batch\'s parallelism.', needs: ['milestoneId', 'slices'] },
       move: { does: 'Move a planned slice to another milestone.', needs: ['sliceId', 'milestoneId'], takes: ['afterSliceId'] },
+      promote: { does: 'Turn a quick task that outgrew itself into a new milestone, keeping its history and attachments. It is not built by "Build ready" until you plan it with "save". A queued, building or held one needs stopIfActive, which discards its unfinished work.', needs: ['sliceId', 'revision'], takes: ['milestoneTitle', 'stopIfActive'] },
       attach: { does: `Attach to a slice ${ATTACHED}; its own note wins over its milestone's.`, needs: ['sliceId', 'path'], takes: ['note'] },
       detach: { ...DETACH, needs: ['sliceId', 'path'] },
     },
