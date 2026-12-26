@@ -7,6 +7,7 @@ import { Button } from './components/relay/Button';
 import { Skeleton } from './components/relay/Extras';
 import { EmptyState } from './components/relay/Panel';
 import { ToastRegion } from './components/relay/ToastRegion';
+import { needsOf } from './components/inbox-model';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, seedProjectHierarchy, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
@@ -20,6 +21,7 @@ import type { RelaySocket, ViewValue } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 
 // Each screen is its own chunk: the shell paints without any screen's code, and the rest are fetched once the browser is idle.
+const Inbox = lazyScreen(() => import('./screens/Inbox').then((module) => module.Inbox));
 const Home = lazyScreen(() => import('./screens/Home').then((module) => module.Home));
 const LeadChat = lazyScreen(() => import('./screens/LeadChat').then((module) => module.LeadChat));
 const Work = lazyScreen(() => import('./screens/Work').then((module) => module.Work));
@@ -36,7 +38,7 @@ const Triggers = lazyScreen(() => import('./screens/Triggers').then((module) => 
 const Efficiency = lazyScreen(() => import('./screens/Efficiency').then((module) => module.Efficiency));
 const PreviewLauncher = lazyScreen(() => import('./screens/PreviewLauncher').then((module) => module.PreviewLauncher));
 /** Preload order: the pages an owner opens most come first. */
-const SCREENS = [Home, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workflows, PreviewLauncher];
+const SCREENS = [Home, Inbox, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workflows, PreviewLauncher];
 
 // Module-scoped so its identity is stable: the sign-out effect depends on it and must not re-run on every render.
 const reloadPage = () => window.location.reload();
@@ -302,12 +304,19 @@ interface UnreadWatchProps {
 function UnreadWatchers({ projectId, releaseReady, onChange }: UnreadWatchProps & { readonly releaseReady: boolean }) {
   return (
     <>
+      <InboxUnread projectId={projectId} onChange={onChange} />
       <LeadUnread projectId={projectId} onChange={onChange} />
       <TriggersUnread projectId={projectId} onChange={onChange} />
       {/* No subscription of its own: the engine counts, in the `projects` view, the releases that wait on the owner or failed to publish. */}
       <UnreadMark screen="releases" unread={releaseReady} onChange={onChange} />
     </>
   );
+}
+
+/** Marks Inbox while something in the project waits on the owner, from the `inbox` view the Inbox screen shares. */
+function InboxUnread({ projectId, onChange }: UnreadWatchProps) {
+  const inbox = useLastReady(useView({ name: 'inbox', projectId }));
+  return <UnreadMark screen="inbox" unread={needsOf(inbox?.items ?? []).length > 0} onChange={onChange} />;
 }
 
 /** Says whether any of the project's Lead chats has news the owner has not read, from the `chats` view the Lead screen shares. */
@@ -376,6 +385,7 @@ interface ProjectPageProps {
 
 /** Each project screen, given the project the location names. */
 const PROJECT_PAGES: Record<ProjectScreen, (props: ProjectPageProps) => ReactNode> = {
+  inbox: ({ projectId }) => <Inbox key={projectId} projectId={projectId} />,
   lead: ({ projectId }) => <LeadChat projectId={projectId} />,
   work: ({ projectId }) => <Work projectId={projectId} />,
   releases: ({ projectId }) => <Releases projectId={projectId} />,

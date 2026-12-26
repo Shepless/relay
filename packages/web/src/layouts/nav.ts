@@ -14,6 +14,7 @@ interface NavItem<Id extends string> {
 
 /** The chosen project's workspace, in the sidebar's order. */
 export const PROJECT_NAV = [
+  { id: 'inbox', label: 'Inbox' },
   { id: 'lead', label: 'Lead' },
   { id: 'work', label: 'Work' },
   { id: 'architecture', label: 'Code' },

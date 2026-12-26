@@ -4,7 +4,7 @@ import type { ProjectScreen, SettingsSection } from './nav';
 
 /** The one icon of each project screen and Settings section. */
 export const NAV_ICON: Readonly<Record<ProjectScreen | SettingsSection, IconName>> = {
-  lead: 'message-square', work: 'square-kanban', releases: 'rocket', preview: 'app-window', triggers: 'zap', documents: 'file-text', architecture: 'code', efficiency: 'gauge', settings: 'sliders-horizontal',
+  inbox: 'inbox', lead: 'message-square', work: 'square-kanban', releases: 'rocket', preview: 'app-window', triggers: 'zap', documents: 'file-text', architecture: 'code', efficiency: 'gauge', settings: 'sliders-horizontal',
   general: 'settings', subscriptions: 'key-round', connections: 'plug', workflows: 'workflow', server: 'server',
 };
 

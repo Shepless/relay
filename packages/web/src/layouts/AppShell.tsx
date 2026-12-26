@@ -37,7 +37,7 @@ const NONE: ReadonlySet<ProjectScreen> = new Set();
 
 /** The sidebar's groups, each ruled off from the next: building the software, its supporting pages, then its settings. */
 const PROJECT_NAV_GROUPS: readonly (readonly ProjectScreen[])[] = [
-  ['lead', 'work', 'architecture', 'releases', 'preview'],
+  ['inbox', 'lead', 'work', 'architecture', 'releases', 'preview'],
   ['documents', 'triggers', 'efficiency'],
   ['settings'],
 ];

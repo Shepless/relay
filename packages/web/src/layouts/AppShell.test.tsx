@@ -426,7 +426,7 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
 
 /** The sidebar's rows in order, with each divider as `---`. */
 const navRows = () => Array.from(document.querySelectorAll('nav button, nav hr')).map((el) => (el.tagName === 'HR' ? '---' : el.textContent));
-const BEFORE_CODE = ['Lead', 'Work'];
+const BEFORE_CODE = ['Inbox', 'Lead', 'Work'];
 const AFTER_CODE = ['Releases', 'Preview', '---', 'Documents', 'Triggers', 'Efficiency', '---', 'Project settings'];
 
 test('sidebar and drawer group the project pages between dividers, with Code in every project', () => {
