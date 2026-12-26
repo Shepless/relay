@@ -18,7 +18,7 @@ test('an item declares its priority, badge, what it allows and one or two button
     { kind: 'code', label: 'View code', sliceId: '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b' },
     { kind: 'design', label: 'View design', path: 'designs/inbox.html' },
   ]) expect(accepts({ ...item, attachment }), attachment.kind).toBe(true);
-  const { badge: _badge, ...unbadged } = item;
+  const unbadged = Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'badge'));
   for (const [why, refused] of Object.entries({
     'no badge': unbadged,
     'no capabilities but an attachment': { ...legacy, attachment: { kind: 'doc', label: 'View doc', path: 'docs/a.md' } },
