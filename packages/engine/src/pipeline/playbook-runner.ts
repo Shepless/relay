@@ -1,8 +1,9 @@
 // Playbooks: a thinking workflow run once on an objective, outside any slice (`runs.slice_id` NULL, `workflow_kind = 'thinking'`).
 // Its enabled steps (`agent`, `review`, `command`, `gate`) run in order, each model step as one ACP turn handed what the steps before it
 // left (at most HANDOFF_MAX_BYTES), each attempt a `step_dispatches` row carrying its deadlines so the watchdog reaps it. Its
-// progress is one notice card (`playbook:<runId>`) in the chat it was started from, written whole in one statement on each
-// change. Everything a restart needs is in `project.db`: a restarted engine resumes each open run at its first step not yet
+// progress is one notice card (`playbook:<runId>`) in the chat that owns the run (`runs.lead_session_id`: the one it was started
+// from, until a handover moves it), written whole in one statement on each change. The owner is read at every write and never held
+// across an await, so ongoing work follows a handover. Everything a restart needs is in `project.db`: a restarted engine resumes each open run at its first step not yet
 // succeeded. Its copy is removed whenever it stops being driven, and only a run Lead started mails Lead its outcome. A run a
 // trigger started (`runTriggered`) has its card in the project's Lead chat when one is open, and wakes no one. A `gate` step
 // parks the run (`runs.state = 'awaiting_gate'`) with no dispatch open and no lease held, so the watchdog never reaps an
@@ -67,8 +68,6 @@ type Playbook = Workflow & { readonly initiatedBy: Starter };
 
 interface Run {
   readonly runId: string;
-  /** The chat its card is in, and Lead's when Lead started it; null once that chat is gone. */
-  readonly sessionId: string | null;
   readonly objective: string;
   readonly playbook: Playbook;
   readonly state: string;
@@ -147,7 +146,7 @@ export const LEAD_CHAT = `SELECT id FROM sessions WHERE parent_session_id IS NUL
   AND (is_primary_lead = 1 OR lower(agent_name) = 'lead') ORDER BY updated_at DESC, is_primary_lead DESC LIMIT 1`;
 const ADD_RUN = `INSERT INTO runs (id, lead_session_id, trigger_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;
-const RUN = `SELECT id AS runId, lead_session_id AS sessionId, objective, pipeline_json AS playbook, state, ended_at AS endedAt FROM runs
+const RUN = `SELECT id AS runId, objective, pipeline_json AS playbook, state, ended_at AS endedAt FROM runs
   WHERE id = ? AND slice_id IS NULL AND workflow_kind = 'thinking'`;
 const RUN_CHAT = 'SELECT lead_session_id AS sessionId FROM runs WHERE id = ?';
 /** Open playbook runs to drive, oldest first, through `runs_open`: one parked at its gate waits for the owner, not for a driver. */
@@ -329,7 +328,7 @@ export class PlaybookRunner {
       this.conn.prepare(ADD_RUN).run(runId, sessionId, trigger?.triggerId ?? null, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
       trigger?.onInserted(runId, at);
       this.conn.changed('runs', runId);
-      this.saveCard(sessionId, this.freshCard({ runId, objective, playbook }), at);
+      this.saveCard(this.freshCard({ runId, objective, playbook }), at);
     });
     this.drive(runId);
     return { runId };
@@ -400,13 +399,13 @@ export class PlaybookRunner {
     let card = this.cardOf(run);
     const mark = (name: string, change: Partial<Omit<CardStep, 'name' | 'type' | 'output'>>): void => {
       card = { ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, ...change } : each)) };
-      this.conn.transaction(() => this.saveCard(this.sessionOf(runId), card, this.now()));
+      this.conn.transaction(() => this.saveCard(card, this.now()));
     };
     const done = this.conn.prepare(DONE_STEPS).all(runId) as unknown as Handed[];
     const doneNames = new Set(done.map((each) => each.step));
     if (card.steps.some((each) => doneNames.has(each.name) && each.status !== 'succeeded')) {
       card = { ...card, steps: card.steps.map((each) => (doneNames.has(each.name) ? { ...each, status: 'succeeded' } : each)) };
-      this.conn.transaction(() => this.saveCard(this.sessionOf(runId), card, this.now()));
+      this.conn.transaction(() => this.saveCard(card, this.now()));
     }
     for (const step of enabledSteps(run.playbook)) {
       if (doneNames.has(step.step_name)) continue;
@@ -440,20 +439,21 @@ export class PlaybookRunner {
    */
   private enterGate(run: Run, card: PlaybookCard, step: WorkflowStep, done: readonly Handed[]): void {
     const at = this.now();
-    const sessionId = this.sessionOf(run.runId);
-    const parked = this.conn.transaction((): boolean => {
-      if (Number(this.conn.prepare(PARK_RUN).run(at, run.runId).changes) === 0) return false;
+    const parked = this.conn.transaction((): { sessionId: string | null } | null => {
+      if (Number(this.conn.prepare(PARK_RUN).run(at, run.runId).changes) === 0) return null;
       this.conn.changed('runs', run.runId);
+      const sessionId = this.sessionOf(run.runId);
       const steps = card.steps.map((each) => (each.name === step.step_name ? { ...each, status: 'waiting' as const, startedAt: each.startedAt ?? at, endedAt: null } : each));
-      this.saveCard(sessionId, { ...card, state: 'awaiting_gate', steps }, at);
+      this.saveCard({ ...card, state: 'awaiting_gate', steps }, at);
       if (run.playbook.initiatedBy === 'lead' && sessionId !== null) {
         const left = handoffOf(done, this.options.recordsDir);
         const head = `Playbook "${run.playbook.title}" (run ${run.runId}) is waiting for the owner at its gate ${step.step_name}; it carries on when they approve it, or stops.`;
         keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', body: left ? `${head}\n\n${left}` : head, at }, this.options.blobs);
       }
-      return true;
+      return { sessionId };
     });
     if (!parked) return;
+    const { sessionId } = parked;
     // A triggered run has no chat, yet its gate still waits on the owner: they are told with no session to open.
     const chat = sessionId !== null && isId('session', sessionId) ? sessionId : null;
     if (chat !== null && run.playbook.initiatedBy === 'lead') this.options.onMail(chat);
@@ -501,7 +501,7 @@ export class PlaybookRunner {
       const steps = card.steps.map((each) => (each.name === gate.step_name
         ? { ...each, status: 'succeeded' as const, endedAt: at, ...(trimmed ? { gateNote: clip(trimmed, CARD_TEXT_BYTES) } : {}) }
         : each));
-      this.saveCard(run.sessionId, { ...card, state: 'running', steps }, at);
+      this.saveCard({ ...card, state: 'running', steps }, at);
     });
     this.drive(runId);
   }
@@ -532,7 +532,7 @@ export class PlaybookRunner {
     for (const { id: revised } of this.conn.prepare(REVISE_STEPS).all(at, runId, JSON.stringify([...redone])) as { id: string }[]) this.conn.changed('step_dispatches', revised);
     this.conn.changed('runs', runId);
     const card = this.cardOf(run);
-    this.saveCard(run.sessionId, {
+    this.saveCard({
       ...card, state: 'running',
       steps: card.steps.map(({ gateNote, ...each }) => (redone.has(each.name)
         ? { ...each, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null, model: null, effort: null }
@@ -735,7 +735,7 @@ export class PlaybookRunner {
       if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return null;
       this.conn.changed('runs', run.runId);
       const sessionId = this.sessionOf(run.runId);
-      this.saveCard(sessionId, settled, at);
+      this.saveCard(settled, at);
       if (!notify || run.playbook.initiatedBy !== 'lead' || sessionId === null) return { chat: sessionId, mailedTo: null };
       keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', body: this.outcomeNote(run, state, error), at }, this.options.blobs);
       return { chat: sessionId, mailedTo: sessionId };
@@ -778,12 +778,14 @@ export class PlaybookRunner {
 
   /** The run's card as last written (what its finished steps kept included), or a fresh one when its chat has none. */
   private cardOf(run: Run): PlaybookCard {
-    const row = run.sessionId === null ? undefined : this.conn.prepare(CARD).get(run.sessionId, playbookCardKey(run.runId)) as { payload: string | null } | undefined;
+    const sessionId = this.sessionOf(run.runId);
+    const row = sessionId === null ? undefined : this.conn.prepare(CARD).get(sessionId, playbookCardKey(run.runId)) as { payload: string | null } | undefined;
     return row?.payload ? JSON.parse((JSON.parse(row.payload) as { text: string }).text) as PlaybookCard : this.freshCard(run);
   }
 
-  /** Writes the run's card whole into chat `sessionId`, inside the caller's transaction; nowhere once that chat is gone. */
-  private saveCard(sessionId: string | null, card: PlaybookCard, at: number): void {
+  /** Writes the run's card whole into the chat that owns the run now, inside the caller's transaction; nowhere once it has none. */
+  private saveCard(card: PlaybookCard, at: number): void {
+    const sessionId = this.sessionOf(card.runId);
     if (sessionId === null) return;
     saveNoticeCard(this.conn, sessionId, playbookCardKey(card.runId), { noticeKind: 'playbook_run', state: card.state, text: JSON.stringify(card) }, at);
   }

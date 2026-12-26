@@ -2,8 +2,8 @@
 // worktree at the exact commit its own run started from (`build`: built once, never repaired, then checked without
 // recording anything on the slice) or landed at (`review`: what it landed reviewed), and compared with the dispatch that
 // run recorded (the Control). Nothing new is stored: the run is a `runs` row (`slice_id` NULL, `workflow_kind` 'delivery')
-// whose `pipeline_json` holds the workflow it replays and its whole card, which is also drawn in its chat
-// (`abtest:<runId>`); each replay is a `step_dispatches` row (`step_name` '<sliceId>:<step>', `workflow_kind` NULL so it
+// whose `pipeline_json` holds the workflow it replays and its whole card, which is also drawn in the chat that
+// owns the run at each write (`abtest:<runId>`, so it follows a handover); each replay is a `step_dispatches` row (`step_name` '<sliceId>:<step>', `workflow_kind` NULL so it
 // never ranks with live work) that the watchdog reaps by its deadlines. A restarted engine resumes each open run at its
 // first trial not yet ended, keeping those that did.
 import {
@@ -68,7 +68,7 @@ interface AbTestRunnerOptions {
 /** `runs.pipeline_json` of an A/B run: the workflow as it stood at start, and the whole card. */
 interface Stored { readonly workflow: Workflow; readonly card: AbTestCard }
 
-interface Run { readonly runId: string; readonly sessionId: string | null; readonly stored: Stored; readonly endedAt: number | null }
+interface Run { readonly runId: string; readonly stored: Stored; readonly endedAt: number | null }
 
 /** A run driven now: aborted (with why) to stop or drain it, and its dispatch in flight with its own abort, for the watchdog. */
 interface Driven {
@@ -153,8 +153,9 @@ const REPAIRS = "SELECT count(*) AS n FROM step_dispatches WHERE run_id = ? AND 
 const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NULL';
 const ADD_RUN = `INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
   VALUES (?, ?, ?, ?, 'active', ?, ?, 'delivery', ?, ?)`;
-const RUN = `SELECT id AS runId, lead_session_id AS sessionId, pipeline_json AS stored, ended_at AS endedAt FROM runs
+const RUN = `SELECT id AS runId, pipeline_json AS stored, ended_at AS endedAt FROM runs
   WHERE id = ? AND slice_id IS NULL AND release_id IS NULL AND workflow_kind = 'delivery'`;
+const RUN_CHAT = 'SELECT lead_session_id AS sessionId FROM runs WHERE id = ?';
 /** Open A/B runs, oldest first, through `runs_open`. */
 const OPEN_RUNS = "SELECT id FROM runs WHERE ended_at IS NULL AND slice_id IS NULL AND workflow_kind = 'delivery' ORDER BY created_at";
 const SAVE_RUN = 'UPDATE runs SET pipeline_json = ?, updated_at = ? WHERE id = ?';
@@ -297,7 +298,7 @@ export class AbTestRunner {
       if (!this.conn.prepare(OPEN_CHAT).get(input.sessionId)) throw new Error(`No open chat ${input.sessionId}`);
       this.conn.prepare(ADD_RUN).run(runId, input.sessionId, objective, JSON.stringify({ workflow, card } satisfies Stored), workflow.id, workflow.slug, at, at);
       this.conn.changed('runs', runId);
-      this.saveCard(input.sessionId, card, at);
+      this.saveCard(card, at);
     });
     this.drive(runId);
     return runId;
@@ -581,10 +582,11 @@ export class AbTestRunner {
       const card: AbTestCard = { ...run.stored.card, state, error: clip(error), trials, summary: summarize(trials) };
       this.conn.prepare(END_RUN).run(state, JSON.stringify({ ...run.stored, card } satisfies Stored), at, runId);
       this.conn.changed('runs', runId);
-      this.saveCard(run.sessionId, card, at);
-      if (!notify || card.initiatedBy !== 'lead' || run.sessionId === null) return null;
-      keepMail(this.conn, { runId, from: null, to: run.sessionId, kind: 'report', body: outcomeNote(card), at }, this.options.blobs);
-      return run.sessionId;
+      this.saveCard(card, at);
+      const sessionId = this.sessionOf(runId);
+      if (!notify || card.initiatedBy !== 'lead' || sessionId === null) return null;
+      keepMail(this.conn, { runId, from: null, to: sessionId, kind: 'report', body: outcomeNote(card), at }, this.options.blobs);
+      return sessionId;
     });
     if (mailedTo !== null) this.options.onMail(mailedTo);
   }
@@ -598,7 +600,7 @@ export class AbTestRunner {
       const at = this.now();
       this.conn.prepare(SAVE_RUN).run(JSON.stringify({ ...run.stored, card } satisfies Stored), at, runId);
       this.conn.changed('runs', runId);
-      this.saveCard(run.sessionId, card, at);
+      this.saveCard(card, at);
       return card;
     });
   }
@@ -617,8 +619,13 @@ export class AbTestRunner {
     return run;
   }
 
-  /** Writes the run's card whole into chat `sessionId`, inside the caller's transaction; nowhere once that chat is gone. */
-  private saveCard(sessionId: string | null, card: AbTestCard, at: number): void {
+  private sessionOf(runId: string): string | null {
+    return (this.conn.prepare(RUN_CHAT).get(runId) as { sessionId: string | null } | undefined)?.sessionId ?? null;
+  }
+
+  /** Writes the run's card whole into the chat that owns the run now, inside the caller's transaction; nowhere once it has none. */
+  private saveCard(card: AbTestCard, at: number): void {
+    const sessionId = this.sessionOf(card.runId);
     if (sessionId !== null) saveNoticeCard(this.conn, sessionId, cardKey(card.runId), { noticeKind: 'abtest_run', state: card.state, text: JSON.stringify(card) }, at);
   }
 }

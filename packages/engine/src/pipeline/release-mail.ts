@@ -1,12 +1,12 @@
 // Tells Lead, in its inbox, that a release was held after its step failed: the one writer of that report.
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
-import type { ReleaseRow } from '../release/store';
+import { releaseMembers, type ReleaseRow } from '../release/store';
 import { keepMail } from './mail';
 import { LEAD_CHAT } from './playbook-runner';
 
-/** The open chat that queued the release's newest slice: the Lead that owns the train. */
+/** The open chat that queued the newest slice the release ships (pinned, or a legacy release's unpinned ones): the Lead that owns the train. */
 const OWNING_CHAT = `SELECT s.queued_by_session_id AS id FROM slices AS s JOIN sessions AS c ON c.id = s.queued_by_session_id AND c.ended_at IS NULL AND c.archived_at IS NULL
-  WHERE s.release_id = ? ORDER BY s.updated_at DESC, s.id LIMIT 1`;
+  WHERE s.id IN (${releaseMembers('?1')}) ORDER BY s.updated_at DESC, s.id LIMIT 1`;
 const FAILED_STEP = `SELECT step_name AS step, last_error AS error FROM step_dispatches WHERE run_id = ? AND outcome IN ('failed', 'timed_out')
   ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 
