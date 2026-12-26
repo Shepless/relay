@@ -2,6 +2,7 @@
 // and the milestone then lands on the target branch whole, directly or as one combined pull request. Also settles the
 // open pull requests Relay raised once GitHub reports them merged or closed.
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
+import { realpath } from 'node:fs/promises';
 import { backToBranch, changedPaths, currentBranch, gitStatus, gitTest, isAncestor, refOf, revParse, runGit } from './git';
 import { listPullRequestsForSync, probeGitHub, pushBranch, pushLeaseFor, upsertPullRequest, type PullRequestRef, type RunCommand } from './github';
 import type { Worktree, Worktrees } from './worktrees';
@@ -55,14 +56,17 @@ export async function ensureMilestoneBranch(
  * folder, or `worktreeDir`), so its files follow, else by moving the ref only if it is still at `from`. Says why when
  * the branch moved meanwhile or a checkout is in the way; null once it is at `tip`. A `worktreeDir` that no longer has
  * the branch checked out (detached by an interrupted landing) is refused, since merging there would leave the ref behind.
+ * So is a branch checked out in any other worktree, whose files and index the move would leave stale.
  */
 export async function fastForwardBranch(repoDir: string, branch: string, from: string, tip: string, worktreeDir?: string): Promise<string | null> {
   const ref = `refs/heads/${branch}`;
   const head = await revParse(repoDir, ref);
   if (head !== from) return `${branch} moved to ${head.slice(0, 12)} while landing: the merge runs again on it`;
   const checkedOutIn = worktreeDir ?? ((await checksOut(repoDir, ref)) ? repoDir : null);
-  if (!checkedOutIn) return (await runGit(repoDir, ['update-ref', ref, tip, from]), null);
   if (worktreeDir && (await currentBranch(worktreeDir)) !== ref) return `${branch} is not checked out in ${worktreeDir}: the merge runs again once it is`;
+  const other = await otherCheckout(repoDir, ref, checkedOutIn);
+  if (other !== null) return `${branch} is also checked out in ${other}: switch that folder to another branch, then retry`;
+  if (!checkedOutIn) return (await runGit(repoDir, ['update-ref', ref, tip, from]), null);
   try {
     await runGit(checkedOutIn, ['merge', '--ff-only', '--quiet', tip]);
     return null;
@@ -70,6 +74,18 @@ export async function fastForwardBranch(repoDir: string, branch: string, from: s
     const why = error instanceof Error ? error.message : String(error);
     return `Could not fast-forward ${branch} checked out in ${checkedOutIn} (local changes in the way? commit or discard them, then retry): ${why}`;
   }
+}
+
+/** A worktree other than `expected` that has `ref` checked out, or null; one whose folder is gone holds nothing. */
+async function otherCheckout(repoDir: string, ref: string, expected: string | null): Promise<string | null> {
+  const listed = (await runGit(repoDir, ['worktree', 'list', '--porcelain'])).split('\n\n').map((block) => block.split('\n'));
+  const holders = listed.filter((lines) => lines.includes(`branch ${ref}`) && !lines.some((line) => line.startsWith('prunable')))
+    .map((lines) => (lines[0] ?? '').slice('worktree '.length));
+  if (holders.length === 0) return null;
+  const real = (path: string): Promise<string> => realpath(path).catch(() => path);
+  const own = expected === null ? null : await real(expected);
+  for (const holder of holders) if ((await real(holder)) !== own) return holder;
+  return null;
 }
 
 /** Whether `repoDir`'s own working tree has `ref` checked out; a bare repository's HEAD names a branch but has no files to move. */

@@ -136,15 +136,17 @@ async function gitCommand(cwd: string, args: readonly string[]) {
 }
 
 /** Runs `git args` in `cwd`, never through a shell, never prompting for credentials; `signal` kills it (and rejects with its reason). */
-async function exec(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitExit> {
+async function exec(cwd: string, args: readonly string[], signal?: AbortSignal, input?: string): Promise<GitExit> {
   const { argv, env } = await gitCommand(cwd, args);
   return new Promise((done, reject) => {
     const options = { cwd, env, signal, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8' } as const;
-    execFile('git', argv, options, (error, stdout, stderr) => {
+    const child = execFile('git', argv, options, (error, stdout, stderr) => {
       if (!error) return done({ code: 0, stdout, stderr });
       if (typeof error.code === 'number') return done({ code: error.code, stdout, stderr });
       reject(signal?.aborted ? signal.reason : error); // Node's own AbortError hides why the caller stopped it
     });
+    // A git that exits before reading it all closes the pipe: its exit status already says why.
+    if (input !== undefined) child.stdin?.on('error', () => undefined).end(input);
   });
 }
 
@@ -261,8 +263,27 @@ export const BASE_REF = (runId: string): string => `refs/relay/pre-resolve-base/
 /** Set while run `runId`'s branch holds a commit no check has passed on, so a restart or retry of its merge still tests it. */
 export const UNTESTED_REF = (runId: string): string => `refs/relay/untested/${runId}`;
 
-async function deleteRefs(repoDir: string, refs: readonly string[]): Promise<void> {
-  for (const ref of refs) if (await refOf(repoDir, ref)) await runGit(repoDir, ['update-ref', '-d', ref]);
+/** What a slice stacked into run `runId`'s batch needs to be settled after a crash: the tip it was stacked from and its commits in the stack. */
+export const CARRIED_SOURCE_REF = (runId: string): string => `refs/relay/carried/${runId}/source`;
+export const CARRIED_FROM_REF = (runId: string): string => `refs/relay/carried/${runId}/from`;
+export const CARRIED_TO_REF = (runId: string): string => `refs/relay/carried/${runId}/to`;
+
+export const carriedRefs = (runId: string): readonly string[] => [CARRIED_SOURCE_REF(runId), CARRIED_FROM_REF(runId), CARRIED_TO_REF(runId)];
+
+async function updateRefs(repoDir: string, commands: readonly string[]): Promise<void> {
+  const args = ['update-ref', '--stdin'];
+  const result = await exec(repoDir, args, undefined, commands.map((command) => `${command}\n`).join(''));
+  if (result.code !== 0) throw failure(args, result);
+}
+
+/** Points every ref at its commit in one transaction: all of them move, or none does. */
+export function writeRefs(repoDir: string, refs: readonly (readonly [ref: string, commit: string])[]): Promise<void> {
+  return updateRefs(repoDir, refs.map(([ref, commit]) => `update ${ref} ${commit}`));
+}
+
+/** Deletes the refs in one transaction; those not there are ignored. */
+export function deleteRefs(repoDir: string, refs: readonly string[]): Promise<void> {
+  return updateRefs(repoDir, refs.map((ref) => `delete ${ref}`));
 }
 
 /** Deletes the rollback refs of `runId`'s resolution, whichever are present. */
@@ -272,7 +293,7 @@ export function clearResolutionRefs(repoDir: string, runId: string): Promise<voi
 
 /** Deletes every ref Relay keeps for `runId`, whichever are present: for a run that is not worked in again. */
 export function clearRunRefs(repoDir: string, runId: string): Promise<void> {
-  return deleteRefs(repoDir, [TIP_REF(runId), BASE_REF(runId), UNTESTED_REF(runId)]);
+  return deleteRefs(repoDir, [TIP_REF(runId), BASE_REF(runId), UNTESTED_REF(runId), ...carriedRefs(runId)]);
 }
 
 /** Whether `ancestor` is reachable from `descendant` (true when they are the same commit). */
