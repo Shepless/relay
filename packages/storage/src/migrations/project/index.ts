@@ -44,6 +44,7 @@ import inboxState from './042_inbox_state';
 import trainHead from './043_train_head';
 import inboxSetAside from './044_inbox_set_aside';
 import consentBlobs from './045_consent_blobs';
+import priorityInbox from './046_priority_inbox';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -92,4 +93,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 43, name: 'train_head', sql: trainHead },
   { version: 44, name: 'inbox_set_aside', sql: inboxSetAside },
   { version: 45, name: 'consent_blobs', sql: consentBlobs },
+  { version: 46, name: 'priority_inbox', sql: priorityInbox },
 ];

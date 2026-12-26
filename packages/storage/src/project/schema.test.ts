@@ -76,6 +76,7 @@ test('project.db migrates once, idempotently, into 40 strict tables and one FTS5
     { version: 43, name: 'train_head' },
     { version: 44, name: 'inbox_set_aside' },
     { version: 45, name: 'consent_blobs' },
+    { version: 46, name: 'priority_inbox' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -1008,5 +1009,19 @@ test('038 adds the audit-slot journal beside existing snapshots, keyed by window
     .toMatch(/SEARCH architecture_audit_slots USING INDEX sqlite_autoindex_architecture_audit_slots_1/);
   expect(plan(`SELECT 1 FROM architecture_audit_slots WHERE blob_hash = '${hash}'`))
     .toMatch(/SEARCH architecture_audit_slots USING COVERING INDEX architecture_audit_slots_hash/);
+  db.close();
+});
+
+test('046 lets the Inbox read its last 30 days of replies and results by index alone', () => {
+  const db = migratedProjectDb();
+  const open = 'parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL';
+  const reads: readonly (readonly [sql: string, index: string])[] = [
+    [`SELECT id, last_reply_preview FROM sessions INDEXED BY sessions_urgent_unread WHERE ${open} AND last_urgent_ordinal > last_read_ordinal AND updated_at >= 1 ORDER BY updated_at DESC, id DESC`, 'sessions_urgent_unread'],
+    [`SELECT id FROM sessions INDEXED BY sessions_unread WHERE ${open} AND last_notify_ordinal > last_read_ordinal AND updated_at >= 1 ORDER BY updated_at DESC, id DESC`, 'sessions_unread'],
+    ["SELECT id FROM runs WHERE slice_id IS NULL AND workflow_kind = 'thinking' AND state = 'failed' AND updated_at >= 1 ORDER BY updated_at DESC, id DESC", 'runs_thinking_recent'],
+    ["SELECT id FROM slices INDEXED BY slices_completed_recent WHERE state IN ('completed', 'released') AND completed_at >= 1 ORDER BY completed_at DESC, id DESC", 'slices_completed_recent'],
+    ['SELECT id FROM releases WHERE released_at IS NOT NULL AND released_at >= 1 ORDER BY released_at DESC, id DESC', 'releases_recent'],
+  ];
+  for (const [sql, index] of reads) expectIndexedRead(db, sql, index);
   db.close();
 });
