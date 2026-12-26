@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkScope, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
+import { checkScope, DOC_FILE, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
 const TEST_FILE = /\.test\.tsx?$/;
@@ -15,14 +15,15 @@ const LEAF_WORKERS = 4;
 const GUARD = /^packages\/[a-z]+\/src\/[\w./-]+\.test\.tsx?$/;
 
 /**
- * The check-scope selection passed as `--scope=<json>` (`{ packages, guards }`, see check-scope.mjs), or null for the
- * full check. Anything missing, unreadable or `full` is null: a malformed selection must never narrow the check.
+ * The check-scope selection passed as `--scope=<json>` (`{ packages, guards }` or `{ docs }`, see check-scope.mjs), or
+ * null for the full check. Anything missing, unreadable or `full` is null: a malformed selection must never narrow the check.
  */
 export function parseScope(argv) {
   const raw = argv.find((arg) => arg.startsWith('--scope='));
   if (raw === undefined) return null;
   try {
-    const { full, packages, guards, leaf } = JSON.parse(raw.slice('--scope='.length));
+    const { full, packages, guards, leaf, docs } = JSON.parse(raw.slice('--scope='.length));
+    if (docs !== undefined) return docsScope({ full, packages, guards, docs });
     const valid = full !== true && Array.isArray(packages) && Array.isArray(guards)
       && packages.every((pkg) => SCOPE_PACKAGES.includes(pkg)) && guards.every((guard) => typeof guard === 'string' && GUARD.test(guard))
       && packages.length + guards.length > 0;
@@ -31,6 +32,14 @@ export function parseScope(argv) {
   } catch {
     return null;
   }
+}
+
+/** A docs-only selection, else null: docs beside any package or guard, or a path off the allowlist, is not trusted. */
+function docsScope({ full, packages, guards, docs }) {
+  const none = (list) => Array.isArray(list) && list.length === 0;
+  const valid = full !== true && none(packages) && none(guards) && Array.isArray(docs) && docs.length > 0
+    && docs.every((file) => typeof file === 'string' && DOC_FILE.test(file) && !file.split('/').includes('..'));
+  return valid ? { packages: [], guards: [], leaf: null, docs } : null;
 }
 
 /** The leaf file list when it is a small web-only one, else null: a bad leaf only widens the run to the package gates. */
@@ -94,6 +103,7 @@ function scopedPhases(scope, workers, nodeTestWidth, withTests) {
 export function checkPhases(argv, workers, nodeTestWidth) {
   const withTests = !argv.includes('--static');
   const scope = parseScope(argv);
+  if (scope?.docs) return [];
   if (scope) return scopedPhases(scope, workers, nodeTestWidth, withTests);
   const fast = ['build', 'typecheck', 'lint', 'knip'].map((script) => ({ script, weight: 1, args: [] }));
   const slow = ['check:fitness', 'check:scripts'].map((script) => ({ script, weight: nodeTestWidth, args: [] }));
@@ -139,15 +149,16 @@ export function widenOnEmpty(run) {
   };
 }
 
-/** What the `--scope=` in `argv` selects, as a mode: `leaf`, `packages`, or `full` for `fullReason` when none narrows. */
+/** What the `--scope=` in `argv` selects, as a mode: `docs`, `leaf`, `packages`, or `full` for `fullReason` when none narrows. */
 function scopeMode(argv, fullReason) {
   const scope = parseScope(argv);
   if (scope === null) return { kind: 'full', reason: fullReason };
+  if (scope.docs) return { kind: 'docs', files: scope.docs };
   return scope.leaf ? { kind: 'leaf', files: scope.leaf } : { kind: 'packages', packages: scope.packages };
 }
 
 /**
- * The effective argv and the scope mode it runs (`{ kind: 'leaf', files }`, `{ kind: 'packages', packages }` or
+ * The effective argv and the scope mode it runs (`{ kind: 'docs', files }`, `{ kind: 'leaf', files }`, `{ kind: 'packages', packages }` or
  * `{ kind: 'full', reason }`), for the changed-file list named by `--changed-list=<file>` (NUL-separated repository
  * paths, as Relay writes them). The argv gets a `--scope=` for it, or stays without one when there is no list, it
  * cannot be read, or it selects the full check. A path that no longer exists counts as deleted, so a rename or removal
@@ -175,6 +186,7 @@ export function withChangedScope(argv, read, exists) {
 
 /** The one `scope: ...` line `npm run check` prints, so a silent fallback to the full suite shows in the log. */
 export function scopeLine({ kind, reason, packages, files }) {
+  if (kind === 'docs') return `scope: docs (${files.length} files)`;
   if (kind === 'leaf') return `scope: leaf (${files.length} files)`;
   if (kind === 'packages') return `scope: packages (${packages.join(', ')})`;
   return `scope: full (${reason})`;

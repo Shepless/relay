@@ -36,7 +36,6 @@ test('shared files, protocol, config, lockfiles, migrations, fixtures and unknow
   isFull('packages/web/src/components/chat-card-fixture.ts');
   isFull('packages/storage/src/testing/budget.ts');
   isFull('packages/web/src/data.json');
-  isFull('docs/v3-storage.md');
   isFull('packages/nope/src/a.ts');
 });
 
@@ -73,6 +72,27 @@ test('empty, oversized, traversing or malformed input widens instead of passing 
   isFull('packages/web/src/a\nb.ts');
   isFull({ status: 'M' });
   isFull(null);
+});
+
+test('edits to allowlisted docs alone select nothing to run', () => {
+  const docs = ['README.md', 'CHANGELOG.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'docs/v3-storage.md', 'docs/a/b.md'];
+  assert.deepEqual(pick(...docs), { full: false, packages: [], guards: [], leaf: null, docs });
+  assert.deepEqual(pick({ status: 'A', path: 'docs/new.md' }).docs, ['docs/new.md']);
+});
+
+test('docs beside code are ignored and the code is classified as usual', () => {
+  const code = 'packages/web/src/screens/Work.tsx';
+  assert.deepEqual(pick('README.md', code, 'docs/a.md'), pick(code));
+  isFull('README.md', 'package.json');
+});
+
+test('removed or renamed docs and anything off the allowlist fall back to full', () => {
+  isFull({ status: 'D', path: 'docs/v3-storage.md' });
+  isFull({ status: 'R', oldPath: 'docs/a.md', path: 'docs/b.md' });
+  isFull({ status: 'R', oldPath: 'packages/web/src/a.ts', path: 'docs/a.md' });
+  for (const path of ['docs/a.json', 'docs/a.yml', 'docs/a.sh', 'docs/a.mjs', 'docs/package.json', 'AGENTS.md', 'packages/web/README.md', 'scripts/LICENSE']) {
+    isFull(path);
+  }
 });
 
 test('a narrow web-only edit is a leaf of its own files; anything wider, renamed, removed or not plain TS is not', () => {

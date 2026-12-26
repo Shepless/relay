@@ -1,5 +1,5 @@
 // Turns a changed-file list into the smallest safe check selection: which packages' gates to run, which cross-package
-// guards to keep, or `full`. Pure: no I/O, so the rule table below is the whole behaviour. Anything this table does not
+// guards to keep, `docs` (nothing to run), or `full`. Pure: no I/O, so the rule table below is the whole behaviour. Anything this table does not
 // positively recognise widens to full; a fast result must never be a green run that checked nothing.
 
 const PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
@@ -20,6 +20,8 @@ const PARITY_GUARD = 'packages/engine/src/tools/lead-parity.test.ts';
 // A leaf is a plain web .ts/.tsx source or test: nothing depends on the web package, and `vitest related` follows
 // static imports only. Styles and anything else stay on the package gate (the token guard reads them off disk).
 export const LEAF_FILE = /^packages\/web\/src\/[\w./-]+\.tsx?$/;
+// Repository prose that no gate reads: an allowlist, so code, config and package files can never pass as docs.
+export const DOC_FILE = /^(?:(?:README|CHANGELOG|THIRD_PARTY_NOTICES)\.md|LICENSE|docs\/(?:[^/]+\/)*[^/]+\.md)$/;
 const CODE = /\.(?:ts|tsx|css)$/;
 const TEST = /\.test\.(?:ts|tsx)$/;
 // Wire protocol and shared schemas: every package parses these, so no closure is trusted.
@@ -98,7 +100,7 @@ function leafOf(entries, packages) {
 
 /**
  * @param {ReadonlyArray<string | {path: string, oldPath?: string, status?: string}>} changes
- * @returns {{full: true, reason: string} | {full: false, packages: string[], guards: string[], leaf: string[] | null}}
+ * @returns {{full: true, reason: string} | {full: false, packages: string[], guards: string[], leaf: string[] | null, docs?: string[]}}
  */
 export function checkScope(changes) {
   if (!Array.isArray(changes) || changes.length === 0) return full('no changed-file context');
@@ -106,9 +108,15 @@ export function checkScope(changes) {
   const packages = new Set();
   const guards = new Set();
   const entries = [];
+  const docs = [];
   for (const change of changes) {
     const entry = normalise(change);
     if (!entry) return full('unreadable changed-file entry');
+    // A removed or renamed doc is not skipped here: it is classified like any other path, which widens to full.
+    if (entry.status !== 'D' && entry.oldPath === undefined && DOC_FILE.test(entry.path)) {
+      docs.push(entry.path);
+      continue;
+    }
     entries.push(entry);
     for (const [path, deleted] of touched(entry)) {
       const picked = classify(path, deleted);
@@ -117,6 +125,7 @@ export function checkScope(changes) {
       picked.guards.forEach((g) => guards.add(g));
     }
   }
+  if (entries.length === 0) return { full: false, packages: [], guards: [], leaf: null, docs };
   if (packages.size === 0 && guards.size === 0) return full('selection matched nothing');
   return { full: false, packages: PACKAGES.filter((p) => packages.has(p)), guards: [...guards].sort(), leaf: leafOf(entries, packages) };
 }

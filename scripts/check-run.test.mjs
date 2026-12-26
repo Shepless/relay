@@ -227,6 +227,24 @@ test('a release verify (no changed list) runs the clean, unscoped full check, an
   assert.deepEqual(checkPhases(withChangedScope(['--static', '--changed-list=/x'], () => NUL(WEB('a.ts')), present).argv, 3, 2)[0].map((i) => i.script).includes('test:related'), false);
 });
 
+test('a docs-only list runs no gate and says so, while docs beside code keep the code\'s gates', () => {
+  const list = ['--changed-list=/tmp/x'];
+  const docs = withChangedScope(list, () => NUL('README.md', 'docs/a.md'), present);
+  assert.deepEqual(docs.mode, { kind: 'docs', files: ['README.md', 'docs/a.md'] });
+  assert.equal(scopeLine(docs.mode), 'scope: docs (2 files)');
+  assert.deepEqual(checkPhases(docs.argv, 3, 2), []);
+  assert.deepEqual(withChangedScope(list, () => NUL('README.md', WEB('a.ts')), present).mode, { kind: 'leaf', files: [WEB('a.ts')] });
+  assert.equal(withChangedScope(list, () => NUL('docs/a.md'), () => false).mode.kind, 'full');
+});
+
+test('a docs selection off the allowlist or mixed with packages never skips the check', () => {
+  const none = { packages: [], guards: [] };
+  for (const value of [{ ...none, docs: [] }, { ...none, docs: ['package.json'] }, { ...none, docs: ['docs/../a.md'] }, { ...none, docs: 'README.md' },
+    { packages: ['web'], guards: [], docs: ['README.md'] }, { ...none, docs: ['README.md'], full: true }]) {
+    assert.equal(parseScope([scope(value)]), null, JSON.stringify(value));
+  }
+});
+
 test('the toolchain key changes with the lockfile, a config or the Node version, and the cache is then stale', () => {
   const files = { 'package-lock.json': 'a', 'eslint.config.mjs': 'b' };
   const read = (contents) => (file) => {
