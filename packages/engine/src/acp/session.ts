@@ -77,6 +77,8 @@ export interface AcpSessionOptions {
    * `relay-tool` command on its PATH instead, with a guide to it prepended to the first prompt. Needs `tools`.
    */
   readonly toolBridge?: ToolBridge;
+  /** Where the settings folder of a `none` session goes (`sessionRuntimeRoot`); the system temp directory without it. */
+  readonly runtimeRoot?: string;
   /** Owner-configured MCP servers (secrets unsealed) appended after relay-mcp, each only if the runner accepts its transport. */
   readonly externalMcp?: readonly ResolvedMcpServer[];
   /** The runner's own id of a conversation to carry on (`sessions.external_thread_id`), loaded when the runner can. */
@@ -209,7 +211,7 @@ export class AcpSession {
   private readonly runtime: RuntimeStore;
   private readonly now: () => number;
   private readonly token: string | null;
-  /** The directory holding the runner's MCP config file (it carries the tool token), until the session ends. */
+  /** The directory holding the runner's MCP config file (it carries the tool token) or its no-tools settings, until the session ends. */
   private configDir: string | null = null;
   /** The directory holding the `relay-tool` shim and its session file (it carries the tool token), until the session ends. */
   private cliDir: string | null = null;
@@ -253,7 +255,7 @@ export class AcpSession {
     let child: RunnerProcess;
     let done = false;
     try {
-      child = options.spawn(program, [...args, ...this.writeMcpConfig()], options.cwd, this.writeCliBridge() ?? this.launchEnv(), options.budget);
+      child = options.spawn(program, [...args, ...this.writeMcpConfig(), ...this.writeNoToolsSettings()], options.cwd, this.writeCliBridge() ?? this.launchEnv(), options.budget);
     } catch (error) {
       this.releaseLaunch();
       throw error;
@@ -592,12 +594,23 @@ export class AcpSession {
     const relay = this.relayMcp();
     if (!dialect.mcpConfigFile || this.options.permissions === 'none' || (relay === null && externalMcp.length === 0)) return [];
     const { content, args } = dialect.mcpConfigFile(relay, externalMcp);
-    const dir = makeSessionDir(this.options.tools?.runtimeRoot, 'relay-mcp-');
+    return args(join(this.writeConfig(this.options.tools?.runtimeRoot, 'relay-mcp-', 'mcp.json', content), 'mcp.json'));
+  }
+
+  /** For a session allowed no tool, on a runner that needs settings of its own for that: writes them and returns the arguments that load them. */
+  private writeNoToolsSettings(): readonly string[] {
+    const settings = this.noTools?.settings;
+    if (!settings) return [];
+    return settings.args(this.writeConfig(this.options.runtimeRoot, 'relay-no-tools-', settings.file, settings.content));
+  }
+
+  /** Writes the session's config `file` (owner-only) in a new private directory, removed when the session ends; answers the directory. */
+  private writeConfig(root: string | undefined, prefix: string, file: string, content: string): string {
+    const dir = makeSessionDir(root, prefix);
     this.configDir = dir;
     this.removeOnExit();
-    const path = join(dir, 'mcp.json');
-    writeFileSync(path, content, { mode: 0o600 });
-    return args(path);
+    writeFileSync(join(dir, file), content, { mode: 0o600 });
+    return dir;
   }
 
   /**
@@ -623,7 +636,7 @@ export class AcpSession {
   }
 
   private removeRuntimeDirs(): void {
-    for (const dir of [this.configDir, this.cliDir]) if (dir !== null) rmSync(dir, { recursive: true, force: true });
+    for (const dir of [this.configDir, this.cliDir]) if (dir !== null) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     this.configDir = null;
     this.cliDir = null;
   }

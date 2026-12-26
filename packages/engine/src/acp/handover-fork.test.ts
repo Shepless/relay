@@ -1,6 +1,6 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
 import { dialectFor } from '../dialects/registry';
 import { ToolServer } from '../tools/server';
@@ -77,10 +77,16 @@ function runners(script: Script) {
   const signals: string[] = [];
   const cwds: string[] = [];
   const envs: Readonly<Record<string, string>>[] = [];
+  const launches: (readonly string[])[] = [];
+  /** The settings agy is pointed at, read as it starts (from its data folder, as it resolves them). */
+  const agySettings: unknown[] = [];
   const permitted: unknown[] = [];
   let turn = 0;
-  const spawn: HandoverForkOptions['spawn'] = (_command, _args, cwd, env = {}) => {
+  const spawn: HandoverForkOptions['spawn'] = (_command, args, cwd, env = {}) => {
     cwds.push(cwd);
+    launches.push(args);
+    const cliDir = args[args.indexOf('--cli_dir_name') + 1];
+    if (args.includes('--cli_dir_name')) agySettings.push(JSON.parse(readFileSync(resolve('/home/owner/.gemini/antigravity-cli', cliDir ?? '', 'settings.json'), 'utf8')));
     envs.push(env);
     const hung = script.hung === true && cwds.length > 1;
     const runner = mockRunner(8000 + cwds.length, {
@@ -109,7 +115,7 @@ function runners(script: Script) {
     };
     return child;
   };
-  return { spawn, calls, signals, cwds, envs, permitted, methods: () => calls.map(([method]) => method) };
+  return { spawn, calls, signals, cwds, envs, launches, agySettings, permitted, methods: () => calls.map(([method]) => method) };
 }
 
 /** A project whose primary Lead chat has a saved conversation `main-thread` on `runner`, and a place for runtime folders. */
@@ -169,6 +175,25 @@ test.each([['agy', 'default'], ['codex', 'read-only']] as const)('%s is put in i
   const set = live.calls.findIndex(([method, params]) => method === 'session/set_config_option' && params['configId'] === 'mode');
   expect(live.calls[set]?.[1]).toEqual({ sessionId: fork.sessionId, configId: 'mode', value });
   expect(set).toBeLessThan(live.methods().indexOf('session/prompt'));
+});
+
+test('agy is started on settings that deny every tool in place of the owner\'s, for a tool-free session only', async () => {
+  const { initialize, fork, model } = CAPTURED.agy;
+  const { conn, live, run, spotless } = project({ initialize, fork }, 'agy', model);
+  await run();
+  expect(live.agySettings).toEqual([{
+    toolPermission: 'strict',
+    permissions: { allow: [], deny: ['command(*)', 'unsandboxed(*)', 'mcp(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'] },
+  }]);
+  spotless();
+  const engine = testEngine();
+  made.push(() => engine.remove());
+  const session = await AcpSession.start({
+    conn, blobs: engine.blobs, spawn: live.spawn, dialect: dialectFor('agy'), route: { runner: 'agy', model }, agentName: 'Lead',
+    caller: { role: 'chat', sessionId: LEAD_CHAT, dispatchId: null }, cwd: '/project', command: ['agy', 'acp'], fork: { from: 'main-thread' },
+  });
+  await session.shutdown();
+  expect(live.launches.at(-1)).toEqual(['acp']);
 });
 
 test('codex is started without its apps and plugins, and never prompted when it offers no asking mode', async () => {

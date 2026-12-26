@@ -76,6 +76,8 @@ export interface RunnerDialect {
     readonly mode: string;
     /** Environment to start it with, given the environment it would otherwise have. */
     env?(launch: Readonly<Record<string, string | undefined>>): Readonly<Record<string, string>>;
+    /** Settings it is started on in place of the owner's: the file to write in a folder of the session's own, and the arguments that point the runner at that folder. */
+    readonly settings?: { readonly file: string; readonly content: string; readonly args: (dir: string) => readonly string[] };
   };
   /** The runner's raw ACP usage payload, in Relay's one shape. */
   normalizeUsage(raw: unknown): NormalizedUsage;

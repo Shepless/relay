@@ -26,7 +26,7 @@ export interface HandoverForkOptions {
   readonly subscriptions: () => readonly Subscription[] | null;
   readonly secrets?: () => Readonly<Record<string, Readonly<Record<string, string>>>>;
   readonly leases?: LeaseClient;
-  /** Where the fresh session's empty working folder goes (`sessionRuntimeRoot`); the system temp directory without it. */
+  /** Where the runner's settings folder and the fresh session's empty working folder go (`sessionRuntimeRoot`); the system temp directory without it. */
   readonly runtimeRoot?: string;
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
@@ -195,6 +195,7 @@ function start(options: HandoverForkOptions, { id, chat, route, runner, abort }:
     conn, blobs, spawn, route, now, cwd: how.cwd, budget: how.budget, resume: null, deferThreadSave: true, permissions: 'none',
     onToolAttempt: () => abort.abort(new HandoverError('generation_failed', 'The handover tried to use a tool, which it may not')),
     ...(how.fork ? { fork: how.fork } : {}),
+    ...(options.runtimeRoot === undefined ? {} : { runtimeRoot: options.runtimeRoot }),
     env: runner.launch.env, dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
     caller: { role: 'chat', sessionId: id, dispatchId: null },
     ...(options.onAuthFailed ? { onAuthFailed: options.onAuthFailed } : {}),

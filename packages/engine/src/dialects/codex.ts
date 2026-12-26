@@ -9,7 +9,9 @@ const generic = genericAcpDialect('codex');
 
 /**
  * The owner's Codex config (`CODEX_CONFIG`, JSON laid over `config.toml`) without ChatGPT apps and plugins: Codex loads
- * them whatever `mcpServers` it is sent, and runs the app tools the owner pre-approved without asking.
+ * them whatever `mcpServers` it is sent, and runs the app tools the owner pre-approved without asking. Not covered: the MCP
+ * servers in the owner's own `config.toml`, which can only be turned off by name. A tool of theirs set to
+ * `approval_mode = "approve"` may start unasked; the attempt then ends once the call is announced.
  */
 function withoutApps(codexConfig: string | undefined): string {
   const given = JSON.parse(codexConfig || '{}') as Record<string, unknown>;
