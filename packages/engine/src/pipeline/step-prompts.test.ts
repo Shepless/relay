@@ -31,12 +31,13 @@ test.each([
 });
 
 test.each([
-  { name: 'build', step: { step_name: 'build', step_type: 'agent' }, has: true },
+  { name: 'a delivery build', step: { step_name: 'build', step_type: 'agent' }, has: true },
+  { name: 'a renamed delivery build', step: { step_name: 'implement', step_type: 'agent', output: 'code' }, has: true },
   { name: 'repair', step: { step_name: 'repair', step_type: 'repair' }, has: true },
   { name: 'review', step: { step_name: 'review', step_type: 'review' }, has: true },
-  { name: 'a report agent', step: { step_name: 'x', step_type: 'agent', output: 'report' }, has: false },
+  { name: 'a report-only agent', step: { step_name: 'x', step_type: 'agent', output: 'report' }, has: false },
 ] as const)('the lean testing rules are built into $name: $has', ({ step, has }) => {
-  expect(stepCoreInstructions(step).includes('Testing rules: extend an existing test')).toBe(has);
+  expect(stepCoreInstructions(step, true).includes('Testing rules: extend an existing test')).toBe(has);
 });
 
 test('a step runs as itself with its core mechanics, never a host agent', () => {

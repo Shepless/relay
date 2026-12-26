@@ -139,7 +139,7 @@ const OWNER_FEEDBACK = `SELECT e.kind, json_extract(e.data_json, '$.note') AS no
 const LATEST_PASSING_CHECKS = `WITH latest AS (SELECT id, dispatch_id FROM check_runs WHERE slice_id = ?1 AND outcome = 'passed' ORDER BY id DESC LIMIT 1)
   SELECT c.command, c.cwd, c.counts_known AS countsKnown, c.passed, c.failed, c.duration_ms AS durationMs FROM check_runs AS c JOIN latest AS l ON c.id = l.id OR c.dispatch_id = l.dispatch_id
   WHERE c.slice_id = ?1 AND c.outcome = 'passed' ORDER BY c.id LIMIT ${MAX_PROJECT_CHECKS}`;
-/** The durations of the project's newest passing check runs, newest first; bounded, so a long history is never read. */
+/** The passing runs among the project's 200 newest check runs, newest first; bounded, so a long history is never read and an older pass is not reported. */
 const RECENT_PASSING_DURATIONS = `SELECT command, cwd, duration_ms AS durationMs
   FROM (SELECT command, cwd, outcome, duration_ms, created_at FROM check_runs ORDER BY created_at DESC LIMIT 200)
   WHERE outcome = 'passed' AND duration_ms > 0 ORDER BY created_at DESC`;
@@ -150,7 +150,7 @@ const MEET_TESTS = `UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at
   WHERE slice_id = ? AND ${TEST_PROOF} AND met = 0 RETURNING id`;
 /** Whether any of the slice's checks, ruled or not, is proved by the project check: only a real run of the project check can prove it. */
 const NEEDS_TESTS = `SELECT 1 FROM acceptance_checks WHERE slice_id = ? AND ${TEST_PROOF} LIMIT 1`;
-/** The slice's unruled checks, which a docs-scoped check (run only without test-proved ones) may rule from the doc paths they name. */
+/** The slice's unruled checks, which a passing check of a docs-only change may rule from the doc paths they name. */
 const UNRULED = 'SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND met = 0';
 const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL WHERE id = ?';
 /** A release and the slices it ships (`releaseMembers`), in plan order, in one statement. */
@@ -265,42 +265,38 @@ interface CheckRun { readonly passed: boolean; readonly summary: string; readonl
 /** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
 interface CheckRecord { readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree }
 
-/**
- * Skips the full project check for `docs` and `revert` slices whose changed files are all documentation and none of whose checks is
- * proved by tests, and rules the doc paths their checks name.
- */
-async function docsFastCheck(deps: CheckDeps, record: CheckRecord, diff: ChangedFiles): Promise<CheckRun | null> {
-  const slug = (deps.conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug;
-  if (!slug || !DOCS_FAST_WORKFLOWS.has(slug) || deps.conn.prepare(NEEDS_TESTS).get(record.sliceId)) return null;
-  const started = deps.now();
+/** The changed files of a recorded `docs` or `revert` slice when every one is documentation, else null: only then may the doc paths its checks name be ruled. */
+async function docsOnlyChange({ conn }: CheckDeps, record: CheckRecord | undefined, diff: ChangedFiles | undefined): Promise<readonly string[] | null> {
+  if (!record || !diff) return null;
+  const slug = (conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug;
+  if (!slug || !DOCS_FAST_WORKFLOWS.has(slug)) return null;
   const changed = await diff();
-  if (changed === undefined || changed.length === 0 || !changed.every((file) => DOC_FILE.test(file))) return null;
-  const summary = `Docs-scoped check passed (${changed.length} doc file${changed.length === 1 ? '' : 's'}; skipped project check)`;
-  const ran: RanCheck['result'] = {
-    passed: true, classification: 'passed', exitCode: 0, signal: null,
-    output: summary, counts: null, durationMs: Math.max(0, deps.now() - started), summary,
-  };
-  recordChecks(deps, record, [{ check: { cwd: '.', command: 'docs-scoped-check' }, result: ran }]);
-  ruleDocsProofs(deps, record, changed);
+  return changed && changed.length > 0 && changed.every((file) => DOC_FILE.test(file)) ? changed : null;
+}
+
+/** Skips the full project check for a docs-only change none of whose checks it must prove; null when it has to run. */
+function docsFastCheck(deps: CheckDeps, record: CheckRecord | undefined, docs: readonly string[] | null): CheckRun | null {
+  if (!record || !docs || deps.conn.prepare(NEEDS_TESTS).get(record.sliceId)) return null;
+  const summary = `Docs-scoped check passed (${docs.length} doc file${docs.length === 1 ? '' : 's'}; skipped project check)`;
+  const ran: RanCheck['result'] = { passed: true, classification: 'passed', exitCode: 0, signal: null, output: summary, counts: null, durationMs: 0, summary };
+  recordChecks(deps, record, [{ check: { cwd: '.', command: 'docs-scoped-check' }, result: ran }], docs);
   return { passed: true, summary };
 }
 
-/** Rules met each unruled check with a path proof that names doc paths, every one of them in the diff (diff proofs) or on disk; any other stays for the owner. */
-function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId, step, worktree }: CheckRecord, changed: readonly string[]): void {
+/**
+ * Rules met each unruled check with a path proof that names doc paths, every one of them in the diff (diff proofs) or on disk; any other
+ * stays for the owner. Answers the ids it ruled; runs inside `recordChecks`' transaction.
+ */
+function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId, step, worktree }: CheckRecord, changed: readonly string[]): number[] {
   const inDiff = new Set(changed);
   const mark = conn.prepare(MARK_CHECK_MET);
   const at = now();
-  conn.transaction(() => {
-    let ruled = false;
-    for (const { id, text, proof } of conn.prepare(UNRULED).all(sliceId) as { id: number; text: string; proof: string }[]) {
-      const kind = PATH_PROOF.exec(proof);
-      const refs = [...`${proof} ${text}`.matchAll(DOC_PATH)].map((match) => match[1]!);
-      if (!kind || refs.length === 0 || !refs.every((ref) => (kind[1] ? inDiff.has(ref) : existsSync(join(worktree.path, ref))))) continue;
-      mark.run(step.step_name, at, id);
-      conn.changed('acceptance_checks', id);
-      ruled = true;
-    }
-    if (ruled) conn.changed('slices', sliceId); // the plan view reads a slice's checks through it
+  return (conn.prepare(UNRULED).all(sliceId) as { id: number; text: string; proof: string }[]).flatMap(({ id, text, proof }) => {
+    const kind = PATH_PROOF.exec(proof);
+    const refs = [...`${proof} ${text}`.matchAll(DOC_PATH)].map((match) => match[1]!);
+    if (!kind || refs.length === 0 || !refs.every((ref) => (kind[1] ? inDiff.has(ref) : existsSync(join(worktree.path, ref))))) return [];
+    mark.run(step.step_name, at, id);
+    return [id];
   });
 }
 
@@ -331,10 +327,9 @@ function checkScope(deps: CheckDeps, record: CheckRecord | undefined, scope: Che
  */
 export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord, scope?: CheckScope): Promise<CheckRun> {
   const { diff, limits } = checkScope(deps, record, scope);
-  if (record && diff) {
-    const fast = await docsFastCheck(deps, record, diff);
-    if (fast) return fast;
-  }
+  const docs = await docsOnlyChange(deps, record, diff);
+  const fast = docsFastCheck(deps, record, docs);
+  if (fast) return fast;
   const checks = readProjectChecks(deps.conn);
   if (checks.length === 0) return { passed: true, summary: 'No project check is set' };
   const changed = diff ? await diff() : undefined;
@@ -351,7 +346,7 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
       heartbeat();
     },
   });
-  if (record) recordChecks(deps, record, ran);
+  if (record) recordChecks(deps, record, ran, docs);
   return outcomeOf(ran);
 }
 
@@ -382,15 +377,17 @@ function outcomeOf(ran: readonly RanCheck[]): CheckRun {
   return { passed: false, failureKind: rollupOf(ran) as FailureKind, summary };
 }
 
-/** Keeps each run in `check_runs` (its output as a blob) and, when every check that ran passed, marks the slice's test-proved checks met. */
-function recordChecks({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[]): void {
+/** Keeps each run in `check_runs` (its output as a blob) and, when every check that ran passed, marks met the slice's test- and check-proved checks and, on a docs-only change (`docs`, its files), those its doc paths prove. */
+function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[], docs: readonly string[] | null): void {
+  const { conn, blobs, now } = deps;
   conn.transaction(() => {
     for (const { check, result } of ran) {
       insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
     }
     if (rollupOf(ran) !== 'passed') return;
-    const met = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
-    for (const { id } of met) conn.changed('acceptance_checks', id);
+    const proved = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
+    const met = [...proved.map(({ id }) => id), ...(docs ? ruleDocsProofs(deps, record, docs) : [])];
+    for (const id of met) conn.changed('acceptance_checks', id);
     if (met.length > 0) conn.changed('slices', record.sliceId); // the plan view reads a slice's checks through it
   });
 }
@@ -578,7 +575,8 @@ function sessionHooks({ onAuthFailed, onTurnUsage }: LiveDeps): Pick<AcpSessionO
 async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget, recovery?: RecoveryTurn): Promise<StepResult> {
   const conflicted = recovery?.conflicted;
   const place = await workplace(deps, context, source);
-  const agent = stepIdentity(context.step);
+  const buildTree = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
+  const agent = stepIdentity(context.step, buildTree !== undefined);
   const sessionId = randomUUID();
   const external = await externalFor(deps.externalMcp, 'delivery');
   const acp = await AcpSession.start({
@@ -590,8 +588,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   }, context.signal);
   return whileSession(acp, context.signal, async () => {
     // Read before the turn: the agent may commit, and a repair is judged and rolled back against where it started.
-    const builds = source.workflowKind === 'delivery' && place.writable && place.build
-      ? { ...place.build, preTurnHead: await revParse(place.build.path, 'HEAD') } : undefined;
+    const builds = buildTree ? { ...buildTree, preTurnHead: await revParse(buildTree.path, 'HEAD') } : undefined;
     const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
     const ask = recovery && conflicted ? resolveTask(conflicted, recovery.onto) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed, recovery?.onto);
     if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
@@ -658,14 +655,14 @@ export function reviewResult(store: RuntimeStore, dispatchId: string): Pick<Step
 
 const seconds = (durationMs: number): string => `${Math.max(1, Math.round(durationMs / 1000))} s`;
 
-/** How long each project check's latest passing run took, as a sentence; '' when none has passed. */
+/** How long each project check's newest recent passing run took, as a sentence; '' when none has passed recently (`RECENT_PASSING_DURATIONS`). */
 function currentDurations(conn: SqlConnection, checks: readonly ProjectCheck[]): string {
   const rows = conn.prepare(RECENT_PASSING_DURATIONS).all() as { command: string; cwd: string; durationMs: number }[];
   const took = checks.flatMap((check) => {
     const run = rows.find((row) => row.command === check.command && row.cwd === check.cwd);
     return run ? [`${checks.length === 1 ? '' : `\`${formatCheckLabel(check)}\` `}${seconds(run.durationMs)}`] : [];
   });
-  return took.length === 0 ? '' : `Latest passing run took ${took.join(', ')}; do not make it slower without need. `;
+  return took.length === 0 ? '' : `Recent passing run took ${took.join(', ')}; do not make it slower without need. `;
 }
 
 /** What a build or repair is told about the project check: Relay runs the whole of it after the turn, so the Coder runs only what it touched. */

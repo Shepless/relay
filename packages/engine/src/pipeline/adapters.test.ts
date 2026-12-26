@@ -636,7 +636,11 @@ test('a multi-check project is named to a build, and a review sees every check o
   expect(askFor(conn, 'build', true)).toContain('The project checks are `game: true`, `ticket fetcher: true`; Relay runs them right after your turn.');
   await run();
   expect(askFor(conn, 'review', false)).toMatch(/Latest project check: passed: `game: true` \(took \d+ s\); `ticket fetcher: true` \(took \d+ s\)/);
-  expect(askFor(conn, 'build', true)).toMatch(/Latest passing run took `game: true` \d+ s, `ticket fetcher: true` \d+ s;/);
+  expect(askFor(conn, 'build', true)).toMatch(/Recent passing run took `game: true` \d+ s, `ticket fetcher: true` \d+ s;/);
+  // Only the 200 newest runs are read: a pass older than those is no longer called recent.
+  conn.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+    INSERT INTO check_runs (command, outcome, duration_ms, created_at) SELECT 'other', 'failed', 1000, 1000 + i FROM n`);
+  expect(askFor(conn, 'build', true)).not.toContain('passing run took');
 });
 
 test('a multi-check repair is shown each failing folder\'s lines, and a failure in a subfolder authorizes its test file while an unrelated test is warned and spotlighted to Round 1 review', async () => {

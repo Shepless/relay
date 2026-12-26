@@ -62,12 +62,13 @@ test('golden docs slice runs build -> docs-scoped check -> merge unattended in <
   expect(existsSync(wt.path)).toBe(false);
 });
 
-test('a check-proved slice in a review-less workflow runs the real check, is told how long it took last time, and merges unattended', async () => {
+test('a slice proved by an existing check and a docs diff in a review-less workflow runs the real check, is told how long it took last time, and merges unattended', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const prompts: string[] = [];
+  const flow = twoFamilyFlow('docs', { build: { step_name: 'implement', output: 'code' } });
   const engine = assembleEngine({
-    root, repo,
+    root, repo, workflows: [flow],
     onTurn({ cwd, prompt, say }) {
       prompts.push(prompt);
       writeIn(cwd, 'docs/guide.md', '# Guide\n');
@@ -79,14 +80,17 @@ test('a check-proved slice in a review-less workflow runs the real check, is tol
   engine.conn.prepare("INSERT INTO check_runs (command, outcome, duration_ms, created_at) VALUES ('true', 'passed', 95000, 1)").run();
   addPlannedSlice(engine.conn, 's-check', 'docs', 'Write docs/guide.md');
   engine.conn.prepare(`INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES
-    ('s-check', 1, 'still-passes', 'The project check still passes', 'check', 0)`).run();
+    ('s-check', 1, 'still-passes', 'The project check still passes', 'check', 0),
+    ('s-check', 2, 'guide-written', 'docs/guide.md added', 'git diff', 0)`).run();
 
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-check' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-check').state === 'completed');
 
-  expect(prompts[0]).toContain('Latest passing run took 95 s');
+  expect(prompts[0]).toContain('Recent passing run took 95 s');
+  expect(prompts[0]).toContain('Testing rules: extend an existing test'); // the owner renamed this builder
   expect(engine.conn.prepare('SELECT command, outcome FROM check_runs WHERE slice_id = ?').all('s-check')).toEqual([{ command: 'true', outcome: 'passed' }]);
-  expect(engine.conn.prepare('SELECT met FROM acceptance_checks WHERE slice_id = ?').get('s-check')).toEqual({ met: 1 });
+  expect(engine.conn.prepare('SELECT check_key, met FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all('s-check'))
+    .toEqual([{ check_key: 'still-passes', met: 1 }, { check_key: 'guide-written', met: 1 }]);
 });
 
 test('feature slice runs build -> failing test -> single repair -> passing test -> review verdict + check rulings -> merge, and missing tool holds immediately as check_did_not_run', async () => {

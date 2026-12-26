@@ -43,24 +43,24 @@ const DESIGN_CORE = 'Never edit the project\'s source files. Build one self-cont
 /** The release workflow's one model step, whose result is the release's notes. */
 const RELEASE_NOTES_STEP = 'release_notes';
 
-/** The delivery build step, the one agent step that writes a slice's code. */
-const BUILD_STEP = 'build';
-
 const AGENT_CORE = 'Follow the task, the rules and the attached records. Ask the owner (`ask_user`) only what is theirs to decide. End as the step\'s task says.';
 
 const RELEASE_NOTES_CORE = 'Write the release notes for the release this task names, in Markdown, for the people who use the product: group what shipped under short headings (features, fixes, other), '
   + 'say what changed and why it matters in plain everyday English, with no file paths, code names or internal ids, and invent nothing the shipped slices do not support. Never edit files. Your final message is the notes themselves and nothing else: no preamble, no sign-off.';
 
-/** The mechanics Relay needs from a model step whatever its workflow says: what it must and must not do, and how it hands its work back. Held in engine code so no workflow edit loosens them. */
-export function stepCoreInstructions({ step_type, step_name, output }: Pick<WorkflowStep, 'step_type' | 'step_name' | 'output'>): string {
+/**
+ * The mechanics Relay needs from a model step whatever its workflow says: what it must and must not do, and how it hands its work back.
+ * Held in engine code so no workflow edit loosens them. `builds`: the step works in a delivery build, whatever the owner named it.
+ */
+export function stepCoreInstructions({ step_type, step_name, output }: Pick<WorkflowStep, 'step_type' | 'step_name' | 'output'>, builds = false): string {
   if (step_type === 'review' || output === 'verdict') return REVIEW_CORE;
   if (step_type === 'repair') return REPAIR_CORE;
   if (step_name === RELEASE_NOTES_STEP) return RELEASE_NOTES_CORE;
   if (step_type === 'agent' && output === 'design') return DESIGN_CORE;
-  // The delivery build is the one other step that writes tests.
-  return step_name === BUILD_STEP ? `${AGENT_CORE}${TEST_RULES}` : AGENT_CORE;
+  // A delivery build writes tests, unless its step only hands back a report or slices.
+  return builds && output !== 'report' && output !== 'slices' ? `${AGENT_CORE}${TEST_RULES}` : AGENT_CORE;
 }
 
 /** Who a model step runs as: named for the step itself, with its core mechanics as its instructions (no host-edited agent is consulted). */
-export const stepIdentity = (step: Pick<WorkflowStep, 'step_name' | 'step_type' | 'output'>): { readonly name: string; readonly instructions: string } =>
-  ({ name: step.step_name, instructions: stepCoreInstructions(step) });
+export const stepIdentity = (step: Pick<WorkflowStep, 'step_name' | 'step_type' | 'output'>, builds = false): { readonly name: string; readonly instructions: string } =>
+  ({ name: step.step_name, instructions: stepCoreInstructions(step, builds) });

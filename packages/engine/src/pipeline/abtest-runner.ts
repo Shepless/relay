@@ -552,7 +552,7 @@ export class AbTestRunner {
     signal: AbortSignal, budget: ResourceBudget | undefined, onSession: (sessionId: string) => void,
   ): Promise<StepResult> {
     const { conn, blobs } = this.options;
-    const agent = stepIdentity(step);
+    const agent = stepIdentity(step, true); // a replay is always of a delivery build or its review
     const sessionId = randomUUID();
     const acp = await AcpSession.start({
       conn, blobs, spawn: this.options.spawn, tools: this.options.tools, toolBridge: launch.toolBridge, route, now: this.now, cwd, env: launch.launch.env,
