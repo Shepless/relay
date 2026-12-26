@@ -10,8 +10,8 @@ import { runCheck } from '../pipeline/adapters';
 import { addSlice, plainConnection, testProject, workflow } from '../pipeline/fixture';
 import { projectHandlers } from '../views/project-handlers';
 import type { LeaseClient } from '../views/session';
-import { addRun, adviseEfficiency, checkHealthOf, type BadActorStats, type SuiteHistory } from './advisor';
-import { evaluateCheckHealth, readCheckHealth } from './check-health';
+import { addRun, adviseEfficiency, checkFindingsOf, checkHealthOf, type BadActorStats, type SuiteHistory } from './advisor';
+import { dismissCheckAlert, evaluateCheckHealth, readAlertHealth, readCheckHealth } from './check-health';
 import { efficiencyReport } from './report';
 import { stepTimes } from './rollups';
 
@@ -221,7 +221,7 @@ const passes = (count: number, over: Partial<HealthRun> = {}): HealthRun[] => Ar
 const healthOver = (runs: readonly HealthRun[], now = NOW) => {
   const suites = new Map<number | null, SuiteHistory>();
   for (const run of runs) suites.set(run.cpuBudget, addRun(suites.get(run.cpuBudget), run));
-  return checkHealthOf(suites.values(), [], now, (identity) => ('blob' in identity ? null : identity));
+  return checkHealthOf(checkFindingsOf(suites.values(), [], now), (identity) => ('blob' in identity ? null : identity));
 };
 
 test('check health calls a long run that mostly waits, never a short, busy or week-old one', () => {
@@ -434,7 +434,7 @@ test('a strike seen before thousands of other checks still counts towards the th
   expect(readCheckHealth(conn, blobs, NOW + 3).flakes).toEqual([{ file: 'src/a.test.ts', slices: 3, lastSeenAt: NOW + 2 }]);
 });
 
-test('recording a slice\'s check raises at most one alert by itself, quiet for seven days after a snooze', async () => {
+test('recording a slice\'s check raises at most one alert by itself', async () => {
   const { conn, blobs, alerts } = healthProject();
   addSlice(conn, 's1');
   conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r', 's1', 'Build', '[]', 'active', 1, 1);
@@ -457,10 +457,55 @@ test('recording a slice\'s check raises at most one alert by itself, quiet for s
   await check(NOW + 1);
   expect(alerts().map((value) => JSON.parse(value))).toEqual([{ raisedAt: NOW, health: readCheckHealth(conn, blobs, NOW + 1) }]);
 
-  conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:checksSnoozedAt', 'Snoozed', ?, 1)").run(String(NOW));
-  await check(NOW + DAY);
+});
+
+test('dismissing hides only the findings shown: new, materially worse and newly flaking ones still alert', () => {
+  const { conn, blobs, pass, flake, evaluate, alerts } = healthProject();
+  const shown = (at: number) => (alerts().length === 0 ? null : readAlertHealth(conn, blobs, at));
+  const flaky = (file: string, slices: readonly string[], at: number) => {
+    for (const slice of slices) flake(slice, '.', ` FAIL  src/${file}.test.ts > case`, at);
+  };
+  const dismiss = (at: number) => conn.transaction(() => dismissCheckAlert(conn, at));
+  pass(10, 100_000, NOW, 'npm run slow');
+  evaluate(NOW);
+  pass(10, 200_000, NOW + 1, 'npm run slow');
+  flaky('a', ['a1', 'a2', 'a3'], NOW + 1);
+  evaluate(NOW + 1);
+  dismiss(NOW + 2);
   expect(alerts()).toEqual([]);
-  waited(NOW + 7 * DAY);
-  await check(NOW + 7 * DAY);
-  expect(alerts()).toHaveLength(1);
+  // Unchanged, a little slower (under both 25% and 30s) and two new flakes: all quiet. The report still has them.
+  pass(10, 220_000, NOW + 3, 'npm run slow');
+  flaky('a', ['a4', 'a5'], NOW + 3);
+  evaluate(NOW + 3);
+  expect(alerts()).toEqual([]);
+  expect(readCheckHealth(conn, blobs, NOW + 3)).toMatchObject({ slowdowns: [{ recentMs: 220_000 }], flakes: [{ slices: 5 }] });
+
+  flaky('b', ['b1', 'b2', 'b3'], NOW + 4);
+  evaluate(NOW + 4);
+  expect(shown(NOW + 4)).toMatchObject({ slowdowns: [], flakes: [{ file: 'src/b.test.ts' }] });
+  dismiss(NOW + 5);
+
+  flaky('a', ['a6'], NOW + 6); // the third since its dismissal
+  evaluate(NOW + 6);
+  expect(shown(NOW + 6)).toMatchObject({ slowdowns: [], flakes: [{ file: 'src/a.test.ts', slices: 6 }] });
+  dismiss(NOW + 7);
+
+  pass(10, 230_000, NOW + 8, 'npm run slow'); // 30s over the 200s dismissed
+  evaluate(NOW + 8);
+  expect(shown(NOW + 8)).toMatchObject({ slowdowns: [{ recentMs: 230_000 }], flakes: [] });
+  dismiss(NOW + 9);
+
+  pass(10, 70_000, NOW + 10, 'npm run other');
+  evaluate(NOW + 10);
+  pass(10, 140_000, NOW + 11, 'npm run other');
+  evaluate(NOW + 11);
+  expect(shown(NOW + 11)).toMatchObject({ slowdowns: [{ command: 'npm run other' }] });
+  dismiss(NOW + 12);
+
+  // A slowdown that cleared is forgotten, so its return is new.
+  pass(10, 100_000, NOW + 13, 'npm run slow');
+  evaluate(NOW + 13);
+  pass(10, 200_000, NOW + 14, 'npm run slow');
+  evaluate(NOW + 14);
+  expect(shown(NOW + 14)).toMatchObject({ slowdowns: [{ command: 'npm run slow', recentMs: 200_000 }] });
 });

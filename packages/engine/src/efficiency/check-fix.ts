@@ -3,7 +3,7 @@
 import { isId, type RpcHandlerMap, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { hasCheckAlert, readCheckHealth, snoozeCheckAlert } from './check-health';
+import { dismissCheckAlert, hasCheckAlert, readAlertHealth } from './check-health';
 
 type CheckHealth = RpcOutput<'efficiency.report'>['checkHealth'];
 
@@ -45,9 +45,10 @@ export interface CheckFixPlaces {
 }
 
 export interface CheckActions {
-  /** Creates the reviewed, safety-ruled speed-up task and starts it; the alert goes quiet with it. */
+  /** Creates the reviewed, safety-ruled speed-up task and starts it; its findings are dismissed with it. */
   fix(leadSessionId: SessionId | undefined): Promise<SliceId>;
-  snooze(): void;
+  /** "Not now": dismisses the findings shown; new or worse ones raise the alert again. */
+  dismiss(): void;
   /** What Lead Chat's message box is filled with. */
   question(): string;
 }
@@ -61,7 +62,7 @@ function assertReviewed(workflows: readonly Workflow[] | undefined): void {
 }
 
 export function checkActions({ conn, blobs, now, workflows, handlers }: CheckFixPlaces): CheckActions {
-  const current = (): string => figures(readCheckHealth(conn, blobs, now()));
+  const current = (): string => figures(readAlertHealth(conn, blobs, now()));
   return {
     async fix(leadSessionId) {
       const build = handlers?.['pipeline.build'];
@@ -72,11 +73,11 @@ export function checkActions({ conn, blobs, now, workflows, handlers }: CheckFix
       if (!isId('slice', id)) throw new Error(`randomUUID gave a non-canonical id ${id}`);
       const intent = `Make this project's checks faster and steadier. Relay's Check Health found:\n${current()}\n\n${SAFETY_RULES}`;
       // Made and the alert taken down together, so a second press finds nothing to fix.
-      new RoadmapStore(conn, now).createQuickTask({ id, title: FIX_TITLE, intent, workflow: FIX_WORKFLOW }, () => snoozeCheckAlert(conn, now()));
+      new RoadmapStore(conn, now).createQuickTask({ id, title: FIX_TITLE, intent, workflow: FIX_WORKFLOW }, () => dismissCheckAlert(conn, now()));
       await build({ target: 'slice', sliceId: id, ...(leadSessionId === undefined ? {} : { leadSessionId }) });
       return id;
     },
-    snooze: () => conn.transaction(() => snoozeCheckAlert(conn, now())),
+    dismiss: () => conn.transaction(() => dismissCheckAlert(conn, now())),
     question: () => `Let's look at the Check Health findings before changing anything:\n${current()}`,
   };
 }

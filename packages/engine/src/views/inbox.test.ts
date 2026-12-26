@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
-import { snoozeCheckAlert } from '../efficiency/check-health';
 import { EngineSession } from '../index';
 import { ReleaseStore } from '../release/store';
 import { rpc, testEngine } from './fixture';
@@ -578,18 +577,19 @@ const raise = (conn: SqlConnection): void => void conn.db.prepare("INSERT INTO s
   .run(JSON.stringify({ raisedAt: 900, health: { waits: [], slowdowns: [], flakes: [{ file: 'a.test.ts', slices: 3, lastSeenAt: 900 }] } }));
 const alerts = (engine: Engine) => load(engine).items.filter((item) => item.kind === 'checks');
 
-test('a raised check alert is one card, which "Not now" takes down for 7 days without starting anything', async () => {
+test('a raised check alert is one card, snoozable until tomorrow, which "Not now" takes down without starting anything', async () => {
   const engine = seeded();
   expect(alerts(engine)).toEqual([]);
   raise(engine.conn);
   expect(alerts(engine)).toMatchObject([{ bucket: 'needs_you', title: 'Your checks could run better', subtitle: '1 flaky test file', occurrence: '900' }]);
   expect(inboxHeadSource(engine.conn, () => 1000).load().items.filter((item) => item.kind === 'checks')).toHaveLength(1);
+  await rpc(engine, 'chat.inbox', { op: 'snooze', kind: 'checks', entityId: 'health:checks', occurrence: '900', until: 90_000 });
+  expect(alerts(engine)).toEqual([]);
+  await rpc(engine, 'chat.inbox', { op: 'unsnooze', kind: 'checks', entityId: 'health:checks', occurrence: '900' });
+  expect(alerts(engine)).toHaveLength(1);
   await rpc(engine, 'chat.inbox', { op: 'snoozeChecks' });
   expect(alerts(engine)).toEqual([]);
-  expect(engine.conn.db.prepare("SELECT value FROM standing_consents WHERE key = 'health:checksSnoozedAt'").get()).toEqual({ value: '42' });
   expect(engine.conn.db.prepare("SELECT count(*) AS n FROM slices WHERE workflow_slug = 'bugfix'").get()).toEqual({ n: 0 });
-  engine.conn.transaction(() => snoozeCheckAlert(engine.conn, 50)); // putting it off again moves the window
-  expect(engine.conn.db.prepare("SELECT value FROM standing_consents WHERE key = 'health:checksSnoozedAt'").get()).toEqual({ value: '50' });
 });
 
 test('"Fix it" starts one reviewed build held to the safety rules, and "Ask Lead" only fills the message box', async () => {

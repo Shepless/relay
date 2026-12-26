@@ -272,7 +272,7 @@ const BUSY_HOST_BY = 1.5;
 /** A counted run of fewer tests is a narrowed or token run, never a full one. */
 const MIN_FULL_TESTS = 50;
 /** Slices an unchanged-then-passed repair of one test file must be seen on before it is called flaky. */
-const FLAKY_SLICES = 3;
+export const FLAKY_SLICES = 3;
 /** Most entries each signal lists, worst first. */
 const HEALTH_LISTED = 5;
 
@@ -398,23 +398,40 @@ const flakyTest = ({ identity, slices }: FlakeHistory, now: number): Flake[] => 
 
 const nameKey = ({ identity }: { readonly identity: object }): string => JSON.stringify(identity);
 
-/** The three Check Health signals from the kept histories, each worst first and at most `HEALTH_LISTED` long, opening only the names listed; no model call. */
-export function checkHealthOf(suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, now: number, open: OpenName): CheckHealth {
+/** Every finding of the three Check Health signals, each worst first, its name not yet opened. */
+export interface CheckFindings {
+  readonly waits: readonly Wait[];
+  readonly slowdowns: readonly Slowdown[];
+  readonly flakes: readonly Flake[];
+}
+
+export function checkFindingsOf(suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, now: number): CheckFindings {
   const commands = new Map<string, SuiteHistory[]>();
   for (const suite of suites) {
     const key = nameKey(suite);
     commands.set(key, [...(commands.get(key) ?? []), suite]);
   }
   const groups = [...commands].sort(([a], [b]) => compareText(a, b)).map(([, grants]) => grants);
-  const listed = <T extends object, S extends object>(found: readonly (S & { readonly identity: Kept<T> })[]) =>
-    found.slice(0, HEALTH_LISTED).flatMap(({ identity, ...stats }) => {
+  return {
+    waits: groups.flatMap((grants) => waitingSuite(grants, now)).sort((a, b) => b.avgDurationMs - a.avgDurationMs),
+    slowdowns: groups.flatMap((grants) => slowedSuite(grants, now)).sort((a, b) => slowedBy(b) - slowedBy(a)),
+    flakes: [...flakes].flatMap((flake) => flakyTest(flake, now))
+      .sort((a, b) => b.slices - a.slices || compareText(nameKey(a), nameKey(b))),
+  };
+}
+
+/** The findings that are shown: at most `HEALTH_LISTED` of each signal. */
+export const listedFindings = ({ waits, slowdowns, flakes }: CheckFindings): CheckFindings => ({
+  waits: waits.slice(0, HEALTH_LISTED), slowdowns: slowdowns.slice(0, HEALTH_LISTED), flakes: flakes.slice(0, HEALTH_LISTED),
+});
+
+/** The listed findings with their names opened, and only theirs; no model call. */
+export function checkHealthOf(findings: CheckFindings, open: OpenName): CheckHealth {
+  const named = <T extends object, S extends object>(found: readonly (S & { readonly identity: Kept<T> })[]) =>
+    found.flatMap(({ identity, ...stats }) => {
       const name = open(identity);
       return name ? [{ ...name, ...stats }] : [];
     });
-  return {
-    waits: listed(groups.flatMap((grants) => waitingSuite(grants, now)).sort((a, b) => b.avgDurationMs - a.avgDurationMs)),
-    slowdowns: listed(groups.flatMap((grants) => slowedSuite(grants, now)).sort((a, b) => slowedBy(b) - slowedBy(a))),
-    flakes: listed([...flakes].flatMap((flake) => flakyTest(flake, now))
-      .sort((a, b) => b.slices - a.slices || compareText(nameKey(a), nameKey(b)))),
-  };
+  const { waits, slowdowns, flakes } = listedFindings(findings);
+  return { waits: named(waits), slowdowns: named(slowdowns), flakes: named(flakes) };
 }

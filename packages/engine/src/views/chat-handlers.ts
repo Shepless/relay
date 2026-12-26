@@ -87,7 +87,7 @@ export function chatHandlers(
       if (input.op === 'fixChecks' || input.op === 'snoozeChecks' || input.op === 'askChecks') {
         if (!checks) throw new Error('This engine keeps no Check Health');
         if (input.op === 'fixChecks') return { needs: [], sliceId: await checks.fix(input.sessionId) };
-        if (input.op === 'snoozeChecks') checks.snooze();
+        if (input.op === 'snoozeChecks') checks.dismiss();
         else writes.addToDraft(input.sessionId, checks.question());
         return { needs: [] };
       }

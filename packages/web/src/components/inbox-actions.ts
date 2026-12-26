@@ -45,7 +45,7 @@ export function useInboxActions() {
     },
     snoozeChecks(projectId: string) {
       run(socket.call('chat.inbox', { op: 'snoozeChecks' }, projectId),
-        () => socket.pushToast({ tone: 'success', title: 'Put off', body: 'Relay will not raise this for 7 days.' }));
+        () => socket.pushToast({ tone: 'success', title: 'Dismissed', body: 'Relay will raise this again only for new or worse findings.' }));
     },
     moveBack: (projectId: string, item: InboxItem) => act('unarchive', projectId, item),
     bringBack: (projectId: string, item: InboxItem) => act('unsnooze', projectId, item),

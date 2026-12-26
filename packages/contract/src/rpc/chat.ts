@@ -329,8 +329,8 @@ export const CHAT_PROCEDURES = {
    * as the `inbox` view shows what they did.
    *
    * The Check Health alert has its own three: `fixChecks` creates and starts a reviewed speed-up build (answering its
-   * `sliceId`; `sessionId` is the Lead chat that asked), `snoozeChecks` puts the alert off for 7 days, and `askChecks`
-   * adds its figures to the unsent message of chat `sessionId`.
+   * `sliceId`; `sessionId` is the Lead chat that asked), `snoozeChecks` dismisses the findings it shows (new or worse ones raise it again), and
+   * `askChecks` adds its figures to the unsent message of chat `sessionId`.
    */
   'chat.inbox': procedure(
     discriminated(

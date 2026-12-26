@@ -416,7 +416,7 @@ const ACTION_SETS = {
       stop: { does: 'Stop each chat\'s turn.', needs: ['chatIds'] },
       dismiss_need: { does: 'Dismiss what each chat needs from the owner.', needs: ['chatIds'], takes: ['question'] },
       fix_checks: { does: 'Ask the owner to start a reviewed, safety-ruled build that speeds up this project\'s checks (the Inbox\'s Check Health alert, "Fix it").' },
-      snooze_checks: { does: 'Put off the Check Health alert for 7 days (the Inbox\'s "Not now").' },
+      snooze_checks: { does: 'Dismiss the Check Health findings now shown; new or worse ones raise it again (the Inbox\'s "Not now").' },
       rename: { does: 'Give a chat a new title.', needs: ['chatId', 'title'] },
       archive: { does: 'Archive each chat (never the Lead chat nor one replying): it leaves the chat list but keeps its history.', needs: ['chatIds'] },
       unarchive: { does: 'Bring each archived chat back onto the chat list.', needs: ['chatIds'] },
