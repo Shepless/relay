@@ -8,6 +8,7 @@ import { ItemPayloads, sweepOrphanBlobs, upsertItemSearch, type BlobStore, type 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { claimWakeMail, moveWakeClaims, settleWakeClaims } from '../acp/wakes';
 import { messageOf, ownerPlaybookNote, payloadOf, type Mention, type ReadBlob } from './chat-items';
 
 type Blobs = BlobStore;
@@ -376,15 +377,17 @@ export class ChatQueue {
 
   /**
    * Queues a stored message as a turn with its item, inside the caller's transaction. A card's answer (`answer`) is its own turn, kept out of
-   * the owner's editable queue, and its item hidden: the card it answers shows the answer, so no message bubble repeats it.
+   * the owner's editable queue, and its item hidden: the card it answers shows the answer, so no message bubble repeats it. A wake's turn
+   * claims the mail it carries (`mailIds`).
    */
-  append(sessionId: string, { payload, blob }: Stored, steer: boolean, source: QueuedSource = 'owner'): { turnId: number; itemId: number } {
+  append(sessionId: string, { payload, blob }: Stored, steer: boolean, source: QueuedSource = 'owner', mailIds: readonly number[] = []): { turnId: number; itemId: number } {
     const now = this.now();
     const hidden = source === 'answer' ? 1 : 0;
     const next = this.conn.prepare(NEXT_ORDINALS).get(sessionId) as { turn: number; item: number };
     const turnId = Number((this.conn.prepare(INSERT_TURN).get(sessionId, next.turn, steer ? 'steer' : source, now) as { id: number }).id);
     const itemId = Number((this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, hidden, now, now) as { id: number }).id);
     if (blob) this.conn.prepare(INSERT_BLOB).run(itemId, blob.hash, blob.sizeBytes);
+    claimWakeMail(this.conn, turnId, mailIds);
     // Searchable however it is kept: the payload is still in memory, so a blob-held one is not read back.
     upsertItemSearch(this.conn, { id: itemId, sessionId, kind: 'user_message', hidden }, payload);
     this.conn.changed('turns', turnId);
@@ -571,6 +574,7 @@ export class ChatQueue {
     const others = batch.filter((row) => row.turnId !== into).map((row) => row.turnId);
     if (others.length > 0) {
       this.conn.prepare(MOVE_ITEMS).run(into, JSON.stringify(others));
+      moveWakeClaims(this.conn, others, into); // before the turns go, which would clear them
       this.conn.prepare(DROP_TURNS).run(JSON.stringify(others));
       for (const turnId of others) this.conn.changed('turns', turnId);
     }
@@ -587,6 +591,7 @@ export class ChatQueue {
 
   private endTurn(sessionId: string, turnId: number, ending: Ending, at: number): void {
     if (!this.conn.prepare(END_TURN).get(ending.state, ending.reason, at, turnId)) return;
+    settleWakeClaims(this.conn, turnId, null);
     this.conn.changed('turns', turnId);
     this.notice(sessionId, turnId, ending.noticeKind, ending.text, at);
   }

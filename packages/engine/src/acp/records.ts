@@ -7,6 +7,7 @@ import { estimateCost, type DispatchId, type RunnerDialect, type StoredTurnCostS
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { SQLInputValue } from 'node:sqlite';
 import { USAGE_ROLE_JOINS, usageRoleSql, type UsageBucket } from './usage-sync';
+import { settleWakeClaims } from './wakes';
 
 const OPEN_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, speed, dispatch_id, state, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
@@ -34,7 +35,24 @@ const FINISH_TURN = `UPDATE turns SET state = CASE WHEN state = 'stopped' THEN s
     stop_reason = coalesce(CASE WHEN state = 'stopped' THEN stop_reason END, ?), input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,
     cache_write_tokens = ?, thought_tokens = ?, cost_usd = ?, cost_source = ?, context_used = ?, context_size = ?, active_ms = ?,
     wait_ms = max(0, ? - created_at), telemetry_quality = ?, ended_at = ?
-  WHERE id = ?`;
+  WHERE id = ? RETURNING state`;
+
+/** The smallest context, in tokens and as a share of the window, whose sharp fall is read as the provider compacting it. */
+const COMPACTION_MIN_TOKENS = 100_000;
+const COMPACTION_MIN_SHARE = 0.25;
+/** A context at or below this share of the one before fell sharply. */
+const COMPACTION_KEPT_SHARE = 0.65;
+/** The context the session's finished turn before turn `?2` ended on, and when that turn ended. */
+const PRIOR_CONTEXT = `SELECT context_used AS used, coalesce(ended_at, created_at) AS since FROM turns
+  WHERE session_id = ?1 AND ordinal < (SELECT ordinal FROM turns WHERE id = ?2) AND state IN ('done', 'completed') AND context_used IS NOT NULL
+  ORDER BY ordinal DESC LIMIT 1`;
+/**
+ * A `model_switch` item (a move, or a compaction Relay recorded itself) alive between `?2` and `?3`: it explains a fall in
+ * context. One last marked in the same millisecond the prior turn ended counts, as it is marked right after that turn.
+ */
+const SWITCH_BETWEEN = `SELECT 1 AS yes FROM items WHERE session_id = ?1 AND item_key >= 'model_switch:' AND item_key < 'model_switch;'
+  AND kind = 'model_switch' AND updated_at >= ?2 AND created_at <= ?3 LIMIT 1`;
+const COUNT_AUTO_COMPACTION = 'UPDATE sessions SET auto_compactions = auto_compactions + 1 WHERE id = ?';
 
 /** A new item takes the session's next ordinal; one seen before (by key) is revised in place. */
 const UPSERT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
@@ -167,10 +185,17 @@ export class SessionRecords {
     const tokens = tokensOf(end.usage);
     const cost = turnCost(this.who.model, context?.costUsd ?? null, tokens);
     const quality = end.usage?.quality ?? 'partial';
-    this.write('turns', turnId, FINISH_TURN, end.state, end.stopReason, tokens.inputTokens, tokens.outputTokens,
-      tokens.cacheReadTokens, tokens.cacheWriteTokens, tokens.thoughtTokens, cost.usd, cost.source,
-      context?.used ?? null, context?.size ?? null, Math.max(0, at - promptStartedAt), promptStartedAt, quality, at, turnId,
-    );
+    this.conn.transaction(() => {
+      const row = this.conn.prepare(FINISH_TURN).get(end.state, end.stopReason, tokens.inputTokens, tokens.outputTokens,
+        tokens.cacheReadTokens, tokens.cacheWriteTokens, tokens.thoughtTokens, cost.usd, cost.source,
+        context?.used ?? null, context?.size ?? null, Math.max(0, at - promptStartedAt), promptStartedAt, quality, at, turnId,
+      ) as { state: string } | undefined;
+      if (!row) return;
+      this.conn.changed('turns', turnId);
+      // A turn the owner stopped, or one its runner cancelled, has not handled the mail it carried.
+      settleWakeClaims(this.conn, turnId, row.state === 'done' && end.stopReason !== 'cancelled' ? at : null);
+      if (row.state === 'done' && context) this.countAutoCompaction(turnId, context, at);
+    });
     const cacheDenomTokens = cacheDenomOf(quality, tokens);
     return {
       turnId,
@@ -180,6 +205,17 @@ export class SessionRecords {
         outputTokens: tokens.outputTokens, costUsd: cost.usd, partialTurns: quality === 'full' ? 0 : 1,
       },
     };
+  }
+
+  /** Counts a compaction the provider made on its own, seen as a large context falling sharply since the turn before, with no switch to explain it. */
+  private countAutoCompaction(turnId: number, { used, size }: TurnContext, at: number): void {
+    if (used <= 0 || size <= 0) return;
+    const { sessionId } = this.who;
+    const prior = this.conn.prepare(PRIOR_CONTEXT).get(sessionId, turnId) as { used: number; since: number } | undefined;
+    if (!prior || prior.used < Math.max(COMPACTION_MIN_TOKENS, COMPACTION_MIN_SHARE * size) || used > COMPACTION_KEPT_SHARE * prior.used) return;
+    if (this.conn.prepare(SWITCH_BETWEEN).get(sessionId, prior.since, at)) return;
+    this.conn.prepare(COUNT_AUTO_COMPACTION).run(sessionId);
+    this.conn.changed('sessions', sessionId);
   }
 
   /** Writes item `key` of `turnId`; a revision of an item seen before merges onto what it held. */

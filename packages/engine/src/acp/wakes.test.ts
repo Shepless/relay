@@ -13,6 +13,7 @@ import { ChatQueue } from '../views/chat-queue';
 import { wakeDelivery } from '../views/chat-writes';
 import { rpc, testEngine } from '../views/fixture';
 import { dispatchProject, mockRunner } from './fixture';
+import { SessionRecords } from './records';
 import type { AcpSessionOptions } from './session';
 
 const made: { remove: () => Promise<void> }[] = [];
@@ -21,17 +22,23 @@ afterEach(async () => {
 });
 
 /** A scheduler on the `lead` session whose deferred wakes run only when `settle` is awaited. */
-function harness(fail = false, gate?: Promise<void>): { conn: SqlConnection; scheduler: WakeScheduler; prompts: string[]; state: { busy: boolean }; mail(body: string, bodyHash?: string): void; settle(): Promise<void> } {
+function harness(fail = false, gate?: Promise<void>): { conn: SqlConnection; scheduler: WakeScheduler; prompts: string[]; state: { busy: boolean; ack: boolean }; mail(body: string, bodyHash?: string): void; settle(): Promise<void> } {
   const conn = dispatchProject();
   const blobs = { read: (hash: string) => `whole body of ${hash.slice(0, 4)}` };
   const queue: (() => void)[] = [];
   const prompts: string[] = [];
-  const state = { busy: false };
+  // `ack` off stands for a turn that never finishes cleanly, so nothing marks its mail read.
+  const state = { busy: false, ack: true };
   const scheduler = new WakeScheduler(conn, {
     busy: () => state.busy,
-    deliver: (_session, prompt) => {
+    deliver: (_session, prompt, mailIds) => {
       prompts.push(prompt);
-      const ended = (): Promise<'delivered'> => (fail ? Promise.reject(new Error('runner unavailable')) : Promise.resolve('delivered'));
+      // Stands in for the turn: finishing cleanly marks the mail it carried read.
+      const ended = (): Promise<'delivered'> => {
+        if (fail) return Promise.reject(new Error('runner unavailable'));
+        if (state.ack && conn.db.isOpen) conn.prepare('UPDATE agent_mail SET read_at = 9 WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(mailIds));
+        return Promise.resolve('delivered');
+      };
       return gate ? gate.then(ended) : ended();
     },
   }, blobs, (run) => queue.push(run), () => 9);
@@ -136,11 +143,12 @@ test.each([false, true])('a delivery still in flight (failing: %s) settles quiet
 
 test.each([false, true])('a delivery (failing: %s) that settles after the scheduler is closed leaves its mail unread and counts no failure', async (fail) => {
   const held = deferred();
-  const { conn, scheduler, mail, settle: run } = harness(fail, held.promise);
+  const { conn, scheduler, state, mail, settle: run } = harness(fail, held.promise);
   mail('Slice A merged');
   await run();
 
   scheduler.close();
+  state.ack = false; // a closing engine interrupts the turn
   held.release();
   await run();
   expect(unread(conn)).toEqual({ n: 1 });
@@ -176,7 +184,7 @@ async function settle(ready?: () => boolean, rounds = 200): Promise<void> {
 function heldRunner(options: { steering?: boolean; holdInit?: boolean } = {}) {
   const prompts: string[] = [];
   const calls: string[] = [];
-  const state = { held: false, holdInit: options.holdInit ?? false, release: (): void => undefined, releaseInit: (): void => undefined };
+  const state = { held: false, stopReason: 'end_turn', holdInit: options.holdInit ?? false, release: (): void => undefined, releaseInit: (): void => undefined };
   const configOptions = [{ id: 'model', category: 'model' }];
   const spawn: AcpSessionOptions['spawn'] = () => mockRunner(9, {
     notification: (method) => {
@@ -194,7 +202,7 @@ function heldRunner(options: { steering?: boolean; holdInit?: boolean } = {}) {
       if (method === '_session/steering') return Promise.resolve({ outcome: 'injected' });
       if (method !== 'session/prompt') return Promise.resolve({});
       prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
-      const ended = { stopReason: 'end_turn' };
+      const ended = { stopReason: state.stopReason };
       return state.held ? new Promise((resolve) => (state.release = () => resolve(ended))) : Promise.resolve(ended);
     },
   }).child;
@@ -528,7 +536,14 @@ test('a slice the pipeline completes wakes the Lead that queued it, though its r
     INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at) VALUES ('s1', 'm1', 'Parser', 1, 'docs', 'in-place', 1, 1);`);
   const inPlace: Workflow = { ...workflow('docs'), id: 'wf-in-place', slug: 'in-place', usesWorktree: false };
   const woken: string[] = [];
-  const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: (_session, prompt) => (woken.push(prompt), Promise.resolve('delivered')) }, { read: () => '' });
+  const scheduler = new WakeScheduler(conn, {
+    busy: () => false,
+    deliver: (_session, prompt, mailIds) => {
+      woken.push(prompt);
+      conn.prepare('UPDATE agent_mail SET read_at = 9 WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(mailIds));
+      return Promise.resolve('delivered');
+    },
+  }, { read: () => '' });
   const pipeline = new PipelineCoordinator({
     conn, steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never,
     worktrees: { recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null, stopMilestoneSetups: () => undefined } as never,
@@ -548,4 +563,88 @@ test('a slice the pipeline completes wakes the Lead that queued it, though its r
   expect(conn.prepare("SELECT ended_at IS NOT NULL AS closed FROM runs WHERE slice_id = 's1'").get()).toEqual({ closed: 1 });
   expect(woken).toEqual([expect.stringMatching(/\[report from Relay\] Slice "Parser" completed/)]);
   expect(unread(conn)).toEqual({ n: 0 });
+});
+
+const claims = (conn: SqlConnection): unknown => conn.prepare('SELECT DISTINCT wake_turn_id AS turn, read_at IS NULL AS unread FROM agent_mail').all();
+
+test('a wake claims its exact mail for its turn: read only as that turn finishes, 50 at a time', async () => {
+  const live = heldRunner();
+  const { engine, lead, unread, notify } = await wiredLead(live.spawn);
+  for (let n = 1; n <= 51; n += 1) engine.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES (?, 'report', ?, 1)").run(lead, `Note ${n}.`);
+
+  live.state.held = true;
+  notify();
+  await settle(() => live.prompts.length === 1);
+  const turn = (engine.conn.prepare("SELECT id FROM turns WHERE source = 'system' AND state = 'running'").get() as { id: number }).id;
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM agent_mail WHERE wake_turn_id = ?').get(turn)).toEqual({ n: 50 });
+  expect(unread()).toEqual({ n: 51 });
+
+  live.state.held = false;
+  live.state.release();
+  await settle(() => (unread() as { n: number }).n === 0);
+  expect(live.prompts).toHaveLength(2);
+  expect(live.prompts[1]).toContain('1 new message:');
+});
+
+test('wake claims survive two queued wakes folding into one turn, and a stopped wake releases them unread', async () => {
+  const live = heldRunner();
+  const { engine, lead, queue, runner, unread } = await wiredLead(live.spawn);
+  const add = (body: string): number => (engine.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES (?, 'report', ?, 1) RETURNING id").get(lead, body) as { id: number }).id;
+  const wake = (body: string): number => {
+    const mail = [add(body)];
+    return engine.conn.transaction(() => queue.append(lead, queue.store({ text: body }, false, 'system'), false, 'system', mail)).turnId;
+  };
+
+  live.state.held = true;
+  const first = wake('One.');
+  wake('Two.');
+  const run = runner.sent(lead);
+  await settle(() => live.prompts.length === 1);
+  expect(claims(engine.conn)).toEqual([{ turn: first, unread: 1 }]);
+
+  await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+  await run;
+  await settle();
+  expect(claims(engine.conn)).toEqual([{ turn: null, unread: 1 }]);
+  expect(unread()).toEqual({ n: 2 });
+});
+
+test('a wake its runner cancels stays unread and counts no failure', async () => {
+  const live = heldRunner();
+  const { engine, lead, queue, runner } = await wiredLead(live.spawn);
+  engine.conn.prepare("INSERT INTO agent_mail (id, recipient_session_id, kind, body, created_at) VALUES (7, ?, 'report', 'Done.', 1)").run(lead);
+  live.state.stopReason = 'cancelled';
+  await expect(wakeDelivery(engine.conn, queue, runner)(lead, 'Done.', [7])).resolves.toBe('interrupted');
+  expect(claims(engine.conn)).toEqual([{ turn: null, unread: 1 }]);
+});
+
+test('after a restart every open chat with unread mail is woken once, its interrupted claim released; an archived one is left', async () => {
+  const { conn, scheduler, prompts, settle: run } = harness();
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, state, archived_at, created_at, updated_at) VALUES ('old', 'Lead', 'claude', 'open', 1, 1, 1)").run();
+  conn.prepare("INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (90, 'lead', 90, 'system', 'queued', 1)").run();
+  conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, wake_turn_id) VALUES ('lead', 'report', 'Kept', 1, 90), ('old', 'report', 'Left', 1, NULL)").run();
+  conn.prepare('DELETE FROM turns WHERE id = 90').run(); // the untaken wake turn startup drops
+
+  scheduler.recover();
+  scheduler.recover();
+  await run();
+  expect(prompts).toEqual([expect.stringContaining('Kept')]);
+  expect(unread(conn)).toEqual({ n: 1 });
+});
+
+test('a sharp context fall between turns counts one automatic compaction, unless a switch explains it', () => {
+  const conn = dispatchProject();
+  let at = 10;
+  const records = new SessionRecords(conn, {} as BlobStore, { sessionId: 'lead', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, () => (at += 10));
+  const turn = (used: number): unknown => {
+    records.finishTurn(records.startTurn('owner'), { state: 'done', stopReason: 'end_turn', usage: null }, { promptStartedAt: at, context: { used, size: 200_000, costUsd: null } });
+    return (conn.prepare("SELECT auto_compactions AS n FROM sessions WHERE id = 'lead'").get() as { n: number }).n;
+  };
+
+  expect([turn(150_000), turn(120_000), turn(60_000), turn(30_000)]).toEqual([0, 0, 1, 1]); // a fall from a small context is none
+
+  turn(160_000);
+  conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES ('lead', 'model_switch:1', 1, 'model_switch', '{}', ?1, ?1)`).run((at += 1));
+  expect(turn(40_000)).toBe(1); // a manual compaction or move is already recorded
 });

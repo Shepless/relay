@@ -4,21 +4,38 @@
 // not retried at once: the next mail or turn end tries again. A wake the owner interrupted is not counted. Every wake waits for idle, so `agent_mail.only_if_idle`
 // decides nothing here: it is the sender's record only. The mail and both flags live in `project.db`; only which wakes
 // are queued or delivering right now is kept in memory.
+//
+// A delivery claims its exact mail rows for the turn that carries them (`agent_mail.wake_turn_id`), in the transaction
+// that queues that turn. Only that turn finishing cleanly marks them read, in the transaction that finishes it; a turn
+// that ends any other way releases them, so they stay unread. The claim's writes all live here.
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 
 /** How the scheduler reaches a session: whether a turn is running, and running one turn with the mail as its prompt. */
 interface WakeTarget {
   busy(sessionId: string): boolean;
-  /** Runs one turn, answering once it ends: `interrupted` when the owner cut it short; rejects when the session could not be woken or its turn failed. */
-  deliver(sessionId: string, prompt: string): Promise<'delivered' | 'interrupted'>;
+  /**
+   * Runs one turn carrying mail `mailIds`, claimed for it, answering once it ends: `delivered` once the turn finished cleanly and so marked them
+   * read, `interrupted` when it was cut short; rejects when the session could not be woken or its turn failed.
+   */
+  deliver(sessionId: string, prompt: string, mailIds: readonly number[]): Promise<'delivered' | 'interrupted'>;
 }
 
 /** Consecutive failed wakes after which a session is parked until the owner writes to it. */
 const WAKE_FAILURE_LIMIT = 3;
 /** The most notes one wake delivers; any left over are delivered by the next. */
 const MAIL_PER_WAKE = 50;
+/** The most chats startup recovery reads at once. */
+const RECOVERY_PAGE = 100;
 
-const WAKEABLE = 'SELECT stopped_by_owner AS stopped, wake_failures AS failures, ended_at AS endedAt FROM sessions WHERE id = ?';
+/** Whether a chat may be woken now: not stopped, parked, ended, archived or being handed over. */
+const WAKEABLE = `SELECT 1 AS yes FROM sessions AS s WHERE s.id = ? AND s.stopped_by_owner = 0 AND s.wake_failures < ${WAKE_FAILURE_LIMIT}
+  AND s.ended_at IS NULL AND s.archived_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM lead_handover AS h WHERE h.source = s.id AND h.phase = 'preparing')`;
+/** The next page of open chats after `?` with unread mail, found through `agent_mail_unread`. */
+const UNREAD_CHATS = `SELECT m.recipient_session_id AS id FROM agent_mail AS m INDEXED BY agent_mail_unread
+  JOIN sessions AS s ON s.id = m.recipient_session_id
+  WHERE m.read_at IS NULL AND m.recipient_session_id > ? AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL AND s.ended_at IS NULL
+  GROUP BY m.recipient_session_id ORDER BY m.recipient_session_id LIMIT ${RECOVERY_PAGE}`;
 const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, m.sender_session_id AS senderSessionId, s.agent_name AS sender,
     r.ended_at AS runEndedAt
   FROM agent_mail AS m
@@ -27,8 +44,30 @@ const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, m.sender_s
   LEFT JOIN runs AS r ON r.id = coalesce(m.run_id, d.run_id)
   WHERE m.recipient_session_id = ? AND m.read_at IS NULL ORDER BY m.id LIMIT ${MAIL_PER_WAKE}`;
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
+const CLAIM = 'UPDATE agent_mail SET wake_turn_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
+const MOVE_CLAIMS = 'UPDATE agent_mail SET wake_turn_id = ? WHERE wake_turn_id IN (SELECT value FROM json_each(?))';
+const ACKNOWLEDGE = 'UPDATE agent_mail SET read_at = ? WHERE wake_turn_id = ? AND read_at IS NULL';
+const RELEASE = 'UPDATE agent_mail SET wake_turn_id = NULL WHERE wake_turn_id = ? AND read_at IS NULL';
 const WOKE = 'UPDATE sessions SET wake_failures = 0 WHERE id = ?';
 const WAKE_FAILED = 'UPDATE sessions SET wake_failures = wake_failures + 1 WHERE id = ?';
+
+type Writes = Pick<SqlConnection, 'prepare'>;
+
+/** Claims unread mail `mailIds` for wake turn `turnId`, inside the transaction that queues it. */
+export function claimWakeMail(conn: Writes, turnId: number, mailIds: readonly number[]): void {
+  if (mailIds.length > 0) conn.prepare(CLAIM).run(turnId, JSON.stringify(mailIds));
+}
+
+/** Turns `from` are being folded into turn `into`: their claims go with them, before those turns are deleted. */
+export function moveWakeClaims(conn: Writes, from: readonly number[], into: number): void {
+  conn.prepare(MOVE_CLAIMS).run(into, JSON.stringify(from));
+}
+
+/** Turn `turnId` ended, inside the transaction that ends it: cleanly (at `readAt`), the mail it claimed is read; otherwise (null) the claim is dropped. */
+export function settleWakeClaims(conn: Writes, turnId: number, readAt: number | null): void {
+  if (readAt !== null) conn.prepare(ACKNOWLEDGE).run(readAt, turnId);
+  else conn.prepare(RELEASE).run(turnId);
+}
 
 interface Note {
   readonly id: number;
@@ -60,6 +99,7 @@ export class WakeScheduler {
   private readonly queued = new Set<string>();
   private readonly delivering = new Set<string>();
   private closed = false;
+  private recovered = false;
 
   constructor(
     private readonly conn: SqlConnection,
@@ -78,6 +118,25 @@ export class WakeScheduler {
   close(): void {
     this.closed = true;
     this.queued.clear();
+  }
+
+  /** Whether chat `sessionId` has a wake under way, from its claim until its turn's end has acknowledged it: no handover may start meanwhile. */
+  isDelivering(sessionId: string): boolean {
+    return this.delivering.has(sessionId);
+  }
+
+  /** Once, after a restart, when runners can start: queues a wake for every open chat still holding unread mail, a page at a time. */
+  recover(): void {
+    if (this.recovered || !this.isOpen()) return;
+    this.recovered = true;
+    let after = '';
+    for (;;) {
+      const page = this.conn.prepare(UNREAD_CHATS).all(after) as unknown as { id: string }[];
+      for (const { id } of page) this.notify(id);
+      const last = page.at(-1);
+      if (!last || page.length < RECOVERY_PAGE) return;
+      after = last.id;
+    }
   }
 
   private isOpen(): boolean {
@@ -125,16 +184,14 @@ export class WakeScheduler {
     if (await this.deliverNotes(sessionId, notes)) this.notify(sessionId);
   }
 
-  /** Delivers `notes` as one turn and marks them read; false when it was interrupted, failed, or the scheduler or database closed meanwhile. */
+  /** Delivers `notes` as one turn, which marks them read as it finishes; false when it was interrupted, failed, or the scheduler or database closed meanwhile. */
   private async deliverNotes(sessionId: string, notes: readonly Note[]): Promise<boolean> {
     this.delivering.add(sessionId);
     try {
       // An interrupted wake (the owner steered or stopped it) is no failure: its mail stays unread, delivered again at the next turn end.
-      if ((await this.target.deliver(sessionId, compose(notes, this.blobs))) === 'interrupted' || !this.isOpen()) return false;
-      this.conn.transaction(() => {
-        this.conn.prepare(MARK_READ).run(this.now(), JSON.stringify(notes.map((note) => note.id)));
-        this.conn.prepare(WOKE).run(sessionId);
-      });
+      const outcome = await this.target.deliver(sessionId, compose(notes, this.blobs), notes.map((note) => note.id));
+      if (outcome === 'interrupted' || !this.isOpen()) return false;
+      this.conn.prepare(WOKE).run(sessionId);
       return true;
     } catch (error) {
       if (!this.isOpen() || isClosedDbError(error)) return false;
@@ -147,7 +204,6 @@ export class WakeScheduler {
   }
 
   private wakeable(sessionId: string): boolean {
-    const row = this.conn.prepare(WAKEABLE).get(sessionId) as { stopped: number; failures: number; endedAt: number | null } | undefined;
-    return row !== undefined && row.stopped === 0 && row.failures < WAKE_FAILURE_LIMIT && row.endedAt === null;
+    return this.conn.prepare(WAKEABLE).get(sessionId) !== undefined;
   }
 }

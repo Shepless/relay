@@ -5,6 +5,7 @@ import { RUNNERS, type EngineToServer, type RpcInput, type SessionId } from '@re
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { addModelSwitch, messageOf, payloadOf, type ReadBlob } from './chat-items';
+import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
@@ -166,34 +167,45 @@ export function replyEvent(readBlob: ReadBlob, reply: Reply): NotifyEvent {
 }
 
 /** How the turn that took message `?` ended (it may have been folded into another queued turn as it was taken). */
-const WAKE_ENDED = 'SELECT t.id, t.state FROM items AS i JOIN turns AS t ON t.id = i.turn_id WHERE i.id = ?';
+const WAKE_ENDED = 'SELECT t.id, t.state, t.stop_reason AS reason FROM items AS i JOIN turns AS t ON t.id = i.turn_id WHERE i.id = ?';
 /** A wake's turn nothing took (the chat was stopped or the engine drained first): it goes, its message with it, so it never runs after its mail is woken again. */
 const DROP_UNTAKEN = "DELETE FROM turns WHERE id = ? AND state = 'queued'";
 
 /**
+ * How the wake turn that took message `itemId` ended. One never taken is dropped, message and all. Any end but `done` releases
+ * the mail it claimed: a turn stopped before its prompt was sent never finishes in the runner, which would otherwise do so.
+ */
+function wakeOutcome(conn: Conn, sessionId: string, itemId: number): 'delivered' | 'interrupted' {
+  const ended = conn.prepare(WAKE_ENDED).get(itemId) as { id: number; state: string; reason: string | null } | undefined;
+  if (!ended) throw new Error("The wake's turn ended removed");
+  if (ended.state !== 'done') {
+    conn.transaction(() => {
+      settleWakeClaims(conn, ended.id, null);
+      if (ended.state !== 'queued') return;
+      conn.prepare(DROP_UNTAKEN).run(ended.id);
+      conn.changed('turns', ended.id);
+      conn.changed('items', itemId);
+      conn.changed('sessions', sessionId);
+    });
+  }
+  if (ended.state === 'stopped' || ended.reason === 'cancelled') return 'interrupted';
+  if (ended.state !== 'done') throw new Error(`The wake's turn ended ${ended.state}`);
+  return 'delivered';
+}
+
+/**
  * A wake's delivery (`WakeTarget.deliver`): `prompt` is queued in chat `sessionId` as Relay's own message and its queue is
  * run by `runner` (`ChatRunner.sent`), answering as soon as the turn that took the message ends, not when the whole queue
- * is drained, so its mail is read at once. That turn ended `done` delivers; one the owner cut short (`stopped`: a steer, a
- * stop or the engine closing) is `interrupted`, its mail kept unread and not counted against the chat; a failed one, or
+ * is drained. The turn claims mail `mailIds` as it is queued and marks it read as it finishes. That turn ended `done` delivers; one cut short
+ * (`stopped`: a steer, a stop or the engine closing; or cancelled by its runner) is `interrupted`, its mail kept unread and not counted against the chat; a failed one, or
  * one never taken (removed, not left to run later), rejects and is counted.
  */
 export function wakeDelivery(conn: Conn, queue: ChatQueue, runner: { sent(sessionId: string, until?: number): Promise<void> }) {
-  return async (sessionId: string, prompt: string): Promise<'delivered' | 'interrupted'> => {
+  return async (sessionId: string, prompt: string, mailIds: readonly number[] = []): Promise<'delivered' | 'interrupted'> => {
     const stored = queue.store({ text: prompt }, false, 'system');
-    const { turnId, itemId } = conn.transaction(() => queue.append(sessionId, stored, false, 'system'));
+    const { turnId, itemId } = conn.transaction(() => queue.append(sessionId, stored, false, 'system', mailIds));
     await runner.sent(sessionId, turnId);
-    const ended = conn.prepare(WAKE_ENDED).get(itemId) as { id: number; state: string } | undefined;
-    if (ended?.state === 'queued') {
-      conn.transaction(() => {
-        conn.prepare(DROP_UNTAKEN).run(ended.id);
-        conn.changed('turns', ended.id);
-        conn.changed('items', itemId);
-        conn.changed('sessions', sessionId);
-      });
-    }
-    if (ended?.state === 'stopped') return 'interrupted';
-    if (ended?.state !== 'done') throw new Error(`The wake's turn ended ${ended?.state ?? 'removed'}`);
-    return 'delivered';
+    return wakeOutcome(conn, sessionId, itemId);
   };
 }
 

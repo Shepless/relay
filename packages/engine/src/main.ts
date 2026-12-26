@@ -202,6 +202,7 @@ const session: EngineSession = new EngineSession({
     triggers.start();
     reminders.start(conn);
     architecture.start();
+    scheduler.recover(); // mail a restart left unread wakes its chat
   },
   repoDir,
   worktrees,

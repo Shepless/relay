@@ -98,7 +98,12 @@ test('reminder fires via keepMail (kind: reminder) and WakeScheduler, completes 
     conn,
     {
       busy: () => false,
-      deliver: (sessionId, prompt) => (delivered.push({ sessionId, prompt }), Promise.resolve('delivered')),
+      deliver: (sessionId, prompt, mailIds) => {
+        delivered.push({ sessionId, prompt });
+        // Stands in for the turn: finishing cleanly marks the mail it carried read.
+        conn.prepare('UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?))').run(clock.now(), JSON.stringify(mailIds));
+        return Promise.resolve('delivered');
+      },
     },
     { read: () => '' },
     (run) => run(),
