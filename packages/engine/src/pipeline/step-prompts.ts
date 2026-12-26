@@ -23,19 +23,28 @@ Showing things in a reply: chart data with a \`\`\`chart JSON block of exactly t
 
 Keep replies short: one or two sentences on what you did and why it matters. Relay's screens show the plans and checks.`;
 
+/** Relay's lean testing rules, the same for every project: what a builder and a repairer write, and what a reviewer holds them to. */
+const TEST_RULES = '\n\nTesting rules: extend an existing test before adding a new one. Never scrape source, CSS or README text in a test, except in one central policy test. '
+  + 'Never sleep on real timeouts. Share read-only setup and give each test its own writable copy. Keep the guards for security, migrations, recovery and past bugs.';
+
 const REVIEW_CORE = `You are an independent, adversarial reviewer. Never edit files. Cite concrete evidence for every finding (file, line, the failure, the minimal fix). `
   + 'End with exactly one relay `verdict` tool call with your `summary`, your `findings` (severity `must` blocks approval, `small` is optional polish) and, on a slice, your ruling on each acceptance check in `checks`: '
   + 'approve when every check is met and no finding is `must` (small notes allowed), changes_needed for any `must` finding or unmet check, needs_decision only for a question the owner must answer. A verdict that contradicts its findings or rulings is refused. '
-  + 'The owner reads the `summary`: write it in plain everyday English. Findings and check reasons stay exact and technical.';
+  + 'The owner reads the `summary`: write it in plain everyday English. Findings and check reasons stay exact and technical.'
+  + `${TEST_RULES} Challenge a weak or redundant test as firmly as a missing one.`;
 
 const REPAIR_CORE = 'Fix the exact root causes of the failing check or review without redoing sound parts. Stay within the slice and the failure\'s scope, '
-  + 'verify with targeted checks only, and tick each of the slice\'s tasks with the relay `task_done` tool.';
+  + 'verify with targeted checks only, and tick each of the slice\'s tasks with the relay `task_done` tool.'
+  + TEST_RULES;
 
 const DESIGN_CORE = 'Never edit the project\'s source files. Build one self-contained, responsive HTML mock-up: inline CSS, no scripts or external assets, `:root` token fallbacks, '
   + 'a `390px` media query, and no fake phone frame, viewport or tint chrome. Save it with the relay `artifact` tool (`save_design`) and check it with `visual_qa` on desktop and mobile until it is clean.';
 
 /** The release workflow's one model step, whose result is the release's notes. */
 const RELEASE_NOTES_STEP = 'release_notes';
+
+/** The delivery build step, the one agent step that writes a slice's code. */
+const BUILD_STEP = 'build';
 
 const AGENT_CORE = 'Follow the task, the rules and the attached records. Ask the owner (`ask_user`) only what is theirs to decide. End as the step\'s task says.';
 
@@ -47,7 +56,9 @@ export function stepCoreInstructions({ step_type, step_name, output }: Pick<Work
   if (step_type === 'review' || output === 'verdict') return REVIEW_CORE;
   if (step_type === 'repair') return REPAIR_CORE;
   if (step_name === RELEASE_NOTES_STEP) return RELEASE_NOTES_CORE;
-  return step_type === 'agent' && output === 'design' ? DESIGN_CORE : AGENT_CORE;
+  if (step_type === 'agent' && output === 'design') return DESIGN_CORE;
+  // The delivery build is the one other step that writes tests.
+  return step_name === BUILD_STEP ? `${AGENT_CORE}${TEST_RULES}` : AGENT_CORE;
 }
 
 /** Who a model step runs as: named for the step itself, with its core mechanics as its instructions (no host-edited agent is consulted). */

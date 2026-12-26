@@ -30,6 +30,15 @@ test.each([
   expect(stepCoreInstructions(step)).toMatch(expected);
 });
 
+test.each([
+  { name: 'build', step: { step_name: 'build', step_type: 'agent' }, has: true },
+  { name: 'repair', step: { step_name: 'repair', step_type: 'repair' }, has: true },
+  { name: 'review', step: { step_name: 'review', step_type: 'review' }, has: true },
+  { name: 'a report agent', step: { step_name: 'x', step_type: 'agent', output: 'report' }, has: false },
+] as const)('the lean testing rules are built into $name: $has', ({ step, has }) => {
+  expect(stepCoreInstructions(step).includes('Testing rules: extend an existing test')).toBe(has);
+});
+
 test('a step runs as itself with its core mechanics, never a host agent', () => {
   const step = { step_name: 'mockup', step_type: 'agent', output: 'design' } as const;
   expect(stepIdentity(step)).toEqual({ name: 'mockup', instructions: stepCoreInstructions(step) });

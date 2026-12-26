@@ -253,7 +253,9 @@ const SLICE_DESCRIPTION = [
   '<what changes and why, in plain words>',
   'Simpler because: <what this removes, reuses or replaces, in plain words>',
   '## Acceptance',
-  '- [ ] <what the owner can see is true> (proof: tests | id: short-id)',
+  '- [ ] <new behaviour a new or extended test shows> (proof: tests | id: short-id)',
+  '- [ ] <something the existing project check already covers> (proof: check | id: other-id)',
+  '- [ ] <something only reading the change shows> (proof: review | id: third-id)',
   '## Tasks',
   '- [ ] <technical task: files, symbols, tests>',
 ].join('\n');

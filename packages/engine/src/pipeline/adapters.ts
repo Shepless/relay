@@ -137,14 +137,18 @@ const OWNER_FEEDBACK = `SELECT e.kind, json_extract(e.data_json, '$.note') AS no
   ORDER BY e.id DESC LIMIT 1`;
 /** The passing runs of the slice's latest passing `command` step (one per check it ran), or its latest passing run alone when kept outside a step. */
 const LATEST_PASSING_CHECKS = `WITH latest AS (SELECT id, dispatch_id FROM check_runs WHERE slice_id = ?1 AND outcome = 'passed' ORDER BY id DESC LIMIT 1)
-  SELECT c.command, c.cwd, c.counts_known AS countsKnown, c.passed, c.failed FROM check_runs AS c JOIN latest AS l ON c.id = l.id OR c.dispatch_id = l.dispatch_id
+  SELECT c.command, c.cwd, c.counts_known AS countsKnown, c.passed, c.failed, c.duration_ms AS durationMs FROM check_runs AS c JOIN latest AS l ON c.id = l.id OR c.dispatch_id = l.dispatch_id
   WHERE c.slice_id = ?1 AND c.outcome = 'passed' ORDER BY c.id LIMIT ${MAX_PROJECT_CHECKS}`;
-/** A check whose proof is its tests (`tests`, `Test`, `test suite`: `LIKE` ignores case). */
-const TEST_PROOF = "proof LIKE 'test%'";
-/** A passing check proves the slice's test-proved checks, ruled whole by its step: a reason from an earlier ruling is cleared. */
+/** The durations of the project's newest passing check runs, newest first; bounded, so a long history is never read. */
+const RECENT_PASSING_DURATIONS = `SELECT command, cwd, duration_ms AS durationMs
+  FROM (SELECT command, cwd, outcome, duration_ms, created_at FROM check_runs ORDER BY created_at DESC LIMIT 200)
+  WHERE outcome = 'passed' AND duration_ms > 0 ORDER BY created_at DESC`;
+/** A check the project check itself proves: by its tests or as an existing check (`tests`, `Test suite`, `check`: `LIKE` ignores case). */
+const TEST_PROOF = "(proof LIKE 'test%' OR proof LIKE 'check%')";
+/** A passing check proves the slice's test- and check-proved checks, ruled whole by its step: a reason from an earlier ruling is cleared. */
 const MEET_TESTS = `UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL
   WHERE slice_id = ? AND ${TEST_PROOF} AND met = 0 RETURNING id`;
-/** Whether any of the slice's checks, ruled or not, is proved by its tests: only a real run of the project check can prove it. */
+/** Whether any of the slice's checks, ruled or not, is proved by the project check: only a real run of the project check can prove it. */
 const NEEDS_TESTS = `SELECT 1 FROM acceptance_checks WHERE slice_id = ? AND ${TEST_PROOF} LIMIT 1`;
 /** The slice's unruled checks, which a docs-scoped check (run only without test-proved ones) may rule from the doc paths they name. */
 const UNRULED = 'SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND met = 0';
@@ -652,18 +656,36 @@ export function reviewResult(store: RuntimeStore, dispatchId: string): Pick<Step
   return { ...recorded, outcome: 'succeeded', summary: recorded.summary ?? `Reviewer: ${recorded.verdict}` };
 }
 
+const seconds = (durationMs: number): string => `${Math.max(1, Math.round(durationMs / 1000))} s`;
+
+/** How long each project check's latest passing run took, as a sentence; '' when none has passed. */
+function currentDurations(conn: SqlConnection, checks: readonly ProjectCheck[]): string {
+  const rows = conn.prepare(RECENT_PASSING_DURATIONS).all() as { command: string; cwd: string; durationMs: number }[];
+  const took = checks.flatMap((check) => {
+    const run = rows.find((row) => row.command === check.command && row.cwd === check.cwd);
+    return run ? [`${checks.length === 1 ? '' : `\`${formatCheckLabel(check)}\` `}${seconds(run.durationMs)}`] : [];
+  });
+  return took.length === 0 ? '' : `Latest passing run took ${took.join(', ')}; do not make it slower without need. `;
+}
+
 /** What a build or repair is told about the project check: Relay runs the whole of it after the turn, so the Coder runs only what it touched. */
 function checkBoundary(conn: SqlConnection): string {
   const checks = readProjectChecks(conn);
   const labels = checks.map((check) => `\`${formatCheckLabel(check)}\``).join(', ');
-  const named = checks.length === 0 ? '' : `The project ${checks.length === 1 ? `check is ${labels}; Relay runs it` : `checks are ${labels}; Relay runs them`} right after your turn. `;
+  const named = checks.length === 0 ? '' : `The project ${checks.length === 1 ? `check is ${labels}; Relay runs it` : `checks are ${labels}; Relay runs them`} right after your turn. ${currentDurations(conn, checks)}`;
   return `\n\n${named}Run only the targeted checks for the files you changed: never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree.`;
 }
 
-/** The slice's latest passing check run(s) as a review reads them: each check's label, with its counts when they were read. */
+/** The slice's latest passing check run(s) as a review reads them: each check's label, with its counts when they were read and how long it took. */
 function latestPassing(conn: SqlConnection, sliceId: string): string {
-  const rows = conn.prepare(LATEST_PASSING_CHECKS).all(sliceId) as { command: string; cwd: string; countsKnown: number; passed: number; failed: number }[];
-  const counts = (row: (typeof rows)[number]): string => (row.countsKnown === 1 ? ` (${row.passed} passed, ${row.failed} failed)` : '');
+  const rows = conn.prepare(LATEST_PASSING_CHECKS).all(sliceId) as { command: string; cwd: string; countsKnown: number; passed: number; failed: number; durationMs: number }[];
+  const counts = (row: (typeof rows)[number]): string => {
+    const parts = [
+      ...(row.countsKnown === 1 ? [`${row.passed} passed, ${row.failed} failed`] : []),
+      ...(row.durationMs > 0 ? [`took ${seconds(row.durationMs)}`] : []),
+    ];
+    return parts.length === 0 ? '' : ` (${parts.join('; ')})`;
+  };
   const [only] = rows;
   if (rows.length === 0 || !only) return 'none has passed yet';
   if (rows.length === 1) return `passed${counts(only)} with \`${formatCheckLabel(only)}\``;

@@ -77,5 +77,6 @@ test('validatePlan rejects each departure from the canonical structure', () => {
 
 test('the slice tool\'s description includes the canonical checkbox plan template', () => {
   const description = TOOL_REGISTRY.slice?.description ?? '';
-  expect(validatePlan(description)).toEqual({ ok: true, checks: 1, tasks: 1 });
+  expect(validatePlan(description)).toEqual({ ok: true, checks: 3, tasks: 1 });
+  expect(readPlan(description).checkItems.map((check) => check.proof)).toEqual(['tests', 'check', 'review']);
 });
