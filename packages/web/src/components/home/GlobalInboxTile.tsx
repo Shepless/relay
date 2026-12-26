@@ -14,7 +14,7 @@ import { Icon } from '../relay/Icon';
 import { EmptyState, FlatList, FlatListRow } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { ago } from '../work-index';
-import { globalInboxModel, type GlobalActivity, type GlobalFilter, type GlobalInboxModel, type GlobalRow } from './global-inbox-model';
+import { globalInboxModel, leftOut, type GlobalActivity, type GlobalFilter, type GlobalInboxModel, type GlobalRow } from './global-inbox-model';
 import { HomeTile } from './HomeTile';
 
 const GLOBAL_INBOX_VIEW = { name: 'globalInbox' } as const;
@@ -103,7 +103,7 @@ function Lists({ model, filter, onFilter, actions }: ListsProps) {
   const shows = (section: GlobalFilter) => filter === 'all' || filter === section;
   const needs = shows('needs') ? model.needs : [];
   const ready = shows('ready') ? model.ready : [];
-  const more = filter === 'activity' ? [] : model.more;
+  const more = leftOut(model, filter);
   const quiet = filter === 'all' ? model.counts.activity : 0;
   const activity = filter === 'activity' ? model.activity : [];
   const empty = needs.length + ready.length + more.length + quiet + activity.length === 0;
@@ -120,8 +120,8 @@ function Lists({ model, filter, onFilter, actions }: ListsProps) {
         </FlatList>
       )}
       {more.map(({ projectId, project, count }) => (
-        <Button key={projectId} variant="ghost" size="sm" iconRight="arrow-right" className="my-1 self-start" onClick={() => navigate(projectHref(projectId, 'inbox'))}>
-          {count} more in {project}
+        <Button key={projectId} variant="ghost" size="sm" iconRight="arrow-right" className="my-1 max-w-full min-w-0 self-start" onClick={() => navigate(projectHref(projectId, 'inbox'))}>
+          <span className="truncate">{count} more in {project}</span>
         </Button>
       ))}
       {quiet > 0 && (
@@ -162,7 +162,10 @@ function ActivityRow({ activity, actions }: { readonly activity: GlobalActivity;
           className="flex min-h-11 w-full min-w-0 cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary md:min-h-10">
           <Icon name="circle-check" className="text-success" />
           <span className="min-w-0 flex-1 text-[13px] font-medium tabular-nums wrap-anywhere">{entry.title}</span>
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{activity.project} · {ago(entry.occurredAt)}</span>
+          <span className="flex max-w-1/2 min-w-0 text-xs text-muted-foreground tabular-nums">
+            <span className="truncate">{activity.project}</span>
+            <span className="shrink-0 whitespace-pre"> · {ago(entry.occurredAt)}</span>
+          </span>
           <Icon name="chevron-down" size={14} className={cn('text-muted-foreground transition-transform duration-150', !open && '-rotate-90')} />
         </button>
       </FlatListRow>
@@ -193,7 +196,7 @@ function ItemRow({ row, actions }: { readonly row: GlobalRow; readonly actions: 
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-7 md:pl-0">
             {asksOwner(item) && <Button variant="outline" size="sm" aria-expanded={answering} onClick={() => setAnswering(!answering)}>{answering ? 'Close' : item.kind === 'approval' ? 'Review' : 'Answer'}</Button>}
-            <Button variant="ghost" size="sm" onClick={() => navigate(inboxHref(projectId, item))}>{openLabel(item) ?? `Open ${project}`}</Button>
+            <Button variant="ghost" size="sm" className="max-w-full min-w-0" onClick={() => navigate(inboxHref(projectId, item))}><span className="truncate">{openLabel(item) ?? `Open ${project}`}</span></Button>
             <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(projectId, item)} />
             <IconButton icon="check" size="sm" label="Done" onClick={() => actions.done(projectId, item)} />
           </div>

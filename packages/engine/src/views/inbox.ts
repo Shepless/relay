@@ -362,6 +362,19 @@ function headOf(parts: readonly Part[]): InboxHead {
   return { items: items.sort(order).slice(0, INBOX_HEAD_CAP), counts: combined(parts).counts };
 }
 
+/** The sources of what waits on the owner that can hold more than one listing: only open work, never history. */
+const WAITING: ReadonlySet<SourceName> = new Set(['question', 'slice', 'parkedPlaybook', 'release']);
+
+/** `source` read to its end, a listing at a time, so that what it counts is a total and not a minimum. */
+function readToEnd(source: Source, conn: Conn, now: number): Part {
+  const pages = [source.read(conn, now)];
+  for (let more = pages[0]?.more; more; more = pages.at(-1)?.more) pages.push(source.read(conn, now, more));
+  return {
+    items: pages.flatMap((page) => page.items), snoozed: pages.flatMap((page) => page.snoozed),
+    eligible: pages.flatMap((page) => page.eligible), more: null,
+  };
+}
+
 /** Whether `changes` can alter what `source` lists; `cardsMoved`: whether the open cards that may stand for its items changed. */
 const altered = ({ tables, folds }: Source, changes: Changes, cardsMoved: boolean): boolean =>
   changes.has('inbox_state') || (folds === true && cardsMoved) || tables.some((table) => changes.has(table));
@@ -369,15 +382,18 @@ const altered = ({ tables, folds }: Source, changes: Changes, cardsMoved: boolea
 /**
  * The newest of every source, or the one page `after` names, as `draw` puts it together. It keeps what each source last
  * listed, so a commit reads again only the sources it can alter, and answers a new value only when that value differs.
+ * With `totals`, what waits on the owner is read to its end.
  */
-function projection<V>(conn: Conn, now: () => number, draw: (parts: readonly Part[]) => V, after?: InboxCursor): ViewSource<V> {
+function projection<V>(
+  conn: Conn, now: () => number, draw: (parts: readonly Part[]) => V, { after, totals = false }: { readonly after?: InboxCursor | undefined; readonly totals?: boolean } = {},
+): ViewSource<V> {
   // Set-aside pages can include any source. Watch all their tables without reading their open lists.
   const names = after === undefined ? NAMES : isAside(after.source) ? [] : [after.source];
   const parts = new Map<SourceName, Part>();
   /** Reads `name` again; answers whether what it lists changed, and whether what it could list did. */
   const refresh = (name: SourceName): { readonly listed: boolean; readonly eligible: boolean } => {
     const before = parts.get(name);
-    const next = SOURCES[name].read(conn, now(), after);
+    const next = totals && WAITING.has(name) ? readToEnd(SOURCES[name], conn, now()) : SOURCES[name].read(conn, now(), after);
     parts.set(name, next);
     return {
       listed: !isDeepStrictEqual([next.items, next.snoozed, next.more], [before?.items, before?.snoozed, before?.more]), eligible: !isDeepStrictEqual(next.eligible, before?.eligible),
@@ -469,7 +485,7 @@ export const earliestSnooze = (conn: Conn, now: number): number | null =>
 
 /** The `inbox` view: the newest of every source and what the owner set aside, or the one page `after` names. */
 export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> {
-  const open = projection(conn, now, combined, after);
+  const open = projection(conn, now, combined, { after });
   if (after && !isAside(after.source)) return open;
   let listed: ProjectInbox;
   const value = (): ProjectInbox => setAside(conn, now(), listed, after);
@@ -516,4 +532,4 @@ export function latestSender<T>(send: (value: T) => Promise<void>): { offer(valu
 }
 
 /** The head the engine reports to the host, kept up to date the same way as the view. */
-export const inboxHeadSource = (conn: Conn, now: () => number): ViewSource<InboxHead> => projection(conn, now, headOf);
+export const inboxHeadSource = (conn: Conn, now: () => number): ViewSource<InboxHead> => projection(conn, now, headOf, { totals: true });

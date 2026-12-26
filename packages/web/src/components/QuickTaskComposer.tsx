@@ -19,7 +19,16 @@ function useNoCheck(projectId: string): boolean {
   return none === projectId;
 }
 
-function useQuickStart(projectId: string, onStarted: (() => void) | undefined) {
+interface QuickTaskComposerProps {
+  readonly projectId: string;
+  readonly onStarted?: (() => void) | undefined;
+  /** Told when a request goes out and when it is answered, so what picks the project can hold still meanwhile. */
+  readonly onSending?: ((sending: boolean) => void) | undefined;
+  /** Nothing can be sent, though what is typed stays: the project is no longer there. */
+  readonly blocked?: boolean;
+}
+
+function useQuickStart({ projectId, onStarted, onSending, blocked }: QuickTaskComposerProps) {
   const socket = useTransport();
   const [intent, setIntent] = useState('');
   const [hints, setHints] = useState('');
@@ -36,10 +45,11 @@ function useQuickStart(projectId: string, onStarted: (() => void) | undefined) {
   }
   const start = async (event: FormEvent) => {
     event.preventDefault();
-    const attempt = busy ? null : attemptFor(last, intent, hints, mintKey);
+    const attempt = busy || blocked ? null : attemptFor(last, intent, hints, mintKey);
     if (attempt === null) return;
     setLast(attempt);
     setBusy(true);
+    onSending?.(true);
     setError(null);
     try {
       const answer = await socket.call('pipeline.build', attempt, projectId);
@@ -52,13 +62,15 @@ function useQuickStart(projectId: string, onStarted: (() => void) | undefined) {
       setError(messageOf(failure));
     }
     setBusy(false);
+    onSending?.(false);
   };
   return { intent, setIntent, hints, setHints, busy, error, notice, start };
 }
 
 /** One line that starts a standalone quick task at once: Enter or `Build`, with the files it concerns if the owner names any. */
-export function QuickTaskComposer({ projectId, onStarted }: { readonly projectId: string; readonly onStarted?: (() => void) | undefined }) {
-  const { intent, setIntent, hints, setHints, busy, error, notice, start } = useQuickStart(projectId, onStarted);
+export function QuickTaskComposer(props: QuickTaskComposerProps) {
+  const { projectId, blocked = false } = props;
+  const { intent, setIntent, hints, setHints, busy, error, notice, start } = useQuickStart(props);
   const noCheck = useNoCheck(projectId);
   const [naming, setNaming] = useState(false);
   const warning = noCheck ? NO_CHECK_WARNING : notice;
@@ -68,7 +80,7 @@ export function QuickTaskComposer({ projectId, onStarted }: { readonly projectId
       <div className="flex min-w-0 items-center gap-2">
         <Input className="min-w-0 flex-1" aria-label="What should change?" placeholder="Quick task: what should change?" value={intent} readOnly={busy} onChange={(event) => setIntent(event.target.value)} enterKeyHint="go" />
         <IconButton icon="folder" label="Add a folder or file" aria-expanded={naming} onClick={() => setNaming((shown) => !shown)} />
-        <Button type="submit" variant="primary" loading={busy} disabled={intent.trim() === ''}>Build</Button>
+        <Button type="submit" variant="primary" loading={busy} disabled={blocked || intent.trim() === ''}>Build</Button>
       </div>
       {naming && <Input code aria-label="Files or folders" placeholder="Relative paths, separated by commas" value={hints} readOnly={busy} onChange={(event) => setHints(event.target.value)} />}
       {warning !== null && <p role="status" className="text-xs text-warning">{warning}</p>}

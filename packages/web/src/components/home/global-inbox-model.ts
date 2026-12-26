@@ -5,6 +5,7 @@ import { grouped, type ActivityEntry } from '../inbox-model';
 /** The pure side of Home's Inbox: every project's last reported items, in the order the owner reads them. */
 
 type Project = ViewValue<'projects'>['projects'][number];
+type Head = GlobalInbox['projects'][number];
 
 export type GlobalFilter = 'all' | 'needs' | 'ready' | 'activity';
 
@@ -30,8 +31,8 @@ export interface GlobalInboxModel {
   readonly activity: readonly GlobalActivity[];
   /** The engines' own totals, which may count more than the rows a project's head carries. */
   readonly counts: { readonly needs: number; readonly ready: number; readonly activity: number };
-  /** Projects with more waiting than their head carries: the rest are in their own Inbox. */
-  readonly more: readonly (ProjectRef & { readonly count: number })[];
+  /** Projects with more waiting than their head carries, by section: the rest are in their own Inbox. */
+  readonly more: readonly (ProjectRef & { readonly needs: number; readonly ready: number })[];
   readonly stale: readonly string[];
   /** Projects that have never reported: theirs is not an empty Inbox. */
   readonly unreported: number;
@@ -42,8 +43,11 @@ const occurredAt = ({ entry }: GlobalActivity): number => (entry.type === 'item'
 
 export const titleOf = ({ projectId, summary }: Project): string => summary.title || projectId;
 
+export const headsByProject = (inbox: GlobalInbox | null): ReadonlyMap<string, Head> =>
+  new Map(inbox?.projects.map((head) => [head.projectId, head]));
+
 export function globalInboxModel(inbox: GlobalInbox, projects: readonly Project[]): GlobalInboxModel {
-  const heads = new Map(inbox.projects.map((head) => [head.projectId, head]));
+  const heads = headsByProject(inbox);
   const listed = projects.flatMap((project) => {
     const head = heads.get(project.projectId);
     if (head === undefined) return [];
@@ -56,11 +60,12 @@ export function globalInboxModel(inbox: GlobalInbox, projects: readonly Project[
   const activity = listed
     .flatMap(({ ref, head }) => grouped(head.items.filter((item) => item.bucket === 'activity')).map((entry): GlobalActivity => ({ ...ref, entry })))
     .sort((a, b) => occurredAt(b) - occurredAt(a));
-  const sum = (of: (head: GlobalInbox['projects'][number]) => number) => listed.reduce((total, { head }) => total + of(head), 0);
+  const sum = (of: (head: Head) => number) => listed.reduce((total, { head }) => total + of(head), 0);
   const more = listed.flatMap(({ ref, head }) => {
-    const carried = head.items.filter((item) => item.bucket !== 'activity').length;
-    const count = head.counts.needs + head.counts.ready - carried;
-    return count > 0 ? [{ ...ref, count }] : [];
+    const beyond = (total: number, name: InboxItem['bucket']) => Math.max(0, total - head.items.filter((item) => item.bucket === name).length);
+    const needs = beyond(head.counts.needs, 'needs_you');
+    const ready = beyond(head.counts.ready, 'ready_to_land');
+    return needs + ready > 0 ? [{ ...ref, needs, ready }] : [];
   });
   return {
     needs: bucket('needs_you'),
@@ -77,11 +82,18 @@ export function globalInboxModel(inbox: GlobalInbox, projects: readonly Project[
   };
 }
 
+/** Per project, how many items the sections `filter` shows leave out. */
+export function leftOut({ more }: GlobalInboxModel, filter: GlobalFilter): (ProjectRef & { readonly count: number })[] {
+  return more.flatMap(({ needs, ready, ...ref }) => {
+    const count = { all: needs + ready, needs, ready, activity: 0 }[filter];
+    return count > 0 ? [{ ...ref, count }] : [];
+  });
+}
+
 /**
  * How many things wait on the owner in one project, open questions among them: what its Inbox head counts, so a card and
  * the Inbox agree; the project's summary until it has reported one.
  */
-export function waitingOn(project: Project, inbox: GlobalInbox | null): number {
-  const head = inbox?.projects.find((each) => each.projectId === project.projectId);
+export function waitingOn(project: Project, head: Head | undefined): number {
   return head === undefined || head.syncedAt === null ? project.summary.needs : head.counts.needs;
 }

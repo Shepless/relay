@@ -8,7 +8,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { EngineSession } from '../index';
 import { ReleaseStore } from '../release/store';
 import { rpc, testEngine } from './fixture';
-import { inboxOccurrence, inboxSource } from './inbox';
+import { inboxHeadSource, inboxOccurrence, inboxSource } from './inbox';
 
 const id = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const [LEAD, ASKING, ENDED] = [id(1), id(2), id(3)];
@@ -306,6 +306,17 @@ test('passes over pages of hidden items to what is still open, and says where to
     after = inbox.more.find((cursor) => cursor.source === 'question');
   }
   expect(seen).toEqual(Array.from({ length: 120 }, (_, index) => `Q${2120 - index}`));
+});
+
+test('the head counts every open question past what it carries, without the hidden ones, and follows one that no listing reaches', () => {
+  const engine = seeded();
+  askMany(engine, 1001, 1125, (n) => n % 5 === 0);
+  const source = inboxHeadSource(engine.conn, () => 1000);
+  const head = source.load();
+  expect(head.items).toHaveLength(50);
+  expect(head.counts).toEqual({ needs: 105, ready: 1, unread: 5 }); // 100 of the 125, and the 5 seeded
+  engine.conn.db.exec(`UPDATE items SET payload_json = '{"title":"Q1001","state":"answered"}' WHERE id = 1001`);
+  expect(source.update(head, new Map([['question_cards', new Set([1001])]])).counts.needs).toBe(104);
 });
 
 test('a batch pinned to a release never pushes out newly finished work', () => {

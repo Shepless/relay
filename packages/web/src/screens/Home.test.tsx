@@ -2,10 +2,14 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
+import { HomeCommandBar } from '../components/home/HomeCommandBar';
+import { parseHash } from '../layouts/nav';
 import { openWire, pageRoot, renderOnWire, unmountPages } from '../transport/fake-wire';
 import { TransportProvider } from '../transport/react';
 import { TooltipProvider } from '../ui/tooltip';
 import { Home } from './Home';
+
+Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
 
 const summary = (extra: object = {}) => ({ title: '', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1, ...extra });
 const RELAY = { projectId: 'p1', path: '/home/me/relay', engine: 'active', summary: summary({ title: 'Relay', active: 2, queued: 5, needs: 2 }) };
@@ -153,18 +157,73 @@ test('the Inbox opens on All with Needs you first and Activity folded, snoozes t
   expect(inbox().textContent).toContain('Quiet one');
 });
 
-test('Quick task starts on the project a card names and builds it there', async () => {
-  const wire = renderOnWire(<Home />);
-  await wire.show('projects', { projects: [RELAY, LEDGER] });
-  await act(async () => click('New quick task in Ledger'));
+/** Home under its desktop command bar, with the Quick task launcher opened by `opener` and `words` typed. */
+async function launcher(opener: string, words: string) {
+  const wire = renderOnWire(<><HomeCommandBar location={parseHash('#/home')} version="3.70.0" updateTo={null} offline={false} onReload={null} /><Home /></>);
+  await wire.show('projects', { projects: [RELAY, ATLAS, LEDGER] });
+  await act(async () => click(opener));
   await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')));
-  const input = document.querySelector<HTMLInputElement>('input[aria-label="What should change?"]')!;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Fix the date');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+  const line = document.querySelector<HTMLInputElement>('input[aria-label="What should change?"]')!;
+  const type = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(line, value);
+    line.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  type(words);
+  const picker = () => document.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Project"]')!;
+  const pick = async (title: string) => {
+    await act(async () => void picker().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    await act(async () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent === title)!.click());
+  };
+  const enter = () => act(() => void line.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  return { wire, line, type, picker, pick, enter, dialog: () => document.querySelector<HTMLElement>('[role="dialog"]')! };
+}
+
+test('the primary Quick task builds in the project picked, which holds still until a late refusal or success is in', async () => {
+  const { wire, line, type, picker, pick } = await launcher('Quick task', 'Fix the date');
+  await pick('Atlas');
   click('Build');
   expect(wire.calls('pipeline.build')).toMatchObject([{ target: 'quick', intent: 'Fix the date' }]);
+  expect(wire.calledIn('pipeline.build')).toEqual(['p2']);
+  expect(picker().disabled).toBe(true);
+  await wire.fail('pipeline.build', 'Disk full');
+  expect(document.body.textContent).toContain('Disk full');
+  expect(line.value).toBe('Fix the date');
+
+  await pick('Ledger');
+  expect(document.body.textContent).not.toContain('Disk full');
+  type('Fix the time');
+  click('Build');
+  expect(wire.calledIn('pipeline.build')).toEqual(['p2', 'p3']);
+  expect(picker().disabled).toBe(true);
+  await wire.answer('pipeline.build', { queued: [] });
+  expect(line.value).toBe('');
+  expect(picker().disabled).toBe(false);
+  expect(document.body.textContent).toContain('Building now.');
+});
+
+test('a project removed while its quick task is typed is never swapped for another: nothing is sent until the owner picks', async () => {
+  const { wire, line, pick, enter, dialog } = await launcher('New quick task in Ledger', 'Fix the date');
+  await wire.show('projects', { projects: [RELAY, ATLAS] });
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain('no longer in Relay');
+  expect(button('Build').disabled).toBe(true);
+  enter();
+  expect(wire.calls('pipeline.build')).toEqual([]);
+  await pick('Atlas');
+  expect(line.value).toBe('Fix the date');
+  enter();
+  expect(wire.calledIn('pipeline.build')).toEqual(['p2']);
+});
+
+test('a project card counts all 51 open questions from the cached Inbox, asking no project', async () => {
+  const wire = renderOnWire(<Home />);
+  await wire.show('projects', { projects: [RELAY] });
+  await wire.show('globalInbox', {
+    projects: [{ projectId: 'p1', syncedAt: 1, stale: false, counts: { needs: 51, ready: 0, unread: 0 }, items: Array.from({ length: 50 }, (_, n) => inboxRow(`q${n}`, { kind: 'question', bucket: 'needs_you' })) }],
+  });
+  expect(document.querySelector('[data-count="Waiting on you"] dd')!.textContent).toBe('51');
+  expect(button('1 more in Relay')).toBeDefined();
+  expect(wire.views()).not.toContain('inbox');
+  expect(wire.calls('chat.inbox')).toEqual([]);
 });
 
 test('below the desktop shell, tablets included, Home adds the five host shortcuts with connection status beneath Projects', async () => {

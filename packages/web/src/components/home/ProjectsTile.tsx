@@ -11,7 +11,7 @@ import { ActionMenu } from '../relay/Menu';
 import { EmptyState } from '../relay/Panel';
 import { StatusDot, type StatusTone } from '../relay/Status';
 import type { RemoveTarget } from '../RemoveProjectDialog';
-import { waitingOn } from './global-inbox-model';
+import { headsByProject, waitingOn } from './global-inbox-model';
 import { HomeTile } from './HomeTile';
 
 type Project = ViewValue<'projects'>['projects'][number];
@@ -59,6 +59,7 @@ export function ProjectsTile({ projects, error, onRetry, onRemove, setup, classN
       </HomeTile>
     );
   }
+  const heads = headsByProject(inbox);
   return (
     <section aria-label="Projects" className={cn('flex min-w-0 flex-col gap-2', className)}>
       <div className="flex min-h-7 items-center gap-2">
@@ -70,8 +71,8 @@ export function ProjectsTile({ projects, error, onRetry, onRemove, setup, classN
           <ProjectCard
             key={project.projectId}
             project={project}
-            waiting={waitingOn(project, inbox)}
-            stale={inbox?.projects.some((head) => head.projectId === project.projectId && head.stale) === true}
+            waiting={waitingOn(project, heads.get(project.projectId))}
+            stale={heads.get(project.projectId)?.stale === true}
             onRemove={onRemove}
           />
         ))}
