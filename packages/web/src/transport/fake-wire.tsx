@@ -33,6 +33,7 @@ export function renderOnWire(page: ReactNode) {
   const revs = new Map<string, number>();
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   return {
+    socket,
     views: () => sent.flatMap((message) => (message.view === undefined ? [] : [message.view.name])),
     calls: (name: string) => named(name).map((message) => message.call?.input),
     answer: (name: string, output: object, index = -1) => say({ type: 'rpc.answer', callId: named(name).at(index)?.callId, answer: { name, output } }),

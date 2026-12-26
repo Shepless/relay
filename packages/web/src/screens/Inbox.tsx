@@ -1,8 +1,9 @@
-import type { InboxCursor, InboxItem, ProjectInbox, RpcOutput } from '@relay-v3/contract';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ApprovalCard, asQuestionKind } from '../components/ApprovalCard';
+import type { InboxCursor, InboxItem, ProjectInbox } from '@relay-v3/contract';
+import { useState, type ReactNode } from 'react';
+import { useInboxActions } from '../components/inbox-actions';
+import { asksOwner, InlineAnswer, kindIcon, openLabel } from '../components/inbox-item-parts';
 import {
-  activityOf, activitySections, backAt, grouped, inboxHref, inboxKey, inboxRefOf, inboxTab, needsOf, olderLabel, olderOf, tomorrow9am,
+  activityOf, activitySections, backAt, grouped, inboxHref, inboxKey, inboxTab, needsOf, olderLabel, olderOf,
   type ActivityEntry, type InboxTab,
 } from '../components/inbox-model';
 import { Button, IconButton } from '../components/relay/Button';
@@ -14,8 +15,7 @@ import { PageHeader } from '../components/relay/Shell';
 import { Page } from '../components/relay/Templates';
 import { ago } from '../components/work-index';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
-import { uploadFile } from '../transport/uploads';
+import { useLastReady, useRetryView, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { BELOW_DESKTOP, useMediaQuery } from '../ui/use-media-query';
 
@@ -27,7 +27,7 @@ export function Inbox({ projectId }: { readonly projectId: string }) {
   const tab = inboxTab(useLocation().params.get('tab'));
   const { inbox, failed, retry } = useInbox(projectId);
   const phone = useMediaQuery(BELOW_DESKTOP);
-  const actions = useInboxActions(projectId);
+  const actions = useProjectActions(projectId);
   const needs = inbox === null ? undefined : needsOf(inbox.items).length;
   const tabs = (
     <SegmentedControl
@@ -79,39 +79,21 @@ function Loading() {
   );
 }
 
-/** Each thing the owner can do with an item. A refusal (it changed meanwhile) is shown, and nothing is offered to undo. */
-function useInboxActions(projectId: string) {
-  const socket = useTransport();
-  const [error, setError] = useState<string | null>(null);
-  const undoToast = useRef<string | null>(null);
-  const run = (call: Promise<unknown>, then?: () => void) => {
-    setError(null);
-    call.then(then, (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)));
-  };
-  const act = (op: 'archive' | 'unarchive' | 'unsnooze', item: InboxItem, then?: () => void) =>
-    run(socket.call('chat.inbox', { op, ...inboxRefOf(item) }, projectId), then);
-  /** Undo is for the last change only, in the app's one toast stack, so no notification covers it. */
-  const offerUndo = (title: string, body: string, undo: () => void) => {
-    if (undoToast.current !== null) socket.dismissToast(undoToast.current);
-    undoToast.current = socket.pushToast({ tone: 'success', title, body, action: { label: 'Undo', run: undo } });
-  };
+/** The shared Inbox actions, bound to this project. */
+function useProjectActions(projectId: string) {
+  const actions = useInboxActions();
   return {
-    projectId, error,
-    moveBack: (item: InboxItem) => act('unarchive', item),
-    bringBack: (item: InboxItem) => act('unsnooze', item),
-    done: (item: InboxItem) => act('archive', item, () => offerUndo('Marked done', item.title, () => act('unarchive', item))),
-    snooze(item: InboxItem) {
-      const until = tomorrow9am(Date.now());
-      run(socket.call('chat.inbox', { op: 'snooze', until, ...inboxRefOf(item) }, projectId),
-        () => offerUndo('Snoozed', backAt(until), () => act('unsnooze', item)));
-    },
-    markRead(item: InboxItem) {
-      run(socket.call('chat.inbox', { op: 'markRead', read: item.readAt === null, ...inboxRefOf(item) }, projectId));
-    },
+    projectId,
+    error: actions.error,
+    moveBack: (item: InboxItem) => actions.moveBack(projectId, item),
+    bringBack: (item: InboxItem) => actions.bringBack(projectId, item),
+    done: (item: InboxItem) => actions.done(projectId, item),
+    snooze: (item: InboxItem) => actions.snooze(projectId, item),
+    markRead: (item: InboxItem) => actions.markRead(projectId, item),
   };
 }
 
-type Actions = ReturnType<typeof useInboxActions>;
+type Actions = ReturnType<typeof useProjectActions>;
 
 function Tab({ tab, inbox, actions }: { readonly tab: InboxTab; readonly inbox: ProjectInbox; readonly actions: Actions }) {
   const older = olderOf(inbox.more, tab);
@@ -255,25 +237,10 @@ function GroupRow({ group, actions }: { readonly group: Extract<ActivityEntry, {
   );
 }
 
-const KIND_ICON: Readonly<Record<string, { readonly name: IconName; readonly tone: string }>> = {
-  question: { name: 'message-circle-question', tone: 'text-warning' },
-  approval: { name: 'message-circle-question', tone: 'text-warning' },
-  slice: { name: 'triangle-alert', tone: 'text-warning' },
-  release: { name: 'rocket', tone: 'text-muted-foreground' },
-  train: { name: 'rocket', tone: 'text-muted-foreground' },
-  completion: { name: 'circle-check', tone: 'text-success' },
-  chat: { name: 'message-square', tone: 'text-muted-foreground' },
-  trigger: { name: 'zap', tone: 'text-muted-foreground' },
-  playbook: { name: 'workflow', tone: 'text-muted-foreground' },
-};
-const OTHER_KIND = { name: 'inbox', tone: 'text-muted-foreground' } as const;
-
-const OPEN_LABEL: Readonly<Record<string, string>> = { release: 'Open release', train: 'Open releases', slice: 'Open build', completion: 'Open build' };
-
 function ItemRow({ item, actions }: { readonly item: InboxItem; readonly actions: Actions }) {
   const [answering, setAnswering] = useState(false);
-  const icon = KIND_ICON[item.kind] ?? OTHER_KIND;
-  const asks = (item.kind === 'question' || item.kind === 'approval') && item.sessionId !== undefined;
+  const icon = kindIcon(item);
+  const asks = asksOwner(item);
   const unread = item.readAt === null;
   return (
     <FlatListRow data-item={inboxKey(item)}>
@@ -288,58 +255,15 @@ function ItemRow({ item, actions }: { readonly item: InboxItem; readonly actions
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-7 md:pl-0">
             {asks && <Button variant="outline" size="sm" aria-expanded={answering} onClick={() => setAnswering(!answering)}>{answering ? 'Close' : item.kind === 'approval' ? 'Review' : 'Answer'}</Button>}
-            <Button variant="ghost" size="sm" onClick={() => navigate(inboxHref(actions.projectId, item))}>{OPEN_LABEL[item.kind] ?? 'Open'}</Button>
+            <Button variant="ghost" size="sm" onClick={() => navigate(inboxHref(actions.projectId, item))}>{openLabel(item) ?? 'Open'}</Button>
             <Button variant="ghost" size="sm" onClick={() => actions.markRead(item)}>{unread ? 'Mark read' : 'Mark unread'}</Button>
             <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(item)} />
             <IconButton icon="check" size="sm" label="Done" onClick={() => actions.done(item)} />
           </div>
         </div>
-        {answering && <InlineAnswer item={item} actions={actions} />}
+        {answering && <InlineAnswer projectId={actions.projectId} item={item} />}
       </div>
     </FlatListRow>
-  );
-}
-
-type Question = Extract<NonNullable<RpcOutput<'chat.transcript'>['items']>[number], { kind: 'question' }>;
-
-/** The very card an item stands for, read from its chat when opened, so an answer is bound to its own id. */
-function InlineAnswer({ item, actions }: { readonly item: InboxItem; readonly actions: Actions }) {
-  const socket = useTransport();
-  const { projectId } = actions;
-  const sessionId = item.sessionId!;
-  const [card, setCard] = useState<{ readonly question: Question | null } | { readonly failure: string } | null>(null);
-  const [sent, setSent] = useState<string | undefined>(undefined);
-  useEffect(() => {
-    let current = true;
-    socket.call('chat.transcript', { sessionId }, projectId).then(
-      ({ items = [] }) => {
-        const found = items.find((each): each is Question => each.kind === 'question' && String(each.id) === item.entityId);
-        if (current) setCard({ question: found ?? null });
-      },
-      (failure: unknown) => current && setCard({ failure: failure instanceof Error ? failure.message : String(failure) }),
-    );
-    return () => {
-      current = false;
-    };
-  }, [socket, projectId, sessionId, item.entityId, item.occurrence]);
-  const upload = useCallback((file: File) => uploadFile(projectId, file), [projectId]);
-  if (card === null) return <Skeleton className="h-16 w-full" />;
-  if ('failure' in card) return <p role="alert" className="caption text-destructive wrap-anywhere">{card.failure}</p>;
-  const question = card.question;
-  // A release is decided on its own live card, and a card further back than the latest page is answered in its chat.
-  if (question === null || question.binding?.kind === 'release') return <p className="caption text-muted-foreground">Open the chat to answer this one.</p>;
-  const key = question.title || String(question.id);
-  return (
-    <div className="min-w-0 md:pl-7">
-      <ApprovalCard
-        questions={[{ key, title: question.title, options: question.options.map((option) => ({ label: option.label, description: '' })), questionKind: asQuestionKind(question.questionKind) }]}
-        open={question.state === 'open' && question.answer === null}
-        resolved={sent ?? question.answer ?? undefined}
-        onResolved={setSent}
-        answer={(answers) => socket.call('chat.send', { kind: 'answer', sessionId, answers: { ...answers }, cardIds: [question.id], leaveOthers: true }, projectId)}
-        upload={upload}
-      />
-    </div>
   );
 }
 

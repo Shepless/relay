@@ -483,13 +483,13 @@ test('desktop Home drops the sidebar for the command bar: settings links, connec
   expect(Array.from(topBar().querySelectorAll('button')).find((each) => each.textContent === 'Add project')?.disabled).toBe(true);
 });
 
-test('phone Home has no menu or drawer: brand, title, search and add, with reload or update only when due', async () => {
+test('phone Home has no menu or drawer: brand, title, search, add and Quick task, with reload or update only when due', async () => {
   window.location.hash = '#/home';
   renderShell(null, { location: HOME_LOC });
   expect(buttonsByLabel('Open navigation')).toHaveLength(0);
   expect(document.querySelector('[role="dialog"], footer')).toBeNull();
   expect(topBar().querySelector('h1')?.textContent).toBe('Home');
-  expect(topBar().textContent).toBe('Home');
+  expect(topBar().textContent).toBe('HomeQuick task');
   expect(buttonsByLabel('Search', topBar())).toHaveLength(1);
   clickButton(buttonsByLabel('Add project', topBar())[0]);
   await settle();

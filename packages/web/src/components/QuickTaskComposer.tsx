@@ -8,14 +8,15 @@ import { Input } from './relay/Form';
 /** True once the project is known to have no check; null or a failed read says nothing. */
 function useNoCheck(projectId: string): boolean {
   const socket = useTransport();
-  const [none, setNone] = useState(false);
+  // the project it was read for, so switching project never shows the last one's warning
+  const [none, setNone] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     // a failed read leaves the warning off: starting a task still answers with its own notice
-    socket.call('pipeline.tests', { op: 'get' }, projectId).then((answer) => live && setNone(answer.checks.length === 0), () => undefined);
+    socket.call('pipeline.tests', { op: 'get' }, projectId).then((answer) => live && setNone(answer.checks.length === 0 ? projectId : null), () => undefined);
     return () => void (live = false);
   }, [socket, projectId]);
-  return none;
+  return none === projectId;
 }
 
 function useQuickStart(projectId: string, onStarted: (() => void) | undefined) {
@@ -26,6 +27,13 @@ function useQuickStart(projectId: string, onStarted: (() => void) | undefined) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // what was said of one project is not said of the next; the words typed stay
+  const [shownFor, setShownFor] = useState(projectId);
+  if (shownFor !== projectId) {
+    setShownFor(projectId);
+    setError(null);
+    setNotice(null);
+  }
   const start = async (event: FormEvent) => {
     event.preventDefault();
     const attempt = busy ? null : attemptFor(last, intent, hints, mintKey);

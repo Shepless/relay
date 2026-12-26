@@ -9,6 +9,8 @@ import { StatusDot } from '../relay/Status';
 
 const openAdd = () => navigate(homeHref({ add: '1' }), { replace: true });
 
+const openTask = () => navigate(homeHref({ task: '1' }), { replace: true });
+
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary';
 const PILL = 'inline-flex h-7 min-w-0 touch-target items-center gap-1.5 rounded-full bg-hairline px-3 text-xs text-muted-foreground tabular-nums';
 
@@ -50,7 +52,7 @@ interface HomeCommandBarProps extends StatusPillProps {
   readonly onOpenQuickSwitcher?: (() => void) | undefined;
 }
 
-/** Desktop Home's top bar, standing in for the sidebar: brand, search, every host settings area, status and Add project. */
+/** Desktop Home's top bar, standing in for the sidebar: brand, search, every host settings area, status, Add project and Quick task. */
 export function HomeCommandBar({ location, onOpenQuickSwitcher, version, updateTo, offline, onReload }: HomeCommandBarProps) {
   const activeSection = location.settings?.section ?? null;
   return (
@@ -94,7 +96,8 @@ export function HomeCommandBar({ location, onOpenQuickSwitcher, version, updateT
         })}
       </nav>
       <StatusPill version={version} updateTo={updateTo} offline={offline} onReload={onReload} />
-      <Button variant="primary" size="md" icon="plus" disabled={offline} onClick={openAdd} className="shrink-0">Add project</Button>
+      <Button variant="outline" size="md" disabled={offline} onClick={openAdd} className="shrink-0">Add project</Button>
+      <Button variant="primary" size="md" icon="plus" disabled={offline} onClick={openTask} className="shrink-0">Quick task</Button>
     </header>
   );
 }
@@ -103,7 +106,7 @@ interface HomePhoneHeaderProps extends StatusPillProps {
   readonly onOpenQuickSwitcher?: (() => void) | undefined;
 }
 
-/** The phone's Home header, inside the standard top bar: brand, search and add, plus a reload or update only when one is due. */
+/** The phone's Home header, inside the standard top bar: brand, search, add and Quick task, plus a reload or update only when one is due. */
 export function HomePhoneHeader({ version, updateTo, offline, onReload, onOpenQuickSwitcher }: HomePhoneHeaderProps) {
   const actionDue = !offline && version !== null && (onReload !== null || updateTo !== null);
   return (
@@ -113,7 +116,8 @@ export function HomePhoneHeader({ version, updateTo, offline, onReload, onOpenQu
       <span className="min-w-0 flex-1" />
       {actionDue && <StatusPill version={version} updateTo={updateTo} offline={offline} onReload={onReload} />}
       <IconButton icon="search" label="Search" disabled={!onOpenQuickSwitcher} onClick={onOpenQuickSwitcher} />
-      <IconButton icon="plus" label="Add project" disabled={offline} onClick={openAdd} className="text-foreground" />
+      <IconButton icon="folder" label="Add project" disabled={offline} onClick={openAdd} />
+      <Button variant="primary" size="sm" disabled={offline} onClick={openTask} className="shrink-0 touch-target">Quick task</Button>
     </>
   );
 }

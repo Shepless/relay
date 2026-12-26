@@ -68,7 +68,7 @@ afterEach(() => {
   window.location.hash = '';
 });
 
-test('the Bento shows Needs you, project quick links and thresholded subscription meters from host views only', async () => {
+test('the Bento shows project cards, quick links and thresholded subscription meters from host views only', async () => {
   const future = Date.now() + 7_200_000;
   const wire = renderOnWire(<Home />);
   expect(document.querySelector('[role="status"][aria-label="Loading projects"]')).not.toBeNull();
@@ -94,23 +94,19 @@ test('the Bento shows Needs you, project quick links and thresholded subscriptio
     ],
   });
 
-  const needs = Array.from(document.querySelectorAll('ul[aria-label="Needs you"] li')).map((row) => row.textContent ?? '');
-  expect(needs).toHaveLength(2);
-  expect(needs[0]).toContain('Lead is waiting on 2 decisions');
-  expect(needs[1]).toContain('1 release is ready');
-
   const projects = Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'));
   expect(projects.map((row) => Array.from(row.querySelectorAll('nav a')).map((link) => link.textContent))).toEqual([
     ['Lead', 'Work', 'Settings', 'Architecture'],
     ['Lead', 'Work', 'Settings'],
     ['Lead', 'Work', 'Settings'],
   ]);
-  expect(projects[0]?.querySelector('nav a:last-child')?.getAttribute('href')).toBe('#/p/p1/architecture');
-  expect(projects[0]?.textContent).toContain('Waiting on you');
-  expect(projects[0]?.querySelector('img')?.getAttribute('src')).toBe('/api/projects/p1/icon?v=a');
-  expect(projects[1]?.querySelector('img')).toBeNull();
-  expect(projects[1]?.textContent).toContain('Release ready');
-  expect(projects[2]?.textContent).toContain('Idle');
+  expect(projects[0]!.querySelector('nav a:last-child')?.getAttribute('href')).toBe('#/p/p1/architecture');
+  expect(projects[0]!.querySelector('[data-count="Waiting on you"] dd')!.textContent).toBe('2');
+  expect(projects[0]!.querySelector('[data-count="Building"] dd')!.textContent).toBe('2');
+  expect(projects[0]!.querySelector('img')?.getAttribute('src')).toBe('/api/projects/p1/icon?v=a');
+  expect(projects[1]!.querySelector('img')).toBeNull();
+  expect(projects[1]!.textContent).toContain('Release ready');
+  expect(projects[2]!.textContent).toContain('Idle');
 
   const meters = Array.from(document.querySelectorAll('[aria-label="Subscriptions"] [role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow'), meter.getAttribute('data-tone')]);
   expect(meters).toEqual([
@@ -123,6 +119,52 @@ test('the Bento shows Needs you, project quick links and thresholded subscriptio
   expect(subRows[2]?.textContent).toContain('Signed out.');
   expect(subRows[3]?.textContent).toContain('Couldn’t read usage');
   expect(document.querySelector('[aria-label="Host shortcuts"]')).toBeNull();
+});
+
+const inboxRow = (entityId: string, extra: object = {}) => ({
+  kind: 'completion', entityId, occurrence: '1', bucket: 'activity', title: entityId, subtitle: 'Quick task', occurredAt: Date.now(), readAt: null, ...extra,
+});
+
+test('the Inbox opens on All with Needs you first and Activity folded, snoozes to tomorrow with Undo in the owning project, and flags a crashed one', async () => {
+  const wire = renderOnWire(<Home />);
+  await wire.show('projects', { projects: [RELAY, ATLAS] });
+  await wire.show('globalInbox', {
+    projects: [
+      { projectId: 'p1', syncedAt: 1, stale: false, counts: { needs: 1, ready: 0, unread: 1 }, items: [inboxRow('Pick a day', { kind: 'slice', bucket: 'needs_you' }), inboxRow('Quiet one')] },
+      { projectId: 'p2', syncedAt: 1, stale: true, counts: { needs: 0, ready: 1, unread: 0 }, items: [inboxRow('Ship it', { kind: 'release', bucket: 'ready_to_land' })] },
+    ],
+  });
+  const inbox = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"]')!;
+  expect(Array.from(inbox().querySelectorAll('h3')).map((heading) => heading.textContent)).toEqual(['Needs you', 'Ready to land']);
+  expect(inbox().textContent).toContain('1 thing finished quietly');
+  expect(inbox().textContent).not.toContain('Quiet one');
+  expect(inbox().textContent).toContain('May be out of date: Atlas.');
+
+  click('Snooze until tomorrow 9:00 AM');
+  const [snooze] = wire.calls('chat.inbox') as { op: string; until: number }[];
+  expect(snooze).toMatchObject({ op: 'snooze', kind: 'slice', entityId: 'Pick a day', occurrence: '1' });
+  expect(new Date(snooze!.until).getHours()).toBe(9);
+  await wire.answer('chat.inbox', { needs: [] });
+  const toast = wire.socket.toasts.get().at(-1)!;
+  act(() => toast.action!.run());
+  expect(wire.calls('chat.inbox').at(-1)).toMatchObject({ op: 'unsnooze', entityId: 'Pick a day' });
+
+  click('See activity');
+  expect(inbox().textContent).toContain('Quiet one');
+});
+
+test('Quick task starts on the project a card names and builds it there', async () => {
+  const wire = renderOnWire(<Home />);
+  await wire.show('projects', { projects: [RELAY, LEDGER] });
+  await act(async () => click('New quick task in Ledger'));
+  await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')));
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="What should change?"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Fix the date');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  click('Build');
+  expect(wire.calls('pipeline.build')).toMatchObject([{ target: 'quick', intent: 'Fix the date' }]);
 });
 
 test('below the desktop shell, tablets included, Home adds the five host shortcuts with connection status beneath Projects', async () => {
