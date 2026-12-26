@@ -43,7 +43,7 @@ async function queued(...slices: Record<string, string>[][]) {
   for (const { sliceId } of builds.slice(1)) await runner.run(sliceId);
   const deps = { conn, worktrees };
   const lane = { branch: 'main', base: sh(repo.repo, 'rev-parse', 'main') };
-  return { conn, deps, lane, builds, stack: () => stackBatch(deps, lane, builds[0]!, signal) };
+  return { conn, deps, lane, builds, stack: () => stackBatch(deps, lane, builds[0]!, signal, () => false) };
 }
 
 const tipOf = (branch: string): string => sh(repo.repo, 'rev-parse', branch);
@@ -62,7 +62,7 @@ test('stacks up to four slices in queue order, keeping each range and moving no 
   const before = sh(repo.repo, 'for-each-ref', 'refs/heads');
 
   const moved = { ...lane, base: tipOf('main') };
-  const batch = await stackBatch(deps, moved, builds[0]!, signal);
+  const batch = await stackBatch(deps, moved, builds[0]!, signal, () => false);
 
   const members = batch!.members;
   expect(members.map((member) => member.sliceId)).toEqual(['s1', 's2', 's3', 's4']);
@@ -116,15 +116,15 @@ test('publishes the stack in one move, refusing it when a member changed or anot
   const publish = () => publishBatch(deps, lane, batch.members, signal);
   const extra = join(repo.root, 'extra');
   sh(repo.repo, 'worktree', 'add', '--quiet', '--force', extra, 'main');
-  expect(await publish()).toEqual({ ok: false, reason: expect.stringContaining('main is also checked out in') });
+  expect(await publish()).toEqual({ ok: false, stale: false, reason: expect.stringContaining('main is also checked out in') });
   sh(repo.repo, 'worktree', 'remove', extra);
 
   conn.db.exec("UPDATE slices SET hold_code = 'owner_requested', hold_message = 'stop', hold_since = 1 WHERE id = 's2'");
-  expect(await publish()).toEqual({ ok: false, reason: 'Slice s2 left the merge queue while the batch was checked' });
+  expect(await publish()).toEqual({ ok: false, stale: true, reason: 'Slice s2 left the merge queue while the batch was checked' });
   conn.db.exec('UPDATE slices SET hold_code = NULL, hold_message = NULL, hold_since = NULL');
   const tip = tipOf('relay/s2');
   commit(builds[1]!.path, { 'late.txt': 'l' }, 'late');
-  expect(await publish()).toEqual({ ok: false, reason: 'relay/s2 changed while the batch was checked' });
+  expect(await publish()).toEqual({ ok: false, stale: true, reason: 'relay/s2 changed while the batch was checked' });
   expect([tipOf('main'), carried()]).toEqual([lane.base, '']);
   sh(builds[1]!.path, 'reset', '--quiet', '--hard', tip);
 

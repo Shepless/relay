@@ -1,4 +1,4 @@
-import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, EfficiencyStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -519,4 +519,159 @@ test('a quick task that cannot open a pull request in a milestone_branch project
   expect(sliceRow(conn, 'q')).toMatchObject({ hold: { code: 'merge_failed' } });
   expect(lastError(conn, 'q')).toEqual({ error: expect.stringMatching(/needs its own pull request.*then retry\. Could not push/s) });
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
+});
+
+/**
+ * Starts each slice on its workflow with a build holding its files, lines them all up at the merge step behind the first
+ * before it merges, then lets the merge queue go. Main (or `lands`) moves on first, so the head has to be tested again.
+ */
+async function lineUp(
+  conn: SqlConnection, worktrees: Worktrees, merge: StepAdapter, slices: Record<string, Record<string, string>>,
+  { flows = {}, lands = repo.repo }: { flows?: Record<string, typeof FLOW>; lands?: string } = {},
+) {
+  let open: () => void = () => undefined;
+  const opened = new Promise<void>((resolve) => (open = resolve));
+  const gated: StepAdapter = { run: async (context) => (await opened, merge.run(context)) };
+  const clock = testClock();
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: gated }, clock);
+  for (const [sliceId, files] of Object.entries(slices)) {
+    addSlice(conn, sliceId);
+    if (sliceId.startsWith('q')) conn.prepare('UPDATE slices SET milestone_id = NULL WHERE id = ?').run(sliceId);
+    runner.start(sliceId, flows[sliceId] ?? FLOW);
+    commit((await worktrees.createBuild(String(runtimeRow(conn, sliceId).run_id), `relay/${sliceId}`)).path, files, sliceId);
+  }
+  commit(lands, { 'moved.txt': 'm' }, 'moved on');
+  const [head, ...rest] = Object.keys(slices);
+  while (sliceRow(conn, head!).step !== 'merge') await runner.advance(head!);
+  const first = runner.advance(head!);
+  for (const sliceId of rest) await runner.run(sliceId);
+  return { runner, clock, go: () => (open(), first) };
+}
+
+const liveOn = (conn: SqlConnection, worktrees: Worktrees) => liveAdapters({
+  conn, worktrees, blobs: new BlobStore(join(repo.root, 'blobs')), now: () => 5, snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
+  deployment: () => Promise.reject(new Error('no release here')), spawn: () => { throw new Error('no runner here'); }, tools: undefined as never,
+});
+const setCheck = (conn: SqlConnection, command = 'true'): unknown => conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(command);
+const merges = (conn: SqlConnection, sliceId: string): unknown[] => conn.prepare(`SELECT d.outcome FROM step_dispatches AS d JOIN pipeline_runtime AS p
+  ON p.run_id = d.run_id WHERE p.slice_id = ? AND d.step_name = 'merge' ORDER BY d.rowid`).all(sliceId).map((row) => (row as { outcome: string }).outcome);
+
+test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in one check run, recorded once on the head', async (mode) => {
+  const conn = testProject();
+  setSettings(conn, `delivery_mode = '${mode}'`);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const preview = mode === 'direct' ? repo.repo : (await worktrees.ensureMilestoneWorktree('m1', 'relay/milestone-m1', sh(repo.repo, 'rev-parse', 'main'))).path;
+  const branch = mode === 'direct' ? 'main' : 'relay/milestone-m1';
+  const seen = join(repo.root, 'checked');
+  setCheck(conn, `cat "$RELAY_CHANGED_FILES" >> '${seen}'`);
+  const live = liveOn(conn, worktrees);
+  const landed: Landed[] = [];
+  live.mergeQueue.on('landed', (event) => landed.push(event));
+  // A quick task in a milestone-branch project goes by pull request, so it is never stacked onto the milestone's slices.
+  const quick: Record<string, Record<string, string>> = mode === 'direct' ? {} : { q: { 'q.txt': 'q' } };
+  const { runner, go } = await lineUp(conn, worktrees, live.steps.merge, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, ...quick }, { lands: preview });
+
+  await go();
+  expect(await runner.run('s2')).toEqual({ status: 'done' });
+
+  expect(read(repo.root, 'checked')!.split(/[\0\s]+/).filter(Boolean)).toEqual(['a.txt', 'b.txt']);
+  expect(sh(repo.repo, 'log', '--format=%s', '-3', branch)).toBe('s2\ns1\nmoved on');
+  expect(conn.prepare('SELECT slice_id AS sliceId FROM check_runs').all()).toEqual([{ sliceId: 's1' }]);
+  expect(new EfficiencyStore(conn).checkStats({ since: 0, until: 10 })).toMatchObject([{ phase: 'merge_retest', runs: 1 }]);
+  expect(conn.prepare("SELECT landed_branch AS branch, landed_paths_json AS paths FROM slices WHERE id IN ('s1', 's2') ORDER BY id").all())
+    .toEqual([{ branch, paths: '["a.txt"]' }, { branch, paths: '["b.txt"]' }]);
+  expect(landed.map(({ sliceId }) => sliceId)).toEqual(mode === 'direct' ? ['s1', 's2'] : []);
+  expect(conn.prepare("SELECT summary FROM step_dispatches WHERE step_name = 'merge' AND outcome = 'succeeded' ORDER BY rowid DESC LIMIT 1").get())
+    .toEqual({ summary: expect.stringContaining('Merged in batch with Slice s1') });
+  expect(sh(repo.repo, 'branch', '--list', 'relay/s*')).toBe('');
+  if (mode === 'milestone_branch') expect([runtimeRow(conn, 'q').merge_queue_seq, read(preview, 'q.txt')]).toEqual([expect.any(Number), null]);
+});
+
+test('a batch led by a docs change still runs the project check when a follower changes a text file', async () => {
+  const conn = testProject();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  setCheck(conn);
+  const { go } = await lineUp(conn, worktrees, liveOn(conn, worktrees).steps.merge, { s1: { 'guide.md': 'a' }, s2: { 'notes.txt': 'b' } }, { flows: { s1: workflow('docs') } });
+
+  await go();
+
+  expect(conn.prepare('SELECT command FROM check_runs').all()).toEqual([{ command: 'true' }]);
+});
+
+test('a failed batch checks its slices one at a time, spends nothing on the innocent and batches the rest once the broken one fails', async () => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const checked: string[] = [];
+  const queue = new MergeQueue({
+    conn, worktrees,
+    retest: (worktree) => {
+      const files = sh(worktree.path, 'ls-files').split('\n').filter((file) => /^s\d/.test(file));
+      checked.push(files.join(' '));
+      return Promise.resolve({ passed: !files.includes('s2'), summary: 'ran' });
+    },
+  });
+  const { runner, go } = await lineUp(conn, worktrees, queue, { s1: { s1: '1' }, s2: { s2: '2' }, s3: { s3: '3' }, s4: { s4: '4' } });
+
+  expect(await go()).toEqual({ status: 'progressed' });
+  expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0, failure_count: 0, rebase_repairs: 0, next_retry_at: null, merge_queue_seq: expect.any(Number) });
+  expect(await runner.run('s1')).toEqual({ status: 'done' });
+  await runner.advance('s2');
+  expect(runtimeRow(conn, 's2')).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
+  expect(await runner.run('s3')).toEqual({ status: 'done' });
+  expect(await runner.run('s4')).toEqual({ status: 'done' });
+
+  expect(checked).toEqual(['s1 s2 s3 s4', 's1', 's1 s2', 's1 s3 s4']);
+  expect(merges(conn, 's1')).toEqual(['interrupted', 'succeeded']);
+  expect(sh(repo.repo, 'log', '--format=%s', '-4', 'main')).toBe('s4\ns3\ns1\nmoved on');
+});
+
+test('a batch whose check could not run holds its head at once, and one a slice was stopped during lands nothing untested', async () => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const checked: string[] = [];
+  let during: () => Promise<unknown> = () => Promise.resolve();
+  let broken = true;
+  const tracked = new Map<string, Promise<unknown>>();
+  let publishing: () => void = () => undefined;
+  const queue = new MergeQueue({
+    conn, worktrees,
+    retest: async (worktree) => {
+      checked.push(sh(worktree.path, 'ls-files').split('\n').filter((file) => /^s\d/.test(file)).join(' '));
+      await during();
+      return broken ? { passed: false, summary: 'no such tool', failureKind: 'did_not_run' } : { passed: true, summary: 'ran' };
+    },
+    track: (sliceId, call) => (tracked.set(sliceId, call), publishing(), call),
+  });
+  const pipeline = new PipelineCoordinator({
+    conn, steps: scriptedAdapters().adapters, worktrees, mergeQueue: { on: () => queue, resume: () => undefined }, now: () => 5,
+    settled: async (key) => void (await tracked.get(key!)),
+    snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
+    release: { notes: () => Promise.resolve({ notes: '', version: '1' }), check: () => Promise.resolve(), publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) } },
+  });
+  const stop = (sliceId: string) => pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: sliceId as never });
+  const { runner, go } = await lineUp(conn, worktrees, queue, { s1: { s1: '1' }, s2: { s2: '2' }, s3: { s3: '3' }, s4: { s4: '4' } });
+  const main = sh(repo.repo, 'rev-parse', 'main');
+
+  await go();
+  expect(sliceRow(conn, 's1')).toMatchObject({ hold: { code: 'check_did_not_run' } });
+  expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 0 });
+
+  // s4 is stopped mid-check: the three that stay are a tree no check ran, so they are checked again as they are.
+  broken = false;
+  during = async () => ((during = () => Promise.resolve()), stop('s4'));
+  expect(await runner.advance('s2')).toEqual({ status: 'progressed' });
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
+
+  // A stop arriving while the branch moves waits for the landing, then holds a slice that is wholly on main.
+  let stopping: Promise<unknown> = Promise.resolve();
+  publishing = () => void (stopping = stop('s3'));
+  expect(await runner.run('s2')).toEqual({ status: 'done' });
+  await stopping;
+
+  expect(checked).toEqual(['s1 s2 s3 s4', 's2 s3 s4', 's2 s3']);
+  expect(sh(repo.repo, 'log', '--format=%s', '-3', 'main')).toBe('s3\ns2\nmoved on');
+  expect(sliceRow(conn, 's3')).toMatchObject({ hold: { code: 'stopped' } });
+  expect(conn.prepare("SELECT landed_branch AS branch FROM slices WHERE id = 's3'").get()).toEqual({ branch: 'main' });
 });

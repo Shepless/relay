@@ -208,13 +208,14 @@ const withoutSlots = (step: WorkflowStep, routes: readonly StepSlotConfig[]): Wo
 
 /** Assembles the live adapters over `deps`. */
 export function liveAdapters(deps: LiveDeps): LiveAdapters {
+  const calls = new Calls();
   const mergeQueue = new MergeQueue({
     conn: deps.conn,
     worktrees: deps.worktrees,
-    retest: (worktree, { sliceId, runId, dispatchId, step, signal, heartbeat }) =>
-      runCheck(deps, worktree.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree }),
+    retest: (worktree, { sliceId, runId, dispatchId, step, signal, heartbeat }, batchPaths) =>
+      runCheck(deps, worktree.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree, ...(batchPaths ? { batchPaths } : {}) }),
+    track: (sliceId, call) => calls.track(sliceId, call),
   });
-  const calls = new Calls();
   const model = calls.step(modelStep(deps));
   const merge: StepAdapter = {
     async run(context) {
@@ -267,11 +268,18 @@ class Calls {
 interface CheckRun { readonly passed: boolean; readonly summary: string; readonly failureKind?: FailureKind }
 
 /** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
-interface CheckRecord { readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree }
+interface CheckRecord {
+  readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree;
+  /**
+   * Set for a check of several slices stacked together: everything they changed. The run is kept on this dispatch alone, is
+   * never skipped as docs-only and rules no acceptance checks, since its result is not this slice's own.
+   */
+  readonly batchPaths?: readonly string[];
+}
 
 /** The changed files of a recorded `docs` or `revert` slice when every one is documentation, else null: only then may the doc paths its checks name be ruled. */
 async function docsOnlyChange({ conn }: CheckDeps, record: CheckRecord | undefined, diff: ChangedFiles | undefined): Promise<readonly string[] | null> {
-  if (!record || !diff) return null;
+  if (!record || !diff || record.batchPaths) return null;
   const slug = (conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug;
   if (!slug || !DOCS_FAST_WORKFLOWS.has(slug)) return null;
   const changed = await diff();
@@ -313,8 +321,8 @@ interface CheckScope { readonly changedFiles: readonly string[]; readonly step: 
 
 /** The changed files of a worktree, listed once; undefined when git cannot list them (then nothing is skipped on their account). */
 type ChangedFiles = () => Promise<readonly string[] | undefined>;
-const changedOnce = ({ worktrees }: CheckDeps, { worktree }: CheckRecord): ChangedFiles => {
-  let listed: Promise<readonly string[] | undefined> | undefined;
+const changedOnce = ({ worktrees }: CheckDeps, { worktree, batchPaths }: CheckRecord): ChangedFiles => {
+  let listed: Promise<readonly string[] | undefined> | undefined = batchPaths && Promise.resolve(batchPaths);
   return () => (listed ??= worktrees.changedFiles(worktree).catch(() => undefined));
 };
 
@@ -426,7 +434,7 @@ function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: Ch
     for (const { check, result } of ran) {
       insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
     }
-    if (rollupOf(ran) !== 'passed') return;
+    if (rollupOf(ran) !== 'passed' || record.batchPaths) return;
     const proved = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
     const met = [...proved.map(({ id }) => id), ...(docs ? ruleDocsProofs(deps, record, docs) : [])];
     for (const id of met) conn.changed('acceptance_checks', id);

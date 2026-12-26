@@ -1,7 +1,8 @@
 // The merge step's adapter: lands slices on `main` one at a time, in `pipeline_runtime.merge_queue_seq` order. The
-// runner hands out queue positions and dispatches only the head; this lands it and, whatever happens, frees the
-// position and wakes the next head by event. A position is in `project.db`, so a crash keeps the order; nothing polls.
-import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
+// runner hands out queue positions and dispatches only the head; this lands it, with the slices waiting behind it in one
+// check where it can (`merge-batch`), then frees the position and wakes the next head by event. A position is in
+// `project.db`, so a crash keeps the order; nothing polls.
+import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
 import { readSliceDelivery, type DeliveryTarget, type SliceDelivery } from '../pipeline/delivery-target';
 import type { FailureKind } from '../pipeline/policy';
@@ -9,6 +10,7 @@ import { pendingResolution } from '../pipeline/resolve-conflict';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, pushLeaseFor, runCommand, upsertPullRequest, type RunCommand } from './github';
+import { publishBatch, recoverCarried, stackBatch } from './merge-batch';
 import { ensureMilestoneBranch, fastForwardBranch, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
@@ -34,8 +36,13 @@ interface Retest {
 interface MergeQueueOptions {
   readonly conn: SqlConnection;
   readonly worktrees: Worktrees;
-  /** Runs the project's tests in a build worktree rebased onto a newer `main`, kept as the merge dispatch's check run. */
-  retest(worktree: Worktree, context: StepContext): Promise<Retest>;
+  /**
+   * Runs the project's tests in a build worktree rebased onto a newer `main`, kept as the merge dispatch's check run.
+   * `batchPaths` are what every slice stacked in it changed, when it holds more than this one.
+   */
+  retest(worktree: Worktree, context: StepContext, batchPaths?: readonly string[]): Promise<Retest>;
+  /** Marks `call` as work on `sliceId` under way, so a stop or put-back of that slice waits for it. */
+  track?<T>(sliceId: string, call: Promise<T>): Promise<T>;
   /** The one way out to `git fetch`/`push` and `gh` in `pull_request` mode; the real runner unless a test injects one. */
   readonly run?: RunCommand;
 }
@@ -52,7 +59,13 @@ interface Lane {
   readonly standsInForBranch: boolean;
 }
 
+type Members = Parameters<typeof publishBatch>[2];
+
 const RELEASE = 'UPDATE pipeline_runtime SET merge_queue_seq = NULL WHERE slice_id = ?';
+const SET_SOLO = "UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.soloNext', json('true')) WHERE id = ?";
+/** The run's merge dispatch before this one (`step_dispatches_run_created` seeks the run). */
+const PREVIOUS_MERGE = `SELECT outcome, json_extract(config_json, '$.soloNext') AS solo FROM step_dispatches
+  WHERE run_id = ? AND step_name = ? AND id <> ? ORDER BY rowid DESC LIMIT 1`;
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
 const PUSHED = 'SELECT pr_number AS prNumber, pr_pushed_sha AS pushedSha FROM slices WHERE id = ?';
 const SET_PUSHED = 'UPDATE slices SET pr_pushed_sha = ? WHERE id = ?';
@@ -107,22 +120,39 @@ const rebuildNeeded = (why: string): StepResult => failed(`Nothing committed to 
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
 
 export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAdapter {
+  /**
+   * The runs of a batch that failed its check, each with the whole batch: they are checked one at a time until the one at
+   * fault fails. Lost on a restart, which only costs one more batch check; the head's own mark is on its dispatch.
+   */
+  private readonly alone = new Map<string, readonly string[]>();
+  /** What a slice landed by another's batch says when its own turn comes. */
+  private readonly batched = new Map<string, string>();
+
   constructor(private readonly options: MergeQueueOptions) {
     super();
   }
 
   /**
    * Lands the queue head; frees its position (giving way on a conflict, at once, so the slices behind it land while it
-   * is resolved) and wakes the next, however it ends, unless it was aborted (a stop frees the position itself; a
-   * shutdown keeps it, so the next engine lands in the same order).
+   * is resolved) and wakes the next, however it ends, unless it is to run again (`requeue`) or was aborted (a stop frees
+   * the position itself; a shutdown keeps it, so the next engine lands in the same order).
    */
   async run(context: StepContext): Promise<StepResult> {
+    let result: StepResult | undefined;
     try {
-      return await this.land(context);
+      result = await this.land(context);
+      this.forget(context.runId, result);
+      return result;
     } finally {
       // A conflict frees the place here too, before the runner settles: the resolution re-enters the queue at its back.
-      if (!context.signal.aborted) this.release(context.sliceId);
+      if (!context.signal.aborted && result?.outcome !== 'requeue') this.release(context.sliceId);
     }
+  }
+
+  /** A slice that landed is no longer to be checked alone; one whose own tests failed was the fault, so its whole batch is free to batch again. */
+  private forget(runId: string, { outcome, failureKind }: StepResult): void {
+    if (outcome === 'succeeded') this.alone.delete(runId);
+    else if (failureKind === 'tests_failed') for (const each of this.alone.get(runId) ?? []) this.alone.delete(each);
   }
 
   /** After a restart: wakes the slice whose position is first, the one a crash left mid-merge if any. */
@@ -136,17 +166,100 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const build = worktrees.buildFor(runId);
     // Landed before a restart: main already holds it, and only the worktree may be left to tidy away.
     if (build?.state === 'merged') await worktrees.remove(build, 'merged');
-    if (build?.state === 'merged' || (!build && worktrees.mergedBuildOf(runId))) return ALREADY_MERGED;
+    if (build?.state === 'merged' || (!build && worktrees.mergedBuildOf(runId))) return this.landedEarlier(runId);
     if (!build?.branch) return rebuildNeeded(`run ${runId} has no build worktree`);
-    const tip = await this.testedTip(build, build.branch, context);
-    if (tip === build.baseCommit) return rebuildNeeded(`${build.branch} has no commits over ${tip.slice(0, 12)}; an empty build is not merged`);
+    return this.landBuild(context, build, build.branch);
+  }
+
+  private async landBuild(context: StepContext, build: Worktree, branch: string): Promise<StepResult> {
+    const { worktrees } = this.options;
+    const { runId } = context;
+    const tip = await this.testedTip(build, branch, context);
+    if (tip === build.baseCommit) return rebuildNeeded(`${branch} has no commits over ${tip.slice(0, 12)}; an empty build is not merged`);
     const repo = worktrees.project.repoDir;
     const lane = await this.laneOf(context.sliceId);
     const main = lane.base;
+    if (lane.branch !== null && (await this.recover(context, build, lane, lane.branch))) return this.landedEarlier(runId);
     // Already on the lane: a restart after landing but before the runner settled. Landing again would be a no-op.
     if (await isAncestor(repo, tip, main)) return this.finish(context, build, lane, main, false);
     if (await this.landsAsTested(runId, main, tip)) return this.finish(context, build, lane, tip, false);
-    return this.landRebased(context, build, build.branch, lane);
+    return (await this.landBatch(context, build, branch, lane)) ?? this.landRebased(context, build, branch, lane);
+  }
+
+  private landedEarlier(runId: string): StepResult {
+    const summary = this.batched.get(runId);
+    this.batched.delete(runId);
+    return summary ? { outcome: 'succeeded', summary } : ALREADY_MERGED;
+  }
+
+  /** Settles a slice whose batch moved the branch before the engine could record it; false when there is none to settle. */
+  private async recover(context: StepContext, build: Worktree, lane: Lane, branch: string): Promise<boolean> {
+    const { sliceId, runId } = context;
+    const landed = await recoverCarried(this.options, { ...lane, branch }, { sliceId, runId });
+    if (!landed) return false;
+    await this.options.worktrees.remove(build, 'merged');
+    if (lane.mode === 'direct') this.emit('landed', { ...landed, retested: true });
+    return true;
+  }
+
+  /**
+   * Whether this slice must be checked by itself: it was in a batch that failed, or (kept across a restart) its last merge
+   * dispatch headed one or was such a solo check cut short. The mark is carried onto this dispatch for the same reason.
+   */
+  private checksAlone({ runId, dispatchId, step }: StepContext): boolean {
+    const { conn } = this.options;
+    const previous = conn.prepare(PREVIOUS_MERGE).get(runId, step.step_name, dispatchId) as { outcome: string | null; solo: number | null } | undefined;
+    if (!this.alone.has(runId) && !(previous?.outcome === 'interrupted' && previous.solo === 1)) return false;
+    conn.transaction(() => conn.prepare(SET_SOLO).run(dispatchId));
+    return true;
+  }
+
+  /**
+   * Tests the slices waiting behind this one stacked onto it, and lands them all with it in one move of the branch. Null
+   * when this slice is to be checked alone or there is nothing to stack.
+   */
+  private async landBatch(context: StepContext, build: Worktree, branch: string, lane: Lane): Promise<StepResult | null> {
+    const { sliceId, runId, signal } = context;
+    if (this.checksAlone(context) || lane.branch === null || readProjectChecks(this.options.conn).length === 0) return null;
+    const onto = { ...lane, branch: lane.branch };
+    const batch = await stackBatch(this.options, onto, { sliceId, runId }, signal, (each) => this.alone.has(each));
+    if (!batch) return null;
+    const retest = await this.options.retest({ ...build, baseCommit: lane.base }, context, batch.paths);
+    if (retest.passed) return this.publish(context, build, branch, onto, batch.members);
+    await backToBranch(build.path, branch, signal);
+    return this.split(context, batch.members, retest);
+  }
+
+  /** A batch whose check did not pass lands nothing. When its tests failed, each of its slices is then checked alone. */
+  private split({ dispatchId }: StepContext, members: Members, { summary, failureKind = 'tests_failed' }: Retest): StepResult {
+    // Not the code's fault: testing the slices apart would fare no better.
+    if (failureKind !== 'tests_failed') return failed(`Tests failed when re-tested before merging: ${summary}`, failureKind);
+    const cohort = members.map((member) => member.runId);
+    for (const each of cohort) this.alone.set(each, cohort);
+    this.options.conn.transaction(() => this.options.conn.prepare(SET_SOLO).run(dispatchId));
+    return { outcome: 'requeue', summary: `Tests failed on a batch of ${members.length} slices: each is now tested on its own to find the one at fault` };
+  }
+
+  /** Lands a batch whose check passed, fencing every slice in it against a stop or put-back while the branch moves. */
+  private async publish(context: StepContext, build: Worktree, branch: string, lane: Lane & { branch: string }, members: Members): Promise<StepResult> {
+    const { sliceId, signal } = context;
+    signal.throwIfAborted();
+    const publishing = publishBatch(this.options, lane, members, signal);
+    // The head is already tracked by its own dispatch. Registered before anything is awaited, so no stop slips between.
+    for (const member of members.slice(1)) void this.options.track?.(member.sliceId, publishing);
+    const published = await publishing;
+    if (!published.ok) {
+      await backToBranch(build.path, branch, signal);
+      return published.stale ? { outcome: 'requeue', summary: `${published.reason}: the merge queue is checked again` } : failed(published.reason);
+    }
+    const title = this.deliveryOf(sliceId).title.trim() || sliceId;
+    for (const member of members.slice(1)) {
+      this.alone.delete(member.runId);
+      this.batched.set(member.runId, `Merged in batch with ${title} (${member.from.slice(0, 12)}..${member.to.slice(0, 12)})`);
+    }
+    await this.options.worktrees.remove(build, 'merged');
+    if (lane.mode === 'direct') for (const range of published.landed) this.emit('landed', { ...range, retested: true });
+    return { outcome: 'succeeded', summary: `Tested ${members.length} slices together and merged` };
   }
 
   /**

@@ -34,7 +34,8 @@ export interface StepContext {
 
 /** How one dispatch ended. */
 export interface StepResult {
-  readonly outcome: 'succeeded' | 'failed';
+  /** `requeue`: nothing is decided. The dispatch ends `interrupted`, at no retry or failure cost, and the step runs again at once. */
+  readonly outcome: 'succeeded' | 'failed' | 'requeue';
   readonly route?: StepSlotConfig;
   /** A review step's verdict: only `approve` and `approve_with_fixes` pass the step. */
   readonly verdict?: ReviewVerdict;
@@ -148,7 +149,8 @@ const NO_USAGE: NonNullable<StepResult['usage']> = { inputTokens: 0, outputToken
 /** How a dispatch that ended with `result` is recorded. */
 export function toEnd(result: StepResult): DispatchEnd {
   return {
-    outcome: result.outcome, route: result.route ?? null, verdict: result.verdict ?? null,
+    // A `requeue` never gets here: its dispatch is ended as interrupted, unsettled.
+    outcome: result.outcome as DispatchEnd['outcome'], route: result.route ?? null, verdict: result.verdict ?? null,
     error: result.outcome === 'failed' ? result.summary ?? 'Step failed' : null, summary: result.summary ?? null,
     failureKind: result.outcome === 'failed' ? result.failureKind ?? null : null,
     findings: result.findings ?? null, headCommit: result.headCommit ?? null, worktreeId: result.worktreeId ?? null,
@@ -393,7 +395,7 @@ export class WorkflowRunner {
     return { status: 'held' };
   }
 
-  /** Runs one dispatch and settles it; false when it was interrupted, ended as such without settling. */
+  /** Runs one dispatch and settles it (or ends it unsettled, to run again); false when it was interrupted from outside. */
   private async dispatch(rt: SliceRuntime, workflowStep: WorkflowStep): Promise<boolean> {
     if (workflowStep.step_type === 'review' && workflowStep.parallelReviewers === DUAL_REVIEWERS) return this.dispatchDual(rt, workflowStep);
     const at = this.now();
@@ -407,12 +409,12 @@ export class WorkflowRunner {
     try {
       const result = await this.execute(rt, step, id, attempt);
       const interrupted = this.interrupting.get(id);
-      if (interrupted !== undefined) {
+      if (interrupted !== undefined || result.outcome === 'requeue') {
         this.conn.transaction(() => {
-          this.store.endDispatches([id], 'interrupted', interrupted, this.now());
+          this.store.endDispatches([id], 'interrupted', interrupted ?? result.summary ?? 'Run again', this.now());
           this.conn.changed('step_dispatches', id);
         });
-        return false;
+        return interrupted === undefined;
       }
       // Settles on the runtime as stored now, not as it was before the await.
       this.commit(() => this.settle(this.load(rt.sliceId), step, id, attempt, result));

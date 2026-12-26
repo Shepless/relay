@@ -52,7 +52,10 @@ interface Batch {
   readonly paths: readonly string[];
 }
 
-type Publication = { readonly ok: true; readonly landed: readonly LandedRange[] } | { readonly ok: false; readonly reason: string };
+/** `stale`: something changed under the check, so the queue is read and checked again; otherwise the branch refused to move. */
+type Publication =
+  | { readonly ok: true; readonly landed: readonly LandedRange[] }
+  | { readonly ok: false; readonly stale: boolean; readonly reason: string };
 
 const QUEUED = `SELECT s.id AS sliceId, p.run_id AS runId, s.current_step AS step, r.pipeline_json AS workflow,
     (s.state = 'active' AND s.hold_code IS NULL AND p.next_retry_at IS NULL) AS runnable,
@@ -84,14 +87,14 @@ function laneKey(target: DeliveryTarget | undefined): string | null {
 }
 
 /**
- * The slices queued right behind the head on its lane, in queue order. It ends at the first one that is on another lane
- * or not simply waiting, so no slice ever lands ahead of one queued before it that it may depend on.
+ * The slices queued right behind the head on its lane, in queue order. It ends at the first one that is on another lane,
+ * not simply waiting or to be checked on its own, so no slice ever lands ahead of one queued before it that it may depend on.
  */
-function followers(conn: SqlConnection, head: BatchSlice): BatchSlice[] {
+function followers(conn: SqlConnection, head: BatchSlice, alone: (runId: string) => boolean): BatchSlice[] {
   const [first, ...rest] = conn.prepare(QUEUED).all(MAX_MERGE_BATCH) as unknown as Queued[];
   const lane = laneKey(readSliceDelivery(conn, head.sliceId)?.target);
   if (first?.sliceId !== head.sliceId || lane === null) return [];
-  const end = rest.findIndex((each) => !waitsToMerge(each) || laneKey(readSliceDelivery(conn, each.sliceId)?.target) !== lane);
+  const end = rest.findIndex((each) => !waitsToMerge(each) || alone(each.runId) || laneKey(readSliceDelivery(conn, each.sliceId)?.target) !== lane);
   return (end === -1 ? rest : rest.slice(0, end)).map(({ sliceId, runId }) => ({ sliceId, runId }));
 }
 
@@ -164,8 +167,10 @@ async function stackOne(path: string, onto: string, candidate: Candidate, signal
  * Stacks the slices waiting behind `head` onto it in its worktree. Null when there is nothing to batch (the head is then
  * back on its branch, to merge alone); a follower that cannot join is left out and stays queued.
  */
-export async function stackBatch(deps: BatchDeps, lane: BatchLane, head: BatchSlice, signal: AbortSignal): Promise<Batch | null> {
-  const waiting = followers(deps.conn, head);
+export async function stackBatch(
+  deps: BatchDeps, lane: BatchLane, head: BatchSlice, signal: AbortSignal, alone: (runId: string) => boolean,
+): Promise<Batch | null> {
+  const waiting = followers(deps.conn, head, alone);
   const own = deps.worktrees.buildFor(head.runId);
   if (waiting.length === 0 || !own?.branch) return null;
   const { path, branch } = own;
@@ -234,7 +239,7 @@ async function settle(
 export async function publishBatch(deps: BatchDeps, lane: BatchLane, members: readonly BatchMember[], signal: AbortSignal): Promise<Publication> {
   const repo = deps.worktrees.project.repoDir;
   const changed = await changedSince(deps, lane, members);
-  if (changed) return { ok: false, reason: changed };
+  if (changed) return { ok: false, stale: true, reason: changed };
   signal.throwIfAborted();
   await writeRefs(repo, members.flatMap(({ runId, sourceTip, from, to }) => [
     [CARRIED_SOURCE_REF(runId), sourceTip], [CARRIED_FROM_REF(runId), from], [CARRIED_TO_REF(runId), to],
@@ -242,7 +247,7 @@ export async function publishBatch(deps: BatchDeps, lane: BatchLane, members: re
   const refused = await fastForwardBranch(repo, lane.branch, lane.base, members.at(-1)!.to, lane.worktreeDir);
   if (refused) {
     await deleteRefs(repo, members.flatMap(({ runId }) => carriedRefs(runId)));
-    return { ok: false, reason: refused };
+    return { ok: false, stale: false, reason: refused };
   }
   deps.worktrees.events.emit({ type: 'branch.moved', branch: lane.branch });
   await settle(deps, lane, members);
