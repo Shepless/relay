@@ -53,6 +53,34 @@ test('ModelBadge displays brand icon, formatted model and effort, and raw slug t
   expect(out).toContain(' · XHigh');
 });
 
+test.each([
+  ['opus', 'claude'],
+  ['sonnet', 'claude'],
+  ['haiku', 'claude'],
+  ['fable', 'claude'],
+  ['claude-opus-4-6', 'claude'],
+  ['Claude Opus 4.6', 'claude'],
+  ['gpt-5.4', 'codex'],
+  ['o1', 'codex'],
+  ['o3', 'codex'],
+  ['o4-mini', 'codex'],
+  ['codex-mini-latest', 'codex'],
+  ['gemini-helium', 'agy'],
+  ['agy', 'agy'],
+  ['antigravity', 'agy'],
+] as const)('%s wears the %s logo with no runner', (model, brand) => {
+  expect(renderToStaticMarkup(<ModelBadge model={model} />)).toContain(`data-provider-logo="${brand}"`);
+});
+
+test.each([
+  ['opus', 'agy', 'claude'],
+  ['o4-mini', 'codex', 'codex'],
+  ['gemini-helium', 'agy', 'agy'],
+  ['house-model', 'claude-work', 'claude'],
+] as const)('%s on %s wears the %s logo: the model family first, else the runner', (model, runner, brand) => {
+  expect(renderToStaticMarkup(<ModelBadge model={model} runner={runner} />)).toContain(`data-provider-logo="${brand}"`);
+});
+
 test.each(['command', 'merge'])('a %s step shows the Relay mark and "Run by Relay", never the previous model', (type) => {
   const out = html(type);
   expect(out).toContain('Run by </span>Relay');

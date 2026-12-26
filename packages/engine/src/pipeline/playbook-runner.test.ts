@@ -188,7 +188,7 @@ test('a playbook runs its enabled steps in order, each handed what the steps bef
   expect(cardOf(h.conn, runId)).toMatchObject({
     count: 1, revision: 11,
     card: { state: 'completed', error: null, steps: [
-      { name: 'investigate', status: 'succeeded', artifacts: [{ type: 'report', path: 'reports/build-profile.md' }] },
+      { name: 'investigate', status: 'succeeded', runner: expect.any(String), artifacts: [{ type: 'report', path: 'reports/build-profile.md' }] },
       { name: 'draft', status: 'succeeded' }, { name: 'critique', status: 'succeeded', artifacts: [] },
     ] },
   });

@@ -87,8 +87,8 @@ export function brandOfProvider(provider: string): ProviderBrand {
 
 /** The model families a model's name or id gives away, each with the brand whose mark it wears. */
 const MODEL_FAMILIES: readonly (readonly [RegExp, ProviderBrand])[] = [
-  [/claude/, 'claude'],
-  [/\b(gpt|codex|o[13]\b)/, 'codex'],
+  [/claude|\b(opus|sonnet|haiku|fable)\b/, 'claude'],
+  [/\b(gpt|codex|o[134]\b)/, 'codex'],
   [/gemini|\bagy\b|antigravity/, 'agy'],
 ];
 

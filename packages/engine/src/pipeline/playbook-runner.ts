@@ -99,6 +99,7 @@ interface CardStep {
   readonly artifacts: readonly Artifact[];
   /** The step session of its latest model attempt, whose transcript the card opens; null before one starts (and for a `command` step). */
   readonly sessionId: string | null;
+  readonly runner?: string | null;
   readonly model?: string | null;
   readonly effort?: StepSlotConfig['effort'] | null;
   /** When it last started, and when it ended; null before it starts, and while it runs. */
@@ -416,9 +417,9 @@ export class PlaybookRunner {
         this.enterGate(run, card, step, done);
         return;
       }
-      mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null, model: null, effort: null });
+      mark(step.step_name, { status: 'running', startedAt: this.now(), endedAt: null, runner: null, model: null, effort: null });
       const outcome = await this.runStep(run, step, done, driven, (sessionId, route) => {
-        mark(step.step_name, { sessionId, model: route.model, effort: route.effort ?? null });
+        mark(step.step_name, { sessionId, runner: route.runner, model: route.model, effort: route.effort ?? null });
       });
       if (outcome === 'interrupted') return;
       if (outcome.kind === 'failed') {
@@ -535,7 +536,7 @@ export class PlaybookRunner {
     this.saveCard({
       ...card, state: 'running',
       steps: card.steps.map(({ gateNote, ...each }) => (redone.has(each.name)
-        ? { ...each, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null, model: null, effort: null }
+        ? { ...each, status: 'pending' as const, artifacts: [], sessionId: null, startedAt: null, endedAt: null, runner: null, model: null, effort: null }
         : { ...each, ...(gateNote === undefined ? {} : { gateNote }) })),
     }, at);
   }

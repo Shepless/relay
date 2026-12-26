@@ -134,9 +134,9 @@ function SingleStepRun({ run, step, actions, recordUrl, openRecord, now }: Playb
 }
 
 /** `model · effort · elapsed`, whichever the step has. */
-function StepRoute({ step: { model, effort }, elapsed }: { readonly step: PlaybookStep; readonly elapsed: string | null }) {
+function StepRoute({ step: { runner, model, effort }, elapsed }: { readonly step: PlaybookStep; readonly elapsed: string | null }) {
   return <>
-    {model ? <ModelBadge model={model} effort={effort} size={14} className="inline-flex min-w-0 items-center gap-1" /> : effort && <span>{formatEffortName(effort)}</span>}
+    {model ? <ModelBadge model={model} runner={runner} effort={effort} size={14} className="inline-flex min-w-0 items-center gap-1" /> : effort && <span>{formatEffortName(effort)}</span>}
     {elapsed && <>{(model || effort) && ' · '}<span className="tabular-nums">{elapsed}</span></>}
   </>;
 }
@@ -186,7 +186,7 @@ function RunRoute({ run, attachments }: { run: PlaybookRun; attachments: string 
   if (!active?.model) return <span className="truncate">{run.workflowSlug}{attachments}</span>;
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
-      <StepRunner stepType={active.type} model={active.model} runner={undefined} effort={active.effort} size={14} className="inline-flex min-w-0 items-center gap-1" />
+      <StepRunner stepType={active.type} model={active.model} runner={active.runner} effort={active.effort} size={14} className="inline-flex min-w-0 items-center gap-1" />
       {attachments && <span className="shrink-0">{attachments}</span>}
     </span>
   );

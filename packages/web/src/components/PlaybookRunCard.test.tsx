@@ -145,3 +145,19 @@ test('a single-step running playbook formats its model and effort via ModelBadge
   await render([notice('running', [step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5, model: 'gemini-helium', effort: 'xhigh' })])]);
   expectBadge(card(), 'agy', 'gemini-helium', 'Gemini Helium', 'XHigh');
 });
+test.each([[{}], [{ runner: 'claude' }]])('a short Claude alias wears the Claude logo on running cards, saved with %o', async (saved) => {
+  const render = mount();
+  const running = step('investigate', 'running', { sessionId: STEP_SESSION, startedAt: 5, model: 'opus', effort: 'high', ...saved });
+  await render([notice('running', [running])]);
+  expectBadge(card(), 'claude', 'opus', 'Opus', 'High');
+  await render([notice('running', [running, step('draft', 'pending')])]);
+  expectBadge(card()?.querySelector('summary'), 'claude', 'opus', 'Opus', 'High');
+});
+test('a running card draws the recorded runner when the model names no family', async () => {
+  const render = mount();
+  const running = step('investigate', 'running', { startedAt: 5, runner: 'claude', model: 'house-model', effort: 'high' });
+  await render([notice('running', [running])]);
+  expectBadge(card(), 'claude', 'house-model', 'House Model', 'High');
+  await render([notice('running', [running, step('draft', 'pending')])]);
+  expectBadge(card()?.querySelector('summary'), 'claude', 'house-model', 'House Model', 'High');
+});

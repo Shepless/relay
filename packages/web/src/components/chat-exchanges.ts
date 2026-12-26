@@ -68,6 +68,8 @@ export interface PlaybookStep {
   readonly artifacts: readonly RecordArtifact[];
   /** The session its latest model attempt ran in; null before one starts, for a `command` step, and on older cards. */
   readonly sessionId: SessionId | null;
+  /** The runner of that attempt; absent on older cards. */
+  readonly runner?: string;
   readonly model?: string;
   readonly effort?: string;
   readonly startedAt: number | null;
@@ -198,9 +200,10 @@ function playbookStepFrom(raw: unknown): PlaybookStep[] {
   }];
 }
 
-function playbookAttemptOf({ sessionId, model, effort }: Record<string, unknown>): Pick<PlaybookStep, 'sessionId' | 'model' | 'effort'> {
+function playbookAttemptOf({ sessionId, runner, model, effort }: Record<string, unknown>): Pick<PlaybookStep, 'sessionId' | 'runner' | 'model' | 'effort'> {
   return {
     sessionId: str(sessionId) && isId('session', sessionId) ? sessionId : null,
+    ...(str(runner) ? { runner } : {}),
     ...(str(model) ? { model } : {}),
     ...(str(effort) ? { effort } : {}),
   };
