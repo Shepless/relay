@@ -91,6 +91,11 @@ const UNMEASURED_CHECK = {
 };
 /** The report's overview rollups: a migrated v2 release with nothing measured (null, never 0) and a retired failure kind. */
 const OVERVIEW = {
+  checkHealth: {
+    waits: [{ cwd: '.', command: 'npm test', runs: 3, avgDurationMs: 70_000, cpuParallelism: 1.2, avgCpuBudget: 4 }],
+    slowdowns: [{ cwd: '.', command: 'npm test', runs: 10, recentMs: 90_000, baselineMs: 60_000 }],
+    flakes: [{ file: 'src/a.test.ts', repairs: 3, lastSeenAt: 3 }],
+  },
   releases: [{
     releaseId: 'rel-v2', version: '1.0.0', title: 'v2 release', milestoneCode: null, milestoneTitle: 'First', state: 'released', createdAt: 1, releasedAt: 2,
     sliceCount: 3, costedSliceCount: 0, measuredSliceCount: 0, totalCostUsd: null, costPerSliceUsd: null, reportedCostUsd: 0, estimatedCostUsd: 0,
