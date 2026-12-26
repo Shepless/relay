@@ -1,11 +1,13 @@
 import type { AbTestArm, AbTestCard as AbTestRun, AbTestTrial, CostSource, RpcInput, RunId } from '@relay-v3/contract';
 import { useState } from 'react';
+import { controlSummary } from './abtest-scorecard';
 import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
-import { routeOf, span } from './efficiency/format';
+import { span } from './efficiency/format';
 import { CardStatus, CardActions, CardError, InlineCard, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
 import { Icon } from './relay/Icon';
+import { ModelBadge } from './relay/StepRunner';
 import { StatusIcon, type StatusTone } from './relay/Status';
 
 /** Where a challenger that won goes (`pipeline.abTest` `apply`). */
@@ -34,7 +36,20 @@ const TRIAL_WORD: Readonly<Record<AbTestTrial['status'], string>> = { pending: '
 const DASH = '—';
 const tenths = (value: number | null): string => (value === null ? DASH : value.toFixed(1));
 
-const slotRoute = (slot: AbTestRun['challenger']): string => routeOf({ ...slot, effort: slot.effort ?? null, speed: slot.speed ?? null });
+type Slot = AbTestRun['challenger'];
+
+/** The distinct models in `slots`, one badge each. */
+function ModelCell({ slots }: { readonly slots: readonly Slot[] }) {
+  const unique = new Map(slots.map((slot) => [JSON.stringify([slot.runner, slot.model, slot.effort]), slot]));
+  if (unique.size === 0) return DASH;
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      {[...unique].map(([key, slot]) => (
+        <ModelBadge key={key} model={slot.model} runner={slot.runner} effort={slot.effort ?? undefined} size={14} className="inline-flex min-w-0 items-center gap-1" />
+      ))}
+    </div>
+  );
+}
 
 /** How one arm of a trial ended, in a word: a build passed or not; a review's verdict, or that it gave none. */
 function armWord(arm: AbTestArm | null, step: AbTestRun['stepName']): string {
@@ -130,17 +145,17 @@ function Scorecard({ run }: { readonly run: AbTestRun }) {
   const { summary, stepName, state } = run;
   const built = stepName === 'build';
   const completed = run.trials.filter(trial => trial.status === 'completed');
-  const controls = completed.filter(trial => trial.control !== null).length;
+  const control = controlSummary(run);
+  const { controls, baselineOnly } = control;
   const challengers = completed.filter(trial => trial.challenger !== null).length;
-  const routes = new Set(run.trials.flatMap(({ control }) => control?.route ? [slotRoute(control.route)] : []));
   const comparable = state === 'completed' && controls > 0 && controls === summary.completedTrials
     && challengers === controls && completed.length === controls;
   const lead = comparable ? summary.challengerPassed - summary.controlPassed : 0;
   const winner = 'font-semibold text-primary';
   const rows: readonly (readonly [string, string, string])[] = [
-    [built ? 'Passed' : 'Verdicts', `${summary.controlPassed}/${controls}`, `${summary.challengerPassed}/${challengers}`],
-    ['Avg duration', span(summary.controlAvgMs), span(summary.challengerAvgMs)],
-    built ? ['Avg repairs', tenths(summary.controlAvgRepairs), DASH] : ['Avg findings', tenths(summary.controlAvgFindings), tenths(summary.challengerAvgFindings)],
+    [built ? 'Passed' : 'Verdicts', `${control.passed}/${controls}`, `${summary.challengerPassed}/${challengers}`],
+    ['Avg duration', span(control.avgMs), span(summary.challengerAvgMs)],
+    built ? ['Avg repairs', tenths(control.avgRepairs), DASH] : ['Avg findings', tenths(control.avgFindings), tenths(summary.challengerAvgFindings)],
   ];
   return (
     <table className="small w-full table-fixed tabular-nums [overflow-wrap:anywhere] [&_tr]:border-b [&_tr]:border-hairline">
@@ -148,26 +163,29 @@ function Scorecard({ run }: { readonly run: AbTestRun }) {
       <thead>
         <tr className="caption text-left text-muted-foreground">
           <th scope="col" className="w-[28%] py-1.5 font-normal">{summary.completedTrials}/{run.trials.length} trials</th>
-          <th scope="col" className="font-medium">Control</th>
+          <th scope="col" className="font-medium">
+            Control
+            {baselineOnly && controls > 0 && <span className="block font-normal">Baseline</span>}
+          </th>
           <th scope="col" className="font-medium">Challenger</th>
         </tr>
       </thead>
       <tbody>
         <tr>
           <th scope="row" className="caption py-1 text-left font-normal text-muted-foreground">Model</th>
-          <td className="py-1">{[...routes].join(', ') || DASH}</td>
-          <td className="py-1">{slotRoute(run.challenger)}</td>
+          <td className="py-1"><ModelCell slots={run.trials.flatMap((trial) => (trial.control?.route ? [trial.control.route] : []))} /></td>
+          <td className="py-1"><ModelCell slots={[run.challenger]} /></td>
         </tr>
-        {rows.map(([label, control, challenger], index) => (
+        {rows.map(([label, recorded, challenger], index) => (
           <tr key={label}>
             <th scope="row" className="py-1 caption text-left font-normal text-muted-foreground">{label}</th>
-            <td className={index === 0 && lead < 0 ? winner : undefined}>{controls ? control : DASH}</td>
+            <td className={index === 0 && lead < 0 ? winner : undefined}>{controls ? recorded : DASH}</td>
             <td className={index === 0 && lead > 0 ? winner : undefined}>{challengers ? challenger : DASH}</td>
           </tr>
         ))}
         <tr>
           <th scope="row" className="py-1 caption text-left font-normal text-muted-foreground">Cost</th>
-          {controls ? <CostCell usd={summary.controlTotalCostUsd} source={COST_SOURCE(summary.controlCostSource)} /> : <td>{DASH}</td>}
+          {controls ? <CostCell usd={control.totalCostUsd} source={COST_SOURCE(control.costSource)} /> : <td>{DASH}</td>}
           {!challengers ? <td className="py-1 align-top">{DASH}</td> : <CostCell usd={summary.challengerTotalCostUsd} source={COST_SOURCE(summary.challengerCostSource)} />}
         </tr>
       </tbody>
@@ -191,6 +209,8 @@ const ROW = 'flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md px-2 py-
 /** A trial: how it stands, its slice, and how each arm did; it opens the Challenger's transcript once that has a session. */
 function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readonly step: AbTestRun['stepName']; readonly onOpen: (() => void) | null }) {
   const title = plainTitle(trial.code === null ? trial.title : `${trial.code} ${trial.title}`);
+  const done = trial.status === 'completed';
+  const awaiting = trial.status === 'pending' || trial.status === 'running';
   const body = (
     <>
       <span role="img" aria-label={TRIAL_WORD[trial.status]} className="inline-flex">
@@ -198,10 +218,10 @@ function TrialRow({ trial, step, onOpen }: { readonly trial: AbTestTrial; readon
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="small truncate" title={title}>{title}</span>
-        {trial.status === 'completed' && (
+        {(done || (awaiting && trial.control !== null)) && (
           <span className="caption flex min-w-0 flex-wrap tabular-nums gap-x-3 text-muted-foreground">
             <span>Control {armWord(trial.control, step)}</span>
-            <span>Challenger {armWord(trial.challenger, step)}</span>
+            {done && <span>Challenger {armWord(trial.challenger, step)}</span>}
           </span>
         )}
         {typeof trial.challenger?.error === 'string' && <span className="caption line-clamp-2 break-words text-destructive">{trial.challenger.error}</span>}

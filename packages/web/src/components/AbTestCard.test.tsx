@@ -67,8 +67,14 @@ test('Stop stays disabled until the request fails', async () => {
   const { stop, apply, openTrial } = handlers();
   const render = mount();
   await render([notice({ trials: [trial(SLICE_A, 'M37/05', 'running', { control: arm({ route: { runner: 'claude', model: 'opus', effort: 'medium' } }) })] })], { stop, apply, openTrial });
-  expect(cells('Model')).toEqual(['claude/opus@medium', 'claude/sonnet@high']);
-  expect(cells('Passed')).toEqual(['—', '—']);
+  expect(cells('Model')).toEqual(['Opus · Medium', 'Sonnet · High']);
+  expect(card()?.querySelectorAll('tbody tr:first-child td svg')).toHaveLength(2);
+  expect(cells('Passed')).toEqual(['1/1', '—']);
+  expect(cells('Avg duration')).toEqual(['1.5 min', '—']);
+  expect(cells('Cost')).toEqual(['$0.500Reported', '—']);
+  expect(textOf('thead')).toContain('Baseline');
+  expect(trials()).toContain('Control Passed');
+  expect(trials()).not.toContain('Challenger');
   let fail: (reason: Error) => void = () => undefined;
   stop.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
   await click('Stop');
@@ -88,6 +94,7 @@ test('an ended review test is settled by one click: Apply to project, Apply glob
   };
   await render([notice(ended)], { stop, apply, openTrial });
   expect(badge()).toBe('Completed');
+  expect(textOf('thead')).not.toContain('Baseline');
   expect(cells('Verdicts')).toEqual(['1/1', '1/1']);
   expect(cells('Avg findings')).toEqual(['0.0', '2.5']);
   expect(cells('Cost')).toEqual(['$0.200Estimated', '$0.300Mixed']);
