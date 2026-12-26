@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { keptIn } from '../pipeline/kept-records';
 import { projectFileLocation, projectUploadsDir } from '../tools/records';
 import { parseLivingDoc } from './docs';
+import { changingRecords, unindexRecord } from './record-index';
 
 type ProjectFile = RpcOutput<'files.list'>['files'][number];
 type Attachment = ProjectFile['attachments'][number];
@@ -228,6 +229,29 @@ async function sizesOf(recordsDir: string, paths: readonly string[]): Promise<(n
 }
 
 /**
+ * Removes each of `paths` from disk and the record index. Answers whether this call's unlink removed each file: a
+ * concurrent delete that got there first owns it, so it is neither reported nor counted twice. Every removal settles
+ * before a failure is thrown, so none is still under way when the next change to the records starts.
+ */
+async function removeFiles(conn: SqlConnection, recordsDir: string, paths: readonly string[]): Promise<boolean[]> {
+  const results = await Promise.allSettled(paths.map(async (path) => {
+    const file = projectFileLocation(recordsDir, path)?.file;
+    if (file === undefined) return false;
+    const unlinked = await unlink(file).then(() => true, (error: unknown) => {
+      if (!noEntry(error)) throw error;
+      return false;
+    });
+    unindexRecord(conn, path);
+    if (recordKindOf(path) === 'upload') await rm(`${file}${MEDIA_SIDECAR}`, { recursive: true, force: true });
+    return unlinked;
+  }));
+  return results.map((result) => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
+}
+
+/**
  * Deletes `paths` and detaches them from every milestone and slice (one transaction), then removes each file and an
  * upload's `.relay-media` companion. A file already gone still has its attachments detached. Nothing is touched unless
  * every path is a project file.
@@ -236,18 +260,7 @@ export async function deleteProjectFiles(conn: SqlConnection, recordsDir: string
   const checked = checkedPaths(paths);
   const sizes = await sizesOf(recordsDir, checked);
   const detached = conn.transaction(() => detach(conn, checked, now()));
-  // Whether this call's unlink removed each file: a concurrent delete that got there first owns it, so it is neither
-  // reported nor counted twice.
-  const removed = await Promise.all(checked.map(async (path) => {
-    const file = projectFileLocation(recordsDir, path)?.file;
-    if (file === undefined) return false;
-    const unlinked = await unlink(file).then(() => true, (error: unknown) => {
-      if (!noEntry(error)) throw error;
-      return false;
-    });
-    if (recordKindOf(path) === 'upload') await rm(`${file}${MEDIA_SIDECAR}`, { recursive: true, force: true });
-    return unlinked;
-  }));
+  const removed = await changingRecords(conn, () => removeFiles(conn, recordsDir, checked));
   return {
     deleted: checked.filter((_, index) => removed[index]),
     detached,

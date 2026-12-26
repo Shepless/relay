@@ -59,7 +59,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   const queues = new Map(Object.entries(turns).map(([name, each]) => [name, [...each]]));
   const keep = (type: 'report' | 'design') => async (args: Readonly<Record<string, unknown>>, caller: { sessionId: string }) => {
     const title = String(args.title);
-    const path = await keepRecord(join(dir, 'records'), type, title, String(args.markdown ?? args.html));
+    const path = await keepRecord(conn, join(dir, 'records'), type, title, String(args.markdown ?? args.html));
     show(caller.sessionId, { type, title, path });
     return { path };
   };

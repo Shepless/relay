@@ -143,7 +143,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
   /** Keeps a report (Markdown) or design (HTML) in the project's records folder, shown on the turn's card. */
   const keep = async (type: 'report' | 'design', args: Args, caller: ToolCaller): Promise<{ path: string }> => {
     const title = text(args, 'title');
-    const path = await keepRecord(places.recordsDir, type, title, text(args, type === 'report' ? 'markdown' : 'html'));
+    const path = await keepRecord(conn, places.recordsDir, type, title, text(args, type === 'report' ? 'markdown' : 'html'));
     showArtifact(caller, { type, title, path });
     return { path };
   };

@@ -673,7 +673,7 @@ export class PlaybookRunner {
     if ((kind === 'report' || kind === 'slices') && !kept.some((each) => each.type === 'report')) {
       if (!said) return failed('The step kept no report and said nothing to keep as one');
       const title = `${run.playbook.title} ${step.step_name} ${run.runId.slice(0, 8)}`;
-      artifacts = [...kept, { type: 'report', title, path: await keepRecord(this.options.recordsDir, 'report', title, `# ${title}\n\n${said}\n`) }];
+      artifacts = [...kept, { type: 'report', title, path: await keepRecord(this.conn, this.options.recordsDir, 'report', title, `# ${title}\n\n${said}\n`) }];
     }
     const named = artifacts.map(({ type, title, path }) => `Kept ${type} "${title}": ${path}`);
     return { result: { outcome: 'succeeded', summary: clip([...named, said].filter(Boolean).join('\n'), OUTPUT_MAX_BYTES) }, artifacts };
