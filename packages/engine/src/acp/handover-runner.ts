@@ -24,7 +24,7 @@ interface HandoverRunnerOptions {
   readonly blobs: BlobStore;
   readonly recordsDir: string;
   /** How the isolated copy that writes the brief is run. */
-  readonly fork: Omit<HandoverForkOptions, 'conn' | 'blobs' | 'now'>;
+  readonly fork: Omit<HandoverForkOptions, 'conn' | 'blobs' | 'now' | 'onTeardown'>;
   readonly chat: { busy(sessionId: string): boolean; dispose(sessionId: string): Promise<void> };
   readonly wakes: { isDelivering(sessionId: string): boolean; notify(sessionId: string): void };
   readonly tools: { fence(sessionId: string): () => void; revokeSession(sessionId: string): void };
@@ -52,6 +52,8 @@ export class HandoverRunner {
   private readonly waiting = new Map<string, number>();
   private readonly now: () => number;
   private readonly readBlob = (hash: string): string => this.options.blobs.read(hash);
+  /** Brief-writing runners still ending behind their brief. */
+  private readonly teardowns = new Set<Promise<void>>();
   private closed = false;
 
   constructor(private readonly options: HandoverRunnerOptions) {
@@ -101,6 +103,7 @@ export class HandoverRunner {
     this.closed = true;
     for (const { abort } of this.running.values()) abort.abort(new HandoverRefused('interrupted'));
     await Promise.allSettled([...this.running.values()].map(({ done }) => done));
+    await Promise.all(this.teardowns);
   }
 
   private guards(sessionId: string, draftRevision: number): Guards {
@@ -143,7 +146,11 @@ export class HandoverRunner {
   private async handOver(sessionId: string, requestId: string, draftRevision: number, signal: AbortSignal): Promise<string> {
     const { conn, blobs, recordsDir, fork } = this.options;
     const mark = conversationMark(conn, sessionId);
-    const reply = await generateHandover({ ...fork, conn, blobs, now: this.now }, {
+    const onTeardown = (ended: Promise<void>): void => {
+      this.teardowns.add(ended);
+      void ended.then(() => this.teardowns.delete(ended));
+    };
+    const reply = await generateHandover({ ...fork, conn, blobs, now: this.now, onTeardown }, {
       sourceSessionId: sessionId, prompt: buildHandoverPrompt(), retryPrompt: FORMAT_RETRY, accepts: (text) => parseHandoverBrief(text).ok, signal,
     });
     const parsed = parseHandoverBrief(reply.text);

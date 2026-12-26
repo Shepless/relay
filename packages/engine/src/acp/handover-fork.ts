@@ -1,6 +1,7 @@
 // Asks the outgoing Lead for its handover brief without touching its conversation: on a copy of it (`session/fork`), or,
 // only for a runner that offers no copying, on a fresh session told the chat's saved history. Either way the runner is
-// given no tool, any attempt to use one ends the handover, and the runner, its session and its folder are gone afterwards.
+// given no tool, any attempt to use one ends the handover, and the runner, its session and its folder are gone afterwards
+// (behind a valid brief, which is answered at once; before a failure is reported).
 // It runs as a hidden child session of the source chat (its own turns and usage), under a `chat` lease.
 import { OWNER_VOICE_RULE, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
@@ -31,6 +32,8 @@ export interface HandoverForkOptions {
   readonly runtimeRoot?: string;
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
+  /** Given the teardown still running behind a returned brief (never rejects): await it before the database closes. */
+  readonly onTeardown: (ended: Promise<void>) => void;
   readonly now?: () => number;
 }
 
@@ -83,6 +86,8 @@ interface Opening {
   readonly fork?: { readonly from: string | null };
   readonly history?: string;
   readonly budget: AcpSessionOptions['budget'];
+  /** Removes what was made for this runner, once it is gone behind a returned brief. */
+  readonly discard?: () => void;
 }
 
 /** The outgoing Lead's reply to `request.prompt`; fails with a {@link HandoverError}, the source chat untouched either way. */
@@ -118,7 +123,7 @@ export async function generateHandover(options: HandoverForkOptions, request: Ha
   }
 }
 
-/** What chat `sessionId` hands over with: its own route and runner; refused before anything is started. */
+/** What chat `sessionId` hands over with: its own route (at low effort where offered) and runner; refused before anything is started. */
 function sourceOf(options: HandoverForkOptions, sessionId: string): Pick<Attempt, 'chat' | 'route' | 'runner'> {
   const chat = options.conn.prepare(SOURCE).get(sessionId) as ChatRoute | undefined;
   if (!chat || !isLead(chat)) throw new HandoverError('unsupported', `No open Lead chat ${sessionId}`);
@@ -126,7 +131,13 @@ function sourceOf(options: HandoverForkOptions, sessionId: string): Pick<Attempt
   if (typeof route === 'string') throw new HandoverError('unsupported', route);
   const runner = runnerLaunch(route.runner, options.subscriptions(), secretEnvFor(options.secrets?.(), route.runner));
   if (typeof runner === 'string') throw new HandoverError('unsupported', runner);
-  return { chat, route, runner };
+  return { chat, route: briefRoute(route, options.subscriptions()), runner };
+}
+
+/** The chat's route, thinking lightly (a brief is a summary) when its subscription offers that. */
+function briefRoute(route: StepSlotConfig, subscriptions: readonly Subscription[] | null): StepSlotConfig {
+  const thought = subscriptions?.find((each) => each.id === route.runner)?.options.find((option) => option.category === 'thought_level');
+  return thought?.values.some((value) => value.id.toLowerCase() === 'low') ? { ...route, effort: 'low' } : route;
 }
 
 function handoverError(error: unknown): HandoverError {
@@ -151,14 +162,19 @@ async function askFromHistory(options: HandoverForkOptions, request: HandoverReq
   const history = buildTranscriptDigest(options.conn, (hash) => options.blobs.read(hash), request.sourceSessionId);
   if (history === '') throw new HandoverError('history_unavailable', 'This chat has no saved history to hand over');
   const cwd = makeSessionDir(options.runtimeRoot, 'relay-handover-');
+  const discard = (): void => rmSync(cwd, { recursive: true, force: true });
   try {
-    return await ask(options, request, attempt, { cwd, history, budget });
-  } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    return await ask(options, request, attempt, { cwd, history, budget, discard });
+  } catch (error) {
+    discard();
+    throw error;
   }
 }
 
-/** Starts one tool-free runner, prompts it (and once more for a misformatted reply), and ends it however that goes. */
+/**
+ * Starts one tool-free runner, prompts it (and once more for a misformatted reply), and ends it however that goes: a
+ * failure waits for the end, an accepted reply leaves it to `onTeardown`.
+ */
 async function ask(options: HandoverForkOptions, request: HandoverRequest, attempt: Attempt, how: Opening): Promise<string> {
   const { signal } = attempt.abort;
   const acp = await start(options, attempt, how);
@@ -179,15 +195,26 @@ async function ask(options: HandoverForkOptions, request: HandoverRequest, attem
     const payloads = new ItemPayloads(options.conn, options.blobs);
     return (options.conn.prepare(REPLY).all(attempt.id) as { id: number }[]).map((item) => messageOf(payloads.read(item.id)).text).join('');
   };
+  let accepted = false;
   try {
     let text = await reply([how.history, request.prompt, OWNER_VOICE_RULE].filter(Boolean).join('\n\n---\n\n'));
     if (!request.accepts(text)) text = await reply(request.retryPrompt);
     if (!request.accepts(text)) throw new HandoverError('generation_failed', 'The handover reply was not in the asked format');
+    accepted = true;
     return text;
   } finally {
-    await acp.shutdown();
-    await turn;
+    if (accepted) options.onTeardown(endBehind(acp, request.sourceSessionId, how.discard));
+    else {
+      await acp.shutdown();
+      await turn;
+    }
   }
+}
+
+/** Ends a runner nobody waits on; what fails is only reported, and never keeps the folder from being removed. */
+function endBehind(acp: AcpSession, sessionId: string, discard?: () => void): Promise<void> {
+  const report = (error: unknown): void => console.error(`relay-engine: ending the handover runner of chat ${sessionId}:`, error);
+  return acp.shutdown().catch(report).then(discard).catch(report);
 }
 
 function start(options: HandoverForkOptions, { id, chat, route, runner, abort }: Attempt, how: Opening): Promise<AcpSession> {

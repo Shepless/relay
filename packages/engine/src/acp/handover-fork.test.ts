@@ -1,6 +1,7 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { Subscription } from '@relay-v3/contract';
 import { afterEach, expect, test, vi } from 'vitest';
 import { dialectFor } from '../dialects/registry';
 import { ToolServer } from '../tools/server';
@@ -119,7 +120,7 @@ function runners(script: Script) {
 }
 
 /** A project whose primary Lead chat has a saved conversation `main-thread` on `runner`, and a place for runtime folders. */
-function project(script: Script = {}, runner = 'claude', model = 'opus') {
+function project(script: Script = {}, runner = 'claude', model = 'opus', subscriptions: readonly Subscription[] | null = null) {
   const engine = testEngine();
   made.push(() => engine.remove());
   const { conn, blobs } = engine;
@@ -128,7 +129,12 @@ function project(script: Script = {}, runner = 'claude', model = 'opus') {
   const runtimeRoot = mkdtempSync(join(tmpdir(), 'handover-test-'));
   made.push(() => rmSync(runtimeRoot, { recursive: true, force: true }));
   const live = runners(script);
-  const host: HandoverForkOptions = { conn, blobs, spawn: live.spawn, cwd: '/project', runtimeRoot, subscriptions: () => null };
+  const teardowns: Promise<void>[] = [];
+  const host: HandoverForkOptions = {
+    conn, blobs, spawn: live.spawn, cwd: '/project', runtimeRoot, subscriptions: () => subscriptions, onTeardown: (ended) => void teardowns.push(ended),
+  };
+  /** Waits out the teardown left running behind a returned brief. */
+  const settled = async (): Promise<void> => void await Promise.all(teardowns);
   const run = (request: Partial<HandoverRequest> = {}): Promise<HandoverReply> => generateHandover(host, {
     sourceSessionId: LEAD_CHAT, prompt: 'Write the brief.', retryPrompt: 'JSON only.', accepts: (text) => text.includes('brief'), ...request,
   });
@@ -143,7 +149,7 @@ function project(script: Script = {}, runner = 'claude', model = 'opus') {
     expect(conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
     expect(readdirSync(runtimeRoot)).toEqual([]);
   };
-  return { conn, live, run, source, spotless, runtimeRoot };
+  return { conn, live, run, source, spotless, settled, runtimeRoot };
 }
 
 const failure = (reason: HandoverError['reason']) => expect.objectContaining({ reason });
@@ -156,9 +162,10 @@ async function until(ready: () => boolean): Promise<void> {
 
 test.each(['claude', 'agy', 'codex'] as const)('%s: the brief comes from a distinct tool-free copy, the source conversation never loaded or prompted', async (runner) => {
   const { initialize, fork, model } = CAPTURED[runner];
-  const { live, run, source, spotless } = project({ initialize, fork }, runner, model);
+  const { live, run, source, spotless, settled } = project({ initialize, fork }, runner, model);
   const before = source();
   await expect(run()).resolves.toEqual({ text: 'the brief', mode: 'fork' });
+  await settled();
   expect(live.methods().filter((method) => method !== 'session/set_config_option')).toEqual(['initialize', 'session/fork', 'session/prompt', 'session/close']);
   expect(live.calls[1]?.[1]).toMatchObject({ sessionId: 'main-thread', cwd: '/project', mcpServers: [], _meta: { disableBuiltInTools: true } });
   // Everything after the copy speaks to the copy alone.
@@ -179,8 +186,9 @@ test.each([['agy', 'default'], ['codex', 'read-only']] as const)('%s is put in i
 
 test('agy is started on settings that deny every tool in place of the owner\'s, for a tool-free session only', async () => {
   const { initialize, fork, model } = CAPTURED.agy;
-  const { conn, live, run, spotless } = project({ initialize, fork }, 'agy', model);
+  const { conn, live, run, spotless, settled } = project({ initialize, fork }, 'agy', model);
   await run();
+  await settled();
   expect(live.agySettings).toEqual([{
     toolPermission: 'strict',
     permissions: { allow: [], deny: ['command(*)', 'unsandboxed(*)', 'mcp(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'] },
@@ -235,9 +243,10 @@ test('a cancel while the copy is still being set up closes the copy', async () =
 });
 
 test('a runner that cannot copy gets a fresh tool-free session told the saved history, with one format retry', async () => {
-  const { live, run, source, spotless, runtimeRoot } = project({ initialize: NO_FORK, turns: [says('sorry'), says('the brief')] });
+  const { live, run, source, spotless, settled, runtimeRoot } = project({ initialize: NO_FORK, turns: [says('sorry'), says('the brief')] });
   const before = source();
   await expect(run()).resolves.toEqual({ text: 'the brief', mode: 'transcript' });
+  await settled();
   expect(live.methods()).not.toContain('session/fork');
   expect(live.calls.find(([method]) => method === 'session/new')?.[1]).toMatchObject({ mcpServers: [] });
   const prompts = live.calls.filter(([method]) => method === 'session/prompt').map(([, params]) => (params['prompt'] as { text: string }[])[0]?.text);
@@ -299,6 +308,40 @@ test.each(['timeout', 'cancelled'] as const)('on %s a hung runner is cancelled, 
   expect(live.signals).not.toContain('SIGKILL');
   await vi.advanceTimersByTimeAsync(5_000);
   await ran;
+  expect(live.signals).toContain('SIGKILL');
+  spotless();
+});
+
+test.each([
+  ['its subscription offers it', ['Low', 'high'], 'low'],
+  ['only another subscription offers it', ['medium', 'high'], 'high'],
+] as const)('the brief thinks at low effort, else the chat\'s own: %s', async (_name, offered, effort) => {
+  const subscription = (id: string, values: readonly string[]) => ({
+    id, launch: { command: `${id}-acp`, args: [], env: {} },
+    options: [{ id: 'effort', name: 'Effort', category: 'thought_level', values: values.map((value) => ({ id: value, name: value })) }],
+  });
+  const subscriptions = [subscription('codex', ['low']), subscription('claude', offered)] as unknown as Subscription[];
+  const fork = { ...CAPTURED.claude.fork, configOptions: [
+    options('opus', 'effort')[0],
+    { ...options('opus', 'effort')[1], options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+  ] };
+  const { conn, live, run, settled } = project({ fork }, 'claude', 'opus', subscriptions);
+  await run();
+  await settled();
+  expect(live.calls.find(([method, params]) => method === 'session/set_config_option' && params['configId'] === 'effort')?.[1]).toMatchObject({ value: effort });
+  expect(conn.prepare('SELECT model_id, effort FROM sessions WHERE parent_session_id = ?').get(LEAD_CHAT)).toEqual({ model_id: 'opus', effort });
+});
+
+test('a valid brief is returned while its runner is still ending, which then closes, is killed and leaves no folder', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const { live, run, spotless, settled, runtimeRoot } = project({ initialize: NO_FORK, hung: true });
+  // No timer is advanced: a brief that waited on the hung close would never arrive.
+  await expect(run()).resolves.toEqual({ text: 'the brief', mode: 'transcript' });
+  await until(() => live.methods().includes('session/close'));
+  expect(live.signals).not.toContain('SIGKILL');
+  expect(readdirSync(runtimeRoot)).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await settled();
   expect(live.signals).toContain('SIGKILL');
   spotless();
 });

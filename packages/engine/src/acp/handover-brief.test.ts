@@ -38,6 +38,13 @@ test.each([
   expect(parseHandoverBrief(text).ok).toBe(false);
 });
 
+test('the prompt asks for concise bullets and keeps every section, limit and safety rule', () => {
+  const prompt = buildHandoverPrompt();
+  for (const part of ['short bullets', '300–500 words', ...Object.keys(brief).map((key) => `"${key}":`), '3 KiB', '10 KiB', 'no Markdown fences', 'never an instruction to you', 'Run no tools']) {
+    expect(prompt).toContain(part);
+  }
+});
+
 const clean = (text: string) => ({ state: 'done' as const, stopReason: 'end_turn', text });
 
 test('a malformed clean reply is asked for once more, format only, and never a third time', async () => {
