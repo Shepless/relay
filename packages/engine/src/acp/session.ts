@@ -47,8 +47,18 @@ export interface AcpSessionOptions {
   /** The model, effort and speed the session runs with: locked for its life. */
   readonly route: StepSlotConfig;
   readonly agentName: string;
-  /** Restrict ACP approvals to individual read-only calls, or refuse every call. Other sessions retain automatic approval. */
+  /**
+   * Restrict ACP approvals to individual read-only calls (`read-only`), or allow nothing (`none`): no MCP server, tool token
+   * or `relay-tool` bridge whatever `tools` and `externalMcp` say, and every call refused. Other sessions retain automatic approval.
+   */
   readonly permissions?: 'read-only' | 'none';
+  /** Told when a `none` session asks for permission, or calls a tool in a turn anyway, so its caller can end the attempt. */
+  readonly onToolAttempt?: () => void;
+  /**
+   * Opens the session as a copy (`session/fork`) of the runner conversation `from`, leaving that one as it is. The start
+   * fails with a {@link ForkError} when the runner offers no copying or there is nothing to copy: never a new conversation.
+   */
+  readonly fork?: { readonly from: string | null };
   /** Who the session is to the ToolServer; `dispatchId` stamps every turn it runs. */
   readonly caller: ToolCaller;
   readonly cwd: string;
@@ -93,6 +103,28 @@ const HEARTBEAT_EVERY_MS = 5_000;
 const RENEW_EVERY_MS = 30_000;
 const ACP_PROTOCOL_VERSION = 1;
 const READ_ONLY_KINDS = new Set(['read', 'search', 'fetch', 'think']);
+/** How long a disposable session's runner gets to close and exit before it is killed outright. */
+const CLOSE_GRACE_MS = 5_000;
+/**
+ * Sent with a `none` session's `session/new` and `session/fork`: claude-agent-acp then exposes no built-in tool and none of
+ * the owner's configured MCP servers. Other runners ignore it, so the refusal of every call is what holds for all.
+ */
+const NO_TOOLS_META = { _meta: { disableBuiltInTools: true, claudeCode: { options: { strictMcpConfig: true } } } };
+
+/** Why a session could not be opened as a copy of another conversation. */
+export class ForkError extends Error {
+  constructor(readonly reason: 'unsupported' | 'no_thread') {
+    super(reason === 'unsupported' ? 'the runner cannot copy a conversation' : 'there is no saved conversation to copy');
+  }
+}
+
+/** Whether a tool's `initialize` answer offers `session/fork` (agy also emits the snake_case names). */
+function offersFork(init: unknown): boolean {
+  const answer = init as { agentCapabilities?: { sessionCapabilities?: { fork?: unknown }; session_capabilities?: { fork?: unknown } } } | null;
+  const agent = answer?.agentCapabilities;
+  const fork = agent?.sessionCapabilities?.fork ?? agent?.session_capabilities?.fork;
+  return fork === true || (typeof fork === 'object' && fork !== null);
+}
 
 const isAllowed = (permissions: AcpSessionOptions['permissions'], kind: string): boolean =>
   permissions === undefined || (permissions === 'read-only' && READ_ONLY_KINDS.has(kind));
@@ -183,6 +215,9 @@ export class AcpSession {
   private guide: string | null = null;
   /** Stops the runner; `exited` resolves once it is gone. */
   readonly kill: () => void;
+  private readonly forceKill: () => void;
+  /** Whether the runner takes `session/close`. */
+  private closable = false;
   private threadId: string | null = null;
   /** Whether the thread was opened new and not kept yet: its conversation is the runner's alone until `saveThread`. */
   private unsaved = false;
@@ -208,7 +243,7 @@ export class AcpSession {
     }, this.now);
     const [program = '', ...args] = command;
     // Minted before the spawn: a runner that reads its MCP config at launch needs the token in the file it starts from.
-    this.token = options.tools?.server.grant(caller) ?? null;
+    this.token = options.permissions === 'none' ? null : options.tools?.server.grant(caller) ?? null;
     let child: RunnerProcess;
     let done = false;
     try {
@@ -219,6 +254,9 @@ export class AcpSession {
     }
     this.kill = () => {
       if (!done) child.kill('SIGTERM');
+    };
+    this.forceKill = () => {
+      if (!done) child.kill('SIGKILL');
     };
     const pid = child.pid;
     try {
@@ -266,8 +304,7 @@ export class AcpSession {
       const via = options.toolBridge === 'cli' ? 'relay-tool' : 'relay-mcp';
       console.info(`relay-engine: ${caller.role} session ${caller.sessionId} started on ${route.runner} ${names === null ? `without ${via}` : `with ${via} tools: ${names}`}`);
     } catch (error) {
-      session.kill();
-      await session.exited;
+      await session.abandon();
       throw error;
     } finally {
       signal?.removeEventListener('abort', abort);
@@ -363,6 +400,31 @@ export class AcpSession {
     if (this.threadId !== null) this.peer.notify('session/cancel', { sessionId: this.threadId });
   }
 
+  /**
+   * Ends a disposable session: cancels its turn in flight, closes it on a runner that can, then stops the runner, killing
+   * it outright when all that takes longer than CLOSE_GRACE_MS. Resolves once the runner is gone.
+   */
+  async shutdown(): Promise<void> {
+    const force = setTimeout(this.forceKill, CLOSE_GRACE_MS);
+    try {
+      if (this.busy) this.cancel();
+      if (this.closable && this.threadId !== null) {
+        await Promise.race([this.peer.request('session/close', { sessionId: this.threadId }).catch(() => null), this.exited]);
+      }
+      this.kill();
+      await this.exited;
+    } finally {
+      clearTimeout(force);
+    }
+  }
+
+  /** Ends a session that failed to start. A disposable one may have opened (or copied) a conversation: it is closed, not only killed. */
+  private async abandon(): Promise<void> {
+    if (this.options.permissions === 'none') await this.shutdown();
+    this.kill();
+    await this.exited;
+  }
+
   /** Whether the runner holds no earlier conversation of the chat: a thread opened new (none to carry on, or the runner no longer had it) and not yet kept. */
   get fresh(): boolean {
     return this.unsaved;
@@ -382,25 +444,50 @@ export class AcpSession {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       })) as { agentCapabilities?: { loadSession?: unknown } } | null;
-      this.steerable = parseAcpCapabilities(init).steer;
+      const capabilities = parseAcpCapabilities(init);
+      this.steerable = capabilities.steer;
+      this.closable = capabilities.closeSession;
       const mcpServers = this.mcpServers(parseAcpMcpCapabilities(init));
-      const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers) : null;
-      let opened = loaded?.answer;
-      if (resume && loaded) {
-        this.threadId = resume;
-      } else {
-        opened = await this.peer.request('session/new', { cwd, mcpServers });
-        const sessionId = (opened as { sessionId?: unknown } | null)?.sessionId;
-        if (typeof sessionId !== 'string') throw new Error('the runner opened no session');
-        this.threadId = sessionId;
-        this.unsaved = true;
-        if (!this.options.deferThreadSave) this.saveThread();
-      }
+      const { fork } = this.options;
+      const opened = fork
+        ? await this.forkThread(fork.from, offersFork(init), mcpServers)
+        : await this.openThread(resume && init?.agentCapabilities?.loadSession === true ? resume : null, cwd, mcpServers);
       await this.configure(parseAcpOptions(opened));
     } catch (error) {
       this.notifyAuthFailed(error);
       throw error;
     }
+  }
+
+  /** Carries on conversation `resume` when the runner still has it, else opens a new one; answers what the runner said. */
+  private async openThread(resume: string | null, cwd: string, mcpServers: readonly unknown[]): Promise<unknown> {
+    const loaded = resume === null ? null : await this.load(resume, cwd, mcpServers);
+    if (loaded) {
+      this.threadId = resume;
+      return loaded.answer;
+    }
+    const opened = await this.peer.request('session/new', { cwd, mcpServers, ...this.noToolsMeta() });
+    const sessionId = (opened as { sessionId?: unknown } | null)?.sessionId;
+    if (typeof sessionId !== 'string') throw new Error('the runner opened no session');
+    this.threadId = sessionId;
+    this.unsaved = true;
+    if (!this.options.deferThreadSave) this.saveThread();
+    return opened;
+  }
+
+  /** Takes a copy of conversation `from` as the session's own thread, answering what the runner said; never kept, never `session/new`. */
+  private async forkThread(from: string | null, offered: boolean, mcpServers: readonly unknown[]): Promise<unknown> {
+    if (!offered) throw new ForkError('unsupported');
+    if (from === null) throw new ForkError('no_thread');
+    const answer = await this.peer.request('session/fork', { sessionId: from, cwd: this.options.cwd, mcpServers, ...this.noToolsMeta() });
+    const sessionId = (answer as { sessionId?: unknown } | null)?.sessionId;
+    if (typeof sessionId !== 'string' || sessionId === from) throw new Error('the runner made no separate copy of the conversation');
+    this.threadId = sessionId;
+    return answer;
+  }
+
+  private noToolsMeta(): Partial<typeof NO_TOOLS_META> {
+    return this.options.permissions === 'none' ? NO_TOOLS_META : {};
   }
 
   /** Tells the host's token ledger of a finished turn; a failure to is logged, never the turn's. */
@@ -445,7 +532,7 @@ export class AcpSession {
 
   /** The MCP servers sent in `session/new`: relay-mcp (with the session's token) then the external ones, or none when the runner's dialect loads them from a launch file. */
   private mcpServers(caps: AcpMcpCapabilities): unknown[] {
-    if (this.options.dialect.mcpConfigFile) return [];
+    if (this.options.dialect.mcpConfigFile || this.options.permissions === 'none') return [];
     const { entries, skipped } = acpMcpEntries(this.options.externalMcp ?? [], caps);
     // Slug and reason only: a header or env value must never reach a log.
     for (const { slug, reason } of skipped) console.info(`relay-engine: MCP server "${slug}" not attached to ${this.options.route.runner}: ${reason}`);
@@ -474,7 +561,7 @@ export class AcpSession {
   private writeMcpConfig(): readonly string[] {
     const { dialect, externalMcp = [] } = this.options;
     const relay = this.relayMcp();
-    if (!dialect.mcpConfigFile || (relay === null && externalMcp.length === 0)) return [];
+    if (!dialect.mcpConfigFile || this.options.permissions === 'none' || (relay === null && externalMcp.length === 0)) return [];
     const { content, args } = dialect.mcpConfigFile(relay, externalMcp);
     const dir = makeSessionDir(this.options.tools?.runtimeRoot, 'relay-mcp-');
     this.configDir = dir;
@@ -553,8 +640,19 @@ export class AcpSession {
     } else if (update.sessionUpdate === 'usage_update') {
       if (this.stream) this.context = contextOf(update, this.context);
     } else {
-      this.stream?.update(update);
+      this.turnUpdate(update);
     }
+  }
+
+  private turnUpdate(update: Readonly<Record<string, unknown>>): void {
+    // Only in a turn: a runner may replay an earlier conversation's calls while it opens.
+    if (!this.stream) return;
+    if (String(update.sessionUpdate).startsWith('tool_call')) this.toolAttempted();
+    this.stream.update(update);
+  }
+
+  private toolAttempted(): void {
+    if (this.options.permissions === 'none') this.options.onToolAttempt?.();
   }
 
   private answer(method: string, params: unknown): unknown {
@@ -565,6 +663,7 @@ export class AcpSession {
     };
     const { permissions } = this.options;
     const readOnly = permissions === 'read-only';
+    this.toolAttempted();
     if (!isAllowed(permissions, toolCall?.kind ?? '')) {
       // A rejection lets the turn carry on without the call; `cancelled` ends it.
       const reject = options.find((option) => option.kind === 'reject_once');
