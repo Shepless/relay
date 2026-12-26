@@ -10,9 +10,11 @@ import { dialectFor } from '../dialects/registry';
 import { waitUntil } from '../pipeline/assembled.fixture';
 import { subscription } from '../routing/fixture';
 import { ChatRunner, ToolServer } from '../index';
+import { keepMail } from '../pipeline/mail';
 import { ChatQueue, queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import { ChatStreams } from './chat-stream';
+import { wakeDelivery } from './chat-writes';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
 const made: { remove: () => void | Promise<void> }[] = [];
@@ -573,29 +575,32 @@ test('chat search finds inline and blob-held messages newest first, the migrated
   expect(await rpc(engine, 'chat.search', { sessionId: lead, query: '"*' })).toEqual({ matches: [], total: 0 });
 });
 
-test('a Lead reply or question marks its chat unread and is told to the server once; reading moves forward only', async () => {
+test('a Lead reply or question marks its chat unread and is told once, stamped urgent for a question, reminder or report; reading moves forward only', async () => {
   const replies = [
     [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is the plan.' } }],
     [{ sessionUpdate: 'question', title: 'Which view first?', options: [{ id: 'a', label: 'Needs' }] },
       { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tell me.' } }],
   ];
+  const said = (text: string) => [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } }];
+  let stopReason = 'end_turn';
+  let runner: ChatRunner | undefined;
   const spawn = (): ReturnType<typeof mockRunner>['child'] => {
-    const runner = mockRunner(7000, {
+    const mock = mockRunner(7000, {
       notification: () => undefined,
       request: (method) => {
         if (method === 'initialize') return { agentCapabilities: { loadSession: true } };
         if (method === 'session/new') return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
         if (method !== 'session/prompt') return {};
-        for (const update of replies.shift() ?? []) runner.peer.notify('session/update', { sessionId: 'thread-1', update });
-        return { stopReason: 'end_turn' };
+        for (const update of replies.shift() ?? []) mock.peer.notify('session/update', { sessionId: 'thread-1', update });
+        return { stopReason };
       },
     });
-    return runner.child;
+    return mock.child;
   };
-  const engine = testEngine({}, undefined, (conn, blobs) => new ChatRunner({
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = new ChatRunner({
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-  }));
+  })));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
@@ -605,17 +610,20 @@ test('a Lead reply or question marks its chat unread and is told to the server o
     for (let round = 0; round < 200 && told().length < count; round += 1) await settle();
   };
 
+  const stamped = () => engine.conn.prepare('SELECT last_urgent_ordinal AS urgent, last_reply_preview AS preview FROM sessions WHERE id = ?').get(sessionId);
   expect(await unread()).toBe(false);
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Plan it' });
   await answered(1);
   expect(told()).toEqual([{ type: 'notify.event', event: 'leadReplied', eventId: `${sessionId}:3`, sessionId, title: 'Lead', body: 'Here is the plan.' }]);
   expect(await unread()).toBe(true);
+  expect(stamped()).toEqual({ urgent: 0, preview: 'Here is the plan.' });
   await rpc(engine, 'chat.update', { set: 'read', sessionId });
   expect(await unread()).toBe(false);
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Go on' });
   await answered(2);
   expect(told()[1]).toMatchObject({ event: 'questions', eventId: `${sessionId}:7`, body: 'Which view first?' });
+  expect(stamped()).toEqual({ urgent: 7, preview: 'Which view first?' });
   // A read receipt from before the question arrived cannot hide it; a later one clears it, and an older one never undoes that.
   await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: 3 });
   expect(await unread()).toBe(true);
@@ -623,6 +631,42 @@ test('a Lead reply or question marks its chat unread and is told to the server o
   await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: 1 });
   expect(await unread()).toBe(false);
   expect(told()).toHaveLength(2);
+
+  const wake = wakeDelivery(engine.conn, new ChatQueue(engine.conn, engine.blobs, () => 42), runner!);
+  const woken = (kind: string, text: string) => {
+    replies.push(said(text));
+    const id = engine.conn.transaction(() => keepMail(engine.conn, { runId: null, from: null, to: sessionId, kind, body: 'news', at: 42 }));
+    return wake(sessionId, 'news', [id!]);
+  };
+  const urgent = () => (stamped() as { urgent: number }).urgent;
+  const newest = () => (engine.conn.prepare('SELECT max(ordinal) AS at FROM items WHERE session_id = ?').get(sessionId) as { at: number }).at;
+
+  await woken('reminder', '**Stand-up** time.\nBring notes.');
+  const reminded = newest();
+  expect(stamped()).toEqual({ urgent: reminded, preview: 'Stand-up time. Bring notes.' });
+  replies.push(said('All quiet.'));
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Anything else?' });
+  await answered(4);
+  expect(stamped()).toEqual({ urgent: reminded, preview: 'All quiet.' });
+  await woken('report', 'The build finished.');
+  const reported = newest();
+  expect(stamped()).toEqual({ urgent: reported, preview: 'The build finished.' });
+  stopReason = 'cancelled';
+  await woken('report', 'Half a');
+  expect(stamped()).toEqual({ urgent: reported, preview: 'The build finished.' });
+});
+
+test('reading a chat from the Inbox moves only as far as what was viewed', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, last_notify_ordinal)
+    VALUES ('${LEAD_CHAT}', 'Lead', 'claude', 'Plan', 'idle', 1, 1, 4)`);
+  const cursor = () => (engine.conn.prepare('SELECT last_read_ordinal AS at FROM sessions').get() as { at: number }).at;
+  const markRead = (upToOrdinal?: number) => rpc(engine, 'chat.inbox', { op: 'markRead', kind: 'chat', entityId: LEAD_CHAT, occurrence: '4', ...(upToOrdinal === undefined ? {} : { upToOrdinal }) });
+  await markRead(3); // the reply at 4 had not reached the screen
+  expect(cursor()).toBe(3);
+  await markRead();
+  expect(cursor()).toBe(4);
 });
 
 
@@ -922,7 +966,7 @@ async function inboxQuestion() {
   return { engine, listed, stored, act, unread, snooze };
 }
 
-test('an Inbox item is marked read, snoozed, done and each taken back, live, without answering its card', async () => {
+test('an Inbox item is marked read and snoozed and each taken back, live, without answering its card', async () => {
   const { engine, listed, stored, act, unread, snooze } = await inboxQuestion();
   await act('markRead');
   expect(await listed()).toMatchObject([{ readAt: 42 }]);
@@ -930,14 +974,7 @@ test('an Inbox item is marked read, snoozed, done and each taken back, live, wit
   expect([await listed(), stored()]).toEqual([[], [{ occurrence: '10:1', readAt: 42, until: 1000, done: null }]]);
   await act('unsnooze');
   expect(await listed()).toMatchObject([{ readAt: 42 }]);
-  await act('archive');
-  expect([await listed(), stored()]).toEqual([[], [{ occurrence: '10:1', readAt: 42, until: null, done: 42 }]]);
-  await unread(); // clears the read mark alone: it stays done
-  expect(stored()).toEqual([{ occurrence: '10:1', readAt: null, until: null, done: 42 }]);
-  await act('unarchive');
-  expect(await listed()).toMatchObject([{ readAt: null }]);
-  await act('markRead');
-  expect(await listed()).toMatchObject([{ readAt: 42 }]);
+  await expect(act('archive')).rejects.toThrow('cannot be marked done');
   await unread();
   expect([await listed(), stored()]).toMatchObject([[{ readAt: null }], [{ readAt: null }]]);
   expect(engine.conn.prepare('SELECT payload_json AS payload, updated_at AS at FROM items').get()).toEqual({ payload: '{"title":"Ship it?","state":"open"}', at: 10 });
@@ -950,7 +987,7 @@ test('marking an Inbox item never reads the waiting chats, so an unreadable card
   await expect(rpc(engine, 'chat.inbox', { op: 'list' })).rejects.toThrow();
   const blobReads = vi.spyOn(engine.blobs, 'read');
   const prepare = vi.spyOn(engine.conn, 'prepare');
-  expect([await act('markRead'), await snooze(1000), await act('unsnooze'), await act('archive'), await act('unarchive')]).toEqual(Array(5).fill({ needs: [] }));
+  expect([await act('markRead'), await snooze(1000), await act('unsnooze')]).toEqual(Array(3).fill({ needs: [] }));
   expect(stored()).toHaveLength(1);
   expect(blobReads).not.toHaveBeenCalled();
   expect(prepare.mock.calls.filter(([sql]) => sql.includes("'chat:' || sessions.id"))).toEqual([]);
@@ -968,7 +1005,7 @@ test('an outdated occurrence or an unbounded snooze is refused, and a settled or
   expect(stored()).toMatchObject([{ until: furthest }]);
 
   const payloads = new ItemPayloads(engine.conn, engine.blobs, () => 20);
-  await act('archive');
+  await snooze(1000);
   payloads.write(1, '{"title":"Ship it?","state":"answered"}');
   expect(stored()).toEqual([]);
   await expect(act('unarchive')).rejects.toThrow('has changed');

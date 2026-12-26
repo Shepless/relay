@@ -4,8 +4,8 @@
 // primary key and reads only inline columns (never `blobs/`). Rows not to be listed (snoozed, done, or ineligible in a
 // way no index can tell) are passed over a page at a time, up to a bound; a source that stops there or fills its share
 // says where, so the next read carries on from that place. For the host's totals, SQL alone counts what waits on the owner
-// past that. Nothing here writes: state kept for an earlier occurrence of an item is simply ignored. `inboxOccurrence`
-// answers from the same sources which occurrence of one item is current.
+// past that. Nothing here writes: state kept for an earlier occurrence of an item is simply ignored. `inboxStanding`
+// answers from the same sources which occurrence of one item is current, and whether it still waits on the owner.
 import { cleanPlainText, INBOX_HEAD_CAP, isId, sliceStatusOf, type InboxCursor, type InboxHead, type InboxItem, type LifecycleState, type ProjectInbox, type SliceHold } from '@relay-v3/contract';
 import { QUESTION_CARDS, type SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
@@ -372,12 +372,15 @@ const SOURCES: Readonly<Record<SourceName, Source>> = {
 /** `question` comes first: whether it changed says whether the sources its cards stand in for must be read again. */
 const NAMES = Object.keys(SOURCES) as SourceName[];
 
-/** The occurrence item `(kind, entityId)` now stands at, hidden by the owner or not; null when the Inbox would not list it. */
-export function inboxOccurrence(conn: Conn, kind: string, entityId: string): string | null {
+/**
+ * The occurrence item `(kind, entityId)` now stands at, hidden by the owner or not, and whether it is a live blocker
+ * (it may be snoozed, never marked done); null when the Inbox would not list it.
+ */
+export function inboxStanding(conn: Conn, kind: string, entityId: string): { readonly occurrence: string; readonly blocker: boolean } | null {
   for (const source of Object.values(SOURCES)) {
     if (!source.kinds.includes(kind)) continue;
     const item = source.find(conn, [entityId]).find((each) => each.kind === kind && each.entityId === entityId);
-    if (item) return item.occurrence;
+    if (item) return { occurrence: item.occurrence, blocker: source.waiting === true };
   }
   return null;
 }

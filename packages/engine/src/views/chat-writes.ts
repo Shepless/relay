@@ -1,7 +1,7 @@
 // Chat changes the owner makes, each in one `BEGIN IMMEDIATE` transaction that announces the sessions, turns and items
 // it wrote so the `chats` and `needs` views and the `chat` stream follow. A message the owner sends is kept in the chat's
 // queue (`ChatQueue`): the agent runtime takes it from there, and until then it can be edited, removed or taken back.
-import { RUNNERS, type EngineToServer, type RpcInput, type SessionId } from '@relay-v3/contract';
+import { cleanPlainText, RUNNERS, type EngineToServer, type RpcInput, type SessionId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { addModelSwitch, messageOf, payloadOf, type ReadBlob } from './chat-items';
@@ -9,7 +9,7 @@ import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 import { assertChatOpenToChange, assertHandoverDeletable, cancelPendingHandover, dropHandoverAttempts } from './handover-cutover';
 import { deferHandoverSuggestion } from './handover-health';
-import { inboxOccurrence } from './inbox';
+import { inboxStanding } from './inbox';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
 type Open = RpcInput<'chat.open'>;
@@ -131,10 +131,12 @@ function snoozeEnd(until: number, now: number): number {
 
 /**
  * What turn `?2` of Lead chat `?1` said, when it was asked (not a compaction) and answered: the open question it asks,
- * else its newest message, and the ordinal it ended at. Read through the turn's items by `items_turn`.
+ * else its newest message, and the ordinal it ended at. It is urgent when it asks that question, or the turn carried a
+ * reminder or a finished report (`mail_turn`). Read through the turn's items by `items_turn`.
  */
 const REPLIED = `SELECT coalesce(nullif(s.title, ''), s.agent_name) AS title, i.kind = 'question' AS question, i.payload_json AS payload,
-    b.hash AS hash, (SELECT max(ordinal) FROM items WHERE turn_id = t.id) AS upTo
+    b.hash AS hash, (SELECT max(ordinal) FROM items WHERE turn_id = t.id) AS upTo, coalesce(t.stop_reason, '') = 'cancelled' AS cancelled,
+    (i.kind = 'question' OR EXISTS (SELECT 1 FROM agent_mail WHERE wake_turn_id = t.id AND kind IN ('reminder', 'report'))) AS urgent
   FROM sessions AS s JOIN turns AS t ON t.id = ?2 AND t.session_id = s.id AND t.state = 'done' AND t.source <> 'compact'
     JOIN items AS i ON i.turn_id = t.id LEFT JOIN item_blobs AS b ON b.item_id = i.id
   WHERE s.id = ?1 AND (s.is_primary_lead = 1 OR lower(s.agent_name) = 'lead') AND i.hidden = 0
@@ -162,37 +164,52 @@ export function assertDeletableChats(conn: Pick<SqlConnection, 'prepare'>, sessi
   assertHandoverDeletable(conn, sessionIds);
 }
 
-const NOTIFIED = 'UPDATE sessions SET last_notify_ordinal = ?2 WHERE id = ?1 AND last_notify_ordinal < ?2';
-/** How much of a reply a notification carries. */
+/** A cancelled turn's reply is still unread, but stamps neither the preview nor urgency; a routine one never lowers the urgent mark. */
+const NOTIFIED = `UPDATE sessions SET last_notify_ordinal = ?2, last_reply_preview = CASE WHEN ?3 THEN last_reply_preview ELSE ?4 END,
+  last_urgent_ordinal = max(last_urgent_ordinal, ?5) WHERE id = ?1 AND last_notify_ordinal < ?2`;
+/** How much of a reply a notification, and its one-line preview, carry. */
 const BODY_CHARS = 200;
 
-/** What a Lead turn said, as `recordReply` found it: read after the transaction, so no blob is read under the write lock. */
+/** What a Lead turn said, as `findReply` found it. */
 export interface Reply {
   readonly sessionId: string;
   readonly title: string;
   readonly question: boolean;
+  readonly urgent: boolean;
+  readonly cancelled: boolean;
   readonly payload: string | null;
   readonly hash: string | null;
   readonly upTo: number;
 }
 
-/**
- * Inside the transaction that ends turn `turnId` of chat `sessionId`: when it was a Lead reply or question past what the
- * owner was last notified of, moves the chat's notify cursor to its last item (so the chat reads unread) and gives what
- * it said; null otherwise. Only SQLite is touched: `replyEvent` words the notification once the transaction has committed.
- */
-export function recordReply(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: string, turnId: number): Reply | null {
+/** What turn `turnId` of chat `sessionId` said, when it was a Lead reply or question; null otherwise. */
+export function findReply(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, turnId: number): Reply | null {
   const row = conn.prepare(REPLIED).get(sessionId, turnId) as
-    { title: string; question: number; payload: string | null; hash: string | null; upTo: number } | undefined;
-  if (!row || Number(conn.prepare(NOTIFIED).run(sessionId, row.upTo).changes) === 0) return null;
-  conn.changed('sessions', sessionId);
-  return { sessionId, title: row.title, question: row.question === 1, payload: row.payload, hash: row.hash, upTo: row.upTo };
+    { title: string; question: number; urgent: number; cancelled: number; payload: string | null; hash: string | null; upTo: number } | undefined;
+  return row ? { ...row, sessionId, question: row.question === 1, urgent: row.urgent === 1, cancelled: row.cancelled === 1 } : null;
 }
 
-/** The notification for `reply`, reading its blob when it is held in `blobs/`. */
-export function replyEvent(readBlob: ReadBlob, reply: Reply): NotifyEvent {
+/** The words of `reply`, reading its blob when it is held in `blobs/`: called outside any transaction. */
+export function replyText(readBlob: ReadBlob, reply: Reply): string {
   const raw = reply.hash === null ? reply.payload : readBlob(reply.hash);
-  const said = reply.question ? String((JSON.parse(raw ?? '{}') as { title?: unknown }).title ?? '') : messageOf(raw).text;
+  return reply.question ? String((JSON.parse(raw ?? '{}') as { title?: unknown }).title ?? '') : messageOf(raw).text;
+}
+
+/**
+ * Inside the transaction that ends its turn: when `reply` is past what the owner was last notified of, moves the chat's
+ * notify cursor to its last item (so the chat reads unread), keeps `said` as its one-line preview and, when urgent, its
+ * position. Answers whether it did.
+ */
+export function recordReply(conn: Pick<SqlConnection, 'prepare' | 'changed'>, reply: Reply, said: string | null): boolean {
+  const preview = cleanPlainText(said ?? '').slice(0, BODY_CHARS) || null;
+  const urgentAt = reply.urgent && !reply.cancelled ? reply.upTo : 0;
+  if (Number(conn.prepare(NOTIFIED).run(reply.sessionId, reply.upTo, reply.cancelled ? 1 : 0, preview, urgentAt).changes) === 0) return false;
+  conn.changed('sessions', reply.sessionId);
+  return true;
+}
+
+/** The notification for `reply`, whose words are `said`. */
+export function replyEvent(reply: Reply, said: string): NotifyEvent {
   return {
     event: reply.question ? 'questions' : 'leadReplied', eventId: `${reply.sessionId}:${reply.upTo}`,
     sessionId: reply.sessionId as SessionId, title: reply.title, body: said.trim().slice(0, BODY_CHARS),
@@ -524,7 +541,8 @@ export class ChatWrites {
 
   /**
    * Keeps what the owner did with one Inbox item, never touching the item itself: refused unless `occurrence` is the one
-   * it now stands at, checked in the same transaction as the write.
+   * it now stands at, and for Done on work that still waits on the owner, both checked in the same transaction as the
+   * write. Reading a chat's reply moves the chat's own read cursor, no further than what was viewed.
    */
   markInbox(input: InboxMark): void {
     const { op, kind, entityId, occurrence } = input;
@@ -532,7 +550,11 @@ export class ChatWrites {
     this.conn.transaction(() => {
       const now = this.now();
       const at = op === 'snooze' ? snoozeEnd(input.until, now) : write === 'markRead' || write === 'archive' ? now : null;
-      if (inboxOccurrence(this.conn, kind, entityId) !== occurrence) throw new Error('That item has changed since you saw it');
+      const standing = inboxStanding(this.conn, kind, entityId);
+      if (standing?.occurrence !== occurrence) throw new Error('That item has changed since you saw it');
+      if (op === 'archive' && standing.blocker) throw new Error('This still waits on you, so it cannot be marked done. Snooze it instead');
+      // A chat's occurrence is the position of its newest reply.
+      if (kind === 'chat' && op === 'markRead' && input.read !== false) return this.read(entityId, input.upToOrdinal ?? Number(occurrence));
       this.conn.prepare(DROP_STALE_STATE).run(kind, entityId, occurrence);
       this.conn.prepare(INBOX_WRITES[write]).run(kind, entityId, occurrence, at);
       this.conn.changed('inbox_state', `${kind}:${entityId}`);

@@ -17,7 +17,7 @@ import { assertChatOpenToChange, handoverPreamble } from '../views/handover-cuto
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { settleQuestions } from '../tools/lead-tools';
-import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
+import { findReply, recordReply, replyEvent, replyText, type NotifyEvent, type Reply } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
 import { externalFor, type ExternalMcp } from './external-mcp';
@@ -335,18 +335,30 @@ export class ChatRunner {
     return false;
   }
 
-  /** The turn is over: the chat is idle (or waits on the owner), and a Lead reply or question marks it unread and is told to the owner, worded after the commit. */
+  /** The turn is over: the chat is idle (or waits on the owner), and a Lead reply or question marks it unread and is told to the owner once committed. */
   private idle(sessionId: string, turnId: number): void {
     const { conn } = this.options;
     // Only here does a chat wait on the owner: a card asked mid-turn leaves it `running`, and a card answered meanwhile is settled by now.
     const nextState = this.hasOpenQuestion(sessionId) ? TO_NEEDS_USER : TO_IDLE;
+    const reply = findReply(conn, sessionId, turnId);
+    const said = reply && this.wordsOf(reply); // read before the transaction, so no blob is read under the write lock
     const replied = conn.transaction(() => {
       this.setState(nextState, sessionId, this.now());
-      return recordReply(conn, sessionId, turnId);
+      return reply !== null && recordReply(conn, reply, said);
     });
     try {
-      if (replied) this.notify(replyEvent(this.readBlob, replied));
+      if (replied && reply && said !== null) this.notify(replyEvent(reply, said));
     } catch (error) { console.error(`relay-engine: notifying of chat ${sessionId}:`, error); } // costs the notification, never the turn's end
+  }
+
+  /** What `reply` said, or null when it cannot be read: that costs its preview and notification, never the turn's end. */
+  private wordsOf(reply: Reply): string | null {
+    try {
+      return replyText(this.readBlob, reply);
+    } catch (error) {
+      console.error(`relay-engine: reading the reply of chat ${reply.sessionId}:`, error);
+      return null;
+    }
   }
 
   /** Whether chat `sessionId` has an open question or approval card, reading `blobs/` only when no inline open card exists. */

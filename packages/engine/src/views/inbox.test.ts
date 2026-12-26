@@ -8,7 +8,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { EngineSession } from '../index';
 import { ReleaseStore } from '../release/store';
 import { rpc, testEngine } from './fixture';
-import { inboxHeadSource, inboxOccurrence, inboxSource } from './inbox';
+import { inboxHeadSource, inboxSource, inboxStanding } from './inbox';
 
 const id = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const [LEAD, ASKING, ENDED] = [id(1), id(2), id(3)];
@@ -85,7 +85,7 @@ test('lists every source once, needs first and newest first, with plain titles',
 
 test('finds the current occurrence of every listed item, hidden or not, and of nothing it would not list', () => {
   const engine = seeded();
-  const current = ({ kind, entityId }: { kind: string; entityId: string }) => inboxOccurrence(engine.conn, kind, entityId);
+  const current = ({ kind, entityId }: { kind: string; entityId: string }) => inboxStanding(engine.conn, kind, entityId)?.occurrence ?? null;
   const check = () => {
     const { items } = load(engine);
     expect(items.map(current)).toEqual(items.map((item) => item.occurrence));
@@ -106,12 +106,12 @@ test('hints at a release for a finished milestone or quick task, never for part 
   db.exec("UPDATE releases SET released_at = 1, state = 'released'");
   const hint = () => load(engine).items.filter((item) => item.kind === 'train').map((item) => item.subtitle);
   expect(hint()).toEqual(['Quick fix']); // the newer `Built` waits on its milestone
-  expect(inboxOccurrence(engine.conn, 'train', 'next')).toBe(`${id(13)}:50`);
+  expect(inboxStanding(engine.conn, 'train', 'next')?.occurrence).toBe(`${id(13)}:50`);
   db.exec(`DELETE FROM slices WHERE id = '${id(13)}'`);
   for (const state of ['planned', 'queued', 'active']) {
     db.prepare("UPDATE slices SET state = ?, hold_code = NULL, hold_message = NULL, hold_since = NULL WHERE id IN (?, ?, ?)").run(state, id(10), id(11), id(14));
     expect(hint()).toEqual([]);
-    expect(inboxOccurrence(engine.conn, 'train', 'next')).toBeNull();
+    expect(inboxStanding(engine.conn, 'train', 'next')).toBeNull();
   }
   db.exec("UPDATE slices SET state = 'completed' WHERE state <> 'completed'");
   expect(hint()).toEqual(['Inbox']);
@@ -156,16 +156,28 @@ test('hides done and snoozed items, marks read ones, and forgets all of it once 
 test('what one client marks done, snoozes or answers is listed for every other, which can take it back', async () => {
   const engine = seeded();
   const act = (op: 'archive' | 'unarchive', kind: string, entityId: string, occurrence: string) => rpc(engine, 'chat.inbox', { op, kind, entityId, occurrence });
-  await act('archive', 'question', '1', '100:1');
+  await act('archive', 'completion', id(12), '60');
   await rpc(engine, 'chat.inbox', { op: 'snooze', until: 5000, kind: 'slice', entityId: id(10), occurrence: 'needs_decision:80' });
   new ItemPayloads(engine.conn, engine.blobs, () => 300).write(2, '{"title":"Run it","questionKind":"approval","state":"answered","answer":"Yes"}');
 
   const other = load(engine);
-  expect(other.done).toMatchObject([{ how: 'answered', answer: 'Yes', at: 300, item: { title: 'Run it' } }, { how: 'answered', item: { title: 'Done' } }, { how: 'done', item: { title: 'Ship it?', occurrence: '100:1' } }]);
+  expect(other.done).toMatchObject([{ how: 'answered', answer: 'Yes', at: 300, item: { title: 'Run it' } }, { how: 'answered', item: { title: 'Done' } }, { how: 'done', item: { title: 'Built', occurrence: '60' } }]);
   expect(other.snoozed).toMatchObject([{ until: 5000, item: { title: 'Held build' } }]);
-  await act('unarchive', 'question', '1', other.done[2]!.item.occurrence);
-  expect(listed(load(engine))).toContain('needs_you question Ship it?');
+  await act('unarchive', 'completion', id(12), other.done[2]!.item.occurrence);
+  expect(listed(load(engine))).toContain('activity completion Built');
   expect(load(engine).done.map(({ how }) => how)).toEqual(['answered', 'answered']);
+});
+
+test('no live blocker can be marked done, though each can be snoozed', async () => {
+  const engine = seeded();
+  const blockers = load(engine).items.filter((item) => item.bucket !== 'activity');
+  expect(blockers.map((item) => item.kind)).toEqual(['question', 'approval', 'slice', 'release', 'playbook', 'release']);
+  for (const { kind, entityId, occurrence } of blockers) {
+    await expect(rpc(engine, 'chat.inbox', { op: 'archive', kind, entityId, occurrence })).rejects.toThrow('cannot be marked done');
+    await rpc(engine, 'chat.inbox', { op: 'snooze', kind, entityId, occurrence, until: 5000 });
+  }
+  expect(load(engine).done.filter(({ how }) => how === 'done')).toEqual([]);
+  expect(load(engine).snoozed).toHaveLength(blockers.length);
 });
 
 test('a snoozed item returns to the live view when it comes due, with nothing written', async () => {
@@ -283,7 +295,8 @@ function askMany(engine: Engine, from: number, to: number, hidden: (n: number) =
 test('a second client can restore an archived question past 50 newer answers and an empty page of stale archives', async () => {
   const engine = seeded();
   const ref = { kind: 'question', entityId: '1', occurrence: '100:1' };
-  await rpc(engine, 'chat.inbox', { op: 'archive', ...ref });
+  // A question can no longer be marked done; state kept from before is still listed and can be taken back.
+  engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at) VALUES ('question', '1', '100:1', 42)");
   askMany(engine, 1001, 1050, () => false);
   engine.conn.db.exec(`UPDATE items SET payload_json = json_set(payload_json, '$.state', 'answered') WHERE id >= 1001`);
   const other = load(engine);
@@ -491,7 +504,7 @@ test('acting on the train visits as few rows however many newer finished slices 
   };
   const find = () => {
     visited = 0;
-    return { occurrence: inboxOccurrence(conn, 'train', 'next'), visited };
+    return { occurrence: inboxStanding(conn, 'train', 'next')?.occurrence ?? null, visited };
   };
   const waiting = db.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, landed_branch, created_at, updated_at) VALUES (?, '${id(900)}', 'Waits', 1, 'completed', 'milestone/inbox', 1, ?)`);
   const target = db.prepare('UPDATE project_settings SET target_branch = ?');
