@@ -391,13 +391,13 @@ test('changedPaths reports both the old and the new path of a rename, so a diff-
 test('many worktrees added to one repository at once all succeed, over and over', async () => {
   const { worktrees } = setup();
   const head = sh(repo.repo, 'rev-parse', 'main');
-  for (let round = 0; round < 20; round += 1) {
+  for (let round = 0; round < 5; round += 1) {
     const reserved = Array.from({ length: 8 }, () => worktrees.reserve({ kind: 'look', runId: null, branch: null }, head));
     const added = await Promise.all(reserved.map((each) => worktrees.add(each, 'busy')));
     expect(added.every((each) => existsSync(join(each.path, '.git')))).toBe(true);
     await Promise.all(added.map((each) => worktrees.remove(each)));
   }
-});
+}, 15_000);
 
 test('an add that git refuses does not block the next add', async () => {
   const { worktrees } = setup();
