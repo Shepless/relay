@@ -77,9 +77,11 @@ const SOURCES: Readonly<Record<Source, { readonly tab: InboxTab; readonly label:
   failedPlaybook: { tab: 'activity', label: 'failed playbooks' },
   completion: { tab: 'activity', label: 'finished builds' },
   chat: { tab: 'activity', label: 'replies' },
+  archived: { tab: 'done', label: 'items marked done' },
+  snoozed: { tab: 'needs', label: 'snoozed items' },
   trigger: { tab: 'activity', label: 'triggered runs' },
 };
-export const olderLabel = (source: Source): string => `Show older ${SOURCES[source].label}`;
+export const olderLabel = (source: Source): string => `Show ${source === 'snoozed' ? 'more' : 'older'} ${SOURCES[source].label}`;
 
 /** Where `tab`'s own sources carry on: another tab's say nothing about this one. */
 export const olderOf = (more: readonly InboxCursor[], tab: InboxTab): InboxCursor[] => more.filter(({ source }) => SOURCES[source].tab === tab);

@@ -258,15 +258,43 @@ function askMany(engine: Engine, from: number, to: number, hidden: (n: number) =
   });
 }
 
+test('a second client can restore an archived question past 50 newer answers and an empty page of stale archives', async () => {
+  const engine = seeded();
+  const ref = { kind: 'question', entityId: '1', occurrence: '100:1' };
+  await rpc(engine, 'chat.inbox', { op: 'archive', ...ref });
+  askMany(engine, 1001, 1050, () => false);
+  engine.conn.db.exec(`UPDATE items SET payload_json = json_set(payload_json, '$.state', 'answered') WHERE id >= 1001`);
+  const other = load(engine);
+  expect(other.done.filter(({ how }) => how === 'answered')).toHaveLength(50);
+  expect(other.done.at(-1)).toMatchObject({ how: 'done', item: ref });
+
+  engine.conn.db.exec(`INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at)
+    SELECT 'question', id, 'stale', 900 FROM items WHERE id >= 1001`);
+  const first = load(engine);
+  expect(first.done.some(({ how }) => how === 'done')).toBe(false);
+  expect(first.more).toMatchObject([{ source: 'archived' }]);
+  const next = load(engine, 1000, first.more[0]);
+  expect(next.done).toMatchObject([{ how: 'done', item: ref }]);
+  const { kind, entityId, occurrence } = next.done[0]!.item;
+  await rpc(engine, 'chat.inbox', { op: 'unarchive', kind, entityId, occurrence });
+  expect(listed(load(engine))).toContain('needs_you question Ship it?');
+});
+
 test('passes over pages of hidden items to what is still open, and says where to carry on when it stops', () => {
   const engine = seeded();
   askMany(engine, 1001, 1150, () => true);
-  expect(load(engine)).toMatchObject({ counts: { needs: 5 }, more: [] });
+  const first = load(engine);
+  expect(first).toMatchObject({ counts: { needs: 5 }, more: [{ source: 'snoozed' }] });
+  const second = load(engine, 1000, first.more[0]);
+  const third = load(engine, 1000, second.more[0]);
+  expect([...first.snoozed, ...second.snoozed, ...third.snoozed].map(({ item }) => item.entityId))
+    .toEqual(Array.from({ length: 150 }, (_, i) => String(1001 + i)));
+  expect(third.more).toEqual([]);
 
   askMany(engine, 1151, 1700, () => true);
   const stopped = load(engine);
   expect(stopped.items.some((item) => item.kind === 'question')).toBe(false);
-  expect(stopped.more).toEqual([{ source: 'question', at: 1201, id: '1201' }]);
+  expect(stopped.more).toContainEqual({ source: 'question', at: 1201, id: '1201' });
   expect(load(engine, 1000, stopped.more[0]).items.map((item) => item.title)).toEqual(['Ship it?', 'Run it']);
 
   askMany(engine, 2001, 2120, () => false);

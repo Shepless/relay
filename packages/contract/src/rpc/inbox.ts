@@ -17,9 +17,9 @@ const itemFields = {
 const inboxItem = object(itemFields);
 const inboxCounts = object({ needs: count, ready: count, unread: count });
 
-/** Where the read of one source stopped: the place, newest first, its next page starts after. */
+/** Where the read of one source stopped: the place its next page starts after. */
 export const inboxCursor = object({
-  source: oneOf(['question', 'slice', 'parkedPlaybook', 'failedPlaybook', 'release', 'train', 'completion', 'chat', 'trigger']),
+  source: oneOf(['question', 'slice', 'parkedPlaybook', 'failedPlaybook', 'release', 'train', 'completion', 'chat', 'trigger', 'archived', 'snoozed']),
   at: timestamp, id: name,
 });
 
@@ -29,7 +29,7 @@ export const inboxCursor = object({
  * the two are one item. `more` names each source not read to its end: it may hold older items, which the `inbox` view
  * lists given that entry as `after`. The counts cover the listed items only, so they are a minimum while `more` has any.
  * `done` (newest first) is what the owner marked done, which can be brought back, and the cards they answered; `snoozed`
- * (soonest first) comes back at `until`. Both are bounded, the same for every client, and empty on an `after` page.
+ * (soonest first) comes back at `until`. Archives and snoozes page independently of the latest answers.
  */
 export const projectInbox = object({
   items: array(inboxItem),

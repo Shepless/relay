@@ -15,7 +15,9 @@ import type { Changes, ViewSource } from './hub';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
 type Candidate = Omit<InboxItem, 'readAt'>;
-type SourceName = InboxCursor['source'];
+type AsideSource = 'archived' | 'snoozed';
+type SourceName = Exclude<InboxCursor['source'], AsideSource>;
+const isAside = (source: InboxCursor['source']): source is AsideSource => source === 'archived' || source === 'snoozed';
 
 /** The most items one source lists at a time. */
 const LISTED = 50;
@@ -369,7 +371,8 @@ const altered = ({ tables, folds }: Source, changes: Changes, cardsMoved: boolea
  * listed, so a commit reads again only the sources it can alter, and answers a new value only when that value differs.
  */
 function projection<V>(conn: Conn, now: () => number, draw: (parts: readonly Part[]) => V, after?: InboxCursor): ViewSource<V> {
-  const names = after ? [after.source] : NAMES;
+  // Set-aside pages can include any source. Watch all their tables without reading their open lists.
+  const names = after === undefined ? NAMES : isAside(after.source) ? [] : [after.source];
   const parts = new Map<SourceName, Part>();
   /** Reads `name` again; answers whether what it lists changed, and whether what it could list did. */
   const refresh = (name: SourceName): { readonly listed: boolean; readonly eligible: boolean } => {
@@ -382,7 +385,7 @@ function projection<V>(conn: Conn, now: () => number, draw: (parts: readonly Par
   };
   const value = (): V => draw([...parts.values()]);
   return {
-    tables: new Set(['inbox_state', ...names.flatMap((name) => [...SOURCES[name].tables, ...(SOURCES[name].folds ? [QUESTION_CARDS, 'sessions'] : [])])]),
+    tables: new Set(['inbox_state', ...(names.length ? names : NAMES).flatMap((name) => [...SOURCES[name].tables, ...(SOURCES[name].folds ? [QUESTION_CARDS, 'sessions'] : [])])]),
     load() {
       for (const name of names) refresh(name);
       return value();
@@ -405,12 +408,29 @@ function projection<V>(conn: Conn, now: () => number, draw: (parts: readonly Par
 }
 
 /** What the owner did with an item, and when: marked it done at `at`, or snoozed it until then. */
-interface SetAside { readonly kind: string; readonly entityId: string; readonly occurrence: string; readonly readAt: number | null; readonly at: number }
-const SET_ASIDE = 'SELECT kind, entity_id AS entityId, occurrence, read_at AS readAt';
+interface SetAside { readonly id: string; readonly kind: string; readonly entityId: string; readonly occurrence: string; readonly readAt: number | null; readonly at: number }
+// Both time indexes break ties by ascending rowid. Seek the remainder of a tie and the following times separately.
+const SET_ASIDE = 'SELECT CAST(rowid AS TEXT) AS id, kind, entity_id AS entityId, occurrence, read_at AS readAt';
 const DONE = `${SET_ASIDE}, archived_at AS at FROM inbox_state INDEXED BY inbox_state_archived
-  WHERE archived_at IS NOT NULL ORDER BY archived_at DESC LIMIT ${PAGE}`;
+  WHERE archived_at IS NOT NULL`;
 const SNOOZED = `${SET_ASIDE}, snoozed_until AS at FROM inbox_state INDEXED BY inbox_state_snooze
-  WHERE snoozed_until > ? AND archived_at IS NULL ORDER BY snoozed_until LIMIT ${PAGE}`;
+  WHERE snoozed_until > $now AND archived_at IS NULL`;
+function asidePage(conn: Conn, source: AsideSource, now: number, after?: InboxCursor) {
+  if (after && after.source !== source) return { entries: [], more: [] };
+  const archived = source === 'archived';
+  const base = archived ? DONE : SNOOZED;
+  const time = archived ? 'archived_at' : 'snoozed_until';
+  const orderBy = `ORDER BY ${time} ${archived ? 'DESC' : 'ASC'}, rowid`;
+  const query = after === undefined ? `${base} ${orderBy}` : `
+    SELECT * FROM (${base} AND ${time} = $at AND rowid > $id ORDER BY rowid)
+    UNION ALL SELECT * FROM (${base} AND ${time} ${archived ? '<' : '>'} $at ${orderBy})`;
+  const params = { ...(archived ? {} : { $now: now }), ...(after && { $at: after.at, $id: after.id }) };
+  const rows = conn.prepare(`${query} LIMIT ${LISTED + 1}`).all(params) as unknown as SetAside[];
+  const last = rows[LISTED - 1];
+  // Advance by raw states even if every occurrence on this page has gone stale.
+  const more = last && rows.length > LISTED ? [{ source, at: last.at, id: last.id }] : [];
+  return { entries: heldAside(conn, rows.slice(0, LISTED)), more };
+}
 const ANSWERED = `SELECT ${QUESTION_COLUMNS}, i.updated_at AS at, substr(${card('$.answer')}, 1, ${TITLE_CHARS}) AS answer
   FROM items AS i INDEXED BY items_answered_recent CROSS JOIN sessions AS c ON c.id = i.session_id
   WHERE i.kind = 'question' AND ${card('$.state')} = 'answered' AND i.updated_at >= 0 AND i.hidden = 0 ORDER BY i.updated_at DESC, i.id DESC LIMIT ${LISTED}`;
@@ -424,17 +444,23 @@ function heldAside(conn: Conn, states: readonly SetAside[]): { readonly item: In
   return states.flatMap(({ kind, entityId, occurrence, readAt, at }) => {
     const item = items.get(`${kind}:${entityId}`);
     return item?.occurrence === occurrence ? [{ item: { ...item, readAt }, at }] : [];
-  }).slice(0, LISTED);
+  });
 }
 
-function setAside(conn: Conn, now: number): Pick<ProjectInbox, 'done' | 'snoozed'> {
-  const done = heldAside(conn, conn.prepare(DONE).all() as unknown as SetAside[]).map((entry) => ({ ...entry, how: 'done' as const }));
-  const answered = (conn.prepare(ANSWERED).all() as unknown as (QuestionRow & { answer: string | null })[]).map((row) => {
+function setAside(conn: Conn, now: number, listed: ProjectInbox, after?: InboxCursor): ProjectInbox {
+  const archives = asidePage(conn, 'archived', now, after);
+  const snoozes = asidePage(conn, 'snoozed', now, after);
+  const done = archives.entries.map((entry) => ({ ...entry, how: 'done' as const }));
+  const answered = after ? [] : (conn.prepare(ANSWERED).all() as unknown as (QuestionRow & { answer: string | null })[]).map((row) => {
     const answer = plain(row.answer, '');
     return { item: { ...questionItem(row), readAt: null }, at: row.at, how: 'answered' as const, ...(answer === '' ? {} : { answer }) };
   });
-  const snoozed = heldAside(conn, conn.prepare(SNOOZED).all(now) as unknown as SetAside[]);
-  return { done: [...done, ...answered].sort((a, b) => b.at - a.at).slice(0, LISTED), snoozed: snoozed.map(({ item, at }) => ({ item, until: at })) };
+  return {
+    ...listed,
+    more: [...listed.more, ...archives.more, ...snoozes.more],
+    done: [...done, ...answered].sort((a, b) => b.at - a.at),
+    snoozed: snoozes.entries.map(({ item, at }) => ({ item, until: at })),
+  };
 }
 
 /** The earliest snooze still ahead at `now`: when the view must be read again though nothing is written. */
@@ -444,9 +470,9 @@ export const earliestSnooze = (conn: Conn, now: number): number | null =>
 /** The `inbox` view: the newest of every source and what the owner set aside, or the one page `after` names. */
 export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> {
   const open = projection(conn, now, combined, after);
-  if (after !== undefined) return open;
+  if (after && !isAside(after.source)) return open;
   let listed: ProjectInbox;
-  const value = (): ProjectInbox => ({ ...listed, ...setAside(conn, now()) });
+  const value = (): ProjectInbox => setAside(conn, now(), listed, after);
   return {
     tables: open.tables,
     load() {

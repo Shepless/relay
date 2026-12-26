@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, useEffect } from 'react';
+import { TooltipProvider } from '../ui/tooltip';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ToastRegion } from '../components/relay/ToastRegion';
-import { renderOnWire, unmountPages } from '../transport/fake-wire';
-import { useTransport } from '../transport/react';
+import { openWire, pageRoot, renderOnWire, unmountPages } from '../transport/fake-wire';
+import { TransportProvider, useTransport } from '../transport/react';
 import { useStore } from '../transport/store';
 import { Inbox } from './Inbox';
 
@@ -58,13 +59,18 @@ test('Snooze is one tap to tomorrow 9:00 AM and Done is one tap, each taken back
 
 test('Done and Snoozed list what the project says, on a device that did neither, and take it back from there', async () => {
   const screen = renderOnWire(<Inbox projectId="p1" />);
-  await screen.show('inbox', { ...INBOX, items: [], snoozed: [{ item: ASK, until: TOMORROW }], done: [{ item: ASK, at: NOW, how: 'done' }] });
+  const empty = { ...INBOX, items: [] };
+  await screen.show('inbox', { ...empty, more: [{ source: 'snoozed', at: TOMORROW, id: '50' }, { source: 'archived', at: NOW, id: '40' }] });
+  await press('Show more snoozed items');
+  await screen.show('inbox', { ...empty, snoozed: [{ item: ASK, until: TOMORROW }] });
   await press('Bring back now');
   expect(screen.calls('chat.inbox').at(-1)).toEqual({ op: 'unsnooze', ...REF });
   act(() => {
     window.location.hash = '#/p/p1/inbox?tab=done';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
   });
+  await press('Show older items marked done');
+  await screen.show('inbox', { ...empty, done: [{ item: ASK, at: NOW, how: 'done' }] });
   await press('Move back');
   expect(screen.calls('chat.inbox').at(-1)).toEqual({ op: 'unarchive', ...REF });
 });
@@ -79,7 +85,36 @@ test('older finished builds never hide that nothing needs the owner, and an empt
   await press('Show older questions');
   await screen.show('inbox', { ...INBOX, more: [{ ...older, at: 9, id: '9' }] }); // the page just subscribed to
   expect(text()).toContain('Any day?');
-  expect(button('Show older questions')).toBeDefined();
+  await press('Next');
+  expect(text()).not.toContain('Any day?');
+  await screen.show('inbox', { ...INBOX, items: [] });
+  await press('Previous');
+  await screen.show('inbox', INBOX);
+  expect(text()).toContain('Any day?');
+});
+
+test('a live boundary change drops the previous controls while the replacement loads and if it fails', async () => {
+  const { sent, events, socket } = openWire<{ type: string; subId: string; view?: { after?: { id: string } } }>();
+  const root = pageRoot();
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Inbox projectId="p1" /></TooltipProvider></TransportProvider>));
+  const latest = () => sent.findLast(({ type }) => type === 'view.sub')!;
+  const show = (subId: string, rev: number, id: string, items = [ASK]) => act(async () => events?.message(JSON.stringify({
+    type: 'view.patch', subId, rev, view: { name: 'inbox', value: { ...INBOX, items,
+      more: [{ source: 'question', at: NOW, id }] } },
+  })));
+  const head = latest().subId;
+  await show(head, 1, '8', []);
+  await press('Show older questions');
+  const older = latest().subId;
+  await show(older, 1, '7');
+  await show(head, 2, '7');
+  expect(sent).toContainEqual({ type: 'view.unsub', subId: older });
+  expect(latest().view?.after?.id).toBe('7');
+  const answers = () => Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Answer');
+  expect(answers()).toHaveLength(1);
+  await act(async () => events?.message(JSON.stringify({ type: 'sub.error', subId: latest().subId, error: { code: 'failed', message: 'Offline' } })));
+  expect(button('Retry')).toBeDefined();
+  expect(answers()).toHaveLength(1);
 });
 
 test('a view that fails after it was read says so and offers Retry, until it recovers', async () => {

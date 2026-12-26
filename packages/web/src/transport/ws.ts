@@ -239,6 +239,7 @@ export class RelaySocket {
     const shared = this.viewsById.get(subId);
     if (shared === undefined || --shared.readers > 0) return;
     const status = this.views.get()[subId]?.status;
+    if (shared.view.name === 'inbox' && shared.view.after) return this.release(shared);
     if (this.wire === undefined || UNLINGERED.has(shared.view.name) || (status !== 'ready' && status !== 'loading')) return this.release(shared);
     this.lingering.set(shared.key, { shared, cancel: this.timer(() => this.release(shared), LINGER_MS) });
     const oldest = this.lingering.values().next().value;

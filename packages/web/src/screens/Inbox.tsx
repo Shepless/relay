@@ -114,8 +114,11 @@ function useInboxActions(projectId: string) {
 type Actions = ReturnType<typeof useInboxActions>;
 
 function Tab({ tab, inbox, actions }: { readonly tab: InboxTab; readonly inbox: ProjectInbox; readonly actions: Actions }) {
-  if (tab === 'done') return <Done entries={inbox.done} actions={actions} />;
   const older = olderOf(inbox.more, tab);
+  if (tab === 'done') {
+    if (!inbox.done.length && !older.length) return <EmptyState icon="inbox" title="Nothing done yet" description="Items you mark done and questions you answer will show up here." />;
+    return <><Done entries={inbox.done} actions={actions} /><Older cursors={older} actions={actions} /></>;
+  }
   return tab === 'activity' ? <Activity items={inbox.items} older={older} actions={actions} /> : <Needs inbox={inbox} older={older} actions={actions} />;
 }
 
@@ -137,19 +140,25 @@ function Needs({ inbox, older, actions }: ListProps & { readonly inbox: ProjectI
     <div className="flex flex-col">
       {needs.length > 0 && <FlatList aria-label="Needs you">{needs.map((item) => <ItemRow key={inboxKey(item)} item={item} actions={actions} />)}</FlatList>}
       {needs.length === 0 && older.length > 0 && <NothingRecent />}
-      <Older cursors={older} actions={actions} />
-      {inbox.snoozed.length > 0 && (
-        <FlatGroup label="Snoozed" count={inbox.snoozed.length} icon="clock">
-          <FlatList>
-            {inbox.snoozed.map(({ item, until }) => (
-              <SetAsideRow key={inboxKey(item)} icon="clock" title={item.title} note={backAt(until)}>
-                <Button variant="ghost" size="sm" onClick={() => actions.bringBack(item)}>Bring back now</Button>
-              </SetAsideRow>
-            ))}
-          </FlatList>
-        </FlatGroup>
-      )}
+      <Older cursors={older.filter(({ source }) => source !== 'snoozed')} actions={actions} />
+      <Snoozed entries={inbox.snoozed} actions={actions} />
+      <Older cursors={older.filter(({ source }) => source === 'snoozed')} actions={actions} />
     </div>
+  );
+}
+
+function Snoozed({ entries, actions }: { readonly entries: ProjectInbox['snoozed']; readonly actions: Actions }) {
+  if (!entries.length) return null;
+  return (
+    <FlatGroup label="Snoozed" count={entries.length} icon="clock">
+      <FlatList>
+        {entries.map(({ item, until }) => (
+          <SetAsideRow key={inboxKey(item)} icon="clock" title={item.title} note={backAt(until)}>
+            <Button variant="ghost" size="sm" onClick={() => actions.bringBack(item)}>Bring back now</Button>
+          </SetAsideRow>
+        ))}
+      </FlatList>
+    </FlatGroup>
   );
 }
 
@@ -162,24 +171,48 @@ function Older({ cursors, actions }: { readonly cursors: readonly InboxCursor[];
 
 function OlderSource({ cursor, actions }: { readonly cursor: InboxCursor; readonly actions: Actions }) {
   const [open, setOpen] = useState(false);
-  if (open) return <OlderPage cursor={cursor} actions={actions} />;
+  if (open) return <PageWindow key={JSON.stringify(cursor)} first={cursor} actions={actions} close={() => setOpen(false)} />;
   return <Button variant="ghost" size="sm" className="my-1 self-start" onClick={() => setOpen(true)}>{olderLabel(cursor.source)}</Button>;
 }
 
-function OlderPage({ cursor, actions }: { readonly cursor: InboxCursor; readonly actions: Actions }) {
+// Keep only cursor history, never previous subscriptions. A changed first boundary resets this whole window.
+function PageWindow({ first, actions, close }: { readonly first: InboxCursor; readonly actions: Actions; readonly close: () => void }) {
+  const [history, setHistory] = useState([first]);
+  const cursor = history.at(-1)!;
+  return (
+    <OlderPage key={JSON.stringify(cursor)} cursor={cursor} actions={actions}
+      previous={history.length === 1 ? close : () => setHistory(history.slice(0, -1))}
+      next={(after) => setHistory([...history, after].slice(-32))} />
+  );
+}
+
+interface PageProps {
+  readonly cursor: InboxCursor;
+  readonly actions: Actions;
+  readonly previous: () => void;
+  readonly next: (after: InboxCursor) => void;
+}
+
+function OlderPage({ cursor, actions, previous, next }: PageProps) {
   const { inbox, failed, retry } = useInbox(actions.projectId, cursor);
+  const after = inbox?.more[0];
   return (
     <>
       {failed !== null && <Failed message={failed} stale={inbox !== null} onRetry={retry} />}
-      {inbox === null ? failed === null && <Loading /> : (
-        <>
-          {inbox.items.length > 0 ? <FlatList aria-label="Older"><Entries entries={grouped(inbox.items)} actions={actions} /></FlatList>
-            : <p className="caption py-2 text-muted-foreground">Nothing open here.</p>}
-          <Older cursors={inbox.more} actions={actions} />
-        </>
-      )}
+      {inbox === null ? failed === null && <Loading /> : <PageRows inbox={inbox} actions={actions} />}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="ghost" size="sm" onClick={previous}>Previous</Button>
+        {after && <Button variant="ghost" size="sm" onClick={() => next(after)}>Next</Button>}
+      </div>
     </>
   );
+}
+
+function PageRows({ inbox, actions }: { readonly inbox: ProjectInbox; readonly actions: Actions }) {
+  if (inbox.done.length) return <Done entries={inbox.done} actions={actions} />;
+  if (inbox.snoozed.length) return <Snoozed entries={inbox.snoozed} actions={actions} />;
+  return inbox.items.length > 0 ? <FlatList aria-label="Older"><Entries entries={grouped(inbox.items)} actions={actions} /></FlatList>
+    : <p className="caption py-2 text-muted-foreground">No current items on this page.</p>;
 }
 
 function Entries({ entries, actions }: { readonly entries: readonly ActivityEntry[]; readonly actions: Actions }) {
@@ -315,7 +348,7 @@ type DoneEntry = ProjectInbox['done'][number];
 const doneNote = ({ how, answer }: DoneEntry): string => (how === 'done' ? 'Marked done' : answer === undefined ? 'You answered' : `You answered: ${answer}`);
 
 function Done({ entries, actions }: { readonly entries: readonly DoneEntry[]; readonly actions: Actions }) {
-  if (entries.length === 0) return <EmptyState icon="inbox" title="Nothing done yet" description="Items you mark done and questions you answer will show up here." />;
+  if (!entries.length) return null;
   return (
     <FlatGroup label="Dealt with">
       <FlatList aria-label="Dealt with">
