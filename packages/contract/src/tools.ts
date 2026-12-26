@@ -32,9 +32,9 @@ interface ToolAccess {
   /** `owner` when every call only puts a card; a tool of several actions names its cards in `actions`. */
   readonly approval: ToolApproval;
   readonly annotations: ToolAnnotations;
-  /** The RPC procedures the tool does what the owner's screens do with: the Lead-to-UI parity map. */
   /** Fields only Lead is shown and may give, of a tool other roles are given too. */
   readonly leadFields?: readonly string[];
+  /** The RPC procedures the tool does what the owner's screens do with: the Lead-to-UI parity map. */
   readonly rpc: readonly RpcName[];
   /** Its actions that differ from the tool in who may call them or how they are approved. */
   readonly actions?: Readonly<Record<string, ActionAccess>>;

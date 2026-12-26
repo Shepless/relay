@@ -926,17 +926,24 @@ function actionAlternative(alternatives: readonly JsonSchema[], value: unknown):
   return schema === undefined ? undefined : { action, schema };
 }
 
-/** Why a scalar breaks `schema`'s own bounds: a string's length, a number's least and greatest value. */
-function scalarIssues(schema: JsonSchema, value: unknown, field: string): string[] {
-  if (typeof value === 'string' && schema.minLength !== undefined && value.length < schema.minLength) {
-    return [`${field}: expected at least ${schema.minLength} characters, got ${value.length}`];
-  }
-  if (typeof value === 'string' && schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
-    return [`${field}: expected a lowercase UUID, got ${JSON.stringify(value)}`];
-  }
-  if (typeof value === 'number' && schema.minimum !== undefined && value < schema.minimum) return [`${field}: expected ${schema.minimum} or more, got ${value}`];
-  if (typeof value === 'number' && schema.maximum !== undefined && value > schema.maximum) return [`${field}: expected ${schema.maximum} or less, got ${value}`];
+/** Why a string breaks `schema`'s own bounds: its length, or its form. */
+function stringIssues(schema: JsonSchema, value: string, field: string): string[] {
+  if (schema.minLength !== undefined && value.length < schema.minLength) return [`${field}: expected at least ${schema.minLength} characters, got ${value.length}`];
+  if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) return [`${field}: expected a lowercase UUID, got ${JSON.stringify(value)}`];
   return [];
+}
+
+/** Why a number breaks `schema`'s own bounds: its least and greatest value. */
+function numberIssues(schema: JsonSchema, value: number, field: string): string[] {
+  if (schema.minimum !== undefined && value < schema.minimum) return [`${field}: expected ${schema.minimum} or more, got ${value}`];
+  if (schema.maximum !== undefined && value > schema.maximum) return [`${field}: expected ${schema.maximum} or less, got ${value}`];
+  return [];
+}
+
+/** Why a scalar breaks `schema`'s own bounds; only strings and numbers have any. */
+function scalarIssues(schema: JsonSchema, value: unknown, field: string): string[] {
+  if (typeof value === 'string') return stringIssues(schema, value, field);
+  return typeof value === 'number' ? numberIssues(schema, value, field) : [];
 }
 
 /** Every way `value` breaks `schema`, each naming its field: `questions: expected array, got string`. */
