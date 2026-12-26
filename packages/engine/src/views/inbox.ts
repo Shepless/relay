@@ -9,7 +9,7 @@
 import { cleanPlainText, INBOX_HEAD_CAP, isId, sliceStatusOf, type InboxCursor, type InboxHead, type InboxItem, type LifecycleState, type ProjectInbox, type SliceHold } from '@relay-v3/contract';
 import { QUESTION_CARDS, type SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
-import { NEXT_TRAIN_HEAD, RELEASE_NOT_YET, readySlice } from '../release/store';
+import { NEXT_TRAIN_HEAD, RELEASE_NOT_YET, readySlice, workFinished } from '../release/store';
 import { OPEN_QUESTION } from './chat-queue';
 import { OWNER_HELD } from './chat-reads';
 import type { Changes, ViewSource } from './hub';
@@ -147,12 +147,13 @@ const RELEASES = statementsOf({
   eligible: `${RELEASE_HELD} OR (r.state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET}) AND NOT ${RELEASE_ASKED})`,
 });
 
-/** The newest finished slice a train cut now would carry, only while no release is open. */
+/** The newest ready slice of a finished milestone or quick task, only while no release is open. */
 const TRAIN = statementsOf({
-  columns: 's.title', table: 'slices AS s', index: 'slices_unpinned_recent',
+  columns: 'coalesce(m.title, s.title) AS title', table: 'slices AS s', index: 'slices_unpinned_recent',
+  joins: 'LEFT JOIN milestones AS m ON m.id = s.milestone_id',
   where: `s.state = 'completed' AND s.release_id IS NULL AND (s.pr_state IS NULL OR s.pr_state = 'merged')
     AND NOT EXISTS (SELECT 1 FROM releases INDEXED BY releases_open WHERE released_at IS NULL AND updated_at >= 0)`,
-  at: 's.completed_at', id: 's.id', kind: "'train'", entityId: "'next'", eligible: readySlice('s'), head: NEXT_TRAIN_HEAD,
+  at: 's.completed_at', id: 's.id', kind: "'train'", entityId: "'next'", eligible: `${readySlice('s')} AND ${workFinished('s')}`, head: NEXT_TRAIN_HEAD,
   occurrence: "s.id || ':' || s.completed_at",
 });
 

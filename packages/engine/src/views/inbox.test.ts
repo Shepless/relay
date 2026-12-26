@@ -57,6 +57,8 @@ function seed(conn: SqlConnection) {
 }
 
 type Engine = ReturnType<typeof testEngine>;
+/** The seeded milestone is unfinished, so only as a quick task does `Built` raise the release hint. */
+const alone = (engine: Engine, n = 12): void => void engine.conn.db.prepare('UPDATE slices SET milestone_id = NULL WHERE id = ?').run(id(n));
 const load = (engine: Engine, now = 1000, after?: InboxCursor): ProjectInbox => inboxSource(engine.conn, () => now, after).load();
 const listed = (inbox: ProjectInbox): string[] => inbox.items.map((item) => `${item.bucket} ${item.kind} ${item.title}`);
 
@@ -89,6 +91,7 @@ test('finds the current occurrence of every listed item, hidden or not, and of n
     expect(items.map(current)).toEqual(items.map((item) => item.occurrence));
   };
   check();
+  alone(engine);
   engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'"); // lists the train
   check();
   engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at) VALUES ('train', 'next', 'x', 1)");
@@ -97,8 +100,26 @@ test('finds the current occurrence of every listed item, hidden or not, and of n
     .map(([kind = '', entityId = '']) => current({ kind, entityId }))).toEqual([null, null, null, null, null, null]);
 });
 
+test('hints at a release for a finished milestone or quick task, never for part of a milestone', () => {
+  const engine = seeded();
+  const { db } = engine.conn;
+  db.exec("UPDATE releases SET released_at = 1, state = 'released'");
+  const hint = () => load(engine).items.filter((item) => item.kind === 'train').map((item) => item.subtitle);
+  expect(hint()).toEqual(['Quick fix']); // the newer `Built` waits on its milestone
+  expect(inboxOccurrence(engine.conn, 'train', 'next')).toBe(`${id(13)}:50`);
+  db.exec(`DELETE FROM slices WHERE id = '${id(13)}'`);
+  for (const state of ['planned', 'queued', 'active']) {
+    db.prepare("UPDATE slices SET state = ?, hold_code = NULL, hold_message = NULL, hold_since = NULL WHERE id IN (?, ?, ?)").run(state, id(10), id(11), id(14));
+    expect(hint()).toEqual([]);
+    expect(inboxOccurrence(engine.conn, 'train', 'next')).toBeNull();
+  }
+  db.exec("UPDATE slices SET state = 'completed' WHERE state <> 'completed'");
+  expect(hint()).toEqual(['Inbox']);
+});
+
 test('the next train stays snoozed or archived across older eligible slices until newer work finishes', () => {
   const engine = seeded();
+  alone(engine);
   engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'");
   const trains = () => {
     const inbox = load(engine);
@@ -111,6 +132,7 @@ test('the next train stays snoozed or archived across older eligible slices unti
   expect(trains()).toEqual([]);
   engine.conn.db.exec("UPDATE inbox_state SET snoozed_until = NULL, archived_at = 900 WHERE kind = 'train'");
   expect(trains()).toEqual([]);
+  alone(engine, 14);
   engine.conn.db.prepare("UPDATE slices SET state = 'completed', updated_at = 1100 WHERE id = ?").run(id(14));
   expect(trains()).toMatchObject([{ subtitle: 'Still planned', occurredAt: 1100 }]);
 });
@@ -431,6 +453,7 @@ test('lists triggers by when their result came, and reads no row of those alread
 
 test('stops looking for a shippable slice after a bounded number of rows, yet acts on the train listed past them until a newer one', async () => {
   const engine = seeded();
+  alone(engine);
   engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'; UPDATE project_settings SET target_branch = 'main'");
   const slice = engine.conn.db.prepare("INSERT INTO slices (id, title, position, state, landed_branch, created_at, updated_at) VALUES (?, 'Waits', 1, 'completed', 'elsewhere', 1, ?)");
   engine.conn.transaction(() => {
@@ -457,6 +480,7 @@ test('acting on the train visits as few rows however many newer finished slices 
   const { db } = engine.conn;
   db.exec("UPDATE releases SET released_at = 1, state = 'released'; UPDATE milestones SET branch_name = 'milestone/inbox'");
   let visited = 0;
+  alone(engine);
   db.function('visit', () => (visited += 1));
   const prepared: string[] = [];
   const conn = {
