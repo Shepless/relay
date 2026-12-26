@@ -41,6 +41,7 @@ import leadHandover from './039_lead_handover';
 import nullableSliceMilestone from './040_nullable_slice_milestone';
 import prPushedSha from './041_pr_pushed_sha';
 import inboxState from './042_inbox_state';
+import trainHead from './043_train_head';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -86,4 +87,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 40, name: 'nullable_slice_milestone', sql: nullableSliceMilestone, disableForeignKeys: true },
   { version: 41, name: 'pr_pushed_sha', sql: prPushedSha },
   { version: 42, name: 'inbox_state', sql: inboxState },
+  { version: 43, name: 'train_head', sql: trainHead },
 ];

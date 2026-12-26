@@ -259,6 +259,9 @@ const mentions = optional(array(mentionCandidate));
  */
 const queuedMessage = object({ turnId: count, text: string(), attachments: array(name), mentions, at: timestamp, steer: boolean() });
 
+/** Which Inbox item, and which version of it, `chat.inbox` acts on. */
+const inboxRef = { kind: name, entityId: name, occurrence: name };
+
 /** Chats: Lead and agent sessions, their transcripts, the owner's inbox of needs, and files read from a chat. */
 export const CHAT_PROCEDURES = {
   /**
@@ -317,8 +320,24 @@ export const CHAT_PROCEDURES = {
    * Given a `sessionId`, only what was sent in that chat.
    */
   'chat.sentHistory': procedure(object({ sessionId: optional(sessionId), ...page }), object({ messages: array(string()), more: boolean() })),
+  /**
+   * The owner's needs, `dismiss` for one of them, and what the owner does with a project Inbox item: `markRead` (`read`
+   * false marks it unread again), `snooze` until a time within the next year, `archive` (Done), and `unsnooze` or
+   * `unarchive` to take either back. Each names the item's `occurrence` as the `inbox` view listed it and is refused once
+   * the item has changed; none answers or settles it. Only `list` and `dismiss` answer the needs: the rest answer none,
+   * as the `inbox` view shows what they did.
+   */
   'chat.inbox': procedure(
-    discriminated('op', object({ op: literal('list') }), object({ op: literal('dismiss'), needId: name })),
+    discriminated(
+      'op',
+      object({ op: literal('list') }),
+      object({ op: literal('dismiss'), needId: name }),
+      object({ op: literal('markRead'), ...inboxRef, read: optional(boolean()) }),
+      object({ op: literal('snooze'), ...inboxRef, until: timestamp }),
+      object({ op: literal('unsnooze'), ...inboxRef }),
+      object({ op: literal('archive'), ...inboxRef }),
+      object({ op: literal('unarchive'), ...inboxRef }),
+    ),
     object({ needs: array(need) }),
   ),
   'chat.open': procedure(

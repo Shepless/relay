@@ -4,11 +4,11 @@
 // primary key and reads only inline columns (never `blobs/`). Rows not to be listed (snoozed, done, or ineligible in a
 // way no index can tell) are passed over a page at a time, up to a bound; a source that stops there or fills its share
 // says where, so the next read carries on from that place. Nothing here writes: state kept for an earlier occurrence of
-// an item is simply ignored.
+// an item is simply ignored. `inboxOccurrence` answers from the same sources which occurrence of one item is current.
 import { cleanPlainText, INBOX_HEAD_CAP, isId, sliceStatusOf, type InboxCursor, type InboxHead, type InboxItem, type LifecycleState, type ProjectInbox, type SliceHold } from '@relay-v3/contract';
 import { QUESTION_CARDS, type SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
-import { RELEASE_NOT_YET, readySlice } from '../release/store';
+import { NEXT_TRAIN_HEAD, RELEASE_NOT_YET, readySlice } from '../release/store';
 import { OPEN_QUESTION } from './chat-queue';
 import { OWNER_HELD } from './chat-reads';
 import type { Changes, ViewSource } from './hub';
@@ -64,7 +64,10 @@ const CHAT_TITLE = "coalesce(nullif(c.title, ''), c.agent_name)";
 /** One source's rows as SQL: a seek of one index, newest first by `at` then `id`. */
 interface Read {
   readonly columns: string;
-  readonly from: string;
+  readonly table: string;
+  /** The index a page seeks; a lookup of one row by `id` leaves the choice to the planner. */
+  readonly index: string;
+  readonly joins?: string;
   /** What the index holds: a row it excludes is never visited. */
   readonly where: string;
   readonly at: string;
@@ -74,60 +77,72 @@ interface Read {
   readonly entityId: string;
   /** What the index cannot tell: a row for which this is not true is visited, counted against the page and passed over. */
   readonly eligible?: string;
+  /** For rows that make one item together: the id of the one it stands as, sought without passing over the ineligible. */
+  readonly head?: string;
 }
 
-const pageOf = ({ columns, from, where, at, id, kind, entityId, eligible = '1' }: Read): string => `SELECT ${columns},
-    ${at} AS at, ${id} AS cursorId, coalesce(${eligible}, 0) AS eligible,
-    x.occurrence AS seen, x.read_at AS readAt, x.snoozed_until AS snoozedUntil, x.archived_at AS archivedAt
-  FROM ${from} LEFT JOIN inbox_state AS x ON x.kind = ${kind} AND x.entity_id = ${entityId}
-  WHERE ${where} AND (${at}, ${id}) < (?, ?) ORDER BY ${at} DESC, ${id} DESC LIMIT ${PAGE}`;
+interface Statements {
+  readonly page: string;
+  /** The row item `?` (its entity id) stands as, whatever the owner did with it. */
+  readonly row: string;
+}
+
+function statementsOf({ columns, table, index, joins = '', where, at, id, kind, entityId, eligible = '1', head }: Read): Statements {
+  const select = `SELECT ${columns}, ${at} AS at, ${id} AS cursorId, coalesce(${eligible}, 0) AS eligible`;
+  return {
+    page: `${select}, x.occurrence AS seen, x.read_at AS readAt, x.snoozed_until AS snoozedUntil, x.archived_at AS archivedAt
+  FROM ${table} INDEXED BY ${index} ${joins} LEFT JOIN inbox_state AS x ON x.kind = ${kind} AND x.entity_id = ${entityId}
+  WHERE ${where} AND (${at}, ${id}) < (?, ?) ORDER BY ${at} DESC, ${id} DESC LIMIT ${PAGE}`,
+    row: `${select} FROM ${table} ${joins} WHERE ${where} AND ${head === undefined ? `${id} = ?` : `${id} = ${head} AND ${entityId} = ?`}`,
+  };
+}
 
 const QUESTION_KIND = `CASE WHEN ${card('$.questionKind')} = 'approval' THEN 'approval' ELSE 'question' END`;
-const QUESTIONS = pageOf({
-  columns: `i.id, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,
+const QUESTIONS = statementsOf({
+  columns: `i.id, i.revision, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,
     ${card('$.binding.kind')} AS boundKind, ${card('$.binding.id')} AS boundId`,
-  from: 'items AS i INDEXED BY items_open_recent CROSS JOIN sessions AS c ON c.id = i.session_id',
+  table: 'items AS i', index: 'items_open_recent', joins: 'CROSS JOIN sessions AS c ON c.id = i.session_id',
   where: OPEN_QUESTION, at: 'i.updated_at', id: 'i.id', kind: QUESTION_KIND, entityId: 'CAST(i.id AS TEXT)', eligible: ANSWERABLE,
 });
 
-const HELD = pageOf({
+const HELD = statementsOf({
   columns: 's.id AS sliceId, s.title, s.state, s.hold_code AS code, s.hold_message AS reason, s.hold_since AS since',
-  from: 'slices AS s INDEXED BY slices_hold_recent', where: 's.hold_code IS NOT NULL', at: 's.hold_since', id: 's.id',
+  table: 'slices AS s', index: 'slices_hold_recent', where: 's.hold_code IS NOT NULL', at: 's.hold_since', id: 's.id',
   kind: "'slice'", entityId: 's.id', eligible: `s.${OWNER_HELD} AND NOT ${HOLD_ASKED}`,
 });
 
-const playbooks = (state: 'awaiting_gate' | 'failed', eligible = '1'): string => pageOf({
+const playbooks = (state: 'awaiting_gate' | 'failed', eligible = '1'): Statements => statementsOf({
   columns: `r.id AS runId, r.lead_session_id AS sessionId,
     CASE WHEN json_valid(r.pipeline_json) THEN json_extract(r.pipeline_json, '$.title') END AS title, substr(r.objective, 1, ${TITLE_CHARS}) AS objective`,
-  from: 'runs AS r INDEXED BY runs_thinking_recent', where: `r.slice_id IS NULL AND r.workflow_kind = 'thinking' AND r.state = '${state}'`,
+  table: 'runs AS r', index: 'runs_thinking_recent', where: `r.slice_id IS NULL AND r.workflow_kind = 'thinking' AND r.state = '${state}'`,
   at: 'r.updated_at', id: 'r.id', kind: "'playbook'", entityId: 'r.id', eligible,
 });
 
-const RELEASES = pageOf({
+const RELEASES = statementsOf({
   columns: "r.id AS releaseId, r.state, coalesce(m.title, r.title) AS title, nullif(r.version, '') AS version",
-  from: 'releases AS r INDEXED BY releases_open_recent LEFT JOIN milestones AS m ON m.id = r.milestone_id',
+  table: 'releases AS r', index: 'releases_open_recent', joins: 'LEFT JOIN milestones AS m ON m.id = r.milestone_id',
   where: 'r.released_at IS NULL', at: 'r.updated_at', id: 'r.id', kind: "'release'", entityId: 'r.id',
   eligible: `r.state = 'held' OR (r.state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET}) AND NOT ${RELEASE_ASKED})`,
 });
 
 /** The newest finished slice a train cut now would carry, only while no release is open. */
-const TRAIN = pageOf({
-  columns: 's.id AS sliceId, s.title', from: 'slices AS s INDEXED BY slices_unpinned_recent',
+const TRAIN = statementsOf({
+  columns: 's.id AS sliceId, s.title', table: 'slices AS s', index: 'slices_unpinned_recent',
   where: `s.state = 'completed' AND s.release_id IS NULL AND (s.pr_state IS NULL OR s.pr_state = 'merged')
     AND NOT EXISTS (SELECT 1 FROM releases INDEXED BY releases_open WHERE released_at IS NULL AND updated_at >= 0)`,
-  at: 's.completed_at', id: 's.id', kind: "'train'", entityId: "'next'", eligible: readySlice('s'),
+  at: 's.completed_at', id: 's.id', kind: "'train'", entityId: "'next'", eligible: readySlice('s'), head: NEXT_TRAIN_HEAD,
 });
 
-const COMPLETED = pageOf({
+const COMPLETED = statementsOf({
   columns: 's.id AS sliceId, s.title, s.pr_state AS prState, s.milestone_id AS milestoneId, m.title AS milestone',
-  from: 'slices AS s INDEXED BY slices_completed_recent LEFT JOIN milestones AS m ON m.id = s.milestone_id',
+  table: 'slices AS s', index: 'slices_completed_recent', joins: 'LEFT JOIN milestones AS m ON m.id = s.milestone_id',
   where: "s.state IN ('completed', 'released')", at: 's.completed_at', id: 's.id', kind: "'completion'", entityId: 's.id',
 });
 
 /** Unread replies, but for a chat whose open card is listed as itself. */
-const UNREAD = pageOf({
+const UNREAD = statementsOf({
   columns: `c.id AS sessionId, ${CHAT_TITLE} AS title, c.last_notify_ordinal AS ordinal`,
-  from: 'sessions AS c INDEXED BY sessions_unread',
+  table: 'sessions AS c', index: 'sessions_unread',
   where: `c.parent_session_id IS NULL AND c.dispatch_id IS NULL AND c.ended_at IS NULL AND c.archived_at IS NULL
     AND c.last_notify_ordinal > c.last_read_ordinal`,
   at: 'c.updated_at', id: 'c.id', kind: "'chat'", entityId: 'c.id',
@@ -135,9 +150,10 @@ const UNREAD = pageOf({
 });
 
 /** The newest result of each trigger not read since, but for a failed Playbook run, which is listed as itself. */
-const TRIGGERS = pageOf({
+const TRIGGERS = statementsOf({
   columns: "t.id AS triggerId, coalesce(nullif(t.name, ''), t.workflow_slug) AS title, r.id AS runId, r.state",
-  from: `workflow_triggers AS t INDEXED BY workflow_triggers_unread CROSS JOIN runs AS r ON r.id =
+  table: 'workflow_triggers AS t', index: 'workflow_triggers_unread',
+  joins: `CROSS JOIN runs AS r ON r.id =
     (SELECT n.id FROM runs AS n WHERE n.trigger_id = t.id AND n.ended_at IS NOT NULL ORDER BY n.created_at DESC LIMIT 1)`,
   where: 't.last_result_at > coalesce(t.last_read_at, 0)', at: 't.last_result_at', id: 't.id', kind: "'trigger'", entityId: 't.id',
   eligible: "NOT (r.state = 'failed' AND r.workflow_kind = 'thinking' AND r.slice_id IS NULL)",
@@ -157,10 +173,10 @@ function boundTo(kind: string | null, id: string | null): Pick<Candidate, 'slice
 }
 
 interface QuestionRow {
-  id: number; sessionId: SessionRef; at: number; title: string | null; kind: 'question' | 'approval'; chat: string; boundKind: string | null; boundId: string | null;
+  id: number; revision: number; sessionId: SessionRef; at: number; title: string | null; kind: 'question' | 'approval'; chat: string; boundKind: string | null; boundId: string | null;
 }
 const questionItem = (row: QuestionRow): Candidate => ({
-  kind: row.kind, entityId: String(row.id), occurrence: String(row.at), bucket: 'needs_you',
+  kind: row.kind, entityId: String(row.id), occurrence: `${row.at}:${row.revision}`, bucket: 'needs_you',
   title: plain(row.title, row.kind === 'approval' ? 'Approval needed' : 'Question'), subtitle: plain(row.chat, ''), occurredAt: row.at,
   sessionId: row.sessionId, ...boundTo(row.boundKind, row.boundId),
 });
@@ -236,6 +252,10 @@ interface Source {
   /** Whether an open card can stand for one of its items, so a change to the open cards alters it too. */
   readonly folds?: true;
   read(conn: Conn, now: number, after?: InboxCursor): Part;
+  /** The kinds of the items it lists. */
+  readonly kinds: readonly string[];
+  /** Its item with entity id `entityId` as it now stands, hidden by the owner or not; null when it would list none. */
+  find(conn: Conn, entityId: string): Candidate | null;
 }
 
 /** An eligible row as the owner sees it at `now`: null when done or still snoozed. */
@@ -253,7 +273,7 @@ const NEWEST = { at: Number.MAX_SAFE_INTEGER, id: '' };
 
 /** The source `name` whose rows are `sql`'s pages, each drawn by `itemOf`, listing up to `limit` at a time. */
 function sourceOf<Row extends object>(
-  name: SourceName, sql: string, itemOf: (row: Row) => Candidate, options: Pick<Source, 'tables' | 'folds'> & { readonly limit?: number },
+  name: SourceName, sql: Statements, itemOf: (row: Row) => Candidate, options: Pick<Source, 'tables' | 'folds' | 'kinds'> & { readonly limit?: number },
 ): Source {
   const { limit = LISTED, ...listens } = options;
   const read = (conn: Conn, now: number, after: Pick<InboxCursor, 'at' | 'id'> = NEWEST): Part => {
@@ -262,7 +282,7 @@ function sourceOf<Row extends object>(
     const eligible: (string | number)[] = [];
     let last = after;
     for (let page = 0; page < PAGES; page += 1) {
-      const rows = conn.prepare(sql).all(last.at, last.id) as unknown as (Row & PageRow)[];
+      const rows = conn.prepare(sql.page).all(last.at, last.id) as unknown as (Row & PageRow)[];
       for (const row of rows) {
         const cursor = { at: row.at, id: String(row.cursorId) };
         if (!row.eligible) {
@@ -283,22 +303,36 @@ function sourceOf<Row extends object>(
     }
     return { items, snoozed, eligible, more: { source: name, ...last } };
   };
-  return { ...listens, read };
+  const find = (conn: Conn, entityId: string): Candidate | null => {
+    const row = conn.prepare(sql.row).get(entityId) as unknown as (Row & PageRow) | undefined;
+    return row?.eligible ? itemOf(row) : null;
+  };
+  return { ...listens, read, find };
 }
 
 const SOURCES: Readonly<Record<SourceName, Source>> = {
-  question: sourceOf('question', QUESTIONS, questionItem, { tables: [QUESTION_CARDS, 'sessions'] }),
-  slice: sourceOf('slice', HELD, heldItem, { tables: ['slices'], folds: true }),
-  parkedPlaybook: sourceOf('parkedPlaybook', playbooks('awaiting_gate', `NOT ${GATE_ASKED}`), playbookItem('needs_you', 'Waiting for approval'), { tables: ['runs'], folds: true }),
-  failedPlaybook: sourceOf('failedPlaybook', playbooks('failed'), playbookItem('activity', 'Failed'), { tables: ['runs'] }),
-  release: sourceOf('release', RELEASES, releaseItem, { tables: ['releases', 'milestones'], folds: true }),
-  train: sourceOf('train', TRAIN, trainItem, { tables: ['slices', 'releases', 'milestones', 'project_settings'] }),
-  completion: sourceOf('completion', COMPLETED, completedItem, { tables: ['slices', 'milestones'], limit: FINISHED }),
-  chat: sourceOf('chat', UNREAD, chatItem, { tables: ['sessions', QUESTION_CARDS] }),
-  trigger: sourceOf('trigger', TRIGGERS, triggerItem, { tables: ['workflow_triggers', 'runs'] }),
+  question: sourceOf('question', QUESTIONS, questionItem, { kinds: ['question', 'approval'], tables: [QUESTION_CARDS, 'sessions'] }),
+  slice: sourceOf('slice', HELD, heldItem, { kinds: ['slice'], tables: ['slices'], folds: true }),
+  parkedPlaybook: sourceOf('parkedPlaybook', playbooks('awaiting_gate', `NOT ${GATE_ASKED}`), playbookItem('needs_you', 'Waiting for approval'), { kinds: ['playbook'], tables: ['runs'], folds: true }),
+  failedPlaybook: sourceOf('failedPlaybook', playbooks('failed'), playbookItem('activity', 'Failed'), { kinds: ['playbook'], tables: ['runs'] }),
+  release: sourceOf('release', RELEASES, releaseItem, { kinds: ['release'], tables: ['releases', 'milestones'], folds: true }),
+  train: sourceOf('train', TRAIN, trainItem, { kinds: ['train'], tables: ['slices', 'releases', 'milestones', 'project_settings'] }),
+  completion: sourceOf('completion', COMPLETED, completedItem, { kinds: ['completion'], tables: ['slices', 'milestones'], limit: FINISHED }),
+  chat: sourceOf('chat', UNREAD, chatItem, { kinds: ['chat'], tables: ['sessions', QUESTION_CARDS] }),
+  trigger: sourceOf('trigger', TRIGGERS, triggerItem, { kinds: ['trigger'], tables: ['workflow_triggers', 'runs'] }),
 };
 /** `question` comes first: whether it changed says whether the sources its cards stand in for must be read again. */
 const NAMES = Object.keys(SOURCES) as SourceName[];
+
+/** The occurrence item `(kind, entityId)` now stands at, hidden by the owner or not; null when the Inbox would not list it. */
+export function inboxOccurrence(conn: Conn, kind: string, entityId: string): string | null {
+  for (const source of Object.values(SOURCES)) {
+    if (!source.kinds.includes(kind)) continue;
+    const item = source.find(conn, entityId);
+    if (item?.kind === kind && item.entityId === entityId) return item.occurrence;
+  }
+  return null;
+}
 
 const BUCKETS = ['needs_you', 'ready_to_land', 'activity'] as const;
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);

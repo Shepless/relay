@@ -9,6 +9,7 @@ import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 import { assertChatOpenToChange, assertHandoverDeletable, cancelPendingHandover, dropHandoverAttempts } from './handover-cutover';
 import { deferHandoverSuggestion } from './handover-health';
+import { inboxOccurrence } from './inbox';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
 type Open = RpcInput<'chat.open'>;
@@ -18,6 +19,7 @@ type Update = RpcInput<'chat.update'>;
 type Move = Extract<Update, { set: 'move' }>;
 type Retry = RpcInput<'chat.retry'>;
 type Edit = RpcInput<'chat.edit'>;
+type InboxMark = Exclude<RpcInput<'chat.inbox'>, { op: 'list' | 'dismiss' }>;
 /** Messages taken together as one turn (payloads as stored), as one message: their texts, attachments, mentions and answers, in order. */
 function asOne(stored: readonly (string | null)[]): Record<string, unknown> {
   const messages = stored.map((raw) => ({ ...messageOf(raw), answers: payloadOf(raw).answers }));
@@ -102,6 +104,30 @@ const DROP_QUEUED = `DELETE FROM turns WHERE session_id IN (SELECT value FROM js
 const DELETE_CHATS = 'DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?)) RETURNING id';
 const MARK_READ = `UPDATE sessions SET last_read_ordinal = max(last_read_ordinal, coalesce(?2, last_notify_ordinal)) WHERE id = ?1
   RETURNING last_read_ordinal`;
+
+/** State kept for an earlier occurrence of an item says nothing of this one. */
+const DROP_STALE_STATE = 'DELETE FROM inbox_state WHERE kind = ? AND entity_id = ? AND occurrence <> ?';
+/** Sets what `set` names on an item's state row, made if it has none; `?4` is the time it sets, null to clear one. */
+const setState = (column: string, value: string, set: string): string => `INSERT INTO inbox_state (kind, entity_id, occurrence, ${column})
+  VALUES (?1, ?2, ?3, ${value}) ON CONFLICT (kind, entity_id) DO UPDATE SET ${set}`;
+/** An item is snoozed or done, never both; reading it again keeps when it was first read. */
+const INBOX_WRITES: Readonly<Record<InboxMark['op'] | 'markUnread', string>> = {
+  markRead: setState('read_at', '?4', 'read_at = coalesce(read_at, excluded.read_at)'),
+  markUnread: setState('read_at', '?4', 'read_at = NULL'),
+  snooze: setState('snoozed_until', '?4', 'snoozed_until = excluded.snoozed_until, archived_at = NULL'),
+  unsnooze: setState('snoozed_until', '?4', 'snoozed_until = NULL'),
+  archive: setState('archived_at', '?4', 'archived_at = excluded.archived_at, snoozed_until = NULL'),
+  unarchive: setState('archived_at', '?4', 'archived_at = NULL'),
+};
+/** The furthest ahead an item may be snoozed, a leap year, so a mistaken time cannot hide it for good. */
+const SNOOZE_MAX_MS = 366 * 24 * 60 * 60 * 1000;
+
+/** The time a snooze asked for at `now` ends; refuses one already past or too far ahead. */
+function snoozeEnd(until: number, now: number): number {
+  if (until <= now) throw new Error('Choose a time in the future to snooze until');
+  if (until > now + SNOOZE_MAX_MS) throw new Error('Choose a time within the next year to snooze until');
+  return until;
+}
 
 /**
  * What turn `?2` of Lead chat `?1` said, when it was asked (not a compaction) and answered: the open question it asks,
@@ -484,6 +510,23 @@ export class ChatWrites {
   /** Throws for an unknown chat: one whose update changed no row. */
   private known(sessionId: string, changes: number | bigint): void {
     if (Number(changes) === 0) throw new Error(`No chat ${sessionId}`);
+  }
+
+  /**
+   * Keeps what the owner did with one Inbox item, never touching the item itself: refused unless `occurrence` is the one
+   * it now stands at, checked in the same transaction as the write.
+   */
+  markInbox(input: InboxMark): void {
+    const { op, kind, entityId, occurrence } = input;
+    const write = op === 'markRead' && input.read === false ? 'markUnread' : op;
+    this.conn.transaction(() => {
+      const now = this.now();
+      const at = op === 'snooze' ? snoozeEnd(input.until, now) : write === 'markRead' || write === 'archive' ? now : null;
+      if (inboxOccurrence(this.conn, kind, entityId) !== occurrence) throw new Error('That item has changed since you saw it');
+      this.conn.prepare(DROP_STALE_STATE).run(kind, entityId, occurrence);
+      this.conn.prepare(INBOX_WRITES[write]).run(kind, entityId, occurrence, at);
+      this.conn.changed('inbox_state', `${kind}:${entityId}`);
+    });
   }
 
   /** Dismisses a need `chat.inbox` listed: settles all open cards as skipped so later turns do not re-open the need, and returns the chat to idle. */

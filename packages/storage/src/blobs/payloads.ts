@@ -4,10 +4,13 @@ import type { BlobStore } from './store';
 import { sweepOrphanBlobs } from './sweep';
 
 const INLINE_LIMIT = 'SELECT inline_payload_max_bytes AS limitBytes FROM project_settings WHERE id = 1';
-const SET_INLINE = 'UPDATE items SET payload_json = ?, updated_at = ? WHERE id = ? RETURNING id, session_id AS sessionId, kind, hidden';
+/** Every write of a card advances its revision, so two of its versions written in one millisecond are still told apart. */
+const SET_INLINE = `UPDATE items SET payload_json = ?, updated_at = ?, revision = revision + (kind = 'question') WHERE id = ?
+  RETURNING id, session_id AS sessionId, kind, hidden`;
 const DROP_REFERENCE = 'DELETE FROM item_blobs WHERE item_id = ?';
 const SET_REFERENCE = `INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)
   ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, size_bytes = excluded.size_bytes`;
+const DROP_CARD_STATE = "DELETE FROM inbox_state WHERE kind IN ('question', 'approval') AND entity_id = ?";
 const REFERENCED = 'SELECT hash FROM item_blobs WHERE item_id = ?';
 const SET_SUMMARY = 'UPDATE items SET payload_json = ? WHERE id = ?';
 const SUMMARIES_BACKFILLED = 'SELECT tool_call_summaries_backfilled AS done FROM project_settings WHERE id = 1';
@@ -74,8 +77,15 @@ export class ItemPayloads {
       if (summarise) this.conn.prepare(SET_SUMMARY).run(summarise(payloadJson), itemId);
     } else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
     if (indexSearch) upsertItemSearch(this.conn, item, payloadJson);
+    this.forgetCardState(itemId, item.kind);
     this.announce(itemId, item.kind);
     return before !== null && before !== blob?.hash ? before : null;
+  }
+
+  /** A card settled, reopened or otherwise rewritten is a new occurrence: what the owner snoozed or finished goes with the old one. */
+  private forgetCardState(itemId: number, kind: string): void {
+    if (kind !== 'question') return;
+    if (Number(this.conn.prepare(DROP_CARD_STATE).run(String(itemId)).changes) > 0) this.conn.changed('inbox_state', String(itemId));
   }
 
   private announce(itemId: number, kind: string): void {

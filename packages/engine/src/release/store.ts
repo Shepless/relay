@@ -48,17 +48,17 @@ export interface ReleasePatch {
   readonly commitId?: string | null;
 }
 
+const TARGET = '(SELECT target_branch FROM project_settings WHERE id = 1)';
+
 /**
  * A completed slice eligible to ride a train: no open/closed PR, and landed on the target branch, or with no branch
  * recorded (legacy). With no `target_branch` set the target is the repository's main branch, whose name lives only in
- * the engine's worktrees, so there a slice is ready unless it still sits on its own milestone's branch (by primary key).
+ * the engine's worktrees, so there a slice is ready unless it still sits on its own milestone's branch (`on_own_branch`).
  */
 export const readySlice = (alias = 'slices'): string => {
   const col = (name: string): string => `${alias}.${name}`;
-  const target = '(SELECT target_branch FROM project_settings WHERE id = 1)';
-  return `(${col('pr_state')} IS NULL OR ${col('pr_state')} = 'merged') AND (${col('landed_branch')} IS NULL OR CASE WHEN ${target} IS NULL
-    THEN NOT EXISTS (SELECT 1 FROM milestones AS b WHERE b.id = ${col('milestone_id')} AND b.branch_name = ${col('landed_branch')})
-    ELSE ${col('landed_branch')} = ${target} END)`;
+  return `(${col('pr_state')} IS NULL OR ${col('pr_state')} = 'merged') AND (${col('landed_branch')} IS NULL OR CASE WHEN ${TARGET} IS NULL
+    THEN ${col('on_own_branch')} = 0 ELSE ${col('landed_branch')} = ${TARGET} END)`;
 };
 
 /**
@@ -76,6 +76,21 @@ export const RELEASE_NOT_YET = `coalesce(CASE WHEN json_valid(data_json) THEN js
 
 /** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */
 const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
+
+/** The newest unpinned ready slice that `index` holds under `key`, an equality on its first column. */
+const newestReady = (index: string, key: string): string => `SELECT * FROM (SELECT s.id, s.completed_at AS at FROM slices AS s INDEXED BY ${index}
+    WHERE ${key} AND s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')} ORDER BY s.completed_at DESC, s.id DESC LIMIT 1)`;
+
+/**
+ * The id of the newest slice a train cut now would carry, null while a release is open. Each way `readySlice` can hold is
+ * one index key under which every slice is ready, so each is one seek whatever waits ahead of it. The conditions stand in
+ * the CASE and the last key, not beside the rows: there SQLite would test them again on every row.
+ */
+export const NEXT_TRAIN_HEAD = `CASE WHEN ${NO_OPEN_RELEASE} THEN (SELECT id FROM (
+    ${newestReady('slices_unpinned_landed', 's.landed_branch IS NULL')}
+    UNION ALL ${newestReady('slices_unpinned_landed', `s.landed_branch = ${TARGET}`)}
+    UNION ALL ${newestReady('slices_unpinned_apart', `s.on_own_branch = CASE WHEN ${TARGET} IS NULL THEN 0 END`)}
+  ) ORDER BY at DESC, id DESC LIMIT 1) END`;
 
 /**
  * Under `auto_on_milestone` only: the pending release of a just-completed slice's milestone, created when that slice

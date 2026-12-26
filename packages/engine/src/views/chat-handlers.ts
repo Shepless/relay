@@ -84,6 +84,11 @@ export function chatHandlers(
     'chat.sentHistory': (input) => Promise.resolve(reads.sent(input)),
     'chat.inbox': (input) => {
       if (input.op === 'dismiss') writes.dismiss(input.needId);
+      else if (input.op !== 'list') {
+        writes.markInbox(input);
+        // The `inbox` view shows the change: listing every waiting chat here would cost more with each and could fail a kept write.
+        return Promise.resolve({ needs: [] });
+      }
       return Promise.resolve(reads.needs());
     },
     'chat.open': (input) => {

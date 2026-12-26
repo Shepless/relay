@@ -1,7 +1,7 @@
 import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type Id, type MilestoneId, type RpcOutput, type SessionId, type SliceId, type StreamDelta } from '@relay-v3/contract';
 import { ItemPayloads, openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { CAPTURED, mockRunner } from '../acp/fixture';
 import { HandoverRunner } from '../acp/handover-runner';
 import { SessionRecords } from '../acp/records';
@@ -898,4 +898,91 @@ test('chat.update starts, cancels and snoozes a handover and guards draft saves,
   expect(successor).toMatchObject({ draftText: 'unsent', chat: { handover: { phase: 'idle', incoming: { from: lead, sourceMode: 'transcript' }, health: {} } } });
   await settle();
   expect(patches(sent, 'chats').at(-1)?.view).toMatchObject({ value: { chats: [{ sessionId: successorId, handover: { incoming: { from: lead } } }] } });
+});
+
+/** A Lead chat asking one question, its card the only thing in the Inbox, with the live `inbox` view subscribed. */
+async function inboxQuestion() {
+  const engine = testEngine();
+  made.push(engine);
+  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${LEAD_CHAT}', 'Lead', 'claude', 'Plan', 'needs_user', 1, 1);
+    INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES (1, '${LEAD_CHAT}', 'q1', 1, 'question', '{"title":"Ship it?","state":"open"}', 1, 10)`);
+  await engine.session.receive({ type: 'view.sub', subId: 'inbox', view: { name: 'inbox', projectId: 'p1' } });
+  /** What the live view last showed. */
+  const listed = async () => {
+    await settle();
+    const view = patches(engine.sent, 'inbox').at(-1)?.view;
+    return view?.name === 'inbox' ? view.value.items : [];
+  };
+  const stored = () => engine.conn.prepare('SELECT occurrence, read_at AS readAt, snoozed_until AS until, archived_at AS done FROM inbox_state').all();
+  const card = { kind: 'question', entityId: '1' };
+  const act = (op: 'markRead' | 'unsnooze' | 'archive' | 'unarchive', occurrence = '10:1') => rpc(engine, 'chat.inbox', { op, ...card, occurrence });
+  const unread = (occurrence = '10:1') => rpc(engine, 'chat.inbox', { op: 'markRead', ...card, occurrence, read: false });
+  const snooze = (until: number, occurrence = '10:1') => rpc(engine, 'chat.inbox', { op: 'snooze', ...card, occurrence, until });
+  return { engine, listed, stored, act, unread, snooze };
+}
+
+test('an Inbox item is marked read, snoozed, done and each taken back, live, without answering its card', async () => {
+  const { engine, listed, stored, act, unread, snooze } = await inboxQuestion();
+  await act('markRead');
+  expect(await listed()).toMatchObject([{ readAt: 42 }]);
+  await snooze(1000);
+  expect([await listed(), stored()]).toEqual([[], [{ occurrence: '10:1', readAt: 42, until: 1000, done: null }]]);
+  await act('unsnooze');
+  expect(await listed()).toMatchObject([{ readAt: 42 }]);
+  await act('archive');
+  expect([await listed(), stored()]).toEqual([[], [{ occurrence: '10:1', readAt: 42, until: null, done: 42 }]]);
+  await unread(); // clears the read mark alone: it stays done
+  expect(stored()).toEqual([{ occurrence: '10:1', readAt: null, until: null, done: 42 }]);
+  await act('unarchive');
+  expect(await listed()).toMatchObject([{ readAt: null }]);
+  await act('markRead');
+  expect(await listed()).toMatchObject([{ readAt: 42 }]);
+  await unread();
+  expect([await listed(), stored()]).toMatchObject([[{ readAt: null }], [{ readAt: null }]]);
+  expect(engine.conn.prepare('SELECT payload_json AS payload, updated_at AS at FROM items').get()).toEqual({ payload: '{"title":"Ship it?","state":"open"}', at: 10 });
+});
+
+test('marking an Inbox item never reads the waiting chats, so an unreadable card elsewhere cannot fail it', async () => {
+  const { engine, stored, act, snooze } = await inboxQuestion();
+  engine.conn.db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, created_at, updated_at) VALUES (2, '${LEAD_CHAT}', 'q2', 2, 'question', 1, 5);
+    INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (2, '${'a'.repeat(64)}', 9000)`);
+  await expect(rpc(engine, 'chat.inbox', { op: 'list' })).rejects.toThrow();
+  const blobReads = vi.spyOn(engine.blobs, 'read');
+  const prepare = vi.spyOn(engine.conn, 'prepare');
+  expect([await act('markRead'), await snooze(1000), await act('unsnooze'), await act('archive'), await act('unarchive')]).toEqual(Array(5).fill({ needs: [] }));
+  expect(stored()).toHaveLength(1);
+  expect(blobReads).not.toHaveBeenCalled();
+  expect(prepare.mock.calls.filter(([sql]) => sql.includes("'chat:' || sessions.id"))).toEqual([]);
+});
+
+test('an outdated occurrence or an unbounded snooze is refused, and a settled or reopened card forgets its snooze and Done', async () => {
+  const { engine, listed, stored, act, unread, snooze } = await inboxQuestion();
+  await expect(act('archive', '9:1')).rejects.toThrow('has changed');
+  await expect(unread('9:1')).rejects.toThrow('has changed');
+  await expect(snooze(42)).rejects.toThrow('in the future');
+  const furthest = 42 + 366 * 24 * 60 * 60 * 1000;
+  for (const until of [furthest + 1, 1e18]) await expect(snooze(until)).rejects.toThrow('within the next year');
+  expect(stored()).toEqual([]);
+  await snooze(furthest);
+  expect(stored()).toMatchObject([{ until: furthest }]);
+
+  const payloads = new ItemPayloads(engine.conn, engine.blobs, () => 20);
+  await act('archive');
+  payloads.write(1, '{"title":"Ship it?","state":"answered"}');
+  expect(stored()).toEqual([]);
+  await expect(act('unarchive')).rejects.toThrow('has changed');
+
+  // Reopened at the very time it was first asked: still another occurrence, so an action on the first cannot reach it.
+  engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at) VALUES ('question', '1', '10:1', 5)");
+  new ItemPayloads(engine.conn, engine.blobs, () => 10).write(1, '{"title":"Ship it?","state":"open"}');
+  expect([stored(), await listed()]).toMatchObject([[], [{ occurrence: '10:3' }]]);
+  await expect(act('archive')).rejects.toThrow('has changed');
+  await expect(snooze(1000)).rejects.toThrow('has changed');
+  expect(stored()).toEqual([]);
+
+  // State left by an earlier occurrence is reset whole by the next write, never carried into it.
+  engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, read_at, archived_at) VALUES ('question', '1', '9:1', 1, 2)");
+  await snooze(1000, '10:3');
+  expect(stored()).toEqual([{ occurrence: '10:3', readAt: null, until: 1000, done: null }]);
 });

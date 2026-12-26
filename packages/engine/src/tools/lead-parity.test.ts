@@ -72,6 +72,11 @@ const ACCESS_TOKEN_OWNER_ONLY = 'The raw access token is owner-only, so it never
 const CLI_INSTALL_OWNER_ONLY = 'Installing AI CLIs runs npm on the host, so it is the owner\'s alone in the browser; the host refuses it from an engine too.';
 const MCP_CREDENTIAL_OWNER_ONLY = 'Raw credentials are owner-only: a header value, a client secret, an OAuth sign-in or a draft test of unsaved values never enters Lead\'s transcript (the host refuses them from an engine too).';
 
+/** Why the owner alone reads, snoozes and finishes Inbox items. */
+const INBOX_OWNER_ONLY = 'The owner\'s own Inbox triage, like their read mark: Lead reading, snoozing or finishing an item would hide it from them.';
+const inboxTriage = Object.fromEntries(Object.entries({ markRead: ['.read'], snooze: ['.until'], unsnooze: [], archive: [], unarchive: [] }).flatMap(([op, own]) =>
+  ['', '.kind', '.entityId', '.occurrence', ...own].map((field) => [`chat.inbox#op=${op}${field}`, INBOX_OWNER_ONLY])));
+
 /**
  * Branches and fields of RPCs Lead's tools reach (`rpc#op=branch.field`, as `surface` names them) that no Lead call
  * sends, each with why: what only the owner's window can do, what a Lead tool does another way, and what the plan
@@ -154,6 +159,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'chat.update#set=read': 'The owner\'s own read mark, which drives their unread dots.',
   'chat.update#set=read.sessionId': 'The owner\'s read mark, above.',
   'chat.update#set=read.upToOrdinal': 'The owner\'s read mark, above.',
+  ...inboxTriage,
 };
 
 /** Branches and fields the owner's window sends and no Lead tool can yet: real field-level parity gaps, each to be closed and removed. */
