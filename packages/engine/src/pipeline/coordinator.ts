@@ -10,7 +10,7 @@ import { preflight } from '../routing/router';
 import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { approves } from './dual-review';
-import { commitMoves, writeMove, type Outcome, type Report, type UnifiedHold } from './fsm';
+import { commitMoves, writeMove, type Report, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
 import { laneOf, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
@@ -510,7 +510,7 @@ export class PipelineCoordinator {
 
   private unqueue(sliceId: string): void {
     const at = this.now();
-    const to = this.conn.transaction(() => mailIfBatchEnds(this.conn, sliceId, at, this.options.blobs,
+    const to = this.conn.transaction(() => mailIfBatchEnds(this.conn, sliceId, 'put back', at, this.options.blobs,
       () => writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at })));
     if (to !== null) this.options.onMail?.(to);
   }
@@ -519,16 +519,22 @@ export class PipelineCoordinator {
   private async stop(sliceId: string, actor: StopActor = 'owner'): Promise<void> {
     this.building(sliceId);
     const reason = STOP_REASON[actor];
-    // Lead is not told of its own stop.
-    const heard: readonly Outcome[] = actor === 'lead' ? [] : ['held'];
-    await this.halt(sliceId, () => commitMoves(this.conn, this.report, heard, (write) => {
+    // Lead is not told of its own stop, only of the batch it ends.
+    const byLead = actor === 'lead';
+    const to = await this.halt(sliceId, () => commitMoves(this.conn, this.report, byLead ? [] : ['held'], (write) => {
       const rt = this.building(sliceId);
       const at = this.now();
-      // Its merge place goes too, so the slices behind it in the merge queue land.
-      this.runtime.saveCounters(sliceId, { ...rt, nextRetryAt: null, mergeQueueSeq: null }, at);
-      if (Number(this.conn.prepare(STOP_RUN).run(at, rt.runId).changes) > 0) this.conn.changed('runs', rt.runId);
-      write({ sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason } });
+      const settle = (): void => {
+        // Its merge place goes too, so the slices behind it in the merge queue land.
+        this.runtime.saveCounters(sliceId, { ...rt, nextRetryAt: null, mergeQueueSeq: null }, at);
+        if (Number(this.conn.prepare(STOP_RUN).run(at, rt.runId).changes) > 0) this.conn.changed('runs', rt.runId);
+        write({ sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason } });
+      };
+      if (byLead) return mailIfBatchEnds(this.conn, sliceId, 'stopped', at, this.options.blobs, settle);
+      settle();
+      return null;
     }), reason);
+    if (to !== null) this.options.onMail?.(to);
     this.options.mergeQueue.resume();
     this.pump();
   }
@@ -538,7 +544,7 @@ export class PipelineCoordinator {
     const { runId, to } = await this.halt(sliceId, () => this.conn.transaction(() => {
       const at = this.now();
       const run = this.runtime.load(sliceId)?.runId ?? null;
-      const mailed = mailIfBatchEnds(this.conn, sliceId, at, this.options.blobs, () => {
+      const mailed = mailIfBatchEnds(this.conn, sliceId, 'put back', at, this.options.blobs, () => {
         writeMove(this.conn, { sliceId, event: 'put_back', to: 'planned', step: null, hold: null, runId: run, at, data: { reason } });
         if (run === null) return;
         this.conn.prepare(STOP_RUN).run(at, run);

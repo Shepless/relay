@@ -1277,19 +1277,47 @@ describe('Lead hears of holds and finished milestones or batches, not of each su
     expect(e.notified.map(({ event }) => event)).toEqual(['sliceCompleted']);
   });
 
-  test('a standalone task is silent', async () => {
-    const { e, mail, build, finished } = await leadEngine({ s1: 'docs' });
+  test('a standalone task is silent, unless it is what ends a batch', async () => {
+    const { e, mail, build, finished } = await leadEngine(ALL, {}, [['s3', 's2']]);
     // Standalone tasks have no milestone, which this schema still requires: lift that for this database only.
     e.conn.db.exec(`PRAGMA writable_schema = ON;
       UPDATE sqlite_schema SET sql = replace(sql, 'milestone_id TEXT NOT NULL', 'milestone_id TEXT') WHERE type = 'table' AND name = 'slices';
       PRAGMA writable_schema = RESET;`);
-    e.conn.prepare('UPDATE slices SET milestone_id = NULL').run();
+    e.conn.prepare('UPDATE slices SET milestone_id = NULL WHERE id IN (?, ?)').run(ids.s1, ids.s3);
     await e.connect();
     await build(['s1']);
     await finished('s1');
 
     expect(mail()).toEqual([]);
     expect(e.notified.map(({ event }) => event)).toEqual(['sliceCompleted']);
+
+    // s2 leaves its milestone with nothing to do, which is news of its own; the batch then ends on the task.
+    await build(['s2', 's3']);
+    await finished('s2', 's3');
+    expect(mail()).toEqual([
+      expect.stringMatching(/^Slice "Slice s2" completed in .*\nMilestone "Engine" is complete: 1 slice\(s\) done\.$/) as string,
+      'Your queued batch has finished: 2 done, 0 held, 0 put back.',
+    ]);
+  });
+
+  test.each([
+    ['merged', "pr_state = 'merged', landed_branch = 'main'", ', merged into the target branch'],
+    ['landed directly', "landed_branch = 'main'", ', merged into the target branch'],
+    ['in open pull requests', "pr_state = 'open'", ', with 2 pull request(s) still open'],
+    ['in closed pull requests', "pr_state = 'closed'", ', with 2 pull request(s) closed without merging'],
+    ['on the milestone branch', "landed_branch = 'milestone/m1'", ', with work on the milestone branch milestone/m1, not yet on the target branch'],
+  ])('the note of a finished milestone says its work is %s', async (_case, delivery, wording) => {
+    const { e, mail, build, finished } = await leadEngine();
+    e.conn.prepare("UPDATE milestones SET branch_name = 'milestone/m1'").run();
+    // Its delivery is what the merge records before the slice completes; the scripted merge records none.
+    e.conn.prepare(`UPDATE slices SET ${delivery} WHERE id IN (?, ?)`).run(ids.s1, ids.s2);
+    e.conn.prepare("UPDATE slices SET state = 'completed' WHERE id IN (?, ?)").run(ids.s1, ids.s2);
+    await build(['s3']);
+    await e.connect();
+    await finished('s3');
+
+    expect(mail()).toEqual([expect.stringMatching(/^Slice "Slice s3" completed in /) as string]);
+    expect(mail()[0]!.split('\n')[1]).toBe(`Milestone "Engine" is complete: 3 slice(s) done${wording}.`);
   });
 
   test.each([
@@ -1350,6 +1378,46 @@ describe('Lead hears of holds and finished milestones or batches, not of each su
       expect(mail()).toEqual(notes ? [expect.stringMatching(/was put back\.\nYour queued batch has finished: 2 done, 0 held, 1 put back\.$/) as string] : []);
       expect(e.mailed).toHaveLength(notes);
     }
+  });
+
+  /** Never connected, so nothing starts: a slice's progress is written as the engine would have left it. */
+  const set = (e: Engine, name: Name, to: string): void => void e.conn.prepare(`UPDATE slices SET ${to} WHERE id = ?`).run(ids[name]);
+  const putBack = (e: Engine, name: Name) => e.pipeline.handlers['pipeline.putBack']({ sliceId: ids[name] as never, reason: 'Not now' });
+
+  test('a held slice retried beside a newer batch closes both when it ends last', async () => {
+    const { e, mail, build } = await leadEngine();
+    await build(['s1']);
+    set(e, 's1', "hold_code = 'needs_decision', hold_message = 'Which way?', hold_since = 1");
+    await build(['s2', 's3']);
+    await e.pipeline.handlers['pipeline.retry']({ target: 'slice', sliceId: ids.s1 as never });
+    await putBack(e, 's2');
+    await putBack(e, 's3');
+    expect(mail()).toEqual([]);
+    await putBack(e, 's1');
+
+    expect(mail()).toEqual([expect.stringMatching(/finished: 0 done, 0 held, 3 put back\.$/) as string]);
+  });
+
+  test('a slice queued behind one queued later is closed with it', async () => {
+    const { e, mail, build, finished } = await leadEngine(ALL, {}, [['s2', 's1']]);
+    await build(['s2', 's1']);
+    await e.connect();
+    await finished('s1', 's2');
+
+    expect(mail()).toEqual([expect.stringMatching(/^Slice "Slice s2" completed in \w+\.\nYour queued batch has finished: 2 done, 0 held, 0 put back\.$/) as string]);
+  });
+
+  test("Lead's own stop of the last moving slice closes the batch, with no hold note", async () => {
+    const { e, mail, build, finished } = await leadEngine(ALL, { build: ['ok', 'ok', 'hang'] }, [['s3', 's1'], ['s3', 's2']]);
+    await build(['s1', 's2', 's3']);
+    await e.connect();
+    await finished('s1', 's2');
+    await until(() => running(e, 'build'));
+    expect(mail()).toEqual([]);
+    await e.pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: ids.s3 as never, actor: 'lead' });
+
+    expect(mail()).toEqual(['Slice "Slice s3" was stopped.\nYour queued batch has finished: 2 done, 1 held, 0 put back.']);
+    expect(e.mailed).toEqual(['lead']);
   });
 });
 

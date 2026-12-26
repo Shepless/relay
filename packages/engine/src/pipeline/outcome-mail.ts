@@ -18,20 +18,28 @@ export interface OutcomeRow extends Omit<SliceOutcome, 'sliceId'> {
 
 type Blobs = Pick<BlobStore, 'put'> | undefined;
 
+/** The batch slice `s` was last queued in. */
+const BATCH = "(SELECT e.data_json ->> '$.batch' FROM pipeline_events AS e WHERE e.slice_id = s.id AND e.kind = 'queued' ORDER BY e.id DESC LIMIT 1)";
 /**
- * A chat's slices (`slices_queued_by`): the batch each was last queued in, and whether it is still moving: building, or
- * queued with nothing it waits on (however indirectly) held or put back. A quota hold lifts by itself, so it stops nothing.
+ * A chat's slices still moving: building, or queued with nothing they wait on (however indirectly) held or put back. A
+ * quota hold lifts by itself, so it stops nothing. Seeks live slices only, so it costs the same however long the chat is.
  */
-const MEMBERS = `SELECT s.id, s.milestone_id AS milestoneId, s.state, s.hold_code AS hold,
-    (SELECT e.data_json ->> '$.batch' FROM pipeline_events AS e WHERE e.slice_id = s.id AND e.kind = 'queued' ORDER BY e.id DESC LIMIT 1) AS batch,
-    s.state IN ('queued', 'active') AND coalesce(s.hold_code, 'quota') = 'quota' AND (s.state = 'active' OR NOT EXISTS (
+const MOVING = `SELECT s.id, ${BATCH} AS batch FROM slices AS s INDEXED BY slices_active
+  WHERE s.state IN ('queued', 'active') AND s.queued_by_session_id = ? AND coalesce(s.hold_code, 'quota') = 'quota'
+    AND (s.state = 'active' OR NOT EXISTS (
       WITH RECURSIVE waits (id) AS (
         SELECT depends_on_id FROM slice_dependencies WHERE slice_id = s.id
         UNION SELECT d.depends_on_id FROM waits AS w JOIN slices AS o ON o.id = w.id JOIN slice_dependencies AS d ON d.slice_id = o.id
           WHERE o.state NOT IN ('completed', 'released'))
       SELECT 1 FROM waits AS w JOIN slices AS o ON o.id = w.id
-        WHERE o.state = 'planned' OR (o.state NOT IN ('completed', 'released') AND coalesce(o.hold_code, 'quota') <> 'quota'))) AS moving
-  FROM slices AS s WHERE s.queued_by_session_id = ?`;
+        WHERE o.state = 'planned' OR (o.state NOT IN ('completed', 'released') AND coalesce(o.hold_code, 'quota') <> 'quota')))`;
+/** The batch of slice `?1`, when chat `?2` queued it. */
+const BATCH_OF = `SELECT ${BATCH} AS batch FROM slices AS s WHERE s.id = ?1 AND s.queued_by_session_id = ?2`;
+const MEMBERS = `SELECT s.milestone_id AS milestoneId, s.state, s.hold_code AS hold FROM slices AS s WHERE s.queued_by_session_id = ? AND ${BATCH} = ?`;
+/** Moves chat `?2`'s slices of the batches `?3` (a JSON array) into batch `?1`. */
+const JOIN_BATCHES = `UPDATE pipeline_events SET data_json = json_set(data_json, '$.batch', ?1)
+  WHERE id IN (SELECT (SELECT max(e.id) FROM pipeline_events AS e WHERE e.slice_id = s.id AND e.kind = 'queued') FROM slices AS s WHERE s.queued_by_session_id = ?2)
+    AND data_json ->> '$.batch' IN (SELECT value FROM json_each(?3))`;
 const NEXT_BATCH = 'SELECT coalesce(max(id), 0) + 1 AS n FROM pipeline_events';
 const UNFINISHED_SIBLING = "SELECT 1 FROM slices WHERE milestone_id = ? AND state IN ('planned', 'queued', 'active') LIMIT 1";
 const DELIVERY = `SELECT m.title, m.branch_name AS branch, count(*) AS done,
@@ -43,32 +51,42 @@ const DELIVERY = `SELECT m.title, m.branch_name AS branch, count(*) AS done,
   WHERE m.id = ? AND s.state IN ('completed', 'released')`;
 const PUT_ASIDE = 'SELECT title, queued_by_session_id AS queuedBy FROM slices WHERE id = ?';
 
-interface Member {
+interface Moving {
   readonly id: string;
+  readonly batch: number | null;
+}
+
+interface Member {
   readonly milestoneId: string | null;
   readonly state: string;
   readonly hold: string | null;
-  readonly batch: number | null;
-  readonly moving: number;
 }
 
-const membersOf = (conn: SqlConnection, sessionId: string): Member[] => conn.prepare(MEMBERS).all(sessionId) as unknown as Member[];
+const movingOf = (conn: SqlConnection, sessionId: string): Moving[] => conn.prepare(MOVING).all(sessionId) as unknown as Moving[];
+const batchesOf = (slices: readonly Moving[]): number[] => [...new Set(slices.flatMap(({ batch }) => (batch === null ? [] : [batch])))];
 
 /** The batch a slice queued by `sessionId` now joins: the one still moving, else a new one. Read before the slice is queued. */
 export function batchFor(conn: SqlConnection, sessionId: string): number {
-  const moving = membersOf(conn, sessionId).flatMap((each) => (each.moving && each.batch !== null ? [each.batch] : []));
+  const moving = batchesOf(movingOf(conn, sessionId));
   return moving.length > 0 ? Math.max(...moving) : (conn.prepare(NEXT_BATCH).get() as { n: number }).n;
 }
 
 /**
- * The closing summary of `sliceId`'s batch once nothing of the chat's is moving; null before then, and for a batch of one
- * slice or of standalone tasks only, which have no news beyond their own.
+ * Settles `sliceId` in its batch: the batch's closing summary once nothing of the chat's is moving; null before then, and
+ * for a batch of one slice or of standalone tasks only, which have no news beyond their own.
+ * A retried or unblocked slice can move beside a newer batch. Batches found moving together become one, so whichever
+ * slice ends last closes them all.
  */
 function batchSummary(conn: SqlConnection, sessionId: string, sliceId: string): string | null {
-  const members = membersOf(conn, sessionId);
-  if (members.some((each) => each.moving)) return null;
-  const batch = members.find((each) => each.id === sliceId)?.batch ?? null;
-  const mine = batch === null ? [] : members.filter((each) => each.batch === batch);
+  const batch = (conn.prepare(BATCH_OF).get(sliceId, sessionId) as { batch: number | null } | undefined)?.batch ?? null;
+  if (batch === null) return null;
+  const moving = movingOf(conn, sessionId);
+  if (moving.length > 0) {
+    const together = batchesOf([{ id: sliceId, batch }, ...moving]);
+    if (together.length > 1) conn.prepare(JOIN_BATCHES).run(Math.max(...together), sessionId, JSON.stringify(together));
+    return null;
+  }
+  const mine = conn.prepare(MEMBERS).all(sessionId, batch) as unknown as Member[];
   if (mine.length < 2 || mine.every((each) => each.milestoneId === null)) return null;
   const done = mine.filter((each) => each.state === 'completed' || each.state === 'released').length;
   const putBack = mine.filter((each) => each.state === 'planned' && each.hold === null).length;
@@ -122,10 +140,11 @@ function outcomeNote(row: OutcomeRow, outcome: Outcome, at: number): string {
 /** The note `outcome` sends and to whom; null when it is routine, or no Lead is to hear of it. */
 function noteOf(conn: SqlConnection, sliceId: string, row: OutcomeRow, outcome: Outcome, at: number): { to: string; body: string } | null {
   const to = outcome === 'held' ? row.leadSessionId : row.queuedBy;
-  // A standalone task's success is never news to Lead by itself.
-  if (to === null || (outcome === 'completed' && row.milestoneId === null)) return null;
-  const milestone = outcome === 'completed' && row.milestoneId !== null ? milestoneNote(conn, row.milestoneId) : null;
+  if (to === null) return null;
   const summary = batchSummary(conn, to, sliceId);
+  // A standalone task's success is never news by itself, though it can be what ends a batch.
+  if (outcome === 'completed' && row.milestoneId === null) return summary === null ? null : { to, body: summary };
+  const milestone = outcome === 'completed' && row.milestoneId !== null ? milestoneNote(conn, row.milestoneId) : null;
   if (outcome === 'completed' && milestone === null && summary === null) return null;
   return { to, body: [outcomeNote(row, outcome, at), milestone, summary].filter((part) => part !== null).join('\n') };
 }
@@ -141,15 +160,17 @@ export function mailOutcome(conn: SqlConnection, sliceId: string, row: OutcomeRo
 }
 
 /**
- * Runs `move`, which puts `sliceId` back or unqueues it. When that took the last moving slice of a Lead's batch, keeps
- * the batch's closing summary and answers the chat to wake once that committed.
+ * Runs `move`, which takes `sliceId` off the work under way as `how` says, with no outcome note of its own. When that was
+ * the last moving slice of a Lead's batch, keeps the batch's closing summary and answers the chat to wake once that committed.
  */
-export function mailIfBatchEnds(conn: SqlConnection, sliceId: string, at: number, blobs: Blobs, move: () => void): string | null {
+export function mailIfBatchEnds(
+  conn: SqlConnection, sliceId: string, how: 'put back' | 'stopped', at: number, blobs: Blobs, move: () => void,
+): string | null {
   const { title, queuedBy } = (conn.prepare(PUT_ASIDE).get(sliceId) ?? { title: '', queuedBy: null }) as { title: string; queuedBy: string | null };
-  const wasMoving = queuedBy !== null && membersOf(conn, queuedBy).some((each) => each.id === sliceId && each.moving);
+  const wasMoving = queuedBy !== null && movingOf(conn, queuedBy).some(({ id }) => id === sliceId);
   move();
   const summary = wasMoving ? batchSummary(conn, queuedBy, sliceId) : null;
   if (queuedBy === null || summary === null) return null;
-  keepMail(conn, { runId: null, from: null, to: queuedBy, kind: 'report', body: `Slice "${title}" was put back.\n${summary}`, at }, blobs);
+  keepMail(conn, { runId: null, from: null, to: queuedBy, kind: 'report', body: `Slice "${title}" was ${how}.\n${summary}`, at }, blobs);
   return queuedBy;
 }
