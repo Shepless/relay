@@ -1786,6 +1786,7 @@ test("back from an archived chat the box holds the current chat's saved draft: t
   expect(screen.box()?.value).toBe('Used');
   type('');
   screen.openArchived();
+  await screen.answer('chat.update', { ok: true }); // the emptied box, saved as its chat was left: the next save waits its turn behind it
   const before = screen.drafts().length;
   act(() => setPendingLeadDraft('p-a', 'Brief'));
   await screen.readArchived();
