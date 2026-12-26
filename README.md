@@ -1,162 +1,195 @@
-<p align="center"><img src="packages/web/public/favicon.svg" width="96" alt="Relay logo"></p>
+<h1 align="center">Relay</h1>
 
-# Relay
+<p align="center"><b>Your own AI engineering team, on the subscriptions you already pay for.</b></p>
 
-Relay is a team of AI agents that you host yourself, on the AI subscriptions you already have: Claude Code, Codex,
-Antigravity, or any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/) (ACP). You talk
-to one agent, it hands work to others, and you can see who is doing what, why, and how it went. It is self-hosted AI
-engineering with no API keys, no cloud lock-in, and no telemetry.
+<p align="center">Relay plans, builds, tests, reviews and ships your code using Claude Code, Codex, Antigravity or any <a href="https://agentclientprotocol.com/">ACP</a> agent.<br>You host it. You decide which model does what.</p>
 
-```
-You ──► Lead               plans the work and decides who does what
-          ├─► Coder        builds it, in its own git worktree of your project
-          ├─► Tests        Relay runs your project's tests itself
-          └─► Reviewer     a second model tries to find what is wrong with it
-```
+<p align="center">
+  <a href="https://github.com/Shepless/relay/releases"><img src="https://img.shields.io/github/v/release/Shepless/relay?label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/node-22.20%2B-brightgreen" alt="Node 22.20 or newer">
+  <img src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Linux%20%C2%B7%20Docker-lightgrey" alt="Runs on macOS, Linux and Docker">
+</p>
 
-Relay is a self-hosted Node 22 server with a React PWA. Open it in any browser, on your desktop or phone, and
-install it as an app.
-
-## Quick Start
-
-On macOS or Linux, with [Node.js](https://nodejs.org) 22.20 or newer and git:
+<p align="center"><a href="#install">Install</a> · <a href="#why-relay">Why Relay</a> · <a href="#features">Features</a> · <a href="#whats-next">What’s next</a></p>
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Shepless/relay/main/install.sh | sh
 ```
 
-The installer also needs `curl`, `tar`, and `sha256sum` or `shasum`. It downloads the latest release into `~/.relay`,
-checks its SHA-256, and installs Relay as a background service (`systemd --user` on Linux, `launchd` on macOS). Add
-`~/.relay/bin` to your `PATH` to use the `relay` command. To skip the service or the browser, pass flags through
-`sh -s --`, for example `... | sh -s -- --no-service`; the other flag is `--no-open`.
+<p align="center">No API keys. No cloud lock-in. No telemetry. Projects you aren’t using take 0 MB of memory.</p>
+
+<p align="center"><img src="docs/screenshots/workflow-builder.png" width="100%" alt="Relay’s workflow builder with the Architecture workflow open: a design step and a red team step, each with its own list of models."></p>
+
+## Why Relay
+
+A single coding agent plans the work, writes it, then tells you it looks good. Relay gives those jobs to different models, and runs your tests itself.
+
+1. **Lead** talks it through with you, then splits it into small pieces.
+2. **A builder** writes each piece in its own git worktree, away from your files.
+3. **Relay** runs your real test suite. No model gets to say the tests passed.
+4. **Two reviewers** on other models try to find what’s wrong, at the same time.
+5. **You** approve wherever you’ve asked to, and it merges.
+
+Leave it running and check in from your phone.
+
+## Features
+
+### Build your own pipeline, with a different model at every step
+
+Drag steps onto a canvas and choose who does each one. Mix providers however you like, so **no model grades its own homework**.
+
+| Step | For example |
+| --- | --- |
+| Build | Claude Sonnet |
+| Test | Your own test command, no AI involved |
+| Review | Codex and Claude Opus, separately and at the same time |
+| Repair | Claude Sonnet fixes what they found, then it’s tested again |
+| Approve | You, only where you want a say |
+| Merge | Relay’s merge queue |
+
+There are playbooks for thinking work too: Research, Architecture and UI Design. Set a pipeline once for every project, or change it for just one.
+
+### Every project on one screen
+
+Questions, approvals, stuck work and releases from all your repos land in one Inbox. Answer there, or snooze it with one tap. There’s an Undo.
+
+<p align="center"><img src="docs/screenshots/home-inbox.png" width="100%" alt="Relay’s Home screen: one Inbox for every project, with project cards, subscription meters and usage below."></p>
+
+**Small job? Type one line.** A quick task goes straight to build, test and merge:
+
+```text
+Fix the blurry photo on the welcome page
+```
+
+If it turns out to be bigger than that, promote it to a full milestone, even halfway through the build.
+
+### Lots of work at once, none of it in your way
+
+- **Your checkout stays clean.** Every piece of work gets its own git worktree.
+- **Parallel where it’s safe.** Relay settles the shared contract first, builds the independent parts side by side, then joins them up.
+- **Tests that don’t freeze your machine.** Your real suite runs with CPU limits.
+- **Merge your way.** Straight to your branch, onto a milestone branch, or as a pull request.
+- **Release when you’re ready.** Finished work waits until you choose to ship it.
+
+### See how your code really fits together
+
+Browse source and diffs without leaving Relay. Turn on the System Map to get a clickable picture of your codebase: what each part owns, what it talks to and what’s worth fixing.
+
+<p align="center"><img src="docs/screenshots/code-system-map.png" width="100%" alt="An interactive map of Relay’s own codebase, showing each part, how the parts connect and how many issues each has."></p>
+
+Run a **Fast** check on what changed, or a **Deep** audit of the whole codebase. Every AI finding has to quote your code, and Relay checks the quote is really there before showing it to you.
+
+### Test a new model on work you’ve already done
+
+New model out? Replay finished jobs from your own project on it and compare pass rate, speed and cost with what you use now. Switch one project or all of them, once you’ve seen the numbers.
+
+<p align="center"><img src="docs/screenshots/efficiency-models.png" width="100%" alt="The Efficiency screen comparing models on cost per job and pass rate, before and after repairs."></p>
+
+Every job also has a step-by-step timeline, and live meters show how much of each subscription is left.
+
+### Point at the page and say what to change
+
+Run your app inside Relay, from a dev server or Docker Compose. Click anything on the page, leave a comment, and Lead gets it with the context. Console and network logs are right there.
+
+<p align="center">
+  <img src="docs/screenshots/live-preview.png" width="78%" alt="An app running inside Relay, with numbered comments pinned to the page and a button to send them to Lead.">
+  <img src="docs/screenshots/mobile-activity.png" width="19%" alt="Relay on a phone, showing what each agent is working on.">
+</p>
+
+### Also in the box
+
+| | |
+| --- | --- |
+| Phone app | Install Relay from your browser. Approve work and start tasks from anywhere you can reach it. |
+| Living Docs | Plain Markdown notes about your project that every agent can read. |
+| MCP connections | Connect MCP servers to give agents more tools, project by project. |
+| Access control | This computer only by default. Open it up with an access token or Cloudflare Zero Trust. |
+| Just ask Lead | Anything you can do in the app, you can ask Lead to do in chat. |
+
+## Install
+
+You need macOS or Linux, git and [Node.js](https://nodejs.org) 22.20 or newer.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Shepless/relay/main/install.sh | sh
+```
+
+This checks the download, installs Relay as a background service and opens `http://localhost:8080`. Then:
+
+1. Check your AI tools are signed in under **Subscriptions**.
+2. Add a project.
+3. Tell **Lead** what you want.
 
 | Command | What it does |
 | --- | --- |
-| `relay` | Makes sure Relay is running and opens it. |
-| `relay service install\|status\|uninstall` | Manages the background service. |
-| `relay update` | Updates, backing up first and rolling back if the new version is unhealthy. `--check` only looks. |
-| `relay auth token\|reset` | Shows the access token, or resets sign-in to local only if you are locked out. |
-| `relay uninstall` | Removes Relay. Add `--purge` to delete its data too. |
+| `relay` | Starts Relay if needed and opens it |
+| `relay service status` | Shows whether it’s running |
+| `relay update` | Backs up, updates, and rolls back if the new version isn’t healthy |
+| `relay uninstall` | Removes Relay. Your data stays unless you add `--purge` |
 
-Open <http://localhost:8080>, then:
+<details>
+<summary>Run it with Docker Compose instead</summary>
 
-1. Open **Subscriptions** and check your AI tools are connected and signed in.
-2. Add your project. The wizard reviews its setup, and Lead offers a first look around the code.
-3. Tell **Lead** what you need.
+Clone the repo, copy [`.env.example`](.env.example) to `.env`, fill in your paths and token, then:
 
-Relay keeps its data in `~/.relay-v3` and works on your projects in git worktrees, so your checkout stays yours.
-Anything that really needs you is under **Needs you**. To run Relay in containers instead, see
-[Docker Compose deployment](#docker-compose-deployment-optional).
+```bash
+docker compose up -d
+```
 
-## What you can do
+</details>
 
-- **Lead Chat.** Plan and steer work by talking to one agent. When a chat gets long, **Start fresh with handover**
-  archives it and opens a new one that carries over your decisions and active work.
-- **Quick tasks and milestones.** Send one small change straight to building, or have Lead plan larger work as
-  milestones made of small slices.
-- **Checked work.** Each slice is built in its own git worktree, tested by Relay itself, and reviewed adversarially,
-  with your choice of models, so one model can check another's work.
-- **Code.** Browse your source. Turn on **Architecture** per project for a map of the codebase and a quality audit.
-- **Live Previews.** Run your app, including Docker Compose projects, and point at what you want changed.
-- **Living Docs.** Plain Markdown notes about your project that agents read, stored with Relay's records.
-- **Efficiency and A/B tests.** See where time and tokens go, and replay finished work on another model to compare.
-- **External MCP Connections.** Give agents extra tools from MCP servers, chosen per project.
-- **Access Control.** Choose in the app whether Relay is local only (the default) or open to your network, protected
-  by an access token or Cloudflare Access.
+<details>
+<summary>Installer options and where your data lives</summary>
 
-Anything you can do in the UI, Lead Chat can do through the Relay tools.
+Skip the background service with `--no-service`, or the browser with `--no-open`:
 
-## What's coming next
+```bash
+curl -fsSL https://raw.githubusercontent.com/Shepless/relay/main/install.sh | sh -s -- --no-service
+```
 
-These are plans, so details may change.
+Your data is in `~/.relay-v3`.
 
-- **One command center and inbox.** See what needs you across every project in one place, snooze items with Undo, and
-  start quick tasks from Home.
-- **Pair with an agent.** Work directly with a coding agent in a separate copy of your project, with the live diff and
-  preview alongside, then send that same copy straight to review and merge.
-- **GitHub, Jira and Confluence inside Relay.** Get alerts for pull request checks and reviews, with one-click fixes on
-  the open pull request. Bring in issues and tickets, and read synced docs. Docs sync is read-only, not a two-way
-  database sync.
-- **Fast, clean testing out of the box.** Failures captured in full automatically, worker limits on every platform,
-  subfolder checks run in parallel, built-in rules for lean tests, and Check Health alerts in your inbox at no token
-  cost.
-- **One server, any client.** Run a single Relay server and connect from the web, the installable mobile app, or
-  lightweight editor companions.
+</details>
 
-## How it is built
+<details>
+<summary>Connect Claude Code, Codex, Antigravity or another agent</summary>
 
-Four runtime roles, five packages under [`packages/`](packages):
+Relay finds the tools already on your machine and uses the accounts you’re signed in to. Add any other ACP agent with its command.
 
-| Role | What it does |
-| --- | --- |
-| `relay-server` | One per host. Sign-in, the web app, the `/ws` connection, `global.db`, resource limits, project previews. Never opens a project's database. |
-| `relay-engine` | One process per project, running only while the project has work. Owns `project.db`, worktrees, the pipeline, merges and releases. |
-| `relay-mcp` | A small stdio bridge that gives each agent session the Relay tools. |
-| `relay-docker` | Optional, Docker deployments only. The only container with the Docker socket. Pulls updates, swaps the container, backs up, rolls back, runs builds and Compose previews. |
+</details>
 
-| Package | Holds |
-| --- | --- |
-| `contract` | Shared types, lifecycle, and the RPC and tool schemas. Imports nothing. |
-| `storage` | Plain SQLite (`node:sqlite`), numbered forward-only migrations, blob store. |
-| `engine` | The pipeline, merge queue, ACP sessions, tool server, Living Docs, architecture analysis and releases. |
-| `server` | HTTP, WebSocket, auth, supervisor, resource governor, previews. |
-| `web` | The React app. Imports `contract` only. |
+## What’s next
 
-## Local development
+Plans, not promises.
 
-You need Node 22.20 or newer and git.
+- **Pair with an agent.** Work side by side in one worktree, with the diff and preview live, then send it to review.
+- **GitHub, Jira and Confluence inside Relay.** Pull request checks, issues and docs where the work happens.
+- **Healthier tests, smarter merges.** Test problems flagged out of the box, and a queue that merges in batches.
+- **One server, any client.** Run Relay on one machine and connect from whatever you’re using.
+
+## Under the hood
+
+TypeScript, React and plain SQLite. No outside database, no message broker. Each project gets its own process, which shuts down when there’s nothing to do.
+
+<details>
+<summary>How it’s built</summary>
+
+One server per machine, one engine per active project, a small bridge that gives agents their tools, and an optional Docker helper.
+
+</details>
+
+<details>
+<summary>Run it from source</summary>
 
 ```bash
 npm ci
-npm run build                 # esbuild bundles + the Vite web app, into dist/
-node dist/relay-server.mjs    # http://localhost:8080
+npm run build
+node dist/relay-server.mjs
 ```
 
-The server reads `PORT` (default `8080`) and `RELAY_GLOBAL_DB` (default `~/.relay-v3/global.db`).
+</details>
 
-Before you push:
+---
 
-```bash
-npm run typecheck             # strict TypeScript across all packages
-npx vitest run <test files>   # targeted tests while you work
-npm run check                 # the full gate: typecheck, lint, tests, dead code, fitness rules
-```
-
-## Setting up ACP runners
-
-Relay drives each AI tool through ACP, using your own signed-in subscription.
-
-- **Native install:** Relay finds the tools already on your machine and can install Claude Code, Codex and GitHub
-  Copilot for you. Install Antigravity (`agy`) from its own site.
-- **Docker:** the image already includes the Claude Code and Codex command-line tools and their ACP adapters
-  (`claude-agent-acp` and `codex-acp`).
-- **Local development:** put the tools you use on your `PATH` (for example `@anthropic-ai/claude-code`,
-  `@openai/codex`, `@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`).
-
-Then sign each tool in once, and open **Subscriptions** in Relay. It shows what each tool can do, which models it
-offers, and how much of its allowance is used. Models and effort levels are discovered from the agent itself. Any
-other ACP agent can be added there with its command and arguments.
-
-## Docker Compose deployment (optional)
-
-For a Linux host with Docker and the Compose plugin. [`docker-compose.yml`](docker-compose.yml) runs two services:
-`relay` (server and engines) and the `relay-docker` sidecar, the only one that mounts `/var/run/docker.sock`.
-
-1. Clone this repository and copy [`.env.example`](.env.example) to `.env`.
-2. In `.env`, set `RELAY_DOCKER_TOKEN` (`openssl rand -hex 32`), `DOCKER_GID` (`stat -c '%g' /var/run/docker.sock`)
-   and the absolute host paths. `RELAY_COMPOSE_DIR` is the folder holding `docker-compose.yml`. Make the data,
-   project and backup folders and `chown` them to `1000:1000`.
-3. Run `docker compose up -d`, then open <http://localhost:8080> on the host.
-
-Relay starts out local only. To reach it from elsewhere, change this under **System Settings → Server & Updates**, or
-set `RELAY_CF_TEAM_DOMAIN`, `RELAY_CF_AUDIENCE` and `RELAY_CF_ALLOWED_EMAILS` in `.env` for Cloudflare Access. Set
-`RELAY_PREVIEW_DOMAIN` to serve project previews on your own domain.
-
-**Updates.** Images come from Docker Hub by default, or GHCR with `RELAY_REGISTRY=ghcr.io`. When a new image is
-published, **System Settings** offers an update. Only when you press it does `relay-docker` take a cold backup into
-`RELAY_BACKUP_DIR`, swap the container, check health, and roll back if the new one is unhealthy.
-
-## More
-
-- [`CHANGELOG.md`](CHANGELOG.md) records what each release changed.
-- [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+[Releases](https://github.com/Shepless/relay/releases) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
