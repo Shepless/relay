@@ -336,6 +336,9 @@ function useCheckDraft(saved: readonly CheckRow[]) {
   };
 }
 
+/** Only two or more subfolders have anything to run side by side. */
+const hasTwoFolders = (checks: readonly CheckRow[]): boolean => new Set(checks.map(({ cwd }) => cwd).filter((cwd) => cwd !== '.')).size > 1;
+
 /** The project's checks: one row per check (folder + command), how their baseline stands, and the checks the repository suggests (saved in one click). */
 function Checks({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
@@ -358,7 +361,23 @@ function Checks({ projectId }: { readonly projectId: string }) {
       actions={<CheckRun standing={standing} count={saved.length} disabled={saved.length === 0 || editor.dirty || tests.busy} running={mode === 'run'} onRun={runAll} />}
     >
       <ChecksBody tests={tests} editor={editor} saving={mode === 'save'} saved={saved} detected={detected} onSave={save} />
+      {tests.value !== null && hasTwoFolders(saved) && (
+        <ParallelSwitch parallel={tests.value.parallel} busy={tests.busy} onChange={(enabled) => send('save', () => socket.call('pipeline.tests', { op: 'setParallel', enabled }, projectId))} />
+      )}
     </FlatGroup>
+  );
+}
+
+/** Whether separate folders' checks run side by side. */
+function ParallelSwitch({ parallel, busy, onChange }: { readonly parallel: Tests['parallel']; readonly busy: boolean; readonly onChange: (enabled: boolean) => void }) {
+  return (
+    <div className="mt-2 flex min-h-11 items-center justify-between gap-3 max-md:px-4">
+      <span className="flex min-w-0 flex-col">
+        <span className="label">Run folders side by side</span>
+        {!parallel.enabled && parallel.collisions > 1 && <span className="caption text-muted-foreground">Turned off after checks twice failed only when run together.</span>}
+      </span>
+      <Switch aria-label="Run folders side by side" checked={parallel.enabled} disabled={busy} onCheckedChange={onChange} />
+    </div>
   );
 }
 

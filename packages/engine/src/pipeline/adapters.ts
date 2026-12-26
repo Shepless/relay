@@ -35,7 +35,7 @@ import type { Leased, ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
-import { insertCheckRun, rollupOf, runChecks, type RanCheck } from './project-check';
+import { insertCheckRun, parallelOf, rollupOf, runChecks, type RanCheck } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
@@ -342,7 +342,7 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   let beat = deps.now();
   const lease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
   const ran = await runChecks({
-    checks: selected, rootDir: cwd, lease, signal, changedFiles: changed, logDir: await checkLogDir(record), idleTimeoutMs: limits?.idle_timeout_ms || undefined,
+    checks: selected, rootDir: cwd, lease, signal, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record), idleTimeoutMs: limits?.idle_timeout_ms || undefined,
     ...(limits ? { timeoutMs: limits.timeout_ms } : {}),
     onOutput: () => {
       const at = deps.now();

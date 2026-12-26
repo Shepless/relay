@@ -229,7 +229,8 @@ export const PIPELINE_PROCEDURES = {
   ),
   /**
    * The project's checks: read them, replace them (`checks`, the ordered list, or the legacy `command`, one check at the root; never
-   * both; empty clears), or `run` them all on the repository as it is, keeping the outcome as `HEAD`'s baseline.
+   * both; empty clears), `run` them all on the repository as it is, keeping the outcome as `HEAD`'s baseline, or choose whether
+   * separate subfolders' checks run side by side (`setParallel`, which starts the collision count afresh).
    */
   'pipeline.tests': procedure(
     discriminated(
@@ -237,9 +238,12 @@ export const PIPELINE_PROCEDURES = {
       object({ op: literal('get') }),
       object({ op: literal('set'), checks: optional(array(projectCheckInput)), command: optional(nullable(string())) }),
       object({ op: literal('run') }),
+      object({ op: literal('setParallel'), enabled: boolean() }),
     ),
     object({
       checks: array(projectCheck),
+      /** `collisions`: runs where a folder failed beside the others and passed alone; the second one turns it off. */
+      parallel: object({ enabled: boolean(), collisions: count }),
       /** The legacy single-command view: the command when the checks are one at the repository root, else null. */
       command: nullable(name),
       standing,

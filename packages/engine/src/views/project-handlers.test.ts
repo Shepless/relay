@@ -269,10 +269,10 @@ test('settings procedures keep house rules, the check and release settings on pr
   expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: '' })).toEqual({ content: '' });
 
   engine.conn.db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c1', 'failed', 7)");
-  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', detectedChecks: [] });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
   writeFileSync(join(engine.dir, 'Makefile'), 'check:\n\ttrue\n');
   expect(await rpc(engine, 'pipeline.tests', { op: 'get' })).toEqual({
-    checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', detectedChecks: [{ cwd: '.', command: 'make check' }], detectedCommand: 'make check',
+    checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, detectedChecks: [{ cwd: '.', command: 'make check' }], detectedCommand: 'make check',
   });
   expect(await rpc(engine, 'pipeline.baseline', {})).toEqual({ standing: 'failing', checkedAt: 7 });
 
@@ -497,6 +497,7 @@ test('pipeline.tests set keeps an ordered list of folder checks, answers the leg
   const checks = [{ cwd: './game/', command: ' npm run lint ' }, { cwd: 'ticket fetcher', command: 'npm test' }];
   expect(await rpc(engine, 'pipeline.tests', { op: 'set', checks })).toEqual({
     checks: [{ cwd: 'game', command: 'npm run lint' }, { cwd: 'ticket fetcher', command: 'npm test' }], command: null, standing: 'unknown',
+    parallel: { enabled: true, collisions: 0 },
     detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }],
   });
   await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks, command: 'true' })).rejects.toThrow('Provide either checks or command, not both');

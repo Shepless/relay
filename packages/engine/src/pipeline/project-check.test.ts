@@ -1,12 +1,12 @@
 import type { ProjectCheck } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { commit, tempRepo } from '../git/fixture';
 import type { Leased } from './containment';
 import { testProject } from './fixture';
-import { checkRepository, resolveCheckCwd, runChecks } from './project-check';
+import { checkRepository, parallelOf, readParallelChecks, resolveCheckCwd, runChecks, setParallelChecks } from './project-check';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -115,6 +115,8 @@ test('the repository check runs every check, keeps one run each and one baseline
     { cwd: 'game', command: 'echo game ok' }, { cwd: 'ticket fetcher', command: 'echo broken; exit 3' }, { cwd: '.', command: 'exit 4' },
   ]);
 
+  setParallelChecks(conn, false);
+
   const result = await checkRepository(conn, repo.repo, { blobs });
 
   expect(runs(conn)).toEqual([
@@ -169,4 +171,71 @@ test('a stopped repository check records nothing, and one with no checks refuses
   expect(runs(conn)).toEqual([]);
   conn.transaction(() => writeProjectChecks(conn, []));
   await expect(checkRepository(conn, repo.repo, { blobs })).rejects.toThrow('no check command');
+});
+
+/** Passes only if the other folder's check is running at the same time: each announces itself and waits for its peer. */
+const meets = (me: string, peer: string): string => `touch ../${me}.up; until [ -f ../${peer}.up ]; do sleep 0.01; done`;
+const budgeted: Leased = (work) => work({ leaseId: 'l', budget: { cpuCores: 4, cpuSet: '0-3', nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' }, waitMs: 40 });
+
+test('root checks run first, then folders run side by side on their share of the processors, each folder in order', async () => {
+  folder('a');
+  folder('b');
+  const parallel = { onCollision: () => { throw new Error('nothing collided'); } };
+
+  const ran = await runChecks({
+    checks: [
+      { cwd: 'a', command: `test -f ../root.done && ${meets('a', 'b')} && echo $RELAY_CPU_BUDGET > cpus && touch first` },
+      { cwd: 'b', command: `${meets('b', 'a')} && echo $RELAY_CPU_BUDGET > cpus` },
+      { cwd: 'a', command: 'test -f first' },
+      { cwd: '.', command: 'touch root.done' },
+    ],
+    rootDir: repo.repo, lease: budgeted, parallel, timeoutMs: 20_000,
+  });
+
+  expect(ran.map(({ check, result }) => [check.cwd, result.classification])).toEqual([['a', 'passed'], ['b', 'passed'], ['a', 'passed'], ['.', 'passed']]);
+  expect(['a', 'b'].map((name) => readFileSync(join(repo.repo, name, 'cpus'), 'utf8').trim())).toEqual(['2', '2']);
+  expect(ran.map(({ result }) => result.telemetry?.leaseWaitMs)).toEqual([0, 0, 0, 40]);
+});
+
+test('a failing root check stops the run before any folder starts', async () => {
+  folder('a');
+  folder('b');
+  const ran = await runChecks({
+    checks: [{ cwd: 'a', command: 'touch ran' }, { cwd: '.', command: 'exit 1' }, { cwd: 'b', command: 'touch ran' }],
+    rootDir: repo.repo, parallel: { onCollision: () => {} },
+  });
+  expect(ran.map(({ check }) => check.cwd)).toEqual(['.']);
+  expect(existsSync(join(repo.repo, 'a', 'ran'))).toBe(false);
+});
+
+test('a folder that fails beside others and passes alone counts one collision; only the second such run goes back to one at a time', async () => {
+  folder('a');
+  folder('b');
+  const { conn } = projectWith([]);
+  const flaky = 'test -f flaked || { touch flaked; exit 1; }';
+  const run = () => runChecks({ checks: [{ cwd: 'a', command: flaky }, { cwd: 'b', command: 'echo x >> runs' }], rootDir: repo.repo, parallel: parallelOf(conn) });
+
+  expect((await run()).map(({ result }) => result.classification)).toEqual(['passed', 'passed']);
+  expect(readParallelChecks(conn)).toEqual({ enabled: true, collisions: 1 });
+  expect(readFileSync(join(repo.repo, 'b', 'runs'), 'utf8')).toBe('x\n');
+
+  rmSync(join(repo.repo, 'a', 'flaked'));
+  await run();
+  expect(readParallelChecks(conn)).toEqual({ enabled: false, collisions: 2 });
+  expect(parallelOf(conn)).toBeUndefined();
+
+  setParallelChecks(conn, true);
+  expect(readParallelChecks(conn)).toEqual({ enabled: true, collisions: 0 });
+});
+
+test('a folder that also fails alone is a real failure, not a collision', async () => {
+  folder('a');
+  folder('b');
+  let collisions = 0;
+  const ran = await runChecks({
+    checks: [{ cwd: 'a', command: 'echo x >> runs; exit 1' }, { cwd: 'b', command: 'true' }], rootDir: repo.repo, parallel: { onCollision: () => (collisions += 1) },
+  });
+  expect(ran.map(({ result }) => result.classification)).toEqual(['tests_failed', 'passed']);
+  expect(readFileSync(join(repo.repo, 'a', 'runs'), 'utf8')).toBe('x\nx\n');
+  expect(collisions).toBe(0);
 });

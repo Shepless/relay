@@ -56,7 +56,7 @@ afterEach(() => { unmountPages(); vi.unstubAllGlobals(); window.location.hash = 
 test('General links house rules to Documents and saves the check command only once changed, says a refused save, and the tabs swap their panels and live in the URL', async () => {
   const screen = renderSettings();
   expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', detectedChecks: [] });
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
   expect(field('House rules')).toBeNull(); // edited once, in Documents
   click('Edit in Documents', region('Project defaults') as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/documents?tab=rules');
@@ -67,7 +67,7 @@ test('General links house rules to Documents and saves the check command only on
   expect(region('Checks')?.querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
   expect(field('Check command').value).toBe('  npm run check '); // the edit is kept for another try
   click('Save', region('Checks') as HTMLElement);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check', standing: 'unknown', detectedChecks: [] });
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check', standing: 'unknown', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', checks: [{ cwd: '.', command: 'npm run check' }] }, { op: 'set', checks: [{ cwd: '.', command: 'npm run check' }] }]);
   expect(screen.projects()).toEqual(new Set(['p1']));
   openTab('Pipeline');
@@ -130,7 +130,7 @@ test('on a phone the tabs sit in the shared bar under the header', () => {
   expect(document.querySelector('[data-slot="mobile-tab-bar"] [role="tablist"]')).not.toBeNull();
 });
 
-const answer = (checks: { cwd: string; command: string }[], extra: object = {}) => ({ checks, command: checks.length === 1 && checks[0]?.cwd === '.' ? checks[0].command : null, standing: 'unknown', detectedChecks: [], ...extra });
+const answer = (checks: { cwd: string; command: string }[], extra: object = {}) => ({ checks, command: checks.length === 1 && checks[0]?.cwd === '.' ? checks[0].command : null, standing: 'unknown', parallel: { enabled: true, collisions: 0 }, detectedChecks: [], ...extra });
 const ROOT = { cwd: '.', command: 'npm test' };
 const GAME = { cwd: 'game', command: 'npm run lint' };
 const FETCHER = { cwd: 'ticket fetcher', command: 'npm test' };

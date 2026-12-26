@@ -226,7 +226,7 @@ const launch: JsonSchema = { description: 'How its tool is started ("add" and "e
 /** The project's own settings, then the host's: the names `project` `set_setting` takes. */
 const PROJECT_SETTINGS = [
   'check_command', 'release_by_itself', 'merge_pull_requests', 'target_branch', 'delivery_mode', 'pr_merge_mode', 'milestone_merge_mode', 'release_policy',
-  'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days',
+  'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days', 'parallel_checks',
   'inline_payload_max_bytes', 'theme', 'accent', 'notify', 'spillWatermarkPercent', 'leadDefault', 'architectureModel',
   'architectureDeepModel', 'architectureReaderModel', 'governorReservedCores',
   'governorTestSlots', 'governorCoresPerTest', 'governorMaxParallelSlices', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
@@ -491,7 +491,7 @@ const ACTION_SETS = {
     fields: {
       setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
       value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON (or null) for leadDefault, architectureModel, architectureDeepModel and architectureReaderModel, '
-        + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days), '
+        + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days, "on" or "off" for parallel_checks: separate subfolder checks side by side), '
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),
       scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
@@ -516,7 +516,7 @@ const ACTION_SETS = {
       ),
     },
     actions: {
-      checks: { does: 'Read the project\'s checks with the baseline standing and the checks the repository suggests, or replace all its checks when `checks` is given.', takes: ['checks'] },
+      checks: { does: 'Read the project\'s checks with the baseline standing the checks the repository suggests and whether subfolder checks run side by side, or replace all its checks when `checks` is given.', takes: ['checks'] },
       set_setting: { does: 'Set one of the project\'s or the host\'s settings.', needs: ['setting', 'value'] },
       setup: { does: 'The project\'s set-up items: list them (the check item carries the command the repository suggests as detected; the release item its recipe source and any problem), or act on one.', needs: ['setup'], takes: ['setupItemId', 'value'] },
       house_rules: { does: 'Read the house rules, or change them with content or note.', needs: ['scope'], takes: ['content', 'note'] },

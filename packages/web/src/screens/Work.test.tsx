@@ -550,7 +550,7 @@ const launcher = () => byLabel<HTMLInputElement>('What should change?');
 
 test('quick-composer-start: the line builds a standalone task, and a retry sends the same key', async () => {
   const screen = await render();
-  await screen.answer('pipeline.tests', { checks: [], command: null, standing: 'unknown', detectedChecks: [] });
+  await screen.answer('pipeline.tests', { checks: [], command: null, standing: 'unknown', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
   expect(document.body.textContent).toContain('No project check is set up');
   type(launcher(), 'Fix a typo');
   await click(button('Build'));

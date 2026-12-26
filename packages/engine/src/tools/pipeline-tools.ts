@@ -6,7 +6,7 @@ import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId,
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
-import { checkRepository, insertCheckRun, runChecks, type CheckBlobs, type RanCheck } from '../pipeline/project-check';
+import { checkRepository, insertCheckRun, parallelOf, runChecks, type CheckBlobs, type RanCheck } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { askingTurn, type HandoverStart } from '../views/handover-cutover';
@@ -152,7 +152,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   /** Runs every check in a slice's copy, each kept as a check run of that slice. */
   const checkCopy = async (checks: readonly ProjectCheck[], sliceId: string | null, dir: string, lease: Leased, signal?: AbortSignal) => {
     checkAborted(signal);
-    const ran = await runChecks({ checks, rootDir: dir, lease, signal });
+    const ran = await runChecks({ checks, rootDir: dir, lease, signal, parallel: parallelOf(conn, now) });
     checkAborted(signal);
     const at = now();
     return conn.transaction(() => ran.map((each) => ({

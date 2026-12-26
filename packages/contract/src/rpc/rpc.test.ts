@@ -1124,7 +1124,7 @@ test('M106: pipeline.tests sets an ordered list of checks or the legacy command,
   expect(input.safeParse({ op: 'set', command: null }).ok).toBe(true);
   expect(input.safeParse({ op: 'set', checks: [{ cwd: 'game', command: '' }] }).ok).toBe(false);
   expect(input.safeParse({ op: 'get' }).ok && input.safeParse({ op: 'run' }).ok).toBe(true);
-  const answer = { checks: [{ cwd: 'game', command: 'npm run lint' }], command: null, standing: 'unknown', detectedChecks: [{ cwd: 'game', command: 'npm run lint' }] };
+  const answer = { checks: [{ cwd: 'game', command: 'npm run lint' }], command: null, standing: 'unknown', parallel: { enabled: true, collisions: 0 }, detectedChecks: [{ cwd: 'game', command: 'npm run lint' }] };
   expect(output.safeParse(answer).ok).toBe(true);
   expect(output.safeParse({ ...answer, checks: [], command: 'npm test', detectedChecks: [], detectedCommand: 'make check' }).ok).toBe(true);
   expect(output.safeParse({ ...answer, detectedChecks: undefined })).toMatchObject({ ok: false, issues: [{ path: '$.detectedChecks' }] });

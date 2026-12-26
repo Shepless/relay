@@ -1,4 +1,4 @@
-// The project's settings procedures (house rules, the project check, the deployment binding, the delivery and release settings, pull
+// The project's settings procedures (house rules, the project check and whether its folders run side by side, the deployment binding, the delivery and release settings, pull
 // requests, probed through `git/github`, and the files' auto-clean window) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
 // every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
 import { normalizeProjectChecks, type CompanionImage, type DeploymentTarget, type DetectedCompanion, type ProjectCheck, type RpcHandlerMap, type RpcInput, type RpcOutput } from '@relay-v3/contract';
@@ -15,7 +15,7 @@ import { detectCompanionCandidates } from '../release/detect-companions';
 import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
 import { detectProjectChecks } from '../pipeline/detect-check';
-import { checkCommand, checkRepository, resolveCheckCwd, type CheckBlobs } from '../pipeline/project-check';
+import { checkCommand, checkRepository, readParallelChecks, resolveCheckCwd, setParallelChecks, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
 
@@ -127,6 +127,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         const checks = checksToSet(input, repoDir);
         conn.transaction(() => writeProjectChecks(conn, checks));
       }
+      if (input.op === 'setParallel') setParallelChecks(conn, input.enabled, (check?.now ?? Date.now)());
       if (input.op === 'run') {
         if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
         if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
@@ -135,7 +136,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       }
       const checks = readProjectChecks(conn);
       const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);
-      return { checks, command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks) };
+      return { checks, parallel: readParallelChecks(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks) };
     },
     'integrations.bindings': async (input) => {
       const store = new ProjectIntegrationsStore(conn);
