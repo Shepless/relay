@@ -11,6 +11,7 @@ import { preflight } from '../routing/router';
 import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { approves } from './dual-review';
+import { MergeCoalesce } from './merge-coalesce';
 import { commitMoves, writeMove, type Report, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
@@ -29,7 +30,7 @@ import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
 export interface CoordinatorOptions {
   readonly conn: SqlConnection;
   readonly steps: StepAdapters;
-  readonly mergeQueue: Pick<MergeQueue, 'on' | 'resume'>;
+  readonly mergeQueue: Pick<MergeQueue, 'on' | 'resume' | 'awaitsSharedCheck'>;
   readonly worktrees: Pick<Worktrees, 'project' | 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf' | 'stopMilestoneSetups'>;
   readonly release: ReleaseAdapters;
   /** What landing a milestone's own branch needs (its worktrees, git and a retest); without it `release.landMilestone` is refused. */
@@ -194,6 +195,7 @@ export class PipelineCoordinator {
   private readonly sideRuns: readonly SideRuns[];
   private readonly conn: SqlConnection;
   private readonly runner: WorkflowRunner;
+  private readonly coalesce: MergeCoalesce;
   private readonly releases: Releases;
   private readonly runtime: RuntimeStore;
   private readonly now: () => number;
@@ -224,7 +226,11 @@ export class PipelineCoordinator {
     this.now = options.now ?? Date.now;
     this.watches = new LandingWatch(conn, this.now, options.blobs);
     // Read at each failure, so a replan runs on the host's workflows as last pushed (they arrive after the engine starts).
-    this.runner = new WorkflowRunner({ conn, adapters: options.steps, now: this.now, report: this.report, get replanStep() { return replanStepOf(options.snapshots()); } });
+    this.coalesce = new MergeCoalesce({ conn, now: this.now, mergeQueue: options.mergeQueue });
+    this.runner = new WorkflowRunner({
+      conn, adapters: options.steps, now: this.now, report: this.report, beforeMerge: (rt) => this.beforeMerge(rt),
+      get replanStep() { return replanStepOf(options.snapshots()); },
+    });
     this.releases = new Releases({
       conn, adapters: options.release, repoDir: () => options.worktrees.project.repoDir, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
       ...(options.blobs ? { blobs: options.blobs } : {}), ...(options.onMail ? { onMail: options.onMail } : {}),
@@ -855,6 +861,7 @@ export class PipelineCoordinator {
       if (!this.again.delete(key)) this.pump();
       else if (!key.startsWith('release:')) this.drive(key);
       else this.driveRelease(key.slice('release:'.length));
+      this.wakeMergeWaiters();
     });
     this.driving.set(key, running);
   }
@@ -869,6 +876,7 @@ export class PipelineCoordinator {
       const availability = availabilityOf(this.options.snapshots(), this.now());
       if (!availability || this.heldOnRoute(sliceId, availability)) return;
       const result = await this.runner.advance(sliceId);
+      this.wakeMergeWaiters();
       if (result.status === 'progressed') continue;
       if (result.status === 'waiting' && result.until !== null && !this.closed) {
         this.timers.set(sliceId, setTimeout(() => this.drive(sliceId), Math.max(0, result.until - this.now())));
@@ -876,6 +884,18 @@ export class PipelineCoordinator {
       if (result.status === 'done') await this.completed(sliceId);
       return;
     }
+  }
+
+  /** Holds back a merge a neighbour is about to join; one stopped or drained while git was read is not dispatched. */
+  private async beforeMerge(rt: SliceRuntime): ReturnType<MergeCoalesce['hold']> {
+    // A failed look is no reason to wait: the merge itself meets the same trouble and reports it.
+    const wait = await this.coalesce.hold(rt).catch((error: unknown) => (fail(`checking whether ${rt.sliceId} should wait to merge`)(error), null));
+    return this.closed || this.halting.has(rt.sliceId) ? { status: 'waiting', until: null } : wait;
+  }
+
+  private wakeMergeWaiters(): void {
+    if (this.closed) return;
+    for (const sliceId of this.coalesce.released()) this.drive(sliceId);
   }
 
   /** The run the slice stands in now; one a replan ended for a fresh run has its copy removed, as it is not worked in again. */

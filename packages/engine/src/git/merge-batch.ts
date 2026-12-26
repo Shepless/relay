@@ -81,7 +81,7 @@ function waitsToMerge({ step, workflow, runnable, running }: Queued): boolean {
 }
 
 /** Which local branch a delivery lands on: the target, or one milestone's; null for a pull request, which never batches. */
-function laneKey(target: DeliveryTarget | undefined): string | null {
+export function laneKey(target: DeliveryTarget | undefined): string | null {
   if (target?.mode === 'direct') return 'direct';
   return target?.mode === 'milestone_branch' ? `milestone:${target.milestone.id}` : null;
 }

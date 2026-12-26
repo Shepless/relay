@@ -120,10 +120,18 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   const s2Path = String(worktrees.buildFor(String(runtimeRow(conn, 's2').run_id))?.path);
   mkdirSync(join(s2Path, 'node_modules'));
   writeFileSync(join(s2Path, 'node_modules', 'dep.js'), 'installed');
+  setCheck(conn);
+  // Whether a merge is worth holding back for a neighbour: only once it has to be tested again, on a local branch.
+  const shares = (id: string): Promise<boolean> => queue.awaitsSharedCheck(id, String(runtimeRow(conn, id).run_id), 'merge');
+  expect(await shares('s2')).toBe(false);
 
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(s1Tip);
   expect(retested).toEqual([]);
+  expect(await shares('s2')).toBe(true);
+  setSettings(conn, "delivery_mode = 'pull_request'");
+  expect(await shares('s2')).toBe(false);
+  setSettings(conn, "delivery_mode = 'direct'");
 
   // main moved: the first re-test fails and nothing lands; the one rerun, at once, rebases again, its install still there, and lands.
   expect(await runner.run('s2')).toEqual({ status: 'done' });
@@ -645,7 +653,7 @@ test('a batch whose check could not run holds its head at once, and one a slice 
     track: (sliceId, call) => (tracked.set(sliceId, call), publishing(), call),
   });
   const pipeline = new PipelineCoordinator({
-    conn, steps: scriptedAdapters().adapters, worktrees, mergeQueue: { on: () => queue, resume: () => undefined }, now: () => 5,
+    conn, steps: scriptedAdapters().adapters, worktrees, mergeQueue: { on: () => queue, resume: () => undefined, awaitsSharedCheck: () => Promise.resolve(false) }, now: () => 5,
     settled: async (key) => void (await tracked.get(key!)),
     snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
     release: { notes: () => Promise.resolve({ notes: '', version: '1' }), check: () => Promise.resolve(), publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) } },

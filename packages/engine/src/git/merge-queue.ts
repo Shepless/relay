@@ -208,10 +208,33 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    */
   private checksAlone({ runId, dispatchId, step }: StepContext): boolean {
     const { conn } = this.options;
-    const previous = conn.prepare(PREVIOUS_MERGE).get(runId, step.step_name, dispatchId) as { outcome: string | null; solo: number | null } | undefined;
-    if (!this.alone.has(runId) && !(previous?.outcome === 'interrupted' && previous.solo === 1)) return false;
+    if (!this.owesSoloCheck(runId, step.step_name, dispatchId)) return false;
     conn.transaction(() => conn.prepare(SET_SOLO).run(dispatchId));
     return true;
+  }
+
+  private owesSoloCheck(runId: string, stepName: string, dispatchId: string): boolean {
+    const previous = this.options.conn.prepare(PREVIOUS_MERGE).get(runId, stepName, dispatchId) as { outcome: string | null; solo: number | null } | undefined;
+    return this.alone.has(runId) || (previous?.outcome === 'interrupted' && previous.solo === 1);
+  }
+
+  /**
+   * Asked before the head's merge is dispatched: whether it is about to pay for a check a neighbour could share. That is
+   * a tested build on a local branch that has moved (or was never tested as it stands), not owed a check of its own.
+   */
+  async awaitsSharedCheck(sliceId: string, runId: string, stepName: string): Promise<boolean> {
+    const { conn, worktrees } = this.options;
+    if (this.owesSoloCheck(runId, stepName, '') || readProjectChecks(conn).length === 0) return false;
+    const build = worktrees.buildFor(runId);
+    if (build?.state !== 'ready' || !build.branch) return false;
+    const repo = worktrees.project.repoDir;
+    const to = this.deliveryOf(sliceId).target;
+    if (to.mode === 'pull_request') return false;
+    // A milestone branch not made yet is left alone: the merge makes it.
+    const base = to.mode === 'milestone_branch' ? await refOf(repo, `refs/heads/${String(to.milestone.branchName)}`) : await worktrees.mainHead();
+    const tip = await refOf(repo, `refs/heads/${build.branch}`);
+    if (base === null || tip === null || tip === build.baseCommit || (await isAncestor(repo, tip, base))) return false;
+    return !(await this.landsAsTested(runId, base, tip));
   }
 
   /**

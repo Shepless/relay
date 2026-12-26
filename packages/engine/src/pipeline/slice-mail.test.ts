@@ -37,7 +37,7 @@ function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'do
   const notified: string[] = [];
   const pipeline = new PipelineCoordinator({
     conn, steps: adapters ?? scriptedAdapters(script).adapters, snapshots: () => snapshots, now: clock.now, settled: () => Promise.resolve(),
-    mergeQueue: { on: () => undefined as never, resume: () => undefined },
+    mergeQueue: { on: () => undefined as never, resume: () => undefined, awaitsSharedCheck: () => Promise.resolve(false) },
     worktrees: { project: { repoDir: '/nowhere' }, removeForRun: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
     release: {} as never,
     onMail: (id) => woken.push(id), onNotify: (event) => notified.push(event.event),

@@ -31,7 +31,7 @@ function engine(conn: ReturnType<typeof testProject>) {
   const pipeline = new PipelineCoordinator({
     conn, steps: {} as never, settled: () => Promise.resolve(), release: {} as never, milestoneLanding: {} as never,
     snapshots: () => ({ workflows: { workflows: [], catalog: [] }, quota: { subscriptions: [] }, config: null }) as never,
-    mergeQueue: { on: () => undefined as never, resume: () => undefined },
+    mergeQueue: { on: () => undefined as never, resume: () => undefined, awaitsSharedCheck: () => Promise.resolve(false) },
     worktrees: { recover: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
     onMail: (id) => woken.push(id),
   });

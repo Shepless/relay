@@ -73,6 +73,8 @@ export interface RunnerOptions {
   readonly now?: () => number;
   /** Told of each hold or completion a drive or accept makes, inside its transaction. */
   readonly report?: Report;
+  /** Asked before the merge at the head of the queue is dispatched: what `advance` answers instead, or null to go ahead. */
+  readonly beforeMerge?: (rt: SliceRuntime) => Promise<Advance | null>;
 }
 
 /** Where a slice stands after one `advance`. */
@@ -241,7 +243,20 @@ export class WorkflowRunner {
     if (!rt) return { status: 'waiting', until: null };
     const breach = this.budgetBreach(rt, step);
     if (breach) return this.commit(() => this.hold(rt, rt, holdOf(breach), this.now()));
+    const wait = step.step_type === 'merge' ? await this.beforeMerge(rt) : null;
+    if (wait) return wait;
     return (await this.dispatch(rt, step)) ? { status: 'progressed' } : { status: 'waiting', until: null };
+  }
+
+  /** The slice counts as busy while it is asked, so a second `advance` cannot dispatch the merge meanwhile. */
+  private async beforeMerge(rt: SliceRuntime): Promise<Advance | null> {
+    if (!this.options.beforeMerge) return null;
+    this.busy.add(rt.sliceId);
+    try {
+      return await this.options.beforeMerge(rt);
+    } finally {
+      this.busy.delete(rt.sliceId);
+    }
   }
 
   /**
