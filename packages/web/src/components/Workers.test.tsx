@@ -228,3 +228,47 @@ test('a worker shows its version and offers Update only while behind the server,
   await screen.answer({ ...running('3.92.1'), updateResult: { workerId: BOX, ok: false, error: 'disk full' } });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Update failed: disk full');
 });
+
+test('This computer heads the list like a worker card, and offers re-probing and installing what is missing', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  const capabilities = { ...STATE.workers[0]!.capabilities, provision: true, version: '3.93.0' };
+  const localHost = { name: 'mac', version: '3.93.0', running: 2, slots: 8, telemetry: { cpuPercent: 40.2, memUsedMb: 4096, memTotalMb: 16_384, load1m: 1 }, capabilities, provisioning: false };
+  const state = { ...STATE, localHost };
+  await screen.answer(state);
+  const card = named('mac');
+  expect(card.compareDocumentPosition(named('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  for (const fact of ['This computer', '2 / 8 jobs', 'CPU 40%', 'RAM 4.0 / 16.0 GB', 'linux x64', '16 cores', 'v3.93.0']) expect(card.textContent).toContain(fact);
+  expect(card.textContent).not.toContain('git');
+
+  await click(card.querySelector('button[aria-expanded]') as HTMLElement);
+  expect(card.textContent).toContain('git 2.45');
+  await click(button('Install all missing'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal' });
+  expect(card.textContent).toContain('Installing tools…');
+  await screen.fail('docker missing');
+  expect(card.querySelector('[role="alert"]')?.textContent).toContain('docker missing');
+
+  await click(button('Re-probe'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });
+  await screen.answer({ ...state, localHost: { ...localHost, capabilities: { ...capabilities, cpuCores: 24 } } });
+  expect(card.textContent).toContain('24 cores');
+});
+
+test('remote workers list Copilot and offer an AI tool Update only while behind the newest version', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  const reporting = (version: string, availableVersions: object[]) => ({
+    ...STATE, availableVersions,
+    workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, tools: [{ name: 'claude', version, ready: true, signedIn: true }] } }],
+  });
+  await screen.answer(reporting('2.1.0', [{ tool: 'claude', version: '2.1.0' }]));
+  await expand();
+  expect(named('box').textContent).toContain('Copilot');
+  expect(named('Update Claude on box')).toBeNull();
+
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await screen.answer(reporting('2.0.9', [{ tool: 'claude', version: '2.1.0' }]));
+  await click(named('Update Claude on box'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'installTool', workerId: BOX, tool: 'claude' });
+});

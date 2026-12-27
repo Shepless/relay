@@ -114,10 +114,11 @@ function WorkerList({ state, loadError, onRetry, onChange, onState }: {
     if (loadError === null) return <div aria-busy="true" className="max-md:px-4"><Skeleton className="h-24 w-full rounded-lg" /></div>;
     return <EmptyState tone="error" size="panel" icon="circle-alert" title="Couldn't read workers" description={loadError} action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>} />;
   }
-  if (state.workers.length === 0) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux or macOS machine to run builds and checks on it." />;
+  if (state.workers.length === 0 && !state.localHost) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux or macOS machine to run builds and checks on it." />;
   return (
     <ul aria-label="Workers" className="flex min-w-0 flex-col gap-2 max-md:px-4">
-      {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} serverVersion={state.serverVersion} onChange={onChange} onState={onState} />)}
+      {state.localHost && <LocalCard host={state.localHost} onState={onState} />}
+      {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} serverVersion={state.serverVersion} availableVersions={state.availableVersions} onChange={onChange} onState={onState} />)}
     </ul>
   );
 }
@@ -140,31 +141,43 @@ function headlineOf({ status, paused, lastSeenAt, running, slots, telemetry, cap
   const facts: string[] = [];
   if (online && !paused) facts.push(`${running} / ${slots} ${jobsOf(slots)}`);
   else if (status === 'offline') facts.push(...(paused ? ['Offline', seen] : [seen]));
-  if (online && telemetry) facts.push(`CPU ${Math.round(telemetry.cpuPercent)}%`, `RAM ${gb(telemetry.memUsedMb)} / ${gb(telemetry.memTotalMb)} GB`);
-  if (status !== 'revoked' && capabilities) {
-    facts.push(`${capabilities.os} ${capabilities.arch}`, `${capabilities.cpuCores} cores`, `${Math.round(capabilities.memoryMb / 1024)} GB`);
-    if (capabilities.version) facts.push(capabilities.version.startsWith('v') ? capabilities.version : `v${capabilities.version}`);
-  }
+  if (online) facts.push(...loadFacts(telemetry));
+  if (status !== 'revoked') facts.push(...hardwareFacts(capabilities));
+  return facts;
+}
+
+function loadFacts(telemetry: Worker['telemetry']): string[] {
+  return telemetry ? [`CPU ${Math.round(telemetry.cpuPercent)}%`, `RAM ${gb(telemetry.memUsedMb)} / ${gb(telemetry.memTotalMb)} GB`] : [];
+}
+
+function hardwareFacts(capabilities: Worker['capabilities']): string[] {
+  if (!capabilities) return [];
+  const facts = [`${capabilities.os} ${capabilities.arch}`, `${capabilities.cpuCores} cores`, `${Math.round(capabilities.memoryMb / 1024)} GB`];
+  if (capabilities.version) facts.push(capabilities.version.startsWith('v') ? capabilities.version : `v${capabilities.version}`);
   return facts;
 }
 
 /** The card's one-line summary; it opens the details unless there are none (a revoked machine). */
-function Headline({ worker, expanded, onToggle }: { readonly worker: Worker; readonly expanded: boolean; readonly onToggle: () => void }) {
-  const status = statusOf(worker);
-  const revoked = worker.status === 'revoked';
+function Headline({ name, icon, status, facts, expanded, onToggle }: {
+  readonly name: string; readonly icon: 'monitor' | 'server'; readonly status: { readonly tone: StatusTone; readonly label: string } | null;
+  readonly facts: readonly string[]; readonly expanded: boolean; readonly onToggle: (() => void) | null;
+}) {
   const content = (
     <>
-      {!revoked && <Icon name="chevron-down" size={14} className={cn('text-muted-foreground transition-transform duration-150', !expanded && '-rotate-90')} />}
-      <span className="label min-w-0 truncate">{worker.name}</span>
-      <span className="small inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">
-        <StatusIcon tone={status.tone} size={14} />
-        {status.label}
-      </span>
-      {headlineOf(worker).map((fact) => <span key={fact} className="small whitespace-nowrap tabular-nums text-muted-foreground">{fact}</span>)}
+      {onToggle !== null && <Icon name="chevron-down" size={14} className={cn('text-muted-foreground transition-transform duration-150', !expanded && '-rotate-90')} />}
+      <Icon name={icon} size={14} className="text-muted-foreground" />
+      <span className="label min-w-0 truncate">{name}</span>
+      {status && (
+        <span className="small inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">
+          <StatusIcon tone={status.tone} size={14} />
+          {status.label}
+        </span>
+      )}
+      {facts.map((fact) => <span key={fact} className="small whitespace-nowrap tabular-nums text-muted-foreground">{fact}</span>)}
     </>
   );
   const layout = 'flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5 py-2';
-  if (revoked) return <div className={layout}>{content}</div>;
+  if (onToggle === null) return <div className={layout}>{content}</div>;
   return (
     <button type="button" aria-expanded={expanded} onClick={onToggle} className={cn(layout, 'cursor-pointer rounded-lg text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary')}>
       {content}
@@ -189,8 +202,12 @@ function lacksCapabilities({ tools, browser, webgl }: NonNullable<Worker['capabi
   return WORKER_PROVISIONABLE_TOOLS.some((name) => name !== 'browser' && !tools.some((tool) => tool.name === name && tool.ready));
 }
 
+function canProvision({ status, capabilities }: Worker): boolean {
+  return status === 'online' && capabilities?.provision === true && lacksCapabilities(capabilities);
+}
+
 /** Has the worker install everything it is missing, keeping why any of it failed. */
-function useProvision(worker: Worker, onState: (state: State) => void) {
+function useProvision(input: RpcInput<'global.workers'>, provisioning: boolean | undefined, onState: (state: State) => void) {
   const socket = useTransport();
   const [asking, setAsking] = useState(false);
   const [errors, setErrors] = useState<readonly string[]>([]);
@@ -198,7 +215,7 @@ function useProvision(worker: Worker, onState: (state: State) => void) {
     setAsking(true);
     setErrors([]);
     const failed = (reason: string) => setErrors([`Could not install tools: ${reason}`]);
-    void socket.call('global.workers', { op: 'provision', workerId: worker.id })
+    void socket.call('global.workers', input)
       .then((state) => {
         onState(state);
         const result = state.provisionResult;
@@ -211,14 +228,12 @@ function useProvision(worker: Worker, onState: (state: State) => void) {
       }, (failure: unknown) => failed(messageOf(failure)))
       .finally(() => setAsking(false));
   };
-  return { busy: asking || worker.provisioning === true, errors, run };
+  return { busy: asking || provisioning === true, errors, run };
 }
 
 /** One click for everything missing, with its progress and whatever could not be installed. */
-function InstallMissing({ worker, provision }: { readonly worker: Worker; readonly provision: ReturnType<typeof useProvision> }) {
+function InstallMissing({ offered, provision }: { readonly offered: boolean; readonly provision: ReturnType<typeof useProvision> }) {
   const { busy, errors, run } = provision;
-  const { capabilities } = worker;
-  const offered = worker.status === 'online' && capabilities?.provision === true && lacksCapabilities(capabilities);
   return (
     <>
       {(offered || busy) && (
@@ -236,18 +251,11 @@ function InstallMissing({ worker, provision }: { readonly worker: Worker; readon
   );
 }
 
-function WorkerCard({ worker, serverVersion, onChange, onState }: {
-  readonly worker: Worker; readonly serverVersion: string; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const [revoking, setRevoking] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(false);
-  const [probing, setProbing] = useState(false);
-  const [probeError, setProbeError] = useState<string | null>(null);
+/** The Update button of a worker behind the server, with why an update failed. */
+function WorkerUpdate({ worker, serverVersion, onState }: { readonly worker: Worker; readonly serverVersion: string; readonly onState: (state: State) => void }) {
+  const socket = useTransport();
   const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const socket = useTransport();
-  const provision = useProvision(worker, onState);
   const update = () => {
     setUpdating(true);
     setUpdateError(null);
@@ -259,6 +267,26 @@ function WorkerCard({ worker, serverVersion, onChange, onState }: {
       .finally(() => setUpdating(false));
   };
   const updatable = canUpdate(worker, serverVersion);
+  if (!updatable && updateError === null) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-2 px-3.5 pb-2">
+      {updatable && <div><Button size="sm" icon="download" loading={updating} onClick={update}>Update</Button></div>}
+      {updateError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{updateError}</p>}
+    </div>
+  );
+}
+
+function WorkerCard({ worker, serverVersion, availableVersions, onChange, onState }: {
+  readonly worker: Worker; readonly serverVersion: string; readonly availableVersions: State['availableVersions']; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [revoking, setRevoking] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const socket = useTransport();
+  const toggle = worker.status === 'revoked' ? null : () => setExpanded((open) => !open);
+  const provision = useProvision({ op: 'provision', workerId: worker.id }, worker.provisioning, onState);
   const reprobe = () => {
     setProbing(true);
     setProbeError(null);
@@ -268,20 +296,13 @@ function WorkerCard({ worker, serverVersion, onChange, onState }: {
   };
   return (
     <li aria-label={worker.name} className="flex min-w-0 flex-col rounded-lg border border-edge bg-card">
-      <Headline worker={worker} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
-      {(updatable || updateError !== null) && (
-        <div className="flex min-w-0 flex-col gap-2 px-3.5 pb-2">
-          {updatable && (
-            <div><Button size="sm" icon="download" loading={updating} onClick={update}>Update</Button></div>
-          )}
-          {updateError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{updateError}</p>}
-        </div>
-      )}
+      <Headline name={worker.name} icon="server" status={statusOf(worker)} facts={headlineOf(worker)} expanded={expanded} onToggle={toggle} />
+      <WorkerUpdate worker={worker} serverVersion={serverVersion} onState={onState} />
       {expanded && worker.status !== 'revoked' && (
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
           <Capabilities capabilities={worker.capabilities} />
-          <InstallMissing worker={worker} provision={provision} />
-          <WorkerAiTools worker={worker} provisioning={provision.busy} onState={onState} />
+          <InstallMissing offered={canProvision(worker)} provision={provision} />
+          <WorkerAiTools worker={worker} availableVersions={availableVersions} provisioning={provision.busy} onState={onState} />
           <ButtonGroup>
             {worker.status === 'online' && (
               <>
@@ -325,5 +346,37 @@ function Capabilities({ capabilities }: { readonly capabilities: Worker['capabil
         </span>
       ))}
     </div>
+  );
+}
+
+/** This computer, as a machine that runs Relay work: the same card as a remote worker, minus pairing, pausing and revoking. */
+function LocalCard({ host, onState }: { readonly host: NonNullable<State['localHost']>; readonly onState: (state: State) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const socket = useTransport();
+  const provision = useProvision({ op: 'provisionLocal' }, host.provisioning, onState);
+  const reprobe = () => {
+    setProbing(true);
+    setProbeError(null);
+    void socket.call('global.workers', { op: 'reprobeLocal' })
+      .then(onState, (error: unknown) => setProbeError(`Re-probe failed: ${messageOf(error)}`))
+      .finally(() => setProbing(false));
+  };
+  const facts = [`${host.running} / ${host.slots} ${jobsOf(host.slots)}`, ...loadFacts(host.telemetry), ...hardwareFacts(host.capabilities)];
+  return (
+    <li aria-label={host.name} className="flex min-w-0 flex-col rounded-lg border border-edge bg-card">
+      <Headline name="This computer" icon="monitor" status={null} facts={facts} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
+      {expanded && (
+        <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
+          <Capabilities capabilities={host.capabilities} />
+          <InstallMissing offered={host.capabilities !== null && lacksCapabilities(host.capabilities)} provision={provision} />
+          <ButtonGroup>
+            <Button size="sm" variant="ghost" icon="refresh-cw" loading={probing} onClick={reprobe}>Re-probe</Button>
+          </ButtonGroup>
+          {probeError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{probeError}</p>}
+        </div>
+      )}
+    </li>
   );
 }

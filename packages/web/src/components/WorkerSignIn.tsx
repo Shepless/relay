@@ -1,6 +1,6 @@
 // A worker's AI tools: installing a missing one, whether each is signed in there, and the sheet that signs one in with the same steps a
 // subscription on this computer uses. The sign-in runs on the worker, which keeps its own credential.
-import { providerAuthSpec, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
+import { compareSemver, parseSemver, providerAuthSpec, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
 import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -16,6 +16,17 @@ type Worker = State['workers'][number];
 type SignInInput = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' }>;
 
 export const AI_TOOL_LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini', copilot: 'Copilot' };
+
+/** Whether the installed tool reports a version older than the newest known one (unreadable versions never offer an update). */
+function isBehind(installed: string | undefined, available: State['availableVersions'], tool: WorkerAiTool): boolean {
+  const latest = available?.find((each) => each.tool === tool)?.version;
+  const have = installed === undefined ? null : parseSemver(installed);
+  const want = latest === undefined ? null : parseSemver(latest);
+  return have !== null && want !== null && compareSemver(have, want) < 0;
+}
+
+/** Gemini is installed only by a worker able to provision itself. */
+const canInstall = (tool: WorkerAiTool, provisionable: boolean): boolean => isInstallable(tool) && (tool !== 'agy' || provisionable);
 
 const isInstallable = (tool: WorkerAiTool): tool is WorkerInstallableAiTool => (WORKER_INSTALLABLE_AI_TOOLS as readonly WorkerAiTool[]).includes(tool);
 
@@ -39,8 +50,8 @@ function useInstallTool(worker: Worker, onState: (state: State) => void) {
 }
 
 /** One row per AI tool: install a missing one where Relay can, or open an installed one's sign-in sheet. */
-export function WorkerAiTools({ worker, provisioning, onState }: {
-  readonly worker: Worker; readonly provisioning: boolean; readonly onState: (state: State) => void;
+export function WorkerAiTools({ worker, availableVersions, provisioning, onState }: {
+  readonly worker: Worker; readonly availableVersions: State['availableVersions']; readonly provisioning: boolean; readonly onState: (state: State) => void;
 }) {
   const [open, setOpen] = useState<WorkerAiTool | null>(null);
   const { installing, installError, install } = useInstallTool(worker, onState);
@@ -54,17 +65,19 @@ export function WorkerAiTools({ worker, provisioning, onState }: {
       return (
         <>
           <ToolStatus tone="planned" label="Not installed" />
-          {isInstallable(tool) && (tool !== 'agy' || capabilities.provision === true) && (
+          {canInstall(tool, capabilities.provision === true) && (
             <Button size="sm" disabled={offline || provisioning || installing !== null} loading={installing === tool} aria-label={`Install ${AI_TOOL_LABELS[tool]} on ${worker.name}`} onClick={() => install(tool)}>Install</Button>
           )}
         </>
       );
     }
     // a worker too old to report a sign-in cannot be signed in from here
-    if (probed.signedIn === undefined) return <ToolStatus tone="completed" label="Installed" />;
+    const updateButton = <UpdateButton tool={tool} behind={isBehind(probed.version, availableVersions, tool)} disabled={offline || provisioning || installing !== null} loading={installing === tool} label={`Update ${AI_TOOL_LABELS[tool]} on ${worker.name}`} onInstall={install} />;
+    if (probed.signedIn === undefined) return <><ToolStatus tone="completed" label="Installed" />{updateButton}</>;
     return (
       <>
         <ToolStatus tone={probed.signedIn ? 'completed' : 'planned'} label={probed.signedIn ? 'Signed in' : 'Signed out'} />
+        {updateButton}
         {probed.signedIn ? (
           <IconButton size="sm" icon="rotate-ccw" label={`Sign in to ${AI_TOOL_LABELS[tool]} on ${worker.name} again`} disabled={offline} onClick={() => setOpen(tool)} />
         ) : (
@@ -86,6 +99,13 @@ export function WorkerAiTools({ worker, provisioning, onState }: {
       {open !== null && <WorkerSignInSheet worker={worker} tool={open} onState={onState} onClose={() => setOpen(null)} />}
     </div>
   );
+}
+
+function UpdateButton({ tool, behind, disabled, loading, label, onInstall }: {
+  readonly tool: WorkerAiTool; readonly behind: boolean; readonly disabled: boolean; readonly loading: boolean; readonly label: string; readonly onInstall: (tool: WorkerInstallableAiTool) => void;
+}) {
+  if (!behind || !isInstallable(tool)) return null;
+  return <Button size="sm" icon="download" disabled={disabled} loading={loading} aria-label={label} onClick={() => onInstall(tool)}>Update</Button>;
 }
 
 function ToolStatus({ tone, label }: { readonly tone: StatusTone; readonly label: string }) {
