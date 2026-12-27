@@ -306,11 +306,12 @@ export interface EngineSessionOptions {
   readonly checkInFull?: boolean;
 }
 
-/** Counts `/all` shows for the project, each read through an index. In-flight releases (`pending`, `running`) count as
- *  `active`; only releases waiting on the owner (`held`, or non-`notYet` `awaiting_gate`) count as `releaseReady`. */
+/** Counts `/all` shows for the project, each read through an index. In-flight releases (`pending`, `running`) and
+ *  standalone runs (playbooks: no slice or release) count as `active`; only releases waiting on the owner (`held`, or non-`notYet` `awaiting_gate`) count as `releaseReady`. */
 const SUMMARY = `SELECT
   (SELECT count(*) FROM slices WHERE state = 'active' AND hold_code IS NULL)
-    + (SELECT count(*) FROM releases WHERE released_at IS NULL AND state IN ('pending', 'running')) AS active,
+    + (SELECT count(*) FROM releases WHERE released_at IS NULL AND state IN ('pending', 'running'))
+    + (SELECT count(*) FROM runs INDEXED BY runs_open WHERE ended_at IS NULL AND slice_id IS NULL AND release_id IS NULL AND state = 'active') AS active,
   (SELECT count(*) FROM slices WHERE state = 'queued') AS queued,
   (SELECT count(*) FROM releases WHERE released_at IS NULL AND (state = 'held' OR (state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET})))) AS releaseReady,
   coalesce((SELECT architecture_enabled FROM project_settings WHERE id = 1), 0) AS architectureEnabled`;
@@ -669,7 +670,7 @@ export class EngineSession {
 
   private onDbChange(change: { readonly table: string; readonly entityId: string | number }): void {
     const { triggers, reminders } = this.options;
-    if (['slices', 'releases', 'project_settings'].includes(change.table)) this.scheduleSync('sync.summary');
+    if (['slices', 'releases', 'runs', 'project_settings'].includes(change.table)) this.scheduleSync('sync.summary');
     if ((change.table === 'workflow_triggers' && triggers) || (change.table === 'chat_reminders' && reminders)) {
       this.scheduleSync('sync.triggers');
     }

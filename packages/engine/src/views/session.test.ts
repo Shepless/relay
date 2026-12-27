@@ -93,11 +93,17 @@ test('lifecycle.wake immediately emits sync.summary counting pending/running rel
     ('r-held', 'k7', 'Held', 'tag', 'held', NULL, 1, 1, NULL),
     ('r-released', 'k8', 'Released', 'tag', 'released', NULL, 1, 1, 10),
     ('r-closed-gate', 'k9', 'ClosedGate', 'tag', 'awaiting_gate', NULL, 1, 1, 10);`);
+  // Only the open, active, standalone run is a running playbook.
+  conn.db.exec(`INSERT INTO runs (id, release_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES
+    ('p-active', NULL, 'o', '{}', 'active', 1, 1, NULL),
+    ('p-waiting', NULL, 'o', '{}', 'waiting', 1, 1, NULL),
+    ('p-ended', NULL, 'o', '{}', 'active', 1, 1, 10),
+    ('p-release', 'r-running', 'o', '{}', 'active', 1, 1, NULL)`);
 
   await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
 
   expect(sent.filter((message) => message.type === 'sync.summary')).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 2, queued: 0, releaseReady: 4, updatedAt: 42 } },
+    { type: 'sync.summary', summary: { title: '', active: 3, queued: 0, releaseReady: 4, updatedAt: 42 } },
   ]);
 });
 
@@ -152,10 +158,14 @@ test('an idle drain maintains and closes the database, and reports its summary l
   // Its counts each seek an index (running and queued slices through `slices_active`).
   const reopened = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const summary = seen.find((sql) => sql.includes('AS releaseReady')) ?? '';
-  const allowScans = { releases: 'the release count, not the slice counts under test' };
+  const allowScans = {
+    releases: 'the release count, not the slice counts under test',
+    runs: 'only the partial index of open runs, never run history (asserted below)',
+  };
   await withinBudget(reopened.db, { maxQueries: 1, allowScans }, (db) => db.prepare(summary).get());
   const plan = reopened.db.prepare(`EXPLAIN QUERY PLAN ${summary}`).all().map((row) => String(row.detail));
   reopened.db.close();
+  expect(plan).toContainEqual(expect.stringContaining('runs USING INDEX runs_open'));
   expect(plan.filter((detail) => detail.startsWith('SEARCH slices'))).toEqual([
     expect.stringContaining('USING COVERING INDEX slices_active'), expect.stringContaining('USING COVERING INDEX slices_active'),
   ]);
@@ -255,7 +265,7 @@ test('withLease acquires, renews, re-acquires after lease.deny on renewal, and r
   }
 });
 
-test('EngineSession emits a debounced sync.summary on slice and release changes', async () => {
+test('EngineSession emits a debounced sync.summary on slice, release and run changes', async () => {
   vi.useFakeTimers();
   try {
     const { conn, sent } = engine();
@@ -271,6 +281,12 @@ test('EngineSession emits a debounced sync.summary on slice and release changes'
     const summaries = sent.filter((m) => m.type === 'sync.summary');
     expect(summaries).toHaveLength(1);
     expect(summaries[0]).toEqual({ type: 'sync.summary', summary: { title: '', active: 0, queued: 1, releaseReady: 0, updatedAt: 42 } });
+    conn.transaction(() => {
+      conn.db.exec("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('p1', 'o', '{}', 'active', 1, 1)");
+      conn.changed('runs', 'p1');
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toMatchObject({ summary: { active: 1 } });
   } finally {
     vi.useRealTimers();
   }
