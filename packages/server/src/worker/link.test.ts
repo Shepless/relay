@@ -1,4 +1,4 @@
-import { WORKER_PATHS, WORKER_REMOTE_PROVISIONABLE_TOOLS, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
+import { WORKER_BASE_PROVISION_TOOLS, WORKER_PATHS, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -216,8 +216,9 @@ test('a worker missing tools is provisioned once per connection unless paused, a
   unhear();
   expect([link.isProvisioning(id), announced]).toEqual([true, [true]]);
   const [{ requestId, tools }] = provisionsSent(worker) as [Sent];
-  // a remote worker is asked for only what it can run, never Copilot
-  expect(tools).toEqual(WORKER_REMOTE_PROVISIONABLE_TOOLS);
+  // unasked, only the base tools are named: an older worker given none would install every one it knows
+  expect(tools).toEqual(WORKER_BASE_PROVISION_TOOLS);
+  await expect(link.provision(id, ['python3'])).rejects.toMatchObject({ code: 'conflict' });
   const joined = link.provision(id, ['git']);
   const results = [{ tool: 'git', status: 'failed', error: 'no package manager' }];
   worker.send({ type: 'provision_result', requestId, ok: false, results, capabilities: { ...able, cpuCores: 16 } });

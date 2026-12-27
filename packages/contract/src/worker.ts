@@ -42,8 +42,8 @@ export type WorkerInstallableAiTool = (typeof WORKER_INSTALLABLE_AI_TOOLS)[numbe
 export const WORKER_PROVISIONABLE_TOOLS = ['git', 'python3', 'cargo', 'openscad', 'browser', 'claude', 'codex', 'agy', 'copilot'] as const;
 export type WorkerProvisionableTool = (typeof WORKER_PROVISIONABLE_TOOLS)[number];
 
-/** What a remote worker is offered to install: everything but Copilot, which a worker cannot run a turn with. */
-export const WORKER_REMOTE_PROVISIONABLE_TOOLS = WORKER_PROVISIONABLE_TOOLS.filter((tool) => tool !== 'copilot');
+/** What is installed unasked, or when no tool is named: what every project needs. A language's tools are installed only by name. */
+export const WORKER_BASE_PROVISION_TOOLS = ['git', 'browser', 'claude', 'codex', 'agy'] as const satisfies readonly WorkerProvisionableTool[];
 
 /** The only programs a worker runs for a sign-in, argument for argument: the server can ask for nothing else. */
 export const WORKER_SIGN_IN_COMMANDS: Readonly<Record<WorkerAiTool, readonly (readonly string[])[]>> = {
@@ -371,7 +371,7 @@ const serverFrame = discriminated(
   object({ type: literal('logs'), requestId, lines: workerLogCount }),
   /** Installs one of `WORKER_INSTALLABLE_AI_TOOLS` into the worker's own tools folder; `tool_installed` follows. */
   object({ type: literal('install_tool'), requestId, tool: installableTool }),
-  /** Installs whichever of `tools` are missing, every `WORKER_PROVISIONABLE_TOOLS` one when left out; `provision_result` follows. */
+  /** Installs whichever of `tools` are missing, every `WORKER_PROVISIONABLE_TOOLS` one when left out (the server always names them); `provision_result` follows. */
   object({ type: literal('provision'), requestId, tools: optional(workerProvisionTools) }),
   /** Has an idle worker download, verify and switch to Relay release `version`, then restart. */
   object({ type: literal('update'), requestId, version: text(32) }),

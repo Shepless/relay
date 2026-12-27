@@ -402,7 +402,7 @@ export const GLOBAL_PROCEDURES = {
   /**
    * The remote worker machines, shared by every project and balanced automatically: list them, issue a pairing code, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
-   * `signInCancel`), pause or resume one (`setPaused`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`), install every missing standard tool or the named ones (`provision`), or switch it to this server's release (`update`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
+   * `signInCancel`), pause or resume one (`setPaused`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`), install every missing base tool or the named ones (`provision`), or switch it to this server's release (`update`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
    * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`, `provisionResult` only from `provision`, `updateResult` only from `update`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
@@ -423,11 +423,11 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('reprobe'), workerId }),
       object({ op: literal('logs'), workerId, lines: optional(workerLogCount) }),
       object({ op: literal('installTool'), workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS) }),
-      /** Installs what the worker is missing of `tools` (every provisionable one when left out); takes minutes. */
+      /** Installs what the worker is missing of `tools` (every base one when left out); takes minutes. */
       object({ op: literal('provision'), workerId, tools: optional(workerProvisionTools) }),
       /** Has an idle worker switch to this server's release now; it restarts on success. */
       object({ op: literal('update'), workerId }),
-      /** Installs what this computer is missing of `tools` (every provisionable one when left out); takes minutes. */
+      /** Installs what this computer is missing of `tools` (every base one when left out); takes minutes. */
       object({ op: literal('provisionLocal'), tools: optional(workerProvisionTools) }),
       /** Scans this computer's tools again. */
       object({ op: literal('reprobeLocal') }),

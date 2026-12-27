@@ -1,7 +1,7 @@
 // "This computer" as a worker: its live load, what it can run (the same probe a remote worker runs, cached), and
 // one-click installs of the standard tools into Relay's own tools folder. Installs are single-flight: two in one
 // folder would break each other.
-import { isWorkerToolReady, missingInstallableTools, WORKER_INSTALLABLE_AI_TOOLS, WORKER_PROVISIONABLE_TOOLS, type WorkerCapabilities, type WorkerProvisionableTool, type WorkerTelemetry } from '@relay-v3/contract';
+import { isWorkerToolReady, missingInstallableTools, WORKER_BASE_PROVISION_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_PROVISIONABLE_TOOLS, type WorkerCapabilities, type WorkerProvisionableTool, type WorkerTelemetry } from '@relay-v3/contract';
 import { findChromiumBinary } from '@relay-v3/storage/cdp';
 import { probeMachineCapabilities, notReady, type BrowserProbe } from '@relay-v3/storage/machine-probe';
 import { installTool, osIdFromFile, pathExists, downloadScript, type DownloadScript, type ToolInstallHost } from '@relay-v3/storage/tool-installer';
@@ -92,14 +92,14 @@ export function createLocalHost({
       await refresh();
     },
     /**
-     * Installs what is missing of `tools` (all of them when left out) and probes again; an AI tool already installed is
+     * Installs what is missing of `tools` (the base ones when left out) and probes again; an AI tool already installed is
      * upgraded in place, any other ready tool is skipped. An install that ran but left the tool unusable is a failure.
      */
     async provision(tools?: readonly WorkerProvisionableTool[]): Promise<readonly { readonly tool: WorkerProvisionableTool; readonly error: string | null }[]> {
       if (provisioning) throw new CodedError('conflict', 'Tools are already being installed on this computer; wait for it to finish');
       const work = (async () => {
         const absent = await missing();
-        const wanted = [...new Set(tools ?? absent)].filter((tool) => isAiTool(tool) || absent.includes(tool));
+        const wanted = [...new Set(tools ?? absent.filter((tool) => (WORKER_BASE_PROVISION_TOOLS as readonly string[]).includes(tool)))].filter((tool) => isAiTool(tool) || absent.includes(tool));
         await mkdir(toolsDir, { recursive: true, mode: 0o700 });
         host.apt.listsFresh = false;
         const results: { tool: WorkerProvisionableTool; error: string | null }[] = [];

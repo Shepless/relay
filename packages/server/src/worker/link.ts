@@ -2,7 +2,7 @@
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
 import {
-  parseWorkerFrame, WORKER_LIMITS, missingInstallableTools, WORKER_REMOTE_PROVISIONABLE_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame,
+  parseWorkerFrame, WORKER_LIMITS, missingInstallableTools, WORKER_BASE_PROVISION_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame,
   type WorkerInstallableAiTool, type WorkerJobFrame, type WorkerProvisionableTool, type WorkerTelemetry,
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
@@ -94,8 +94,8 @@ interface Session {
 
 type Provisioned = Pick<Extract<WorkerFrame, { type: 'provision_result' }>, 'ok' | 'results'>;
 
-/** Whether any tool a worker can provision is not ready on it. */
-const lacksTools = (found: WorkerCapabilities): boolean => missingInstallableTools(found, WORKER_REMOTE_PROVISIONABLE_TOOLS).length > 0;
+/** Whether any base tool is not ready on a worker. */
+const lacksTools = (found: WorkerCapabilities): boolean => missingInstallableTools(found, WORKER_BASE_PROVISION_TOOLS).length > 0;
 
 /** What a frame says a fresh scan of the machine found, for the frames that carry one. */
 const scanOf = (frame: WorkerFrame): WorkerCapabilities | undefined =>
@@ -135,7 +135,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
   const telemetries = new Map<string, WorkerTelemetry>();
   const signedInListeners = new Set<(workerId: string, version: string | undefined) => void>();
   /** The provisioning under way for each worker, and the connection it was asked over. */
-  const provisions = new Map<string, { readonly connection: Connection; readonly asked: string; readonly done: Promise<Provisioned> }>();
+  const provisions = new Map<string, { readonly connection: Connection; readonly asked: readonly WorkerProvisionableTool[]; readonly done: Promise<Provisioned> }>();
   const provisionEndedListeners = new Set<(workerId: string) => void>();
   let pending = 0;
 
@@ -263,22 +263,19 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     return running && running.connection === sessions.get(workerId) ? running : undefined;
   };
 
-  /** Has a worker install what it is missing of `tools`; asking again while it does so shares the one answer. */
-  const provision = (workerId: string, tools?: readonly WorkerProvisionableTool[]): Promise<Provisioned> => {
-    const asked = tools ? [...new Set(tools)].sort().join() : '';
+  /** Has a worker install what it is missing of `tools` (the base ones when left out); a run already covering them is shared. */
+  const provision = (workerId: string, tools: readonly WorkerProvisionableTool[] = WORKER_BASE_PROVISION_TOOLS): Promise<Provisioned> => {
+    const wanted = [...new Set(tools)];
     const running = provisioningNow(workerId);
     if (running) {
-      // a run for everything answers any request; a narrower one only its own
-      if (running.asked === '' || running.asked === asked) return running.done;
+      if (wanted.every((tool) => running.asked.includes(tool))) return running.done;
       return Promise.reject(new CodedError('conflict', 'That worker is already installing other tools; try again once it has finished'));
     }
     const connection = sessions.get(workerId);
-    // "everything" on a remote worker is what it can run, so a worker never installs (or fails on) Copilot it won't use
-    const wanted = tools ?? WORKER_REMOTE_PROVISIONABLE_TOOLS;
     const done = ask(workerId, (requestId) => ({ type: 'provision', requestId, tools: wanted }), 'provision_result', PROVISION_MS)
       .then(({ ok, results }) => ({ ok, results }));
     if (!connection) return done;
-    const entry = { connection, asked, done };
+    const entry = { connection, asked: wanted, done };
     provisions.set(workerId, entry);
     // The answer's capabilities write is announced before this runs, while the worker still reads as provisioning,
     // and a timeout writes nothing; so its end is announced here, for placement to offer it waiting work.

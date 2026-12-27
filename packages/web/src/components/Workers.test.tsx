@@ -155,7 +155,7 @@ test('everything missing is installed with one click where the worker can, showi
   expect(named('Install Gemini on box')).not.toBeNull();
 
   await click(button('Install all missing'));
-  expect(screen.inputs().at(-1)).toEqual({ op: 'provision', workerId: BOX });
+  expect(screen.inputs().at(-1)).toEqual({ op: 'provision', workerId: BOX, tools: ['agy'] });
   expect(named('box').textContent).toContain('Installing tools…');
   expect((named('Install Gemini on box') as HTMLButtonElement).disabled).toBe(true);
   await screen.answer({
@@ -247,7 +247,7 @@ test('This computer heads the list like a worker card, and offers re-probing and
   expect(card.textContent).toContain('git 2.45');
   for (const fact of ['Uptime1d', 'Active engines2 / 5', 'Free disk50 GB of 200 GB']) expect(card.textContent).toContain(fact);
   await click(button('Install all missing'));
-  expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal' });
+  expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal', tools: ['browser', 'claude', 'agy'] });
   expect(card.textContent).toContain('Installing tools…');
   await screen.fail('docker missing');
   expect(card.querySelector('[role="alert"]')?.textContent).toContain('docker missing');

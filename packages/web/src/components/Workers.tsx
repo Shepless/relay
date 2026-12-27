@@ -1,4 +1,4 @@
-import { compareSemver, missingInstallableTools, parseSemver, WORKER_PROVISIONABLE_TOOLS, WORKER_REMOTE_PROVISIONABLE_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
+import { compareSemver, missingInstallableTools, parseSemver, WORKER_BASE_PROVISION_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -199,11 +199,11 @@ function canUpdate(worker: Worker, serverVersion: string): boolean {
 
 const TOOL_LABELS: Partial<Record<WorkerProvisionableTool, string>> = AI_TOOL_LABELS;
 
-/** Whether a remote worker lacks a tool Relay can install on it. */
-const lacksRemoteTools = (found: NonNullable<Worker['capabilities']>): boolean => missingInstallableTools(found, WORKER_REMOTE_PROVISIONABLE_TOOLS).length > 0;
+/** The base tools a machine lacks: what "Install all missing" asks for, by name, so nothing ready is upgraded. */
+const missingBaseTools = (found: Worker['capabilities']): readonly WorkerProvisionableTool[] => (found ? missingInstallableTools(found, WORKER_BASE_PROVISION_TOOLS) : []);
 
 function canProvision({ status, capabilities }: Worker): boolean {
-  return status === 'online' && capabilities?.provision === true && lacksRemoteTools(capabilities);
+  return status === 'online' && capabilities?.provision === true && missingBaseTools(capabilities).length > 0;
 }
 
 /** Has the worker install everything it is missing, keeping why any of it failed. */
@@ -286,7 +286,7 @@ function WorkerCard({ worker, serverVersion, availableVersions, onChange, onStat
   const [probeError, setProbeError] = useState<string | null>(null);
   const socket = useTransport();
   const toggle = worker.status === 'revoked' ? null : () => setExpanded((open) => !open);
-  const provision = useProvision({ op: 'provision', workerId: worker.id }, worker.provisioning, onState);
+  const provision = useProvision({ op: 'provision', workerId: worker.id, tools: missingBaseTools(worker.capabilities) }, worker.provisioning, onState);
   const reprobe = () => {
     setProbing(true);
     setProbeError(null);
@@ -372,7 +372,7 @@ function LocalCard({ host, onState }: { readonly host: NonNullable<State['localH
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
   const socket = useTransport();
-  const provision = useProvision({ op: 'provisionLocal' }, host.provisioning, onState);
+  const provision = useProvision({ op: 'provisionLocal', tools: missingBaseTools(host.capabilities) }, host.provisioning, onState);
   const reprobe = () => {
     setProbing(true);
     setProbeError(null);
@@ -388,7 +388,7 @@ function LocalCard({ host, onState }: { readonly host: NonNullable<State['localH
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
           <HostStats host={host} />
           <Capabilities capabilities={host.capabilities} />
-          <InstallMissing offered={host.capabilities !== null && missingInstallableTools(host.capabilities, WORKER_PROVISIONABLE_TOOLS).length > 0} provision={provision} />
+          <InstallMissing offered={missingBaseTools(host.capabilities).length > 0} provision={provision} />
           <ButtonGroup>
             <Button size="sm" variant="ghost" icon="refresh-cw" loading={probing} onClick={reprobe}>Re-probe</Button>
           </ButtonGroup>
