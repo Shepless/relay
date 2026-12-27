@@ -1,0 +1,52 @@
+// @vitest-environment jsdom
+import type { InboxItem } from '@relay-v3/contract';
+import { act } from 'react';
+import { afterEach, expect, test } from 'vitest';
+import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { useInboxActions } from './inbox-actions';
+import { InboxPanel } from './InboxPanel';
+
+const SESSION = '00000000-0000-4000-8000-000000000001' as NonNullable<InboxItem['sessionId']>;
+const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
+  kind: 'report', entityId, occurrence: '1', title: entityId, subtitle: 'Lead', occurredAt: 1, readAt: null,
+  priority: 'normal', badge: 'Report ready', canDismiss: true, canSnooze: true, alertKey: 'normalReport', actions: [{ verb: 'open', label: 'Open' }], ...over,
+});
+const ASK = item('7', { kind: 'question', title: 'Any day?', priority: 'high', canDismiss: false, sessionId: SESSION, actions: [{ verb: 'answer', label: 'Answer', cardId: 7 }] });
+const ROWS = [item('Weekly'), ASK].map((each) => ({ projectId: 'p1', item: each }));
+
+function Panel() {
+  return <InboxPanel rows={ROWS} snoozed={[]} done={[]} actions={useInboxActions()} />;
+}
+
+const all = () => Array.from(document.querySelectorAll('button'));
+const press = (label: string) => act(async () => all().find((each) => (each.getAttribute('aria-label') ?? each.textContent) === label)!.click());
+const tabs = () => Array.from(document.querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent);
+const titles = () => Array.from(document.querySelectorAll('h4'), (each) => each.textContent);
+
+afterEach(unmountPages);
+
+test('what is snoozed, dismissed or answered moves at once with live counts, and Undo brings it back', async () => {
+  const wire = renderOnWire(<Panel />);
+  expect(tabs()).toEqual(['To do2', 'Snoozed', 'Done']);
+  expect(titles()).toEqual(['Any day?', 'Weekly']); // High first
+
+  await press('Dismiss');
+  expect(tabs()).toEqual(['To do1', 'Snoozed', 'Done1']);
+  await wire.answer('chat.inbox', { needs: [] });
+  await act(async () => wire.socket.toasts.get().at(-1)!.action!.run());
+  expect(wire.calls('chat.inbox').at(-1)).toMatchObject({ op: 'unarchive', entityId: 'Weekly' });
+  expect(tabs()).toEqual(['To do2', 'Snoozed', 'Done']);
+
+  await act(async () => all().filter((each) => each.getAttribute('aria-label') === 'Snooze until tomorrow 9:00 AM')[1]!.click());
+  expect(tabs()).toEqual(['To do1', 'Snoozed1', 'Done']);
+
+  await press('Answer');
+  const card = { kind: 'question', id: 7, ordinal: 1, turnId: 1, at: 1, streaming: false, title: 'Any day?', questionKind: 'approval', state: 'open', options: [{ id: 'y', label: 'Yes' }], answer: null };
+  await wire.answer('chat.transcript', { items: [card], turnMeta: [], queued: [], more: false, hasMoreBefore: false, hasMoreAfter: false, oldestOrdinal: 1, newestOrdinal: 1 });
+  await press('Yes');
+  await wire.answer('chat.send', { ok: true });
+  expect(tabs()).toEqual(['To do', 'Snoozed1', 'Done1']);
+  expect(document.body.textContent).toContain('All caught up');
+  await press('Done1');
+  expect(document.body.textContent).toContain('You answered');
+});

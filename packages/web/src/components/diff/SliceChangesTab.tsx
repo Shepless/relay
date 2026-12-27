@@ -1,4 +1,4 @@
-import type { SliceAttachment, SliceId } from '@relay-v3/contract';
+import type { MilestoneId, SliceAttachment, SliceId } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
@@ -22,8 +22,8 @@ export interface SliceDiff {
   readonly retry: () => void;
 }
 
-/** The diffs a Changes tab reviews: a slice's or a release's. */
-type ChangesRef = Extract<DiffRef, { target: 'slice' | 'release' }>;
+/** The diffs a Changes tab reviews: a slice's, a release's or a whole milestone's. */
+type ChangesRef = Extract<DiffRef, { target: 'slice' | 'release' | 'milestone' }>;
 
 /** Reads `ref`'s diff: a release's at once (it never moves), a slice's once `moved` arrives and again whenever it changes. */
 function useTargetDiff(projectId: string, ref: ChangesRef, moved: string | null): SliceDiff {
@@ -74,6 +74,14 @@ export function ReleaseChangesTab({ projectId, releaseId }: { readonly projectId
     review="lead" busy={false} looks={NO_LOOKS} attachments={undefined} onReview={NO_REVIEW} />;
 }
 
+/** A whole milestone's diff, for one not yet in a release. */
+export function MilestoneChangesTab({ projectId, milestoneId }: { readonly projectId: string; readonly milestoneId: MilestoneId }) {
+  const diffRef = useMemo<ChangesRef>(() => ({ target: 'milestone', milestoneId }), [milestoneId]);
+  const changes = useTargetDiff(projectId, diffRef, null);
+  return <ChangesView projectId={projectId} diffRef={diffRef} changes={changes}
+    review="lead" busy={false} looks={NO_LOOKS} attachments={undefined} onReview={NO_REVIEW} />;
+}
+
 export function SliceChangesTab({ sliceId, ...props }: SliceChangesTabProps) {
   const diffRef = useSliceRef(sliceId);
   return <ChangesView {...props} diffRef={diffRef} />;
@@ -97,8 +105,8 @@ function ChangesView({ changes, ...rest }: ChangesViewProps) {
   );
 }
 
-const NoChanges = ({ target }: { readonly target: ChangesRef['target'] }) => target === 'release'
-  ? <EmptyState size="panel" title="No changes" description="This release has no file changes to show." />
+const NoChanges = ({ target }: { readonly target: ChangesRef['target'] }) => target !== 'slice'
+  ? <EmptyState size="panel" title="No changes" description={`This ${target} has no file changes to show.`} />
   : <EmptyState size="panel" title="No changes yet" description="The builder hasn't committed on this slice's branch. Changes show here after its first commit." />;
 
 const Loading = () => (
@@ -122,7 +130,7 @@ function saveComposer(composer: Composer | null, store: Pick<Drafts, 'add' | 'ed
 function Changes({ projectId, diffRef, diff, review, busy, looks, attachments, onReview }: Omit<ChangesViewProps, 'changes'> & { readonly diff: Diff }) {
   const socket = useTransport();
   // slice drafts keep their bare-id key so drafts already saved for a slice still load
-  const store = useDrafts(diffRef.target === 'release' ? `release:${diffRef.releaseId}` : diffRef.sliceId);
+  const store = useDrafts(diffRef.target === 'slice' ? diffRef.sliceId : diffRef.target === 'release' ? `release:${diffRef.releaseId}` : `milestone:${diffRef.milestoneId}`);
   const { drafts, clear } = store;
   const [composer, setComposer] = useState<Composer | null>(null);
   const [looking, setLooking] = useState(true);

@@ -5,10 +5,9 @@ import type { ViewValue } from '../../transport/ws';
 import { cn } from '../../ui/cn';
 import { BELOW_DESKTOP, useMediaQuery } from '../../ui/use-media-query';
 import { useInboxActions } from '../inbox-actions';
-import { asksOwner, CheckChoices, InlineAnswer, kindIcon, openLabel } from '../inbox-item-parts';
-import { inboxHref, inboxKey } from '../inbox-model';
-import { Monogram } from '../relay/Badge';
-import { Button, IconButton } from '../relay/Button';
+import { inboxKey } from '../inbox-model';
+import { InboxRow } from '../InboxRow';
+import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { Icon } from '../relay/Icon';
 import { EmptyState, FlatList, FlatListRow } from '../relay/Panel';
@@ -175,36 +174,5 @@ function ActivityRow({ activity, actions }: { readonly activity: GlobalActivity;
 }
 
 function ItemRow({ row, actions }: { readonly row: GlobalRow; readonly actions: Actions }) {
-  const [answering, setAnswering] = useState(false);
-  const { projectId, project, iconUrl, stale, item } = row;
-  const icon = kindIcon(item);
-  return (
-    <FlatListRow data-item={`${projectId}/${inboxKey(item)}`}>
-      <div className="flex min-w-0 flex-col gap-2 px-2 py-2">
-        <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center md:gap-3">
-          <div className="flex min-w-0 flex-1 items-start gap-3">
-            <Icon name={icon.name} className={cn('mt-0.5', icon.tone)} />
-            <div className="min-w-0 flex-1">
-              <h4 className="m-0 text-[13px] leading-[18px] font-medium wrap-anywhere">{item.title}</h4>
-              <p className="m-0 mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground tabular-nums wrap-anywhere">
-                <Monogram name={project} iconUrl={iconUrl} />
-                <b className="font-medium text-foreground">{project}</b>
-                <span>{item.subtitle} · {ago(item.occurredAt)}</span>
-                {stale && <span className="text-warning">May be out of date</span>}
-              </p>
-            </div>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-7 md:pl-0">
-            {item.kind === 'checks' ? <CheckChoices projectId={projectId} actions={actions} /> : <>
-              {asksOwner(item) && <Button variant="outline" size="sm" aria-expanded={answering} onClick={() => setAnswering(!answering)}>{answering ? 'Close' : item.kind === 'approval' ? 'Review' : 'Answer'}</Button>}
-              <Button variant="ghost" size="sm" className="max-w-full min-w-0" onClick={() => navigate(inboxHref(projectId, item))}><span className="truncate">{openLabel(item) ?? `Open ${project}`}</span></Button>
-              <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(projectId, item)} />
-              <IconButton icon="check" size="sm" label="Done" onClick={() => actions.done(projectId, item)} />
-            </>}
-          </div>
-        </div>
-        {answering && <InlineAnswer projectId={projectId} item={item} />}
-      </div>
-    </FlatListRow>
-  );
+  return <InboxRow row={row} actions={actions} />;
 }

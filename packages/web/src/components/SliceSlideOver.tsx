@@ -47,6 +47,8 @@ interface SliceDetailProps {
   readonly deps?: readonly SliceDep[] | undefined;
   /** Its place in the build queue, while queued. */
   readonly queuePosition?: number | undefined;
+  /** The tab it opens on; Overview without one. */
+  readonly initialTab?: SliceTab | undefined;
   readonly onClose: () => void;
   /** Shows another slice: one it depends on, or the one a revert made. */
   readonly onOpenSlice: (sliceId: SliceId) => void;
@@ -170,11 +172,13 @@ const sliceTitle = (item: { readonly title: string } | null) => plainTitle(item?
 
 const canPutBack = (shown: Shown | null) => shown !== null && allowed(shown.status).includes('Put back');
 
+const useTab = (initial: SliceTab = 'overview') => useState<SliceTab>(initial);
+
 /** Shared slice detail state and sub-views used by `SliceSlideOver`, `SliceDetailPane` and `SliceDetailPage`. */
-function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queuePosition, onClose, onOpenSlice }: SliceDetailProps) {
+function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queuePosition, initialTab, onClose, onOpenSlice }: SliceDetailProps) {
   const socket = useTransport();
   const phone = useMediaQuery(BELOW_MD);
-  const [tab, setTab] = useState<SliceTab>('overview');
+  const [tab, setTab] = useTab(initialTab);
   const [putting, setPutting] = useState(false);
   const [opened, setOpened] = useState<TranscriptStep | null>(null);
   const entry = useView({ name: 'slice', projectId, sliceId });

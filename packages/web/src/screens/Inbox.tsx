@@ -1,14 +1,14 @@
 import type { InboxCursor, InboxItem, ProjectInbox } from '@relay-v3/contract';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { useInboxActions } from '../components/inbox-actions';
-import { asksOwner, CheckChoices, InlineAnswer, kindIcon, openLabel } from '../components/inbox-item-parts';
+import { InboxRow } from '../components/InboxRow';
 import {
-  activityOf, activitySections, backAt, grouped, inboxHref, inboxKey, inboxTab, needsOf, olderLabel, olderOf,
+  activityOf, activitySections, grouped, inboxKey, inboxTab, needsOf, olderLabel, olderOf,
   type ActivityEntry, type InboxTab,
 } from '../components/inbox-model';
-import { Button, IconButton } from '../components/relay/Button';
+import { Button } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
-import { Icon, type IconName } from '../components/relay/Icon';
+import { Icon } from '../components/relay/Icon';
 import { EmptyState, FlatGroup, FlatList, FlatListRow } from '../components/relay/Panel';
 import { SegmentedControl } from '../components/relay/SegmentedControl';
 import { PageHeader } from '../components/relay/Shell';
@@ -44,7 +44,7 @@ export function Inbox({ projectId }: { readonly projectId: string }) {
       <PageHeader title="Inbox" tabs={phone ? undefined : tabs} />
       <Page>
         {phone && tabs}
-        {actions.error !== null && <p role="alert" className="caption text-destructive wrap-anywhere">{actions.error}</p>}
+        {actions.shared.error !== null && <p role="alert" className="caption text-destructive wrap-anywhere">{actions.shared.error}</p>}
         {failed !== null && <Failed message={failed} stale={inbox !== null} onRetry={retry} />}
         {inbox !== null ? <Tab tab={tab} inbox={inbox} actions={actions} /> : failed === null && <Loading />}
       </Page>
@@ -81,17 +81,7 @@ function Loading() {
 
 /** The shared Inbox actions, bound to this project. */
 function useProjectActions(projectId: string) {
-  const actions = useInboxActions();
-  return {
-    projectId,
-    error: actions.error,
-    checks: actions,
-    moveBack: (item: InboxItem) => actions.moveBack(projectId, item),
-    bringBack: (item: InboxItem) => actions.bringBack(projectId, item),
-    done: (item: InboxItem) => actions.done(projectId, item),
-    snooze: (item: InboxItem) => actions.snooze(projectId, item),
-    markRead: (item: InboxItem) => actions.markRead(projectId, item),
-  };
+  return { projectId, shared: useInboxActions() };
 }
 
 type Actions = ReturnType<typeof useProjectActions>;
@@ -136,9 +126,7 @@ function Snoozed({ entries, actions }: { readonly entries: ProjectInbox['snoozed
     <FlatGroup label="Snoozed" count={entries.length} icon="clock">
       <FlatList>
         {entries.map(({ item, until }) => (
-          <SetAsideRow key={inboxKey(item)} icon="clock" title={item.title} note={backAt(until)}>
-            <Button variant="ghost" size="sm" onClick={() => actions.bringBack(item)}>Bring back now</Button>
-          </SetAsideRow>
+          <InboxRow key={inboxKey(item)} row={{ projectId: actions.projectId, item }} actions={actions.shared} state={{ view: 'snoozed', until }} />
         ))}
       </FlatList>
     </FlatGroup>
@@ -239,70 +227,20 @@ function GroupRow({ group, actions }: { readonly group: Extract<ActivityEntry, {
 }
 
 function ItemRow({ item, actions }: { readonly item: InboxItem; readonly actions: Actions }) {
-  const [answering, setAnswering] = useState(false);
-  const icon = kindIcon(item);
-  const asks = asksOwner(item);
-  const unread = item.readAt === null;
-  return (
-    <FlatListRow data-item={inboxKey(item)}>
-      <div className="flex min-w-0 flex-col gap-2 px-4 py-2 md:px-3">
-        <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center md:gap-3">
-          <div className="flex min-w-0 flex-1 items-start gap-3">
-            <Icon name={icon.name} className={cn('mt-0.5', icon.tone)} />
-            <div className="min-w-0 flex-1">
-              <h3 className={cn('text-[13px] leading-[18px] wrap-anywhere', unread ? 'font-semibold' : 'font-medium text-muted-foreground')}>{item.title}</h3>
-              <p className="mt-0.5 text-xs tabular-nums text-muted-foreground wrap-anywhere">{item.subtitle} · {ago(item.occurredAt)}</p>
-            </div>
-          </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 pl-7 md:pl-0">
-            {item.kind === 'checks' ? <CheckChoices projectId={actions.projectId} actions={actions.checks} /> : <>
-              {asks && <Button variant="outline" size="sm" aria-expanded={answering} onClick={() => setAnswering(!answering)}>{answering ? 'Close' : item.kind === 'approval' ? 'Review' : 'Answer'}</Button>}
-              <Button variant="ghost" size="sm" onClick={() => navigate(inboxHref(actions.projectId, item))}>{openLabel(item) ?? 'Open'}</Button>
-              <Button variant="ghost" size="sm" onClick={() => actions.markRead(item)}>{unread ? 'Mark read' : 'Mark unread'}</Button>
-              <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(item)} />
-              <IconButton icon="check" size="sm" label="Done" onClick={() => actions.done(item)} />
-            </>}
-          </div>
-        </div>
-        {answering && <InlineAnswer projectId={actions.projectId} item={item} />}
-      </div>
-    </FlatListRow>
-  );
+  return <InboxRow row={{ projectId: actions.projectId, item }} actions={actions.shared} />;
 }
 
 type DoneEntry = ProjectInbox['done'][number];
-
-const doneNote = ({ how, answer }: DoneEntry): string => (how === 'done' ? 'Marked done' : answer === undefined ? 'You answered' : `You answered: ${answer}`);
 
 function Done({ entries, actions }: { readonly entries: readonly DoneEntry[]; readonly actions: Actions }) {
   if (!entries.length) return null;
   return (
     <FlatGroup label="Dealt with">
       <FlatList aria-label="Dealt with">
-        {entries.map((entry) => (
-          <SetAsideRow key={inboxKey(entry.item)} icon="circle-check" title={entry.item.title} note={`${doneNote(entry)} · ${ago(entry.at)}`}>
-            <Button variant="ghost" size="sm" onClick={() => navigate(inboxHref(actions.projectId, entry.item))}>Open</Button>
-            {entry.how === 'done' && <Button variant="ghost" size="sm" onClick={() => actions.moveBack(entry.item)}>Move back</Button>}
-          </SetAsideRow>
+        {entries.map(({ item, at, how, answer }) => (
+          <InboxRow key={inboxKey(item)} row={{ projectId: actions.projectId, item }} actions={actions.shared} state={{ view: 'done', at, how, answer }} />
         ))}
       </FlatList>
     </FlatGroup>
-  );
-}
-
-function SetAsideRow({ icon, title, note, children }: { readonly icon: IconName; readonly title: string; readonly note: string; readonly children: ReactNode }) {
-  return (
-    <FlatListRow>
-      <div className="flex min-w-0 flex-col gap-2 px-4 py-2 md:flex-row md:items-center md:gap-3 md:px-3">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
-          <Icon name={icon} className="mt-0.5 text-muted-foreground" />
-          <div className="min-w-0 flex-1">
-            <h3 className="text-[13px] leading-[18px] font-medium text-muted-foreground wrap-anywhere">{title}</h3>
-            <p className="mt-0.5 text-xs tabular-nums text-muted-foreground wrap-anywhere">{note}</p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5 pl-7 md:pl-0">{children}</div>
-      </div>
-    </FlatListRow>
   );
 }

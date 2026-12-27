@@ -11,11 +11,12 @@ import { Inbox } from './Inbox';
 const NOW = new Date(2026, 11, 26, 12).getTime();
 const TOMORROW = new Date(2026, 11, 27, 9).getTime();
 const SESSION = '00000000-0000-4000-8000-000000000001';
-const ASK = { kind: 'question', entityId: '7', occurrence: '1:1', bucket: 'needs_you', title: 'Any day?', subtitle: 'Lead', occurredAt: NOW, readAt: null, sessionId: SESSION };
+const ASK = { kind: 'question', entityId: '7', occurrence: '1:1', bucket: 'needs_you', title: 'Any day?', subtitle: 'Lead', occurredAt: NOW, readAt: null, sessionId: SESSION, priority: 'normal', badge: 'Question', canDismiss: true, canSnooze: true,
+  alertKey: 'normalReply', actions: [{ verb: 'answer', label: 'Answer', cardId: 7 }] };
 const INBOX = { items: [ASK], counts: { needs: 1, ready: 0, unread: 0 }, more: [], done: [], snoozed: [] };
 const REF = { kind: 'question', entityId: '7', occurrence: '1:1' };
 
-// an icon button's name first: the "Done" tab reads the same as the Done action
+// an icon button's name first, then a button's text
 const button = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
   ?? Array.from(document.querySelectorAll('button')).find((each) => each.textContent === label)!;
 const press = (label: string) => act(async () => button(label).click());
@@ -41,11 +42,11 @@ function Beside() {
 }
 const text = () => document.body.textContent;
 
-test('Snooze is one tap to tomorrow 9:00 AM and Done is one tap, each taken back by an Undo that shares the notifications\' stack', async () => {
+test('Snooze is one tap to tomorrow 9:00 AM and Dismiss is one tap, each taken back by an Undo that shares the notifications\' stack', async () => {
   const screen = renderOnWire(<Beside />);
   expect(document.querySelector('[aria-label="Loading inbox"]')).not.toBeNull();
   await screen.show('inbox', INBOX);
-  for (const [tap, op, undo, extra] of [['Snooze until tomorrow 9:00 AM', 'snooze', 'unsnooze', { until: TOMORROW }], ['Done', 'archive', 'unarchive', {}]] as const) {
+  for (const [tap, op, undo, extra] of [['Snooze until tomorrow 9:00 AM', 'snooze', 'unsnooze', { until: TOMORROW }], ['Dismiss', 'archive', 'unarchive', {}]] as const) {
     await press(tap);
     expect(screen.calls('chat.inbox').at(-1)).toEqual({ op, ...REF, ...extra });
     await screen.answer('chat.inbox', { needs: [] });

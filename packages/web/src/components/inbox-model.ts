@@ -1,5 +1,5 @@
-import { compareInboxItems, type InboxCursor, type InboxItem, type InboxPriority } from '@relay-v3/contract';
-import { projectHref } from '../layouts/nav';
+import { compareInboxItems, inboxDestination, type InboxCursor, type InboxItem, type InboxPriority } from '@relay-v3/contract';
+import { homeHref, parseHash, projectHref, settingsOverlayHref, type SettingsSection } from '../layouts/nav';
 
 export type InboxTab = 'needs' | 'activity' | 'done';
 
@@ -65,16 +65,22 @@ export function activitySections(items: readonly InboxItem[], now: number): { re
   ].filter((section) => section.entries.length > 0);
 }
 
-/** Where opening an item leads. */
-export function inboxHref(projectId: string, item: InboxItem): string {
-  const { kind, sessionId, sliceId, releaseId, runId, entityId } = item;
-  if (kind === 'checks') return projectHref(projectId, 'efficiency');
-  if (kind === 'trigger') return projectHref(projectId, 'triggers', { trigger: entityId, run: runId });
-  if (kind === 'release' || kind === 'train') return projectHref(projectId, 'releases', { release: releaseId });
-  // A card or a playbook is answered in its chat, even when it is about one build.
-  if (sessionId !== undefined) return projectHref(projectId, 'lead', { chat: sessionId });
-  if (sliceId !== undefined) return projectHref(projectId, 'work', { slice: sliceId });
-  return projectHref(projectId, 'lead');
+/** Where opening an item leads. A host item (no project) opens over the page the owner is on, or Home. */
+export function inboxHref(projectId: string | null, item: InboxItem): string {
+  const to = inboxDestination(item);
+  if (to.to === 'settings') {
+    const [section, tab] = to.section.split('.') as [SettingsSection, string?];
+    return settingsOverlayHref(parseHash(window.location.hash), section, tab ?? null);
+  }
+  if (projectId === null) return homeHref();
+  switch (to.to) {
+    case 'triggers': return projectHref(projectId, 'triggers', { trigger: to.triggerId, run: to.runId });
+    case 'releases': return projectHref(projectId, 'releases', { release: to.releaseId });
+    case 'chat': return projectHref(projectId, 'lead', { chat: to.sessionId });
+    case 'slice': return projectHref(projectId, 'work', { slice: to.sliceId });
+    case 'run': return projectHref(projectId, 'lead');
+    default: return projectHref(projectId, to.to === 'efficiency' || to.to === 'preview' ? to.to : 'lead');
+  }
 }
 
 /** When a snoozed item comes back, as a date rather than "tomorrow", so it stays true however long the page is open. */
