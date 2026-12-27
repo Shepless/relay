@@ -31,3 +31,34 @@ jobs:
           git config --global user.email "ci@localhost"
           git config --global user.name "Relay CI"
           env -u NODE_ENV npm run check
+
+  # The Ubuntu job cannot see macOS-only breakage (temp folders behind a symlink, BSD tools, launchd, no procfs), so
+  # the suites that depend on the host system run on a Mac too. `macos-latest` is Apple Silicon: Intel is not covered.
+  macos-readiness:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # (the floor in package.json `engines.node`, not the newest 22)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.20.x
+          cache: npm
+
+      - run: env -u NODE_ENV npm ci
+
+      - run: |
+          git config --global user.email "ci@localhost"
+          git config --global user.name "Relay CI"
+          npx vitest run \
+            packages/server/src/cli/ \
+            packages/engine/src/worker/ \
+            packages/server/src/updater/workspace.test.ts \
+            packages/server/src/updater/previews.test.ts \
+            packages/server/src/updater/release-jobs.test.ts \
+            packages/server/src/previews/loopback-proxy.test.ts \
+            packages/server/src/previews/local-compose.test.ts \
+            packages/server/src/control/host-probe.test.ts \
+            packages/engine/src/terminal/ \
+            packages/engine/src/git/
