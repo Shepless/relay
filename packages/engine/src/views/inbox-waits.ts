@@ -76,7 +76,7 @@ function questionActions({ id, kind, boundKind }: QuestionRow): InboxActions {
 }
 
 export const questionItem = (row: QuestionRow): Candidate => ({
-  kind: row.kind, entityId: String(row.id), occurrence: row.occurrence, bucket: 'needs_you',
+  kind: row.kind, entityId: String(row.id), occurrence: row.occurrence,
   title: plain(row.title, row.kind === 'approval' ? 'Approval needed' : 'Question'), subtitle: plain(row.chat, ''), occurredAt: row.at,
   sessionId: row.sessionId, ordinal: row.ordinal, ...boundTo(row), ...capabilities(row.kind, questionActions(row)),
 });
@@ -93,7 +93,7 @@ const RETRYABLE: ReadonlySet<string> = new Set(['no_model', 'no_reviewer', 'esca
 
 type HeldRow = SliceHold & { occurrence: string; sliceId: SliceRef; title: string; state: LifecycleState };
 const heldItem = (row: HeldRow): Candidate => ({
-  kind: 'slice', entityId: row.sliceId, occurrence: row.occurrence, bucket: 'needs_you', title: plain(row.title, 'Build'),
+  kind: 'slice', entityId: row.sliceId, occurrence: row.occurrence, title: plain(row.title, 'Build'),
   subtitle: sliceStatusOf({ ...row, hold: row }).label, occurredAt: row.since, sliceId: row.sliceId,
   attachment: { kind: 'code', label: 'View code', sliceId: row.sliceId },
   ...capabilities('held_build', RETRYABLE.has(row.code) ? [{ verb: 'retry', label: 'Try again' }] : openAction('Open build')),
@@ -109,7 +109,7 @@ const PARKED = statementsOf({
 
 interface ParkedRow { runId: RunRef; occurrence: string; at: number; sessionId: SessionRef | null; title: string | null; objective: string; kept: string | null }
 const parkedItem = (row: ParkedRow): Candidate => ({
-  kind: 'playbook', entityId: row.runId, occurrence: row.occurrence, bucket: 'needs_you', title: plain(row.title, 'Playbook'),
+  kind: 'playbook', entityId: row.runId, occurrence: row.occurrence, title: plain(row.title, 'Playbook'),
   subtitle: `Waiting for approval: ${plain(row.objective, '')}`, occurredAt: row.at, runId: row.runId,
   ...(row.sessionId ? { sessionId: row.sessionId } : {}), ...keptAttachment(row.kept),
   ...capabilities('approval', [{ verb: 'approve', label: 'Approve' }, { verb: 'request_changes', label: 'Ask for changes' }]),
@@ -125,7 +125,7 @@ const RELEASES = statementsOf({
   columns: `r.id AS releaseId, r.state, coalesce(m.title, r.title) AS title, nullif(r.version, '') AS version, ${RELEASE_NOT_YET} AS notYet`,
   table: 'releases AS r', index: 'releases_open_recent', joins: 'LEFT JOIN milestones AS m ON m.id = r.milestone_id',
   where: 'r.released_at IS NULL', at: 'r.updated_at', id: 'r.id', kind: "'release'", entityId: 'r.id',
-  occurrence: RELEASE_OCCURRENCE, needs: RELEASE_HELD, high: '1',
+  occurrence: RELEASE_OCCURRENCE, high: '1',
   eligible: `${RELEASE_HELD} OR (r.state = 'awaiting_gate' AND NOT ${RELEASE_ASKED})`,
 });
 
@@ -134,7 +134,7 @@ const releaseItem = (row: ReleaseRow): Candidate => {
   const held = row.state === 'held';
   const waiting = row.notYet === 1 ? 'You said not yet' : 'Release is waiting for your go-ahead';
   return {
-    kind: 'release', entityId: row.releaseId, occurrence: row.occurrence, bucket: held ? 'needs_you' : 'ready_to_land',
+    kind: 'release', entityId: row.releaseId, occurrence: row.occurrence,
     title: plain(row.version === null ? row.title : `${row.title} ${row.version}`, 'Release'),
     subtitle: held ? 'Release is on hold' : waiting, occurredAt: row.at, releaseId: row.releaseId,
     ...capabilities('release', openAction('Open release'), held ? 'Release on hold' : undefined),

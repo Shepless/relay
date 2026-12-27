@@ -39,7 +39,7 @@ const UNITS = statementsOf({
     (SELECT count(*) FROM slices AS o WHERE o.milestone_id = s.milestone_id) AS parts`,
   table: 'slices AS s', index: 'slices_completed_recent', joins: 'LEFT JOIN milestones AS m ON m.id = s.milestone_id',
   where: "s.state IN ('completed', 'released')", at: 's.completed_at', id: 's.id', kind: UNIT_KIND, entityId: 'coalesce(s.milestone_id, s.id)',
-  occurrence: UNIT_OCCURRENCE, window: true, needs: '0', ready: `(${PHASE}) = 'ready'`,
+  occurrence: UNIT_OCCURRENCE, window: true,
   eligible: `s.state = 'completed' AND s.release_id IS NULL AND ${workFinished('s')} AND ${NEWEST_OF_UNIT} AND NOT ${IN_OPEN_RELEASE}`,
   // Ids are of slices (quick tasks) or milestones; each is found through its own key.
   match: `s.id IN (WITH w(v) AS (SELECT value FROM json_each(?))
@@ -51,10 +51,10 @@ interface UnitRow {
   phase: 'ready' | 'merging' | 'done'; parts: number;
 }
 
-function unitShows({ phase, milestoneId }: UnitRow): Pick<Candidate, 'bucket' | 'priority' | 'badge' | 'canDismiss' | 'canSnooze' | 'actions' | 'alertKey'> {
-  if (phase === 'ready') return { bucket: 'ready_to_land', ...capabilities('ready_to_cut', [{ verb: 'start_release', label: 'Start release' }]) };
-  if (phase === 'merging') return { bucket: 'activity', ...capabilities('ready_to_cut', openAction('Open work'), 'Awaiting merge') };
-  return { bucket: 'activity', ...capabilities(milestoneId === null ? 'quick_task' : 'milestone_done', openAction('Open work')) };
+function unitShows({ phase, milestoneId }: UnitRow): ReturnType<typeof capabilities> {
+  if (phase === 'ready') return capabilities('ready_to_cut', [{ verb: 'start_release', label: 'Start release' }]);
+  if (phase === 'merging') return capabilities('ready_to_cut', openAction('Open work'), 'Awaiting merge');
+  return capabilities(milestoneId === null ? 'quick_task' : 'milestone_done', openAction('Open work'));
 }
 
 const QUICK = { ready: 'Quick task · Ready to release', merging: 'Quick task · Waiting to merge', done: 'Quick task' } as const;
@@ -79,11 +79,11 @@ const SHIPPED = statementsOf({
   columns: "r.id AS releaseId, coalesce(m.title, r.title) AS title, nullif(r.version, '') AS version",
   table: 'releases AS r', index: 'releases_recent', joins: 'LEFT JOIN milestones AS m ON m.id = r.milestone_id',
   where: 'r.released_at IS NOT NULL', at: 'r.released_at', id: 'r.id', kind: "'release'", entityId: 'r.id',
-  occurrence: "'shipped:' || r.released_at", window: true, needs: '0', ready: '0',
+  occurrence: "'shipped:' || r.released_at", window: true,
 });
 
 const shippedItem = (row: { releaseId: string; occurrence: string; title: string; version: string | null; at: number }): Candidate => ({
-  kind: 'release', entityId: row.releaseId, occurrence: row.occurrence, bucket: 'activity',
+  kind: 'release', entityId: row.releaseId, occurrence: row.occurrence,
   title: plain(row.version === null ? row.title : `${row.title} ${row.version}`, 'Release'), subtitle: 'Shipped', occurredAt: row.at,
   releaseId: row.releaseId, ...capabilities('shipped', openAction('Open release')),
 });

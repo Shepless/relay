@@ -25,7 +25,7 @@ const WORK = {
     railSlice(2, 'Retry one', { nextRetryAt: 5, currentStep: 'test' }),
     railSlice(3, 'Gated one', held('waiting_owner', 'Ready for review')),
   ],
-  queued: [], recent: [], playbooks: [], gates: GATES,
+  queued: [], playbooks: [], gates: GATES,
 };
 const roots: Root[] = [];
 afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.useRealTimers(); window.location.hash = ''; });
@@ -125,7 +125,7 @@ test('active slice card renders formatted model, effort, brand icon and raw slug
 
 test('the Architecture review under way is one Active card: its pass agent is not listed again, and it opens and cancels', () => {
   const architecture = { runId: 'run', depth: 'deep', label: 'Auditing web…', progressPct: 40, startedAt: 0, sessionId: AGENT.sessionId };
-  const { agents, sent } = renderRail({ work: { active: [], queued: [], recent: [], playbooks: [], gates: [], architecture }, agents: [AGENT] });
+  const { agents, sent } = renderRail({ work: { active: [], queued: [], playbooks: [], gates: [], architecture }, agents: [AGENT] });
   expect(texts('Active')).toEqual([expect.stringContaining('Deep architecture audit')]);
   expect(section('Active')?.textContent).not.toContain('Fix the parser');
   expect(section('Active')?.textContent).toContain('Auditing web…40%');
@@ -139,7 +139,7 @@ test('the Architecture review under way is one Active card: its pass agent is no
 
 test('a Fast review shows no percentage', () => {
   const architecture = { runId: 'run', depth: 'fast', label: 'Checking code quality…', progressPct: 40, startedAt: 0, sessionId: null };
-  renderRail({ work: { active: [], queued: [], recent: [], playbooks: [], gates: [], architecture }, agents: [] });
+  renderRail({ work: { active: [], queued: [], playbooks: [], gates: [], architecture }, agents: [] });
   expect(section('Active')?.textContent).toContain('Checking code quality…');
   expect(section('Active')?.textContent).not.toContain('%');
 });

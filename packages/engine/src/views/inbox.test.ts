@@ -86,7 +86,7 @@ test('lists every source once, by priority then newest, each saying what it show
   expect(inbox.items.find((item) => item.title === 'Quick fix')).toMatchObject({
     subtitle: 'Quick task', attachment: { kind: 'code', label: 'View code', sliceId: id(13) }, canDismiss: true,
   });
-  expect(inbox.counts).toEqual({ needs: 5, ready: 2, unread: 5, high: 8 });
+  expect(inbox.counts).toEqual({ high: 8 });
   expect(inbox.more).toEqual([]);
 });
 
@@ -306,7 +306,7 @@ function approvalCard(engine: Engine, n: number, payload: Record<string, unknown
   engine.conn.db.prepare(`INSERT INTO items (id, session_id, item_key, ordinal, kind, created_at, updated_at) VALUES (?1, ?2, 'card' || ?1, ?1, 'question', ?1, ?1)`).run(n, ASKING);
   new ItemPayloads(engine.conn, engine.blobs, () => n).write(n, JSON.stringify({ questionKind: 'approval', state: 'open', ...payload }));
 }
-const needing = (inbox: ProjectInbox): string[] => inbox.items.filter((item) => item.bucket !== 'activity').map((item) => `${item.kind} ${item.title}`);
+const needing = (inbox: ProjectInbox): string[] => inbox.items.filter((item) => isBlockingAlert(item.alertKey)).map((item) => `${item.kind} ${item.title}`);
 
 test('upgrading old blob approvals folds current waits once, keeps a changed gate and preserves card times', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-inbox-'));
@@ -416,7 +416,7 @@ test('passes over pages of hidden items to what is still open, and says where to
   const engine = seeded();
   askMany(engine, 1001, 1150, () => true);
   const first = load(engine);
-  expect(first).toMatchObject({ counts: { needs: 5 }, more: [{ source: 'snoozed' }] });
+  expect(first).toMatchObject({ counts: { high: 8 }, more: [{ source: 'snoozed' }] });
   const second = load(engine, 1000, first.more[0]);
   const third = load(engine, 1000, second.more[0]);
   expect([...first.snoozed, ...second.snoozed, ...third.snoozed].map(({ item }) => item.entityId))
@@ -447,9 +447,9 @@ test('the head counts every open question past what it carries, without the hidd
   const head = source.load();
   // every High item rides along, snoozed ones too, beside the 4 others
   expect([head.items.filter((item) => item.priority === 'high').length, head.items.length]).toEqual([69, 73]);
-  expect(head.counts).toEqual({ needs: 105, ready: 2, unread: 5, high: 108 }); // 100 of the 125, and the 5 seeded
+  expect(head.counts).toEqual({ high: 108 }); // 100 of the 125, and the 5 seeded
   engine.conn.db.exec(`UPDATE items SET payload_json = '{"title":"Q1001","state":"answered"}' WHERE id = 1001`);
-  expect(source.update(head, new Map([['question_cards', new Set([1001])]])).counts.needs).toBe(104);
+  expect(source.update(head, new Map([['question_cards', new Set([1001])]])).counts.high).toBe(107);
 });
 
 /** `engine`'s connection, noting each statement the Inbox reads and how many rows it answered. */
@@ -502,8 +502,7 @@ test('the head counts all that waits behind a deep hidden prefix, by as few stat
     const { counts } = read();
     return { counts, ...cost() };
   };
-  // needs: the 5 seeded, 55 builds, 55 Playbooks and the odd 28 of 55 releases, the even 27 being ready beside the 1 seeded
-  const counts = { needs: 5 + 55 + 55 + 28, ready: 2 + 27, unread: 5, high: 173 };
+  const counts = { high: 173 };
   const few = behind(1001, 1600, () => source.load());
   expect(few.counts).toEqual(counts);
   expect(few.statements).toBe(22); // five pages of questions, one of each other source, and four counts
@@ -517,7 +516,7 @@ test('the head counts all that waits behind a deep hidden prefix, by as few stat
   cost();
   expect(behind(1601, 6000, () => source.update(head, new Map([['inbox_state', new Set(['1601'])]])))).toEqual(few);
   db.exec("UPDATE inbox_state SET archived_at = NULL WHERE entity_id = '1001'"); // past every page read
-  expect(source.update(head, new Map([['sessions', new Set([ASKING])]])).counts.needs).toBe(counts.needs + 1);
+  expect(source.update(head, new Map([['sessions', new Set([ASKING])]])).counts.high).toBe(counts.high + 1);
   expect(cost().statements).toBeLessThanOrEqual(few.statements);
 });
 
@@ -604,7 +603,7 @@ test('a raised check alert is one card, snoozable until tomorrow, which "Not now
   const engine = seeded();
   expect(alerts(engine)).toEqual([]);
   raise(engine.conn);
-  expect(alerts(engine)).toMatchObject([{ bucket: 'needs_you', title: 'Your checks could run better', subtitle: '1 flaky test file', occurrence: '900' }]);
+  expect(alerts(engine)).toMatchObject([{ priority: 'normal', title: 'Your checks could run better', subtitle: '1 flaky test file', occurrence: '900' }]);
   expect(inboxHeadSource(engine.conn, () => 1000).load().items.filter((item) => item.kind === 'checks')).toHaveLength(1);
   await rpc(engine, 'chat.inbox', { op: 'snooze', kind: 'checks', entityId: 'health:checks', occurrence: '900', until: 90_000 });
   expect(alerts(engine)).toEqual([]);

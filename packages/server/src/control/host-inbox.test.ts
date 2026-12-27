@@ -79,7 +79,7 @@ test('each broken thing is one item, sent once across restarts, gone once it rec
 
   const view = systemViews(store, () => 'cold', undefined, undefined, () => NOW, restarted)('globalInbox') as { value: ReturnType<typeof globalInbox> };
   expect(view.value.host?.items.map(({ projectId, item }) => [projectId, item.priority, item.canDismiss])).toContainEqual(['p-a', 'high', false]);
-  expect(view.value.projects).toEqual([{ projectId: 'p-a', syncedAt: null, stale: false, counts: { needs: 0, ready: 0, unread: 0, high: 1 }, items: [] }]);
+  expect(view.value.projects).toEqual([{ projectId: 'p-a', syncedAt: null, stale: false, counts: { high: 1 }, items: [] }]);
 
   signIn(store, true);
   store.integrations.recordTest('reg', { status: 'connected', error: null });
@@ -136,11 +136,11 @@ test('triage holds for the listed version only, refuses Done on a blocker, and a
 });
 
 const question = (entityId: string, over: Partial<InboxHead['items'][number]> = {}): InboxHead['items'][number] => ({
-  kind: 'question', entityId, occurrence: '1', bucket: 'needs_you', title: `Q${entityId}`, subtitle: 'Lead', occurredAt: Number(entityId),
+  kind: 'question', entityId, occurrence: '1', title: `Q${entityId}`, subtitle: 'Lead', occurredAt: Number(entityId),
   readAt: null, snoozedUntil: null, priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion',
   actions: [{ verb: 'answer', label: 'Answer' }], ...over,
 });
-const headOf = (...items: InboxHead['items']): InboxHead => ({ items, counts: { needs: 0, ready: 0, unread: 0, high: 0 } });
+const headOf = (...items: InboxHead['items']): InboxHead => ({ items, counts: { high: 0 } });
 
 test('a reported head sends only what is new since the stored one, and a woken snooze once whether or not the engine reports it', () => {
   const { clock, store, make, inbox } = host();

@@ -4,7 +4,8 @@ import { byPriority, inboxHref, tomorrow9am } from './inbox-model';
 
 const NOW = new Date(2026, 11, 31, 23, 30).getTime();
 const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
-  kind: 'completion', entityId, occurrence: '1', bucket: 'activity', title: entityId, subtitle: 'Inbox', occurredAt: NOW - 1000, readAt: null, ...over,
+  kind: 'completion', entityId, occurrence: '1', title: entityId, subtitle: 'Inbox', occurredAt: NOW - 1000, readAt: null,
+  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, actions: [{ verb: 'open', label: 'Open work' }], alertKey: 'lowQuickTask', ...over,
 });
 
 test('tomorrow 9:00 AM is the next local calendar day, across a month and year end and just after midnight', () => {
@@ -21,13 +22,13 @@ test('each item opens where it is dealt with', () => {
   expect(href({ kind: 'trigger', runId: 'run1' as never })).toBe('#/p/p1/triggers?trigger=x&run=run1');
 });
 
-test('rows group by priority, newest first within one; a source still filing only a bucket is placed by it', () => {
+test('rows group by priority, newest first within one', () => {
   const groups = byPriority([
     item('done'),
     item('reply', { priority: 'normal' }),
     item('older', { priority: 'high', occurredAt: NOW - 5000 }),
-    item('ask', { bucket: 'needs_you' }),
-    item('land', { bucket: 'ready_to_land', occurredAt: NOW - 2000 }),
+    item('ask', { priority: 'high' }),
+    item('land', { priority: 'high', occurredAt: NOW - 2000 }),
   ], (each) => each);
   expect(Object.values(groups).map((rows) => rows.map((each) => each.entityId))).toEqual([['ask', 'land', 'older'], ['reply'], ['done']]);
 });

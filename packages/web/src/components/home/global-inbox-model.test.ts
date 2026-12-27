@@ -3,22 +3,23 @@ import { expect, test } from 'vitest';
 import { highBadge, homeInbox, type HomeScope } from './global-inbox-model';
 
 const item = (entityId: string, occurredAt: number, over: Partial<InboxItem> = {}): InboxItem => ({
-  kind: 'completion', entityId, occurrence: '1', bucket: 'activity', title: entityId, subtitle: 'Inbox', occurredAt, readAt: null, ...over,
+  kind: 'completion', entityId, occurrence: '1', title: entityId, subtitle: 'Inbox', occurredAt, readAt: null,
+  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, actions: [{ verb: 'open', label: 'Open work' }], alertKey: 'lowQuickTask', ...over,
 });
 const project = (projectId: string) => ({
   projectId, engine: 'cold' as const, summary: { title: projectId.toUpperCase(), active: 0, queued: 0, releaseReady: 0, updatedAt: 1 },
 });
 const head = (projectId: string, items: InboxItem[], over: Partial<GlobalInbox['projects'][number]> = {}): GlobalInbox['projects'][number] => ({
-  projectId, syncedAt: 1, stale: false, counts: { needs: 0, ready: 0, unread: 0 }, items, ...over,
+  projectId, syncedAt: 1, stale: false, counts: { high: items.filter((each) => each.priority === 'high').length }, items, ...over,
 });
 
 test('a full head says how many it leaves out, and what is missing or stale is said', () => {
-  const questions = Array.from({ length: 50 }, (_, n) => item(`q${n}`, n, { bucket: 'needs_you' }));
+  const questions = Array.from({ length: 50 }, (_, n) => item(`q${n}`, n, { priority: 'high' }));
   const inbox: GlobalInbox = {
     projects: [
-      head('a', questions, { counts: { needs: 53, ready: 2, unread: 0, high: 51 } }),
+      head('a', questions, { counts: { high: 55 } }),
       head('b', [], { stale: true }),
-      head('gone', [item('ghost', 10, { bucket: 'needs_you' })]),
+      head('gone', [item('ghost', 10, { priority: 'high' })]),
     ],
   };
   const model = homeInbox(inbox, [project('a'), project('b'), project('c')]);
@@ -34,7 +35,7 @@ test('each pill narrows rows and counts alike, and a host alert counts once, und
     host: { items: [{ item: high('sign-in', 9) }, { projectId: 'a', item: high('preview', 8) }, { projectId: 'gone', item: high('ghost') }], snoozed: [], done: [] },
     projects: [
       // the head carries fewer High items than the engine counted
-      head('a', [high('ask'), item('reply', 2, { priority: 'normal' })], { counts: { needs: 0, ready: 0, unread: 0, high: 5 } }),
+      head('a', [high('ask'), item('reply', 2, { priority: 'normal' })], { counts: { high: 5 } }),
       head('b', [high('held'), item('shipped', 3, { priority: 'low' })]),
     ],
   };
@@ -48,19 +49,4 @@ test('each pill narrows rows and counts alike, and a host alert counts once, und
   expect(shown('host')).toEqual([['Host:sign-in*'], 1]);
   // the preview is listed, so it is not among what is left out
   expect(homeInbox(inbox, projects).more).toEqual([{ projectId: 'a', project: 'A', count: 3 }]);
-});
-
-test('a head without priorities counts everything waiting as High, listed or cut, beside a crashed preview', () => {
-  const totals = (reported: GlobalInbox['projects'][number], crashed: boolean) => {
-    const items = crashed ? [{ projectId: 'a', item: item('preview', 8, { priority: 'high' }) }] : [];
-    const { high, more } = homeInbox({ host: { items, snoozed: [], done: [] }, projects: [reported] }, [project('a')]);
-    return [high, more.map(({ count }) => count)];
-  };
-  // only the preview, then a waiting release the server did not count as High
-  expect(totals(head('a', [], { counts: { needs: 0, ready: 0, unread: 0, high: 1 } }), true)).toEqual([1, []]);
-  expect(totals(head('a', [item('v2', 1, { bucket: 'ready_to_land' })], { counts: { needs: 0, ready: 1, unread: 0, high: 1 } }), true)).toEqual([2, []]);
-  // 51 questions, of which the head keeps 50
-  const questions = Array.from({ length: 50 }, (_, n) => item(`q${n}`, n, { bucket: 'needs_you' }));
-  expect(totals(head('a', questions, { counts: { needs: 51, ready: 0, unread: 0 } }), false)).toEqual([51, [1]]);
-  expect(totals(head('a', questions, { counts: { needs: 51, ready: 0, unread: 0, high: 51 } }), true)).toEqual([52, [1]]);
 });

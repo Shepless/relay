@@ -1,4 +1,4 @@
-import type { InboxCursor, InboxItem, RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
+import type { InboxCursor, InboxItem, ProjectInbox, RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
@@ -11,7 +11,8 @@ import { OlderItems } from './InboxOlder';
 import { HighCount } from './relay/Badge';
 import { InboxPanel, type InboxView } from './InboxPanel';
 import type { InboxRowData } from './InboxRow';
-import { messageTargetOf, priorityOf } from './inbox-model';
+import { projectFromHost } from './home/global-inbox-model';
+import { messageTargetOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState } from './relay/Panel';
 import { StatusDot } from './relay/Status';
@@ -237,13 +238,18 @@ function useLiveWork(work: RailWork | null, agents: readonly RunningAgent[]) {
 
 type RailFacts = ReturnType<typeof useRailFacts>;
 
-/** The project's `inbox` view, what the owner does in it, and how many High items wait. */
+const GLOBAL_INBOX_VIEW = { name: 'globalInbox' } as const;
+
+/** The project's `inbox` view, what the host adds to it, and how many High items wait. */
 function useRailInbox(projectId: string) {
   const view = { name: 'inbox', projectId } as const;
   const entry = useView(view);
   const inbox = useLastReady(entry);
-  const high = inbox === null ? 0 : inbox.counts.high ?? inbox.items.filter((item) => priorityOf(item) === 'high').length;
-  return { inbox, high, error: entry.status === 'error' ? entry.message : null, retry: useRetryView(view) };
+  const global = useLastReady(useView(GLOBAL_INBOX_VIEW));
+  const host = useMemo(() => (global === null ? null : projectFromHost(global, projectId)), [global, projectId]);
+  // until the project has reported to the host, only its own count and the host's items are known
+  const high = host?.high ?? (inbox?.counts.high ?? 0) + (host?.rows.filter(({ item }) => item.priority === 'high').length ?? 0);
+  return { inbox, host, high, error: entry.status === 'error' ? entry.message : null, retry: useRetryView(view) };
 }
 
 function RunningCount({ count }: { readonly count: number }) {
@@ -318,17 +324,31 @@ function withPlaybooks(actions: InboxActions, onOpenPlaybook: LeadRailProps['onO
   };
 }
 
+type RailInbox = ReturnType<typeof useRailInbox>;
+
 interface InboxTabProps extends LeadRailProps {
-  readonly state: ReturnType<typeof useRailInbox>;
+  readonly state: RailInbox;
   readonly actions: InboxActions;
 }
 
-function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, error, retry }, actions }: InboxTabProps) {
-  const lists = useMemo(() => ({
-    rows: inbox?.items.map((item) => ({ projectId, item })) ?? [],
-    snoozed: inbox?.snoozed.map(({ item, until }) => ({ projectId, item, until })) ?? [],
-    done: inbox?.done.map(({ item, at, how, answer }) => ({ projectId, item, at, how, answer })) ?? [],
-  }), [projectId, inbox]);
+const NO_INBOX: Pick<ProjectInbox, 'items' | 'snoozed' | 'done'> = { items: [], snoozed: [], done: [] };
+const NO_HOST: Pick<NonNullable<RailInbox['host']>, 'rows' | 'snoozed' | 'done'> = { rows: [], snoozed: [], done: [] };
+
+/** The project's own items, then the host's that name it, as the panel lists them. */
+function listsOf(projectId: string, inbox: RailInbox['inbox'], host: RailInbox['host']) {
+  const { items, snoozed, done } = inbox ?? NO_INBOX;
+  const added = host ?? NO_HOST;
+  const own = <T extends object>(entry: T) => ({ projectId, ...entry });
+  const hosted = <T extends object>(entry: T) => ({ ...entry, projectId, host: true });
+  return {
+    rows: [...items.map((item) => own({ item })), ...added.rows.map(({ item }) => hosted({ item }))],
+    snoozed: [...snoozed.map(own), ...added.snoozed.map(({ item, until }) => hosted({ item, until }))],
+    done: [...done.map(own), ...added.done.map(({ item, at, how }) => hosted({ item, at, how }))],
+  };
+}
+
+function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, host, high, error, retry }, actions }: InboxTabProps) {
+  const lists = useMemo(() => listsOf(projectId, inbox, host), [projectId, inbox, host]);
   const jumpOf = ({ item }: InboxRowData) => {
     const target = messageTargetOf(item);
     if (target === null || !leadChats.some((chat) => chat.sessionId === target.sessionId)) return undefined;
@@ -338,7 +358,7 @@ function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { i
   const older = (view: InboxView) => <OlderItems projectId={projectId} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} />;
   return (
     <div className="p-1">
-      <InboxPanel {...lists} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
+      <InboxPanel {...lists} highTotal={high} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
     </div>
   );
 }

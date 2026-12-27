@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
+import { PARITY_HIGH, PARITY_VIEW } from '@relay-v3/contract/testing';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { App } from './App';
+import { GlobalInboxTile } from './components/home/GlobalInboxTile';
+import { ProjectsTile } from './components/home/ProjectsTile';
+import { LeadRail } from './components/LeadRail';
 import type { ThemePreference } from './components/theme-preference';
 import { navigate } from './layouts/nav';
+import { renderOnWire, unmountPages } from './transport/fake-wire';
 import { RelaySocket } from './transport/ws';
+import { XL_UP } from './ui/use-media-query';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The pages are out of scope: each renders a marker, so only routing is under test.
@@ -402,7 +408,7 @@ test('Lead alone carries the High count, the same one both switchers show, and a
   await app.projects('p1', 'p2');
   expect(window.location.hash).toBe('#/p/p1/lead?panel=inbox');
   await act(async () => navigate('#/p/p1/releases'));
-  const head = (projectId: string, high: number, stale = false) => ({ projectId, syncedAt: 1, stale, counts: { needs: high, ready: 0, unread: 0, high }, items: [] });
+  const head = (projectId: string, high: number, stale = false) => ({ projectId, syncedAt: 1, stale, counts: { high }, items: [] });
   await app.patch('globalInbox', { projects: [head('p1', 4), head('p2', 2, true)] });
   const marked = Array.from(document.querySelectorAll('nav button'), (each) => each.textContent).filter((text) => text?.includes('high priority'));
   expect(marked).toEqual(['Lead4 high priority']);
@@ -414,6 +420,57 @@ test('Lead alone carries the High count, the same one both switchers show, and a
   expect(Array.from(document.querySelectorAll('[role="option"]'), (each) => each.textContent).slice(1, 3)).toEqual(expected.map((text) => `P${text}`));
   expect(app.sent.some((message) => ['inbox', 'chats', 'triggers'].includes(message.view?.name ?? ''))).toBe(false);
   act(() => app.root.unmount());
+});
+
+test('one scenario gives the same High count and items on Home, the project rows, both switchers, the Lead badge and Lead\'s Inbox', async () => {
+  const total = PARITY_HIGH['p-a'] + PARITY_HIGH['p-b'] + PARITY_HIGH.host;
+  const noop = () => undefined;
+  const projects = ['p-a', 'p-b'].map((projectId) => ({ projectId, engine: 'cold' as const, summary: { title: projectId, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }));
+
+  const app = renderApp('#/p/p-a/releases');
+  await app.projects('p-a', 'p-b');
+  await app.patch('globalInbox', PARITY_VIEW);
+  const badge = Array.from(document.querySelectorAll('nav button'), (each) => each.textContent).filter((text) => text?.includes('high priority'));
+  expect(badge).toEqual([`Lead${PARITY_HIGH['p-a']} high priority`]);
+  const switched = [`Pp-a${PARITY_HIGH['p-a']} high priority`, `Pp-b${PARITY_HIGH['p-b']} high priority`];
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Switch project: p-a"]')!.click());
+  expect(Array.from(document.querySelectorAll('[role="menuitem"]'), (each) => each.textContent).slice(1, 3)).toEqual(switched);
+  await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })));
+  expect(Array.from(document.querySelectorAll('[role="option"]'), (each) => each.textContent).slice(1, 3)).toEqual(switched);
+  act(() => app.root.unmount());
+  document.body.innerHTML = '';
+
+  const titles = (root: ParentNode) => Array.from(root.querySelectorAll('h4'), (each) => each.textContent!).sort();
+  const highTitles = (scope: 'all' | 'p-a' | 'p-b') => [
+    ...PARITY_VIEW.projects.filter(({ projectId }) => scope === 'all' || projectId === scope).flatMap(({ items }) => items),
+    ...PARITY_VIEW.host!.items.filter(({ projectId }) => scope === 'all' || projectId === scope).map(({ item }) => item),
+  ].filter((item) => item.priority === 'high').map((item) => item.title).sort();
+  /** The titles listed under the High heading of the Inbox in `root`. */
+  const listedHigh = (root: ParentNode) => {
+    const heading = Array.from(root.querySelectorAll('h3')).find((each) => each.textContent!.startsWith('High'))!;
+    return [heading.textContent, titles(root.querySelector('[aria-label="High"]')!)];
+  };
+
+  const home = renderOnWire(<><GlobalInboxTile projects={projects} /><ProjectsTile projects={projects} error={null} onRetry={noop} onRemove={noop} setup={null} /></>);
+  await home.show('globalInbox', PARITY_VIEW);
+  expect(listedHigh(document.querySelector('section[aria-label="Inbox"]')!)).toEqual([`High · ${total}`, highTitles('all')]);
+  expect(Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'), (row) => row.querySelector('[data-high]')?.firstChild?.textContent))
+    .toEqual([String(PARITY_HIGH['p-a']), String(PARITY_HIGH['p-b'])]);
+  unmountPages();
+
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop }));
+  for (const projectId of ['p-a', 'p-b'] as const) {
+    const lead = renderOnWire(<LeadRail projectId={projectId} runningAgents={[]} leadChats={[]} onOpenSlice={noop} onViewCode={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />);
+    // the project's own view holds only what its engine knows of
+    const own = PARITY_VIEW.projects.find((head) => head.projectId === projectId)!.items;
+    await lead.show('inbox', { items: own, counts: { high: own.filter((item) => item.priority === 'high').length }, more: [], done: [], snoozed: [] });
+    await lead.show('globalInbox', PARITY_VIEW);
+    expect(document.querySelector('[aria-label="Inspector"] button')!.textContent).toBe(`Inbox${PARITY_HIGH[projectId]} high priority`);
+    expect(listedHigh(document.querySelector('aside[aria-label="Lead panel"]')!)).toEqual([`High · ${PARITY_HIGH[projectId]}`, highTitles(projectId)]);
+    unmountPages();
+  }
+  vi.unstubAllGlobals();
 });
 
 test('the preview host shows the launcher at its root and at #/previews, without the shell, and still opens the workspace', async () => {

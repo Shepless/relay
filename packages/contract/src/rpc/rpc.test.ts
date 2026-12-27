@@ -712,15 +712,15 @@ test('every slice read requires the unified hold, its structured detail and next
   expect(viewPatch.safeParse(patchOf({ ...counts, held: -1 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones[0].stateCounts.held' }] });
 });
 
-test('the workRail view is a project view of three bounded slice lists, each slice naming its milestone', () => {
+test('the workRail view is a project view of two bounded slice lists, each slice naming its milestone', () => {
   const MILESTONE = '44444444-5555-4666-8777-888888888888';
   expect(viewSub.parse({ type: 'view.sub', subId: 's', view: { name: 'workRail', projectId: 'p' } }).view.name).toBe('workRail');
   const railSlice = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M47', milestoneTitle: 'Rail', title: 'S', state: 'queued', hold: null,
     nextRetryAt: null, currentStep: null, workflowSlug: 'feature', queuedSeq: 3, updatedAt: 1 };
-  const patchOf = (slice: object) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [], queued: [slice], recent: [], playbooks: [], gates: [] } } });
+  const patchOf = (slice: object) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [], queued: [slice], playbooks: [], gates: [] } } });
   expect(viewPatch.parse(patchOf(railSlice))).toEqual(patchOf(railSlice));
   expect(viewPatch.safeParse(patchOf(omit(railSlice, 'milestoneTitle')))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.queued[0].milestoneTitle' }] });
-  expect(viewPatch.safeParse({ ...patchOf(railSlice), view: { name: 'workRail', value: { active: [], queued: [], recent: [] } } }))
+  expect(viewPatch.safeParse({ ...patchOf(railSlice), view: { name: 'workRail', value: { active: [], queued: [] } } }))
     .toMatchObject({ ok: false, issues: [{ path: '$.view.value.playbooks' }, { path: '$.view.value.gates' }] });
 });
 
@@ -733,7 +733,7 @@ test('M93: a live rail slice, a playbook step and a pipeline step carry their ru
     runner: 'codex', model: 'gpt', summary: 'Found it' };
   const playbook = { runId: RUN, workflowSlug: 'research', title: 'Research', objective: 'Q'.repeat(400), state: 'running', error: null, createdAt: 1, updatedAt: 2, steps: [step] };
   const patchOf = (slice: object, steps: object[] = [step]) =>
-    ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [slice], queued: [], recent: [], playbooks: [{ ...playbook, steps }], gates: [] } } });
+    ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'workRail', value: { active: [slice], queued: [], playbooks: [{ ...playbook, steps }], gates: [] } } });
   expect(viewPatch.parse(patchOf(live))).toEqual(patchOf(live));
   expect(viewPatch.safeParse(patchOf({ ...live, activeRunner: '' }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.active[0].activeRunner' }] });
   expect(viewPatch.safeParse(patchOf({ ...live, stepIndex: -1 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.active[0].stepIndex' }] });
@@ -916,17 +916,11 @@ test('a transcript pages before, after or around an ordinal, and a long tool out
   expect(blob.output.parse({ text: 'full output' })).toEqual({ text: 'full output' });
 });
 
-test('the engine sends notify events to the server, a browser says which chat it watches, and compact, retry and edit stay the owner\'s', () => {
-  const event = { type: 'notify.event', event: 'leadReplied', eventId: 'e1', sessionId: SESSION, title: 'Lead replied', body: 'Done.' };
-  expect(engineToServer.parse(event)).toEqual(event);
-  expect(engineToServer.safeParse({ ...event, event: 'sliceMerged' })).toMatchObject({ ok: false, issues: [{ path: '$.event' }] });
-  const slice = { ...event, event: 'sliceCompleted', eventId: 'slice-completed:s1', sessionId: null, route: 'work', sliceId: SLICE };
-  expect(engineToServer.parse(slice)).toEqual(slice);
-  expect(engineToServer.safeParse({ ...slice, route: 'settings' })).toMatchObject({ ok: false, issues: [{ path: '$.route' }] });
+test('a toast names an Inbox alert, a browser says which chat it watches, and compact, retry and edit stay the owner\'s', () => {
   expect(RPC_CATALOG['global.settings.set'].input.parse({ changes: { notifyEvents: { highLoad: false } } })).toEqual({ changes: { notifyEvents: { highLoad: false } } });
   const grouped = { changes: { notifyEvents: { highQuestion: false, normalReport: true, lowShipped: true } } };
   expect(RPC_CATALOG['global.settings.set'].input.parse(grouped)).toEqual(grouped);
-  const toast = { type: 'server.toast', id: 'highLoad:1', event: 'highLoad', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 };
+  const toast = { type: 'server.toast', id: 'highLoad:1', event: 'normalHighLoad', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 };
   expect(serverToClient.parse(toast)).toEqual(toast);
   expect(serverToClient.safeParse({ ...toast, tone: 'urgent' })).toMatchObject({ ok: false, issues: [{ path: '$.tone' }] });
   expect(clientWatching.parse({ type: 'client.watching', projectId: null, sessionId: null })).toEqual({ type: 'client.watching', projectId: null, sessionId: null });

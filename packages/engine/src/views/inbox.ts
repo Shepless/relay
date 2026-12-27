@@ -34,40 +34,29 @@ export function inboxStanding(conn: Conn, kind: string, entityId: string, now: n
   return null;
 }
 
-/** Every item carries a priority, so the shared order applies. */
-const order = (a: InboxItem, b: InboxItem): number =>
-  compareInboxItems({ ...a, priority: a.priority ?? 'low' }, { ...b, priority: b.priority ?? 'low' });
-
-/** What `parts` hold: a part's own totals where it has them, else what it lists. */
+/** What `parts` hold: a part's own total where it has one, else what it lists. */
 function countsOf(parts: readonly Part[]): InboxHead['counts'] {
-  const counts = { needs: 0, ready: 0, unread: 0, high: 0 };
-  for (const { items, totals } of parts) {
-    counts.needs += totals?.needs ?? items.filter((item) => item.bucket === 'needs_you').length;
-    counts.ready += totals?.ready ?? items.filter((item) => item.bucket === 'ready_to_land').length;
-    counts.high += totals?.high ?? items.filter((item) => item.priority === 'high').length;
-    counts.unread += items.filter((item) => item.bucket === 'activity' && item.readAt === null).length;
-  }
-  return counts;
+  return { high: parts.reduce((high, { items, totals }) => high + (totals?.high ?? items.filter((item) => item.priority === 'high').length), 0) };
 }
 
 function combined(parts: readonly Part[]): ProjectInbox {
   return {
-    items: parts.flatMap((part) => part.items).sort(order), counts: countsOf(parts),
+    items: parts.flatMap((part) => part.items).sort(compareInboxItems), counts: countsOf(parts),
     more: parts.flatMap((part) => part.more ?? []), done: [], snoozed: [],
   };
 }
 
-/** What the host keeps of the Inbox: every High item and the most important of the rest, snoozed ones included, under the engine's own counts. */
+/** What the host keeps of the Inbox: every High item and the most important of the rest, snoozed ones included, under the engine's own count. */
 function headOf(parts: readonly Part[]): InboxHead {
   const items = [
     ...parts.flatMap((part) => part.items).map((item) => ({ ...item, snoozedUntil: null })),
     ...parts.flatMap((part) => part.snoozed),
-  ].sort(order);
+  ].sort(compareInboxItems);
   const high = items.filter((item) => item.priority === 'high');
   return { items: [...high.slice(0, INBOX_HEAD_HIGH_CAP), ...items.slice(high.length, high.length + INBOX_HEAD_CAP)], counts: countsOf(parts) };
 }
 
-/** The newest `source` lists, with its totals when it was not read to its end: one that was has listed all it counts. */
+/** The newest `source` lists, with its total when it was not read to its end: one that was has listed all it counts. */
 function readCounted(source: Source, conn: Conn, now: number): Part {
   const part = source.read(conn, now);
   return source.counted && part.more ? { ...part, totals: source.totals(conn, now) } : part;
@@ -80,7 +69,7 @@ const altered = ({ tables, folds }: Source, changes: Changes, cardsMoved: boolea
 /**
  * The newest of every source, or the one page `after` names, as `draw` puts it together. It keeps what each source last
  * listed, so a commit reads again only the sources it can alter, and answers a new value only when that value differs.
- * With `totals`, it also counts what waits on the owner, or is High, past what is listed.
+ * With `totals`, it also counts what is High past what is listed.
  */
 function projection<V>(
   conn: Conn, now: () => number, draw: (parts: readonly Part[]) => V, { after, totals = false }: { readonly after?: InboxCursor | undefined; readonly totals?: boolean } = {},
@@ -216,8 +205,8 @@ export function priorityInbox(conn: Conn, now: () => number) {
     older.push(...page.more);
   }
   const counts: Record<InboxPriority, number> = { high: 0, normal: 0, low: 0 };
-  for (const item of open) counts[item.priority ?? 'low'] += 1;
-  return { inbox: { ...inbox, counts }, high: open.filter((item) => item.priority === 'high').sort(order) };
+  for (const item of open) counts[item.priority] += 1;
+  return { inbox: { ...inbox, counts }, high: open.filter((item) => item.priority === 'high').sort(compareInboxItems) };
 }
 
 /**

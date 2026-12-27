@@ -435,7 +435,7 @@ test('broadcastToast delivers to every open tab, skips closed ones, and is not r
   const open = h.tab();
   const left = h.tab();
   left.close();
-  const toast = { type: 'server.toast', id: 'highLoad:1', event: 'highLoad', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 1_000 } as const;
+  const toast = { type: 'server.toast', id: 'highLoad:1', event: 'normalHighLoad', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 1_000 } as const;
 
   h.mux.broadcastToast(toast);
   const later = h.tab();
@@ -569,9 +569,10 @@ test('the global Inbox is served with every engine asleep, and one timer brings 
   const { store } = openGlobalStore(':memory:');
   store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
   const later = (entityId: string, snoozedUntil: number) => ({
-    kind: 'slice', entityId, occurrence: 'o', bucket: 'needs_you' as const, title: entityId, subtitle: '', occurredAt: 1, readAt: null, snoozedUntil, metaJson: null,
+    kind: 'slice', entityId, occurrence: 'o', title: entityId, subtitle: '', occurredAt: 1, readAt: null, snoozedUntil, metaJson: null, priority: 'high' as const,
+    badge: 'Held build', canDismiss: false, canSnooze: true, actions: [{ verb: 'open' as const, label: 'Open build' }], alertKey: 'highHeldBuild' as const,
   });
-  store.inboxHead.replace('p-a', [later('first', 2_000), later('second', 5_000)], { needs: 0, ready: 0, unread: 0 }, 1_000);
+  store.inboxHead.replace('p-a', [later('first', 2_000), later('second', 5_000)], { high: 0 }, 1_000);
   const hold = vi.fn();
   const mux = new Multiplexer({
     global: {}, engines: { hold, send: () => true }, project: { rpcs: {}, views: {}, streams: {} },
@@ -579,10 +580,10 @@ test('the global Inbox is served with every engine asleep, and one timer brings 
   });
   const timer = snoozeTimer(store.inboxHead, () => mux.changed('globalInbox'));
   timer.arm();
-  const got: { view: { value: { projects: { counts: { needs: number }; items: { entityId: string }[] }[] } } }[] = [];
+  const got: { view: { value: { projects: { counts: { high: number }; items: { entityId: string }[] }[] } } }[] = [];
   mux.connect({ isLocal: true, send: (text) => void got.push(JSON.parse(text) as (typeof got)[number]), close: () => undefined })
     .message(JSON.stringify({ type: 'view.sub', subId: 'i', view: { name: 'globalInbox' } }));
-  const shown = () => got.at(-1)?.view.value.projects.map((head) => [head.counts.needs, head.items.map((item) => item.entityId)]);
+  const shown = () => got.at(-1)?.view.value.projects.map((head) => [head.counts.high, head.items.map((item) => item.entityId)]);
 
   expect(shown()).toEqual([[0, []]]);
   await vi.advanceTimersByTimeAsync(1_000);
@@ -592,7 +593,7 @@ test('the global Inbox is served with every engine asleep, and one timer brings 
   expect(hold).not.toHaveBeenCalled();
   timer.close();
   // an engine's last report during shutdown must not bring the timer back
-  store.inboxHead.replace('p-a', [later('third', 9_000)], { needs: 0, ready: 0, unread: 0 }, 5_000);
+  store.inboxHead.replace('p-a', [later('third', 9_000)], { high: 0 }, 5_000);
   timer.arm();
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();

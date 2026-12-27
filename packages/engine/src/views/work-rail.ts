@@ -1,4 +1,4 @@
-// The rail reads running and held slices, the first 50 queued and the 4 last finished in one indexed statement.
+// The rail reads running and held slices and the first 50 queued in one indexed statement.
 // Live codes count preceding siblings within their milestone. A change to an unseen sibling can renumber a visible
 // slice, so recheck ranks on slice changes and reuse unchanged lists to avoid redundant patches. A second
 // statement reads the Playbook runs (every open one and the 4 last finished, from their chat cards), and runs again only
@@ -26,7 +26,7 @@ type RailArchitecture = NonNullable<WorkRail['architecture']>;
 type RailAbTest = NonNullable<WorkRail['abTests']>[number];
 
 const QUEUED_SHOWN = 50;
-const RECENT_SHOWN = 4;
+const FINISHED_PLAYBOOKS_SHOWN = 4;
 
 // WorkBoard numbers all siblings in plan order, including slices outside this view.
 export const RANK = `(SELECT count(*) FROM slices AS sibling WHERE sibling.milestone_id = s.milestone_id
@@ -110,23 +110,16 @@ const LIVE_JOIN = `LEFT JOIN step_dispatches AS d ON d.id = (SELECT id FROM step
     LEFT JOIN runs AS lr ON lr.id = pr.run_id`;
 const FROM = `FROM slices AS s LEFT JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
 /**
- * Pinned to `slices_done_recent`: left to choose, the planner seeks `slices_active` by state and sorts every finished
- * slice, a cost that grows with history.
- */
-const FINISHED_FROM = `FROM slices AS s INDEXED BY slices_done_recent LEFT JOIN milestones AS m ON m.id = s.milestone_id ${RUNTIME_JOIN}`;
-/**
- * Each arm seeks its own index: `slices_active` for running and held slices, `slices_queued_order`
- * for the queue, `slices_done_recent` for the finished. The arms' orders are applied in code, as a compound select
- * keeps no order across them.
+ * Each arm seeks its own index: `slices_active` for running and held slices and `slices_queued_order` for the queue. The
+ * arms' orders are applied in code, as a compound select keeps no order across them.
  */
 const LOAD = `SELECT * FROM (SELECT 0 AS arm, ${COLUMNS}, ${LIVE_COLUMNS} ${FROM} ${LIVE_JOIN}
     WHERE s.state = 'active' OR (s.hold_code IS NOT NULL AND s.state IN ('planned', 'queued')))
   UNION ALL SELECT * FROM (SELECT 1 AS arm, ${COLUMNS}, ${NO_LIVE} ${FROM}
-    WHERE s.state = 'queued' AND s.hold_code IS NULL ORDER BY s.queued_seq, s.updated_at LIMIT ${QUEUED_SHOWN})
-  UNION ALL SELECT * FROM (SELECT 2 AS arm, ${COLUMNS}, ${NO_LIVE} ${FINISHED_FROM}
-    WHERE s.state IN ('completed', 'released') ORDER BY s.updated_at DESC, s.id DESC LIMIT ${RECENT_SHOWN})`;
+    WHERE s.state = 'queued' AND s.hold_code IS NULL ORDER BY s.queued_seq, s.updated_at LIMIT ${QUEUED_SHOWN})`;
 /** Whether any changed slice could appear: one primary-key lookup per changed id. */
-const PROBE = `SELECT 1 FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?)) AND (s.state <> 'planned' OR s.hold_code IS NOT NULL) LIMIT 1`;
+const PROBE = `SELECT 1 FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?))
+  AND (s.state IN ('active', 'queued') OR (s.state = 'planned' AND s.hold_code IS NOT NULL)) LIMIT 1`;
 
 const PLAYBOOK_COLUMNS = `r.id AS runId, r.objective, r.pipeline_json AS pipeline, r.state, r.ended_at AS endedAt, r.created_at AS createdAt,
     r.updated_at AS updatedAt, i.id AS itemId, i.payload_json AS payload`;
@@ -141,7 +134,7 @@ const PLAYBOOK = "r.slice_id IS NULL AND r.workflow_kind = 'thinking'";
 const PLAYBOOKS = `SELECT * FROM (SELECT 0 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOOK_FROM.replace('%INDEX%', 'INDEXED BY runs_open')}
     WHERE r.ended_at IS NULL AND ${PLAYBOOK})
   UNION ALL SELECT * FROM (SELECT 1 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOOK_FROM.replace('%INDEX%', 'INDEXED BY runs_playbook_recent')}
-    WHERE r.ended_at IS NOT NULL AND ${PLAYBOOK} ORDER BY r.created_at DESC, r.id DESC LIMIT ${RECENT_SHOWN})`;
+    WHERE r.ended_at IS NOT NULL AND ${PLAYBOOK} ORDER BY r.created_at DESC, r.id DESC LIMIT ${FINISHED_PLAYBOOKS_SHOWN})`;
 /** The one Playbook run a view names, by primary key; its `arm` orders nothing. */
 const PLAYBOOK_BY_ID = `SELECT 0 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOOK_FROM.replace('%INDEX%', '')} WHERE r.id = ? AND ${PLAYBOOK}`;
 /** Every dispatch of the shown Playbook runs, oldest first, read by primary-key-bounded `run_id` seeks. */
@@ -217,7 +210,7 @@ interface DispatchRow {
 }
 
 interface RailRow extends HoldColumns {
-  readonly arm: 0 | 1 | 2;
+  readonly arm: 0 | 1;
   readonly sliceId: SliceId;
   readonly milestoneId: MilestoneId | null;
   readonly milestoneCode: string | null;
@@ -284,11 +277,10 @@ const sameSlice = (a: RailSlice, b: RailSlice): boolean =>
 // Ties break by id in code-point order, as SQLite's BINARY collation orders them.
 const byId = (a: RailSlice, b: RailSlice): number => (a.sliceId < b.sliceId ? -1 : a.sliceId > b.sliceId ? 1 : 0);
 type Order = (a: RailSlice, b: RailSlice) => number;
-/** Each arm's order: running and held by when their run started (a step change never moves one), queued in queue order, finished newest first. */
-const ORDERS: readonly [Order, Order, Order] = [
+/** Each arm's order: running and held by when their run started (a step change never moves one), queued in queue order. */
+const ORDERS: readonly [Order, Order] = [
   (a, b) => (a.runStartedAt ?? a.updatedAt) - (b.runStartedAt ?? b.updatedAt) || byId(a, b),
   (a, b) => (a.queuedSeq ?? 0) - (b.queuedSeq ?? 0) || a.updatedAt - b.updatedAt || byId(a, b),
-  (a, b) => b.updatedAt - a.updatedAt || byId(b, a),
 ];
 
 /** `next`, or `old` when it lists the same entries, so an unchanged list keeps its identity. */
@@ -403,7 +395,7 @@ class WorkRailSource implements ViewSource<WorkRail> {
     if (!slicesTouched && !playbooksTouched && !gatesTouched && !abTestsTouched) return current;
     const lists = slicesTouched ? this.readSlices(current) : current;
     const next = {
-      active: lists.active, queued: lists.queued, recent: lists.recent,
+      active: lists.active, queued: lists.queued,
       ...(playbooksTouched ? this.readPlaybooks(current) : keptPlaybooks(current)),
       gates: gatesTouched ? this.readGates(current.gates) : current.gates,
       abTests: abTestsTouched ? this.readAbTests(current.abTests ?? []) : current.abTests ?? [],
@@ -459,11 +451,11 @@ class WorkRailSource implements ViewSource<WorkRail> {
   }
 
   /** The slice lists as stored, reusing every slice and list of `old` that shows the same. */
-  private readSlices(old: Pick<WorkRail, 'active' | 'queued' | 'recent'> | null): Pick<WorkRail, 'active' | 'queued' | 'recent'> {
+  private readSlices(old: Pick<WorkRail, 'active' | 'queued'> | null): Pick<WorkRail, 'active' | 'queued'> {
     const rows = this.conn.prepare(LOAD).all() as unknown as RailRow[];
-    const was = old ?? { active: [], queued: [], recent: [] };
-    const before = new Map([...was.active, ...was.queued, ...was.recent].map((slice) => [slice.sliceId, slice]));
-    const arms: [RailSlice[], RailSlice[], RailSlice[]] = [[], [], []];
+    const was = old ?? { active: [], queued: [] };
+    const before = new Map([...was.active, ...was.queued].map((slice) => [slice.sliceId, slice]));
+    const arms: [RailSlice[], RailSlice[]] = [[], []];
     this.hasRanks = rows.some(row => row.sliceCode !== null);
     this.shownSlices.clear();
     this.shownMilestones.clear();
@@ -476,11 +468,10 @@ class WorkRailSource implements ViewSource<WorkRail> {
       if (row.milestoneId !== null) this.shownMilestones.add(row.milestoneId);
       if (liveRunId !== null) this.liveRuns.add(liveRunId);
     }
-    const [active, queued, recent] = arms;
+    const [active, queued] = arms;
     return {
       active: keepList(was.active, active.sort(ORDERS[0])),
       queued: keepList(was.queued, queued.sort(ORDERS[1])),
-      recent: keepList(was.recent, recent.sort(ORDERS[2])),
     };
   }
 

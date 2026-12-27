@@ -190,7 +190,7 @@ test('only a slice with a live build is offered, and a failed read of it retries
     currentStep: 'build', workflowSlug: 'feature', milestoneId, milestoneCode: 'M127', milestoneTitle: 'Source', queuedSeq: null, updatedAt: 0 };
   const held = { ...slice, sliceId: '2c6d4b2f-8e3a-4f9b-8d7c-2b3c4d5e6f70', sliceCode: 'M127-3', state: 'queued', queuedSeq: 1 };
   const worktrees = [{ sliceId: slice.sliceId, title: 'Build', code: 'M127/01', branch: 'relay/build' }];
-  await wire.show('workRail', { active: [slice, held], queued: [], recent: [], playbooks: [], gates: [] });
+  await wire.show('workRail', { active: [slice, held], queued: [], playbooks: [], gates: [] });
   await wire.show('source', { ...clean, worktrees });
   await act(async () => { query('[aria-label="Branch / Worktree: main"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); });
   const items = () => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));

@@ -1,7 +1,7 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { INBOX_ALERT_KEYS } from './inbox-policy';
 import { inboxHead } from './rpc/inbox';
-import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, sliceId, timestamp, workflowSchema } from './rpc/common';
+import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
 import { MCP_ROLE_SCOPES, resolvedMcpServer } from './mcp';
 import { previewSurface } from './preview-config';
@@ -329,10 +329,6 @@ export const engineToServer = discriminated(
   object({ type: literal('lease.release'), leaseId: name }),
   object({ type: literal('preview.command'), callId, command: previewCommand }),
   object({ type: literal('host.call'), callId, call: hostCall }),
-  /**
-   * Engine signal that a runner session failed due to expired or rejected authentication,
-   * so the server flips the subscription to `auth_required` immediately.
-   */
   /** A finished turn for the host's token ledger; `minActiveTurnId` is the oldest turn still running (null when none). */
   object({
     type: literal('usage.turn'),
@@ -347,23 +343,11 @@ export const engineToServer = discriminated(
     buckets: refine(array(usageBucket), (rows) => (rows.length <= 500 ? null : 'at most 500 buckets per chunk')),
     final: boolean(),
   }),
-  object({ type: literal('subscription.authFailed'), subscriptionId: name, reason: string() }),
   /**
-   * A project notification for the server to weigh against the owner's `notifyEvents` setting and send by Web Push, so
-   * the engine never opens `global.db`.
+   * Engine signal that a runner session failed due to expired or rejected authentication,
+   * so the server flips the subscription to `auth_required` immediately.
    */
-  object({
-    type: literal('notify.event'),
-    event: oneOf(['leadReplied', 'questions', 'failures', 'usageLimit', 'releaseReady', 'milestoneReleased', 'sliceCompleted']),
-    eventId: name,
-    /** The chat the event came from; null when none did (a slice or release event with no Lead behind it). */
-    sessionId: nullable(sessionId),
-    /** Which screen a tap opens (the server builds the URL); absent means Lead's chat. */
-    route: optional(oneOf(['lead', 'work', 'releases'])),
-    sliceId: optional(sliceId),
-    title: string(),
-    body: string(),
-  }),
+  object({ type: literal('subscription.authFailed'), subscriptionId: name, reason: string() }),
   rpcAnswered,
   rpcRefused,
   viewPatch,
@@ -384,13 +368,13 @@ const serverLifecycle = object({
 });
 
 /**
- * A gated notification toast pushed to every open desktop tab when an event passes `NotificationService`.
- * `id` deduplicates identical events within a tab; `url` is an in-app hash route (`/#/…`) to open when clicked.
+ * A gated notification toast pushed to every open desktop tab when an Inbox item passes `NotificationService`.
+ * `id` deduplicates identical items within a tab; `url` is an in-app hash route (`/#/…`) to open when clicked.
  */
 const serverToast = object({
   type: literal('server.toast'),
   id: name,
-  event: oneOf(['leadReplied', 'questions', 'failures', 'usageLimit', 'releaseReady', 'milestoneReleased', 'sliceCompleted', 'updateAvailable', 'previewFailed', 'highLoad', ...INBOX_ALERT_KEYS]),
+  event: oneOf(INBOX_ALERT_KEYS),
   tone: oneOf(['info', 'success', 'warning', 'error']),
   title: string(),
   body: string(),

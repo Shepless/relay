@@ -40,7 +40,7 @@ function open(runId: RunId | null = RUN) {
   const show = (...playbooks: object[]) =>
     act(() => events?.message(JSON.stringify({
       type: 'view.patch', subId: sent.find((message) => message.view?.name === 'workRail')?.subId, rev: (rev += 1),
-      view: { name: 'workRail', value: { active: [], queued: [], recent: [], gates: [], playbooks } },
+      view: { name: 'workRail', value: { active: [], queued: [], gates: [], playbooks } },
     })));
   const calls = () => sent.filter((message) => message.type === 'rpc.call');
   /** Answers the latest `pipeline.runs` call with these dispatches, or fails it. */
@@ -56,7 +56,7 @@ function open(runId: RunId | null = RUN) {
   const showNamed = (named: object | null) =>
     act(() => events?.message(JSON.stringify({
       type: 'view.patch', subId: sent.find((message) => message.view?.name === 'workRail' && message.view.runId === RUN)?.subId, rev: (rev += 1),
-      view: { name: 'workRail', value: { run: named, active: [], queued: [], recent: [], gates: [], playbooks: [] } },
+      view: { name: 'workRail', value: { run: named, active: [], queued: [], gates: [], playbooks: [] } },
     })));
   return { sent, actions, show, showNamed, calls, answerRuns, closed: () => closed };
 }

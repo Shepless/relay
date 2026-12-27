@@ -417,7 +417,7 @@ function feedRail(screen: ReturnType<typeof renderLeadChat>) {
     sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'M6', title: 'Composer', state: 'active', hold: null, nextRetryAt: null,
     currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 0,
   };
-  screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], recent: [], playbooks: [], gates: [] } } });
+  screen.say({ type: 'view.patch', subId: screen.subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [composer], queued: [], playbooks: [], gates: [] } } });
 }
 
 /** A running playbook run on the work rail, as its view carries it. */
@@ -427,7 +427,7 @@ function feedPlaybook(screen: ReturnType<typeof renderLeadChat>) {
     createdAt: 0, updatedAt: 0, steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: null, artifacts: [], startedAt: 0, endedAt: null }],
   };
   const subId = screen.sent.findLast((message) => message.view?.name === 'workRail')?.subId;
-  screen.say({ type: 'view.patch', subId, rev: 1, view: { name: 'workRail', value: { active: [], queued: [], recent: [], playbooks: [run], gates: [] } } });
+  screen.say({ type: 'view.patch', subId, rev: 1, view: { name: 'workRail', value: { active: [], queued: [], playbooks: [run], gates: [] } } });
 }
 const playbookRow = (scope: ParentNode) => Array.from(scope.querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Plan the launch'))!;
 // the slide-over heads itself with the run's subject (its objective's first sentence), the workflow's title in a pill
@@ -453,7 +453,7 @@ test('phone header shortcuts count what waits and runs, and each opens the one s
   try {
     await openChat(screen);
     feedRail(screen);
-    screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: { items: [], counts: { needs: 3, ready: 0, unread: 0, high: 3 }, more: [], done: [], snoozed: [] } } });
+    screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: { items: [], counts: { high: 3 }, more: [], done: [], snoozed: [] } } });
     expect(button('Inbox, 3 high priority').textContent).toContain('3');
     expect(button('Agents, 1 running').textContent).toContain('1');
     expect(sheet()).toBeNull();
@@ -1251,7 +1251,7 @@ test('/btw streams a side answer into a dashed card off the thread, with Stop, C
   await press(box); // typed out whole, Enter runs it rather than choosing it again
   const status = () => document.querySelector('section[aria-label="Status"]');
   const running = { sliceId: SLICE, milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'M6', title: 'Composer', state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0 };
-  say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], recent: [], playbooks: [], gates: [] } } });
+  say({ type: 'view.patch', subId: subOf('workRail'), rev: 1, view: { name: 'workRail', value: { active: [running], queued: [], playbooks: [], gates: [] } } });
   say({ type: 'view.patch', subId: subOf('baseline'), rev: 1, view: { name: 'baseline', value: { standing: 'failing', checkedAt: null } } });
   expect(status()?.textContent).toContain('1 running · 0 need you · 0 queued');
   expect(status()?.textContent).toContain('Main failing');
@@ -1313,10 +1313,11 @@ test('clicking a reply or reminder card in the Inbox jumps to and highlights its
   });
   screen.flush();
   const card = (entityId: string, sessionId: string, title: string, occurrence: string) => ({
-    kind: 'chat', entityId, occurrence, title, subtitle: 'New reply', occurredAt: 1, readAt: null, sessionId, bucket: 'activity',
+    kind: 'chat', entityId, occurrence, title, subtitle: 'New reply', occurredAt: 1, readAt: null, sessionId,
+    priority: 'normal', badge: 'Reply', canDismiss: true, canSnooze: true, alertKey: 'normalReply', actions: [{ verb: 'open', label: 'Open chat' }],
   });
   screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: {
-    items: [card('stored', CHAT, 'Newest reply', '92'), card(CHAT, CHAT, 'Colour reply', '13'), card(FRESH, FRESH, 'Release reply', '24')], counts: { needs: 0, ready: 0, unread: 2 }, more: [], done: [], snoozed: [],
+    items: [card('stored', CHAT, 'Newest reply', '92'), card(CHAT, CHAT, 'Colour reply', '13'), card(FRESH, FRESH, 'Release reply', '24')], counts: { high: 0 }, more: [], done: [], snoozed: [],
   } } });
   const needRow = (title: string) => rail()!.querySelector<HTMLButtonElement>(`[aria-label="Show in chat: ${title}"]`)!;
 

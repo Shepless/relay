@@ -3,8 +3,8 @@ import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { InboxAttachmentSheet } from './InboxAttachmentSheet';
 import { moveKey, type InboxActions, type InboxButton, type InboxTarget } from './inbox-actions';
-import { answersInline, buttonsOf, InlineAnswer } from './inbox-item-parts';
-import { backAt, inboxKey, priorityOf } from './inbox-model';
+import { answersInline, InlineAnswer } from './inbox-item-parts';
+import { backAt, inboxKey } from './inbox-model';
 import { Monogram } from './relay/Badge';
 import { Button, IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
@@ -54,7 +54,7 @@ function Dot({ row: { item }, state, message }: HeadingProps) {
     const unread = state.view === 'todo' && item.readAt === null;
     return unread ? <span aria-label="Unread" role="img" className="size-2 shrink-0 rounded-full bg-primary" /> : <span aria-hidden="true" className="size-2 shrink-0" />;
   }
-  const priority = priorityOf(item);
+  const { priority } = item;
   return <span data-priority={priority} aria-label={`${PRIORITY[priority].label} priority`} role="img" className={cn('size-2 shrink-0 rounded-full border-[1.5px]', PRIORITY[priority].dot)} />;
 }
 
@@ -71,7 +71,7 @@ function Heading({ row, state, message }: HeadingProps) {
             <span className="truncate">{project}</span>
           </span>
         )}
-        {item.badge !== undefined && <span className="inline-flex h-[22px] items-center rounded-full border border-edge bg-secondary px-2 font-medium whitespace-nowrap">{item.badge}</span>}
+        <span className="inline-flex h-[22px] items-center rounded-full border border-edge bg-secondary px-2 font-medium whitespace-nowrap">{item.badge}</span>
         <span className="ml-auto text-xs tabular-nums whitespace-nowrap text-muted-foreground">{ago(item.occurredAt)}</span>
       </div>
       <Words row={row} state={state} message={message} />
@@ -164,7 +164,7 @@ interface ButtonsProps {
 
 function Buttons({ row, actions, answering, onAnswering, jumps }: ButtonsProps) {
   const { item } = row;
-  return buttonsOf(item).filter((button) => !jumps || button.verb !== 'open').map((button: InboxButton, at) => {
+  return item.actions.filter((button) => !jumps || button.verb !== 'open').map((button: InboxButton, at) => {
     const inline = row.projectId !== null && answersInline(item, button);
     const open = inline && answering === button.cardId;
     return (
@@ -197,7 +197,7 @@ function PutAway({ row, actions }: { readonly row: InboxRowData; readonly action
   const { item } = row;
   return (
     <span className="ml-auto flex items-center gap-1">
-      {item.canSnooze !== false && <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(row, item)} />}
+      {item.canSnooze && <IconButton icon="clock" size="sm" label="Snooze until tomorrow 9:00 AM" onClick={() => actions.snooze(row, item)} />}
       {canDismiss(item) && <IconButton icon="check" size="sm" label="Dismiss" onClick={() => actions.done(row, item)} />}
     </span>
   );

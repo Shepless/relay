@@ -2,7 +2,7 @@
 // `inbox_state` by primary key and reads only inline columns (never `blobs/`). Rows not to be listed (snoozed, done, or
 // ineligible in a way no index can tell) are passed over a page at a time, up to a bound; a source that stops there or
 // fills its share says where, so the next read carries on from that place. Finished and failed work leaves the Inbox
-// after `WINDOW_MS`; what still stops work never does. For the host's totals, SQL alone counts what a source holds past
+// after `WINDOW_MS`; what still stops work never does. For the host's total, SQL alone counts what a source holds past
 // what it lists.
 import {
   cleanPlainText, INBOX_TYPES, isRecordPath, type InboxCursor, type InboxHead, type InboxItem,
@@ -11,9 +11,8 @@ import type { SqlConnection } from '@relay-v3/storage';
 
 export type Conn = Pick<SqlConnection, 'prepare'>;
 type Capability = 'priority' | 'badge' | 'canDismiss' | 'canSnooze' | 'actions' | 'alertKey';
-/** An item as a source draws it: with its capabilities, and the legacy bucket the current screens still group by. */
-export type Candidate = Omit<InboxItem, 'readAt' | 'bucket' | Capability>
-  & Required<Pick<InboxItem, 'bucket' | Capability>>;
+/** An item as a source draws it: not yet joined with whether the owner has read it. */
+export type Candidate = Omit<InboxItem, 'readAt'>;
 export type SessionRef = NonNullable<Candidate['sessionId']>;
 export type SliceRef = NonNullable<Candidate['sliceId']>;
 export type RunRef = NonNullable<Candidate['runId']>;
@@ -83,22 +82,20 @@ interface Read {
   readonly match?: string;
   /** Whether it is finished or failed work, which leaves after `WINDOW_MS`. */
   readonly window?: true;
-  /** Of the listed rows, which count as needing the owner, as ready to land, and as High. */
-  readonly needs?: string;
-  readonly ready?: string;
+  /** Of the listed rows, which count as High; none when left out. */
   readonly high?: string;
 }
 
 export interface Statements {
   readonly page: string;
   readonly rows: string;
-  /** How many rows are listed in all: the page's own conditions, with no row read out. */
+  /** How many High rows are listed in all: the page's own conditions, with no row read out. */
   readonly totals: string;
 }
 
 export function statementsOf(read: Read): Statements {
-  const { columns, table, index, joins = '', at, id, kind, entityId, occurrence, eligible = '1', needs = '1', high = '0' } = read;
-  const { ready = `NOT (${needs})`, match = `${id} IN (SELECT value FROM json_each(?))` } = read;
+  const { columns, table, index, joins = '', at, id, kind, entityId, occurrence, eligible = '1', high = '0' } = read;
+  const { match = `${id} IN (SELECT value FROM json_each(?))` } = read;
   const where = read.window ? `${read.where} AND ${at} >= $since` : read.where;
   const select = `SELECT ${columns}, ${at} AS at, ${id} AS cursorId, ${occurrence} AS occurrence, coalesce(${eligible}, 0) AS eligible`;
   const from = `FROM ${table}${index ? ` INDEXED BY ${index}` : ''} ${joins} LEFT JOIN inbox_state AS x ON x.kind = ${kind} AND x.entity_id = ${entityId}`;
@@ -109,7 +106,7 @@ export function statementsOf(read: Read): Statements {
   ${from}
   WHERE ${where} AND (${at}, ${id}) < (?, ?) ORDER BY ${at} DESC, ${id} DESC LIMIT ${PAGE}`,
     rows: `${select} FROM ${table} ${joins} WHERE ${where} AND ${match}`,
-    totals: `SELECT count(*) FILTER (WHERE ${needs}) AS needs, count(*) FILTER (WHERE ${ready}) AS ready, count(*) FILTER (WHERE ${high}) AS high
+    totals: `SELECT count(*) FILTER (WHERE ${high}) AS high
   ${from} WHERE ${where} AND ${at} < ${NEWEST.at} AND (${eligible}) AND NOT ${hidden}`,
   };
 }
@@ -134,7 +131,7 @@ interface PageRow {
 type SnoozedItem = InboxItem & { readonly snoozedUntil: number };
 
 /** What a source holds in all, however few are listed. */
-type Totals = Pick<InboxHead['counts'], 'needs' | 'ready'> & { readonly high: number };
+type Totals = InboxHead['counts'];
 
 /** What one source lists, and where its next page starts when it was not read to its end. */
 export interface Part {

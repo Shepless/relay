@@ -22,15 +22,12 @@ export function messageTargetOf({ kind, sessionId, occurrence, ordinal: asked }:
   return sessionId !== undefined && Number.isInteger(ordinal) ? { sessionId, ordinal: ordinal! } : null;
 }
 
-/** A source not yet moved over to priorities files only a bucket: what waited on the owner is High, the rest Low. */
-export const priorityOf = ({ priority, bucket }: InboxItem): InboxPriority => priority ?? (bucket === 'activity' ? 'low' : 'high');
-
 export type PriorityGroups<T> = Readonly<Record<InboxPriority, readonly T[]>>;
 
 /** `rows` under High, Normal and Low, each in the Inbox's one order. */
 export function byPriority<T>(rows: readonly T[], itemOf: (row: T) => InboxItem): PriorityGroups<T> {
   const ordered = rows
-    .map((row) => ({ row, order: { ...itemOf(row), priority: priorityOf(itemOf(row)) } }))
+    .map((row) => ({ row, order: itemOf(row) }))
     .sort((a, b) => compareInboxItems(a.order, b.order));
   const of = (priority: InboxPriority) => ordered.filter(({ order }) => order.priority === priority).map(({ row }) => row);
   return { high: of('high'), normal: of('normal'), low: of('low') };

@@ -272,7 +272,7 @@ test('an open drilled run is read again after Stop or an answered gate, and when
   await screen.show('triggers', { triggers: [EVENT], unreadCount: 0, ...NONE });
   await screen.answer('triggers.runs', { runs: [RUNNING] });
   const railOf = (status: string) => ({
-    active: [], queued: [], recent: [], gates: [],
+    active: [], queued: [], gates: [],
     playbooks: [{ runId: RUN, workflowSlug: 'research', title: 'Research', objective: 'o', state: 'running', error: null, createdAt: 1, updatedAt: 2, steps: [{ name: 'research', type: 'agent', output: 'report', status, sessionId: null, artifacts: [], startedAt: 1, endedAt: null }] }],
   });
   await screen.show('workRail', railOf('running'));

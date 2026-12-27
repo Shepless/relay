@@ -150,8 +150,8 @@ const workRailAbTest = object({
 });
 /**
  * The work Lead Chat's rail shows, bounded whatever the roadmap's size: every running slice and every held one not yet
- * finished (`active`, least recently changed first), the first 50 unheld queued slices in queue order (`queued`), and
- * the 4 most recently finished (`recent`, newest first). An unheld planned slice is never on it. `playbooks` lists every
+ * finished (`active`, least recently changed first) and the first 50 unheld queued slices in queue order (`queued`).
+ * An unheld planned slice is never on it, nor is a finished one. `playbooks` lists every
  * open playbook run (running or awaiting its gate, newest started first) and then the 4 most recently started of the finished.
  * `gates` lists every release awaiting its gate, most recently changed first. `abTests` lists every open A/B test, newest
  * started first. Given a `runId`, `run` is that one run.
@@ -159,7 +159,7 @@ const workRailAbTest = object({
 const workRail = projectView('workRail', { runId: optional(runId) }, object({
   /** The playbook run `runId` named, however old and with or without a chat; null when there is none. */
   run: optional(nullable(workRailPlaybook)),
-  active: array(workRailSlice), queued: array(workRailSlice), recent: array(workRailSlice), playbooks: array(workRailPlaybook),
+  active: array(workRailSlice), queued: array(workRailSlice), playbooks: array(workRailPlaybook),
   gates: array(workRailGate),
   architecture: optional(nullable(workRailArchitecture)),
   abTests: optional(array(workRailAbTest)),

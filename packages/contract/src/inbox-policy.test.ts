@@ -22,7 +22,6 @@ test('every type rings a switch grouped under its own priority, and no live bloc
   expect(Object.entries(INBOX_TYPES).filter(([, rule]) => rule.blocker).map(([type]) => type))
     .toEqual(['question', 'approval', 'release', 'held_build', 'preview_down', 'sign_in']);
   expect(canDismiss({ canDismiss: false, alertKey: 'normalReport' })).toBe(false);
-  expect(canDismiss({})).toBe(false);
 });
 
 test('each item opens somewhere real, an old run with no chat in the run inspector', () => {

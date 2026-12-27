@@ -3,17 +3,16 @@ import { engineToServer, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, RPC_CATALOG, viewP
 
 const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a';
 
-const legacy = { kind: 'question', entityId: 'q', occurrence: '1', title: 'Which colour?', subtitle: 'Lead', occurredAt: 1, readAt: null };
+const listed = { kind: 'question', entityId: 'q', occurrence: '1', title: 'Which colour?', subtitle: 'Lead', occurredAt: 1, readAt: null };
 const item = {
-  ...legacy, priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion',
+  ...listed, priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion',
   actions: [{ verb: 'answer', label: 'Answer', cardId: 4, choices: ['Teal', 'Purple'] }, { verb: 'open', label: 'Close' }],
 };
-const head = (items: readonly object[]) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'inbox', value: { items, counts: { needs: 0, ready: 0, unread: 0, high: 1 }, more: [], done: [], snoozed: [] } } });
+const head = (items: readonly object[]) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'inbox', value: { items, counts: { high: 1 }, more: [], done: [], snoozed: [] } } });
 const accepts = (value: object): boolean => viewPatch.safeParse(head([value])).ok;
 
 test('an item declares its priority, badge, what it allows and one or two buttons, all together, with at most one thing to view', () => {
   expect(viewPatch.parse(head([item]))).toEqual(head([item]));
-  expect(accepts({ ...legacy, bucket: 'needs_you' })).toBe(true);
   for (const attachment of [
     { kind: 'code', label: 'View code', sliceId: '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b' },
     { kind: 'design', label: 'View design', path: 'designs/inbox.html' },
@@ -21,7 +20,7 @@ test('an item declares its priority, badge, what it allows and one or two button
   const unbadged = Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'badge'));
   for (const [why, refused] of Object.entries({
     'no badge': unbadged,
-    'no capabilities but an attachment': { ...legacy, attachment: { kind: 'doc', label: 'View doc', path: 'docs/a.md' } },
+    'no capabilities': listed,
     'no button': { ...item, actions: [] },
     'three buttons': { ...item, actions: [...item.actions, item.actions[1]] },
     'an unknown priority': { ...item, priority: 'urgent' },
@@ -34,7 +33,7 @@ test('a head carries every High item up to its cap and fifty others beside them'
   const headOf = (high: number, other: number) => ({
     items: [...Array<object>(high).fill(item), ...Array<object>(other).fill({ ...item, priority: 'normal', alertKey: 'normalReply', canDismiss: true })]
       .map((each) => ({ ...each, snoozedUntil: null })),
-    counts: { needs: high, ready: 0, unread: 0, high },
+    counts: { high },
   });
   const parses = (value: object): boolean => engineToServer.safeParse({ type: 'sync.inbox', head: value }).ok;
   expect(parses(headOf(INBOX_HEAD_HIGH_CAP, INBOX_HEAD_CAP))).toBe(true);

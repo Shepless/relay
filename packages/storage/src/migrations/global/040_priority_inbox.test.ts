@@ -14,15 +14,33 @@ test('040 gives stored heads a priority, keeps every row, and starts High alerts
   insert.run('c', 'ready_to_land', null);
   insert.run('d', 'activity', null);
 
-  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 40));
 
   expect(db.prepare('SELECT entity_id AS id, priority FROM inbox_head ORDER BY id').all()).toEqual([
     { id: 'a', priority: 'high' }, { id: 'b', priority: 'high' }, { id: 'c', priority: 'normal' }, { id: 'd', priority: 'low' },
   ]);
-  const store = storeAt(db, { now: 0 });
-  expect(store.inboxHead.listAll(0)[0]!.counts).toEqual({ needs: 2, ready: 0, unread: 0 });
-  expect(store.settings.get().notifyEvents).toMatchObject({ highSignIn: true, highQuestion: true, normalReply: false, lowShipped: false });
+  expect(db.prepare('SELECT needs_count AS needs, high_count AS high FROM inbox_head_meta').all()).toEqual([{ needs: 2, high: null }]);
+  expect(storeAt(db, { now: 0 }).settings.get().notifyEvents).toMatchObject({ highSignIn: true, highQuestion: true, normalReply: false, lowShipped: false });
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const plan = db.prepare("EXPLAIN QUERY PLAN DELETE FROM host_inbox_state WHERE project_id = 'p1'").all() as { detail: string }[];
   expect(plan.map(({ detail }) => detail)).toEqual([expect.stringContaining('host_inbox_state_project')]);
+});
+
+test('041 drops the buckets, keeps a head saved in the current shape, and forgets one saved before it', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 40));
+  const project = db.prepare('INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES (?, ?, ?, ?, 1, ?, 1)');
+  for (const [at, id] of ['old', 'current'].entries()) project.run(id, id, `/w/${id}`, at, id);
+  db.exec("INSERT INTO inbox_head_meta (project_id, synced_at, high_count) VALUES ('old', 5, NULL), ('current', 5, 1)");
+  const card = JSON.stringify({ badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion', actions: [{ verb: 'open', label: 'Open' }] });
+  const insert = db.prepare(`INSERT INTO inbox_head (project_id, kind, entity_id, bucket, priority, occurrence, occurred_at, title, capability_json)
+    VALUES (?, 'question', 'q', 'needs_you', 'high', '1', 1, 't', ?)`);
+  insert.run('old', null);
+  insert.run('current', card);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(storeAt(db, { now: 0 }).inboxHead.listAll(0)).toMatchObject([{ projectId: 'current', counts: { high: 1 }, items: [{ entityId: 'q', priority: 'high', badge: 'Question' }] }]);
+  expect(db.prepare('SELECT project_id AS id FROM inbox_head').all()).toEqual([{ id: 'current' }]);
+  expect(db.prepare("SELECT name FROM pragma_table_info('inbox_head') WHERE name = 'bucket'").all()).toEqual([]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

@@ -27,12 +27,12 @@ const playbooks = (state: 'failed' | 'completed', label: string, more: { columns
   columns: `${PLAYBOOK_COLUMNS}${more.columns ?? ''}`,
   table: 'runs AS r', index: 'runs_thinking_recent', where: `r.slice_id IS NULL AND r.workflow_kind = 'thinking' AND r.state = '${state}'`,
   at: 'r.updated_at', id: 'r.id', kind: "'playbook'", entityId: 'r.id', occurrence: `'${label}:' || r.updated_at`, window: true,
-  needs: '0', ready: '0', ...(more.eligible ? { eligible: more.eligible } : {}), ...(more.high ? { high: more.high } : {}),
+  ...(more.eligible ? { eligible: more.eligible } : {}), ...(more.high ? { high: more.high } : {}),
 });
 
 interface PlaybookRow { runId: RunRef; occurrence: string; at: number; sessionId: SessionRef | null; title: string | null; objective: string }
 const playbookRefs = (row: PlaybookRow) => ({
-  kind: 'playbook', entityId: row.runId, occurrence: row.occurrence, bucket: 'activity' as const, title: plain(row.title, 'Playbook'),
+  kind: 'playbook', entityId: row.runId, occurrence: row.occurrence, title: plain(row.title, 'Playbook'),
   occurredAt: row.at, runId: row.runId, ...(row.sessionId ? { sessionId: row.sessionId } : {}),
 });
 
@@ -55,14 +55,13 @@ const COMPARISONS = statementsOf({
   columns: `r.id AS runId, r.lead_session_id AS sessionId, r.state, ${json('r.pipeline_json', '$.card.workflowTitle')} AS title`,
   table: 'runs AS r', index: 'runs_comparison_recent', where: "r.slice_id IS NULL AND r.release_id IS NULL AND r.workflow_kind = 'delivery'",
   at: 'r.updated_at', id: 'r.id', kind: "'comparison'", entityId: 'r.id', occurrence: "r.state || ':' || r.updated_at", window: true,
-  needs: '0', ready: '0',
   eligible: `r.state IN ('completed', 'failed') AND ${json('r.pipeline_json', '$.card.runId')} IS NOT NULL
     AND NOT ${leadReported('$.card.initiatedBy')}`,
 });
 
 interface ComparisonRow { runId: RunRef; occurrence: string; state: string; at: number; sessionId: SessionRef | null; title: string | null }
 const comparisonItem = (row: ComparisonRow): Candidate => ({
-  kind: 'comparison', entityId: row.runId, occurrence: row.occurrence, bucket: 'activity', title: plain(row.title, 'Model comparison'),
+  kind: 'comparison', entityId: row.runId, occurrence: row.occurrence, title: plain(row.title, 'Model comparison'),
   subtitle: row.state === 'completed' ? 'Model comparison finished' : 'Model comparison stopped with an error',
   occurredAt: row.at, runId: row.runId, ...(row.sessionId ? { sessionId: row.sessionId } : {}),
   ...capabilities('report', openAction('Open'), 'Comparison ready'),
@@ -77,7 +76,7 @@ const openCardIn = (turn: string): string => `EXISTS (SELECT 1 FROM items AS i I
     WHERE i.session_id = c.id AND i.hidden = 0 AND ${OPEN_QUESTION}${turn})`;
 const CHAT_READ = {
   table: 'sessions AS c', at: 'c.updated_at', id: 'c.id', kind: "'chat'", entityId: 'c.id', occurrence: 'CAST(c.last_notify_ordinal AS TEXT)',
-  window: true, needs: '0', ready: '0',
+  window: true,
 } as const;
 
 /** Whether mail `m` is about a run whose gate, build or release still waits on the owner, which `inbox-waits.ts` lists (or its card does). */
@@ -119,7 +118,7 @@ const UNREAD = statementsOf({
 
 interface ChatRow { sessionId: SessionRef; title: string; preview: string | null; occurrence: string; at: number }
 const chatRefs = (row: ChatRow) => ({
-  kind: 'chat', entityId: row.sessionId, occurrence: row.occurrence, bucket: 'activity' as const, title: plain(row.title, 'Chat'),
+  kind: 'chat', entityId: row.sessionId, occurrence: row.occurrence, title: plain(row.title, 'Chat'),
   subtitle: plain(row.preview, 'New reply'), occurredAt: row.at, sessionId: row.sessionId,
 });
 const chatItem = (row: ChatRow): Candidate => ({ ...chatRefs(row), ...capabilities('reply', openAction('Open chat')) });
@@ -135,12 +134,12 @@ const TRIGGERS = statementsOf({
   joins: `CROSS JOIN runs AS r ON r.id =
     (SELECT n.id FROM runs AS n WHERE n.trigger_id = t.id AND n.ended_at IS NOT NULL ORDER BY n.created_at DESC LIMIT 1)`,
   where: 't.last_result_at > coalesce(t.last_read_at, 0)', at: 't.last_result_at', id: 't.id', kind: "'trigger'", entityId: 't.id', occurrence: 'r.id',
-  eligible: "NOT (r.state = 'failed' AND r.workflow_kind = 'thinking' AND r.slice_id IS NULL)", window: true, needs: '0', ready: '0',
+  eligible: "NOT (r.state = 'failed' AND r.workflow_kind = 'thinking' AND r.slice_id IS NULL)", window: true,
 });
 
 interface TriggerRow { triggerId: string; occurrence: string; title: string; runId: RunRef; state: string; at: number; kept: string | null }
 const triggerItem = (row: TriggerRow): Candidate => ({
-  kind: 'trigger', entityId: row.triggerId, occurrence: row.occurrence, bucket: 'activity', title: plain(row.title, 'Trigger'),
+  kind: 'trigger', entityId: row.triggerId, occurrence: row.occurrence, title: plain(row.title, 'Trigger'),
   subtitle: row.state === 'completed' ? 'Triggered run finished' : 'Triggered run did not finish', occurredAt: row.at, runId: row.runId,
   ...keptAttachment(row.kept), ...capabilities('report', openAction('Open'), 'Trigger result'),
 });
@@ -151,12 +150,12 @@ const FIRST_FAILING = `(SELECT f.commit_id FROM baselines AS f WHERE f.id <= b.i
 /** The project's main branch failing its check, as the newest recorded check left it: once, however many builds it pauses or commits it lasts. */
 const MAIN_CHECK = statementsOf({
   columns: 'b.commit_id AS commitId', table: 'baselines AS b', where: "b.id = (SELECT max(id) FROM baselines) AND b.outcome = 'failed'",
-  at: 'b.created_at', id: 'b.id', kind: "'main_check'", entityId: "'main'", occurrence: FIRST_FAILING, needs: '0', ready: '0',
+  at: 'b.created_at', id: 'b.id', kind: "'main_check'", entityId: "'main'", occurrence: FIRST_FAILING,
   match: "'main' IN (SELECT value FROM json_each(?))",
 });
 
 const mainCheckItem = (row: { commitId: string; occurrence: string; at: number }): Candidate => ({
-  kind: 'main_check', entityId: 'main', occurrence: row.occurrence, bucket: 'activity', title: 'The main branch check is failing',
+  kind: 'main_check', entityId: 'main', occurrence: row.occurrence, title: 'The main branch check is failing',
   subtitle: `At commit ${row.commitId.slice(0, 8)}`, occurredAt: row.at, ...capabilities('check_health', openAction('Open'), 'Main check'),
 });
 
@@ -177,7 +176,7 @@ function checksItem(row: ChecksRow): Candidate {
     row.flakes ? `${row.flakes} flaky test ${row.flakes === 1 ? 'file' : 'files'}` : '',
   ].filter(Boolean).join(' · ');
   return {
-    kind: 'checks', entityId: CHECK_ALERT_KEY, occurrence: row.occurrence, bucket: 'needs_you', title: 'Your checks could run better',
+    kind: 'checks', entityId: CHECK_ALERT_KEY, occurrence: row.occurrence, title: 'Your checks could run better',
     subtitle: findings || 'Several checks need attention', occurredAt: row.at,
     ...capabilities('check_health', [{ verb: 'fix_checks', label: 'Fix it' }, { verb: 'ask_checks', label: 'Ask Lead' }]),
   };

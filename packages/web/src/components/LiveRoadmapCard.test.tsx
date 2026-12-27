@@ -120,7 +120,7 @@ test('a read-only card follows its slice through the slot queue but offers no de
       sliceId: sid(1), milestoneId: mid(1), milestoneCode: 'M1', milestoneTitle: 'Milestone 1', title: 'Slice 1', state: 'active', hold: null, nextRetryAt: null,
       currentStep: 'test', stepNames: ['test'], workflowSlug: 'feature', queuedSeq: null, updatedAt: 0, waitingFor,
     }],
-    queued: [], recent: [], playbooks: [], gates: [],
+    queued: [], playbooks: [], gates: [],
   });
   const shown = () => [document.querySelector('[data-slot="card-head"]')?.textContent, document.querySelector('[aria-label^="Test · "]')?.getAttribute('aria-label')];
   const archived = card(true);

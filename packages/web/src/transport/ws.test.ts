@@ -596,7 +596,7 @@ test('server.lifecycle is kept in the lifecycle store, and a dropped wire does n
 
 test('server.toast and local toasts are deduplicated by id, bounded to 4 newest, dismissible, and validate contract', () => {
   const { socket, say, problems } = connect();
-  const base = { type: 'server.toast', event: 'highLoad', tone: 'warning', title: 'High load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 } as const;
+  const base = { type: 'server.toast', event: 'normalHighLoad', tone: 'warning', title: 'High load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 } as const;
   say({ ...base, id: 't1', tone: 'bad' });
   expect(socket.toasts.get()).toEqual([]);
   expect(problems).toHaveLength(1);

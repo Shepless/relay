@@ -33,11 +33,11 @@ function fakeChild() {
 /** A head of `count` open questions, the newest last. */
 function questions(count: number, snoozedUntil: number | null = null): InboxHead {
   const items = Array.from({ length: count }, (_, at) => ({
-    kind: 'question' as const, entityId: String(at + 1), occurrence: '1', bucket: 'needs_you' as const, title: `Q${at + 1}`, subtitle: 'Lead',
+    kind: 'question' as const, entityId: String(at + 1), occurrence: '1', title: `Q${at + 1}`, subtitle: 'Lead',
     occurredAt: at + 1, readAt: null, snoozedUntil, priority: 'high' as const, badge: 'Question', canDismiss: false, canSnooze: true,
     alertKey: 'highQuestion' as const, actions: [{ verb: 'answer' as const, label: 'Answer' }],
   }));
-  return { items, counts: { needs: snoozedUntil === null ? count : 0, ready: 0, unread: 0 } };
+  return { items, counts: { high: snoozedUntil === null ? count : 0 } };
 }
 
 /** The server's Inbox path over 20 registered projects, wired as `main.ts` wires it, with one socket following the view. */
@@ -100,7 +100,7 @@ test('the global Inbox over 20 projects wakes no sleeping engine and lists each 
   expect(view.all().map((head) => head.projectId).sort()).toEqual(PROJECTS);
   expect(spawn).toHaveBeenCalledTimes(WARM.length);
   expect(COLD.filter((id) => supervisor.state(id) !== 'cold')).toEqual([]);
-  expect(view.project(COLD[0]!)).toMatchObject({ counts: { needs: 60 } });
+  expect(view.project(COLD[0]!)).toMatchObject({ counts: { high: 60 } });
   expect(view.project(COLD[0]!)!.items.map((item) => item.title)).toEqual(Array.from({ length: 60 }, (_, at) => `Q${60 - at}`));
   expect(view.project(COLD[1]!)!.items.map((item) => item.title)).toEqual(['Q3', 'Q2', 'Q1']);
   view.close();
@@ -114,12 +114,12 @@ test('a snoozed question in each of 20 sleeping projects resurfaces and alerts o
   (await wake('p-00')).say({ type: 'sync.inbox', head: questions(1, 3_600_000) });
   await supervisor.stop('p-00');
   await vi.advanceTimersByTimeAsync(0);
-  expect(view.project('p-00')).toMatchObject({ stale: false, counts: { needs: 0 }, items: [] });
+  expect(view.project('p-00')).toMatchObject({ stale: false, counts: { high: 0 }, items: [] });
   expect(alerts).toEqual([]);
 
   await vi.advanceTimersByTimeAsync(3_600_000 - Date.now());
 
-  expect(view.all().map((head) => [head.counts.needs, head.items.length])).toEqual(PROJECTS.map(() => [1, 1]));
+  expect(view.all().map((head) => [head.counts.high, head.items.length])).toEqual(PROJECTS.map(() => [1, 1]));
   expect(alerts.map((alert) => alert.projectId).sort()).toEqual(PROJECTS);
   expect(new HostInbox({ store }).sweep()).toEqual([]);
   expect(PROJECTS.filter((id) => supervisor.state(id) !== 'cold')).toEqual([]);
@@ -138,7 +138,7 @@ test('a crashed engine that only waits on the owner is marked stale, keeps its l
   engine.crash();
   await vi.advanceTimersByTimeAsync(10 * 60_000);
 
-  expect(view.project('p-00')).toMatchObject({ stale: true, counts: { needs: 2 }, items: [{ title: 'Q2' }, { title: 'Q1' }] });
+  expect(view.project('p-00')).toMatchObject({ stale: true, counts: { high: 2 }, items: [{ title: 'Q2' }, { title: 'Q1' }] });
   expect(view.all().filter((head) => head.stale)).toHaveLength(1);
   expect(supervisor.state('p-00')).toBe('cold');
   expect(spawn).toHaveBeenCalledTimes(1);

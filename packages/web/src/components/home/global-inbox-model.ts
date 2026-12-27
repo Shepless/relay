@@ -1,14 +1,15 @@
 import type { GlobalInbox, InboxItem } from '@relay-v3/contract';
 import type { ViewValue } from '../../transport/ws';
-import { priorityOf } from '../inbox-model';
 import type { Attention } from '../relay/Badge';
 
 /** The pure side of Home's Inbox: every project's last reported items, in the order the owner reads them. */
 
 type Project = ViewValue<'projects'>['projects'][number];
+/** What naming a project's rows needs of it. */
+type Named = Pick<Project, 'projectId' | 'iconUrl'> & { readonly summary: Pick<Project['summary'], 'title'> };
 type Head = GlobalInbox['projects'][number];
 
-export const titleOf = ({ projectId, summary }: Project): string => summary.title || projectId;
+export const titleOf = ({ projectId, summary }: Named): string => summary.title || projectId;
 
 export const headsByProject = (inbox: GlobalInbox | null): ReadonlyMap<string, Head> =>
   new Map(inbox?.projects.map((head) => [head.projectId, head]));
@@ -36,7 +37,7 @@ export interface HomeInbox {
   readonly done: readonly (HomeRow & { readonly at: number; readonly how: 'done' })[];
   /** Exact, and may count more than the High rows carried. */
   readonly high: number;
-  /** Projects with more waiting than their head carries: the rest are in their own Inbox. */
+  /** Projects with more High items than their head carries: the rest are in their own Inbox. */
   readonly more: readonly { readonly projectId: string; readonly project: string; readonly count: number }[];
   readonly stale: readonly string[];
   /** Projects that have never reported: theirs is not an empty Inbox. */
@@ -46,27 +47,20 @@ export interface HomeInbox {
 const inScope = (scope: HomeScope, projectId: string | null): boolean =>
   scope === 'all' || (scope === 'host' ? projectId === null : projectId === scope.projectId);
 
-const isHigh = (item: InboxItem): boolean => priorityOf(item) === 'high';
+const isHigh = (item: InboxItem): boolean => item.priority === 'high';
 
-/**
- * A project's High total, `hosted` of them listed from the host, and how many items (High or waiting) are only in its
- * own Inbox. The reported total can fall short of what is listed: a head without priorities is counted by the server's
- * reading of its buckets, not {@link priorityOf}'s.
- */
+/** A project's High total, and how many High items are only in its own Inbox; `hosted` of them are listed from the host. */
 function totalsOf({ counts, items }: Head, hosted: number): { readonly high: number; readonly beyond: number } {
   const listed = items.filter(isHigh).length + hosted;
-  const waiting = Math.max(0, counts.needs + counts.ready - items.filter((item) => item.bucket !== 'activity').length);
-  // with no priorities, whatever waits is High, so what was cut off is too
-  const cut = items.every((item) => item.priority === undefined) ? waiting : 0;
-  const high = Math.max(counts.high ?? 0, listed + cut);
-  return { high, beyond: Math.max(high - listed, waiting) };
+  const high = Math.max(counts.high, listed);
+  return { high, beyond: high - listed };
 }
 
 /**
  * Home's Inbox, narrowed to `scope`. A host alert naming a project (a crashed preview) is that project's; one naming
  * none is the Host's. Each is carried once, beside the projects' own heads.
  */
-export function homeInbox(inbox: GlobalInbox, projects: readonly Project[], scope: HomeScope = 'all'): HomeInbox {
+export function homeInbox(inbox: GlobalInbox, projects: readonly Named[], scope: HomeScope = 'all'): HomeInbox {
   const heads = headsByProject(inbox);
   const refs = new Map(projects.map((project): [string, Omit<HomeRow, 'item'>] => [
     project.projectId,
@@ -92,6 +86,17 @@ export function homeInbox(inbox: GlobalInbox, projects: readonly Project[], scop
     stale: listed.filter(({ ref }) => ref.stale).map(({ ref }) => ref.project),
     unreported: projects.filter((project) => inScope(scope, project.projectId) && heads.get(project.projectId)?.syncedAt == null).length,
   };
+}
+
+/**
+ * What one project's own Inbox takes from the host's view: the host items naming it, which its engine knows nothing of,
+ * and its High total as every badge shows it, null until the project has reported.
+ */
+export function projectFromHost(inbox: GlobalInbox, projectId: string) {
+  const { rows, snoozed, done, high } = homeInbox(inbox, [{ projectId, summary: { title: projectId } }], { projectId });
+  const hosted = <T extends { readonly host?: boolean }>(entries: readonly T[]) => entries.filter((entry) => entry.host);
+  const reported = headsByProject(inbox).get(projectId)?.syncedAt != null;
+  return { rows: hosted(rows), snoozed: hosted(snoozed), done: hosted(done), high: reported ? high : null };
 }
 
 /** The one number every attention badge shows. */

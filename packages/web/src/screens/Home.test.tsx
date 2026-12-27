@@ -129,9 +129,10 @@ test('Home shows project rows, quick links and thresholded subscription meters f
 });
 
 const inboxRow = (entityId: string, extra: object = {}) => ({
-  kind: 'completion', entityId, occurrence: '1', bucket: 'activity', title: entityId, subtitle: 'Quick task', occurredAt: Date.now(), readAt: null, ...extra,
+  kind: 'completion', entityId, occurrence: '1', title: entityId, subtitle: 'Quick task', occurredAt: Date.now(), readAt: null,
+  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, alertKey: 'lowQuickTask', actions: [{ verb: 'open', label: 'Open work' }], ...extra,
 });
-/** An item that declares its card, as every source with a priority does. */
+/** A card that may not be put away unless `extra` says so. */
 const card = (entityId: string, priority: 'high' | 'low', extra: object = {}) => inboxRow(entityId, {
   priority, badge: 'Alert', canDismiss: false, canSnooze: true, alertKey: 'normalReport', actions: [{ verb: 'open', label: 'Open' }], ...extra,
 });
@@ -142,8 +143,8 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   await wire.show('globalInbox', {
     host: { items: [{ item: card('Sign in again', 'high', { kind: 'host_update', canDismiss: true, alertKey: 'normalHostUpdate' }) }], snoozed: [], done: [] },
     projects: [
-      { projectId: 'p1', syncedAt: 1, stale: false, counts: { needs: 1, ready: 0, unread: 1, high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice' }), card('Quiet one', 'low', { readAt: 1 })] },
-      { projectId: 'p2', syncedAt: 1, stale: true, counts: { needs: 0, ready: 1, unread: 0 }, items: [inboxRow('Ship it', { kind: 'release', bucket: 'ready_to_land' })] },
+      { projectId: 'p1', syncedAt: 1, stale: false, counts: { high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice' }), card('Quiet one', 'low', { readAt: 1 })] },
+      { projectId: 'p2', syncedAt: 1, stale: true, counts: { high: 1 }, items: [card('Ship it', 'high', { kind: 'release' })] },
     ],
   });
   const inbox = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"]')!;

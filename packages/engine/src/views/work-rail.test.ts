@@ -41,7 +41,7 @@ function engineWith(rows: readonly Row[]): ReturnType<typeof testEngine> {
   return engine;
 }
 
-test('the rail lists running and held slices, the queue in queue order and the 4 last finished, each with its milestone', () => {
+test('the rail lists running and held slices, the queue in queue order and no finished one, each with its milestone', () => {
   const engine = engineWith([
     { n: 1, state: 'active', updatedAt: 30 },
     { n: 2, state: 'active', updatedAt: 20, hold: 'waiting_owner', milestone: M2 },
@@ -56,14 +56,13 @@ test('the rail lists running and held slices, the queue in queue order and the 4
   expect(ids(rail.active)).toEqual([slice(3), slice(2), slice(1), slice(4)]);
   expect(rail.queued.map(row => row.sliceCode)).toEqual(['M1-6', 'M1-5']);
   expect(ids(rail.queued)).toEqual([slice(7), slice(6)]);
-  expect(ids(rail.recent)).toEqual([slice(12), slice(11), slice(10), slice(9)]);
   expect(rail.active[1]).toEqual({
     sliceId: slice(2), milestoneId: M2, milestoneCode: null, milestoneTitle: 'Later', title: 'Slice 2', state: 'active',
     hold: { code: 'waiting_owner', reason: 'held', since: 5 }, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', queuedSeq: null, updatedAt: 20, runStartedAt: 20,
   });
 });
 
-test('standalone quick tasks show on the rail while active, queued, held and recently finished, with no milestone', () => {
+test('standalone quick tasks show on the rail while active, queued and held, with no milestone', () => {
   const engine = engineWith([
     { n: 1, state: 'active', updatedAt: 1, milestone: null },
     { n: 2, state: 'queued', updatedAt: 2, queuedSeq: 1, milestone: null },
@@ -71,8 +70,8 @@ test('standalone quick tasks show on the rail while active, queued, held and rec
     { n: 4, state: 'completed', updatedAt: 4, milestone: null },
   ]);
   const rail = workRailSource(engine.conn).load();
-  expect([ids(rail.active), ids(rail.queued), ids(rail.recent)]).toEqual([[slice(1), slice(3)], [slice(2)], [slice(4)]]);
-  for (const row of [...rail.active, ...rail.queued, ...rail.recent]) {
+  expect([ids(rail.active), ids(rail.queued)]).toEqual([[slice(1), slice(3)], [slice(2)]]);
+  for (const row of [...rail.active, ...rail.queued]) {
     expect(row).toMatchObject({ milestoneId: null, milestoneCode: null, milestoneTitle: null });
     expect(row).not.toHaveProperty('sliceCode');
   }
@@ -116,7 +115,7 @@ test('runs starting together tie-break by slice id', () => {
   expect(ids(source.load().active)).toEqual([slice(1), slice(2)]);
 });
 
-test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most 50 queued and 4 finished', async () => {
+test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most 50 queued and no finished slice read', async () => {
   const rows: Row[] = Array.from({ length: 10_000 }, (_, i) => {
     const n = i + 1;
     if (n <= 3) return { n, state: 'active', updatedAt: n };
@@ -127,7 +126,6 @@ test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most
   const engine = engineWith(rows);
   const allowScans = {
     g: 'only open releases, through the partial index releases_open',
-    s: 'only the finished arm walks slices_done_recent in order, stopping at its LIMIT (asserted below)',
     r: 'only open runs (runs_open) and the finished arm walking runs_playbook_recent in order, stopping at its LIMIT (asserted in the playbook test)',
   };
   const statements: string[] = [];
@@ -138,10 +136,9 @@ test('at 100x history the rail loads in 4 indexed statements under 5 ms, at most
     },
   }).load());
   const plan = statements.flatMap((sql) => (engine.conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail));
-  expect(plan.filter((detail) => /^SCAN s\b/.test(detail))).toEqual(['SCAN s USING INDEX slices_done_recent']);
+  expect(plan.filter((detail) => /^SCAN s\b/.test(detail))).toEqual([]);
   expect(plan.filter((detail) => detail.includes('TEMP B-TREE'))).toEqual([]);
-  expect([rail.active.length, rail.queued.length, rail.recent.length]).toEqual([3, 50, 4]);
-  expect(ids(rail.recent)).toEqual([slice(10_000), slice(9_999), slice(9_998), slice(9_997)]);
+  expect([rail.active.length, rail.queued.length]).toEqual([3, 50]);
 
   const source = workRailSource(engine.conn);
   let best = Infinity;
@@ -659,7 +656,7 @@ test('a run snapshot with no step list leaves the slice without step progress', 
 test('the Architecture review under way rides the rail from memory, and leaves it when the review ends', async () => {
   const engine = engineWith([]);
   let live: ReturnType<NonNullable<Parameters<typeof workRailSource>[1]>> = null;
-  const source = await withinBudget(engine.conn.db, { maxQueries: 4, allowScans: { g: 'releases_open', s: 'slices_done_recent', r: 'runs_open' } },
+  const source = await withinBudget(engine.conn.db, { maxQueries: 4, allowScans: { g: 'releases_open', r: 'runs_open' } },
     (db) => workRailSource(db, () => live));
   const idle = source.load();
   expect(idle.architecture).toBeNull();

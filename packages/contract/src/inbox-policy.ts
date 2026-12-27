@@ -45,8 +45,8 @@ const BLOCKING = new Set<InboxAlertKey>(Object.values(INBOX_TYPES).filter((rule)
 export const isBlockingAlert = (alertKey: InboxAlertKey): boolean => BLOCKING.has(alertKey);
 
 /** Whether the owner may put the item away: only when it says so, and never a live blocker whatever it says. */
-export const canDismiss = (item: { readonly canDismiss?: boolean | undefined; readonly alertKey?: InboxAlertKey | undefined }): boolean =>
-  item.canDismiss === true && !(item.alertKey !== undefined && isBlockingAlert(item.alertKey));
+export const canDismiss = (item: { readonly canDismiss: boolean; readonly alertKey: InboxAlertKey }): boolean =>
+  item.canDismiss && !isBlockingAlert(item.alertKey);
 
 interface Ordered {
   readonly priority: InboxPriority;

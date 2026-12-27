@@ -44,10 +44,11 @@ function host() {
 
 const head: InboxHead = {
   items: [{
-    kind: 'question', entityId: '7', occurrence: '40', bucket: 'needs_you', title: 'Which colour?', subtitle: 'Lead', occurredAt: 40,
-    readAt: null, snoozedUntil: null, sessionId: '00000000-0000-4000-8000-000000000001' as never,
+    kind: 'question', entityId: '7', occurrence: '40', title: 'Which colour?', subtitle: 'Lead', occurredAt: 40,
+    readAt: null, snoozedUntil: null, sessionId: '00000000-0000-4000-8000-000000000001' as never, priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true,
+    alertKey: 'highQuestion', actions: [{ verb: 'answer', label: 'Answer' }],
   }],
-  counts: { needs: 1, ready: 0, unread: 0 },
+  counts: { high: 1 },
 };
 
 test('a reported head is stored with where each item leads, and replaced whole by the next', async () => {
@@ -58,7 +59,7 @@ test('a reported head is stored with where each item leads, and replaced whole b
   const item = Object.fromEntries(Object.entries(head.items[0]!).filter(([field]) => field !== 'snoozedUntil'));
   expect(globalInbox(store.inboxHead, 5_000).projects).toEqual([{ projectId: 'p-a', syncedAt: 5_000, stale: false, counts: head.counts, items: [item] }]);
 
-  engine.say({ type: 'sync.inbox', head: { items: [], counts: { needs: 0, ready: 0, unread: 0 } } });
+  engine.say({ type: 'sync.inbox', head: { items: [], counts: { high: 0 } } });
   expect(globalInbox(store.inboxHead, 5_000).projects[0]?.items).toEqual([]);
 });
 
@@ -78,7 +79,7 @@ test('a crash marks the head stale without restarting an engine that only waits 
   const next = await start();
   next.say({ type: 'sync.inbox', head });
   expect(stale()).toBe(false);
-  engine.say({ type: 'sync.inbox', head: { items: [], counts: { needs: 0, ready: 0, unread: 0 } } });
+  engine.say({ type: 'sync.inbox', head: { items: [], counts: { high: 0 } } });
   expect(store.inboxHead.listAll(Date.now())[0]).toMatchObject({ stale: false, counts: head.counts, items: [{ entityId: '7' }] });
 
   // a stop the server asked for is not a crash
@@ -92,7 +93,7 @@ test('a crash marks the head stale without restarting an engine that only waits 
 test('a drained engine\'s final head, still queued when its exit is seen, is stored before the stop resolves', async () => {
   const { store, supervisor, start } = host();
   const engine = await start();
-  engine.say({ type: 'sync.inbox', head: { items: [], counts: { needs: 0, ready: 0, unread: 0 } } });
+  engine.say({ type: 'sync.inbox', head: { items: [], counts: { high: 0 } } });
 
   const atStop = supervisor.stop('p-a').then(() => store.inboxHead.listAll(Date.now())[0]);
   engine.exit();

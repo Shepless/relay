@@ -39,6 +39,7 @@ import revokedSessions from './037_revoked_sessions';
 import architectureReaderModel from './038_architecture_reader_model';
 import inboxHead from './039_inbox_head';
 import priorityInbox from './040_priority_inbox';
+import inboxHeadPriorityOnly from './041_inbox_head_priority_only';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -82,4 +83,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 38, name: 'architecture_reader_model', sql: architectureReaderModel },
   { version: 39, name: 'inbox_head', sql: inboxHead },
   { version: 40, name: 'priority_inbox', sql: priorityInbox },
+  { version: 41, name: 'inbox_head_priority_only', sql: inboxHeadPriorityOnly },
 ];

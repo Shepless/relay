@@ -8,14 +8,6 @@ import { Skeleton } from './relay/Extras';
 
 /** What every Inbox says alike of one item. */
 
-/** The buttons the item declares. One from a source that declares none yet can still be answered or opened. */
-export function buttonsOf(item: InboxItem): readonly InboxButton[] {
-  if (item.actions) return item.actions;
-  const asks = (item.kind === 'question' || item.kind === 'approval') && item.sessionId !== undefined;
-  const open: InboxButton = { verb: 'open', label: 'Open' };
-  return asks ? [{ verb: 'answer', label: item.kind === 'approval' ? 'Review' : 'Answer', cardId: Number(item.entityId) }, open] : [open];
-}
-
 /** True for a button that answers its question card where it is listed. */
 export const answersInline = (item: InboxItem, { verb, cardId }: InboxButton): boolean =>
   (verb === 'answer' || verb === 'approve' || verb === 'request_changes') && cardId !== undefined && item.sessionId !== undefined;

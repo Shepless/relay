@@ -96,7 +96,7 @@ export class HostInbox {
       else if (state?.snoozedUntil != null && state.snoozedUntil > now) snoozed.push({ ...entry, until: state.snoozedUntil });
       else items.push(entry);
     }
-    items.sort((a, b) => compareInboxItems(ranked(a.item), ranked(b.item)));
+    items.sort((a, b) => compareInboxItems(a.item, b.item));
     return { items, snoozed, done };
   }
 
@@ -175,7 +175,7 @@ export class HostInbox {
       const sent = state?.alertedAt ?? null;
       if (sent !== null && (snoozedUntil === null || sent >= snoozedUntil)) continue;
       hostInbox.markAlerted(ref);
-      if (alert.item.alertKey !== undefined) alerts.push(alert);
+      alerts.push(alert);
     }
     return alerts;
   }
@@ -271,6 +271,3 @@ export class HostInbox {
 }
 
 const refOf = ({ kind, entityId, occurrence }: InboxItem) => ({ kind, entityId, occurrence });
-
-/** Every host item declares a priority. */
-const ranked = (item: InboxItem) => ({ ...item, priority: item.priority! });

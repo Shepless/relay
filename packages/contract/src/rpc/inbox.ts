@@ -33,36 +33,25 @@ const inboxAttachment = discriminated(
  */
 const itemFields = {
   kind: name, entityId: name, occurrence: name,
-  /** Superseded by `priority`; to be removed once every reader is moved over. */
-  bucket: optional(oneOf(['needs_you', 'ready_to_land', 'activity'])),
   /** Plain words, never Markdown. */
   title: string(), subtitle: string(), occurredAt: timestamp, readAt: nullable(timestamp),
   /** Where opening it leads; each present only for an item that has one. */
   sessionId: optional(sessionId), sliceId: optional(sliceId), runId: optional(runId), releaseId: optional(name),
   /** Where a question or approval card sits in its chat, so opening the item can scroll to it. */
   ordinal: optional(count),
-  /**
-   * What the card shows and allows. An item declares all of these but `attachment`, or (until every source is moved
-   * over, when `bucket` goes) none of them.
-   */
-  priority: optional(oneOf(INBOX_PRIORITIES)), badge: optional(name), canDismiss: optional(boolean()), canSnooze: optional(boolean()),
-  actions: optional(refine(array(inboxAction), (actions) => (actions.length >= 1 && actions.length <= 2 ? null : 'one or two actions'))),
-  alertKey: optional(oneOf(INBOX_ALERT_KEYS)),
+  /** What the card shows and allows. */
+  priority: oneOf(INBOX_PRIORITIES), badge: name, canDismiss: boolean(), canSnooze: boolean(),
+  actions: refine(array(inboxAction), (actions) => (actions.length >= 1 && actions.length <= 2 ? null : 'one or two actions')),
+  alertKey: oneOf(INBOX_ALERT_KEYS),
   attachment: optional(inboxAttachment),
 };
 
-const REQUIRED_CAPABILITIES = ['priority', 'badge', 'canDismiss', 'canSnooze', 'actions', 'alertKey'] as const;
-
-function capabilityProblem(item: Partial<Record<(typeof REQUIRED_CAPABILITIES)[number] | 'attachment', unknown>>): string | null {
-  const missing = REQUIRED_CAPABILITIES.filter((field) => item[field] === undefined);
-  if (missing.length === REQUIRED_CAPABILITIES.length && item.attachment === undefined) return null;
-  if (missing.length > 0) return `missing ${missing.join(', ')}`;
-  return item.canDismiss === true && isBlockingAlert(item.alertKey as InboxAlertKey) ? 'a live blocker cannot be dismissed' : null;
-}
+const capabilityProblem = (item: { readonly canDismiss: boolean; readonly alertKey: InboxAlertKey }): string | null =>
+  (item.canDismiss && isBlockingAlert(item.alertKey) ? 'a live blocker cannot be dismissed' : null);
 
 const inboxItem = refine(object(itemFields), capabilityProblem);
-/** `high` counts every unsnoozed High item, exactly; optional until the engine reports it. */
-const inboxCounts = object({ needs: count, ready: count, unread: count, high: optional(count) });
+/** `high` counts every unsnoozed High item, exactly. */
+const inboxCounts = object({ high: count });
 
 const asideDone = object({ item: inboxItem, at: timestamp, how: oneOf(['done', 'answered']), answer: optional(string()) });
 const asideSnoozed = object({ item: inboxItem, until: timestamp });
@@ -77,10 +66,10 @@ export const inboxCursor = object({
 });
 
 /**
- * The project's Inbox: the newest of each source, without what is snoozed or done, `needs_you` first and newest first
- * within a bucket. An approval card asking about a held build, a parked playbook or a waiting release stands for it, so
+ * The project's Inbox: the newest of each source, without what is snoozed or done, High first and newest first
+ * within a priority. An approval card asking about a held build, a parked playbook or a waiting release stands for it, so
  * the two are one item. `more` names each source not read to its end: it may hold older items, which the `inbox` view
- * lists given that entry as `after`. The counts cover the listed items only, so they are a minimum while `more` has any.
+ * lists given that entry as `after`. The count covers the listed items only, so it is a minimum while `more` has any.
  * `done` (newest first) is what the owner marked done, which can be brought back, and the cards they answered; `snoozed`
  * (soonest first) comes back at `until`. Archives and snoozes page independently of the latest answers.
  */
@@ -99,7 +88,7 @@ export const INBOX_HEAD_CAP = 50;
 
 /**
  * The short Inbox an engine reports to the host: its most important items, snoozed ones among them with the time they
- * come due, and the engine's totals of what is not snoozed (which may count more than the items carried).
+ * come due, and the engine's High total of what is not snoozed (which may count more than the items carried).
  */
 export const inboxHead = object({
   items: refine(array(refine(object({ ...itemFields, snoozedUntil: nullable(timestamp) }), capabilityProblem)), (items) => {
