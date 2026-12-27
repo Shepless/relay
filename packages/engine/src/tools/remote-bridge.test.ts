@@ -1,0 +1,40 @@
+import type { BlobStore } from '@relay-v3/storage';
+import { expect, test } from 'vitest';
+import { DISPATCH, dispatchProject } from '../acp/fixture';
+import { assembleLeadTools } from './lead-tools';
+import { ToolServer } from './server';
+import { verdictTool } from './verdict';
+
+/** The main computer's own copy is never read here, so nothing but the database is real. */
+const toolsOn = (stepType: string) => {
+  const conn = dispatchProject(stepType);
+  const { handlers } = assembleLeadTools({
+    conn, blobs: {} as BlobStore, recordsDir: '/nonexistent', repoDir: '/nonexistent', projectId: 'p', bridge: {} as never,
+    procedures: {} as never, worktrees: {} as never, reminders: {} as never, architecture: {} as never, snapshots: () => ({}) as never, post: () => false,
+  });
+  const server = new ToolServer({ ...handlers, verdict: verdictTool(conn) });
+  const token = server.grant({ role: 'worker', sessionId: 'w', dispatchId: DISPATCH });
+  return { conn, server, token, listed: () => (server.list(token) ?? []).map(({ name }) => name).sort() };
+};
+
+const MAIN_COPY = ['git_status', 'preview', 'tests_run'];
+
+test('a step on a worker is not offered the tools that act on the main computer\'s copy, and keeps every other', async () => {
+  const { conn, server, token, listed } = toolsOn('agent');
+  const local = listed();
+  expect(local).toEqual(expect.arrayContaining([...MAIN_COPY, 'task_done', 'artifact']));
+
+  conn.db.exec("UPDATE step_dispatches SET worker_id = 'box'");
+  expect(listed()).toEqual(local.filter((name) => !MAIN_COPY.includes(name)));
+  for (const name of MAIN_COPY) expect(await server.call(token, name, {})).toEqual({ ok: false, error: `${name} is not available to this session`, unknownTool: true });
+  // a session of no step (Lead's) is never on a worker
+  expect(server.list(server.grant({ role: 'lead', sessionId: 'l', dispatchId: null }))?.map(({ name }) => name)).toEqual(expect.arrayContaining(MAIN_COPY));
+});
+
+test('a review on a worker gives its verdict as a local one does', async () => {
+  const { conn, server, token } = toolsOn('review');
+  conn.db.exec("UPDATE step_dispatches SET worker_id = 'box'");
+
+  expect(await server.call(token, 'verdict', { verdict: 'approve' })).toEqual({ ok: true, value: { verdict: 'approve' } });
+  expect(conn.prepare('SELECT verdict FROM step_dispatches').get()).toEqual({ verdict: 'approve' });
+});

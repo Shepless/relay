@@ -24,6 +24,7 @@ import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
+import { hideFromRemoteSteps } from './remote-bridge';
 import { assertSavedRecord, keepRecord } from './records';
 import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall, type PipelineToolPlaces } from './pipeline-tools';
@@ -725,7 +726,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const approvals = { conn, blobs, bridge, projectId, repoDir, recordsDir: places.recordsDir, pipeline: procedures, post: places.post, snapshots, now };
   const testsJobs = new TestsJobs();
   return {
-    handlers: composeTools(
+    handlers: hideFromRemoteSteps(conn, composeTools(
       leadTools(places, procedures),
       architectureTools(procedures, places.architecture),
       reminderTools(places.reminders),
@@ -735,7 +736,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       { worker_read: workerReadTool({ conn, blobs, pipeline: procedures }), task_done: taskDoneTool(conn, now) },
       hostTools({ conn, bridge, projectId, repoDir, recordsDir: places.recordsDir, snapshots, pipeline: procedures, triggers: procedures, now }),
       approvalTools(approvals),
-    ),
+    )),
     drain: () => testsJobs.drain(),
     executeApproval: (sessionId, only) => executeApproval(approvals, sessionId, only),
   };
