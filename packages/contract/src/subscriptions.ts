@@ -338,6 +338,26 @@ export const PROVIDER_AUTH_SPECS: Readonly<Record<string, ProviderAuthSpec>> = {
     ],
     allowCustomSecretKeys: false,
   },
+  copilot: {
+    methods: [
+      { id: 'device', label: 'GitHub Device Code', description: 'Sign in with a one-time GitHub device verification code.' },
+    ],
+    secretKeys: [
+      {
+        envKey: 'COPILOT_GITHUB_TOKEN',
+        label: 'Copilot GitHub Token',
+        placeholder: 'github_pat_…',
+        help: 'A GitHub fine-grained token with the Copilot Requests permission.',
+      },
+      {
+        envKey: 'GH_TOKEN',
+        label: 'GitHub Token',
+        placeholder: 'ghp_…',
+        help: 'A GitHub token used when no Copilot-specific token is set.',
+      },
+    ],
+    allowCustomSecretKeys: false,
+  },
   acp: {
     methods: [],
     secretKeys: [],
@@ -354,6 +374,7 @@ const ALLOWED_AUTH_HOSTS: Readonly<Record<string, readonly string[]>> = {
   claude: ['claude.ai', 'claude.com', 'anthropic.com'],
   agy: ['accounts.google.com'],
   codex: ['auth.openai.com'],
+  copilot: ['github.com'],
 };
 
 const HTTPS_AUTH_URL = /^https:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)(?:[/?#]\S*)?$/i;

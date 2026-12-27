@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import { expect, test, vi } from 'vitest';
 import { AuthFlowManager } from '../control/auth-flows';
 import { probeAnswer } from '../control/fixture';
-import { AgyAuthDriver, ClaudeAuthDriver, CodexAuthDriver, type AuthDriver, type AuthProcess, type AuthProcessSpawner } from './auth-drivers';
+import { AgyAuthDriver, ClaudeAuthDriver, CodexAuthDriver, CopilotAuthDriver, type AuthDriver, type AuthProcess, type AuthProcessSpawner } from './auth-drivers';
 
 interface FakeSpawn {
   readonly command: string;
@@ -57,10 +57,10 @@ function createFakeSpawner(options: { readonly ignoreTerm?: boolean } = {}) {
   return { spawnAuth, spawned };
 }
 
-function makeSubscription(providerKey: 'claude' | 'agy' | 'codex', command: string = providerKey): Subscription {
+function makeSubscription(providerKey: 'claude' | 'agy' | 'codex' | 'copilot', command: string = providerKey): Subscription {
   return {
     id: providerKey,
-    label: providerKey === 'claude' ? 'Claude Code' : providerKey === 'agy' ? 'Antigravity' : 'Codex',
+    label: providerKey === 'claude' ? 'Claude Code' : providerKey === 'agy' ? 'Antigravity' : providerKey === 'copilot' ? 'Copilot' : 'Codex',
     providerKey,
     launch: { command, args: [], env: {} },
     status: 'auth_required',
@@ -383,4 +383,39 @@ test('disallowed or non-HTTPS URLs immediately fail before waiting, secrets/code
   expect(codexProc.signals).toEqual(['SIGTERM']);
 
   await Promise.all([manager.close(), timeoutManager.close()]);
+});
+
+// Verbatim from GitHub Copilot CLI 1.0.129 (`NO_COLOR=1 copilot login --device-code`, stdout piped).
+const COPILOT_DEVICE_OUTPUT = 'To authenticate, visit https://github.com/login/device and enter code 366C-68C3\nWaiting for authorization...\n';
+
+test('CopilotAuthDriver runs copilot login --device-code, shows the GitHub code, refuses a foreign link, and defers to ACP sign-in without the binary', async () => {
+  const { spawnAuth, spawned } = createFakeSpawner();
+  const copilotOnPath = (installed: boolean) => new Map([['copilot', new CopilotAuthDriver(() => 10_000, () => (installed ? '/tools/bin/copilot' : null))]]);
+  const manager = new AuthFlowManager({ spawnAuth, now: () => 10_000, drivers: copilotOnPath(true) });
+  const runProgram = vi.fn(async () => ({ code: 0, stdout: '', stderr: '' }));
+  const probeAcp = vi.fn(async () => probeAnswer(['gpt-5']));
+  const sub = makeSubscription('copilot');
+
+  const started = manager.start({ subscription: sub, env: {}, runProgram, probeAcp, signInCommand: null });
+  await vi.waitFor(() => expect(spawned).toHaveLength(1));
+  expect(spawned[0]!.command).toBe('copilot');
+  expect(spawned[0]!.args).toEqual(['login', '--device-code']);
+  spawned[0]!.stdout.write(COPILOT_DEVICE_OUTPUT);
+  expect(await started).toMatchObject({
+    status: 'waiting',
+    flow: { phase: 'waiting', interaction: { kind: 'device_code', url: 'https://github.com/login/device', code: '366C-68C3' } },
+  });
+  spawned[0]!.finish(0);
+  await vi.waitFor(() => expect(manager.get('copilot')?.phase).toBe('succeeded'));
+
+  const refused = manager.start({ subscription: sub, env: {}, runProgram, probeAcp, signInCommand: null });
+  await vi.waitFor(() => expect(spawned).toHaveLength(2));
+  spawned[1]!.stdout.write('Visit https://evil.example.com/device code ABCD-1234\n');
+  expect(await refused).toMatchObject({ status: 'failed', message: expect.stringContaining('untrusted') });
+
+  // a host that runs Copilot through npx has no `copilot` binary: the safe command is offered, nothing is spawned
+  const npxHost = new AuthFlowManager({ spawnAuth, now: () => 10_000, drivers: copilotOnPath(false) });
+  expect(await npxHost.start({ subscription: sub, env: {}, runProgram, probeAcp, signInCommand: 'gh auth login' })).toMatchObject({ status: 'command_required', command: 'gh auth login' });
+  expect(spawned).toHaveLength(2);
+  await Promise.all([manager.close(), npxHost.close()]);
 });

@@ -36,7 +36,7 @@ test('every frame is read in its own direction only', () => {
   const down: unknown[] = [
     { type: 'auth.ok' }, check, { ...check, work: { kind: 'agent', runner: 'claude' } }, { type: 'job.input', jobId, chunk: '{}\n' }, { type: 'job.cancel', jobId },
     { type: 'job.tool.result', jobId, callId: 1, status: 200, chunk: '{}', last: true },
-    { type: 'install_tool', requestId: 'r', tool: 'agy' }, { type: 'provision', requestId: 'r' }, { type: 'provision', requestId: 'r', tools: ['cargo', 'browser'] }, { type: 'update', requestId: 'r', version: '3.93.0' },
+    { type: 'install_tool', requestId: 'r', tool: 'agy' }, { type: 'install_tool', requestId: 'r', tool: 'copilot' }, { type: 'provision', requestId: 'r', tools: ['copilot'] }, { type: 'provision', requestId: 'r' }, { type: 'provision', requestId: 'r', tools: ['cargo', 'browser'] }, { type: 'update', requestId: 'r', version: '3.93.0' },
   ];
   for (const frame of up) {
     expect(fromWorker(frame)).toEqual({ ok: true, frame: frame as WorkerFrame });

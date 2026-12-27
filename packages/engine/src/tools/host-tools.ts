@@ -545,6 +545,8 @@ function workerActions(bridge: HostBridge): Record<string, ToolHandler> {
     cancel_sign_in: (args) => call({ op: 'signInCancel', workerId: args.workerId, tool: args.aiTool }),
     update: async (args) => (await call({ op: 'update', workerId: args.workerId })).updateResult,
     reprobe: (args) => call({ op: 'reprobe', workerId: args.workerId }),
+    provision_local: (args) => call({ op: 'provisionLocal', tools: args.tools }),
+    reprobe_local: () => call({ op: 'reprobeLocal' }),
     // the procedure's own schema refuses a tool that cannot be installed
     install_tool: async (args) => (await call({ op: 'installTool', workerId: args.workerId, tool: args.aiTool })).installResult,
     provision: async (args) => (await call({ op: 'provision', workerId: args.workerId, tools: args.tools })).provisionResult,

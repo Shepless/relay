@@ -1,7 +1,7 @@
 // Worker machines as the owner manages them (`global.workers`), and the ways a new machine joins: a pairing code, a join
 // request the owner approves, or setup over SSH. Codes, requests and setups live only in this process's memory: a
 // restart simply voids them.
-import { compareSemver, isLoopbackUrl, parseSemver, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
+import { compareSemver, isLoopbackUrl, parseSemver, WORKER_INSTALLABLE_AI_TOOLS, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type Subscription, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
@@ -9,6 +9,7 @@ import type { WorkerSignIns } from '../worker/auth';
 import type { WorkerLink } from '../worker/link';
 import { bootstrapOverSsh, isSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
 import { CodedError } from '../ws/project-served';
+import type { createLocalHost } from './local-host';
 import { createJoinRequests } from './worker-joins';
 import { workerSlots } from './worker-pool';
 
@@ -42,6 +43,10 @@ interface WorkerControlOptions {
   readonly ssh?: RunSsh;
   /** This server's release, which an SSH setup installs on the worker. */
   readonly version?: string;
+  /** This computer as a worker: its load, capabilities and one-click installs. */
+  readonly localHost?: ReturnType<typeof createLocalHost>;
+  /** The AI tools the host tracks, to report the newest version of each. */
+  readonly subscriptions?: () => readonly Pick<Subscription, 'providerKey' | 'version'>[];
   /** The machines waiting to join changed. */
   readonly onJoinRequests?: () => void;
 }
@@ -49,6 +54,9 @@ interface WorkerControlOptions {
 type SignInOp = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' }>;
 const isSignInOp = (input: RpcInput<'global.workers'>): input is SignInOp =>
   input.op === 'signIn' || input.op === 'signInCode' || input.op === 'signInCancel';
+
+type LocalOp = Extract<RpcInput<'global.workers'>, { op: 'provisionLocal' | 'reprobeLocal' }>;
+const isLocalOp = (input: RpcInput<'global.workers'>): input is LocalOp => input.op === 'provisionLocal' || input.op === 'reprobeLocal';
 
 /** The ops the worker machine itself answers. */
 type MachineOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' | 'installTool' | 'provision' | 'update' }>;
@@ -61,8 +69,8 @@ function assertAnswers({ name, capabilities: can }: { readonly name: string; rea
   if (!can?.diagnostics || (input.op === 'installTool' && !can.toolInstall)) {
     throw new CodedError('conflict', `Update ${name} to re-probe it, read its logs or install tools on it from here`);
   }
-  if ((input.op === 'provision' || (input.op === 'installTool' && input.tool === 'agy')) && !can.provision) {
-    throw new CodedError('conflict', `Update ${name} to install Gemini or every missing tool on it from here`);
+  if ((input.op === 'provision' || (input.op === 'installTool' && (input.tool === 'agy' || input.tool === 'copilot'))) && !can.provision) {
+    throw new CodedError('conflict', `Update ${name} to install Gemini, Copilot or every missing tool on it from here`);
   }
 }
 
@@ -90,7 +98,7 @@ const joinCommand = (serverUrl: string | undefined): string => `relay worker pai
 
 export function createWorkerControl({
   workers, load = () => new Map<string, number>(), signIns, link, now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
-  version = '', onJoinRequests = () => undefined,
+  version = '', localHost, subscriptions, onJoinRequests = () => undefined,
 }: WorkerControlOptions) {
   /** Unredeemed codes, oldest first. */
   const codes = new Map<string, { readonly name: string; readonly expiresAt: number; readonly redeemed?: (workerId: WorkerId) => void }>();
@@ -219,7 +227,7 @@ export function createWorkerControl({
   };
 
   /** Applies a change; a revoked worker's socket is then closed by the server's watch on the `workers` table. */
-  const apply = (input: Exclude<RpcInput<'global.workers'>, SignInOp | MachineOp>): Pairing | undefined => {
+  const apply = (input: Exclude<RpcInput<'global.workers'>, SignInOp | MachineOp | LocalOp>): Pairing | undefined => {
     switch (input.op) {
       case 'list':
         return undefined;
@@ -297,14 +305,40 @@ export function createWorkerControl({
     if (isBehind(workerVersion, version)) autoUpdate(workerId);
   });
 
+  /** The newest version known of each AI tool: what its subscription says is available, else what is installed. */
+  const availableVersions = (): NonNullable<RpcOutput<'global.workers'>['availableVersions']> => {
+    const newest = new Map<string, string>();
+    for (const { providerKey, version: found } of subscriptions?.() ?? []) {
+      const latest = found.available ?? found.current;
+      if (latest && !newest.has(providerKey)) newest.set(providerKey, latest.slice(0, 100));
+    }
+    return WORKER_INSTALLABLE_AI_TOOLS.flatMap((tool) => (newest.has(tool) ? [{ tool, version: newest.get(tool)! }] : []));
+  };
+
+  const localView = (): RpcOutput<'global.workers'>['localHost'] => {
+    if (!localHost) return undefined;
+    const { running, slots, telemetry, capabilities, provisioning } = localHost.snapshot();
+    return { name: 'This computer', version, running, slots, telemetry, capabilities, provisioning };
+  };
+
+  /** Installs on this computer, or scans it again; the answer is the state as it then stands. */
+  const askLocal = async (input: LocalOp): Promise<void> => {
+    if (!localHost) throw new CodedError('notFound', 'This server cannot manage this computer');
+    if (input.op === 'reprobeLocal') return localHost.reprobe();
+    const failed = (await localHost.provision(input.tools)).filter((each) => each.error !== null);
+    if (failed.length > 0) throw new CodedError('conflict', `Could not install ${failed.map((each) => `${each.tool}: ${each.error}`).join('; ')}`);
+  };
+
   const manage: RpcHandler<'global.workers'> = async (input) => {
     let pairing: Pairing | undefined;
     let answered: MachineAnswer = {};
-    if (isSignInOp(input)) await signIn(input);
+    if (isLocalOp(input)) await askLocal(input);
+    else if (isSignInOp(input)) await signIn(input);
     else if (isMachineOp(input)) answered = await askMachine(input);
     else pairing = apply(input);
+    const local = localView();
     return {
-      serverVersion: version, workers: listed(), requests: joins.waiting(), setups: [...setups.values()],
+      serverVersion: version, workers: listed(), availableVersions: availableVersions(), ...(local ? { localHost: local } : {}), requests: joins.waiting(), setups: [...setups.values()],
       ...(pairing ? { pairing } : {}), ...answered,
     };
   };

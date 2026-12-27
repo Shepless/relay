@@ -4,8 +4,9 @@
 // callback. Node only: no SQLite, so a worker can import it.
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { arch, availableParallelism, platform as osPlatform, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
+import type { WorkerCapabilities } from '@relay-v3/contract';
 
 const TOOL_TIMEOUT_MS = 60_000;
 const SIGNED_IN_TIMEOUT_MS = 20_000;
@@ -181,4 +182,14 @@ export async function probeMachine(probeBrowser: () => Promise<BrowserProbe>, { 
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+/** What this machine is and can do, in the shape a worker reports and the host shows for itself: one source for both. `version` is left out for a build that cannot update itself. */
+export async function probeMachineCapabilities(probeBrowser: () => Promise<BrowserProbe>, options: ProbeEnv & { readonly version?: string | undefined } = {}): Promise<WorkerCapabilities> {
+  const { version, ...env } = options;
+  const found = await probeMachine(probeBrowser, env);
+  return {
+    os: osPlatform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
+    ...found, diagnostics: true, toolInstall: true, provision: true, ...(version ? { version } : {}),
+  };
 }

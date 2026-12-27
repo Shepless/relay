@@ -157,23 +157,27 @@ export class AuthFlowManager {
     return this.flows.get(subscriptionId)?.flow ?? null;
   }
 
-  driverFor(providerKey: string): AuthDriver {
-    return this.drivers.get(providerKey) ?? acpAuthDriver;
+  private driverFor(ctx: AuthDriverContext): AuthDriver {
+    const driver = this.drivers.get(ctx.subscription.providerKey);
+    return driver && (driver.usable?.(ctx) ?? true) ? driver : acpAuthDriver;
   }
 
   /** Runs a provider's logout hook when defined. */
   async logout(ctx: Omit<AuthDriverContext, 'spawnAuth'>): Promise<void> {
-    await this.driverFor(ctx.subscription.providerKey).logout?.({ ...ctx, spawnAuth: this.spawnAuth });
+    const full = { ...ctx, spawnAuth: this.spawnAuth };
+    await this.driverFor(full).logout?.(full);
   }
 
   /** Runs a provider's post-secret-save hook (e.g. Codex `login --with-api-key`) when defined. */
   async onSecretSet(ctx: Omit<AuthDriverContext, 'spawnAuth'>, envKey: string, value: string): Promise<void> {
-    await this.driverFor(ctx.subscription.providerKey).onSecretSet?.({ ...ctx, spawnAuth: this.spawnAuth }, envKey, value);
+    const full = { ...ctx, spawnAuth: this.spawnAuth };
+    await this.driverFor(full).onSecretSet?.(full, envKey, value);
   }
 
   /** Runs a provider's post-secret-clear hook (e.g. Codex `logout`) when defined. */
   async onSecretCleared(ctx: Omit<AuthDriverContext, 'spawnAuth'>, envKey: string): Promise<void> {
-    await this.driverFor(ctx.subscription.providerKey).onSecretCleared?.({ ...ctx, spawnAuth: this.spawnAuth }, envKey);
+    const full = { ...ctx, spawnAuth: this.spawnAuth };
+    await this.driverFor(full).onSecretCleared?.(full, envKey);
   }
 
   /** Starts a new interactive sign-in flow for `ctx.subscription`, replacing any prior active flow for that subscription. */
@@ -252,9 +256,9 @@ export class AuthFlowManager {
     });
     this.onChange();
 
-    const driver = this.driverFor(ctx.subscription.providerKey);
-    const hooks = this.hooksFor(entry);
     const fullCtx: AuthDriverContext = { ...ctx, spawnAuth: ctx.spawnAuth ?? this.spawnAuth };
+    const driver = this.driverFor(fullCtx);
+    const hooks = this.hooksFor(entry);
     void Promise.resolve()
       .then(() => driver.start(fullCtx, hooks))
       .then((handle) => this.attachHandle(entry, handle))

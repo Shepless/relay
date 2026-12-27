@@ -13,7 +13,7 @@ import type { WorkerChannel, WorkerLink } from './link';
 /** How long the worker has to say whether a tool is signed in: past its own 20 s limit, within the flow's 30 s to verify. */
 const CHECK_MS = 25_000;
 const MAX_OUTPUT = 64 * 1024;
-const LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini' };
+const LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini', copilot: 'Copilot' };
 
 /** A program running on the worker, seen as the local child process a driver expects. */
 function remoteProcess(channel: WorkerChannel, tool: WorkerAiTool, args: readonly string[]): AuthProcess {

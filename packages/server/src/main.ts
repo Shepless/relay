@@ -65,6 +65,7 @@ import { PolledViewService } from './ws/server-view';
 import { createWorkerSignIns } from './worker/auth';
 import { createJobRelay } from './worker/jobs';
 import { createWorkerLink } from './worker/link';
+import { createLocalHost } from './control/local-host';
 import { createWorkerControl } from './control/workers';
 import { createWorkerFiles } from './http/worker-files';
 import { systemViews, viewOfTable } from './ws/system-views';
@@ -292,7 +293,7 @@ const cliPath = join(dirname(fileURLToPath(import.meta.url)), 'relay-cli.mjs');
 const installMode = detectInstallMode(realProbe(cliPath));
 const installLayout = layoutOf(process.env, homedir());
 // before any runner below copies the environment, so every child (probes, engines, workers) finds the CLIs Relay installs
-process.env['PATH'] = [installLayout.toolsBinDir, process.env['PATH']].filter(Boolean).join(delimiter);
+process.env['PATH'] = [installLayout.toolsBinDir, join(installLayout.toolsDir, 'cargo', 'bin'), process.env['PATH']].filter(Boolean).join(delimiter);
 // one source of the daemon every Docker command below talks to; it follows a Docker context activated while Relay runs
 const dockerEndpoint = dockerEndpointOf(process.env);
 const dockerRun = endpointRunner(dockerEndpoint, dockerEnvOf);
@@ -503,8 +504,24 @@ const readUpdate = (): void => {
 };
 const workerLink = createWorkerLink({ workers: store.workers });
 const workerSignIns = createWorkerSignIns({ link: workerLink });
+const MB = 1024 ** 2;
+const localHost = createLocalHost({
+  toolsDir: installLayout.toolsDir,
+  run: probeRun,
+  version: env.version,
+  telemetry: () => {
+    const { cpuPercent, load1m, memAvailableBytes, memTotalBytes } = pressure.current();
+    const memTotalMb = Math.max(1, Math.floor(memTotalBytes / MB));
+    return { cpuPercent: Math.min(100, cpuPercent), memUsedMb: Math.max(0, memTotalMb - Math.floor(memAvailableBytes / MB)), memTotalMb, load1m };
+  },
+  load: () => {
+    const agent = leases.status().leases.find((lease) => lease.kind === 'agent');
+    return { running: agent?.active ?? 0, slots: Math.max(1, agent?.cap ?? 1) };
+  },
+  changed: () => hostView.changed(),
+});
 const workerControl = createWorkerControl({
-  link: workerLink,
+  link: workerLink, localHost, subscriptions: () => subscriptions.list(),
   workers: store.workers, load: () => leases.workerLoad(), signIns: workerSignIns, version: env.version, onJoinRequests: () => sweepInbox(),
 });
 const handlers = {

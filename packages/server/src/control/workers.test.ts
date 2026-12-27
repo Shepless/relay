@@ -1,9 +1,12 @@
 import {
   engineToServer, WORKER_PATHS, type EngineToServer, type RpcInput, type ServerFrame, type WorkerCapabilities, type WorkerJoinAnswer, type WorkerJoinRequest,
 } from '@relay-v3/contract';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { expect, test, vi } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import type { AuthProvider } from '../auth/provider';
 import { createWorkerSignIns } from '../worker/auth';
 import type { WorkerChannel } from '../worker/link';
@@ -11,6 +14,7 @@ import { router } from '../http/router';
 import { guardedHandler } from '../index';
 import { controlStore } from './fixture';
 import { answerHostCall, type HostRoutes } from './rpcs';
+import { createLocalHost } from './local-host';
 import { createWorkerControl } from './workers';
 
 const CLAUDE_URL = 'https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code';
@@ -158,7 +162,7 @@ test('re-probe and logs reach only an online worker that answers them, and an en
   store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true, toolInstall: true });
   expect((await manage(install)).installResult).toEqual({ workerId, tool: 'claude', ok: false, error: 'npm failed' });
   const provision = { op: 'provision', workerId, tools: ['git'] } as const;
-  for (const older of [provision, { op: 'installTool', workerId, tool: 'agy' } as const]) {
+  for (const older of [provision, { op: 'installTool', workerId, tool: 'agy' } as const, { op: 'installTool', workerId, tool: 'copilot' } as const]) {
     await expect(manage(older)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Update') });
   }
   store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true, toolInstall: true, provision: true });
@@ -387,4 +391,54 @@ test('an SSH setup runs in the background and reports each step', async () => {
   await expect.poll(async () => (await manage({ op: 'list' })).setups[0]?.status, { interval: 1 }).toBe('failed');
   expect((await manage({ op: 'list' })).setups[0]!.steps.map((step) => step.status)).toEqual(['done', 'done', 'done', 'done', 'failed']);
   expect((await manage({ op: 'list' })).workers).toMatchObject([{ name: 'box', status: 'revoked' }]);
+});
+
+test('This computer is listed with live load and capabilities, installs one at a time, and the newest AI tool versions are reported', async () => {
+  const { store } = setup();
+  const toolsDir = await mkdtemp(join(tmpdir(), 'relay-tools-'));
+  onTestFinished(() => rm(toolsDir, { recursive: true, force: true }));
+  const found = { ...capabilities(true), tools: [...capabilities(true).tools, { name: 'git', ready: true }] };
+  const probe = vi.fn(async () => found);
+  const installs: string[][] = [];
+  let finish = (): void => undefined;
+  const run = vi.fn(async (command: string, args: readonly string[]) => {
+    installs.push([command, ...args]);
+    await new Promise<void>((done) => (finish = done));
+    return { code: 0, output: '' };
+  });
+  const telemetry = { cpuPercent: 3, memUsedMb: 1024, memTotalMb: 8192, load1m: 0.2 };
+  const localHost = createLocalHost({ toolsDir, run, telemetry: () => telemetry, load: () => ({ running: 1, slots: 4 }), probe, platform: 'linux', uid: 0 });
+  const version = (current: string | null, available: string | null) => ({ current, available, packageName: null, updateKind: 'own' as const, trying: null, note: null });
+  const control = createWorkerControl({
+    workers: store.workers, localHost, version: '3.93.0',
+    subscriptions: () => [
+      { providerKey: 'claude', version: version('2.1.0', '2.2.0') }, { providerKey: 'codex', version: version('0.9.0', null) },
+      { providerKey: 'copilot', version: version(null, null) }, { providerKey: 'acp', version: version('1', '2') },
+    ],
+  });
+  const manage = control.handlers['global.workers'];
+
+  const first = await manage({ op: 'list' });
+  expect(first.availableVersions).toEqual([{ tool: 'claude', version: '2.2.0' }, { tool: 'codex', version: '0.9.0' }]);
+  expect(first.localHost).toMatchObject({ name: 'This computer', running: 1, slots: 4, telemetry, capabilities: null, provisioning: false });
+  await manage({ op: 'reprobeLocal' });
+  expect((await manage({ op: 'list' })).localHost?.capabilities).toEqual(found);
+
+  // a named AI tool is installed again (an upgrade) even though it was found, a ready git is skipped; a second request waits for none
+  const running = manage({ op: 'provisionLocal', tools: ['git', 'claude'] });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  expect((await manage({ op: 'list' })).localHost?.provisioning).toBe(true);
+  await expect(manage({ op: 'provisionLocal', tools: ['codex'] })).rejects.toMatchObject({ code: 'conflict' });
+  finish();
+  await running;
+  expect(installs[0]).toEqual(expect.arrayContaining(['npm', '@anthropic-ai/claude-code@latest']));
+  expect(installs).toHaveLength(1);
+  expect((await manage({ op: 'list' })).localHost?.provisioning).toBe(false);
+  expect(probe).toHaveBeenCalledTimes(2);
+
+  // an install that ran cleanly but left the tool missing from the fresh probe is not reported as done
+  const unusable = manage({ op: 'provisionLocal', tools: ['copilot'] });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  finish();
+  await expect(unusable).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('copilot: installed but not usable') });
 });

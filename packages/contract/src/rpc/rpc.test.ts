@@ -1097,7 +1097,8 @@ test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG 
   }
   expect(output.parse({ status: 'signed_out', flow: null, command: null, message: 'Signed out' })).toEqual({ status: 'signed_out', flow: null, command: null, message: 'Signed out' });
 
-  expect(Object.keys(PROVIDER_AUTH_SPECS).sort()).toEqual(['acp', 'agy', 'claude', 'codex']);
+  expect(Object.keys(PROVIDER_AUTH_SPECS).sort()).toEqual(['acp', 'agy', 'claude', 'codex', 'copilot']);
+  expect(providerAuthSpec('copilot').secretKeys.map((k) => k.envKey)).toEqual(['COPILOT_GITHUB_TOKEN', 'GH_TOKEN']);
   expect(providerAuthSpec('claude').methods.map((m) => m.id)).toEqual(['claudeai', 'console', 'sso']);
   expect(providerAuthSpec('claude').secretKeys.map((k) => k.envKey)).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY']);
   expect(providerAuthSpec('custom-acp')).toEqual(PROVIDER_AUTH_SPECS['acp']);
@@ -1109,6 +1110,7 @@ test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG 
     ['claude', 'https://AUTH.CLAUDE.COM/sso'],
     ['agy', 'https://accounts.google.com/o/oauth2/v2/auth'],
     ['codex', 'https://auth.openai.com/codex/device'],
+    ['copilot', 'https://github.com/login/device'],
   ] as const) expect(isAllowedAuthUrl(provider, url), `${provider} ${url}`).toBe(true);
 
   for (const [provider, url] of [
@@ -1119,6 +1121,7 @@ test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG 
     ['claude', 'https://claude.ai.evil.com/oauth'],
     ['agy', 'https://claude.ai/oauth'],
     ['codex', 'https://accounts.google.com/o/oauth2/v2/auth'],
+    ['copilot', 'https://github.com.evil.com/login/device'],
     ['acp', 'https://claude.ai/oauth'],
     ['claude', 'not-a-url'],
   ] as const) expect(isAllowedAuthUrl(provider, url), `${provider} ${url}`).toBe(false);

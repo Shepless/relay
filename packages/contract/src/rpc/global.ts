@@ -427,6 +427,10 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('provision'), workerId, tools: optional(workerProvisionTools) }),
       /** Has an idle worker switch to this server's release now; it restarts on success. */
       object({ op: literal('update'), workerId }),
+      /** Installs what this computer is missing of `tools` (every provisionable one when left out); takes minutes. */
+      object({ op: literal('provisionLocal'), tools: optional(workerProvisionTools) }),
+      /** Scans this computer's tools again. */
+      object({ op: literal('reprobeLocal') }),
     ),
     object({
       /** The release this server runs: a worker on an older one is updated when idle. */
@@ -449,6 +453,18 @@ export const GLOBAL_PROCEDURES = {
         signIns: array(object({ tool: oneOf(WORKER_AI_TOOLS), flow: subscriptionAuthFlowSchema })),
         /** Missing tools are being installed on it now. */
         provisioning: optional(boolean()),
+      })),
+      /** The newest version known for each AI tool this server tracks (what its subscriptions report as available, else current). */
+      availableVersions: optional(array(object({ tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS), version: refine(string(1), (v) => (v.length <= 100 ? null : 'too long')) }))),
+      /** This computer as a worker: live load, what it can run, and whether tools are being installed on it now. */
+      localHost: optional(object({
+        name: refine(string(1), (v) => (v.length <= 64 ? null : 'too long')),
+        version: refine(string(1), (v) => (v.length <= 64 ? null : 'too long')),
+        running: count,
+        slots: number({ integer: true, min: 1 }),
+        telemetry: nullable(workerTelemetry),
+        capabilities: nullable(workerCapabilities),
+        provisioning: boolean(),
       })),
       requests: array(object({ requestId: name, name, checkCode: name, requestedAt: timestamp, expiresAt: timestamp })),
       setups: array(object({

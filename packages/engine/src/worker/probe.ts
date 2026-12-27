@@ -1,8 +1,8 @@
 // What this machine can really do: the shared prober (`@relay-v3/storage/machine-probe`) checks the tools; this file adds
 // the browser, which counts only once it has drawn a page, and keeps the answer fresh.
 import { parseSemver, type WorkerAiTool, type WorkerCapabilities } from '@relay-v3/contract';
-import { notReady, probeMachine, probeSignedIn as probeAiSignedIn, type ProbeRun } from '@relay-v3/storage/machine-probe';
-import { arch, availableParallelism, platform, totalmem } from 'node:os';
+import { notReady, probeMachineCapabilities, probeSignedIn as probeAiSignedIn, type ProbeRun } from '@relay-v3/storage/machine-probe';
+import { platform } from 'node:os';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import type { BrowserDriver, BrowserPage } from '../visual-qa/types';
 
@@ -66,11 +66,7 @@ interface ProbeOptions {
 
 /** Probes every known tool, the browser and 3D drawing. */
 export async function probeCapabilities({ run, browser = cdpBrowserDriver(), platform: os = platform() }: ProbeOptions = {}): Promise<WorkerCapabilities> {
-  const found = await probeMachine(() => probeBrowser(browser), { platform: os, ...(run ? { run } : {}) });
-  return {
-    os: platform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
-    ...found, diagnostics: true, toolInstall: true, provision: true, ...(BUILD_VERSION ? { version: BUILD_VERSION } : {}),
-  };
+  return probeMachineCapabilities(() => probeBrowser(browser), { platform: os, version: BUILD_VERSION, ...(run ? { run } : {}) });
 }
 
 export interface Capabilities {

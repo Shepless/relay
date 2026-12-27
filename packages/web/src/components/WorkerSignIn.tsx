@@ -15,7 +15,7 @@ type State = RpcOutput<'global.workers'>;
 type Worker = State['workers'][number];
 type SignInInput = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' }>;
 
-export const AI_TOOL_LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini' };
+export const AI_TOOL_LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini', copilot: 'Copilot' };
 
 const isInstallable = (tool: WorkerAiTool): tool is WorkerInstallableAiTool => (WORKER_INSTALLABLE_AI_TOOLS as readonly WorkerAiTool[]).includes(tool);
 

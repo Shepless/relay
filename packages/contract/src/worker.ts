@@ -27,15 +27,15 @@ export const WORKER_LIMITS = {
 } as const;
 
 /** The AI tools a worker can be signed in to. */
-export const WORKER_AI_TOOLS = ['claude', 'codex', 'agy'] as const;
+export const WORKER_AI_TOOLS = ['claude', 'codex', 'agy', 'copilot'] as const;
 export type WorkerAiTool = (typeof WORKER_AI_TOOLS)[number];
 
 /** The AI tools Relay can install on a worker, from a fixed list of packages the worker knows. */
-export const WORKER_INSTALLABLE_AI_TOOLS = ['claude', 'codex', 'agy'] as const;
+export const WORKER_INSTALLABLE_AI_TOOLS = ['claude', 'codex', 'agy', 'copilot'] as const;
 export type WorkerInstallableAiTool = (typeof WORKER_INSTALLABLE_AI_TOOLS)[number];
 
 /** Everything a worker can be asked to provision: the standard tools, and `browser` for the capability of that name. */
-export const WORKER_PROVISIONABLE_TOOLS = ['git', 'python3', 'cargo', 'openscad', 'browser', 'claude', 'codex', 'agy'] as const;
+export const WORKER_PROVISIONABLE_TOOLS = ['git', 'python3', 'cargo', 'openscad', 'browser', 'claude', 'codex', 'agy', 'copilot'] as const;
 export type WorkerProvisionableTool = (typeof WORKER_PROVISIONABLE_TOOLS)[number];
 
 /** The only programs a worker runs for a sign-in, argument for argument: the server can ask for nothing else. */
@@ -43,6 +43,7 @@ export const WORKER_SIGN_IN_COMMANDS: Readonly<Record<WorkerAiTool, readonly (re
   claude: [['auth', 'login', '--claudeai'], ['auth', 'login', '--console'], ['auth', 'login', '--sso'], ['auth', 'status']],
   codex: [['login', '--device-auth']],
   agy: [['acp', '--login']],
+  copilot: [['login', '--device-code'], ['login']],
 };
 
 /** A non-empty string of at most `max` characters. */

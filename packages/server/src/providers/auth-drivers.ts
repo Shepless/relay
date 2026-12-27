@@ -3,6 +3,7 @@
 import { isAllowedAuthUrl, type Subscription, type SubscriptionAuthInteraction } from '@relay-v3/contract';
 import type { DetachedProcess } from './detached';
 import { asObject, messageOf } from './json';
+import { findBinaryOnPath } from './launch';
 import type { AcpProbe, ProviderTools } from './types';
 
 const MAX_TAIL_CHARS = 1_024;
@@ -68,6 +69,8 @@ export interface AuthDriverContext {
 
 export interface AuthDriver {
   readonly key: string;
+  /** False when this driver cannot run for `ctx` (its CLI is missing), so the generic ACP sign-in is used instead. */
+  usable?(ctx: AuthDriverContext): boolean;
   start(ctx: AuthDriverContext, hooks: AuthDriverHooks): Promise<AuthDriverHandle>;
   logout?(ctx: AuthDriverContext): Promise<void>;
   onSecretSet?(ctx: AuthDriverContext, envKey: string, value: string): Promise<void>;
@@ -435,14 +438,91 @@ export class CodexAuthDriver implements AuthDriver {
   }
 }
 
+/**
+ * Piped-stdio auth driver for GitHub Copilot (`copilot login --device-code`); tokens come only from the secret env keys.
+ * Only usable where the `copilot` binary is on PATH: a host that launches Copilot through `npx` signs in over ACP.
+ */
+export class CopilotAuthDriver implements AuthDriver {
+  readonly key = 'copilot';
+
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly findCopilot: (pathEnv: string) => string | null = (pathEnv) => findBinaryOnPath('copilot', pathEnv),
+  ) {}
+
+  usable(ctx: AuthDriverContext): boolean {
+    // the spawned login sees the host PATH unless the subscription sets its own
+    return this.findCopilot(ctx.env['PATH'] ?? process.env['PATH'] ?? '') !== null;
+  }
+
+  async start(ctx: AuthDriverContext, hooks: AuthDriverHooks): Promise<AuthDriverHandle> {
+    const methodId = ctx.methodId ?? 'device';
+    if (methodId !== 'device') {
+      hooks.fail(`Unsupported Copilot sign-in method: ${methodId}`);
+      return {};
+    }
+    const proc = ctx.spawnAuth('copilot', ['login', '--device-code'], { ...ctx.env, NO_COLOR: '1' });
+    let foundUrl: string | null = null;
+    let foundCode: string | null = null;
+    let waiting = false;
+    let stopped = false;
+
+    const watcher = watchProcessOutput(proc, (line) => {
+      if (stopped || waiting) return;
+      for (const url of extractUrls(line)) {
+        if (!isAllowedAuthUrl('copilot', url)) {
+          stopped = true;
+          hooks.fail('Refused untrusted sign-in URL from Copilot CLI.');
+          return;
+        }
+        foundUrl ??= url;
+      }
+      foundCode ??= extractDeviceCode(line);
+      if (foundUrl !== null && foundCode !== null) {
+        waiting = true;
+        hooks.setWaiting(
+          { kind: 'device_code', url: foundUrl, code: foundCode, prompt: 'Open the verification link and enter this one-time code to sign in with GitHub.', expiresAt: this.now() + DEVICE_CODE_TTL_MS },
+          'Waiting for GitHub device code approval.',
+          DEVICE_CODE_TTL_MS,
+        );
+      }
+    });
+
+    void proc.exited.then(async ({ code }) => {
+      if (stopped) return;
+      if (code !== 0) {
+        stopped = true;
+        const detail = redactAuthOutput(watcher.tail()).trim();
+        hooks.fail(detail ? `Copilot sign-in failed: ${detail}` : `Copilot sign-in exited with code ${code ?? 'unknown'}.`);
+        return;
+      }
+      await runVerification('Copilot', hooks, () => stopped, () => (stopped = true), [], async () => {
+        const probe = await ctx.probeAcp();
+        return probe.signedIn
+          ? { ok: true, message: `${ctx.subscription.label} is signed in.` }
+          : { ok: false, message: `${ctx.subscription.label} completed device login, but is still not signed in.` };
+      });
+    });
+
+    return {
+      process: proc,
+      cancel: () => {
+        stopped = true;
+      },
+    };
+  }
+}
+
 /** Creates the built-in CLI auth driver map registered by default in `AuthFlowManager`. */
 export function createBuiltinAuthDrivers(now: () => number = Date.now): ReadonlyMap<string, AuthDriver> {
   const claude = new ClaudeAuthDriver();
   const agy = new AgyAuthDriver();
   const codex = new CodexAuthDriver(now);
+  const copilot = new CopilotAuthDriver(now);
   return new Map<string, AuthDriver>([
     [claude.key, claude],
     [agy.key, agy],
     [codex.key, codex],
+    [copilot.key, copilot],
   ]);
 }
