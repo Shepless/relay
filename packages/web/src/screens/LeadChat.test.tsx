@@ -472,8 +472,8 @@ test('a tab picked beside the chat opens no sheet over it once the window narrow
   const screen = renderLeadChat();
   try {
     await openChat(screen);
-    act(() => Array.from(rail()!.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')).find((each) => each.textContent === 'Agents')!.click());
-    expect(window.location.hash).toContain('panel=agents');
+    act(() => Array.from(rail()!.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')).find((each) => each.textContent === 'Inbox')!.click());
+    expect(window.location.hash).toContain('panel=inbox');
     act(() => { wide = false; for (const listener of [...listeners]) listener(); });
     expect(sheet()).toBeNull();
     expect(window.location.hash).not.toContain('panel=');
@@ -522,7 +522,6 @@ test("the rail's Agents tab lists Lead's working agents live from the chats view
   screenWidth(true);
   const screen = renderLeadChat();
   await openChat(screen);
-  act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button'))[1]!.click());
   expect(runningSection()).toBeFalsy();
   runningPatch(screen, 2, [worker('running'), sideChat]);
   openAgent('Fix the parser');
@@ -1293,6 +1292,7 @@ test('a live roadmap hold accepts or puts back the selected slice', async ({ onT
 test('clicking a reply or reminder card in the Inbox jumps to and highlights its message, switching to its chat first', async ({ onTestFinished }) => {
   screenWidth(true);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  window.location.hash = '#/p/p-a/lead?panel=inbox';
   let scrolls = 0;
   (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) { scrolls += 1; this.scrollTop = top; };
   const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {

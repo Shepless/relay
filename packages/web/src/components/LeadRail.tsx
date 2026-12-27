@@ -64,7 +64,7 @@ interface LeadRailProps {
 }
 
 /**
- * Inbox, Agents and Terminal, docked beside the chat from `xl` up.
+ * Agents, Inbox and Terminal, docked beside the chat from `xl` up.
  * Narrower screens mount nothing, so no live `workRail` subscription or timer runs for a rail nobody sees;
  * they open the same tabs in `LeadActivity`.
  */
