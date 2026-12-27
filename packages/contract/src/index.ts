@@ -62,7 +62,7 @@ export {
 } from './mcp';
 export {
   parseServerFrame, parseWorkerFrame, unmetWorkerNeeds, WORKER_AI_TOOLS, WORKER_HOME, WORKER_LIMITS, WORKER_PATHS, WORKER_SIGN_IN_COMMANDS, WORKER_TOOL_PATHS, workerChunks, workerIdentity,
-  workerJoinAnswer, workerJoinRequest, workerPairRequest, workerRouting, workerTelemetry, type WorkerTelemetry,
+  workerJoinAnswer, workerJoinRequest, workerPairRequest, workerRouting, type WorkerTelemetry,
   WORKER_AGENT_FILES, workerAgentInput, WORKER_CHECK_FILES, WORKER_JOBS_FOLDER, workerCheckInput, workerCaptureFile, workerCaptureReport, WORKER_CAPTURE_LIMITS, type WorkerCaptureReport, type WorkerCaptureRequest, workerCheckReport,
   type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerRouting, type WorkerToolPath,
   type ServerJobFrame, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport, type WorkerJobFrame,
