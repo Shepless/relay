@@ -522,14 +522,15 @@ function unmatchedEvents(events: Detail['events'], runs: readonly Run[]): Detail
   for (const run of runs) {
     for (const step of run.steps ?? []) {
       if (step.startedAt == null) continue;
-      const name = step.name.trim();
+      // The engine tells a dispatch's step by its display name (`ownerLabel`), so the key is built the same way.
+      const name = ownerLabel('step', step.name.trim());
       const detail = (step.attempt ?? 1) > 1 ? `${name} (attempt ${step.attempt})` : name;
       const key = JSON.stringify([step.startedAt, detail]);
       dispatches.set(key, (dispatches.get(key) ?? 0) + 1);
     }
   }
   return events.filter(event => {
-    if (event.kind === 'step' && event.detail === 'active') {
+    if (event.kind === 'step' && event.detail === '') {
       return !runs.some(run => run.steps?.length && run.startedAt <= event.at && (run.endedAt == null || event.at <= run.endedAt));
     }
     if (event.kind !== 'dispatch') return true;
@@ -570,7 +571,7 @@ function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }
   const rows = events.map((event, index) => ({
     at: event.at, row: <li key={`event-${index}`} className="flex gap-3 py-2 text-xs tabular-nums">
       <time className="shrink-0 text-muted-foreground">{when(event.at)}</time>
-      <span className="wrap-anywhere">{ownerLabel('timelineEvent', event.kind)} · {readableTimes(plainTitle(event.detail))}</span>
+      <span className="wrap-anywhere">{ownerLabel('timelineEvent', event.kind)}{event.detail === '' ? '' : ` · ${readableTimes(plainTitle(event.detail))}`}</span>
     </li>,
   }));
   for (const [index, run] of [...runs].reverse().entries()) {

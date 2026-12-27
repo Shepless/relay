@@ -33,21 +33,38 @@ export const STEP_TYPE_LABELS: Labels<(typeof STEP_TYPES)[number]> = {
   merge: 'Merge',
 };
 
+/** Every kind the pipeline writes to a slice's event feed; a kind from an older Relay falls back through `plainLabel`. */
 export const TIMELINE_EVENTS = [
-  'queued', 'started', 'retry_scheduled', 'gate_refused', 'gate_approved', 'completed', 'released', 'failed', 'stopped', 'held', 'resumed',
+  'queued', 'unqueued', 'start', 'step', 'dispatch', 'complete', 'released', 'hold', 'stopped', 'carry_on', 'retry', 'retry_scheduled',
+  'gate', 'gate_refused', 'gate_changes_requested', 'owner_feedback', 'repair', 'rebase_repair', 'resolve_conflict', 'repair_scope_warning',
+  'review_switch', 'replan', 'replanned', 'put_back', 'promoted',
 ] as const;
 export const TIMELINE_EVENT_LABELS: Labels<(typeof TIMELINE_EVENTS)[number]> = {
   queued: 'Added to the build queue',
-  started: 'Started',
-  retry_scheduled: 'Will try again automatically',
-  gate_refused: 'You declined approval',
-  gate_approved: 'You approved it',
-  completed: 'Finished',
+  unqueued: 'Taken off the build queue',
+  start: 'Build started',
+  step: 'Moved on to the next step',
+  dispatch: 'Step started',
+  complete: 'Finished',
   released: 'Released',
-  failed: 'Failed',
+  hold: 'Paused',
   stopped: 'Stopped',
-  held: 'Waiting',
-  resumed: 'Continued',
+  carry_on: 'Carried on',
+  retry: 'Tried again',
+  retry_scheduled: 'Will try again automatically',
+  gate: 'Waiting for your approval',
+  gate_refused: 'You declined approval',
+  gate_changes_requested: 'You asked for changes',
+  owner_feedback: 'Sent back with your notes',
+  repair: 'Fixing what was found',
+  rebase_repair: 'Fixing tests after catching up with the main branch',
+  resolve_conflict: 'Combining with newer work',
+  repair_scope_warning: 'A fix changed files outside its task',
+  review_switch: 'Switched to another reviewer',
+  replan: 'Rethinking the plan',
+  replanned: 'Started again on a new plan',
+  put_back: 'Put back into planning',
+  promoted: 'Turned into a milestone',
 };
 
 export const CHECK_OUTCOMES = [...CHECK_TRIAL_OUTCOMES, 'tests_failed', 'skipped'] as const;

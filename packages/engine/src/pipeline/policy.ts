@@ -34,6 +34,10 @@ export const REBASE_REPAIR = RESERVED_STEP_NAMES[1];
 export const REPLAN = RESERVED_STEP_NAMES[2];
 /** Post-rebase repairs a slice gets per owner retry. */
 const MAX_REBASE_REPAIRS = 2;
+/** How a failed merge that is not a clash is told; the clash is `merge_failed`'s own sentence. */
+const EMPTY_BUILD_HOLD = 'The build didn’t change anything, so there’s nothing to merge. Retry to build it again.';
+const REBASED_TESTS_HOLD = 'The build fails its tests once it’s brought up to date with the main branch. Fix it on the slice’s branch, then retry the merge.';
+const MERGE_FAILED_HOLD = 'The slice couldn’t be merged. Open the build to see why, then retry the merge.';
 
 const RUNNER_ABORTS: ReadonlySet<string> = new Set(RUNNER_ABORT_KINDS);
 /** Whether `kind` is a runner aborting (no verdict, an error) rather than a verdict on the work. */
@@ -162,7 +166,7 @@ function faultHold(failure: Failure): FailureAction | null {
   // An idle repair is `empty_build` too, but spends its repairs like any other failed one.
   if (failureKind === 'empty_build' && step.step_type !== 'repair') return mergeFailed(failure);
   // A resolution that failed has already rolled back: what is left is the owner's.
-  if (step.step_name === RESOLVE_CONFLICT) return mergeFailed(failure);
+  if (step.step_name === RESOLVE_CONFLICT) return mergeFailed({ ...failure, failureKind: 'merge_conflict' });
   const rebased = rebaseRepair(failure);
   if (rebased) return rebased;
   if (failureKind !== 'merge_conflict') return null;
@@ -181,7 +185,7 @@ function rebaseRepair(failure: Failure): FailureAction | null {
   const rebaseTestsFailed = failureKind === 'tests_failed' && (step.step_type === 'merge' || (step.step_type === 'command' && failure.inMergeRecovery === true));
   if (!rebaseTestsFailed && step.step_name !== REBASE_REPAIR) return null;
   const repairer = workflow.onFailure === 'pause_owner' ? undefined : rebaseRepairStep(workflow);
-  if (!repairer) return mergeFailed(failure);
+  if (!repairer) return mergeFailed(failure, REBASED_TESTS_HOLD);
   if ((failure.rebaseRepairsUsed ?? 0) < MAX_REBASE_REPAIRS) return { kind: 'rebase_repair', step: repairer };
   // The raw test output rides in the hold's detail (`lastError`), never in the sentence.
   return mergeFailed(failure, `The build still fails its tests after ${MAX_REBASE_REPAIRS} automatic repairs. Fix it on the slice’s branch, then retry the merge.`);
@@ -216,10 +220,15 @@ function exhausted(failure: Failure): FailureAction {
   return owner({ code: 'escalation_exhausted', stepName: step.step_name, attempts: attempt, lastError: error });
 }
 
-/** Holds on a failed merge, told in `reason` (else the merge's own error, which Relay words itself when it can) and conflicted paths so the owner sees why it did not land. */
-function mergeFailed({ error, files = [] }: Failure, reason?: string): FailureAction {
+/**
+ * Holds on a failed merge, told in `reason` (else a sentence chosen by how it failed; a clash is the hold's own) with the
+ * conflicted paths. The merge's raw error (branch names, commit hashes, git output) stays in the detail's `lastError`.
+ */
+function mergeFailed({ error, files = [], failureKind }: Failure, reason?: string): FailureAction {
   const hold = holdOf({ code: 'merge_failed', files: [...files], lastError: error });
-  return { kind: 'owner', hold: { ...hold, reason: reason ?? (error.trim() || hold.reason) } };
+  const told = failureKind === 'merge_conflict' ? hold.reason
+    : failureKind === 'empty_build' ? EMPTY_BUILD_HOLD : failureKind === 'tests_failed' ? REBASED_TESTS_HOLD : MERGE_FAILED_HOLD;
+  return { kind: 'owner', hold: { ...hold, reason: reason ?? told } };
 }
 
 /** Holds for the owner on `detail`. */

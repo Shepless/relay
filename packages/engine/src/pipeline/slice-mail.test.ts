@@ -54,8 +54,8 @@ describe('a slice outcome is mailed by the transaction that makes it', () => {
   test.each([
     ['completion', {}, 'docs', /completed in/],
     ['a step that needs a decision', { build: [BLOCKED] }, 'docs', /held after .*Which way\?/],
-    ['an owner gate', {}, 'gate-last', /Waiting for approval/],
-    ['a queued slice that cannot start', {}, 'empty', /no enabled step/],
+    ['an owner gate', {}, 'gate-last', /Waiting for your approval at/],
+    ['a queued slice that cannot start', {}, 'empty', /has no step turned on/],
   ])('%s: once, woken, and never again on another drive', async (_case, script, slug, body) => {
     const h = harness(script as Parameters<typeof scriptedAdapters>[0], slug);
     await h.build();

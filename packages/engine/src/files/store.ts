@@ -97,12 +97,14 @@ async function headOf(file: string): Promise<string> {
 }
 
 /** One folder's files, newest first: a missing folder holds none, and a folder, link or odd name inside it is no file. */
+/** A folder or file the system would not open: the system's own text (it names the path) stays in the details, not the sentence the owner reads. */
+const unreadable = (error: unknown): Error => problem('files_unreadable', undefined, error instanceof Error ? error.message : String(error));
+
 async function scanFolder(recordsDir: string, folder: (typeof RECORD_FOLDERS)[number]): Promise<Omit<ProjectFile, 'attachments' | 'origin'>[]> {
   const dir = folderOf(recordsDir, folder);
   const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
     if (noEntry(error)) return [];
-    // The system's own text (it names the folder) stays in the details, not the sentence the owner reads.
-    throw problem('files_unreadable', undefined, error instanceof Error ? error.message : String(error));
+    throw unreadable(error);
   });
   const names = entries.filter((entry) => entry.isFile() && recordKindOf(`${folder}/${entry.name}`) !== undefined).map((entry) => entry.name);
   const files = await Promise.all(names.map(async (name) => {
@@ -111,7 +113,7 @@ async function scanFolder(recordsDir: string, folder: (typeof RECORD_FOLDERS)[nu
     // a file deleted between the folder read and this (a concurrent delete or cleanup) is skipped, not a failed listing
     const info = await lstat(join(dir, name)).catch((error: unknown) => {
       if (noEntry(error)) return null;
-      throw error;
+      throw unreadable(error);
     });
     if (info === null) return null;
     // A doc that cannot be read is still listed, as the plain file it is: its title from its name, no summary.

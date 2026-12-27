@@ -739,8 +739,12 @@ test('a same-runner move resumes the thread (same_provider_switch, nothing dropp
 test('ChatRunner acquires and releases global chat leases for chat turns and defers external_thread_id persistence until compact handoff succeeds', async () => {
   const events: string[] = [];
   let seq = 0;
+  let deny = false;
   const leases: LeaseClient = {
-    requestLease: async (kind) => { const id = `${kind}:${++seq}`; events.push(`req:${id}`); return { granted: true, leaseId: id }; },
+    requestLease: async (kind) => {
+      if (deny) return { granted: false, reason: 'expired' };
+      const id = `${kind}:${++seq}`; events.push(`req:${id}`); return { granted: true, leaseId: id };
+    },
     renewLease: async () => 'granted',
     releaseLease: (id) => { events.push(`rel:${id}`); },
   };
@@ -784,6 +788,25 @@ test('ChatRunner acquires and releases global chat leases for chat turns and def
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-4' });
   expect(events).toEqual(['req:chat:1', 'rel:chat:1', 'req:chat:2', 'rel:chat:2', 'req:chat:3', 'rel:chat:3']);
+
+  // No slot comes free: a reply and a compaction each say so plainly, with what to do; the lease wording stays in the turn's record.
+  deny = true;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Busy?' });
+  await engine.runner.sent(lead);
+  await rpc(engine, 'chat.compact', { sessionId: lead });
+  await engine.runner.sent(lead);
+  const notices = (await kinds(engine, lead)).filter((kind) => kind.startsWith('notice:')).slice(-2);
+  expect(notices).toEqual([
+    'notice:Lead couldn’t finish this reply. Relay was busy with other work. Send your message again.',
+    'notice:Lead couldn’t compact this chat. Relay was busy with other work, so the chat wasn’t shortened. Try compacting again in a moment.',
+  ]);
+  expect(turnsOf(engine, lead).slice(-2)).toEqual([
+    { state: 'failed', reason: 'Could not acquire chat lease (expired)' }, { state: 'failed', reason: 'Could not acquire chat lease (expired)' },
+  ]);
+  // A chat that is gone is told without its id.
+  const gone = '99999999-9999-4999-8999-999999999999' as SessionId;
+  await expect(rpc(engine, 'chat.item', { sessionId: gone })).rejects.toThrow(/^This chat no longer exists\. It was removed\.$/u);
+  await expect(rpc(engine, 'chat.compact', { sessionId: gone })).rejects.toThrow(/^This chat no longer exists\. It was removed\.$/u);
 });
 
 test('stopping a chat cancels a pending chat lease wait without spawning and a cancelled compact handoff preserves external_thread_id', async () => {

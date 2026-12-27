@@ -83,7 +83,7 @@ test.each(['retry', 'accept'])('remote-loss-fallback-policy: one lost worker lin
   expect(contexts.map((context) => context.lostWorker)).toEqual([false, true]);
 
   expect(await runner.run('s1')).toEqual({ status: 'held' });
-  expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'test', hold: { code: 'owner_requested', reason: expect.stringContaining('lost twice') } });
+  expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'test', hold: { code: 'owner_requested', reason: expect.stringContaining('lost contact with the computer doing this work twice') } });
   expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0, failure_count: 0 });
 
   // the owner's answer starts a fresh count, and an owner's stop is no loss: its dispatch ends and nothing runs it again
@@ -133,14 +133,14 @@ describe('workflow shapes', () => {
     runner.start('s1', workflow('feature', {}, { human_gate: { enabled: true } }));
     expect(await runner.run('s1')).toEqual({ status: 'held' });
     expect(sliceRow(conn, 's1')).toMatchObject({
-      state: 'active', step: 'human_gate', hold: { code: 'waiting_owner', reason: 'Waiting for approval at human_gate' },
+      state: 'active', step: 'human_gate', hold: { code: 'waiting_owner', reason: 'Waiting for your approval at the “Human gate” step.' },
     });
 
     runner.resolveGate('s1', false, 'Not yet');
 
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'human_gate', hold: { code: 'owner_requested', reason: 'Not yet' } });
     expect(await runner.run('s1')).toEqual({ status: 'held' });
-    expect(() => runner.resolveGate('s1', true)).toThrow('not waiting at a gate');
+    expect(() => runner.resolveGate('s1', true)).toThrow('This slice changed.');
   });
 
   test('requesting changes at a gate sends the slice to repair with the note in its prompt, once; it needs a note and not an approval', async () => {
@@ -206,7 +206,7 @@ describe('workflow shapes', () => {
     await runner.run('s1');
     conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'stop', at: 1, hold: { code: 'stopped', reason: 'Stopped by the owner' } }));
 
-    expect(() => runner.resolveGate('s1', true)).toThrow('not waiting at a gate');
+    expect(() => runner.resolveGate('s1', true)).toThrow('This slice changed.');
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'stopped' } });
   });
 
@@ -1358,7 +1358,7 @@ describe('onFailure policies', () => {
     expect(calls).toEqual(['build', 'test', 'review', 'merge', 'rebase_repair', 'test', 'rebase_repair', 'test']);
     expect(sliceRow(conn, 's1')).toMatchObject({
       step: 'merge',
-      hold: { code: 'merge_failed', reason: expect.stringMatching(/after 2 rebase repairs \(1 test failed\).*retry the merge/), detail: { code: 'merge_failed', lastError: '1 test failed' } },
+      hold: { code: 'merge_failed', reason: 'The build still fails its tests after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.', detail: { code: 'merge_failed', lastError: '1 test failed' } },
     });
     expect(runtimeRow(conn, 's1')).toMatchObject({ rebase_repairs: 2, merge_queue_seq: null, next_retry_at: null });
   });
@@ -1384,7 +1384,7 @@ describe('onFailure policies', () => {
 
     expect(await runner.run('s1')).toEqual({ status: 'held' });
     expect(calls).toEqual(['build', 'test', 'review', 'merge']);
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: '1 test failed' } });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: 'The build fails its tests once it’s brought up to date with the main branch. Fix it on the slice’s branch, then retry the merge.', detail: { lastError: '1 test failed' } } });
   });
 
   test('a new run starts its merge recoveries over', () => {
@@ -1547,7 +1547,7 @@ describe('onFailure policies', () => {
     expect(calls).toEqual(['build']);
     expect(sliceRow(conn, 's1')).toMatchObject({
       hold: {
-        code: 'escalation_exhausted', reason: 'The build step failed after 1 attempts', since: clock.now(),
+        code: 'escalation_exhausted', reason: 'The “Build” step failed once. Open the build to see why.', since: clock.now(),
         detail: { code: 'escalation_exhausted', stepName: 'build', lastError: 'Budget cap 1 reached: spent 1.5' },
       },
     });

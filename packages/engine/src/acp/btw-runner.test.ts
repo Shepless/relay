@@ -28,6 +28,7 @@ function runners() {
   const mcpServers: unknown[] = [];
   const prompts: string[] = [];
   const answers: ((text: string) => void)[] = [];
+  const failures: ((message: string) => void)[] = [];
   const permit: (() => Promise<unknown>)[] = [];
   let killed = 0;
   const spawn = (): RunnerProcess => {
@@ -42,15 +43,21 @@ function runners() {
           sessionId: 'btw-thread', toolCall: { toolCallId: 'w', kind: 'edit' },
           options: [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
         }));
-        return new Promise((resolve) => answers.push((text) => {
-          runner.peer.notify('session/update', { sessionId: 'btw-thread', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
-          resolve({ stopReason: 'end_turn' });
-        }));
+        return new Promise((resolve, reject) => {
+          failures.push((message) => reject(new Error(message)));
+          answers.push((text) => {
+            runner.peer.notify('session/update', { sessionId: 'btw-thread', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+            resolve({ stopReason: 'end_turn' });
+          });
+        });
       },
     });
     return { ...runner.child, kill: () => (killed += 1, runner.child.kill()) };
   };
-  return { spawn, mcpServers, prompts, answer: (n: number, text: string) => answers[n]?.(text), killed: () => killed, edit: (n: number) => permit[n]?.() };
+  return {
+    spawn, mcpServers, prompts, answer: (n: number, text: string) => answers[n]?.(text), fail: (n: number, message: string) => failures[n]?.(message),
+    killed: () => killed, edit: (n: number) => permit[n]?.(),
+  };
 }
 
 /** A project whose primary Lead chat is mid-turn on its own runner thread, and a `/btw` runner beside it, reached through the chat procedures. */
@@ -97,6 +104,18 @@ test('a /btw side question answers beside a running Lead turn in a hidden child 
   ]);
   expect(row(LEAD_ROW, lead)).toEqual(before);
   expect(live.killed()).toBe(1);
+});
+
+test('a /btw that fails says so plainly, keeping the runner\'s own words in its record, and one on a missing chat names no id', async () => {
+  const { live, btw, reads, turn, closed } = project();
+  const failing = btw.ask(lead, 'Will this break?');
+  await until(() => live.prompts.length === 1);
+  live.fail(0, 'Internal error: socket hang up');
+  await until(() => closed(failing));
+  expect(turn(failing)).toMatchObject({ state: 'failed', reason: expect.stringContaining('socket hang up') });
+  const notices = (reads.transcriptPage(failing, {}).items ?? []).flatMap((item) => (item.kind === 'notice' ? [item.text] : []));
+  expect(notices).toEqual(['Lead couldn’t answer this side question. The answer stopped before it finished. Ask it again.']);
+  expect(() => btw.ask('99999999-9999-4999-8999-999999999999', 'Anyone there?')).toThrow(/^This chat no longer exists\. It was removed\.$/u);
 });
 
 test('/btw runs at most 2 at once, each ended by the owner\'s stop, its timeout or the drain', async () => {

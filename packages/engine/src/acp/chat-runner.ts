@@ -413,7 +413,7 @@ export class ChatRunner {
         else if (end.state === 'done' && this.compacted(sessionId, turnId, ready)) unsaved = null;
       });
     } catch (error) {
-      this.fail(sessionId, turnId, reasonOf(error), error instanceof LeaseError);
+      this.fail(sessionId, turnId, reasonOf(error), error instanceof LeaseError, true);
     } finally {
       this.inFlight.delete(sessionId);
       if (unsaved) await this.retire(sessionId, unsaved);
@@ -522,9 +522,12 @@ export class ChatRunner {
     if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId);
     acp.kill(); await acp.exited;
   }
-  /** `busy`: no slot came free for the turn (or it was lost), told in the shared plain sentence; `reason` stays the raw record. */
-  private fail(sessionId: string, turnId: number, reason: string, busy = false): void {
-    const { title, body, nextStep } = describeProblem('chat_busy');
+  /**
+   * `busy`: no slot came free for the turn (or it was lost), told in the shared plain sentence (a compaction's own, when
+   * `compacting`); `reason` stays the raw record.
+   */
+  private fail(sessionId: string, turnId: number, reason: string, busy = false, compacting = false): void {
+    const { title, body, nextStep } = describeProblem(compacting ? 'chat_compact_failed' : 'chat_busy');
     const text = busy ? `${title}. ${body} ${nextStep ?? ''}`.trim() : `This turn could not finish: ${reason}`;
     this.queue.end(sessionId, turnId, { state: 'failed', reason, noticeKind: 'error', text });
   }

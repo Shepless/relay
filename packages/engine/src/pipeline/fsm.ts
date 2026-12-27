@@ -1,6 +1,6 @@
 // The one way a slice's lifecycle row changes: the contract's transition allowlist, checked inside the caller's
 // `BEGIN IMMEDIATE`, with its audit event written in the same transaction.
-import { assertTransition, describeProblem, ownerLabel, type HoldCode, type LifecycleState, type RpcOutput } from '@relay-v3/contract';
+import { assertTransition, describeProblem, ownerLabel, problem, type HoldCode, type LifecycleState, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 
 /** A hold's structured detail, keyed by its unified code, for a screen to act on. */
@@ -49,13 +49,19 @@ const toolName = (runner: string): string => ownerLabel('aiTool', runner);
 
 const stepNameOf = (detail: HoldDetail): string => ('stepName' in detail ? detail.stepName : '');
 
+/** A shared reason's sentence followed by what the owner can do about it: the text a hold is stored with. */
+export const told = (...args: Parameters<typeof describeProblem>): string => {
+  const { body, nextStep } = describeProblem(...args);
+  return nextStep === undefined ? body : `${body} ${nextStep}`;
+};
+
 /** The one plain sentence each structured hold is told to the owner in; no step slug, family or runner key appears raw. */
 function sentenceOf(detail: HoldDetail): string {
   const step = stepLabel(stepNameOf(detail));
   switch (detail.code) {
     case 'no_model':
       return detail.missingSlots.length === 0
-        ? describeProblem('step_needs_model', { step }).body
+        ? told('step_needs_model', { step })
         : `None of the AI models chosen for the “${step}” step can run right now.`;
     case 'no_reviewer':
       return `Every reviewer chosen for the “${step}” step comes from the same AI family as the builder (${toolName(detail.builderFamily)}), so none can give an independent review.`;
@@ -64,13 +70,13 @@ function sentenceOf(detail: HoldDetail): string {
     case 'needs_decision':
       return detail.summary.trim() || 'A decision is needed before the slice can go on.';
     case 'escalation_exhausted':
-      return describeProblem('step_failed_repeatedly', { step, attempts: detail.attempts }).body;
+      return told('step_failed_repeatedly', { step, attempts: detail.attempts });
     case 'baseline_failing':
       return detail.summary.trim() || 'The main branch fails its checks, so new work can’t be checked against it.';
     case 'check_did_not_run':
       return `The check for the “${step}” step didn’t run.`;
     case 'merge_failed':
-      return describeProblem('merge_clash').body;
+      return told('merge_clash');
   }
 }
 
@@ -91,9 +97,9 @@ function holdColumns(given: Hold | null, at: number): [string | null, string | n
 export function writeMove(conn: SqlConnection, move: Move): LifecycleState {
   conn.changed('slices', move.sliceId);
   const row = conn.prepare(SELECT_SLICE).get(move.sliceId) as { state: LifecycleState; step: string | null } | undefined;
-  if (!row) throw new Error(`No slice ${move.sliceId}`);
+  if (!row) throw problem('slice_gone', undefined, `No slice ${move.sliceId}`);
   if (move.from !== undefined && row.state !== move.from) {
-    throw new Error(`Slice ${move.sliceId} is ${row.state}, not ${move.from}: ${move.event} does not apply`);
+    throw problem('slice_changed', undefined, `Slice ${move.sliceId} is ${row.state}, not ${move.from}: ${move.event} does not apply`);
   }
   const to = move.to ?? row.state;
   if (to !== row.state) assertTransition(row.state, to);

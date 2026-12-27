@@ -1,6 +1,6 @@
 // The flat step-table workflow runner: one workflow row after another, each step type handled by an injected
 // adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
-import { describeProblem, type DispatchId, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { describeProblem, problem, type DispatchId, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { approves, DUAL_REVIEWERS, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewRound } from './dual-review';
@@ -108,7 +108,7 @@ const isChecksSignOff = (reason: string): boolean => reason.startsWith(CHECKS_UN
 export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep: WorkflowStep | null = null) {
   const rt = store.load(sliceId);
   if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') {
-    throw new Error(`Slice ${sliceId} is not held at a step: retry it or put the slice back`);
+    throw problem('slice_not_paused', undefined, `Slice ${sliceId} is not held at a step: retry it or put the slice back`);
   }
   const current = stepNamed(rt.workflow, rt.currentStep, replanStep);
   const signOff = rt.hold.code === 'owner_requested' && isChecksSignOff(rt.hold.reason);
@@ -227,7 +227,7 @@ export class WorkflowRunner {
   /** Starts a queued slice on `workflow`: opens its run on a snapshot of the workflow and makes it active. */
   start(sliceId: string, workflow: Workflow): void {
     const first = nextStep(workflow, null);
-    if (!first) throw new Error(`Workflow ${workflow.slug} has no enabled step to run`);
+    if (!first) throw problem('workflow_has_no_steps', { workflow: workflow.title }, `Workflow ${workflow.slug} has no enabled step to run`);
     const at = this.now();
     this.conn.transaction(() => {
       const runId = this.store.openRun(sliceId, workflow, at);
@@ -277,7 +277,7 @@ export class WorkflowRunner {
    */
   resolveGate(sliceId: string, approve: boolean, note?: string, revise = false): void {
     const rt = this.load(sliceId);
-    if (rt.hold?.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
+    if (rt.hold?.code !== 'waiting_owner') throw problem('slice_changed', undefined, `Slice ${sliceId} is not waiting at a gate`);
     const at = this.now();
     if (revise) return this.requestChanges(rt, approve, note, at);
     this.conn.transaction(() => {
@@ -295,7 +295,7 @@ export class WorkflowRunner {
     if (approve) throw new Error('Requesting changes sends the slice back: give approve false');
     if (!note?.trim()) throw new Error('Requesting changes needs a note saying what to change');
     const target = repairStep(rt.workflow) ?? rt.workflow.steps.find((step) => step.enabled && step.step_type === 'agent');
-    if (!target) throw new Error(`Workflow "${rt.workflow.slug}" has no repair or build step to send the changes to`);
+    if (!target) throw problem('workflow_cannot_take_changes', { workflow: rt.workflow.title }, `Workflow "${rt.workflow.slug}" has no repair or build step to send the changes to`);
     this.conn.transaction(() => {
       // A fresh window on the target: the owner's request is not a failure, so no retry, route or repair already spent counts against it.
       const triedRoutes = rt.triedRoutes.filter((tried) => tried.step !== target.step_name);
@@ -363,7 +363,7 @@ export class WorkflowRunner {
 
   private load(sliceId: string): SliceRuntime {
     const rt = this.store.load(sliceId);
-    if (!rt) throw new Error(`Slice ${sliceId} has not been started`);
+    if (!rt) throw problem('slice_changed', undefined, `Slice ${sliceId} has not been started`);
     return rt;
   }
 
@@ -378,7 +378,7 @@ export class WorkflowRunner {
   private currentStep(rt: SliceRuntime): WorkflowStep {
     const step = stepNamed(rt.workflow, rt.currentStep, this.options.replanStep);
     if (step) return step;
-    throw new Error(`Slice ${rt.sliceId} is on step ${String(rt.currentStep)}, which its workflow does not have`);
+    throw problem('something_went_wrong', undefined, `Slice ${rt.sliceId} is on step ${String(rt.currentStep)}, which its workflow does not have`);
   }
 
   /** Holds the slice, still active, until the owner answers at the gate. */

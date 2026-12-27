@@ -325,7 +325,7 @@ describe('Work mutations run live through relay-engine', () => {
     // the owner's notes are theirs: no model is left credited with them
     expect(e.conn.prepare("SELECT notes, data_json ->> '$.notesSource' AS source, data_json ->> '$.notesModel' AS model FROM releases WHERE id = ?").get(releaseId))
       .toEqual({ notes: 'Mine', source: 'owner', model: null });
-    await expect(rpc(e, 'release.decide', { releaseId, decision: 'retry' })).rejects.toThrow('not held');
+    await expect(rpc(e, 'release.decide', { releaseId, decision: 'retry' })).rejects.toThrow('This release isn’t paused.');
     await expect(rpc(e, 'release.decide', { decision: 'go' })).rejects.toThrow('needs a releaseId or a milestoneId');
 
     await rpc(e, 'release.decide', { releaseId, decision: 'abort' });
@@ -356,7 +356,7 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => state(e, 's1') === 'completed' && state(e, 's3') === 'completed');
 
     expect(e.conn.prepare('SELECT slice_id AS id FROM runs ORDER BY rowid').all()).toEqual([{ id: ids.s3 }, { id: ids.s1 }]);
-    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: 'The “empty” workflow has no step turned on, so there’s nothing to build the slice with.' } });
+    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: 'The “Documentation” workflow has no step turned on, so there’s nothing to build the slice with. Turn a step on in Workflows, then try again.' } });
   });
 
   test('stop holds a building slice and retry carries it on; unqueue and put back return slices to planned', async () => {
@@ -369,7 +369,7 @@ describe('Work mutations run live through relay-engine', () => {
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'build', hold: { code: 'stopped', reason: 'Stopped by the owner' } });
     expect(e.conn.prepare("SELECT d.outcome, p.failure_count AS failures FROM step_dispatches AS d JOIN pipeline_runtime AS p ON p.run_id = d.run_id").get())
       .toEqual({ outcome: 'interrupted', failures: 0 });
-    await expect(rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s3 as never })).rejects.toThrow(/not being built/);
+    await expect(rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s3 as never })).rejects.toThrow('This slice isn’t building.');
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never, whenReady: true });
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s2 as never, unqueue: true });
     expect(state(e, 's2')).toBe('planned');
@@ -409,13 +409,13 @@ describe('Work mutations run live through relay-engine', () => {
     const runtime = (id: Name): unknown => e.conn.prepare('SELECT * FROM pipeline_runtime WHERE slice_id = ?').get(ids[id]);
     e.conn.prepare('UPDATE pipeline_runtime SET retry_count = 2, merge_queue_seq = 5 WHERE slice_id = ?').run(ids.s1);
     const running1 = runtime('s1');
-    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never })).rejects.toThrow(/not held at a step/);
+    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never })).rejects.toThrow('This slice isn’t paused at a step.');
     expect(runtime('s1')).toEqual(running1);
 
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
     await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'waiting_owner');
-    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/not held at a step/);
-    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'retry' })).rejects.toThrow(/not held at a step/);
+    await expect(rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow('This slice isn’t paused at a step.');
+    await expect(rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'retry' })).rejects.toThrow('This slice isn’t paused at a step.');
     expect(sliceRow(e.conn, ids.s2).hold?.code).toBe('waiting_owner');
   });
 
@@ -1507,6 +1507,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
 
 describe('a merge with nothing to land', () => {
   const NOTHING = 'Nothing committed to merge: rebuild needed';
+  const EMPTY = 'The build didn’t change anything, so there’s nothing to merge. Retry to build it again.';
 
   test('the merge queue holds at once, with no retry, a build worktree with no commits and a run with no build worktree', async () => {
     const repo = tempRepo();
@@ -1525,7 +1526,8 @@ describe('a merge with nothing to land', () => {
 
     for (const sliceId of ['empty', 'none']) {
       expect(await runner.run(sliceId)).toEqual({ status: 'held' });
-      expect(sliceRow(conn, sliceId)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: expect.stringContaining(NOTHING) } });
+      // Told plainly; the merge's own words (with the run's id) stay in the detail.
+      expect(sliceRow(conn, sliceId)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: EMPTY, detail: { lastError: expect.stringContaining(NOTHING) } } });
     }
     expect(merged).toEqual(['empty', 'none']);
     // An empty build, never a conflict: nothing is resolved, and the dispatch keeps how it failed.
@@ -1544,7 +1546,7 @@ describe('a merge with nothing to land', () => {
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => sliceRow(e.conn, ids.s1).hold !== null);
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: NOTHING } });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: EMPTY, detail: { lastError: NOTHING } } });
     const runId = String(e.conn.prepare('SELECT run_id FROM pipeline_runtime WHERE slice_id = ?').get(ids.s1)?.run_id);
     if (worktree) {
       e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
@@ -1564,7 +1566,7 @@ describe('a merge with nothing to land', () => {
       .toEqual({ data: JSON.stringify({ restartAt: 'build', from: 'merge', reason: NOTHING }) });
   });
 
-  test('a merge that keeps failing stops after its retries and holds as merge_failed with the real error', async () => {
+  test('a merge that keeps failing stops after its retries and holds as merge_failed, the real error kept in its detail', async () => {
     const conn = testProject();
     const clock = testClock();
     const moved = 'main moved to 0123456789ab while landing: the merge runs again on it';
@@ -1576,7 +1578,7 @@ describe('a merge with nothing to land', () => {
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
     const merge = docs.steps.find((step) => step.step_type === 'merge');
     expect(calls.filter((step) => step === 'merge')).toHaveLength(1 + (merge?.max_retries ?? 0));
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: moved } });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: 'The slice couldn’t be merged. Open the build to see why, then retry the merge.', detail: { lastError: moved } } });
   });
 });
 

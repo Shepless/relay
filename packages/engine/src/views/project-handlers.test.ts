@@ -112,7 +112,7 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     ],
     // The commit its steps left, until it lands.
     revisions: [{ n: 1, commit: 'b1d0c0de', at: 1, met: 1, total: 2, current: true, outcome: 'approved', outcomeText: null }],
-    tasksDone: [2], events: [{ at: 6, kind: 'move', detail: 'active' }], more: true,
+    tasksDone: [2], events: [{ at: 6, kind: 'move', detail: '' }], more: true,
   });
   const detail = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 });
   expect(detail.evidence.find((item) => item.id === 4)?.text.length).toBeLessThanOrEqual(2_000 + 'game: npm test: exited 1, 2 passed, 1 failed\n'.length);
@@ -194,9 +194,9 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
 
   const detail = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 11 });
 
-  // A hold tells why once; a time out of range tells the state, never throws.
-  expect(detail.events.map((event) => event.detail)).toEqual(['active', 'Waiting on M1', 'No slot is free', 'active', 'Imported from v2', 'restarts at Build · Uncommitted work',
-    'until 1970-01-01T00:00:00.000Z', 'Review (attempt 2)', 'workflow “feature”', 'active', 'queued']);
+  // A hold tells why once; an event that recorded nothing (or a time out of range) has no detail, and never throws.
+  expect(detail.events.map((event) => event.detail)).toEqual(['', 'Waiting on M1', 'No slot is free', '', 'Imported from v2', 'restarts at Build · Uncommitted work',
+    'until 1970-01-01T00:00:00.000Z', 'Review (attempt 2)', 'Feature workflow', '', '']);
   expect(detail.evidence[0]).toMatchObject({ kind: 'review', text: 'review: approved\nReads work; writes are missing.', findings: ['[high] src/chats.ts:4 No write path'] });
   expect(detail.checks).toEqual([
     { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 21 },

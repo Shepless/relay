@@ -308,7 +308,10 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   const conflictWt = engine.conn.prepare("SELECT w.path, w.branch, w.base_commit AS base FROM worktrees AS w JOIN runs AS r ON r.id = w.run_id WHERE r.slice_id = 's-conflict'").get() as { path: string; branch: string; base: string };
   expect(existsSync(join(conflictWt.path, 'node_modules/pkg/index.js'))).toBe(true);
   expect(engine.conn.prepare("SELECT merge_queue_seq, conflict_resolutions FROM pipeline_runtime WHERE slice_id = 's-conflict'").get()).toEqual({ merge_queue_seq: null, conflict_resolutions: 1 });
-  expect(sliceRow(engine.conn, 's-conflict')).toMatchObject({ step: 'merge', hold: { reason: expect.stringContaining('Conflict markers are left') } });
+  expect(sliceRow(engine.conn, 's-conflict')).toMatchObject({ step: 'merge', hold: {
+    reason: 'Its changes clash with newer work on the main branch, and Relay couldn’t combine them automatically. Open the build to see the files, then try again.',
+    detail: { lastError: expect.stringContaining('Conflict markers are left') },
+  } });
   // Rolled back: the branch holds the slice's own commit on its old base again, the worktree is clean, nothing is left half-resolved.
   expect(read(conflictWt.path, 'shared.txt')).toBe('slice-conflict-line\ntwo\nthree\n');
   expect(sh(conflictWt.path, 'status', '--porcelain')).toBe('');

@@ -37,8 +37,10 @@ test('a merge conflict is resolved up to three times on the Coder\'s repair step
   for (const conflictResolutionsUsed of [1, 2]) {
     expect(onFailure(failure('merge', { failureKind: 'merge_conflict', conflictResolutionsUsed }))).toMatchObject({ kind: 'resolve_conflict' });
   }
-  expect(onFailure(failure('merge', { failureKind: 'merge_conflict', files: ['a.ts'], conflictResolutionsUsed: 3 })))
-    .toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', detail: { files: ['a.ts'] } } });
+  // The merge queue's own words name the branch and a commit: they stay in the detail, and the owner reads the plain clash.
+  const gaveWay = 'Gave way in the merge queue: relay/slice-ab12cd34 conflicts with main at 3f9e1c2a7b44';
+  expect(onFailure(failure('merge', { failureKind: 'merge_conflict', files: ['a.ts'], conflictResolutionsUsed: 3, error: gaveWay })))
+    .toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', reason: holdOf({ code: 'merge_failed', files: [], lastError: '' }).reason, detail: { files: ['a.ts'], lastError: gaveWay } } });
   const noCoder = workflow('feature', {}, { build: { enabled: false }, repair: { enabled: false } });
   expect(onFailure({ ...failure('merge', { failureKind: 'merge_conflict' }), workflow: noCoder })).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
 });
@@ -137,6 +139,9 @@ test('every hold tells its step by display name and its tools by product name, n
     const { reason } = holdOf(detail);
     expect(reason, detail.code).not.toMatch(/plan-review|_|\bagy\b|abc1234|[0-9a-f]{8}-|CONFLICT|a\.ts/u);
   }
-  expect(holdOf(details[5] as HoldDetail).reason).toBe('The “Plan review” step failed 3 times in a row.');
+  expect(holdOf(details[5] as HoldDetail).reason).toBe('The “Plan review” step failed 3 times in a row. Open the build to see why.');
   expect(holdOf(details[3] as HoldDetail).reason).toContain('Gemini, Codex');
+  expect(holdOf(details[8] as HoldDetail).reason).toBe('Its changes clash with newer work on the main branch, and Relay couldn’t combine them automatically. Open the build to see the files, then try again.');
+  const empty = onFailure(failure('merge', { failureKind: 'empty_build', error: 'Nothing committed to merge: rebuild needed (run 0a1b2c3d-… has no build worktree to repair)' }));
+  expect(empty).toMatchObject({ kind: 'owner', hold: { reason: 'The build didn’t change anything, so there’s nothing to merge. Retry to build it again.', detail: { lastError: expect.stringContaining('0a1b2c3d') } } });
 });

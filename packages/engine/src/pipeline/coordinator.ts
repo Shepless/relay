@@ -1,7 +1,7 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { describeProblem, isId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isId, plainLabel, problem, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
@@ -14,7 +14,7 @@ import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { approves } from './dual-review';
 import { MergeCoalesce } from './merge-coalesce';
-import { commitMoves, writeMove, type Report, type UnifiedHold } from './fsm';
+import { commitMoves, told, writeMove, type Report, type UnifiedHold } from './fsm';
 import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
 import { quickFileHints, quickIntent, quickTaskId, quickTitle } from './quick-task';
@@ -153,7 +153,7 @@ const REPAIRABLE_AT = new Set(['command', 'review']);
  * gate parked on the owner is settled by `resolveGate`.
  */
 function assertHeldAtStep(sliceId: string, rt: SliceRuntime): void {
-  if (rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step: there is nothing to retry`);
+  if (rt.hold === null || rt.hold.code === 'waiting_owner') throw problem('slice_not_paused', undefined, `Slice ${sliceId} is not held at a step: there is nothing to retry`);
 }
 
 /**
@@ -184,8 +184,8 @@ function replanStepOf(snapshots: Snapshots): WorkflowStep | null {
 
 /** Why a queued slice cannot start on `workflow`: none by that name, no step it would run, or no slot to run it now; null when it can. */
 function startHold(workflow: Workflow | undefined, slug: string, availability: Availability): UnifiedHold | null {
-  if (!workflow) return { code: 'owner_requested', reason: describeProblem('workflow_missing', { workflow: slug }).body };
-  if (nextStep(workflow, null) === undefined) return { code: 'owner_requested', reason: `The “${slug}” workflow has no step turned on, so there’s nothing to build the slice with.` };
+  if (!workflow) return { code: 'owner_requested', reason: told('workflow_missing', { workflow: plainLabel(slug) }) };
+  if (nextStep(workflow, null) === undefined) return { code: 'owner_requested', reason: told('workflow_has_no_steps', { workflow: workflow.title }) };
   return preflight(workflow, availability);
 }
 
@@ -506,7 +506,7 @@ export class PipelineCoordinator {
     this.conn.transaction(() => {
       this.refuseArchived('slice', sliceId);
       const waiting = (this.conn.prepare(UNMET_DEPENDENCIES).all(sliceId) as { id: string }[]).map(({ id }) => id);
-      if (waiting.length > 0 && !whenReady) throw new Error(`Slice ${sliceId} waits on ${waiting.join(', ')}: build it when they are done`);
+      if (waiting.length > 0 && !whenReady) throw problem('slice_waiting_on_others', undefined, `Slice ${sliceId} waits on ${waiting.join(', ')}`);
       this.enqueue([sliceId], leadSessionId);
     });
     this.pump();
@@ -557,7 +557,7 @@ export class PipelineCoordinator {
     const task = this.conn.prepare(PROMOTING).get(sliceId) as
       | { title: string; state: string; hold: string | null; revision: number; milestoneId: string | null }
       | undefined;
-    if (!task) throw new Error(`No slice ${sliceId}`);
+    if (!task) throw problem('slice_gone', undefined, `No slice ${sliceId}`);
     if (task.milestoneId !== null) throw new Error(`Slice "${task.title}" is already in a milestone`);
     if (task.state === 'completed' || task.state === 'released') throw new Error(`Quick task "${task.title}" is ${task.state}: add new work to a milestone instead`);
     if (task.revision !== revision) throw new RevisionConflict('slices', sliceId, revision, task.revision);
@@ -795,13 +795,13 @@ export class PipelineCoordinator {
   /** The runtime of a slice being built (started, and neither finished nor put back); throws for any other. */
   private building(sliceId: string): SliceRuntime {
     const rt = this.runtime.load(sliceId);
-    if (!rt || rt.state !== 'active') throw new Error(`Slice ${sliceId} is not being built`);
+    if (!rt || rt.state !== 'active') throw problem('slice_not_building', undefined, `Slice ${sliceId} is not being built`);
     return rt;
   }
 
   private sliceOfRun(runId: string): string {
     const row = this.conn.prepare(SLICE_OF_RUN).get(runId) as { sliceId: string | null } | undefined;
-    if (!row?.sliceId) throw new Error(`Run ${runId} builds no slice`);
+    if (!row?.sliceId) throw problem('slice_gone', undefined, `Run ${runId} builds no slice`);
     return row.sliceId;
   }
 
@@ -847,7 +847,7 @@ export class PipelineCoordinator {
   /** `go`, `notYet` or `dismiss` at the gate, or a `retry` of a held release; the release is driven on when it goes or retries. */
   private async answerGate(ref: string, decision: 'go' | 'notYet' | 'dismiss' | 'retry', note: string | undefined, imageOverrides: ImageOverrides | undefined): Promise<void> {
     const drive = decision === 'retry' ? await this.releases.retryHeld(ref) : this.releases.decide(ref, decision, note, imageOverrides);
-    if (decision === 'retry' && drive === null) throw new Error(`Release ${ref} is not held`);
+    if (decision === 'retry' && drive === null) throw problem('release_not_paused', undefined, `Release ${ref} is not held`);
     if (drive) this.driveRelease(drive);
   }
 

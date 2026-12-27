@@ -1,6 +1,6 @@
 // The project's roadmap, pipeline and efficiency procedures and its `slice` and `releases` views, answered from `project.db`
 // through indexed, bounded reads.
-import { formatCheckLabel, ownerLabel, type DispatchId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
+import { formatCheckLabel, ownerLabel, plainLabel, type DispatchId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { MOST_LOOK_CLOSELY, type LookClosely } from '../pipeline/dual-review';
 import { efficiencyReport } from '../efficiency/report';
@@ -35,11 +35,11 @@ const TASKS_DONE = 'SELECT position FROM slice_checklist WHERE slice_id = ? AND 
 const TASK = 'SELECT c.id, s.revision FROM slice_checklist AS c JOIN slices AS s ON s.id = c.slice_id WHERE c.slice_id = ? AND c.position = ?';
 /** The slice's newest events (before `before`, an event time), newest first, by its event index: two statements, so the cursor bounds the seek.
  * Their data only when it is JSON (migrated rows may hold anything). */
-const EVENTS_SELECT = `SELECT at, kind, CASE WHEN json_valid(data_json) THEN data_json END AS data, to_state AS toState FROM pipeline_events`;
+const EVENTS_SELECT = `SELECT at, kind, CASE WHEN json_valid(data_json) THEN data_json END AS data FROM pipeline_events`;
 const EVENTS = `${EVENTS_SELECT} WHERE slice_id = ? ORDER BY id DESC LIMIT ?`;
 const EVENTS_BEFORE = `${EVENTS_SELECT} WHERE slice_id = ? AND at < ? ORDER BY id DESC LIMIT ?`;
 
-type EventRow = { at: number; kind: string; data: string | null; toState: string | null };
+type EventRow = { at: number; kind: string; data: string | null };
 /** What the pipeline records with an event (`writeMove`'s `data`), or a migrated v2 event's `text`. */
 type EventData = { text?: unknown; step?: unknown; attempt?: unknown; restartAt?: unknown; workflow?: unknown; reason?: unknown; until?: unknown;
   hold?: unknown; holdReason?: unknown };
@@ -64,20 +64,20 @@ const stepText = ({ step, attempt }: EventData): string | null => {
 };
 
 /** An event told in one line from what it recorded: its step and attempt, the step a rebuild restarts at, its workflow, its
- * reason, why it was held and the time it waits until; an event that recorded nothing tells the state it moved to. */
-function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): string {
+ * reason, why it was held and the time it waits until; an event that recorded nothing has no detail (its kind says it all). */
+function eventDetail({ data }: Pick<EventRow, 'data'>): string {
   const recorded = data === null ? null : JSON.parse(data) as unknown;
   const d: EventData = typeof recorded === 'object' && recorded !== null ? recorded as EventData : {};
   const parts = [
     text(d.text),
     stepText(d),
     text(d.restartAt) && `restarts at ${ownerLabel('step', text(d.restartAt) as string)}`,
-    text(d.workflow) && `workflow “${text(d.workflow)}”`,
+    text(d.workflow) && `${plainLabel(text(d.workflow) as string)} workflow`,
     text(d.reason),
     holdText(d),
     untilText(d.until),
   ].filter((part): part is string => Boolean(part));
-  return parts.length > 0 ? parts.join(' · ') : toState ?? '';
+  return parts.join(' · ');
 }
 
 type ProjectProcedures = {

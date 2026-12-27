@@ -106,7 +106,7 @@ test('Allow requires a running workflow and accepts a held build only on approva
   seed(p.conn, p.dir);
   const allow = (sliceId: string) => p.tools.slice_run?.({ action: 'settle', decision: 'allow', sliceId }, LEAD);
   await expect(allow(OTHER)).rejects.toThrow('No slice');
-  await expect(allow(SLICE)).rejects.toThrow('retry it or put the slice back');
+  await expect(allow(SLICE)).rejects.toThrow('This slice isn’t paused at a step.');
   expect(p.cards()).toEqual([]);
 
   p.conn.transaction(() => writeMove(p.conn, { sliceId: SLICE, event: 'queue', to: 'queued', at: now() }));

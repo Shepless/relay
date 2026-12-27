@@ -273,9 +273,11 @@ test('Timeline keeps one row per dispatch and links its transcript when the work
   const sessionId = '66666666-6666-4666-8666-666666666666' as SessionId;
   const step = { name: 'build', type: 'agent', status: 'running', startedAt: 300, attempt: 2, dispatchId: '88888888-8888-4888-8888-888888888888' as DispatchId, sessionId: null };
   const slice = detail({ steps: [step], events: [
-    { at: 300, kind: 'dispatch', detail: 'build (attempt 2)' },
-    { at: 300, kind: 'dispatch', detail: 'build' },
-    { at: 100, kind: 'queue', detail: 'queued' },
+    // As the engine sends them: steps by display name, an event that recorded nothing with no detail.
+    { at: 300, kind: 'dispatch', detail: 'Build (attempt 2)' },
+    { at: 300, kind: 'dispatch', detail: 'Build' },
+    { at: 150, kind: 'retry_scheduled', detail: 'until 1970-01-01T00:00:00.250Z' },
+    { at: 100, kind: 'queued', detail: '' },
   ] });
   const run = { runId: '44444444-4444-4444-8444-444444444444', sliceId: SLICE, sessionId: null, step: 'build', status: 'running', startedAt: 200, endedAt: null };
   await screen.show(slice);
@@ -288,9 +290,11 @@ test('Timeline keeps one row per dispatch and links its transcript when the work
   expect(screen.calls('pipeline.runs')).toHaveLength(2);
   expect(screen.calls('git.diff')).toHaveLength(1);
   await screen.answer('pipeline.runs', { more: false, runs: [{ ...run, steps: [live] }] });
-  expect(Array.from(timeline.children, row => row.textContent?.replace(row.querySelector('time')?.textContent ?? '', ''))).toEqual([
-    'Queue · queued', 'Attempt 1Running', 'Dispatch · build', 'Buildattempt 2Main hostTranscript',
+  const rows = Array.from(timeline.children, row => row.textContent?.replace(row.querySelector('time')?.textContent ?? '', ''));
+  expect(rows).toEqual([
+    'Added to the build queue', expect.stringMatching(/^Will try again automatically · until \S/), 'Attempt 1Running', 'Step started · Build', 'Buildattempt 2Main hostTranscript',
   ]);
+  expect(rows[1]).not.toContain('1970-01-01T');
   await screen.showRail({ waitingFor: 'agent_slot' });
   expect(timeline.textContent).not.toContain('Main host');
   await screen.showRail({ waitingFor: null });
