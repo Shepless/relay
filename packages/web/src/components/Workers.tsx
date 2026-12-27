@@ -16,7 +16,7 @@ import { ago } from './work-index';
 
 type State = RpcOutput<'global.workers'>;
 type Worker = State['workers'][number];
-type Change = Extract<RpcInput<'global.workers'>, { op: 'approveJoin' | 'denyJoin' | 'revoke' }>;
+type Change = Extract<RpcInput<'global.workers'>, { op: 'approveJoin' | 'denyJoin' | 'revoke' | 'setPaused' }>;
 
 /** How long after one reading the next is asked for, while the panel is shown: load and status change on their own. */
 const POLL_MS = 5000;
@@ -124,13 +124,22 @@ function WorkerList({ state, loadError, onRetry, onChange, onState }: {
 
 const gb = (memoryMb: number): string => (memoryMb / 1024).toFixed(1);
 
+const jobsOf = (slots: number): string => (slots === 1 ? 'job' : 'jobs');
+
+/** A paused machine reads as parked whatever its connection; one still draining also says how much is left. */
+function statusOf({ status, paused, running, slots }: Worker): { readonly tone: StatusTone; readonly label: string } {
+  if (!paused || status === 'revoked') return STATUS[status];
+  const draining = status === 'online' && running > 0;
+  return { tone: 'held', label: draining ? `Paused · Running ${running} of ${slots} ${jobsOf(slots)}` : 'Paused' };
+}
+
 /** The facts beside the name: what it is doing now (else when it was last seen), its live load and its hardware. */
-function headlineOf({ status, lastSeenAt, running, slots, telemetry, capabilities }: Worker): string[] {
+function headlineOf({ status, paused, lastSeenAt, running, slots, telemetry, capabilities }: Worker): string[] {
   const seen = lastSeenAt === null ? 'Never connected' : `Last seen ${ago(lastSeenAt)}`;
   const online = status === 'online';
   const facts: string[] = [];
-  if (online) facts.push(`${running} / ${slots} ${slots === 1 ? 'job' : 'jobs'}`);
-  else if (status === 'offline') facts.push(seen);
+  if (online && !paused) facts.push(`${running} / ${slots} ${jobsOf(slots)}`);
+  else if (status === 'offline') facts.push(...(paused ? ['Offline', seen] : [seen]));
   if (online && telemetry) facts.push(`CPU ${Math.round(telemetry.cpuPercent)}%`, `RAM ${gb(telemetry.memUsedMb)} / ${gb(telemetry.memTotalMb)} GB`);
   if (status !== 'revoked' && capabilities) {
     facts.push(`${capabilities.os} ${capabilities.arch}`, `${capabilities.cpuCores} cores`, `${Math.round(capabilities.memoryMb / 1024)} GB`);
@@ -140,7 +149,7 @@ function headlineOf({ status, lastSeenAt, running, slots, telemetry, capabilitie
 
 /** The card's one-line summary; it opens the details unless there are none (a revoked machine). */
 function Headline({ worker, expanded, onToggle }: { readonly worker: Worker; readonly expanded: boolean; readonly onToggle: () => void }) {
-  const status = STATUS[worker.status];
+  const status = statusOf(worker);
   const revoked = worker.status === 'revoked';
   const content = (
     <>
@@ -192,6 +201,9 @@ function WorkerCard({ worker, onChange, onState }: {
                 <Button size="sm" variant="ghost" icon="scroll-text" onClick={() => setLogsOpen(true)}>Logs</Button>
               </>
             )}
+            <Button size="sm" variant="ghost" icon={worker.paused ? 'play' : 'pause'} onClick={() => onChange({ op: 'setPaused', workerId: worker.id, paused: !worker.paused })}>
+              {worker.paused ? 'Resume' : 'Pause'}
+            </Button>
             <Button size="sm" variant="danger" onClick={() => setRevoking(true)}>Revoke</Button>
           </ButtonGroup>
           {probeError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{probeError}</p>}

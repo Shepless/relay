@@ -34,7 +34,7 @@ const named = (label: string) => document.querySelector<HTMLElement>(`[aria-labe
 const button = (text: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
 const click = (element: HTMLElement) => act(async () => element.click());
 
-test('join requests are decided at the top, and a card is one headline until opened, then offers revoking', async () => {
+test('join requests are decided at the top, and a card is one headline until opened, then offers pausing and revoking', async () => {
   vi.useFakeTimers();
   const screen = await render();
   const telemetry = { cpuPercent: 12.4, memUsedMb: 2048, memTotalMb: 8192, load1m: 0.4 };
@@ -66,6 +66,18 @@ test('join requests are decided at the top, and a card is one headline until ope
   expect(named('box').textContent).toContain('browser (not ready)');
   expect(document.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
   expect(document.body.textContent).not.toContain('Where work runs');
+
+  // pausing drains: the running job is still counted until it ends; resuming restores the card
+  await click(button('Pause'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setPaused', workerId: BOX, paused: true });
+  const paused = { ...state.workers[0]!, paused: true };
+  await screen.answer({ ...state, requests: [], workers: [paused] });
+  expect(named('box').textContent).toContain('Paused · Running 1 of 4 jobs');
+  await click(button('Resume'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setPaused', workerId: BOX, paused: false });
+  await screen.answer({ ...state, requests: [] });
+  expect(named('box').textContent).not.toContain('Paused');
+  expect(button('Pause')).toBeDefined();
 
   await click(button('Revoke'));
   expect(screen.inputs().at(-1)).not.toMatchObject({ op: 'revoke' }); // asks first
