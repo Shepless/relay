@@ -65,6 +65,7 @@ import { PolledViewService } from './ws/server-view';
 import { createWorkerSignIns } from './worker/auth';
 import { createJobRelay } from './worker/jobs';
 import { createWorkerLink } from './worker/link';
+import { ensureRelaySshPublicKey } from './worker/ssh-key';
 import { createLocalHost } from './control/local-host';
 import { createWorkerControl } from './control/workers';
 import { createWorkerFiles } from './http/worker-files';
@@ -524,7 +525,10 @@ const localHost = createLocalHost({
   changed: () => hostView.changed(),
 });
 const workerControl = createWorkerControl({
-  link: workerLink, localHost, subscriptions: () => subscriptions.list(),
+  link: workerLink, localHost, sshPublicKey: () => ensureRelaySshPublicKey(),
+  hostStats: () => ({
+    uptimeMs: Math.floor(process.uptime() * 1000), activeEngines: supervisor.active().length, totalEngines: store.projects.list().length, disk: diskSpace(),
+  }), subscriptions: () => subscriptions.list(),
   workers: store.workers, load: () => leases.workerLoad(), signIns: workerSignIns, version: env.version, onJoinRequests: () => sweepInbox(),
 });
 const handlers = {

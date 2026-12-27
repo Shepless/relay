@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
 import type { WorkerSignIns } from '../worker/auth';
 import type { WorkerLink } from '../worker/link';
-import { bootstrapOverSsh, isSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
+import { bootstrapOverSsh, normalizeSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
 import { CodedError } from '../ws/project-served';
 import type { createLocalHost } from './local-host';
 import { createJoinRequests } from './worker-joins';
@@ -45,6 +45,10 @@ interface WorkerControlOptions {
   readonly version?: string;
   /** This computer as a worker: its load, capabilities and one-click installs. */
   readonly localHost?: ReturnType<typeof createLocalHost>;
+  /** Relay's public SSH key (null when none can be made); read once, then kept. */
+  readonly sshPublicKey?: () => Promise<string | null>;
+  /** This server's uptime, its awake and total project engines, and its disk. */
+  readonly hostStats?: () => Pick<NonNullable<RpcOutput<'global.workers'>['localHost']>, 'uptimeMs' | 'activeEngines' | 'totalEngines' | 'disk'>;
   /** The AI tools the host tracks, to report the newest version of each. */
   readonly subscriptions?: () => readonly Pick<Subscription, 'providerKey' | 'version'>[];
   /** The machines waiting to join changed. */
@@ -98,7 +102,7 @@ const joinCommand = (serverUrl: string | undefined): string => `relay worker pai
 
 export function createWorkerControl({
   workers, load = () => new Map<string, number>(), signIns, link, now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
-  version = '', localHost, subscriptions, onJoinRequests = () => undefined,
+  version = '', localHost, sshPublicKey, hostStats, subscriptions, onJoinRequests = () => undefined,
 }: WorkerControlOptions) {
   /** Unredeemed codes, oldest first. */
   const codes = new Map<string, { readonly name: string; readonly expiresAt: number; readonly redeemed?: (workerId: WorkerId) => void }>();
@@ -142,7 +146,8 @@ export function createWorkerControl({
   const startSetup = ({ host, name, serverUrl }: SshSetup): void => {
     const origin = originOf(serverUrl);
     if (isLoopbackUrl(origin)) throw new CodedError('invalid', 'That server address only works on the Relay computer itself; give one the new machine can reach');
-    if (!isSshTarget(host)) throw new CodedError('invalid', 'Give the machine as user@host or an SSH alias');
+    // the owner's own text stays the setup's identity so the dialog finds its progress; bootstrap adds the default user itself
+    if (normalizeSshTarget(host) === null) throw new CodedError('invalid', 'Give the machine as an IP address, user@host or an SSH alias');
     const running = [...setups.values()].filter((setup) => setup.status === 'running');
     if (running.some((setup) => setup.host === host)) throw new CodedError('conflict', `${host} is already being set up`);
     if (running.length >= MAX_RUNNING_SETUPS) throw new CodedError('conflict', 'Too many machines are being set up; wait for one to finish');
@@ -318,8 +323,12 @@ export function createWorkerControl({
   const localView = (): RpcOutput<'global.workers'>['localHost'] => {
     if (!localHost) return undefined;
     const { running, slots, telemetry, capabilities, provisioning } = localHost.snapshot();
-    return { name: 'This computer', version, running, slots, telemetry, capabilities, provisioning };
+    return { name: 'This computer', version, running, slots, telemetry, capabilities, provisioning, ...hostStats?.() };
   };
+
+  /** Asked once per process; a key that cannot be read or made is not retried on every poll. */
+  let publicKey: Promise<string | null> | undefined;
+  const readPublicKey = (): Promise<string | null> => (publicKey ??= (sshPublicKey?.() ?? Promise.resolve(null)).catch(() => null));
 
   /** Installs on this computer, or scans it again; the answer is the state as it then stands. */
   const askLocal = async (input: LocalOp): Promise<void> => {
@@ -336,9 +345,10 @@ export function createWorkerControl({
     else if (isSignInOp(input)) await signIn(input);
     else if (isMachineOp(input)) answered = await askMachine(input);
     else pairing = apply(input);
+    const key = await readPublicKey();
     const local = localView();
     return {
-      serverVersion: version, workers: listed(), availableVersions: availableVersions(), ...(local ? { localHost: local } : {}), requests: joins.waiting(), setups: [...setups.values()],
+      serverVersion: version, sshPublicKey: key, workers: listed(), availableVersions: availableVersions(), ...(local ? { localHost: local } : {}), requests: joins.waiting(), setups: [...setups.values()],
       ...(pairing ? { pairing } : {}), ...answered,
     };
   };

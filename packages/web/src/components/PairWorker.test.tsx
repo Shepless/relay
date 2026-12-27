@@ -40,14 +40,16 @@ test('each way of adding a machine sends its own call and shows what came back',
   const screen = await render();
   const serverUrl = window.location.origin;
 
-  await type(named('Machine address'), ' me@box ');
+  await type(named('Machine address'), ' 203.0.113.10 ');
   await click(button('Set up'));
-  expect(screen.input()).toEqual({ op: 'sshSetup', host: 'me@box', serverUrl });
+  expect(screen.input()).toEqual({ op: 'sshSetup', host: '203.0.113.10', serverUrl });
   await screen.answer({
     ...EMPTY,
-    setups: [{ id: 's1', host: 'me@box', status: 'failed', error: 'Permission denied', steps: [{ label: 'Connect over SSH', status: 'failed' }] }],
+    sshPublicKey: 'ssh-ed25519 AAAAC3Nza relay-server',
+    setups: [{ id: 's1', host: '203.0.113.10', status: 'failed', error: 'Permission denied', steps: [{ label: 'Connect over SSH', status: 'failed' }] }],
   });
   expect(named('Setup progress').textContent).toBe('Connect over SSH');
+  expect(named('Relay SSH public key').textContent).toBe('ssh-ed25519 AAAAC3Nza relay-server');
   expect(document.body.textContent).toContain('Permission denied');
   expect(button('Try again')).toBeDefined();
 

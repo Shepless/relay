@@ -1045,6 +1045,10 @@ test('global.workers takes each op and answers no credential', () => {
   expect(output.safeParse({ serverVersion: '3.92.0', workers: [worker], requests: [], setups: [], installResult: { workerId, tool: 'claude', ok: false, error: 'npm failed' }, provisionResult: { workerId, ok: true, results: [{ tool: 'git', status: 'already_ready', error: null }] }, updateResult: { workerId, ok: true, error: null } })).toMatchObject({ ok: true });
   const telemetry = { cpuPercent: 3, memUsedMb: 100, memTotalMb: 200, load1m: 0.1 };
   for (const extra of [{ telemetry }, { telemetry: null }]) expect(output.safeParse({ serverVersion: '3.92.0', workers: [{ ...worker, ...extra }], requests: [], setups: [] })).toMatchObject({ ok: true });
+  const localHost = { name: 'This computer', version: '3.92.0', running: 0, slots: 1, telemetry: null, capabilities: null, provisioning: false };
+  const host = { uptimeMs: 5, activeEngines: 1, totalEngines: 3, disk: { freeBytes: 1, totalBytes: 2 } };
+  expect(output.safeParse({ serverVersion: '3.92.0', sshPublicKey: 'ssh-ed25519 AAAA', workers: [], requests: [], setups: [], localHost: { ...localHost, ...host } })).toMatchObject({ ok: true });
+  expect(output.safeParse({ serverVersion: '3.92.0', sshPublicKey: null, workers: [], requests: [], setups: [], localHost })).toMatchObject({ ok: true });
   expect(output.safeParse({ workers: [{ ...worker, credential: 'secret' }], requests: [], setups: [] })).toMatchObject({ ok: false });
 });
 

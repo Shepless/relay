@@ -12,6 +12,8 @@ import { Icon } from './relay/Icon';
 import { EmptyState, FlatGroup } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { AI_TOOL_LABELS, WorkerAiTools } from './WorkerSignIn';
+import { duration } from './SliceStepTrack';
+import { formatBytes } from './files-grouping';
 import { ago } from './work-index';
 
 type State = RpcOutput<'global.workers'>;
@@ -128,7 +130,8 @@ const gb = (memoryMb: number): string => (memoryMb / 1024).toFixed(1);
 const jobsOf = (slots: number): string => (slots === 1 ? 'job' : 'jobs');
 
 /** A paused machine reads as parked whatever its connection; one still draining also says how much is left. */
-function statusOf({ status, paused, running, slots }: Worker): { readonly tone: StatusTone; readonly label: string } {
+function statusOf({ status, paused, running, slots, provisioning }: Worker): { readonly tone: StatusTone; readonly label: string } {
+  if (!paused && status === 'online' && provisioning === true) return { tone: 'building', label: 'Setting up' };
   if (!paused || status === 'revoked') return STATUS[status];
   const draining = status === 'online' && running > 0;
   return { tone: 'held', label: draining ? `Paused · Running ${running} of ${slots} ${jobsOf(slots)}` : 'Paused' };
@@ -349,6 +352,23 @@ function Capabilities({ capabilities }: { readonly capabilities: Worker['capabil
   );
 }
 
+/** What the retired Host tab showed: how long the server has run, its awake engines and the disk left. */
+function HostStats({ host: { uptimeMs, activeEngines, totalEngines, disk } }: { readonly host: NonNullable<State['localHost']> }) {
+  const stats = [
+    uptimeMs === undefined ? null : ['Uptime', duration(uptimeMs)],
+    activeEngines === undefined ? null : ['Active engines', totalEngines === undefined ? `${activeEngines}` : `${activeEngines} / ${totalEngines}`],
+    disk === undefined ? null : ['Free disk', `${formatBytes(disk.freeBytes)} of ${formatBytes(disk.totalBytes)}`],
+  ].filter((stat): stat is [string, string] => stat !== null);
+  if (stats.length === 0) return null;
+  return (
+    <dl aria-label="Host stats" className="small flex min-w-0 flex-wrap gap-x-6 gap-y-1 tabular-nums">
+      {stats.map(([label, value]) => (
+        <div key={label} className="flex gap-1.5"><dt className="text-muted-foreground">{label}</dt><dd>{value}</dd></div>
+      ))}
+    </dl>
+  );
+}
+
 /** This computer, as a machine that runs Relay work: the same card as a remote worker, minus pairing, pausing and revoking. */
 function LocalCard({ host, onState }: { readonly host: NonNullable<State['localHost']>; readonly onState: (state: State) => void }) {
   const [expanded, setExpanded] = useState(false);
@@ -369,6 +389,7 @@ function LocalCard({ host, onState }: { readonly host: NonNullable<State['localH
       <Headline name="This computer" icon="monitor" status={null} facts={facts} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
       {expanded && (
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
+          <HostStats host={host} />
           <Capabilities capabilities={host.capabilities} />
           <InstallMissing offered={host.capabilities !== null && lacksCapabilities(host.capabilities)} provision={provision} />
           <ButtonGroup>

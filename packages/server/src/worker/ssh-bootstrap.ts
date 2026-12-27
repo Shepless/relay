@@ -66,7 +66,6 @@ export function normalizeSshTarget(input: string): string | null {
   return at < 0 && (ip || host.includes('.')) ? `root@${host}` : input;
 }
 
-export const isSshTarget = (host: string): boolean => normalizeSshTarget(host) !== null;
 
 const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 

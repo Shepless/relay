@@ -130,7 +130,19 @@ interface ModeProps {
 
 const given = ({ name }: Fields) => (name.trim() === '' ? {} : { name: name.trim() });
 
-function SshMode({ fields, state, send, busy, onClose }: ModeProps) {
+/** Relay's own SSH key, to authorize on a new machine (or paste when creating a cloud server) before setting it up. */
+function RelayKey({ state, onFailure }: { readonly state: State | null; readonly onFailure: (message: string) => void }) {
+  const publicKey = state?.sshPublicKey;
+  if (publicKey == null) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <Copyable label="Relay SSH public key" value={publicKey} onFailure={onFailure} />
+      <p className="small text-muted-foreground">Paste this key into Hetzner or your cloud provider when you create the server, so Relay can sign in.</p>
+    </div>
+  );
+}
+
+function SshMode({ fields, state, send, busy, onClose, onFailure }: ModeProps) {
   const [host, setHost] = useState('');
   const target = host.trim();
   // finished before this form opened: the worker may since have been revoked, so the machine can be set up afresh
@@ -145,8 +157,9 @@ function SshMode({ fields, state, send, busy, onClose }: ModeProps) {
   };
   return (
     <form className="flex min-w-0 flex-col gap-4" onSubmit={submit}>
-      <Field label="Machine" hint="user@host or an SSH alias. This Relay computer must be able to sign in with a key, and the machine needs Node 22.20 or newer.">
-        <Input code aria-label="Machine address" className="max-md:text-base" placeholder="me@buildbox" value={host} onChange={(event) => setHost(event.target.value)} />
+      <RelayKey state={state} onFailure={onFailure} />
+      <Field label="Machine" hint="An IP address (signs in as root) or user@host, or an SSH alias. This Relay computer must be able to sign in with a key, and the machine needs Node 22.20 or newer.">
+        <Input code aria-label="Machine address" className="max-md:text-base" placeholder="203.0.113.10 or root@203.0.113.10" value={host} onChange={(event) => setHost(event.target.value)} />
       </Field>
       <CommonFields {...fields} />
       {setup !== undefined && <Progress setup={setup} />}

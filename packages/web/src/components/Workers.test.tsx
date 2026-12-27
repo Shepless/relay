@@ -48,7 +48,9 @@ test('join requests are decided at the top, and a card is one headline until ope
   expect(waiting.compareDocumentPosition(named('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await click(button('Approve'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'approveJoin', requestId: 'r1' });
-  await screen.answer(state);
+  await screen.answer({ ...state, workers: [{ ...state.workers[0], provisioning: true }] });
+  expect(named('box').textContent).toContain('Setting up');
+  expect(named('box').textContent).not.toContain('Online');
   await click(button('Deny'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'denyJoin', requestId: 'r1' });
   await screen.answer({ ...state, requests: [] });
@@ -233,7 +235,7 @@ test('This computer heads the list like a worker card, and offers re-probing and
   vi.useFakeTimers();
   const screen = await render();
   const capabilities = { ...STATE.workers[0]!.capabilities, provision: true, version: '3.93.0' };
-  const localHost = { name: 'mac', version: '3.93.0', running: 2, slots: 8, telemetry: { cpuPercent: 40.2, memUsedMb: 4096, memTotalMb: 16_384, load1m: 1 }, capabilities, provisioning: false };
+  const localHost = { name: 'mac', version: '3.93.0', running: 2, slots: 8, telemetry: { cpuPercent: 40.2, memUsedMb: 4096, memTotalMb: 16_384, load1m: 1 }, capabilities, provisioning: false, uptimeMs: 90_000_000, activeEngines: 2, totalEngines: 5, disk: { freeBytes: 50 * 1024 ** 3, totalBytes: 200 * 1024 ** 3 } };
   const state = { ...STATE, localHost };
   await screen.answer(state);
   const card = named('mac');
@@ -243,6 +245,7 @@ test('This computer heads the list like a worker card, and offers re-probing and
 
   await click(card.querySelector('button[aria-expanded]') as HTMLElement);
   expect(card.textContent).toContain('git 2.45');
+  for (const fact of ['Uptime1d', 'Active engines2 / 5', 'Free disk50 GB of 200 GB']) expect(card.textContent).toContain(fact);
   await click(button('Install all missing'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal' });
   expect(card.textContent).toContain('Installing tools…');

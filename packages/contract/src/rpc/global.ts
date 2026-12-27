@@ -435,6 +435,8 @@ export const GLOBAL_PROCEDURES = {
     object({
       /** The release this server runs: a worker on an older one is updated when idle. */
       serverVersion: string(),
+      /** Relay's public SSH key, to authorize on a new machine before SSH setup; null when it cannot be made. */
+      sshPublicKey: optional(nullable(string())),
       workers: array(object({
         id: workerId,
         name,
@@ -465,6 +467,11 @@ export const GLOBAL_PROCEDURES = {
         telemetry: nullable(workerTelemetry),
         capabilities: nullable(workerCapabilities),
         provisioning: boolean(),
+        /** How long this server has run, the project engines awake out of all projects, and the disk Relay's home is on. */
+        uptimeMs: optional(count),
+        activeEngines: optional(count),
+        totalEngines: optional(count),
+        disk: optional(object({ freeBytes: count, totalBytes: count })),
       })),
       requests: array(object({ requestId: name, name, checkCode: name, requestedAt: timestamp, expiresAt: timestamp })),
       setups: array(object({
