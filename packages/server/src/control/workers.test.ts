@@ -12,11 +12,12 @@ import { createWorkerControl } from './workers';
 function setup() {
   const clock = { now: 1_000 };
   const store = controlStore(clock);
-  const control = createWorkerControl({ workers: store.workers, now: () => clock.now });
+  const load = new Map<string, number>();
+  const control = createWorkerControl({ workers: store.workers, load: () => load, now: () => clock.now });
   const manage = (input: RpcInput<'global.workers'>) => control.handlers['global.workers'](input);
   const redeem = (code: string) => control.routes[WORKER_PATHS.pair]({ code });
   const issue = async () => (await manage({ op: 'pair', name: 'box' })).pairing!;
-  return { clock, store, control, manage, redeem, issue };
+  return { clock, store, load, control, manage, redeem, issue };
 }
 
 test('a pairing code works once, for ten minutes, and no answer ever carries the credential', async () => {
@@ -50,8 +51,13 @@ test('a pairing code works once, for ten minutes, and no answer ever carries the
 });
 
 test('routing and authorization change one project, revoking ends both, and an engine reaches only its own project', async () => {
-  const { store, control, manage, redeem, issue } = setup();
+  const { store, load, control, manage, redeem, issue } = setup();
   const { workerId } = await redeem((await issue()).code);
+  // load is what the arbiter holds; slots come from what the worker reported (none yet, so no room is claimed)
+  load.set(workerId, 1);
+  expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ running: 1, slots: 0 });
+  store.workers.setCapabilities(workerId, { os: 'linux', arch: 'x64', cpuCores: 8, memoryMb: 16_384, tools: [], browser: { ready: false }, webgl: { ready: false } });
+  expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ slots: 2 });
 
   await manage({ op: 'authorize', workerId, projectId: 'p-a', allowed: true });
   await manage({ op: 'authorize', workerId, projectId: 'p-b', allowed: true });

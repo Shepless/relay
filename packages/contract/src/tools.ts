@@ -137,6 +137,8 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   subscription: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn', 'global.subscriptions.probe'], OUTSIDE, { remove: OWNER }),
   integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings', 'integrations.mcp', 'integrations.mcpBindings'], OUTSIDE, { remove: OWNER, mcp_remove: OWNER }),
   command_run: card(LEAD, [], true, OUTSIDE),
+  // Remote worker machines
+  remote_workers: destroy(LEAD, ['global.workers'], {}, { pair: OWNER }),
   // Git, health and efficiency
   git_status: look(ANY, ['release.pullRequests', 'git.diff']),
   git_tidy: destroy(LEAD),
@@ -191,7 +193,6 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
     rpc: 'global.workflows.replaceModel',
     reason: 'Bulk model replacement mutates every workflow and project override across the host: the owner\'s one-click maintenance action.',
   },
-  { rpc: 'global.workers', reason: 'Lead has no worker tools yet: pairing, routing and revoking are done from the owner\'s window.' },
 ];
 
 /**
@@ -265,7 +266,7 @@ const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
       + 'command with `command_run`. `relay_health` reads and repairs Relay\'s own health; `worker_read` inspects the steps of slices, playbooks, A/B tests and releases.',
     ...CHAT_DETAIL,
     'Stop, revert or settle a slice with `slice_run`; reach other chats with `chat`. Settings, set-up and house rules: `project`; how the product runs and builds: `recipe`; the host\'s AI set-up: '
-      + '`workflow` and `subscription`; the host\'s integrations and how the project releases: `integration`. Removals and other owner cards only take effect on the owner\'s click.',
+      + '`workflow` and `subscription`; the host\'s integrations and how the project releases: `integration`; remote worker machines: `remote_workers`. Removals and other owner cards only take effect on the owner\'s click.',
   ].join('\n\n'),
   chat: [
     `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with \`roadmap\`. Ask the owner with \`ask_user\`. `

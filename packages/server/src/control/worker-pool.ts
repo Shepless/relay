@@ -7,7 +7,7 @@ const CORES_PER_JOB = 4;
 const MB_PER_JOB = 4096;
 
 /** How many jobs a worker runs at once: one for each 4 cores and 4 GB it reported, and at least one. */
-const workerSlots = ({ cpuCores, memoryMb }: WorkerCapabilities): number =>
+export const workerSlots = ({ cpuCores, memoryMb }: WorkerCapabilities): number =>
   Math.max(1, Math.min(Math.floor(cpuCores / CORES_PER_JOB), Math.floor(memoryMb / MB_PER_JOB)));
 
 export interface Choice {
@@ -58,6 +58,13 @@ export class WorkerPool {
     this.placed.delete(leaseId);
   }
 
+  /** How many jobs each worker is running now; a worker with none is absent. */
+  running(): Map<string, number> {
+    const running = new Map<string, number>();
+    for (const { workerId } of this.placed.values()) running.set(workerId, (running.get(workerId) ?? 0) + 1);
+    return running;
+  }
+
   /** The leases whose worker has gone offline, been revoked or removed, or may no longer work for their project. */
   lost(): string[] {
     if (this.placed.size === 0) return [];
@@ -70,8 +77,7 @@ export class WorkerPool {
 
   /** The worker with a free slot that has the smallest share of its slots taken, then the fewest jobs, then the oldest. */
   private leastLoaded(fit: readonly { id: string; slots: number }[]): Choice['worker'] {
-    const running = new Map<string, number>();
-    for (const { workerId } of this.placed.values()) running.set(workerId, (running.get(workerId) ?? 0) + 1);
+    const running = this.running();
     let best: { worker: { id: string; slots: number }; share: number; jobs: number } | undefined;
     for (const worker of fit) {
       const jobs = running.get(worker.id) ?? 0;

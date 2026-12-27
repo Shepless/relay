@@ -194,6 +194,7 @@ const CHAT = '00000000-0000-4000-8000-00000000000c';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
 const PLAYBOOK_RUN = '00000000-0000-4000-8000-0000000000e1';
 const WORKER_RUN = '00000000-0000-4000-8000-0000000000e2';
+const WORKER_MACHINE = '00000000-0000-4000-8000-0000000000aa';
 const TRIGGER = '00000000-0000-4000-8000-0000000000f1';
 const SLOT = { runner: 'claude', model: 'opus' } as const;
 const DEEP_PLAN = {
@@ -219,6 +220,7 @@ const STATUS = {
 /** What the server answers a host call: just what the tools read of it. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.projects.setIcon': { iconUrl: null },
+  'global.workers': { workers: [], projects: [{ projectId: 'p1', mode: 'local', needs: ['browser'] }], pairing: { code: 'abc', expiresAt: 1, command: 'relay worker pair https://relay.example.com' } },
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
@@ -703,6 +705,21 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'reminder', calls: () => [{ action: 'cancel', reminderId: 'rem-1' }, { action: 'clear_sent' }],
     proves: (_, parity) => expect(count(parity, 'SELECT count(*) AS n FROM chat_reminders')).toBe(0),
+  },
+  {
+    tool: 'remote_workers',
+    calls: () => [
+      { action: 'list' }, { action: 'set_routing', mode: 'prefer_remote', needs: ['git'] }, { action: 'set_routing', mode: 'remote_only' },
+      { action: 'authorize', workerId: WORKER_MACHINE, allowed: true }, { action: 'revoke', workerId: WORKER_MACHINE },
+      { action: 'pair', name: 'box', serverUrl: 'https://relay.example.com' },
+    ],
+    proves: () => {
+      const sent = reached.filter(({ name }) => name === 'global.workers').map(({ input }) => input);
+      // needs left out keep what the project had; each change is about this project alone; pairing waits for the card
+      expect(sent).toContainEqual({ op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: ['browser'] });
+      expect(sent).toContainEqual({ op: 'authorize', workerId: WORKER_MACHINE, projectId: 'p1', allowed: true });
+      expect(sent.at(-1)).toEqual({ op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' });
+    },
   },
   { tool: 'architecture_read', calls: () => [{}, { windowDays: 30, area: 'structure' }, { area: 'bug' }, { detail: 'full' }] },
   {

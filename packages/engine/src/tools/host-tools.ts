@@ -312,6 +312,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
       ...triggerActions(places.triggers),
     },
     subscription: subscriptionActions(bridge),
+    remote_workers: workerActions(bridge, projectId),
     integration: { ...integrationActions(bridge), ...mcpActions(bridge), ...bindingActions(settings['integrations.bindings']) },
   };
 }
@@ -525,6 +526,23 @@ function mcpActions(bridge: HostBridge): Record<string, ToolHandler> {
     mcp_enable: (args) => bridge.host('integrations.mcpBindings', {
       op: 'set', serverId: id(args), enabled: args.enabled === true, ...defined({ scope: args.scope as McpScope | undefined }),
     }),
+  };
+}
+
+/**
+ * `remote_workers`' actions that need no card, each one `global.workers` op as Server Settings sends it, always about
+ * this project. `pair` is `approvalTools`'.
+ */
+function workerActions(bridge: HostBridge, projectId: string): Record<string, ToolHandler> {
+  const call = (input: Record<string, unknown>) => bridge.host('global.workers', RPC_CATALOG['global.workers'].input.parse(defined(input)));
+  return {
+    list: () => call({ op: 'list' }),
+    set_routing: async (args) => {
+      const needs = args.needs ?? (await call({ op: 'list' })).projects.find((each) => each.projectId === projectId)?.needs ?? [];
+      return call({ op: 'setProjectRouting', projectId, mode: args.mode, needs });
+    },
+    authorize: (args) => call({ op: 'authorize', workerId: args.workerId, projectId, allowed: args.allowed }),
+    revoke: (args) => call({ op: 'revoke', workerId: args.workerId }),
   };
 }
 

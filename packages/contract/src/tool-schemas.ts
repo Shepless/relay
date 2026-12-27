@@ -20,6 +20,7 @@ import { LEGACY_RELAY_MODES } from './rpc/project';
 import { TEST_IMAGES_MAX } from './rpc/integrations';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 import { TOOL_BRIDGES } from './subscriptions';
+import { WORKER_LIMITS } from './worker';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
 
@@ -664,6 +665,23 @@ const ACTION_SETS = {
       mcp_remove: { does: 'Ask the owner to remove an MCP server from the host (every project loses it).', needs: ['serverId'] },
     },
   },
+  remote_workers: {
+    fields: {
+      workerId: text('The worker machine, as "list" answers it.'),
+      mode: choice(['local', 'prefer_remote', 'remote_only'], 'Where this project\'s work runs: on the main computer, on a worker when one is free (else here), or only on workers.'),
+      needs: { ...texts('What a worker must have ready for this project: tool names, "browser" or "webgl" ([] for nothing). Left out: unchanged.'), maxItems: WORKER_LIMITS.needs },
+      allowed: bool('Whether the worker may run this project\'s work.'),
+      name: text('The new machine\'s display name, at most 64 characters.'),
+      serverUrl: text('The http(s) address the new machine reaches this Relay server at, to complete the join command.'),
+    },
+    actions: {
+      list: { does: 'List the paired worker machines (status, what each probed, jobs running, whether it may work for this project) and where this project\'s work runs.' },
+      set_routing: { does: 'Set where this project\'s work runs.', needs: ['mode'], takes: ['needs'] },
+      authorize: { does: 'Let a worker run this project\'s work, or stop it.', needs: ['workerId', 'allowed'] },
+      revoke: { does: 'Cut a worker off for good, for every project; the machine must be paired again to return.', needs: ['workerId'] },
+      pair: { does: 'Ask the owner to issue a single-use pairing code (valid ten minutes) for a new worker machine.', takes: ['name', 'serverUrl'] },
+    },
+  },
   files_read: {
     fields: {
       kind: choice(FILE_KINDS, 'Only files of this kind ("list"); none lists every kind.'),
@@ -765,6 +783,7 @@ export const TOOL_SCHEMAS = {
   }),
   chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, fix or put off the Check Health alert, rename, archive or unarchive chats, ask to delete them, or hand the Lead chat over to a fresh one.', ACTION_SETS.chat),
   reminder: actionTool('Reminder', 'Schedule durable one-shot or recurring reminders that persist across restarts and wake this chat when due, list them, cancel one, or clear the sent ones.', ACTION_SETS.reminder),
+  remote_workers: actionTool('Worker machines', 'See the remote worker machines, choose where this project\'s work runs, let a worker run it, revoke one, or ask the owner to issue a pairing code.', ACTION_SETS.remote_workers),
   files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases

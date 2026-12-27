@@ -1,0 +1,71 @@
+// @vitest-environment jsdom
+import { openWire, pageRoot, unmountPages } from '../transport/fake-wire';
+import { act } from 'react';
+import { afterEach, expect, test, vi } from 'vitest';
+import { TransportProvider } from '../transport/react';
+import { Workers } from './Workers';
+
+Element.prototype.scrollIntoView = () => undefined;
+type Sent = { readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
+const BOX = '00000000-0000-4000-8000-0000000000aa';
+const STATE = {
+  workers: [{
+    id: BOX, name: 'box', status: 'online', createdAt: 1, lastSeenAt: 1, projectIds: [], running: 1, slots: 4,
+    capabilities: { os: 'linux', arch: 'x64', cpuCores: 16, memoryMb: 32_768, tools: [{ name: 'git', version: '2.45', ready: true }], browser: { ready: false, problem: 'no Chromium' }, webgl: { ready: true } },
+  }],
+  projects: [{ projectId: 'p1', mode: 'local', needs: [] }],
+};
+
+afterEach(() => { unmountPages(); vi.useRealTimers(); });
+
+async function render() {
+  const { sent, events, socket } = openWire<Sent>();
+  const root = pageRoot();
+  await act(async () => root.render(<TransportProvider socket={socket}><Workers /></TransportProvider>));
+  const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
+  const calls = () => sent.filter((message) => message.call?.name === 'global.workers');
+  return {
+    inputs: () => calls().map((message) => message.call?.input),
+    answer: (output: object) => say({ type: 'rpc.answer', callId: calls().at(-1)?.callId, answer: { name: 'global.workers', output } }),
+  };
+}
+const named = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`) as HTMLElement;
+const button = (text: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
+const click = (element: HTMLElement) => act(async () => element.click());
+
+test('a worker shows its load and probes, and allowing a project, revoking and pairing send their own calls', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  await screen.answer(STATE);
+  expect(named('box').textContent).toContain('Running 1 of 4 jobs');
+  expect(named('box').textContent).toContain('browser: no Chromium');
+
+  // the panel reads again on its own, so status and load stay current
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(screen.inputs()).toEqual([{ op: 'list' }, { op: 'list' }]);
+  await screen.answer(STATE);
+
+  await click(named('Let box work for p1'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'authorize', workerId: BOX, projectId: 'p1', allowed: true });
+  await screen.answer({ ...STATE, projects: [{ projectId: 'p1', mode: 'prefer_remote', needs: ['git'] }] });
+
+  const needs = named('What p1 needs on a worker') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(needs, 'git, Browser git');
+    needs.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => void needs.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setProjectRouting', projectId: 'p1', mode: 'prefer_remote', needs: ['git', 'browser'] });
+
+  await click(button('Revoke'));
+  expect(screen.inputs().at(-1)).not.toMatchObject({ op: 'revoke' }); // asks first
+  await click(button('Revoke worker'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'revoke', workerId: BOX });
+
+  await click(button('Pair a worker'));
+  await click(button('Create code'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'pair', serverUrl: window.location.origin });
+  await screen.answer({ ...STATE, pairing: { code: 'CODE123', expiresAt: 600_000, command: 'relay worker pair http://relay.test' } });
+  expect(named('Pairing code').textContent).toBe('CODE123');
+  expect(named('Join command').textContent).toBe('relay worker pair http://relay.test');
+});

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
 import { HostAccessPanel } from '../components/HostAccessPanel';
 import { UpdatesAndServicePanel } from '../components/UpdatesAndServicePanel';
+import { Workers } from '../components/Workers';
 import { CpuSparkline, Donut, pushSample } from '../components/HostTelemetryCharts';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Button, IconButton } from '../components/relay/Button';
@@ -691,7 +692,12 @@ function Server({ tab, settings }: { readonly tab: string; readonly settings: Se
   const idle = known !== null && busy === null;
   return (
     <>
-      {tab === 'host' && (status === 'unreachable' ? <HostUnreachable onRetry={retry} /> : <HostPanel status={status} />)}
+      {tab === 'host' && (
+        <div className="flex min-w-0 flex-col gap-5">
+          {status === 'unreachable' ? <HostUnreachable onRetry={retry} /> : <HostPanel status={status} />}
+          <Workers />
+        </div>
+      )}
       {tab === 'access' && <HostAccessPanel />}
       {tab === 'updates' && (
         <UpdatesAndServicePanel status={known} busy={updateBusy} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />

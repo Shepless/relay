@@ -138,6 +138,11 @@ export class LeaseArbiter {
     this.grantWaiting('agent');
   }
 
+  /** How many jobs each remote worker is running now. */
+  workerLoad(): ReadonlyMap<string, number> {
+    return this.pool.running();
+  }
+
   /**
    * Call when a worker, or what it may work for, changes. Placements it can no longer serve are cancelled (never moved
    * to this computer), and waiting jobs are offered whatever slots there are now.

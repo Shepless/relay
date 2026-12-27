@@ -5,6 +5,7 @@ import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
 import { CodedError } from '../ws/project-served';
+import { workerSlots } from './worker-pool';
 
 const CODE_TTL_MS = 10 * 60_000;
 /** Codes that may be waiting at once; issuing past this voids the oldest. */
@@ -17,6 +18,8 @@ type Pairing = NonNullable<RpcOutput<'global.workers'>['pairing']>;
 
 interface WorkerControlOptions {
   readonly workers: GlobalStore['workers'];
+  /** The jobs each worker is running now, as the lease arbiter holds them. */
+  readonly load?: () => ReadonlyMap<string, number>;
   readonly now?: () => number;
 }
 
@@ -27,7 +30,7 @@ function joinCommand(serverUrl: string | undefined): string {
   return `relay worker pair ${origin}`;
 }
 
-export function createWorkerControl({ workers, now = Date.now }: WorkerControlOptions) {
+export function createWorkerControl({ workers, load = () => new Map<string, number>(), now = Date.now }: WorkerControlOptions) {
   /** Unredeemed codes, oldest first. */
   const codes = new Map<string, { readonly name: string; readonly expiresAt: number }>();
 
@@ -86,9 +89,14 @@ export function createWorkerControl({ workers, now = Date.now }: WorkerControlOp
     }
   };
 
+  const listed = () => {
+    const running = load();
+    return workers.list().map((worker) => ({ ...worker, running: running.get(worker.id) ?? 0, slots: worker.capabilities ? workerSlots(worker.capabilities) : 0 }));
+  };
+
   const manage: RpcHandler<'global.workers'> = async (input) => {
     const pairing = apply(input);
-    return { workers: workers.list(), projects: workers.routings(), ...(pairing ? { pairing } : {}) };
+    return { workers: listed(), projects: workers.routings(), ...(pairing ? { pairing } : {}) };
   };
 
   return {

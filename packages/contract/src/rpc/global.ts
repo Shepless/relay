@@ -423,6 +423,9 @@ export const GLOBAL_PROCEDURES = {
         createdAt: timestamp,
         lastSeenAt: nullable(timestamp),
         projectIds: array(name),
+        /** Jobs it is running now, and how many it runs at once (0 until it has reported its capabilities). */
+        running: count,
+        slots: count,
       })),
       projects: array(object({ projectId: name, ...workerRoutingFields })),
       /** A single-use code, when it stops working, and the command to run on the worker machine (it then asks for the code). */

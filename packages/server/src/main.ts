@@ -503,7 +503,7 @@ const readUpdate = (): void => {
     sweepInbox();
   }).catch(logNotifyFailure);
 };
-const workerControl = createWorkerControl({ workers: store.workers });
+const workerControl = createWorkerControl({ workers: store.workers, load: () => leases.workerLoad() });
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir, home }),
   ...serverHandlers({

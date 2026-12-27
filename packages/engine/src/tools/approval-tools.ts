@@ -2,7 +2,7 @@
 // chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
-import { isId, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { isId, RPC_CATALOG, type CardBinding, type MilestoneId, type RpcHandlerMap, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
@@ -171,6 +171,11 @@ function accessChange(args: Args): Extract<HostInput<'global.host.access'>, { op
   const given = ACCESS_FIELDS.filter((field) => args[field] !== undefined);
   if (given.length === 0) throw new Error(`say what changes: ${ACCESS_FIELDS.join(', ')}`);
   return { op: 'set', ...Object.fromEntries(given.map((field) => [field, args[field]])) };
+}
+
+/** `remote_workers` `pair`'s arguments as the procedure takes them; refused before the owner is asked. */
+function pairingInput({ name, serverUrl }: Args): Extract<HostInput<'global.workers'>, { op: 'pair' }> {
+  return RPC_CATALOG['global.workers'].input.parse({ op: 'pair', ...(name === undefined ? {} : { name }), ...(serverUrl === undefined ? {} : { serverUrl }) }) as Extract<HostInput<'global.workers'>, { op: 'pair' }>;
 }
 
 /** `args[key]` as a slice id, or as a milestone id. */
@@ -628,6 +633,21 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return { title: `Remove ${what}?`, approveLabel: 'Remove workflow', bindings: [{ kind: 'workflow', id: slug }], targetWorkflowId: found.workflow.id };
       },
       run: async (args) => (await bridge.host('global.workflows.change', { op: 'remove', slug: text(args, 'slug'), ...scopeOf(args, projectId) }), 'removed'),
+    },
+    // a pairing code lets a new machine in, so only the owner's click issues one; the code is in the card's answer
+    'remote_workers.pair': {
+      card: (args) => {
+        const { name } = pairingInput(args);
+        return {
+          title: `Issue a one-use pairing code so a new machine${name === undefined ? '' : ` ("${name}")`} can join Relay as a worker? A project's work reaches it only once you or Lead allow that.`,
+          approveLabel: 'Issue pairing code',
+        };
+      },
+      run: async (args) => {
+        const { pairing } = await bridge.host('global.workers', pairingInput(args));
+        if (!pairing) throw new Error('No pairing code was issued');
+        return `pairing code \`${pairing.code}\` (single use, expires ${new Date(pairing.expiresAt).toISOString()}). On the new machine run \`${pairing.command}\` and enter the code when asked`;
+      },
     },
     // Lead's "Fix it": it starts paid work, so only the owner's click does; the alert is checked again as it runs
     'chat.fix_checks': {
