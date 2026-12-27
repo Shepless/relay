@@ -8,7 +8,7 @@ import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, tes
 import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
 import { liveAdapters, type LiveDeps } from '../pipeline/adapters';
-import type { RemoteJobs } from '../pipeline/remote-jobs';
+import { RemoteJobError, type RemoteJobs } from '../pipeline/remote-jobs';
 import type { LeaseClient } from '../views/session';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import type { StepAdapter, StepContext } from '../pipeline/runner';
@@ -693,6 +693,20 @@ test('a failed batch checks its slices one at a time, spends nothing on the inno
   expect(checked).toEqual(['s1 s2 s3 s4', 's1', 's1 s2', 's1 s3 s4']);
   expect(merges(conn, 's1')).toEqual(['interrupted', 'succeeded']);
   expect(sh(repo.repo, 'log', '--format=%s', '-4', 'main')).toBe('s4\ns3\ns1\nmoved on');
+});
+
+test('a merge whose re-test loses its worker keeps its place to run again, and gives it up when a second loss holds it', async () => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const queue = new MergeQueue({ conn, worktrees, retest: () => Promise.reject(new RemoteJobError('The worker was lost', true)) });
+  const { runner, go } = await lineUp(conn, worktrees, queue, { s1: { s1: '1' }, s2: { s2: '2' } });
+  const place = runtimeRow(conn, 's1').merge_queue_seq;
+
+  expect(await go()).toEqual({ status: 'progressed' });
+  expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0, failure_count: 0, merge_queue_seq: place });
+  expect(await runner.run('s1')).toEqual({ status: 'held' });
+  expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0, failure_count: 0, merge_queue_seq: null });
 });
 
 test('a batch whose check could not run holds its head at once, and one a slice was stopped during lands nothing untested', async () => {

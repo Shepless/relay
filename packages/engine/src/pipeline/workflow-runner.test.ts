@@ -64,7 +64,7 @@ function deliveryProject(): { conn: ReturnType<typeof testProject>; root: string
   return { conn, root, repo, worktrees: testWorktrees(conn, root, repo), cleanup };
 }
 
-test('remote-loss-fallback-policy: one lost worker link runs the step again here, a second holds, and an owner stop never reruns', async () => {
+test.each(['retry', 'accept'])('remote-loss-fallback-policy: one lost worker link runs the step again here, a second holds until the owner\'s %s, and an owner stop never reruns', async (answer) => {
   const conn = testProject();
   const clock = testClock();
   const lost = { outcome: 'requeue', workerLost: true } as const;
@@ -86,10 +86,14 @@ test('remote-loss-fallback-policy: one lost worker link runs the step again here
   expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'test', hold: { code: 'owner_requested', reason: expect.stringContaining('lost twice') } });
   expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0, failure_count: 0 });
 
-  // the owner's retry starts a fresh count, and an owner's stop is no loss: its dispatch ends and nothing runs it again
+  // the owner's answer starts a fresh count, and an owner's stop is no loss: its dispatch ends and nothing runs it again
   const runId = String(runtimeRow(conn, 's1').run_id);
-  conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'retry', runId, at: clock.now(), hold: null }));
-  await runner.advance('s1');
+  expect(new RuntimeStore(conn).workerLosses(runId)).toBe(2);
+  if (answer === 'accept') runner.accept('s1');
+  else {
+    conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'retry', runId, at: clock.now(), hold: null }));
+    await runner.advance('s1');
+  }
   const review = runner.advance('s1');
   runner.interrupt(contexts.at(-1)!.dispatchId, 'Stopped by the owner');
   expect(await review).toEqual({ status: 'waiting', until: null });

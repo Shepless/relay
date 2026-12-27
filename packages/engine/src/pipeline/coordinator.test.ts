@@ -18,6 +18,7 @@ import { workRailSource } from '../views/work-rail';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
+import { RemoteJobError } from './remote-jobs';
 import type { StepAdapter, StepAdapters } from './runner';
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
@@ -896,6 +897,27 @@ describe('Work mutations run live through relay-engine', () => {
 
     expect(existsSync(join(dir, 'worker-jobs'))).toBe(false);
     expect(sh(dir, 'for-each-ref', '--format=%(refname)', 'refs/relay')).toBe('refs/relay/pre-resolve/r1');
+  });
+
+  test('a merge held after losing its worker twice lets the slice behind it in the merge queue land', async () => {
+    const lined = (e: Engine): number => (e.conn.prepare('SELECT count(merge_queue_seq) AS n FROM pipeline_runtime').get() as { n: number }).n;
+    let open: () => void = () => undefined;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    const merge: StepAdapters['merge'] = { run: async ({ sliceId }) => {
+      if (sliceId !== ids.s1) return { outcome: 'succeeded' };
+      await opened;
+      throw new RemoteJobError('The worker was lost', true);
+    } };
+    const e = await engine(project({ s1: 'docs', s2: 'docs' }), {}, undefined, undefined, { merge });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => lined(e) === 1);
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => lined(e) === 2);
+
+    open();
+    await until(() => state(e, 's2') === 'completed');
+    expect(e.conn.prepare('SELECT hold_code AS code FROM slices WHERE id = ?').get(ids.s1)).toEqual({ code: 'owner_requested' });
   });
 
   test('drain ends the step in flight as interrupted, counting no failure, and the next engine builds the slice to the end', async () => {

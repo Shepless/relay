@@ -1,5 +1,6 @@
 // Runs a slice's check, or its AI turn, on the worker its lease was granted on. Main owns the lease and the evidence; the
-// worker gets only a pinned commit and the build recipe's files. A check that brings no result runs again under a fresh lease.
+// worker gets only a pinned commit and the build recipe's files. A check that brings no result runs again here, under a fresh
+// lease, unless the project's work may only run on workers.
 import {
   isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
 } from '@relay-v3/contract';
@@ -118,14 +119,14 @@ export async function placedChecks(conn: SqlConnection, runId: string, remote: R
       if (error instanceof RemoteJobError) problem = error;
       else if (lost?.aborted) problem = new RemoteJobError('The worker was lost', true, { cause: error });
       else throw error;
-      console.error('relay-engine: a check on a worker brought no result, so it runs again:', problem);
+      console.error('relay-engine: a check on a worker brought no result:', problem);
     }
   }
-  // Every rerun takes a lease of its own: a worker's slot never stands in for one here.
-  if (!(await remote.workersOnly())) return lease(false)(local, options.signal);
-  // "Workers only" is never overridden: wait for a worker again, or say why none can do it.
-  if (!problem.lost) throw problem;
-  return place();
+  // "Workers only" is never overridden: the runner sends a lost check to a worker again, or holds the slice.
+  if (await remote.workersOnly()) throw problem;
+  // The rerun takes a lease of its own: a worker's slot never stands in for one here. A loss made good here is deliberately
+  // not counted towards the runner's hold: the check still gets its result, so there is nothing for the owner to do.
+  return lease(false)(local, options.signal);
 }
 
 export interface RemoteTurn {

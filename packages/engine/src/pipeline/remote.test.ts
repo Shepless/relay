@@ -18,7 +18,7 @@ import { savePairing } from '../worker/credential';
 import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
 import { RuntimeStore } from './runtime';
-import { createRemoteJobs, RemoteJobError, type RemoteJobs } from './remote-jobs';
+import { createRemoteJobs, type RemoteJobs } from './remote-jobs';
 
 /** The real server side of remote jobs in a process of its own: the engine reaches it only over IPC, as in production. */
 const SERVER = `
@@ -167,7 +167,7 @@ async function slice() {
     return runCheck({ conn, blobs, worktrees, leases, remoteJobs, now: Date.now }, worktree.path, new AbortController().signal, onOutput,
       { worktree, step, sliceId: 's1', runId, dispatchId });
   };
-  return { repo, dir, conn, blobs, leases, worktrees, runId, lost, asked, check, worktree, close: () => { conn.db.close(); cleanup(); } };
+  return { repo, dir, conn, blobs, leases, worktrees, runId, lost, asked, released, check, worktree, close: () => { conn.db.close(); cleanup(); } };
 }
 
 const jobsFor = (repoDir: string, workersOnly = false): RemoteJobs => {
@@ -270,7 +270,7 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
 
 test('a build that cannot be sent runs here, and a workers-only project never does', async () => {
   const built = await slice();
-  const { repo, asked, check, worktree, close } = built;
+  const { repo, asked, released, lost, check, worktree, close } = built;
   try {
     symlinkSync(tmpdir(), join(repo, 'config/outside'));
     expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('local') });
@@ -279,15 +279,18 @@ test('a build that cannot be sent runs here, and a workers-only project never do
     expect(asked).toEqual([true, false, true]);
 
     rmSync(join(repo, 'config/outside'));
-    const gone = { ...jobsFor(repo, true), run: () => Promise.reject(new RemoteJobError('gone', true)) };
-    await expect(check(gone)).rejects.toThrow('gone');
-    expect(asked).toEqual([true, false, true, true, true]); // it asked for a worker once more
-
     writeFileSync(join(worktree.path, 'left-over.txt'), '');
-    await expect(check(gone)).rejects.toThrow('uncommitted files');
-    expect(asked).toHaveLength(5);
+    await expect(check(jobsFor(repo, true))).rejects.toThrow('uncommitted files');
+    expect(asked).toHaveLength(3);
     expect(await turns(built, () => undefined)('repair', 'Fix it')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
     expect(await turns(built, () => undefined, true)('review', 'Read it')).toMatchObject({ failureKind: 'did_not_run', summary: expect.stringContaining('uncommitted files') });
+
+    // as in a real disconnect, the job's lease is cancelled under it: still a lost worker, for the runner to run again or hold
+    rmSync(join(worktree.path, 'left-over.txt'), { force: true });
+    asked.length = released.length = 0;
+    const cut = createRemoteJobs({ repoDir: repo, jobsDir, send: () => queueMicrotask(() => lost.abort()), workersOnly: async () => true });
+    await expect(check(cut)).rejects.toMatchObject({ name: 'RemoteJobError', lost: true });
+    expect(asked).toEqual([true]);
   } finally {
     close();
   }

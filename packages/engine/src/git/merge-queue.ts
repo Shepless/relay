@@ -6,6 +6,7 @@ import { readProjectChecks, writeLanded, type LandedRange, type SqlConnection } 
 import { EventEmitter } from 'node:events';
 import { readSliceDelivery, type DeliveryTarget, type SliceDelivery } from '../pipeline/delivery-target';
 import type { FailureKind } from '../pipeline/policy';
+import { RemoteJobError } from '../pipeline/remote-jobs';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
@@ -140,18 +141,23 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
 
   /**
    * Lands the queue head; frees its position (giving way on a conflict, at once, so the slices behind it land while it
-   * is resolved) and wakes the next, however it ends, unless it is to run again (`requeue`) or was aborted (a stop frees
-   * the position itself; a shutdown keeps it, so the next engine lands in the same order).
+   * is resolved) and wakes the next, however it ends, unless it is to run again (`requeue`, or its re-test lost its
+   * worker) or was aborted (a stop frees the position itself; a shutdown keeps it, so the next engine lands in the same
+   * order).
    */
   async run(context: StepContext): Promise<StepResult> {
-    let result: StepResult | undefined;
+    let runsAgain = false;
     try {
-      result = await this.land(context);
+      const result = await this.land(context);
+      runsAgain = result.outcome === 'requeue';
       this.forget(context.runId, result);
       return result;
+    } catch (error) {
+      runsAgain = error instanceof RemoteJobError && error.lost;
+      throw error;
     } finally {
       // A conflict frees the place here too, before the runner settles: the resolution re-enters the queue at its back.
-      if (!context.signal.aborted && result?.outcome !== 'requeue') this.release(context.sliceId);
+      if (!context.signal.aborted && !runsAgain) this.release(context.sliceId);
     }
   }
 

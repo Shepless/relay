@@ -910,6 +910,8 @@ export class PipelineCoordinator {
 
   /** The run the slice stands in now; one a replan ended for a fresh run has its copy removed, as it is not worked in again. */
   private async runNow(before: string | undefined, rt: SliceRuntime | undefined): Promise<string | undefined> {
+    // The step that just ended may have kept its merge place to run again, then lost it to a hold: those behind it land.
+    if (before !== undefined && rt?.hold) this.options.mergeQueue.resume();
     if (before !== undefined && rt?.runId !== before) await this.options.worktrees.removeForRun(before);
     return rt?.runId;
   }

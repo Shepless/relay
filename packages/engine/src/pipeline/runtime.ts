@@ -225,14 +225,20 @@ const DEADLINES = `SELECT id, config_json AS config FROM step_dispatches WHERE i
  * requesting changes at a gate): each starts a fresh repair and budget window. Ordered by event id, never by clock,
  * so a dispatch at the very moment of the retry falls on the right side.
  */
-const SINCE_RETRY = `EXISTS (SELECT 1 FROM pipeline_events AS e WHERE e.dispatch_id = d.id AND e.kind = 'dispatch'
-  AND e.id > (SELECT coalesce(max(r.id), 0) FROM pipeline_events AS r WHERE r.run_id = ?1 AND r.kind IN ('retry', 'owner_feedback', 'gate_changes_requested')))`;
+const SINCE_RETRY = openedSince("'retry', 'owner_feedback', 'gate_changes_requested'");
+/** As `SINCE_RETRY`, or since the owner accepted a held step: that answers the hold two losses led to, but buys no new budget. */
+const SINCE_ANSWER = openedSince("'retry', 'owner_feedback', 'gate_changes_requested', 'accepted'");
+
+function openedSince(kinds: string): string {
+  return `EXISTS (SELECT 1 FROM pipeline_events AS e WHERE e.dispatch_id = d.id AND e.kind = 'dispatch'
+  AND e.id > (SELECT coalesce(max(r.id), 0) FROM pipeline_events AS r WHERE r.run_id = ?1 AND r.kind IN (${kinds})))`;
+}
 
 /** Why a dispatch whose link to its worker was lost ended \`interrupted\`: what the loss queries below match on. */
 export const WORKER_LOST = 'The link to the worker was lost, so the step runs again';
-/** Losses of run `?1` since the owner last retried it; a dual review's round is one. */
+/** Losses of run `?1` since the owner last retried it or accepted a step; a dual review's round is one. */
 const WORKER_LOSSES = `SELECT count(DISTINCT coalesce(json_extract(d.config_json, '$.round'), d.id)) AS n FROM step_dispatches AS d
-  WHERE d.run_id = ?1 AND d.outcome = 'interrupted' AND d.last_error = ?2 AND ${SINCE_RETRY}`;
+  WHERE d.run_id = ?1 AND d.outcome = 'interrupted' AND d.last_error = ?2 AND ${SINCE_ANSWER}`;
 const LAST_ENDED_LOST_WORKER = `SELECT outcome = 'interrupted' AND last_error IS ?3 AS lost FROM step_dispatches
   WHERE run_id = ?1 AND step_name = ?2 AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 
@@ -463,7 +469,7 @@ export class RuntimeStore {
     return Number(this.conn.prepare(END_DISPATCHES).run(outcome, error, at, at, JSON.stringify(ids)).changes);
   }
 
-  /** How many times the run has lost the link to a worker since the owner last retried it. */
+  /** How many times the run has lost the link to a worker since the owner last retried it or accepted a step. */
   workerLosses(runId: string): number {
     return (this.conn.prepare(WORKER_LOSSES).get(runId, WORKER_LOST) as { n: number }).n;
   }

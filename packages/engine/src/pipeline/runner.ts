@@ -602,7 +602,7 @@ export class WorkflowRunner {
   private thrown(step: WorkflowStep, dispatchId: DispatchId, error: unknown, aborted: boolean): StepResult {
     // It ran on the route it was stamped with, and a review's runner failed to run it (`runner_error`), so the next route runs.
     const route = this.store.stampedRoute(dispatchId);
-    // A workers-only check that lost its worker twice over is an interruption too, never a failed check.
+    // A workers-only check that lost its worker is an interruption too, never a failed check.
     if (error instanceof RemoteJobError && error.lost && !aborted) return { outcome: 'requeue', workerLost: true, ...(route ? { route } : {}) };
     return {
       outcome: 'failed', summary: error instanceof Error ? error.message : String(error),
