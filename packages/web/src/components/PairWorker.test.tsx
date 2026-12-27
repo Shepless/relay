@@ -9,7 +9,7 @@ import { PairWorker } from './PairWorker';
 Element.prototype.scrollIntoView = () => undefined;
 type State = RpcOutput<'global.workers'>;
 type Sent = { readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown } };
-const EMPTY: State = { workers: [], requests: [], setups: [] };
+const EMPTY: State = { serverVersion: '3.93.0', workers: [], requests: [], setups: [] };
 
 afterEach(unmountPages);
 

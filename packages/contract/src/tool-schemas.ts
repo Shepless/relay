@@ -686,6 +686,7 @@ const ACTION_SETS = {
       sign_in: { does: 'Start signing an AI tool on a worker in; the owner finishes it in Server Settings → Workers.', needs: ['workerId', 'aiTool'], takes: ['methodId'] },
       cancel_sign_in: { does: 'Cancel a sign-in running on a worker.', needs: ['workerId', 'aiTool'] },
       install_tool: { does: 'Install Claude or Codex ("agy" cannot be installed) into an online worker\'s own tools folder, without admin rights (can take a few minutes).', needs: ['workerId', 'aiTool'] },
+      update: { does: 'Update an online worker to this server\'s Relay release now; it restarts on success, and refuses while it is running jobs (workers also update themselves when idle).', needs: ['workerId'] },
       reprobe: { does: 'Scan an online worker\'s tools and capabilities again now (can take a few minutes).', needs: ['workerId'] },
       logs: { does: 'Read an online worker daemon\'s recent log lines, secrets removed.', needs: ['workerId'], takes: ['lines'] },
       pair: { does: 'Ask the owner to issue a single-use pairing code (valid ten minutes) for a new worker machine.', takes: ['name', 'serverUrl'] },

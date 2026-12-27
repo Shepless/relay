@@ -19,6 +19,8 @@ export interface WorkerJobs {
   run<T>(input: WorkspaceInput, options: JobOptions, execute: (workspace: RunWorkspace, signal: AbortSignal) => Promise<T>): Promise<T>;
   /** Stops the job, queued or running; an unknown or finished one is ignored. */
   cancel(jobId: JobId): void;
+  /** How many jobs are queued or running now. */
+  active(): number;
 }
 
 export function createWorkerJobs(home: string, supervise?: Supervise): WorkerJobs {
@@ -47,5 +49,6 @@ export function createWorkerJobs(home: string, supervise?: Supervise): WorkerJob
       return done;
     },
     cancel: (jobId) => running.get(jobId)?.abort(),
+    active: () => running.size,
   };
 }

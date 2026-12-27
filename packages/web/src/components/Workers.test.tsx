@@ -13,7 +13,7 @@ const STATE = {
     id: BOX, name: 'box', status: 'online', paused: false, createdAt: 1, lastSeenAt: 1, telemetry: null, running: 1, slots: 4, signIns: [],
     capabilities: { os: 'linux', arch: 'x64', cpuCores: 16, memoryMb: 32_768, tools: [{ name: 'git', version: '2.45', ready: true }, { name: 'codex', ready: true, signedIn: false }], browser: { ready: false, problem: 'no Chromium' }, webgl: { ready: true } },
   }],
-  requests: [], setups: [],
+  serverVersion: '3.93.0', requests: [], setups: [],
 };
 const expand = () => click(named('box').querySelector('button[aria-expanded]') as HTMLElement);
 

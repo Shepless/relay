@@ -63,6 +63,16 @@ async function host() {
   return { store, link, timers, connect, signedIn, status, fire, url };
 }
 
+test('each worker that signs in is announced with the release it reports', async () => {
+  const { link, connect } = await host();
+  const heard: unknown[] = [];
+  const stop = link.onSignedIn((workerId, version) => void heard.push([workerId, version]));
+  const worker = await connect();
+  worker.send({ ...auth, capabilities: { ...capabilities, version: '3.90.0' } });
+  await vi.waitFor(() => expect(heard).toEqual([[id, '3.90.0']]));
+  stop();
+});
+
 test('a worker is let in only by signing in with its first frame, before the deadline', async () => {
   const { connect, status, fire, timers } = await host();
   expect(status()).toBe('offline'); // left over online from before this server started
@@ -159,6 +169,12 @@ test('a re-probe stores what the worker found, its log comes back, and neither w
   expect(await installing).toEqual({ ok: false, error: 'npm failed' });
   expect([store.workers.list()[0]?.capabilities?.cpuCores, status()]).toEqual([64, 'online']);
   expect(timers.size).toBe(1);
+
+  const updating = link.update(id, '3.93.0');
+  const update = await asked('update');
+  expect(update).toMatchObject({ version: '3.93.0' });
+  worker.send({ type: 'update_result', requestId: update.requestId, ok: false, error: 'not published yet', retryable: true });
+  expect(await updating).toEqual({ ok: false, error: 'not published yet', retryable: true });
 
   const late = expect(link.logs(id)).rejects.toThrow('did not answer');
   fire(15_000);

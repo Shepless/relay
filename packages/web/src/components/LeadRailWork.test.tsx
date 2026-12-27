@@ -131,7 +131,7 @@ test('an active slice running on a remote worker and a local one each badge thei
   const calls = sent.filter((frame) => frame.type === 'rpc.call');
   expect(calls).toEqual([expect.objectContaining({ call: { name: 'global.workers', input: { op: 'list' } } })]);
   const worker = { id: WORKER, name: 'studio-mac', status: 'online', paused: false, capabilities: null, createdAt: 0, lastSeenAt: null, telemetry: null, running: 1, slots: 1, signIns: [] };
-  await say({ type: 'rpc.answer', callId: calls[0]?.callId, answer: { name: 'global.workers', output: { workers: [worker], requests: [], setups: [] } } });
+  await say({ type: 'rpc.answer', callId: calls[0]?.callId, answer: { name: 'global.workers', output: { serverVersion: '3.93.0', workers: [worker], requests: [], setups: [] } } });
   expect(texts('Active')[0]).toContain('studio-mac');
   expect(texts('Active')[0]).not.toContain('This computer');
   expect(texts('Active')[1]).toContain('This computer');

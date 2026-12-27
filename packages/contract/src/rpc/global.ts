@@ -402,8 +402,8 @@ export const GLOBAL_PROCEDURES = {
   /**
    * The remote worker machines, shared by every project and balanced automatically: list them, issue a pairing code, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
-   * `signInCancel`), pause or resume one (`setPaused`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
-   * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`. No answer ever holds a worker's credential.
+   * `signInCancel`), pause or resume one (`setPaused`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`), or switch it to this server's release (`update`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
+   * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`, `updateResult` only from `update`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
     discriminated(
@@ -423,8 +423,12 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('reprobe'), workerId }),
       object({ op: literal('logs'), workerId, lines: optional(workerLogCount) }),
       object({ op: literal('installTool'), workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS) }),
+      /** Has an idle worker switch to this server's release now; it restarts on success. */
+      object({ op: literal('update'), workerId }),
     ),
     object({
+      /** The release this server runs: a worker on an older one is updated when idle. */
+      serverVersion: string(),
       workers: array(object({
         id: workerId,
         name,
@@ -454,6 +458,7 @@ export const GLOBAL_PROCEDURES = {
       pairing: optional(object({ code: refine(name, (code) => (code.length <= WORKER_LIMITS.code ? null : 'too long')), expiresAt: timestamp, command: name })),
       logs: optional(object({ workerId, ...workerLogFields, fetchedAt: timestamp })),
       installResult: optional(object({ workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS), ok: boolean(), error: nullable(string()) })),
+      updateResult: optional(object({ workerId, ok: boolean(), error: nullable(string()) })),
     }),
   ),
   /** Host-wide token and cache burn over the last 7, 30 or 90 UTC days (default 30), read from the host's ledger so no project engine wakes. */

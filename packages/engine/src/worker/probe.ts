@@ -1,12 +1,17 @@
 // What this machine can really do. A tool counts only once it has run and produced something, and the browser only
 // once it has drawn a page: a program on PATH that cannot start is reported as not ready, with the reason.
-import { WORKER_AI_TOOLS, type WorkerAiTool, type WorkerCapabilities } from '@relay-v3/contract';
+import { parseSemver, WORKER_AI_TOOLS, type WorkerAiTool, type WorkerCapabilities } from '@relay-v3/contract';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { arch, availableParallelism, platform, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import type { BrowserDriver, BrowserPage } from '../visual-qa/types';
+
+/** Replaced by esbuild's `define` in scripts/build.mjs; undefined when run unbundled. */
+declare const __RELAY_BUILD_VERSION__: string | undefined;
+/** The release this daemon was built as; none for a source build, which cannot update itself. */
+const BUILD_VERSION = typeof __RELAY_BUILD_VERSION__ === 'string' && parseSemver(__RELAY_BUILD_VERSION__) ? __RELAY_BUILD_VERSION__ : undefined;
 
 const TOOL_TIMEOUT_MS = 60_000;
 const BROWSER_TIMEOUT_MS = 60_000;
@@ -179,7 +184,7 @@ export async function probeCapabilities({ run = execProbe, browser = cdpBrowserD
     const [tools, features] = await Promise.all([Promise.all(TOOLS.map((tool) => probeTool(tool, root, run))), probeBrowser(browser)]);
     return {
       os: platform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
-      tools, ...features, diagnostics: true, toolInstall: true,
+      tools, ...features, diagnostics: true, toolInstall: true, ...(BUILD_VERSION ? { version: BUILD_VERSION } : {}),
     };
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });

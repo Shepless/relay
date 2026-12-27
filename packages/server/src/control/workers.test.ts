@@ -127,7 +127,11 @@ test('re-probe and logs reach only an online worker that answers them, and an en
       logs: async (id, lines) => (asked.push(['logs', id, lines]), { lines: ['Connected'], truncated: false }),
       installTool: async (id, tool) => (asked.push(['installTool', id, tool]), { ok: false, error: 'npm failed' }),
       telemetry: () => telemetry,
+      update: async (id, version) => (asked.push(['update', id, version]), { ok: true, error: null, retryable: false }),
+      channel: () => null,
+      onSignedIn: () => () => undefined,
     },
+    version: '3.93.0',
   });
   const manage = control.handlers['global.workers'];
   const { code } = (await manage({ op: 'pair' })).pairing!;
@@ -151,11 +155,71 @@ test('re-probe and logs reach only an online worker that answers them, and an en
   await expect(manage(install)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Update') });
   store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true, toolInstall: true });
   expect((await manage(install)).installResult).toEqual({ workerId, tool: 'claude', ok: false, error: 'npm failed' });
-  expect(asked).toEqual([['reprobe', workerId], ['logs', workerId, 200], ['installTool', workerId, 'claude']]);
+  const update = { op: 'update', workerId } as const;
+  await expect(manage(update)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('by hand') });
+  store.workers.setCapabilities(workerId, { ...capabilities(false), version: '3.92.0' });
+  expect(await manage(update)).toMatchObject({ serverVersion: '3.93.0', updateResult: { workerId, ok: true, error: null } });
+  expect(asked).toEqual([['reprobe', workerId], ['logs', workerId, 200], ['installTool', workerId, 'claude'], ['update', workerId, '3.93.0']]);
 
   await manage({ op: 'revoke', workerId });
   await refused('revoked');
   await expect(manage(install)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('revoked') });
+});
+
+test('an older worker is updated once idle, again while its release is unpublished or it is busy, and never after it leaves', async () => {
+  const { store } = setup();
+  const clock = { now: 0 };
+  const timers: { run: () => void; ms: number }[] = [];
+  const load = new Map<string, number>();
+  const answers: { ok: boolean; retryable: boolean }[] = [{ ok: false, retryable: true }, { ok: false, retryable: true }, { ok: true, retryable: false }];
+  const asked: string[] = [];
+  const gone = new AbortController();
+  let signedIn: (id: string, version: string | undefined) => void = () => undefined;
+  const control = createWorkerControl({
+    workers: store.workers, version: '3.93.0', load: () => load, now: () => clock.now,
+    schedule: (run, ms) => {
+      const timer = { run, ms };
+      timers.push(timer);
+      return () => void timers.splice(timers.indexOf(timer), 1);
+    },
+    link: {
+      reprobe: async () => undefined, logs: async () => ({ lines: [], truncated: false }), installTool: async () => ({ ok: true, error: null }), telemetry: () => undefined,
+      update: async (id, version) => (asked.push(`${id}@${version}`), { error: null, ...(answers.shift() ?? { ok: true, retryable: false }) }),
+      channel: () => ({ signal: gone.signal, send: () => undefined, listen: () => () => undefined }),
+      onSignedIn: (hear) => (signedIn = hear, () => undefined),
+    },
+  });
+  const { code } = (await control.handlers['global.workers']({ op: 'pair' })).pairing!;
+  const { workerId } = await control.routes[WORKER_PATHS.pair]({ code });
+  const retry = (): void => {
+    clock.now += 120_000;
+    timers.shift()?.run();
+  };
+
+  signedIn(workerId, '3.93.0');
+  signedIn(workerId, undefined);
+  signedIn(workerId, '0.0.0-dev');
+  expect(asked).toEqual([]); // up to date, or not a release
+
+  load.set(workerId, 1);
+  signedIn(workerId, '3.92.0');
+  for (let minute = 0; minute < 30; minute += 2) retry();
+  expect(asked).toEqual([]); // busy: waits, past the 20 minutes a release gets to be published
+  load.clear();
+  retry();
+  await vi.waitFor(() => expect(timers).toHaveLength(1)); // not published yet: waits again
+  retry();
+  await vi.waitFor(() => expect(timers).toHaveLength(1));
+  retry();
+  await vi.waitFor(() => expect(asked).toHaveLength(3));
+  expect(timers).toEqual([]);
+  expect(new Set(asked)).toEqual(new Set([`${workerId}@3.93.0`]));
+
+  answers.push({ ok: false, retryable: true });
+  signedIn(workerId, '3.92.0');
+  gone.abort();
+  expect(timers).toEqual([]); // the disconnect cancelled it
+  control.close();
 });
 
 test('signing a worker in runs the tool there, takes the owner\'s code and ends once the worker says it is signed in', async () => {

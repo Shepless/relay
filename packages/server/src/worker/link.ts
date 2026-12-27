@@ -24,6 +24,8 @@ const REPROBE_MS = 180_000;
 const LOGS_MS = 15_000;
 /** How long an install and the scan after it have: past the worker's own limit on the install. */
 const INSTALL_MS = 180_000;
+/** How long an update has: past the worker's own download limit. */
+const UPDATE_MS = 600_000;
 
 /** Why the server closed a worker's socket. */
 const CLOSE = { violation: 4400, unauthorized: 4401, silent: 4408, replaced: 4409, shutdown: 1001 } as const;
@@ -61,7 +63,7 @@ export function workerTransportAllowed(headers: IncomingHttpHeaders, remoteAddre
 
 type AuthFrame = Extract<WorkerFrame, { type: 'auth' }>;
 type SignInReply = Extract<WorkerFrame, { type: `signin.${string}` }>;
-type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' | 'tool_installed' }>;
+type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' | 'tool_installed' | 'update_result' }>;
 /** What a listener hears. Each kind rules out the others' ids, so matching its own id is all a listener needs to tell them apart. */
 type WorkerReply =
   | (SignInReply & { readonly jobId?: undefined; readonly requestId?: undefined })
@@ -115,6 +117,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
   const sessions = new Map<string, Connection>();
   /** The latest live load each signed-in worker reported; gone with its session. */
   const telemetries = new Map<string, WorkerTelemetry>();
+  const signedInListeners = new Set<(workerId: string, version: string | undefined) => void>();
   let pending = 0;
 
   // no socket survives a restart, so a worker still marked online is left over from one that ended uncleanly
@@ -157,6 +160,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     workers.setStatus(workerId, 'online');
     armSilence(connection);
     connection.peer.send(JSON.stringify({ type: 'auth.ok' }));
+    for (const hear of [...signedInListeners]) hear(workerId, capabilities.version);
   };
 
   const receive = (connection: Connection, text: string): void => {
@@ -237,6 +241,16 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     async installTool(workerId: string, tool: WorkerInstallableAiTool): Promise<{ ok: boolean; error: string | null }> {
       const answer = await ask(workerId, (requestId) => ({ type: 'install_tool', requestId, tool }), 'tool_installed', INSTALL_MS);
       return { ok: answer.ok, error: answer.error };
+    },
+    /** Has a worker switch to Relay release `version`. A worker that updates restarts, so it may answer `ok` just before its connection ends. */
+    async update(workerId: string, version: string): Promise<{ ok: boolean; error: string | null; retryable: boolean }> {
+      const answer = await ask(workerId, (requestId) => ({ type: 'update', requestId, version }), 'update_result', UPDATE_MS);
+      return { ok: answer.ok, error: answer.error, retryable: answer.retryable === true };
+    },
+    /** Hears each worker that signs in, with the release it reports (undefined when it reports none); returns the call that stops. */
+    onSignedIn(hear: (workerId: string, version: string | undefined) => void): () => void {
+      signedInListeners.add(hear);
+      return () => void signedInListeners.delete(hear);
     },
     /** A worker's latest daemon log lines. */
     async logs(workerId: string, lines: number = WORKER_LIMITS.logLines): Promise<{ lines: readonly string[]; truncated: boolean }> {

@@ -1,7 +1,7 @@
 // Worker machines as the owner manages them (`global.workers`), and the ways a new machine joins: a pairing code, a join
 // request the owner approves, or setup over SSH. Codes, requests and setups live only in this process's memory: a
 // restart simply voids them.
-import { isLoopbackUrl, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerId } from '@relay-v3/contract';
+import { compareSemver, isLoopbackUrl, parseSemver, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerId } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
@@ -21,6 +21,9 @@ const DEFAULT_LOG_LINES = 200;
 /** SSH setups running at once, and how many finished or running ones are kept to show. */
 const MAX_RUNNING_SETUPS = 4;
 const MAX_SETUPS = 8;
+/** An automatic update that could not go yet (release still publishing, jobs running) is tried again this often, for this long; time spent busy does not count. */
+const UPDATE_RETRY_MS = 2 * 60_000;
+const UPDATE_GIVE_UP_MS = 20 * 60_000;
 
 type Pairing = NonNullable<RpcOutput<'global.workers'>['pairing']>;
 type Setup = RpcOutput<'global.workers'>['setups'][number];
@@ -31,7 +34,7 @@ interface WorkerControlOptions {
   /** The jobs each worker is running now, as the lease arbiter holds them. */
   readonly load?: () => ReadonlyMap<string, number>;
   readonly signIns?: WorkerSignIns;
-  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'installTool' | 'telemetry'>;
+  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'installTool' | 'telemetry' | 'update' | 'channel' | 'onSignedIn'>;
   readonly now?: () => number;
   /** Runs `run` once after `ms`; returns the call that cancels it. */
   readonly schedule?: (run: () => void, ms: number) => () => void;
@@ -48,10 +51,17 @@ const isSignInOp = (input: RpcInput<'global.workers'>): input is SignInOp =>
   input.op === 'signIn' || input.op === 'signInCode' || input.op === 'signInCancel';
 
 /** The ops the worker machine itself answers. */
-type MachineOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' | 'installTool' }>;
+type MachineOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' | 'installTool' | 'update' }>;
 const isMachineOp = (input: RpcInput<'global.workers'>): input is MachineOp =>
-  input.op === 'reprobe' || input.op === 'logs' || input.op === 'installTool';
-type MachineAnswer = Pick<RpcOutput<'global.workers'>, 'logs' | 'installResult'>;
+  input.op === 'reprobe' || input.op === 'logs' || input.op === 'installTool' || input.op === 'update';
+type MachineAnswer = Pick<RpcOutput<'global.workers'>, 'logs' | 'installResult' | 'updateResult'>;
+
+/** Whether release `worker` is older than `server`; a version that is not a release (a source build) is never. */
+function isBehind(worker: string | undefined, server: string): boolean {
+  const have = worker === undefined ? null : parseSemver(worker);
+  const want = parseSemver(server);
+  return have !== null && want !== null && compareSemver(have, want) < 0;
+}
 
 const scheduleTimeout = (run: () => void, ms: number): (() => void) => {
   const timer = setTimeout(run, ms);
@@ -77,6 +87,8 @@ export function createWorkerControl({
   /** SSH setups, oldest first. */
   const setups = new Map<string, Setup>();
   const stopping = new AbortController();
+  /** Cancels the automatic update still waiting to be tried for each worker. */
+  const updating = new Map<string, () => void>();
 
   const issue = (name = DEFAULT_NAME, serverUrl?: string, redeemed?: (workerId: WorkerId) => void): Pairing => {
     const command = joinCommand(serverUrl);
@@ -172,6 +184,13 @@ export function createWorkerControl({
     return signIns.start(worker, input.tool, input.methodId);
   };
 
+  /** Has a worker switch to this server's release now; only a release build reports a version and can. */
+  const updateNow = async (worker: ReturnType<typeof find>, reaches: NonNullable<typeof link>): Promise<MachineAnswer> => {
+    if (worker.capabilities?.version === undefined) throw new CodedError('conflict', `${worker.name} runs a build that cannot update itself; reinstall it by hand`);
+    const { ok, error } = await reaches.update(worker.id, version);
+    return { updateResult: { workerId: worker.id, ok, error } };
+  };
+
   /** Re-probes a worker, answers its recent log, or has it install an AI tool. */
   const askMachine = async (input: MachineOp): Promise<MachineAnswer> => {
     const worker = find(input.workerId);
@@ -179,6 +198,7 @@ export function createWorkerControl({
     if (!link) throw new CodedError('notFound', 'This server cannot reach workers');
     if (worker.status !== 'online') throw new CodedError('conflict', `${worker.name} is offline; try again once it has reconnected`);
     const can = worker.capabilities;
+    if (input.op === 'update') return updateNow(worker, link);
     if (!can?.diagnostics || (input.op === 'installTool' && !can.toolInstall)) {
       throw new CodedError('conflict', `Update ${worker.name} to re-probe it, read its logs or install tools on it from here`);
     }
@@ -228,6 +248,46 @@ export function createWorkerControl({
     }));
   };
 
+  /** Updates an older worker once it is idle, trying again while the release is still being published or it is busy; ends with its connection. */
+  const autoUpdate = (workerId: string): void => {
+    updating.get(workerId)?.();
+    const channel = link?.channel(workerId);
+    if (!link || !channel) return;
+    let deadline = now() + UPDATE_GIVE_UP_MS;
+    let cancelTimer = (): void => undefined;
+    let stopped = false;
+    const stop = (): void => {
+      stopped = true;
+      cancelTimer();
+      channel.signal.removeEventListener('abort', stop);
+      if (updating.get(workerId) === stop) updating.delete(workerId);
+    };
+    updating.set(workerId, stop);
+    if (channel.signal.aborted) return stop();
+    channel.signal.addEventListener('abort', stop, { once: true });
+    const retry = (): void => {
+      if (stopped) return;
+      if (now() + UPDATE_RETRY_MS > deadline) return stop();
+      cancelTimer = schedule(attempt, UPDATE_RETRY_MS);
+    };
+    const attempt = (): void => {
+      if (stopped) return;
+      // a busy worker is not giving up on the release: long jobs must not use up the wait for it to be published
+      if ((load().get(workerId) ?? 0) > 0) {
+        deadline += UPDATE_RETRY_MS;
+        return retry();
+      }
+      link.update(workerId, version).then(
+        (answer) => (answer.ok || !answer.retryable ? stop() : retry()),
+        () => stop(), // the worker left, or did not answer: its next connection tries again
+      );
+    };
+    attempt();
+  };
+  const stopWatchingSignIns = link?.onSignedIn((workerId, workerVersion) => {
+    if (isBehind(workerVersion, version)) autoUpdate(workerId);
+  });
+
   const manage: RpcHandler<'global.workers'> = async (input) => {
     let pairing: Pairing | undefined;
     let answered: MachineAnswer = {};
@@ -235,7 +295,7 @@ export function createWorkerControl({
     else if (isMachineOp(input)) answered = await askMachine(input);
     else pairing = apply(input);
     return {
-      workers: listed(), requests: joins.waiting(), setups: [...setups.values()],
+      serverVersion: version, workers: listed(), requests: joins.waiting(), setups: [...setups.values()],
       ...(pairing ? { pairing } : {}), ...answered,
     };
   };
@@ -251,6 +311,8 @@ export function createWorkerControl({
     /** Kills running SSH setups and forgets join requests; run at shutdown. */
     close(): void {
       stopping.abort();
+      stopWatchingSignIns?.();
+      for (const stop of [...updating.values()]) stop();
       joins.close();
     },
   };

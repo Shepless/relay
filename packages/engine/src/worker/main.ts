@@ -10,6 +10,7 @@ import { createWorkerAgents } from './agent';
 import { createAgentJobs } from './agent-jobs';
 import { createCheckJobs } from './check-jobs';
 import { createWorkerJobs } from './jobs';
+import { BUSY, RESTART_EXIT_CODE, selfUpdate, type SelfUpdateOptions } from './self-update';
 import { createToolInstalls, type ToolInstallOptions } from './install';
 import { claimHome, prepareHome, readPairing, resetJobs, savePairing, TOOLS_FOLDER, workerHome } from './credential';
 import { createSignInHost, type SignInHostOptions } from './auth';
@@ -35,6 +36,7 @@ export interface WorkerDeps {
   readonly hostname?: () => string;
   readonly signIn?: Omit<SignInHostOptions, 'capabilities'>;
   readonly install?: Pick<ToolInstallOptions, 'run'>;
+  readonly update?: Pick<SelfUpdateOptions, 'script' | 'fetch' | 'extract' | 'env'>;
 }
 
 async function readCode(stdin: WorkerDeps['stdin']): Promise<string> {
@@ -154,7 +156,31 @@ async function run(deps: WorkerDeps): Promise<number> {
     const transfer = { home: deps.home, jobs, pairing, fetch: deps.fetch, lookup: deps.lookup };
     const agentJobs = createAgentJobs({ ...transfer, agents, report });
     const checkJobs = createCheckJobs(transfer);
+    const restarting = new AbortController();
+    /** The update under way: a second request (the owner's, beside the automatic one) is told to try later, never run alongside. */
+    let updating = false;
+    /** Switches to the release the server asked for, but only between jobs: work in progress is never cut short. */
+    const update = async (frame: Extract<ServerFrame, { type: 'update' }>, session: WorkerSession): Promise<void> => {
+      const reply = (outcome: Awaited<ReturnType<typeof selfUpdate>>): void =>
+        session.send({ type: 'update_result', requestId: frame.requestId, ok: outcome.ok, error: outcome.error, ...(outcome.retryable ? { retryable: true } : {}) });
+      if (updating) return reply({ ok: false, error: 'This worker is already updating', retryable: true });
+      const busy = (): boolean => jobs.active() > 0;
+      if (busy()) return reply({ ok: false, error: BUSY, retryable: true });
+      updating = true;
+      log(`Updating to Relay ${frame.version}`);
+      const outcome = await selfUpdate(frame.version, {
+        script: fileURLToPath(import.meta.url), ...deps.update, busy,
+        // answered first, so the server sees the update succeed; the restart then ends the link cleanly
+        restart: () => (reply({ ok: true, error: null }), restarting.abort()),
+      }).finally(() => (updating = restarting.signal.aborted));
+      if (!outcome.ok) log(`Could not update to Relay ${frame.version}: ${outcome.error}`);
+      if (!restarting.signal.aborted) reply(outcome);
+    };
     const onFrame = (frame: ServerFrame, session: WorkerSession): void => {
+      if (frame.type === 'update') {
+        update(frame, session).catch((error: unknown) => report('relay-worker: could not update:', error));
+        return;
+      }
       if (frame.type === 'logs') return session.send({ type: 'logs_result', requestId: frame.requestId, ...ring.tail(frame.lines) });
       if (installs.handle(frame, session)) return;
       if (frame.type === 'reprobe') {
@@ -179,11 +205,11 @@ async function run(deps: WorkerDeps): Promise<number> {
       if (!signIns.handle(frame, noting) && !agentJobs.handle(frame, noting)) checkJobs.handle(frame, noting);
     };
     await runLink({
-      pairing, capabilities, onFrame, log, signal: deps.signal,
+      pairing, capabilities, onFrame, log, signal: AbortSignal.any([deps.signal, restarting.signal]),
       ...(deps.open ? { open: deps.open } : {}), ...(deps.lookup ? { lookup: deps.lookup } : {}),
     });
     await Promise.all([checkJobs.settled(), agentJobs.settled()]); // exiting sooner would leave a stopped job's processes behind
-    return 0;
+    return restarting.signal.aborted ? RESTART_EXIT_CODE : 0;
   } finally {
     // the claim is kept until this run's processes are gone
     await supervision.stop().catch((error: unknown) => report('relay-worker: could not stop every job process:', error));

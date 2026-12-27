@@ -117,6 +117,8 @@ export const workerCapabilities = object({
   diagnostics: optional(boolean()),
   /** The daemon answers `install_tool`: an older one would drop its connection on it. */
   toolInstall: optional(boolean()),
+  /** The Relay release the daemon runs; left out by a daemon built from source or from before it reported one, which cannot update itself. */
+  version: optional(text(32)),
 });
 export type WorkerCapabilities = Infer<typeof workerCapabilities>;
 
@@ -307,6 +309,8 @@ const workerFrame = discriminated(
   object({ type: literal('logs_result'), requestId, ...workerLogFields }),
   /** Answers `install_tool`, whether or not it worked, with what a fresh scan then found. */
   object({ type: literal('tool_installed'), requestId, tool: installableTool, ok: boolean(), error: nullable(text(500)), capabilities: workerCapabilities }),
+  /** Answers `update`. `retryable` says trying again later may work (the release is still being published, or jobs are running). A successful update is answered `ok` just before the daemon restarts into the new release. */
+  object({ type: literal('update_result'), requestId, ok: boolean(), error: nullable(text(500)), retryable: optional(boolean()) }),
 );
 export type WorkerFrame = Infer<typeof workerFrame>;
 
@@ -334,6 +338,8 @@ const serverFrame = discriminated(
   object({ type: literal('logs'), requestId, lines: workerLogCount }),
   /** Installs one of `WORKER_INSTALLABLE_AI_TOOLS` into the worker's own tools folder; `tool_installed` follows. */
   object({ type: literal('install_tool'), requestId, tool: installableTool }),
+  /** Has an idle worker download, verify and switch to Relay release `version`, then restart. */
+  object({ type: literal('update'), requestId, version: text(32) }),
   object({ type: literal('job.tool.result'), ...toolPiece, status: number({ integer: true }) }),
 );
 export type ServerFrame = Infer<typeof serverFrame>;

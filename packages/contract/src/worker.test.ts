@@ -30,11 +30,12 @@ test('every frame is read in its own direction only', () => {
   const up: unknown[] = [auth, { type: 'heartbeat' }, { type: 'heartbeat', telemetry }, { type: 'job.output', jobId, stream: 'stderr', chunk: '\0'.repeat(WORKER_LIMITS.chunk) }, done,
     { type: 'job.tool', jobId, callId: 1, path: '/call', token: 't', chunk: '{}', last: true },
     { type: 'tool_installed', requestId: 'r', tool: 'codex', ok: false, error: 'npm failed', capabilities },
+    { type: 'update_result', requestId: 'r', ok: false, error: 'not published yet', retryable: true },
   ];
   const down: unknown[] = [
     { type: 'auth.ok' }, check, { ...check, work: { kind: 'agent', runner: 'claude' } }, { type: 'job.input', jobId, chunk: '{}\n' }, { type: 'job.cancel', jobId },
     { type: 'job.tool.result', jobId, callId: 1, status: 200, chunk: '{}', last: true },
-    { type: 'install_tool', requestId: 'r', tool: 'claude' },
+    { type: 'install_tool', requestId: 'r', tool: 'claude' }, { type: 'update', requestId: 'r', version: '3.93.0' },
   ];
   for (const frame of up) {
     expect(fromWorker(frame)).toEqual({ ok: true, frame: frame as WorkerFrame });
