@@ -1,0 +1,143 @@
+// The one language the main Relay server and a remote worker daemon speak: JSON text frames over a single WebSocket that
+// the worker opens outward, the capability profile it reports, and a project's choice of where its work runs. Pure.
+// The socket is the session (when it closes, both sides drop its jobs), so there are no sequence numbers or acks.
+
+import { MAX_PROJECT_CHECKS, normalizeCheckCwd } from './checks';
+import { isId, type JobId, type WorkerId } from './ids';
+import { runId, runner } from './rpc/common';
+import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from './schema';
+
+const WORKER_PROTOCOL_VERSION = 1;
+
+export const WORKER_LIMITS = {
+  /** Characters in one frame: room for a full chunk however JSON escapes it (six characters for one at worst). */
+  frame: 512 * 1024,
+  /** Characters of process input or output one frame carries; a longer stream is split. */
+  chunk: 64 * 1024,
+  needs: 32,
+  tools: 128,
+} as const;
+
+/** A non-empty string of at most `max` characters. */
+const text = (max: number): Schema<string> => refine(string(1), (value) => (value.length <= max ? null : `expected at most ${max} characters`));
+const listOf = <T>(item: Schema<T>, max: number): Schema<readonly T[]> =>
+  refine(array(item), (items) => (items.length <= max ? null : `expected at most ${max} items`));
+
+const workerId = branded('worker id', (value: string): value is WorkerId => isId('worker', value));
+const jobId = branded('job id', (value: string): value is JobId => isId('job', value));
+/** A full lowercase commit hash: never a short one, a branch or anything Git would have to resolve. */
+const commitSha = branded('40-character commit hash', (value: string): value is string => /^[0-9a-f]{40}$/.test(value));
+
+/** A probed tool's or need's name, such as `git` or `openscad`. */
+const toolName = branded('tool name', (value: string): value is string => /^[a-z0-9][a-z0-9._+-]{0,63}$/.test(value));
+/** Needs answered by a capability of their own rather than a tool, so no tool may take their names. */
+const FEATURES = ['browser', 'webgl'] as const;
+
+/** Whether something passed its probe on the worker (being on PATH alone does not), and if not, why. */
+const readiness = { ready: boolean(), problem: optional(text(500)) };
+const feature = object(readiness);
+const probedTool = object({ name: toolName, version: optional(text(100)), ...readiness });
+
+const tools = refine(listOf(probedTool, WORKER_LIMITS.tools), (list) => {
+  const names = list.map((tool) => tool.name);
+  if (names.some((name) => (FEATURES as readonly string[]).includes(name))) return `${FEATURES.join(' and ')} are not tool names`;
+  return new Set(names).size === names.length ? null : 'a tool is listed twice';
+});
+
+/** What a worker found on its own machine. Nothing names who hosts it: placement reads only what was probed. */
+const workerCapabilities = object({
+  os: text(32),
+  arch: text(32),
+  cpuCores: number({ integer: true, min: 1 }),
+  memoryMb: number({ integer: true, min: 1 }),
+  tools,
+  /** A headless browser that started and drew a page. */
+  browser: feature,
+  /** 3D drawing in that browser, in software or hardware. */
+  webgl: feature,
+});
+export type WorkerCapabilities = Infer<typeof workerCapabilities>;
+
+/** A project's routing: `prefer_remote` falls back to the main computer, `remote_only` waits for a worker. */
+export const workerRouting = object({
+  mode: oneOf(['local', 'prefer_remote', 'remote_only']),
+  /** What a worker must have ready for this project: tool names, `browser` or `webgl`. Listed, never inferred. */
+  needs: refine(listOf(toolName, WORKER_LIMITS.needs), (needs) => (new Set(needs).size === needs.length ? null : 'a need is listed twice')),
+});
+export type WorkerRouting = Infer<typeof workerRouting>;
+
+/** The needs this worker cannot meet, in the order given; none means it qualifies. */
+export function unmetWorkerNeeds(needs: readonly string[], capabilities: WorkerCapabilities): string[] {
+  const ready = new Set(capabilities.tools.filter((tool) => tool.ready).map((tool) => tool.name));
+  for (const name of FEATURES) if (capabilities[name].ready) ready.add(name);
+  return needs.filter((need) => !ready.has(need));
+}
+
+const checkFolder = branded('normalized repository-relative folder', (value: string): value is string => {
+  const folder = normalizeCheckCwd(value);
+  return folder.ok && folder.cwd === value;
+});
+
+/** What a job runs. A check brings its commands; an agent turn names only the tool, launched with the worker's own settings. */
+const work = discriminated(
+  'kind',
+  object({
+    kind: literal('check'),
+    checks: refine(listOf(object({ cwd: checkFolder, command: text(4000) }), MAX_PROJECT_CHECKS), (checks) => (checks.length > 0 ? null : 'expected a check')),
+    timeoutMs: number({ integer: true, min: 1 }),
+  }),
+  object({ kind: literal('agent'), runner }),
+);
+
+const chunk = text(WORKER_LIMITS.chunk);
+
+/** Sent by the worker. `auth` is the first frame of a connection: the credential never rides the URL. */
+const workerFrame = discriminated(
+  'type',
+  object({ type: literal('auth'), protocol: literal(WORKER_PROTOCOL_VERSION), workerId, credential: text(256), capabilities: workerCapabilities }),
+  object({ type: literal('heartbeat') }),
+  object({ type: literal('job.output'), jobId, stream: oneOf(['stdout', 'stderr']), chunk }),
+  /** A job's end, bound to the commit it started from. `resultCommit` is what it produced, null when it wrote nothing. */
+  object({
+    type: literal('job.done'),
+    jobId,
+    status: oneOf(['succeeded', 'failed', 'cancelled']),
+    inputCommit: commitSha,
+    resultCommit: nullable(commitSha),
+    exitCode: nullable(number({ integer: true })),
+    error: optional(text(2000)),
+  }),
+);
+export type WorkerFrame = Infer<typeof workerFrame>;
+
+/** Sent by the server, over the connection the worker opened. */
+const serverFrame = discriminated(
+  'type',
+  object({ type: literal('auth.ok') }),
+  /** `runId` lets a worker keep one working folder for a run's jobs. */
+  object({ type: literal('job.start'), jobId, runId, inputCommit: commitSha, work }),
+  object({ type: literal('job.input'), jobId, chunk }),
+  object({ type: literal('job.cancel'), jobId }),
+);
+export type ServerFrame = Infer<typeof serverFrame>;
+
+type FrameResult<T> = { readonly ok: true; readonly frame: T } | { readonly ok: false; readonly reason: string };
+
+/** Reads one received frame. The reason names what is wrong and where, never a received value such as a credential. */
+function parseFrame<T>(schema: Schema<T>, data: string): FrameResult<T> {
+  if (data.length > WORKER_LIMITS.frame) return { ok: false, reason: 'frame too large' };
+  let input: unknown;
+  try {
+    input = JSON.parse(data);
+  } catch {
+    return { ok: false, reason: 'frame is not JSON' };
+  }
+  const result = schema.safeParse(input);
+  if (result.ok) return { ok: true, frame: result.value };
+  return { ok: false, reason: result.issues.map((issue) => `${issue.path}: ${issue.message}`).join('; ').slice(0, 500) };
+}
+
+/** What the server reads from a worker. */
+export const parseWorkerFrame = (data: string): FrameResult<WorkerFrame> => parseFrame(workerFrame, data);
+/** What a worker reads from the server. */
+export const parseServerFrame = (data: string): FrameResult<ServerFrame> => parseFrame(serverFrame, data);

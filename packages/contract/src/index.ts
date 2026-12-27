@@ -59,3 +59,7 @@ export {
   MCP_AUTH_MODES, MCP_LIMITS, MCP_ROLE_SCOPES, MCP_TOOL_WARN_THRESHOLD, mcpAttachable, mcpAttachesTo, mcpCardStatus, mcpIsLarge, mcpNameProblem, mcpServerSchema,
   isLoopbackUrl, mcpIpProblem, mcpSlugOf, mcpUrlProblem, oauthUrlProblem, resolvedMcpServer, type McpRoleScope, type McpServer, type McpSessionKind, type ResolvedMcpServer,
 } from './mcp';
+export {
+  parseServerFrame, parseWorkerFrame, unmetWorkerNeeds, WORKER_LIMITS, workerRouting,
+  type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerRouting,
+} from './worker';

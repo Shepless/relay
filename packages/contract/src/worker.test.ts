@@ -1,0 +1,79 @@
+import { expect, test } from 'vitest';
+import {
+  parseServerFrame, parseWorkerFrame, unmetWorkerNeeds, WORKER_LIMITS, workerRouting,
+  type JobId, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerId, type WorkerRouting,
+} from './index';
+
+const workerId = '11111111-1111-4111-8111-111111111111' as WorkerId;
+const jobId = '22222222-2222-4222-8222-222222222222' as JobId;
+const sha = 'a'.repeat(40);
+
+const capabilities: WorkerCapabilities = {
+  os: 'linux', arch: 'x64', cpuCores: 8, memoryMb: 16_000,
+  tools: [{ name: 'git', version: '2.51.0', ready: true }, { name: 'openscad', ready: false, problem: 'render failed' }],
+  browser: { ready: true },
+  webgl: { ready: false, problem: 'no 3D context' },
+};
+
+const auth = { type: 'auth', protocol: 1, workerId, credential: 'secret-credential', capabilities } as const;
+const done = { type: 'job.done', jobId, status: 'succeeded', inputCommit: sha, resultCommit: null, exitCode: 0 } as const;
+const check = {
+  type: 'job.start', jobId, runId: '33333333-3333-4333-8333-333333333333', inputCommit: sha,
+  work: { kind: 'check', checks: [{ cwd: '.', command: 'npm test' }], timeoutMs: 60_000 },
+} as const;
+
+const fromWorker = (frame: unknown) => parseWorkerFrame(JSON.stringify(frame));
+const fromServer = (frame: unknown) => parseServerFrame(JSON.stringify(frame));
+
+test('every frame is read in its own direction only', () => {
+  const up: unknown[] = [auth, { type: 'heartbeat' }, { type: 'job.output', jobId, stream: 'stderr', chunk: '\0'.repeat(WORKER_LIMITS.chunk) }, done];
+  const down: unknown[] = [
+    { type: 'auth.ok' }, check, { ...check, work: { kind: 'agent', runner: 'claude' } }, { type: 'job.input', jobId, chunk: '{}\n' }, { type: 'job.cancel', jobId },
+  ];
+  for (const frame of up) {
+    expect(fromWorker(frame)).toEqual({ ok: true, frame: frame as WorkerFrame });
+    expect(fromServer(frame).ok).toBe(false);
+  }
+  for (const frame of down) {
+    expect(fromServer(frame)).toEqual({ ok: true, frame: frame as ServerFrame });
+    expect(fromWorker(frame).ok).toBe(false);
+  }
+});
+
+test('unknown frames, bad IDs, bad commit hashes and oversized frames are refused', () => {
+  const up: unknown[] = [
+    null, [], { type: 'shell' }, { type: 'heartbeat', extra: 1 }, { ...auth, protocol: 2 }, { ...auth, workerId: 'box-1' },
+    { ...done, jobId: jobId.replace('2', 'A') }, { ...done, inputCommit: sha.slice(1) }, { ...done, inputCommit: `${sha}a` },
+    { ...done, resultCommit: 'A'.repeat(40) }, { ...done, resultCommit: 'main' },
+    { type: 'job.output', jobId, stream: 'stdout', chunk: 'x'.repeat(WORKER_LIMITS.chunk + 1) },
+  ];
+  for (const frame of up) expect(fromWorker(frame).ok, JSON.stringify(frame)?.slice(0, 200)).toBe(false);
+  const down: unknown[] = [
+    { type: 'job.cancel', jobId: '../x' }, { ...check, runId: '1' }, { ...check, inputCommit: 'HEAD' }, { ...check, work: { kind: 'deploy' } },
+    { ...check, work: { ...check.work, checks: [] } }, { ...check, work: { ...check.work, checks: [{ cwd: '../up', command: 'x' }] } },
+  ];
+  for (const frame of down) expect(fromServer(frame).ok, JSON.stringify(frame)).toBe(false);
+  expect(parseWorkerFrame('{')).toEqual({ ok: false, reason: 'frame is not JSON' });
+  expect(parseWorkerFrame(' '.repeat(WORKER_LIMITS.frame + 1))).toEqual({ ok: false, reason: 'frame too large' });
+  const refused = fromWorker({ ...auth, workerId: 'box-1' });
+  expect(refused).toEqual({ ok: false, reason: '$.workerId: expected worker id' });
+});
+
+test('needs are met only by what the worker probed as ready', () => {
+  expect(unmetWorkerNeeds(['git', 'browser'], capabilities)).toEqual([]);
+  expect(unmetWorkerNeeds(['webgl', 'openscad', 'cargo', 'git'], capabilities)).toEqual(['webgl', 'openscad', 'cargo']);
+});
+
+test('capability profiles and routing choices are strict', () => {
+  const tool = { name: 'git', ready: true };
+  for (const bad of [
+    { ...capabilities, cloud: 'some-vendor' }, { ...capabilities, tools: [tool, tool] }, { ...capabilities, tools: [{ ...tool, name: 'webgl' }] },
+    { ...capabilities, browser: undefined },
+  ]) expect(fromWorker({ ...auth, capabilities: bad }).ok, JSON.stringify(bad)).toBe(false);
+  const routing: WorkerRouting = { mode: 'prefer_remote', needs: ['git', 'webgl'] };
+  expect(workerRouting.parse(routing)).toEqual(routing);
+  for (const mode of ['local', 'remote_only']) expect(workerRouting.safeParse({ mode, needs: [] }).ok).toBe(true);
+  for (const bad of [{ mode: 'auto', needs: [] }, { mode: 'local' }, { mode: 'local', needs: ['Git Hub'] }, { mode: 'local', needs: ['git', 'git'] }]) {
+    expect(workerRouting.safeParse(bad).ok, JSON.stringify(bad)).toBe(false);
+  }
+});
