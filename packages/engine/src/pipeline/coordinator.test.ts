@@ -1496,7 +1496,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     await build(['s1', 's2', 's3']);
     await e.connect();
     await finished('s1', 's2');
-    await until(() => running(e, 'build'));
+    await until(() => running(e, 'build'), true);
     expect(mail()).toEqual([]);
     await e.pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: ids.s3 as never, actor: 'lead' });
 
