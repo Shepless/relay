@@ -9,14 +9,13 @@ interface HomeTileProps {
   readonly note?: ReactNode;
   /** At the right of the heading. */
   readonly actions?: ReactNode;
-  readonly className?: string;
   readonly children: ReactNode;
 }
 
 /** One matte card of Home. */
-export function HomeTile({ title, count, note, actions, className, children }: HomeTileProps) {
+export function HomeTile({ title, count, note, actions, children }: HomeTileProps) {
   return (
-    <section aria-label={title} className={cn('flex min-w-0 flex-col rounded-lg border border-edge bg-card px-4 py-3 md:px-5 md:py-4', className)}>
+    <section aria-label={title} className="flex min-w-0 flex-col rounded-lg border border-edge bg-card px-4 py-3 md:px-5 md:py-4">
       <div className="mb-2 flex min-h-7 items-center gap-2">
         <h2 className="m-0 text-[15px] leading-5 font-semibold tracking-tight">{title}</h2>
         {count !== undefined && <span className="text-muted-foreground tabular-nums">{count}</span>}

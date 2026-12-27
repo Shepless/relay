@@ -15,13 +15,12 @@ interface SubscriptionsTileProps {
   readonly subscriptions: readonly Subscription[] | undefined;
   /** Why the list could not be read, while there is none to show. */
   readonly error: string | null;
-  readonly className?: string;
 }
 
-export function SubscriptionsTile({ subscriptions, error, className }: SubscriptionsTileProps) {
+export function SubscriptionsTile({ subscriptions, error }: SubscriptionsTileProps) {
   const now = Date.now();
   return (
-    <HomeTile title="Subscriptions" count={subscriptions?.length} actions={<TileLink onClick={openSubscriptions}>Manage</TileLink>} className={className ?? ''}>
+    <HomeTile title="Subscriptions" count={subscriptions?.length} actions={<TileLink onClick={openSubscriptions}>Manage</TileLink>}>
       {subscriptions === undefined ? (
         error === null ? <SubscriptionsSkeleton /> : (
           <div role="alert" className="flex items-center gap-2 text-xs text-destructive">

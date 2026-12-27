@@ -49,7 +49,7 @@ function SetupRow({ title, children, onClick }: { readonly title: string; readon
 }
 
 /** What every project inherits from the host: the default delivery route, connections and house rules. */
-export function GlobalSetupTile({ className }: { readonly className?: string }) {
+export function GlobalSetupTile() {
   const workflows = useView(WORKFLOWS_VIEW);
   const integrations = useView(INTEGRATIONS_VIEW);
   const delivery = useLine(workflows, useLastReady(workflows), ({ workflows: rows }) =>
@@ -59,7 +59,7 @@ export function GlobalSetupTile({ className }: { readonly className?: string }) 
     return `${plural(registries, 'registry', 'registries')} · ${plural(mcpServers.length, 'agent tool', 'agent tools')}`;
   });
   return (
-    <HomeTile title="Global setup" className={className ?? ''}>
+    <HomeTile title="Global setup">
       <div className="-mx-2.5 -mb-1.5 flex flex-1 flex-col">
         <SetupRow title="Default delivery" onClick={() => openSettings('workflows')}>{delivery}</SetupRow>
         <SetupRow title="Connections" onClick={() => openSettings('connections')}>{connections}</SetupRow>

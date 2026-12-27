@@ -67,7 +67,7 @@ function Readings({ host }: { readonly host: Host }) {
 }
 
 /** The host's live load from its `server` view, and the update when there is one. */
-export function HostTile({ className }: { readonly className?: string }) {
+export function HostTile() {
   const entry = useView(SERVER_VIEW);
   const retry = useRetryView(SERVER_VIEW);
   const host = useLastReady(entry);
@@ -75,7 +75,6 @@ export function HostTile({ className }: { readonly className?: string }) {
   return (
     <HomeTile
       title="Host"
-      className={className ?? ''}
       note={load && (
         <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           <StatusDot tone={load.tone} />

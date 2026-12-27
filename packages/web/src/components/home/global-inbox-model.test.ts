@@ -46,4 +46,21 @@ test('each pill narrows rows and counts alike, and a host alert counts once, und
   expect(shown()).toEqual([['A:ask', 'A:preview*', 'A:reply', 'B:held', 'B:shipped', 'Host:sign-in*'], 7]);
   expect(shown({ projectId: 'a' })).toEqual([['A:ask', 'A:preview*', 'A:reply'], 5]);
   expect(shown('host')).toEqual([['Host:sign-in*'], 1]);
+  // the preview is listed, so it is not among what is left out
+  expect(homeInbox(inbox, projects).more).toEqual([{ projectId: 'a', project: 'A', count: 3 }]);
+});
+
+test('a head without priorities counts everything waiting as High, listed or cut, beside a crashed preview', () => {
+  const totals = (reported: GlobalInbox['projects'][number], crashed: boolean) => {
+    const items = crashed ? [{ projectId: 'a', item: item('preview', 8, { priority: 'high' }) }] : [];
+    const { high, more } = homeInbox({ host: { items, snoozed: [], done: [] }, projects: [reported] }, [project('a')]);
+    return [high, more.map(({ count }) => count)];
+  };
+  // only the preview, then a waiting release the server did not count as High
+  expect(totals(head('a', [], { counts: { needs: 0, ready: 0, unread: 0, high: 1 } }), true)).toEqual([1, []]);
+  expect(totals(head('a', [item('v2', 1, { bucket: 'ready_to_land' })], { counts: { needs: 0, ready: 1, unread: 0, high: 1 } }), true)).toEqual([2, []]);
+  // 51 questions, of which the head keeps 50
+  const questions = Array.from({ length: 50 }, (_, n) => item(`q${n}`, n, { bucket: 'needs_you' }));
+  expect(totals(head('a', questions, { counts: { needs: 51, ready: 0, unread: 0 } }), false)).toEqual([51, [1]]);
+  expect(totals(head('a', questions, { counts: { needs: 51, ready: 0, unread: 0, high: 51 } }), true)).toEqual([52, [1]]);
 });

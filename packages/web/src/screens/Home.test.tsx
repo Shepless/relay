@@ -122,11 +122,10 @@ test('Home shows project rows, quick links and thresholded subscription meters f
   expect(subRows[2]?.textContent).toContain('Signed out.');
   expect(subRows[3]?.textContent).toContain('Couldn’t read usage');
   expect(document.querySelector('[aria-label="Host shortcuts"]')).toBeNull();
-  // Inbox takes the left three fifths; the status tiles stack in the right two
+  // the Inbox has a column to itself; the status tiles stack in the other
   const column = (name: string) => Array.from(document.querySelectorAll(`[data-column="${name}"] > section`), (each) => each.getAttribute('aria-label'));
   expect(column('inbox')).toEqual(['Inbox']);
   expect(column('status')).toEqual(['Projects', 'Subscriptions', 'Host']);
-  expect(document.querySelector('[data-column="inbox"]')!.parentElement!.className).toContain('grid-cols-[minmax(0,3fr)_minmax(0,2fr)]');
 });
 
 const inboxRow = (entityId: string, extra: object = {}) => ({

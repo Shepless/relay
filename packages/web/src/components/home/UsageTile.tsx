@@ -112,12 +112,11 @@ function UsageBody({ days, onDays }: { readonly days: Days; readonly onDays: (da
 }
 
 /** What the host spent over the last 7, 30 or 90 days, from the host's ledger (no engine wakes). */
-export function UsageTile({ className }: { readonly className?: string }) {
+export function UsageTile() {
   const [days, setDays] = useState<Days>(7);
   return (
     <HomeTile
       title="Usage"
-      className={className ?? ''}
       actions={
         <>
           <SegmentedControl size="sm" aria-label="Range" items={USAGE_RANGES} value={String(days)} onValueChange={(value) => setDays(parseDays(value))} />

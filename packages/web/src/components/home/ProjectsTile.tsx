@@ -24,16 +24,15 @@ interface ProjectsTileProps {
   readonly onRemove: (target: RemoveTarget) => void;
   /** The first run's one line of what is already set up. */
   readonly setup?: ReactNode;
-  readonly className?: string;
 }
 
 const GLOBAL_INBOX_VIEW = { name: 'globalInbox' } as const;
 
-export function ProjectsTile({ projects, error, onRetry, onRemove, setup, className }: ProjectsTileProps) {
+export function ProjectsTile({ projects, error, onRetry, onRemove, setup }: ProjectsTileProps) {
   const inbox = useLastReady(useView(GLOBAL_INBOX_VIEW));
   if (projects?.length === 0) {
     return (
-      <HomeTile title="Projects" className={className ?? ''}>
+      <HomeTile title="Projects">
         <EmptyState
           icon="plus"
           title="No projects yet"
@@ -46,7 +45,7 @@ export function ProjectsTile({ projects, error, onRetry, onRemove, setup, classN
   }
   if (projects === null) {
     return (
-      <HomeTile title="Projects" className={className ?? ''}>
+      <HomeTile title="Projects">
         {error === null ? <ProjectsSkeleton /> : (
           <EmptyState
             tone="error"
@@ -61,7 +60,7 @@ export function ProjectsTile({ projects, error, onRetry, onRemove, setup, classN
   }
   const heads = headsByProject(inbox);
   return (
-    <HomeTile title="Projects" count={projects.length} className={className ?? ''}>
+    <HomeTile title="Projects" count={projects.length}>
       <ul aria-label="Projects" className="flex flex-col">
         {projects.map((project) => (
           <ProjectRow
