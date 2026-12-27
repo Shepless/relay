@@ -7,6 +7,7 @@ import { RuntimeStore } from '../pipeline/runtime';
 import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { Leased } from '../pipeline/containment';
 import { runInstall, WorktreeSetupError } from '../execution/workspace-setup';
+import { createBundle, JOB_REF } from './bundle';
 import { changedPaths } from './git';
 import { Worktrees } from './worktrees';
 
@@ -438,4 +439,47 @@ test('a deferred setup survives a restart, stays owed when it fails, and runs on
 
   expect(read(build.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
   expect(read(repo.root, 'npm.log')).toBe(`${build.id} run build\n`);
+});
+
+test('an adoption cut off between the files and the branch is finished on restart, never committed as a reversal', async () => {
+  const { conn, runId, worktrees } = setup();
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+  const inputCommit = build.baseCommit;
+  const tip = commit(repo.repo, { 'returned.txt': 'work' }); // what the worker sent back
+  const file = join(repo.root, 'returned.bundle');
+  await createBundle(repo.repo, { file, ref: JOB_REF('job-1'), tip, base: inputCommit });
+  const work = { file, jobId: 'job-1', inputCommit, tip };
+  const lock = join(repo.repo, '.git/refs/heads/relay/s1.lock'); // the branch cannot move, as if the engine died there
+  const cutOff = async () => {
+    writeFileSync(lock, '');
+    await expect(worktrees.adopt(build, work)).rejects.toThrow(/lock/);
+    expect([sh(build.path, 'rev-parse', 'HEAD'), read(build.path, 'returned.txt')]).toEqual([inputCommit, 'work']);
+  };
+  const landed = () => [sh(build.path, 'rev-parse', 'HEAD'), sh(build.path, 'status', '--porcelain'), sh(repo.repo, 'for-each-ref', 'refs/relay')];
+
+  await cutOff();
+  await testWorktrees(conn, repo.root, repo.repo).recover();
+  expect(landed()).toEqual([tip, '', '']);
+  expect(await worktrees.changedFiles(build)).toEqual(['returned.txt']);
+  await worktrees.adopt(build, work); // the caller never heard it landed, and asks again
+  expect(landed()).toEqual([tip, '', '']);
+
+  // without a restart, it is finished before the next turn; a commit refuses it rather than overwrite what was edited since
+  sh(build.path, 'reset', '--hard', '--quiet', inputCommit);
+  await cutOff();
+  writeFileSync(join(build.path, 'returned.txt'), 'local edit');
+  await expect(worktrees.commitPending(build, 'after')).rejects.toThrow(/half landed/);
+  expect([sh(build.path, 'rev-parse', 'HEAD'), read(build.path, 'returned.txt')]).toEqual([inputCommit, 'local edit']);
+  await Promise.all([worktrees.setUpIfPending(build), worktrees.setUpIfPending(build)]);
+  expect(landed()).toEqual([tip, '', '']);
+  writeFileSync(join(build.path, 'returned.txt'), 'local edit');
+  await worktrees.commitPending(build, 'after');
+  expect([sh(build.path, 'rev-parse', 'HEAD^'), sh(build.path, 'show', 'HEAD:returned.txt')]).toEqual([tip, 'local edit']);
+
+  // a run that is over takes its unfinished result with it
+  sh(build.path, 'reset', '--hard', '--quiet', inputCommit);
+  await cutOff();
+  rmSync(lock);
+  await worktrees.removeForRun(runId);
+  expect(sh(repo.repo, 'for-each-ref', 'refs/relay/adopt')).toBe('');
 });

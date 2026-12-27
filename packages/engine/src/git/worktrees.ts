@@ -7,6 +7,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearRunRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
 import type { InstallOptions } from '../execution/workspace-setup';
+import { adoptReturned, dropAdoptions, finishAdoption, isUnfinished, pendingAdoptions, type Adoption, type AdoptTarget, type ReturnedWork } from './adopt';
 import { RepoEventBus } from './events';
 import { SerialQueue } from './serial-queue';
 import { prepareWorktree, readBuildRecipe } from './worktree-setup';
@@ -59,6 +60,10 @@ const FREE_LOOKS = "UPDATE worktrees SET state = 'idle' WHERE kind = 'look' AND 
 const MILESTONE_PREFIX = 'milestone-';
 const milestoneWorktreeId = (milestoneId: string): string => `${MILESTONE_PREFIX}${milestoneId}`;
 
+/** A run's build as somewhere to land returned work; undefined for none, or one with no branch. */
+const adoptTarget = (worktree: Worktree | undefined): AdoptTarget | undefined =>
+  worktree?.branch && worktree.runId ? { path: worktree.path, branch: worktree.branch, runId: worktree.runId } : undefined;
+
 /** What a new worktree is: its kind, the run it serves, and the branch a build commits to. */
 interface WorktreeSpec {
   readonly kind: Worktree['kind'];
@@ -76,8 +81,8 @@ export class Worktrees {
   /** Aborted by `stopMilestoneSetups`; a milestone worktree being made is shared, so no one caller's signal may stop it. */
   private readonly milestoneStop = new AbortController();
 
-  /** Deferred setups in flight, by worktree id. */
-  private readonly deferredSetups = new Map<string, Promise<void>>();
+  /** `setUpIfPending` calls in flight, by worktree id. */
+  private readonly setups = new Map<string, Promise<void>>();
 
   /** Git races when worktrees are added or pruned in one repository at once, so those calls queue here, one at a time. */
   private readonly worktreeGit = new SerialQueue();
@@ -110,23 +115,25 @@ export class Worktrees {
   }
 
   /**
-   * Runs the setup `createBuild` deferred, before anything on this computer uses the worktree; does nothing when none is
-   * owed. Callers meanwhile share it. A failure or an aborted `signal` throws and leaves it owed (the worktree, which may
+   * Makes the worktree ready before anything on this computer uses it: finishes landing returned work that was cut off
+   * (never later, when it would overwrite a turn's edits), then runs the setup `createBuild` deferred. Does nothing when
+   * neither is owed. Callers take turns, so what one finished the next does not repeat. A failure or an aborted `signal` throws and leaves it owed (the worktree, which may
    * hold commits made elsewhere, is kept). `onOutput` hears what its installs print.
    */
   async setUpIfPending(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'> = {}): Promise<void> {
-    for (let running = this.deferredSetups.get(worktree.id); running; running = this.deferredSetups.get(worktree.id)) {
+    for (let running = this.setups.get(worktree.id); running; running = this.setups.get(worktree.id)) {
       // Its failure belongs to whoever started it (who may have been stopped): this caller then tries for itself.
       await running.catch(() => undefined);
     }
     options.signal?.throwIfAborted();
-    if (this.conn.prepare(SETUP_PENDING).get(worktree.id) === undefined) return;
-    const setup = this.setUpDeferred(worktree, options).finally(() => this.deferredSetups.delete(worktree.id));
-    this.deferredSetups.set(worktree.id, setup);
+    const setup = this.setUpOwed(worktree, options).finally(() => this.setups.delete(worktree.id));
+    this.setups.set(worktree.id, setup);
     await setup;
   }
 
-  private async setUpDeferred(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
+  private async setUpOwed(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
+    await this.finishAdoptions(worktree);
+    if (this.conn.prepare(SETUP_PENDING).get(worktree.id) === undefined) return;
     await prepareWorktree(this.project.repoDir, worktree.path, readBuildRecipe(this.conn), { ...this.install, ...options });
     this.setSetupPending(worktree, false);
   }
@@ -272,8 +279,48 @@ export class Worktrees {
     return { ...worktree, baseCommit: commit };
   }
 
-  /** Commits whatever is left uncommitted in the worktree, so its branch tip is exactly what was built and tested. */
+  /**
+   * Lands the commits a remote worker returned on the build's branch and files (`adoptReturned`), its base unchanged, so
+   * the post-turn rules see them as they would local work.
+   */
+  async adopt(worktree: Worktree, work: ReturnedWork, signal?: AbortSignal): Promise<void> {
+    const target = adoptTarget(worktree);
+    if (!target) throw new Error(`Worktree ${worktree.id} is not a run's build: nothing to adopt onto`);
+    await this.finishAdoptions(worktree);
+    await adoptReturned(this.project.repoDir, target, work, signal);
+    this.landed(target);
+  }
+
+  private async finishAdoptions(worktree: Worktree): Promise<void> {
+    const target = adoptTarget(worktree);
+    if (!target) return;
+    for (const adoption of await pendingAdoptions(this.project.repoDir, target.runId)) await this.finish(target, adoption);
+  }
+
+  private async assertNoneLanding(worktree: Worktree): Promise<void> {
+    const target = adoptTarget(worktree);
+    if (!target) return;
+    for (const adoption of await pendingAdoptions(this.project.repoDir, target.runId)) {
+      if (await isUnfinished(target, adoption)) throw new Error(`Not committing in ${target.path}: the returned work of job ${adoption.jobId} is only half landed there`);
+    }
+  }
+
+  private async finish(target: AdoptTarget | undefined, adoption: Adoption): Promise<void> {
+    if ((await finishAdoption(this.project.repoDir, target, adoption)) && target) this.landed(target);
+  }
+
+  private landed({ path, branch }: AdoptTarget): void {
+    this.events.emit({ type: 'branch.moved', branch });
+    this.events.emit({ type: 'worktree.changed', path });
+  }
+
+  /**
+   * Commits whatever is left uncommitted in the worktree, so its branch tip is exactly what was built and tested. Throws,
+   * touching nothing, while returned work is half landed there: a commit would mix old and new files, and finishing it
+   * now could overwrite a turn's edits (`setUpIfPending` finishes it before a turn).
+   */
   async commitPending(worktree: Worktree, message: string): Promise<void> {
+    await this.assertNoneLanding(worktree);
     if ((await runGit(worktree.path, ['status', '--porcelain'])).trim() === '') return;
     await runGit(worktree.path, ['add', '-A']);
     await runGit(worktree.path, ['commit', '--quiet', '--no-verify', '-m', message]);
@@ -333,12 +380,13 @@ export class Worktrees {
 
   /**
    * Removes every live worktree of the run — what a finished, held or abandoned run leaves behind — and the refs
-   * it kept (pre-resolve rollback, untested mark), which nothing else would delete once the run is gone.
+   * it kept (pre-resolve rollback, untested mark, returned work), which nothing else would delete once the run is gone.
    */
   async removeForRun(runId: string): Promise<void> {
     for (const worktree of this.conn.prepare(LIVE_OF_RUN).all(runId) as unknown as Worktree[]) await this.remove(worktree);
     // Best effort: a stale ref is harmless, so failing to drop one must not fail the teardown.
-    await clearRunRefs(this.project.repoDir, runId).catch((error: unknown) => console.error(`relay-engine: clearing the refs of ${runId}:`, error));
+    await Promise.all([clearRunRefs(this.project.repoDir, runId), dropAdoptions(this.project.repoDir, runId)])
+      .catch((error: unknown) => console.error(`relay-engine: clearing the refs of ${runId}:`, error));
   }
 
   /** Live worktrees of `kind` in `state`. */
@@ -360,7 +408,7 @@ export class Worktrees {
    * Run once when the engine starts: a worktree a crash left half made, or a clone left half pruned, is removed (a
    * milestone worktree's branch is kept, as it may hold the milestone's commits), and a look clone the dead engine had
    * lent out is idle again (it is reset before anyone reads it), a milestone worktree left detached by an interrupted landing is put back on its branch, a detached build worktree (a replay, or a release's clean
-   * tree) the dead engine never removed is removed, and a folder no live row owns is deleted.
+   * tree) the dead engine never removed is removed, returned work it was landing is landed, and a folder no live row owns is deleted.
    */
   async recover(): Promise<void> {
     for (const kind of ['build', 'look'] as const) {
@@ -371,6 +419,11 @@ export class Worktrees {
     for (const clone of this.live('look', 'removing')) await this.remove(clone);
     for (const detached of this.conn.prepare(LIVE_DETACHED).all() as unknown as Worktree[]) await this.remove(detached);
     for (const milestone of this.live('build', 'ready').filter((each) => each.id.startsWith(MILESTONE_PREFIX))) await this.reattachMilestone(milestone);
+    for (const adoption of await pendingAdoptions(this.project.repoDir)) {
+      // One that cannot finish keeps its ref, for `setUpIfPending` to try again; it must not stop the engine starting.
+      await this.finish(adoptTarget(this.buildFor(adoption.runId)), adoption)
+        .catch((error: unknown) => console.error(`relay-engine: landing the returned work of ${adoption.runId}:`, error));
+    }
     this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
     await this.sweepOrphans();
   }
