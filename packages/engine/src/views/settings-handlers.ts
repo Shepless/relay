@@ -14,6 +14,7 @@ import { ProjectIntegrationsStore, UnreadableTargetError } from '../integrations
 import { detectCompanionCandidates } from '../release/detect-companions';
 import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
+import { environmentStatus, type Machine } from '../pipeline/machine-need';
 import { detectProjectChecks } from '../pipeline/detect-check';
 import { resolveCheckCwd } from '../execution/check-execution';
 import { checkCommand, checkRepository, type CheckPlacement, readParallelChecks, setParallelChecks, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
@@ -61,8 +62,9 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * also settles the open ones GitHub has merged or closed (telling `onMerged` which merged) and fast-forwards the local target.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
-  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased; readonly placement?: CheckPlacement },
+  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased; readonly placement?: CheckPlacement; readonly machines?: () => Promise<readonly Machine[]> },
   env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void): SettingsProcedures {
+  const environmentOf = async () => (repoDir === undefined || check?.machines === undefined ? undefined : environmentStatus(repoDir, check.machines));
   const writeRules = (value: string | null): void => {
     conn.prepare('UPDATE project_settings SET house_rules = ? WHERE id = 1').run(value);
   };
@@ -137,7 +139,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       }
       const checks = readProjectChecks(conn);
       const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);
-      return { checks, parallel: readParallelChecks(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks) };
+      const environment = await environmentOf();
+      return { checks, parallel: readParallelChecks(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks), ...(environment ? { environment } : {}) };
     },
     'integrations.bindings': async (input) => {
       const store = new ProjectIntegrationsStore(conn);

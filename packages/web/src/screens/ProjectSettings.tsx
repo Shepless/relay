@@ -417,8 +417,28 @@ function Checks({ projectId }: { readonly projectId: string }) {
       actions={<CheckRun standing={standing} count={saved.length} disabled={saved.length === 0 || editor.dirty || tests.busy} running={mode === 'run'} onRun={runAll} />}
     >
       <ChecksBody tests={tests} editor={editor} saving={mode === 'save'} saved={saved} detected={detected} onSave={save} />
+      {value?.environment && <EnvironmentStatus environment={value.environment} />}
       {value !== null && hasTwoFolders(saved) && <ParallelSwitch parallel={value.parallel} busy={tests.busy} onChange={setParallel} />}
     </FlatGroup>
+  );
+}
+
+const OS_LABEL: Readonly<Record<string, string>> = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' };
+
+/** Where the project's committed tools file says it runs, which connected computers fit, and why none does or why the file is unusable. */
+function EnvironmentStatus({ environment }: { readonly environment: NonNullable<Tests['environment']> }) {
+  if (environment.status === 'invalid') {
+    return <p role="alert" className="small mt-2 text-destructive max-md:px-4">The project&apos;s setup file cannot be used: {environment.reason}</p>;
+  }
+  const needs = [environment.os.map((os) => OS_LABEL[os] ?? os).join(' or '), environment.arch?.join(' or '), environment.requires?.length ? `labelled ${environment.requires.join(', ')}` : undefined];
+  return (
+    <div className="mt-2 flex flex-col gap-0.5 max-md:px-4">
+      <span className="label">Runs on</span>
+      <span className="caption text-muted-foreground">{needs.filter(Boolean).join(' · ')}</span>
+      <span className={cn('caption', environment.problem === undefined ? 'text-muted-foreground' : 'text-destructive')}>
+        {environment.problem ?? `Matching now: ${environment.machines.map(({ name }) => name).join(', ')}`}
+      </span>
+    </div>
   );
 }
 

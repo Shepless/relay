@@ -20,6 +20,7 @@ import { sessionRuntimeRoot, sweepSessionRuntime } from './acp/runtime-dir';
 import { ProjectIntegrationsStore } from './integrations/registry';
 import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
+import { machinesOf } from './pipeline/machine-need';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
 import { createRemoteJobs } from './pipeline/remote-jobs';
@@ -239,6 +240,7 @@ const session: EngineSession = new EngineSession({
     });
   }),
   bridge,
+  machines: async () => machinesOf(await bridge.host('global.workers', { op: 'list' })),
   remoteJobs,
   tools: lead,
   // A run of the project check from Project settings waits for a `test` lease, as the pipeline's checks do.

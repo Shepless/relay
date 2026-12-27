@@ -15,6 +15,7 @@ import { projectHandlers, RELEASES, RUNS, releasesSource, sliceSource } from './
 import { workRailSource } from './work-rail';
 import { leasedBy, type LeaseClient } from './session';
 import { settingsHandlers } from './settings-handlers';
+import type { Machine } from '../pipeline/machine-need';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -776,6 +777,32 @@ test('pipeline.tests run waits for a test lease, runs contained by its budget, k
   });
   await expect(refused['pipeline.tests']({ op: 'run' })).rejects.toThrow('Could not acquire test lease (wait_timeout)');
   vi.unstubAllEnvs();
+});
+
+test('pipeline.tests reports where the project runs: matching machines, why none fits, and an unusable file', async () => {
+  const { repo, cleanup } = tempRepo();
+  made.push({ remove: cleanup });
+  const engine = testEngine({}, undefined, undefined, undefined, repo);
+  made.push(engine);
+  const box = (over: Partial<Machine>): Machine => ({ name: 'box', where: 'worker', os: 'linux', arch: 'x64', labels: [], ready: true, ...over });
+  let machines: Machine[] = [];
+  const environment = async () => (await settingsHandlers(engine.conn, repo, undefined, { blobs: engine.blobs, machines: () => Promise.resolve(machines) })['pipeline.tests']({ op: 'get' })).environment;
+
+  expect(await environment()).toBeUndefined(); // no file, nothing to report
+
+  commit(repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: ['linux'], requires: ['gpu'] }) }, 'declare tools');
+  machines = [box({ name: 'plain' }), box({ name: 'gpu', labels: ['gpu'] }), box({ name: 'mac', os: 'darwin', labels: ['gpu'] }), box({ name: 'asleep', labels: ['gpu'], ready: false })];
+  expect(await environment()).toEqual({ status: 'valid', os: ['linux'], requires: ['gpu'], machines: [{ name: 'gpu', where: 'worker' }] });
+
+  machines = [box({ name: 'plain' })];
+  expect(await environment()).toMatchObject({ machines: [], problem: expect.stringContaining('Missing: gpu') });
+  machines = [box({ labels: ['gpu'], ready: false })];
+  expect(await environment()).toMatchObject({ machines: [], problem: expect.stringContaining('paired but offline') });
+  machines = [];
+  expect(await environment()).toMatchObject({ problem: expect.stringContaining('No other computer is connected') });
+
+  commit(repo, { 'relay.environment.json': '{ nope' }, 'break tools');
+  expect(await environment()).toEqual({ status: 'invalid', reason: expect.stringContaining('not valid JSON') });
 });
 
 test('the releases view tags a partial milestone on a released train as not released, and a milestone with a slice on its branch as not complete', () => {

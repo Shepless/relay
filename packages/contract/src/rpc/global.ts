@@ -210,10 +210,13 @@ const projectSetup = object({
 });
 export type ProjectSetupInput = Infer<typeof projectSetup>;
 
+/** What a valid `relay.environment.json` asks of a machine. */
+export const environmentAsks = { os: array(environmentOs), arch: optional(array(environmentArch)), requires: optional(array(name)), setup: optional(name) };
+
 /** What a repository's `relay.environment.json` asks for, or why it cannot be used. */
 const inspectedEnvironment = discriminated(
   'status',
-  object({ status: literal('valid'), os: array(environmentOs), arch: optional(array(environmentArch)), requires: optional(array(name)), setup: optional(name) }),
+  object({ status: literal('valid'), ...environmentAsks }),
   object({ status: literal('invalid'), reason: name }),
 );
 export type InspectedEnvironment = Infer<typeof inspectedEnvironment>;

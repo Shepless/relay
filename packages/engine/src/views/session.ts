@@ -4,7 +4,7 @@ import { effectiveProviderKey, isId, serverToEngine, type MachineNeed, type Engi
 import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
-import { noMachine } from '../pipeline/machine-need';
+import { noMachine, type Machine } from '../pipeline/machine-need';
 import type { CheckPlacement } from '../pipeline/project-check';
 import type { CheckJobs } from '../pipeline/remote';
 import { RELEASE_NOT_YET } from '../release/store';
@@ -195,6 +195,9 @@ export function placementOf(leases: LeaseClient | undefined, jobs: Partial<Check
   };
 }
 
+/** What a standalone check and the environment status may use beyond a lease, when present. */
+const placed = (placement: CheckPlacement | undefined, machines: EngineSessionOptions['machines']) => ({ ...(placement ? { placement } : {}), ...(machines ? { machines } : {}) });
+
 /** Runs work under a fresh `kind` lease from `leases` (each call its own run), or unleased when there is no client. */
 export function leasedBy(leases: LeaseClient | undefined, kind: LeaseKind): Leased {
   return (work, signal) => withLease(leases, kind, randomUUID(), work, signal);
@@ -295,6 +298,8 @@ export interface EngineSessionOptions {
    * so a tool call still waiting on the host is refused rather than left hanging.
    */
   readonly bridge?: { receive(reply: BridgeReply): void; close(reason: Error): void; preview(tool: 'upstream', input: Record<string, never>): Promise<unknown> };
+  /** The computers that could take this project's work, read when the project's environment status is asked for. */
+  readonly machines?: () => Promise<readonly Machine[]>;
   /** Given what remote workers say about this engine's jobs. */
   readonly remoteJobs?: { receive(message: Extract<ServerToEngine, { type: 'worker.job' }>): void } & Partial<CheckJobs>;
   /**
@@ -431,7 +436,7 @@ export class EngineSession {
       ...projectHandlers(conn, this.now, options.blobs, options.recordsDir),
       ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
-        ...(placement ? { placement } : {}),
+        ...placed(placement, options.machines),
       }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
       ...onboardingHandlers(conn, options.repoDir, options.recordsDir, this.now),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
