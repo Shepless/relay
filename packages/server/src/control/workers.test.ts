@@ -126,6 +126,8 @@ test('re-probe and logs reach only an online worker that answers them, and an en
       reprobe: async (id) => void asked.push(['reprobe', id]),
       logs: async (id, lines) => (asked.push(['logs', id, lines]), { lines: ['Connected'], truncated: false }),
       installTool: async (id, tool) => (asked.push(['installTool', id, tool]), { ok: false, error: 'npm failed' }),
+      provision: async (id, tools) => (asked.push(['provision', id, tools]), { ok: true, results: [{ tool: 'git', status: 'installed', error: null }] }),
+      isProvisioning: () => true,
       telemetry: () => telemetry,
       update: async (id, version) => (asked.push(['update', id, version]), { ok: true, error: null, retryable: false }),
       channel: () => null,
@@ -155,11 +157,19 @@ test('re-probe and logs reach only an online worker that answers them, and an en
   await expect(manage(install)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Update') });
   store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true, toolInstall: true });
   expect((await manage(install)).installResult).toEqual({ workerId, tool: 'claude', ok: false, error: 'npm failed' });
+  const provision = { op: 'provision', workerId, tools: ['git'] } as const;
+  for (const older of [provision, { op: 'installTool', workerId, tool: 'agy' } as const]) {
+    await expect(manage(older)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Update') });
+  }
+  store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true, toolInstall: true, provision: true });
+  expect(await manage(provision)).toMatchObject({
+    provisionResult: { workerId, ok: true, results: [{ tool: 'git', status: 'installed' }] }, workers: [{ provisioning: true }],
+  });
   const update = { op: 'update', workerId } as const;
   await expect(manage(update)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('by hand') });
   store.workers.setCapabilities(workerId, { ...capabilities(false), version: '3.92.0' });
   expect(await manage(update)).toMatchObject({ serverVersion: '3.93.0', updateResult: { workerId, ok: true, error: null } });
-  expect(asked).toEqual([['reprobe', workerId], ['logs', workerId, 200], ['installTool', workerId, 'claude'], ['update', workerId, '3.93.0']]);
+  expect(asked).toEqual([['reprobe', workerId], ['logs', workerId, 200], ['installTool', workerId, 'claude'], ['provision', workerId, ['git']], ['update', workerId, '3.93.0']]);
 
   await manage({ op: 'revoke', workerId });
   await refused('revoked');
@@ -184,6 +194,7 @@ test('an older worker is updated once idle, again while its release is unpublish
     },
     link: {
       reprobe: async () => undefined, logs: async () => ({ lines: [], truncated: false }), installTool: async () => ({ ok: true, error: null }), telemetry: () => undefined,
+      provision: async () => ({ ok: true, results: [] }), isProvisioning: () => false,
       update: async (id, version) => (asked.push(`${id}@${version}`), { error: null, ...(answers.shift() ?? { ok: true, retryable: false }) }),
       channel: () => ({ signal: gone.signal, send: () => undefined, listen: () => () => undefined }),
       onSignedIn: (hear) => (signedIn = hear, () => undefined),

@@ -10,7 +10,8 @@ import { scrub } from './log-ring';
 import type { Capabilities } from './probe';
 import type { Supervise } from './supervision';
 
-const PACKAGES: Readonly<Record<WorkerInstallableAiTool, string>> = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex' };
+/** `agy` is not an npm package, and the server asks for it only of a worker that reports `provision`, which this one does not yet. */
+const PACKAGES: Readonly<Partial<Record<WorkerInstallableAiTool, string>>> = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex' };
 const INSTALL_TIMEOUT_MS = 120_000;
 /** How much of npm's error output is kept while it runs, and sent back when it fails. */
 const KEPT_CHARS = 4_000;
@@ -72,11 +73,13 @@ export function createToolInstalls({ home, capabilities, run = runNpm, supervise
   let queue: Promise<unknown> = Promise.resolve();
 
   const install = async (tool: WorkerInstallableAiTool): Promise<string | null> => {
+    const name = PACKAGES[tool];
+    if (name === undefined) return `this worker cannot install ${tool}`;
     log(`Installing ${tool}`);
     const prefix = join(home, TOOLS_FOLDER);
     try {
       await mkdir(prefix, { recursive: true, mode: 0o700 });
-      await run(['install', '--global', '--prefix', prefix, '--no-audit', '--no-fund', PACKAGES[tool]], prefix, supervise);
+      await run(['install', '--global', '--prefix', prefix, '--no-audit', '--no-fund', name], prefix, supervise);
       log(`Installed ${tool}`);
       return null;
     } catch (error) {

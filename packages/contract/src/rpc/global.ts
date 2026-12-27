@@ -1,7 +1,7 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
-import { WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerName, workerTelemetry } from '../worker';
+import { WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -402,8 +402,8 @@ export const GLOBAL_PROCEDURES = {
   /**
    * The remote worker machines, shared by every project and balanced automatically: list them, issue a pairing code, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
-   * `signInCancel`), pause or resume one (`setPaused`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`), or switch it to this server's release (`update`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
-   * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`, `updateResult` only from `update`. No answer ever holds a worker's credential.
+   * `signInCancel`), pause or resume one (`setPaused`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`), install every missing standard tool or the named ones (`provision`), or switch it to this server's release (`update`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
+   * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`, `provisionResult` only from `provision`, `updateResult` only from `update`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
     discriminated(
@@ -423,6 +423,8 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('reprobe'), workerId }),
       object({ op: literal('logs'), workerId, lines: optional(workerLogCount) }),
       object({ op: literal('installTool'), workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS) }),
+      /** Installs what the worker is missing of `tools` (every provisionable one when left out); takes minutes. */
+      object({ op: literal('provision'), workerId, tools: optional(workerProvisionTools) }),
       /** Has an idle worker switch to this server's release now; it restarts on success. */
       object({ op: literal('update'), workerId }),
     ),
@@ -445,6 +447,8 @@ export const GLOBAL_PROCEDURES = {
         slots: count,
         /** Sign-ins under way or just ended on this worker. */
         signIns: array(object({ tool: oneOf(WORKER_AI_TOOLS), flow: subscriptionAuthFlowSchema })),
+        /** Missing tools are being installed on it now. */
+        provisioning: optional(boolean()),
       })),
       requests: array(object({ requestId: name, name, checkCode: name, requestedAt: timestamp, expiresAt: timestamp })),
       setups: array(object({
@@ -458,6 +462,7 @@ export const GLOBAL_PROCEDURES = {
       pairing: optional(object({ code: refine(name, (code) => (code.length <= WORKER_LIMITS.code ? null : 'too long')), expiresAt: timestamp, command: name })),
       logs: optional(object({ workerId, ...workerLogFields, fetchedAt: timestamp })),
       installResult: optional(object({ workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS), ok: boolean(), error: nullable(string()) })),
+      provisionResult: optional(object({ workerId, ok: boolean(), results: workerProvisionResults })),
       updateResult: optional(object({ workerId, ok: boolean(), error: nullable(string()) })),
     }),
   ),

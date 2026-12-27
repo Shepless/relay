@@ -52,7 +52,7 @@ export function WorkerAiTools({ worker, onState }: { readonly worker: Worker; re
       return (
         <>
           <ToolStatus tone="planned" label="Not installed" />
-          {isInstallable(tool) && (
+          {isInstallable(tool) && (tool !== 'agy' || capabilities.provision === true) && (
             <Button size="sm" disabled={offline || installing !== null} loading={installing === tool} aria-label={`Install ${LABELS[tool]} on ${worker.name}`} onClick={() => install(tool)}>Install</Button>
           )}
         </>

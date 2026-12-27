@@ -185,6 +185,46 @@ test('a re-probe stores what the worker found, its log comes back, and neither w
   expect(timers.size).toBe(0);
 });
 
+test('a worker missing tools is provisioned once per connection unless paused, and requests share the run', async () => {
+  const { signedIn, connect, link, store } = await host();
+  const able = { ...capabilities, provision: true };
+  type Sent = { type: string; requestId: string };
+  const provisionsSent = (worker: { received: unknown[] }) => (worker.received as Sent[]).filter((frame) => frame.type === 'provision');
+  /** Waits until the server has handled everything sent before it. */
+  const handled = async (worker: { send(frame: unknown): void }, load1m: number) => {
+    worker.send({ type: 'heartbeat', telemetry: { cpuPercent: 0, memUsedMb: 0, memTotalMb: 1, load1m } });
+    await vi.waitFor(() => expect(link.telemetry(id)?.load1m).toBe(load1m));
+  };
+
+  // an older worker is never asked
+  const older = await signedIn();
+  expect([provisionsSent(older), link.isProvisioning(id)]).toEqual([[], false]);
+
+  const worker = await connect();
+  worker.send({ ...auth, capabilities: able });
+  await vi.waitFor(() => expect(provisionsSent(worker)).toHaveLength(1));
+  expect(link.isProvisioning(id)).toBe(true);
+  const [{ requestId }] = provisionsSent(worker) as [Sent];
+  const joined = link.provision(id, ['git']);
+  const results = [{ tool: 'git', status: 'failed', error: 'no package manager' }];
+  worker.send({ type: 'provision_result', requestId, ok: false, results, capabilities: { ...able, cpuCores: 16 } });
+  expect(await joined).toEqual({ ok: false, results });
+  expect([store.workers.list()[0]?.capabilities?.cpuCores, link.isProvisioning(id)]).toEqual([16, false]);
+  // still missing tools, but not asked again on this connection
+  await handled(worker, 1);
+  expect(provisionsSent(worker)).toHaveLength(1);
+
+  const narrow = expect(link.provision(id, ['git'])).rejects.toThrow('disconnected');
+  await expect(link.provision(id)).rejects.toMatchObject({ code: 'conflict' });
+
+  store.workers.setPaused(id, true);
+  const paused = await connect();
+  paused.send({ ...auth, capabilities: able });
+  await narrow;
+  await handled(paused, 2);
+  expect(provisionsSent(paused)).toEqual([]);
+});
+
 test('plain connections are taken from private and Tailscale addresses only; a proxy must report HTTPS', async () => {
   const privately = ['127.0.0.1', '::1', '::ffff:192.168.1.4', '10.1.2.3', '172.31.0.9', '100.64.0.1', '100.127.255.254', 'fd7a:115c:a1e0::1', 'fe80::1'];
   for (const address of privately) expect(workerTransportAllowed({}, address), address).toBe(true);

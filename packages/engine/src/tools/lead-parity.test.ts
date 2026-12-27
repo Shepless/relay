@@ -720,6 +720,7 @@ const PLAN: readonly Plan[] = [
       { action: 'sign_in', workerId: WORKER_MACHINE, aiTool: 'claude', methodId: 'claudeai' }, { action: 'cancel_sign_in', workerId: WORKER_MACHINE, aiTool: 'claude' },
       { action: 'reprobe', workerId: WORKER_MACHINE }, { action: 'logs', workerId: WORKER_MACHINE, lines: 50 },
       { action: 'install_tool', workerId: WORKER_MACHINE, aiTool: 'codex' }, { action: 'update', workerId: WORKER_MACHINE },
+      { action: 'provision', workerId: WORKER_MACHINE, tools: ['git', 'browser'] },
       { action: 'pair', name: 'box', serverUrl: 'https://relay.example.com' },
     ],
     proves: () => {
@@ -735,6 +736,7 @@ const PLAN: readonly Plan[] = [
       expect(sent).toContainEqual({ op: 'reprobe', workerId: WORKER_MACHINE });
       expect(sent).toContainEqual({ op: 'logs', workerId: WORKER_MACHINE, lines: 50 });
       expect(sent).toContainEqual({ op: 'installTool', workerId: WORKER_MACHINE, tool: 'codex' });
+      expect(sent).toContainEqual({ op: 'provision', workerId: WORKER_MACHINE, tools: ['git', 'browser'] });
       expect(sent).toContainEqual({ op: 'update', workerId: WORKER_MACHINE });
       expect(sent.at(-1)).toEqual({ op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' });
     },

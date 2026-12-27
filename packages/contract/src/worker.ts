@@ -31,8 +31,12 @@ export const WORKER_AI_TOOLS = ['claude', 'codex', 'agy'] as const;
 export type WorkerAiTool = (typeof WORKER_AI_TOOLS)[number];
 
 /** The AI tools Relay can install on a worker, from a fixed list of packages the worker knows. */
-export const WORKER_INSTALLABLE_AI_TOOLS = ['claude', 'codex'] as const;
+export const WORKER_INSTALLABLE_AI_TOOLS = ['claude', 'codex', 'agy'] as const;
 export type WorkerInstallableAiTool = (typeof WORKER_INSTALLABLE_AI_TOOLS)[number];
+
+/** Everything a worker can be asked to provision: the standard tools, and `browser` for the capability of that name. */
+export const WORKER_PROVISIONABLE_TOOLS = ['git', 'python3', 'cargo', 'openscad', 'browser', 'claude', 'codex', 'agy'] as const;
+export type WorkerProvisionableTool = (typeof WORKER_PROVISIONABLE_TOOLS)[number];
 
 /** The only programs a worker runs for a sign-in, argument for argument: the server can ask for nothing else. */
 export const WORKER_SIGN_IN_COMMANDS: Readonly<Record<WorkerAiTool, readonly (readonly string[])[]>> = {
@@ -117,6 +121,8 @@ export const workerCapabilities = object({
   diagnostics: optional(boolean()),
   /** The daemon answers `install_tool`: an older one would drop its connection on it. */
   toolInstall: optional(boolean()),
+  /** The daemon answers `provision`, and can install `agy`: an older one would drop its connection on either. */
+  provision: optional(boolean()),
   /** The Relay release the daemon runs; left out by a daemon built from source or from before it reported one, which cannot update itself. */
   version: optional(text(32)),
 });
@@ -257,6 +263,15 @@ const chunk = text(WORKER_LIMITS.chunk);
 const signInId = text(WORKER_LIMITS.signIn);
 const aiTool = oneOf(WORKER_AI_TOOLS);
 const installableTool = oneOf(WORKER_INSTALLABLE_AI_TOOLS);
+const provisionableTool = oneOf(WORKER_PROVISIONABLE_TOOLS);
+/** The most tools one provisioning request names or answers. */
+const MAX_PROVISIONED = 16;
+export const workerProvisionTools = listOf(provisionableTool, MAX_PROVISIONED);
+/** How provisioning ended for each tool. */
+export const workerProvisionResults = listOf(
+  object({ tool: provisionableTool, status: oneOf(['installed', 'already_ready', 'failed']), error: nullable(text(500)) }),
+  MAX_PROVISIONED,
+);
 
 const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
 
@@ -309,6 +324,8 @@ const workerFrame = discriminated(
   object({ type: literal('logs_result'), requestId, ...workerLogFields }),
   /** Answers `install_tool`, whether or not it worked, with what a fresh scan then found. */
   object({ type: literal('tool_installed'), requestId, tool: installableTool, ok: boolean(), error: nullable(text(500)), capabilities: workerCapabilities }),
+  /** Answers `provision` once every tool has been tried, with what a fresh scan then found. */
+  object({ type: literal('provision_result'), requestId, ok: boolean(), results: workerProvisionResults, capabilities: workerCapabilities }),
   /** Answers `update`. `retryable` says trying again later may work (the release is still being published, or jobs are running). A successful update is answered `ok` just before the daemon restarts into the new release. */
   object({ type: literal('update_result'), requestId, ok: boolean(), error: nullable(text(500)), retryable: optional(boolean()) }),
 );
@@ -338,6 +355,8 @@ const serverFrame = discriminated(
   object({ type: literal('logs'), requestId, lines: workerLogCount }),
   /** Installs one of `WORKER_INSTALLABLE_AI_TOOLS` into the worker's own tools folder; `tool_installed` follows. */
   object({ type: literal('install_tool'), requestId, tool: installableTool }),
+  /** Installs whichever of `tools` are missing, every `WORKER_PROVISIONABLE_TOOLS` one when left out; `provision_result` follows. */
+  object({ type: literal('provision'), requestId, tools: optional(workerProvisionTools) }),
   /** Has an idle worker download, verify and switch to Relay release `version`, then restart. */
   object({ type: literal('update'), requestId, version: text(32) }),
   object({ type: literal('job.tool.result'), ...toolPiece, status: number({ integer: true }) }),

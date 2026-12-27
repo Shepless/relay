@@ -1,7 +1,10 @@
 // Where remote worker daemons connect. A worker opens one WebSocket outward to this server, signs in with its own
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
-import { parseWorkerFrame, WORKER_LIMITS, type ServerFrame, type WorkerFrame, type WorkerInstallableAiTool, type WorkerJobFrame, type WorkerTelemetry } from '@relay-v3/contract';
+import {
+  parseWorkerFrame, WORKER_LIMITS, WORKER_PROVISIONABLE_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame,
+  type WorkerInstallableAiTool, type WorkerJobFrame, type WorkerProvisionableTool, type WorkerTelemetry,
+} from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
@@ -26,6 +29,8 @@ const LOGS_MS = 15_000;
 const INSTALL_MS = 180_000;
 /** How long an update has: past the worker's own download limit. */
 const UPDATE_MS = 600_000;
+/** How long provisioning has: several installs in a row, a compiler and a browser among them. */
+const PROVISION_MS = 15 * 60_000;
 
 /** Why the server closed a worker's socket. */
 const CLOSE = { violation: 4400, unauthorized: 4401, silent: 4408, replaced: 4409, shutdown: 1001 } as const;
@@ -63,7 +68,7 @@ export function workerTransportAllowed(headers: IncomingHttpHeaders, remoteAddre
 
 type AuthFrame = Extract<WorkerFrame, { type: 'auth' }>;
 type SignInReply = Extract<WorkerFrame, { type: `signin.${string}` }>;
-type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' | 'tool_installed' | 'update_result' }>;
+type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' | 'tool_installed' | 'update_result' | 'provision_result' }>;
 /** What a listener hears. Each kind rules out the others' ids, so matching its own id is all a listener needs to tell them apart. */
 type WorkerReply =
   | (SignInReply & { readonly jobId?: undefined; readonly requestId?: undefined })
@@ -87,11 +92,23 @@ interface Session {
   readonly id: AuthFrame['workerId'];
 }
 
+type Provisioned = Pick<Extract<WorkerFrame, { type: 'provision_result' }>, 'ok' | 'results'>;
+
+/** Whether any tool a worker can provision is not ready on it. */
+const lacksTools = ({ tools, browser }: WorkerCapabilities): boolean =>
+  WORKER_PROVISIONABLE_TOOLS.some((name) => !(name === 'browser' ? browser.ready : tools.some((tool) => tool.name === name && tool.ready)));
+
+/** What a frame says a fresh scan of the machine found, for the frames that carry one. */
+const scanOf = (frame: WorkerFrame): WorkerCapabilities | undefined =>
+  (frame.type === 'signin.checked' || frame.type === 'reprobed' || frame.type === 'tool_installed' || frame.type === 'provision_result' ? frame.capabilities : undefined);
+
 /** One connection from its upgrade to its end. */
 interface Connection {
   readonly peer: Peer;
   readonly socket: Duplex;
   session?: Session;
+  /** Provisioning was started for it unasked: once per connection, so a failure never loops. */
+  autoProvisioned?: boolean;
   cancelTimer: () => void;
   readonly gone: AbortController;
   readonly listeners: Set<(frame: WorkerReply) => void>;
@@ -118,6 +135,8 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
   /** The latest live load each signed-in worker reported; gone with its session. */
   const telemetries = new Map<string, WorkerTelemetry>();
   const signedInListeners = new Set<(workerId: string, version: string | undefined) => void>();
+  /** The provisioning under way for each worker, and the connection it was asked over. */
+  const provisions = new Map<string, { readonly connection: Connection; readonly asked: string; readonly done: Promise<Provisioned> }>();
   let pending = 0;
 
   // no socket survives a restart, so a worker still marked online is left over from one that ended uncleanly
@@ -160,6 +179,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     workers.setStatus(workerId, 'online');
     armSilence(connection);
     connection.peer.send(JSON.stringify({ type: 'auth.ok' }));
+    autoProvision(connection, capabilities);
     for (const hear of [...signedInListeners]) hear(workerId, capabilities.version);
   };
 
@@ -177,8 +197,10 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
       return;
     }
     // stored on arrival, so an answer that comes after the asker gave up is not lost
-    if ((frame.type === 'signin.checked' || frame.type === 'reprobed' || frame.type === 'tool_installed') && connection.session) workers.setCapabilities(connection.session.id, frame.capabilities);
+    const scanned = scanOf(frame);
+    if (scanned && connection.session) workers.setCapabilities(connection.session.id, scanned);
     for (const hear of [...connection.listeners]) hear(frame);
+    if (scanned) autoProvision(connection, scanned);
   };
 
   const open = (peer: Peer, socket: Duplex) => {
@@ -232,7 +254,49 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     });
   };
 
+  /** The provisioning asked over the worker's current connection; one asked over an earlier one is as good as gone. */
+  const provisioningNow = (workerId: string) => {
+    const running = provisions.get(workerId);
+    return running && running.connection === sessions.get(workerId) ? running : undefined;
+  };
+
+  /** Has a worker install what it is missing of `tools`; asking again while it does so shares the one answer. */
+  const provision = (workerId: string, tools?: readonly WorkerProvisionableTool[]): Promise<Provisioned> => {
+    const asked = tools ? [...new Set(tools)].sort().join() : '';
+    const running = provisioningNow(workerId);
+    if (running) {
+      // a run for everything answers any request; a narrower one only its own
+      if (running.asked === '' || running.asked === asked) return running.done;
+      return Promise.reject(new CodedError('conflict', 'That worker is already installing other tools; try again once it has finished'));
+    }
+    const connection = sessions.get(workerId);
+    const done = ask(workerId, (requestId) => ({ type: 'provision', requestId, ...(tools ? { tools } : {}) }), 'provision_result', PROVISION_MS)
+      .then(({ ok, results }) => ({ ok, results }));
+    if (!connection) return done;
+    const entry = { connection, asked, done };
+    provisions.set(workerId, entry);
+    const forget = (): void => {
+      if (provisions.get(workerId) === entry) provisions.delete(workerId);
+    };
+    void done.then(forget, forget);
+    return done;
+  };
+
+  /** Starts provisioning a worker that can and lacks something, unless its owner paused it. */
+  const autoProvision = (connection: Connection, capabilities: WorkerCapabilities): void => {
+    const id = connection.session?.id;
+    if (id === undefined || connection.autoProvisioned || capabilities.provision !== true || !lacksTools(capabilities)) return;
+    if (workers.list().find((worker) => worker.id === id)?.paused !== false) return;
+    connection.autoProvisioned = true;
+    provision(id).catch((error: unknown) => console.warn('relay-server: could not provision a worker:', error));
+  };
+
   return {
+    provision,
+    /** Whether missing tools are being installed on a worker now. */
+    isProvisioning(workerId: string): boolean {
+      return provisioningNow(workerId) !== undefined;
+    },
     /** Has a worker scan its machine again and stores what it found. */
     async reprobe(workerId: string): Promise<void> {
       await ask(workerId, (requestId) => ({ type: 'reprobe', requestId }), 'reprobed', REPROBE_MS);

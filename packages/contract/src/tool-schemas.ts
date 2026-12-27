@@ -20,7 +20,7 @@ import { LEGACY_RELAY_MODES } from './rpc/project';
 import { TEST_IMAGES_MAX } from './rpc/integrations';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 import { TOOL_BRIDGES } from './subscriptions';
-import { WORKER_AI_TOOLS, WORKER_LIMITS } from './worker';
+import { WORKER_AI_TOOLS, WORKER_LIMITS, WORKER_PROVISIONABLE_TOOLS } from './worker';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
 
@@ -677,6 +677,7 @@ const ACTION_SETS = {
       serverUrl: text('The http(s) address the new machine reaches this Relay server at, to complete the join command.'),
       aiTool: choice(WORKER_AI_TOOLS, 'Which AI tool on the worker ("agy" is Gemini).'),
       methodId: text('How to sign in, when the tool offers more than one way (claude: claudeai, console, sso).'),
+      tools: list(choice(WORKER_PROVISIONABLE_TOOLS, 'One tool.'), 'Only these tools ("provision"); none is every missing one.', 16),
       lines: int(`How many of the latest log lines to read, 1 to ${WORKER_LIMITS.logLines} (default 200).`, 1),
     },
     actions: {
@@ -685,7 +686,8 @@ const ACTION_SETS = {
       revoke: { does: 'Cut a worker off for good, for every project; the machine must be paired again to return.', needs: ['workerId'] },
       sign_in: { does: 'Start signing an AI tool on a worker in; the owner finishes it in Server Settings → Workers.', needs: ['workerId', 'aiTool'], takes: ['methodId'] },
       cancel_sign_in: { does: 'Cancel a sign-in running on a worker.', needs: ['workerId', 'aiTool'] },
-      install_tool: { does: 'Install Claude or Codex ("agy" cannot be installed) into an online worker\'s own tools folder, without admin rights (can take a few minutes).', needs: ['workerId', 'aiTool'] },
+      install_tool: { does: 'Install Claude, Codex or Gemini ("agy") into an online worker\'s own tools folder, without admin rights (can take a few minutes); "agy" needs a worker that supports provisioning.', needs: ['workerId', 'aiTool'] },
+      provision: { does: 'Install every standard tool an online worker is missing (Git, Python, Rust, OpenSCAD, a browser, Claude, Codex, Gemini); can take up to 15 minutes. A worker also does this by itself when it connects.', needs: ['workerId'], takes: ['tools'] },
       update: { does: 'Update an online worker to this server\'s Relay release now; it restarts on success, and refuses while it is running jobs (workers also update themselves when idle).', needs: ['workerId'] },
       reprobe: { does: 'Scan an online worker\'s tools and capabilities again now (can take a few minutes).', needs: ['workerId'] },
       logs: { does: 'Read an online worker daemon\'s recent log lines, secrets removed.', needs: ['workerId'], takes: ['lines'] },

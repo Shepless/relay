@@ -1,7 +1,7 @@
 // Worker machines as the owner manages them (`global.workers`), and the ways a new machine joins: a pairing code, a join
 // request the owner approves, or setup over SSH. Codes, requests and setups live only in this process's memory: a
 // restart simply voids them.
-import { compareSemver, isLoopbackUrl, parseSemver, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerId } from '@relay-v3/contract';
+import { compareSemver, isLoopbackUrl, parseSemver, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
@@ -34,7 +34,7 @@ interface WorkerControlOptions {
   /** The jobs each worker is running now, as the lease arbiter holds them. */
   readonly load?: () => ReadonlyMap<string, number>;
   readonly signIns?: WorkerSignIns;
-  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'installTool' | 'telemetry' | 'update' | 'channel' | 'onSignedIn'>;
+  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'installTool' | 'provision' | 'isProvisioning' | 'telemetry' | 'update' | 'channel' | 'onSignedIn'>;
   readonly now?: () => number;
   /** Runs `run` once after `ms`; returns the call that cancels it. */
   readonly schedule?: (run: () => void, ms: number) => () => void;
@@ -51,10 +51,20 @@ const isSignInOp = (input: RpcInput<'global.workers'>): input is SignInOp =>
   input.op === 'signIn' || input.op === 'signInCode' || input.op === 'signInCancel';
 
 /** The ops the worker machine itself answers. */
-type MachineOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' | 'installTool' | 'update' }>;
+type MachineOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' | 'installTool' | 'provision' | 'update' }>;
 const isMachineOp = (input: RpcInput<'global.workers'>): input is MachineOp =>
-  input.op === 'reprobe' || input.op === 'logs' || input.op === 'installTool' || input.op === 'update';
-type MachineAnswer = Pick<RpcOutput<'global.workers'>, 'logs' | 'installResult' | 'updateResult'>;
+  input.op === 'reprobe' || input.op === 'logs' || input.op === 'installTool' || input.op === 'provision' || input.op === 'update';
+type MachineAnswer = Pick<RpcOutput<'global.workers'>, 'logs' | 'installResult' | 'provisionResult' | 'updateResult'>;
+
+/** Refuses an op the worker's daemon is too old to answer: it would drop its connection on it. */
+function assertAnswers({ name, capabilities: can }: { readonly name: string; readonly capabilities: WorkerCapabilities | null }, input: Exclude<MachineOp, { op: 'update' }>): void {
+  if (!can?.diagnostics || (input.op === 'installTool' && !can.toolInstall)) {
+    throw new CodedError('conflict', `Update ${name} to re-probe it, read its logs or install tools on it from here`);
+  }
+  if ((input.op === 'provision' || (input.op === 'installTool' && input.tool === 'agy')) && !can.provision) {
+    throw new CodedError('conflict', `Update ${name} to install Gemini or every missing tool on it from here`);
+  }
+}
 
 /** Whether release `worker` is older than `server`; a version that is not a release (a source build) is never. */
 function isBehind(worker: string | undefined, server: string): boolean {
@@ -191,17 +201,15 @@ export function createWorkerControl({
     return { updateResult: { workerId: worker.id, ok, error } };
   };
 
-  /** Re-probes a worker, answers its recent log, or has it install an AI tool. */
+  /** Re-probes a worker, answers its recent log, or has it install an AI tool or whatever it is missing. */
   const askMachine = async (input: MachineOp): Promise<MachineAnswer> => {
     const worker = find(input.workerId);
     if (worker.status === 'revoked') throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
     if (!link) throw new CodedError('notFound', 'This server cannot reach workers');
     if (worker.status !== 'online') throw new CodedError('conflict', `${worker.name} is offline; try again once it has reconnected`);
-    const can = worker.capabilities;
     if (input.op === 'update') return updateNow(worker, link);
-    if (!can?.diagnostics || (input.op === 'installTool' && !can.toolInstall)) {
-      throw new CodedError('conflict', `Update ${worker.name} to re-probe it, read its logs or install tools on it from here`);
-    }
+    assertAnswers(worker, input);
+    if (input.op === 'provision') return { provisionResult: { workerId: worker.id, ...(await link.provision(worker.id, input.tools)) } };
     if (input.op === 'reprobe') {
       await link.reprobe(worker.id);
       return {};
@@ -245,6 +253,7 @@ export function createWorkerControl({
       slots: worker.capabilities ? workerSlots(worker.capabilities) : 0,
       signIns: signIns?.list(worker.id) ?? [],
       telemetry: link?.telemetry?.(worker.id) ?? null,
+      provisioning: link?.isProvisioning(worker.id) ?? false,
     }));
   };
 
