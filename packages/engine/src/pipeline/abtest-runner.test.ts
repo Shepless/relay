@@ -20,7 +20,7 @@ const LEAD = '00000000-0000-4000-8000-00000000000f';
 const [S1, S2] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
 const CONTROL_RUN = '00000000-0000-4000-8000-0000000000c1';
 const OPUS = { runner: 'claude', model: 'opus' } as const;
-const GPT = { runner: 'codex', model: 'gpt-5' } as const;
+const GPT = { runner: 'codex', model: 'gpt-6.2-astra' } as const;
 const FEATURE: Workflow = workflow('feature');
 
 /** What a replayed turn does: builds `built.txt`, gives a verdict, never answers (`hang`), or is reaped right as it ends (`reap`). */
@@ -81,7 +81,7 @@ function harness(turns: Record<string, Turn[]>, flow: Workflow = FEATURE) {
         if (turn === 'hang') return new Promise(() => {});
         reapOnKill ||= turn === 'reap';
         await act(turn, token, cwd);
-        return { stopReason: 'end_turn' };
+        return { stopReason: 'end_turn', usage: { inputTokens: 1_000_000, outputTokens: 0, totalTokens: 1_000_000 } };
       },
     });
     const kill = runner.child.kill;
@@ -180,7 +180,7 @@ test('a build replay checks out landed_from detached, builds and checks once wit
 
 test('a review replay checks out landed_to without install, reviews landed_from..landed_to against the Control verdict, and applies to this project once', async () => {
   const h = harness({ S1: ['approve'] });
-  // the Control review's cost was only estimated: it is priced again from its tokens (1M input at sonnet's $2 per million), as the Challenger's is
+  // the Control review's saved estimate stands, though its tokens would price differently today
   h.conn.db.exec("UPDATE step_dispatches SET input_tokens = 1000000 WHERE id = 'd4'");
   const runner = h.start();
   // no slices named: the latest with a recorded Control review comes first
@@ -192,9 +192,12 @@ test('a review replay checks out landed_to without install, reviews landed_from.
   expect([prompt?.head, prompt?.text.includes(`Base commit: ${h.base}`), prompt?.text.includes('Changed files:\n- feature.txt\n'), h.mailed]).toEqual([h.landed1, true, true, []]);
   expect((await cardOf(h, runner, runId)).trials).toMatchObject([{
     sliceId: S1, status: 'completed',
-    control: { route: { runner: 'claude', model: 'sonnet' }, passed: true, verdict: 'changes_needed', findingsCount: 2, durationMs: 30_000, costUsd: 2, costSource: 'estimated' },
+    control: { route: { runner: 'claude', model: 'sonnet' }, passed: true, verdict: 'changes_needed', findingsCount: 2, durationMs: 30_000, costUsd: 0.2, costSource: 'estimated' },
     challenger: { route: GPT, passed: true, verdict: 'approve', findingsCount: 1, summary: 'Fine.' },
   }]);
+  const replay = h.conn.prepare('SELECT cost_usd AS costUsd, cost_source AS costSource FROM step_dispatches WHERE run_id = ?').get(runId) as { costUsd: number; costSource: string };
+  expect(replay.costUsd).toBeGreaterThan(0);
+  expect((await cardOf(h, runner, runId)).trials[0]?.challenger).toMatchObject(replay);
 
   await runner.handle({ op: 'apply', runId: runId as never, target: 'project' });
   const saved = h.hostCalls.find((call) => call.name === 'global.workflows.change')?.input as { projectId?: string; workflow: Workflow };

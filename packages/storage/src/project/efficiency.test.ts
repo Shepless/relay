@@ -126,8 +126,8 @@ test('a dispatch costs each turn on its own: reported dollars stay, unreported t
     INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('s', 'Coder', 'agy', 'open', 1, 1);
     INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, model_id, input_tokens, cost_usd, cost_source, telemetry_quality) VALUES
       ('s', 'mixed', 1, 'task', 'done', 1, 'gemini-4-neon', 1000, 0.5, 'reported', 'full'),
-      ('s', 'mixed', 2, 'task', 'done', 1, 'gemini-4-neon', 1000000, 0, NULL, 'partial'),
-      ('s', 'unpriced', 3, 'task', 'done', 1, 'default', 1000000, 0, NULL, 'full');`);
+      ('s', 'mixed', 2, 'task', 'done', 1, 'gemini-4-neon', 1000000, 3, 'estimated', 'partial'),
+      ('s', 'unpriced', 3, 'task', 'done', 1, 'gemini-4-neon', 1000000, 0, NULL, 'full');`);
   const telemetry = (id: string) =>
     withinBudget(db, { maxQueries: 1 }, (counted) => new EfficiencyStore(plainConnection(counted)).dispatchTelemetry(id));
 

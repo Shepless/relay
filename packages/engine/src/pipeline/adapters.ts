@@ -880,7 +880,7 @@ async function runTurn(
       sent?.record();
       const end = await acp.prompt(sent?.prompt ?? await promptOf(deps, { sessionId, instructions: agent.instructions, task: await plan.task() }), 'step');
       sent?.job.lost.throwIfAborted(); // a lost worker ends the turn as failed: that is an interruption, not a failure
-      const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
+      const usage = turnUsage(deps.conn, context.dispatchId, end.usage);
       const ran = { route, usage };
       if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
       const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
@@ -892,9 +892,9 @@ async function runTurn(
   }
 }
 
-/** Real turn telemetry and estimated cost for a dispatch, falling back to `end.usage` when no turn row was recorded. */
-export function turnUsage(conn: SqlConnection, dispatchId: string, model: string, fallback: { inputTokens: number; outputTokens: number } | null): NonNullable<StepResult['usage']> {
-  const t = new EfficiencyStore(conn).dispatchTelemetry(dispatchId, model);
+/** Real turn telemetry and saved cost for a dispatch, falling back to `end.usage` when no turn row was recorded. */
+export function turnUsage(conn: SqlConnection, dispatchId: string, fallback: { inputTokens: number; outputTokens: number } | null): NonNullable<StepResult['usage']> {
+  const t = new EfficiencyStore(conn).dispatchTelemetry(dispatchId);
   return {
     inputTokens: t.inputTokens || fallback?.inputTokens || 0, outputTokens: t.outputTokens || fallback?.outputTokens || 0,
     cacheReadTokens: t.cacheReadTokens, cacheWriteTokens: t.cacheWriteTokens, thoughtTokens: t.thoughtTokens,

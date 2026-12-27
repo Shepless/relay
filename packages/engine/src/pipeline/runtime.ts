@@ -450,7 +450,7 @@ export class RuntimeStore {
 
   /** Records how a dispatch ended and rolls its time, token and cost totals onto the parent slice. False when already ended. */
   finishDispatch(id: string, end: DispatchEnd, at: number): boolean {
-    const turns = end.telemetryQuality !== undefined ? NO_TURNS : this.efficiency.dispatchTelemetry(id, end.route?.model ?? null);
+    const turns = end.telemetryQuality !== undefined ? NO_TURNS : this.efficiency.dispatchTelemetry(id);
     const m = resolveDispatchMeasures(turns, end);
     const findings = end.findings ? JSON.stringify(end.findings) : null;
     const settled = this.conn.prepare(FINISH_DISPATCH).get(

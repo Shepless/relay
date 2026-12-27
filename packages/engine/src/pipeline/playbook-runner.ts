@@ -633,7 +633,7 @@ export class PlaybookRunner {
         const task = this.task(run, step, prior);
         recordDispatchHandoff(conn, blobs, dispatchId, { ...this.handoffClass(run, step, prior), text: task });
         const end = await acp.prompt(await promptOf(this.options, { sessionId, instructions: agent.instructions, task }), 'step');
-        const usage = turnUsage(conn, dispatchId, route.model, end.usage);
+        const usage = turnUsage(conn, dispatchId, end.usage);
         if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: [] };
         const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);
         const output = await this.output(run, step, dispatchId, said, live.artifacts);

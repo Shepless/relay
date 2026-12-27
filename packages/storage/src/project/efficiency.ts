@@ -1,4 +1,4 @@
-import { estimateCost, RUNNER_ABORT_KINDS, type RpcInput, type RpcOutput, type StoredDispatchCostSource, type StoredTurnCostSource } from '@relay-v3/contract';
+import { RUNNER_ABORT_KINDS, type RpcInput, type RpcOutput, type StoredDispatchCostSource, type StoredTurnCostSource } from '@relay-v3/contract';
 import type { SQLInputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
 import { costSourceOf, ESTIMATED_USD } from './efficiency-releases';
@@ -326,11 +326,11 @@ const SELECT_UNCHANGED_REPAIRS = `SELECT c.cwd AS cwd, coalesce(c.slice_id, f.ru
         ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1))
   ORDER BY p.id DESC LIMIT ${HEALTH_REPAIRS}`;
 
-/** A dispatch's turns, each costed on its own: a long-context tier applies per request, never to a dispatch's sum. */
+/** A dispatch's turns, each with the cost saved when it finished. */
 const SELECT_DISPATCH_TURNS = `SELECT input_tokens AS inputTokens, output_tokens AS outputTokens,
     cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
     cost_usd AS costUsd, cost_source AS costSource, active_ms AS activeMs, wait_ms AS waitMs,
-    telemetry_quality AS telemetryQuality, model_id AS modelId
+    telemetry_quality AS telemetryQuality
   FROM turns WHERE dispatch_id = ?`;
 
 const ADD_SLICE_ROLLUP = `UPDATE slices SET
@@ -358,19 +358,6 @@ interface DispatchTurnRow {
   readonly activeMs: number;
   readonly waitMs: number;
   readonly telemetryQuality: 'full' | 'partial' | null;
-  readonly modelId: string | null;
-}
-
-/**
- * What one turn cost and how that is known. A turn stored as estimated, or costed before 017 stamped the source
- * (always runner-reported then), keeps its figure; an uncosted turn with tokens is estimated now at the dispatch's
- * model (else its own) list price, and stays uncosted when Relay does not price that model.
- */
-function turnCost(turn: DispatchTurnRow, modelId: string | null): { readonly usd: number; readonly source: StoredTurnCostSource | null } {
-  if (turn.costSource === 'estimated') return { usd: turn.costUsd, source: 'estimated' };
-  if (turn.costSource === 'reported' || turn.costUsd > 0) return { usd: turn.costUsd, source: 'reported' };
-  const estimate = estimateCost(modelId ?? turn.modelId, turn);
-  return estimate.costSource === 'estimated' && estimate.costUsd > 0 ? { usd: estimate.costUsd, source: 'estimated' } : { usd: 0, source: null };
 }
 
 /** Efficiency and watchdog reads of one `project.db`: each answers in one indexed query. */
@@ -437,10 +424,10 @@ export class EfficiencyStore {
   }
 
   /**
-   * Sums a dispatch's `turns` telemetry in one indexed query, costing each turn on its own: reported dollars are kept
-   * and every unreported turn is estimated, so a dispatch mixing both never drops the turns its runner left uncosted.
+   * Sums a dispatch's `turns` telemetry in one indexed query. Each turn's saved cost counts as it is: it was priced once,
+   * when it finished. A positive cost with no source (saved before sources were stamped) is the runner's own.
    */
-  dispatchTelemetry(dispatchId: string, modelId: string | null = null): DispatchTelemetry {
+  dispatchTelemetry(dispatchId: string): DispatchTelemetry {
     const turns = this.conn.prepare(SELECT_DISPATCH_TURNS).all(dispatchId) as unknown as DispatchTurnRow[];
     let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, thoughtTokens = 0;
     let reportedUsd = 0, estimatedUsd = 0, activeMs = 0, waitMs = 0, fullTurns = 0;
@@ -453,9 +440,8 @@ export class EfficiencyStore {
       activeMs += turn.activeMs;
       waitMs += turn.waitMs;
       if (turn.telemetryQuality === 'full') fullTurns += 1;
-      const cost = turnCost(turn, modelId);
-      if (cost.source === 'reported') reportedUsd += cost.usd;
-      else if (cost.source === 'estimated') estimatedUsd += cost.usd;
+      if (turn.costSource === 'estimated') estimatedUsd += turn.costUsd;
+      else reportedUsd += turn.costUsd;
     }
     const costSource = reportedUsd > 0 && estimatedUsd > 0 ? 'mixed' : reportedUsd > 0 ? 'reported' : estimatedUsd > 0 ? 'estimated' : null;
     const telemetryQuality = turns.length === 0 ? null : fullTurns === turns.length ? 'full' : 'partial';
