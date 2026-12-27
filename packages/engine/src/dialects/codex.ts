@@ -1,7 +1,6 @@
-// Codex over ACP: its model and reasoning effort are found by ACP category, and it has no speed option. codex-acp
-// 0.16.0 sends no `usage` in its `session/prompt` answer (source-read, not run live), so its turns carry no token
-// counts; should it send ACP usage it is read like any ACP tool's, never with a cache-write count, which OpenAI does not
-// report. Resuming its thread keeps the cached prefix.
+// Codex over ACP: its model and reasoning effort are found by ACP category, and it has no speed option. Its usage is read
+// like any ACP tool's: codex-acp 2.x sends fresh input with cache reads and writes counted apart (0.16.0 sends none, so
+// its turns carry no token counts). Resuming its thread keeps the cached prefix.
 import type { RunnerDialect } from '@relay-v3/contract';
 import { genericAcpDialect } from './acp';
 
@@ -26,5 +25,4 @@ export const codex: RunnerDialect = {
   preservesCache: true,
   // Its default modes edit the workspace unasked; in this one the sandbox is read-only and anything more asks the user.
   noTools: { mode: 'read-only', env: ({ CODEX_CONFIG }) => ({ CODEX_CONFIG: withoutApps(CODEX_CONFIG) }) },
-  normalizeUsage: (raw) => ({ ...generic.normalizeUsage(raw), cacheWriteTokens: null }),
 };

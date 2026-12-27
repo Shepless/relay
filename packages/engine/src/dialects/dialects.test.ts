@@ -16,8 +16,11 @@ test('usage normalizes the live ACP answers to one shape: full runners report ev
     .toEqual({ inputTokens: 4, outputTokens: 17, cacheReadTokens: 23696, cacheWriteTokens: 29926, thoughtTokens: null, quality: 'full' });
   expect(dialectFor('agy').normalizeUsage(CAPTURED.agy.promptResult.usage))
     .toEqual({ inputTokens: 9204, outputTokens: 27, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 17, quality: 'partial' });
-  // codex-acp sends no usage over ACP; were it to, it never claims a cache-write count
-  expect(dialectFor('codex').normalizeUsage(CAPTURED.agy.promptResult.usage)).toMatchObject({ inputTokens: 9204, cacheWriteTokens: null, quality: 'partial' });
+  // codex-acp 2.16.1's `usage`, not a live capture: what its own `toPromptUsage(toTokenCount(...))` returns for a request of
+  // 30,000 input tokens (20,000 of them cache reads, 4,000 cache writes), 500 output (200 reasoning)
+  const codexUsage = { totalTokens: 30500, inputTokens: 6000, cachedReadTokens: 20000, cachedWriteTokens: 4000, outputTokens: 500, thoughtTokens: 200 };
+  expect(dialectFor('codex').normalizeUsage(codexUsage))
+    .toEqual({ inputTokens: 6000, outputTokens: 500, cacheReadTokens: 20000, cacheWriteTokens: 4000, thoughtTokens: 200, quality: 'partial' });
   // the snake_case shape v2's own golden test reads (src/runtime/sessions/sessionTokens.test.ts) is the fallback
   expect(dialectFor('claude').normalizeUsage({ input_tokens: 7, cache_read_input_tokens: 70, output_tokens: 2 }))
     .toEqual({ inputTokens: 7, outputTokens: 2, cacheReadTokens: 70, cacheWriteTokens: 0, thoughtTokens: null, quality: 'full' });
