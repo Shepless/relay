@@ -32,9 +32,8 @@ interface HomeRow {
 export interface HomeInbox {
   /** What waits, unordered: the list orders it. */
   readonly rows: readonly HomeRow[];
-  /** The host's own; a project's snoozed and done items are only in its own Inbox. */
+  /** The host's own; a project's snoozed items are only in its own Inbox. */
   readonly snoozed: readonly (HomeRow & { readonly until: number })[];
-  readonly done: readonly (HomeRow & { readonly at: number; readonly how: 'done' })[];
   /** Exact, and may count more than the High rows carried. */
   readonly high: number;
   /** Projects with more High items than their head carries: the rest are in their own Inbox. */
@@ -79,7 +78,6 @@ export function homeInbox(inbox: GlobalInbox, projects: readonly Named[], scope:
   return {
     rows: [...listed.flatMap(({ ref, head }) => head.items.map((item): HomeRow => ({ ...ref, item }))), ...hosted],
     snoozed: hostRows(inbox.host?.snoozed),
-    done: hostRows(inbox.host?.done).map((row) => ({ ...row, how: 'done' as const })),
     high: listed.reduce((total, { totals }) => total + totals.high, hostedHigh(null)),
     more: listed.flatMap(({ ref, totals }) => (
       totals.beyond > 0 ? [{ projectId: ref.projectId!, project: ref.project, count: totals.beyond }] : [])),
@@ -93,10 +91,10 @@ export function homeInbox(inbox: GlobalInbox, projects: readonly Named[], scope:
  * and its High total as every badge shows it, null until the project has reported.
  */
 export function projectFromHost(inbox: GlobalInbox, projectId: string) {
-  const { rows, snoozed, done, high } = homeInbox(inbox, [{ projectId, summary: { title: projectId } }], { projectId });
+  const { rows, snoozed, high } = homeInbox(inbox, [{ projectId, summary: { title: projectId } }], { projectId });
   const hosted = <T extends { readonly host?: boolean }>(entries: readonly T[]) => entries.filter((entry) => entry.host);
   const reported = headsByProject(inbox).get(projectId)?.syncedAt != null;
-  return { rows: hosted(rows), snoozed: hosted(snoozed), done: hosted(done), high: reported ? high : null };
+  return { rows: hosted(rows), snoozed: hosted(snoozed), high: reported ? high : null };
 }
 
 /** The one number every attention badge shows. */

@@ -423,7 +423,6 @@ test('Lead alone carries the High count, the same one both switchers show, and a
 });
 
 test('one scenario gives the same High count and items on Home, the project rows, both switchers, the Lead badge and Lead\'s Inbox', async () => {
-  const total = PARITY_HIGH['p-a'] + PARITY_HIGH['p-b'] + PARITY_HIGH.host;
   const noop = () => undefined;
   const projects = ['p-a', 'p-b'].map((projectId) => ({ projectId, engine: 'cold' as const, summary: { title: projectId, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }));
 
@@ -442,19 +441,13 @@ test('one scenario gives the same High count and items on Home, the project rows
   document.body.innerHTML = '';
 
   const titles = (root: ParentNode) => Array.from(root.querySelectorAll('h4'), (each) => each.textContent!).sort();
-  const highTitles = (scope: 'all' | 'p-a' | 'p-b') => [
+  const waitingTitles = (scope: 'all' | 'p-a' | 'p-b') => [
     ...PARITY_VIEW.projects.filter(({ projectId }) => scope === 'all' || projectId === scope).flatMap(({ items }) => items),
     ...PARITY_VIEW.host!.items.filter(({ projectId }) => scope === 'all' || projectId === scope).map(({ item }) => item),
-  ].filter((item) => item.priority === 'high').map((item) => item.title).sort();
-  /** The titles listed under the High heading of the Inbox in `root`. */
-  const listedHigh = (root: ParentNode) => {
-    const high = root.querySelector('section[aria-label="High"]')!;
-    return [high.querySelector('[aria-expanded]')!.textContent, titles(high)];
-  };
-
+  ].map((item) => item.title).sort();
   const home = renderOnWire(<><GlobalInboxTile projects={projects} /><ProjectsTile projects={projects} error={null} onRetry={noop} onRemove={noop} setup={null} /></>);
   await home.show('globalInbox', PARITY_VIEW);
-  expect(listedHigh(document.querySelector('section[aria-label="Inbox"]')!)).toEqual([`High${total}`, highTitles('all')]);
+  expect(titles(document.querySelector('section[aria-label="Inbox"]')!)).toEqual(waitingTitles('all'));
   expect(Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'), (row) => row.querySelector('[data-high]')?.firstChild?.textContent))
     .toEqual([String(PARITY_HIGH['p-a']), String(PARITY_HIGH['p-b'])]);
   unmountPages();
@@ -467,7 +460,7 @@ test('one scenario gives the same High count and items on Home, the project rows
     await lead.show('inbox', { items: own, counts: { high: own.filter((item) => item.priority === 'high').length, normal: 0, low: 0 }, more: [], done: [], snoozed: [] });
     await lead.show('globalInbox', PARITY_VIEW);
     expect(document.querySelector('[aria-label="Inspector"] button')!.textContent).toBe(`Inbox${PARITY_HIGH[projectId]} high priority`);
-    expect(listedHigh(document.querySelector('aside[aria-label="Lead panel"]')!)).toEqual([`High${PARITY_HIGH[projectId]}`, highTitles(projectId)]);
+    expect(titles(document.querySelector('aside[aria-label="Lead panel"]')!)).toEqual(waitingTitles(projectId));
     unmountPages();
   }
   vi.unstubAllGlobals();

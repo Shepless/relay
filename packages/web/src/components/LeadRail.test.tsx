@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { INBOX_ANSWERED_CAP, type RunId, type SessionId } from '@relay-v3/contract';
+import { type RunId, type SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
@@ -105,15 +105,16 @@ test('Open on a waiting or failed playbook opens it over Lead, its chat open or 
   expect(told).toEqual(['open: false', runs[0]]);
 });
 
-test('older items page in place, and a moved boundary drops the page it was read from', async () => {
+test('further waiting items page in place, finished work is not offered, and a moved boundary drops the page it was read from', async () => {
   const wire = mountRail();
   const press = (label: string) => act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === label)!.click());
-  const older = { source: 'completion', at: 9, id: '9' };
+  const further = { source: 'question', at: 9, id: '9' };
   const listed = () => document.querySelector('[aria-label="Older"]')?.textContent ?? '';
-  await wire.show('inbox', { ...inbox, items: [], more: [older, { source: 'archived', at: 1, id: '1' }] });
-  expect(document.body.textContent).not.toContain('Show older items marked done'); // those belong under Done
-  press('Show older finished work');
-  await wire.show('inbox', { ...inbox, items: [report('Long ago', {})], more: [{ ...older, at: 5 }] }); // the page just subscribed to
+  await wire.show('inbox', { ...inbox, items: [], more: [further, { source: 'completion', at: 1, id: '1' }, { source: 'archived', at: 1, id: '1' }] });
+  expect(document.body.textContent).not.toContain('Show older finished work');
+  expect(document.body.textContent).not.toContain('Show older items marked done');
+  press('Show older questions');
+  await wire.show('inbox', { ...inbox, items: [report('Long ago', {})], more: [{ ...further, at: 5 }] }); // the page just subscribed to
   expect(listed()).toContain('Long ago');
   press('Next');
   expect(listed()).not.toContain('Long ago');
@@ -122,25 +123,6 @@ test('older items page in place, and a moved boundary drops the page it was read
   expect(listed()).toContain('Long ago');
   press('Previous');
   expect(listed()).toBe('');
-});
-
-test('a full list of answered cards marks Done as capped with no older archives, and clearing Normal says how many went', async () => {
-  const wire = mountRail();
-  const done = Array.from({ length: INBOX_ANSWERED_CAP }, (_, n) => ({ item: report(`Asked ${n}`, {}), at: n, how: 'answered' }));
-  const doneTab = () => Array.from(document.querySelectorAll('[aria-label="Show"] button')).at(-1)!.textContent;
-  await wire.show('inbox', { ...inbox, done: done.slice(1), more: [] });
-  expect(doneTab()).toBe('Done49');
-  await wire.show('inbox', { ...inbox, items: [report('Weekly', { priority: 'normal', canDismiss: true })], counts: { high: 0, normal: 312, low: 0 }, done, more: [] });
-  expect(doneTab()).toBe('Done50+');
-  act(() => document.querySelector<HTMLButtonElement>('section[aria-label="Normal"] [aria-expanded]')!.click());
-  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click());
-  expect(doneTab()).toBe('Done50+');
-  await wire.answer('chat.inbox', {});
-
-  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Clear all Normal"]')!.click());
-  await wire.answer('chat.inbox', { archived: 311 });
-  expect(wire.calls('chat.inbox').at(-1)).toEqual({ op: 'archivePriority', priority: 'normal' });
-  expect(wire.socket.toasts.get().at(-1)).toMatchObject({ title: 'Marked 311 done' });
 });
 
 test('the phone sheet subscribes only once opened, on the tab the address names', () => {

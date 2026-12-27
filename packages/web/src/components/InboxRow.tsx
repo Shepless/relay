@@ -21,25 +21,17 @@ export interface InboxRowData extends InboxTarget {
   readonly stale?: boolean | undefined;
 }
 
-/** Which list the row is in: what waits, what comes back later, or what was dealt with. */
+/** Which list the row is in: what waits, or what comes back later. */
 export type InboxRowState =
   | { readonly view: 'todo' }
-  | { readonly view: 'snoozed'; readonly until: number }
-  | { readonly view: 'done'; readonly at: number; readonly how: 'done' | 'answered'; readonly answer?: string | undefined };
+  | { readonly view: 'snoozed'; readonly until: number };
 
 const TODO: InboxRowState = { view: 'todo' };
 
-const noteOf = (state: InboxRowState): string | null => {
-  if (state.view === 'todo') return null;
-  if (state.view === 'snoozed') return backAt(state.until);
-  const how = state.how === 'done' ? 'Dismissed' : state.answer === undefined ? 'You answered' : `You answered: ${state.answer}`;
-  return `${how} · ${ago(state.at)}`;
-};
-
-/** The line under the title: what was done with the item, or what it says where that adds to its badge. */
+/** The line under the title: when a snoozed item comes back, or what the item says where that adds to its badge. */
 function detailOf({ subtitle, badge }: InboxItem, state: InboxRowState): string {
-  const repeats = subtitle.trim().toLowerCase() === badge.trim().toLowerCase();
-  return noteOf(state) ?? (repeats ? '' : subtitle);
+  if (state.view === 'snoozed') return backAt(state.until);
+  return subtitle.trim().toLowerCase() === badge.trim().toLowerCase() ? '' : subtitle;
 }
 
 interface PartProps {
@@ -54,7 +46,7 @@ function UnreadDot({ row: { item }, state }: PartProps) {
   return <span aria-label="Unread" role="img" className="size-1.5 shrink-0 rounded-full bg-primary" />;
 }
 
-/** Where the item is from, what it is and, while it waits, how old it is: elsewhere its note says when. */
+/** Where the item is from, what it is and, while it waits, how old it is: a snoozed one says when it is back. */
 function Tags({ row: { item, project, iconUrl, projectId }, state, message }: PartProps) {
   return (
     <>
@@ -92,18 +84,17 @@ interface InboxRowProps {
 }
 
 /**
- * The one Inbox row, the same wherever it is listed: it draws what the item declares (priority, badge, buttons, what it
- * can open, whether it can be put away), never what kind of item it is. What waits at High is a raised card with its
- * buttons spelled out; everything else is two lines that open when pressed. A waiting row leaves as soon as it is dealt with.
+ * The one Inbox row, the same wherever it is listed: it draws what the item declares (badge, reason, buttons, what it
+ * can open, whether it can be put away), never what kind of item it is. What waits is a raised card with its buttons
+ * spelled out, and leaves as soon as it is dealt with; a snoozed one is two lines that open when pressed.
  */
 export function InboxRow({ row, actions, state = TODO, message = false, onJump }: InboxRowProps) {
   const [answering, setAnswering] = useState<number | null>(null);
   const { item, projectId } = row;
   if (state.view === 'todo' && actions.moves.has(moveKey(row, item))) return null;
-  const shape = state.view === 'todo' && item.priority === 'high' ? 'card' : 'compact';
-  const { Body, row: frame, body } = SHAPE[shape];
-  // a card's own button opens it, unless there is a message to go to; a compact row is opened by pressing it
-  const opensByPress = onJump !== undefined || shape === 'compact';
+  const { Body, row: frame, body } = SHAPE[state.view];
+  // a card's own button opens it, unless there is a message to go to; a snoozed row is opened by pressing it
+  const opensByPress = onJump !== undefined || state.view === 'snoozed';
   return (
     <FlatListRow data-item={[projectId, inboxKey(item)].filter((part) => part !== null).join('/')} className={frame}>
       <div className={cn('@container relative flex min-w-0 flex-col gap-1.5 px-3', body)}>
@@ -121,7 +112,7 @@ function Answering({ row, actions, cardId }: { readonly row: InboxRowData; reado
   if (cardId === null || projectId === null) return null;
   return (
     <div className="relative min-w-0">
-      <InlineAnswer projectId={projectId} item={item} cardId={cardId} onAnswered={(answer) => actions.answered(row, item, answer)} />
+      <InlineAnswer projectId={projectId} item={item} cardId={cardId} onAnswered={() => actions.answered(row, item)} />
     </div>
   );
 }
@@ -161,56 +152,30 @@ function CardBody(props: BodyProps) {
   );
 }
 
-/** Whether a compact row draws a button of its own on its second line. */
-const hasButton = ({ item, projectId }: InboxRowData): boolean => item.actions.some(({ verb }) => verb !== 'open') || attachmentOf(item, projectId) !== undefined;
-
-/** What a compact row says after its tags, on what is left of the line. */
-function CompactDetail({ row, state, className }: Pick<PartProps, 'row' | 'state'> & { readonly className: string | false }) {
-  const detail = detailOf(row.item, state);
-  if (detail === '' && !row.stale) return null;
-  return <p className={cn('m-0 flex-1 truncate text-xs text-muted-foreground tabular-nums', state.view === 'todo' ? 'min-w-0' : 'min-w-24', className)}>{row.stale && <Stale />}{row.stale && detail !== '' && ' · '}{detail}</p>;
-}
-
-/**
- * Two lines at every width: the second never wraps, its project and badge give way first. What puts the item away or
- * brings it back stands beside both lines; where it is narrow and the second line is full, beside the title alone.
- */
-function CompactBody(props: BodyProps) {
-  const { row, actions, state, message } = props;
-  const todo = state.view === 'todo';
-  const buttoned = todo && hasButton(row);
-  const full = !todo || buttoned;
+/** Two lines at every width, with what brings it back beside both. */
+function SnoozedBody({ row, actions, state, message }: BodyProps) {
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
       <Title row={row} state={state} message={message} clip />
-      <div className={cn('row-start-2 flex min-w-0 items-center gap-1.5 text-[11px] [&_button]:shrink-0', full && 'col-span-2 @lg:col-span-1', THROUGH)}>
+      <div className={cn('row-start-2 flex min-w-0 items-center gap-1.5 text-[11px]', THROUGH)}>
         <Tags row={row} state={state} message={message} />
-        <CompactDetail row={row} state={state} className={buttoned && 'hidden @lg:block'} />
-        {todo && <><Buttons {...props} /><Attachment row={row} /></>}
+        <p className="m-0 min-w-24 flex-1 truncate text-xs text-muted-foreground tabular-nums">{row.stale && <Stale />}{row.stale && ' · '}{detailOf(row.item, state)}</p>
       </div>
-      <span className={cn('relative col-start-2 row-start-1 flex', full ? '@lg:row-span-2' : 'row-span-2')}>
-        {todo ? <PutAway row={row} actions={actions} /> : <AsideButtons row={row} actions={actions} state={state} />}
-      </span>
+      <Button variant="ghost" size="sm" className="relative col-start-2 row-span-2 row-start-1" onClick={() => actions.bringBack(row, row.item)}>Bring back now</Button>
     </div>
   );
 }
 
-/** How the two shapes of a row are framed: a raised card, or a plain line in the list. */
+/** How a row is framed in each list: a raised card, or a plain line. */
 const SHAPE = {
-  card: { Body: CardBody, row: 'rounded-xl bg-card ring-1 ring-edge ring-inset before:hidden md:rounded-xl', body: 'py-2.5' },
-  compact: { Body: CompactBody, row: undefined, body: 'min-h-14 justify-center py-2' },
+  todo: { Body: CardBody, row: 'rounded-xl bg-card ring-1 ring-edge ring-inset before:hidden md:rounded-xl', body: 'py-2.5' },
+  snoozed: { Body: SnoozedBody, row: undefined, body: 'min-h-14 justify-center py-2' },
 } as const;
 
-/** The file a row offers to open, if it offers one. The host has no files of its own to open. */
-function attachmentOf({ attachment, priority }: InboxItem, projectId: string | null) {
-  // Low history stays uncluttered: its code is a press away once the item is open
-  return projectId === null || (attachment?.kind === 'code' && priority === 'low') ? undefined : attachment;
-}
-
-/** What the item can open, with its drawer. */
+/** What the item can open, with its drawer. The host has no files of its own to open. */
 function Attachment({ row: { projectId, item } }: { readonly row: InboxRowData }) {
   const [viewing, setViewing] = useState(false);
-  const attachment = attachmentOf(item, projectId);
+  const { attachment } = item;
   if (attachment === undefined || projectId === null) return null;
   return (
     <>
@@ -232,17 +197,6 @@ function Buttons({ row, actions, answering, onAnswering, opensByPress }: BodyPro
       </Button>
     );
   });
-}
-
-interface AsideButtonsProps {
-  readonly row: InboxRowData;
-  readonly actions: InboxActions;
-  readonly state: Exclude<InboxRowState, { view: 'todo' }>;
-}
-
-function AsideButtons({ row, actions, state }: AsideButtonsProps) {
-  if (state.view === 'snoozed') return <Button variant="ghost" size="sm" onClick={() => actions.bringBack(row, row.item)}>Bring back now</Button>;
-  return state.how === 'done' && <Button variant="ghost" size="sm" onClick={() => actions.moveBack(row, row.item)}>Move back</Button>;
 }
 
 function PutAway({ row, actions }: { readonly row: InboxRowData; readonly actions: InboxActions }) {

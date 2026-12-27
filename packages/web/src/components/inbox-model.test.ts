@@ -1,6 +1,6 @@
 import type { InboxItem } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { byPriority, inboxHref, tomorrow9am } from './inbox-model';
+import { byGroup, inboxHref, tomorrow9am } from './inbox-model';
 
 const NOW = new Date(2026, 11, 31, 23, 30).getTime();
 const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
@@ -22,13 +22,13 @@ test('each item opens where it is dealt with', () => {
   expect(href({ kind: 'trigger', runId: 'run1' as never })).toBe('#/p/p1/triggers?trigger=x&run=run1');
 });
 
-test('rows group by priority, newest first within one', () => {
-  const groups = byPriority([
-    item('done'),
-    item('reply', { priority: 'normal' }),
-    item('older', { priority: 'high', occurredAt: NOW - 5000 }),
-    item('ask', { priority: 'high' }),
-    item('land', { priority: 'high', occurredAt: NOW - 2000 }),
+test('rows group by type in the fixed order, the most urgent and newest first within one, with no empty group', () => {
+  const groups = byGroup([
+    item('remind', { alertKey: 'highReminder', priority: 'high' }),
+    item('older', { alertKey: 'highQuestion', priority: 'high', occurredAt: NOW - 5000 }),
+    item('held', { alertKey: 'highHeldBuild', priority: 'high' }),
+    item('ask', { alertKey: 'highApproval', priority: 'high' }),
   ], (each) => each);
-  expect(Object.values(groups).map((rows) => rows.map((each) => each.entityId))).toEqual([['ask', 'land', 'older'], ['reply'], ['done']]);
+  expect(groups.map(({ group, rows }) => [group, rows.map((each) => each.entityId)]))
+    .toEqual([['decisions', ['ask', 'older']], ['blocked', ['held']], ['reminders', ['remind']]]);
 });

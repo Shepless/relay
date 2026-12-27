@@ -34,26 +34,27 @@ afterEach(() => {
   window.location.hash = '';
 });
 
-test('a card draws what its item declares, and a live blocker is never offered Dismiss', () => {
+test('every waiting item is a card with its reason and its buttons, and a live blocker is never offered Dismiss', () => {
   renderOnWire(<List />);
   expect(buttons('Build one')).toEqual(['Try again', 'Open build', SNOOZE]);
-  // a Normal row opens when pressed
-  expect(buttons('Checks')).toEqual(['Open: Checks', 'Fix it', 'Ask Lead', SNOOZE, 'Dismiss']);
+  expect(buttons('Checks')).toEqual(['Fix it', 'Ask Lead', SNOOZE, 'Dismiss']);
   expect(card('Build one')!.textContent).toContain('Held build');
+  expect(card('Build one')!.querySelector('p')!.textContent).toBe('On hold');
   expect(document.querySelectorAll('[aria-label="Unread"]')).toHaveLength(3);
 });
 
-test('a Low row opens on press with no Open button, no View code and no line that only repeats its badge', () => {
-  const done = item({ kind: 'completion', title: 'Tidy', subtitle: 'Quick task', badge: 'Quick task', priority: 'low', canDismiss: true, alertKey: 'lowQuickTask', sliceId: SLICE as NonNullable<InboxItem['sliceId']>,
-    attachment: { kind: 'code', label: 'View code', sliceId: SLICE as NonNullable<InboxItem['sliceId']> }, actions: [{ verb: 'open', label: 'Open work' }] });
-  function Low() {
-    return <InboxRow row={{ projectId: 'p1', item: done }} actions={useInboxActions()} />;
+test('a snoozed row says when it is back, opens on press and can be brought back now', () => {
+  const held = item({ title: 'Later', sliceId: SLICE as NonNullable<InboxItem['sliceId']> });
+  function Snoozed() {
+    return <InboxRow row={{ projectId: 'p1', item: held }} actions={useInboxActions()} state={{ view: 'snoozed', until: 1 }} />;
   }
-  renderOnWire(<Low />);
-  expect(buttons('Tidy')).toEqual(['Open: Tidy', SNOOZE, 'Dismiss']);
-  expect(card('Tidy')!.querySelector('p')).toBeNull();
-  act(() => card('Tidy')!.querySelector('button')!.click());
+  const wire = renderOnWire(<Snoozed />);
+  expect(buttons('Later')).toEqual(['Open: Later', 'Bring back now']);
+  expect(card('Later')!.querySelector('p')!.textContent).toMatch(/^Back /);
+  act(() => card('Later')!.querySelector('button')!.click());
   expect(window.location.hash).toContain(`slice=${SLICE}`);
+  act(() => card('Later')!.querySelectorAll('button')[1]!.click());
+  expect(wire.calls('chat.inbox')).toMatchObject([{ op: 'unsnooze', entityId: 'a' }]);
 });
 
 test('each button does what it declares, a host item is triaged by the server, and a refusal brings the card back', async () => {

@@ -69,7 +69,6 @@ function OlderPage({ projectId, cursor, actions, previous, next }: PageProps) {
 
 function PageRows({ projectId, inbox, actions }: OlderProps & { readonly inbox: ProjectInbox }) {
   const rows = [
-    ...inbox.done.map(({ item, at, how, answer }) => ({ item, state: { view: 'done', at, how, answer } as const })),
     ...inbox.snoozed.map(({ item, until }) => ({ item, state: { view: 'snoozed', until } as const })),
     ...inbox.items.map((item) => ({ item, state: undefined })),
   ];

@@ -1,4 +1,4 @@
-import { canDismiss, INBOX_ANSWERED_CAP, type InboxCursor, type InboxItem, type ProjectInbox, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { type InboxCursor, type InboxItem, type ProjectInbox, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
@@ -12,7 +12,7 @@ import { HighCount } from './relay/Badge';
 import { InboxPanel, type InboxView } from './InboxPanel';
 import type { InboxRowData } from './InboxRow';
 import { projectFromHost } from './home/global-inbox-model';
-import { byPriority, messageTargetOf } from './inbox-model';
+import { messageTargetOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState } from './relay/Panel';
 import { StatusDot } from './relay/Status';
@@ -306,9 +306,12 @@ function useRailView(props: LeadRailProps) {
   };
 }
 
-/** The sources that hold the older items of one of the panel's views. */
+/** Sources of finished work, which the Inbox no longer lists, so no page of them is offered. */
+const FINISHED: ReadonlySet<InboxCursor['source']> = new Set(['archived', 'completion', 'shipped', 'finishedPlaybook', 'comparison']);
+
+/** The sources that hold the further items of one of the panel's views. */
 const olderCursors = (more: readonly InboxCursor[], view: InboxView): readonly InboxCursor[] =>
-  more.filter(({ source }) => (source === 'snoozed' ? 'snoozed' : source === 'archived' ? 'done' : 'todo') === view);
+  more.filter(({ source }) => !FINISHED.has(source) && (source === 'snoozed') === (view === 'snoozed'));
 
 /** `actions` with a playbook opened in its slide-over over Lead: its address is Lead's own, so going there would show nothing. */
 function withPlaybooks(actions: InboxActions, onOpenPlaybook: LeadRailProps['onOpenPlaybook']): InboxActions {
@@ -331,33 +334,27 @@ interface InboxTabProps extends LeadRailProps {
   readonly actions: InboxActions;
 }
 
-const NO_INBOX: Pick<ProjectInbox, 'items' | 'snoozed' | 'done'> = { items: [], snoozed: [], done: [] };
-const NO_HOST: Pick<NonNullable<RailInbox['host']>, 'rows' | 'snoozed' | 'done'> = { rows: [], snoozed: [], done: [] };
+const NO_INBOX: Pick<ProjectInbox, 'items' | 'snoozed'> = { items: [], snoozed: [] };
+const NO_HOST: Pick<NonNullable<RailInbox['host']>, 'rows' | 'snoozed'> = { rows: [], snoozed: [] };
 
 /** The project's own items, then the host's that name it, as the panel lists them. */
 function listsOf(projectId: string, inbox: RailInbox['inbox'], host: RailInbox['host']) {
-  const { items, snoozed, done } = inbox ?? NO_INBOX;
+  const { items, snoozed } = inbox ?? NO_INBOX;
   const added = host ?? NO_HOST;
   const own = <T extends object>(entry: T) => ({ projectId, ...entry });
   const hosted = <T extends object>(entry: T) => ({ ...entry, projectId, host: true });
   return {
     rows: [...items.map((item) => own({ item })), ...added.rows.map(({ item }) => hosted({ item }))],
     snoozed: [...snoozed.map(own), ...added.snoozed.map(({ item, until }) => hosted({ item, until }))],
-    done: [...done.map(own), ...added.done.map(({ item, at, how }) => hosted({ item, at, how }))],
   };
 }
 
-/** The panel's exact totals: the project's own counts, from the same read as its rows, and the host's items beside them. */
-function totalsOf(inbox: RailInbox['inbox'], host: RailInbox['host']) {
-  if (inbox === null) return undefined;
-  const hosted = byPriority((host ?? NO_HOST).rows, (row) => row.item);
+/** How many of the project's waiting items its exact counts name beyond those it lists. */
+function uncarriedOf(inbox: RailInbox['inbox']): number {
+  if (inbox === null) return 0;
   const { high, normal, low } = inbox.counts;
-  return { high: high + hosted.high.length, normal: normal + hosted.normal.length, low: low + hosted.low.length };
+  return Math.max(0, high + normal + low - inbox.items.length);
 }
-
-/** Whether Done leaves out older items: archives have a further page, or the answered cards fill their share. */
-const doneCapped = ({ more, done }: ProjectInbox): boolean =>
-  more.some(({ source }) => source === 'archived') || done.filter(({ how }) => how === 'answered').length >= INBOX_ANSWERED_CAP;
 
 function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, host, error, retry }, actions }: InboxTabProps) {
   const lists = useMemo(() => listsOf(projectId, inbox, host), [projectId, inbox, host]);
@@ -368,13 +365,9 @@ function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { i
   };
   const shown = withPlaybooks(actions, onOpenPlaybook);
   const older = (view: InboxView) => <OlderItems projectId={projectId} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} />;
-  const clear = (priority: 'normal' | 'low') => {
-    const hosted = (host ?? NO_HOST).rows.map(({ item }) => item).filter((item) => item.priority === priority && canDismiss(item));
-    actions.clear(priority, inbox && inbox.counts[priority] > 0 ? [projectId] : [], hosted);
-  };
   return (
     <div className="flex min-h-full flex-1 flex-col p-1">
-      <InboxPanel {...lists} totals={totalsOf(inbox, host)} doneHasMore={inbox !== null && doneCapped(inbox)} onClearPriority={clear} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
+      <InboxPanel {...lists} uncarried={uncarriedOf(inbox)} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
     </div>
   );
 }

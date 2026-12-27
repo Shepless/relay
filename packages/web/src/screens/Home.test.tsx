@@ -137,14 +137,14 @@ const card = (entityId: string, priority: 'high' | 'low', extra: object = {}) =>
   priority, badge: 'Alert', canDismiss: false, canSnooze: true, alertKey: 'normalReport', actions: [{ verb: 'open', label: 'Open' }], ...extra,
 });
 
-test('the Inbox filters by project or Host, triages each item where it lives, and agrees with the project rows on High', async () => {
+test('the Inbox filters by project or Host, groups what waits by type, and triages each item where it lives', async () => {
   const wire = renderOnWire(<Home />);
   await wire.show('projects', { projects: [RELAY, ATLAS] });
   await wire.show('globalInbox', {
     host: { items: [{ item: card('Sign in again', 'high', { kind: 'host_update', canDismiss: true, alertKey: 'normalHostUpdate' }) }], snoozed: [], done: [] },
     projects: [
-      { projectId: 'p1', syncedAt: 1, stale: false, counts: { high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice' }), card('Quiet one', 'low', { readAt: 1 })] },
-      { projectId: 'p2', syncedAt: 1, stale: true, counts: { high: 1 }, items: [card('Ship it', 'high', { kind: 'release' })] },
+      { projectId: 'p1', syncedAt: 1, stale: false, counts: { high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice', alertKey: 'highHeldBuild' }), card('Quiet one', 'low', { readAt: 1 })] },
+      { projectId: 'p2', syncedAt: 1, stale: true, counts: { high: 1 }, items: [card('Ship it', 'high', { kind: 'release', alertKey: 'highRelease' })] },
     ],
   });
   const inbox = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"]')!;
@@ -152,8 +152,8 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   const headings = () => Array.from(inbox().querySelectorAll('[data-slot="flat-group-bar"] [aria-expanded]'), (bar) => bar.textContent);
   const badges = () => Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'), (row) => row.querySelector('[data-high]')?.firstChild?.textContent);
   const pill = (label: string) => act(() => Array.from(inbox().querySelectorAll<HTMLButtonElement>('[aria-label="Project"] button')).find((each) => each.textContent === label)!.click());
-  expect(headings()).toEqual(['High5', 'Low1']);
-  act(() => inbox().querySelector<HTMLButtonElement>('section[aria-label="Low"] [aria-expanded="false"]')!.click());
+  const tabs = () => Array.from(inbox().querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent);
+  expect([tabs(), headings()]).toEqual([['Needs you6', 'Snoozed'], ['Releases1', 'Blocked work1', 'System & access2']]);
   expect(badges()).toEqual(['3', '1']);
   expect(Array.from(inbox().querySelectorAll('[data-project]'), (each) => each.textContent).sort()).toEqual(['AAtlas', 'Host', 'RRelay', 'RRelay']);
   expect(inbox().querySelectorAll('[aria-label="Unread"]')).toHaveLength(3);
@@ -161,9 +161,9 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   expect(button('2 more in Relay')).toBeDefined();
 
   pill('Relay');
-  expect([headings(), titles()]).toEqual([['High3', 'Low1'], ['Pick a day', 'Quiet one']]);
+  expect([tabs(), headings(), titles()]).toEqual([['Needs you4', 'Snoozed'], ['Blocked work1', 'System & access1'], ['Pick a day', 'Quiet one']]);
   click('Snooze until tomorrow 9:00 AM');
-  expect(headings()).toEqual(['High2', 'Low1']);
+  expect([tabs(), headings()]).toEqual([['Needs you3', 'Snoozed1'], ['System & access1']]);
   const [snooze] = wire.calls('chat.inbox') as { op: string; until: number }[];
   expect(snooze).toMatchObject({ op: 'snooze', kind: 'slice', entityId: 'Pick a day', occurrence: '1' });
   expect(new Date(snooze!.until).getHours()).toBe(9);
@@ -172,10 +172,10 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   expect(wire.calls('chat.inbox').at(-1)).toMatchObject({ op: 'unsnooze', entityId: 'Pick a day' });
 
   pill('Host');
-  expect([headings(), titles()]).toEqual([['High1'], ['Sign in again']]);
+  expect([headings(), titles()]).toEqual([['System & access1'], ['Sign in again']]);
   click('Dismiss');
   expect(wire.calls('global.inbox.triage')).toEqual([{ op: 'archive', kind: 'host_update', entityId: 'Sign in again', occurrence: '1' }]);
-  expect(Array.from(inbox().querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent)).toEqual(['To do', 'Snoozed', 'Done1']);
+  expect(tabs()).toEqual(['Needs you', 'Snoozed']);
   expect(wire.views()).not.toContain('inbox');
 });
 

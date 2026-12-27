@@ -1,4 +1,6 @@
-import { compareInboxItems, inboxDestination, type InboxCursor, type InboxItem, type InboxPriority } from '@relay-v3/contract';
+import {
+  compareInboxItems, INBOX_GROUPS, inboxDestination, inboxGroupOf, type InboxCursor, type InboxGroup, type InboxItem,
+} from '@relay-v3/contract';
 import { homeHref, parseHash, projectHref, settingsOverlayHref, type SettingsSection } from '../layouts/nav';
 
 /** 9:00 AM on the next calendar day in the owner's own time zone; `Date` settles month ends and clock changes. */
@@ -22,15 +24,13 @@ export function messageTargetOf({ kind, sessionId, occurrence, ordinal: asked }:
   return sessionId !== undefined && Number.isInteger(ordinal) ? { sessionId, ordinal: ordinal! } : null;
 }
 
-export type PriorityGroups<T> = Readonly<Record<InboxPriority, readonly T[]>>;
-
-/** `rows` under High, Normal and Low, each in the Inbox's one order. */
-export function byPriority<T>(rows: readonly T[], itemOf: (row: T) => InboxItem): PriorityGroups<T> {
-  const ordered = rows
-    .map((row) => ({ row, order: itemOf(row) }))
-    .sort((a, b) => compareInboxItems(a.order, b.order));
-  const of = (priority: InboxPriority) => ordered.filter(({ order }) => order.priority === priority).map(({ row }) => row);
-  return { high: of('high'), normal: of('normal'), low: of('low') };
+/** `rows` under the Inbox's type groups, in the order they are shown, each in the Inbox's one order; empty groups are left out. */
+export function byGroup<T>(rows: readonly T[], itemOf: (row: T) => InboxItem): readonly { readonly group: InboxGroup; readonly rows: readonly T[] }[] {
+  const ordered = [...rows].sort((a, b) => compareInboxItems(itemOf(a), itemOf(b)));
+  return INBOX_GROUPS.flatMap((group) => {
+    const listed = ordered.filter((row) => inboxGroupOf(itemOf(row).alertKey) === group);
+    return listed.length === 0 ? [] : [{ group, rows: listed }];
+  });
 }
 
 /** Where opening an item leads. A host item (no project) opens over the page the owner is on, or Home. */

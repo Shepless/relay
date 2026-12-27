@@ -1,5 +1,5 @@
 import {
-  EFFORTS, INBOX_PRIORITIES, INBOX_TYPES, type InboxAlertKey, type InboxPriority, type RpcInput, type RpcOutput,
+  ACTION_INBOX_TYPES, EFFORTS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_TYPES, inboxGroupOf, type InboxAlertKey, type InboxGroup, type RpcInput, type RpcOutput,
 } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
@@ -33,8 +33,8 @@ type ServerStatus = RpcOutput<'global.server.status'>;
 type ServerAction = RpcInput<'global.server.act'>['action'];
 type Section = 'general' | 'server';
 
-type AlertType = keyof typeof INBOX_TYPES;
-/** Each Inbox type's row: its glyph and what it is about. */
+type AlertType = (typeof ACTION_INBOX_TYPES)[number];
+/** Each alert's row: its glyph and what it is about. */
 const ALERTS: Readonly<Record<AlertType, { readonly icon: IconName; readonly hint: string }>> = {
   question: { icon: 'message-circle-question', hint: 'Lead needs an answer from you' },
   approval: { icon: 'square-check', hint: 'A design or plan is waiting for your yes' },
@@ -44,21 +44,6 @@ const ALERTS: Readonly<Record<AlertType, { readonly icon: IconName; readonly hin
   preview_down: { icon: 'monitor-off', hint: 'Your preview stopped working' },
   sign_in: { icon: 'key-round', hint: 'A subscription needs you to sign in again' },
   reminder: { icon: 'pin', hint: 'Lead got back to you on something' },
-  ready_to_cut: { icon: 'tag', hint: 'Finished work you can put in a release' },
-  report: { icon: 'file-text', hint: 'There is a new report to read' },
-  check_health: { icon: 'first-aid', hint: 'Checks are slow, or fail at random' },
-  reply: { icon: 'message-square', hint: 'Lead replied in a chat you left' },
-  host_update: { icon: 'download', hint: 'A new version of Relay is available' },
-  high_load: { icon: 'cpu', hint: 'This computer has been busy for a while' },
-  milestone_done: { icon: 'flag', hint: 'Every part of a milestone is finished' },
-  quick_task: { icon: 'zap', hint: 'A quick task is finished' },
-  shipped: { icon: 'package-check', hint: 'A release is out' },
-};
-/** Each priority's heading, and the dot that marks it by shape as well as colour. Only High rings until the owner says otherwise. */
-const TIERS: Readonly<Record<InboxPriority, { readonly label: string; readonly hint: string; readonly dot: string; readonly on: boolean }>> = {
-  high: { label: 'High', hint: 'You’re blocked, something broke, or Lead has what you asked for.', dot: 'bg-warning', on: true },
-  normal: { label: 'Normal', hint: 'Worth a look today, but nothing is stuck.', dot: 'border-[1.5px] border-muted-foreground', on: false },
-  low: { label: 'Low', hint: 'Good news you can catch up on later.', dot: 'border-[1.5px] border-dotted border-muted-foreground', on: false },
 };
 /** The actions that ask first: what the dialog says and the button that goes ahead. */
 const CONFIRM: Readonly<Record<Exclude<ServerAction, 'backup' | 'checkUpdates'>, { readonly title: string; readonly body: string; readonly go: string; readonly destructive: boolean }>> = {
@@ -431,65 +416,37 @@ function Notifications({ settings: state }: { readonly settings: SettingsState }
       {eventsError !== null && <p role="alert" className="text-sm text-destructive">{eventsError}</p>}
       {state.settings === null ? (state.loadError === null && <Reading rows={4} />) : (
         <>
-          {INBOX_PRIORITIES.map((priority) => <AlertTier key={priority} priority={priority} state={state} />)}
-          <p className="small text-muted-foreground">Each group remembers your own picks when you switch it off and on again.</p>
+          {INBOX_GROUPS.map((group) => <AlertGroup key={group} group={group} state={state} />)}
         </>
       )}
     </>
   );
 }
 
-/** Where this browser keeps what a group had on when its switch turned it off. */
-const picksKey = (priority: InboxPriority): string => `relay.alert-picks.${priority}`;
-
-/**
- * One priority's alerts: a switch for each type, under one for them all, which is on while any of them is. Turning the
- * group back on restores what it had, or all of it where nothing was kept.
- */
-function AlertTier({ priority, state }: { readonly priority: InboxPriority; readonly state: SettingsState }) {
-  const tier = TIERS[priority];
+/** One Inbox type group's alerts, a switch for each. */
+function AlertGroup({ group, state }: { readonly group: InboxGroup; readonly state: SettingsState }) {
   const notify = state.settings?.notify ?? false;
   const events = state.settings?.notifyEvents ?? {};
-  const types = (Object.keys(INBOX_TYPES) as AlertType[]).filter((type) => INBOX_TYPES[type].priority === priority);
-  const keys = types.map((type) => INBOX_TYPES[type].alertKey);
-  const on = keys.filter((key) => events[key] ?? tier.on);
   const save = (changes: Partial<Record<InboxAlertKey, boolean>>) => void state.save({ notifyEvents: { ...events, ...changes } });
-  const setAll = (checked: boolean) => {
-    if (!checked) localStorage.setItem(picksKey(priority), on.join());
-    const kept = (localStorage.getItem(picksKey(priority)) ?? '').split(',');
-    const restores = keys.some((key) => kept.includes(key));
-    save(Object.fromEntries(keys.map((key) => [key, checked && (!restores || kept.includes(key))])));
-  };
   return (
-    <section aria-label={tier.label} className="flex min-w-0 shrink-0 flex-col pt-2">
-      <div className="flex min-h-11 items-center gap-3 pb-1">
-        <span aria-hidden="true" className={cn('mx-1.5 size-2 shrink-0 rounded-full', tier.dot)} />
-        <div className="min-w-0 flex-1">
-          <h3 className="label">
-            {tier.label}
-            <span className="ml-2 text-xs font-normal text-muted-foreground tabular-nums">{on.length} of {keys.length} on</span>
-          </h3>
-          <p className="small text-muted-foreground">{tier.hint}</p>
-        </div>
-        <Switch aria-label={`All ${tier.label} alerts`} disabled={!notify} checked={on.length > 0} onCheckedChange={setAll} />
-      </div>
-      <div className="grid w-full border-b border-hairline md:grid-cols-2 md:gap-x-8">
-        {types.map((type) => {
+    <FlatGroup label={INBOX_GROUP_LABELS[group]} className="max-md:-mx-4">
+      <div className="flex min-w-0 flex-col px-4 md:px-0">
+        {ACTION_INBOX_TYPES.filter((type) => inboxGroupOf(INBOX_TYPES[type].alertKey) === group).map((type) => {
           const { alertKey, badge } = INBOX_TYPES[type];
           return (
             <FlatSettingRow
               key={type}
               inline
-              className="border-t border-hairline before:hidden"
               icon={ALERTS[type].icon}
               label={badge}
               description={ALERTS[type].hint}
-              control={<Switch aria-label={badge} disabled={!notify} checked={events[alertKey] ?? tier.on} onCheckedChange={(checked) => save({ [alertKey]: checked })} />}
+              // every alert that asks for action rings until the owner says otherwise
+              control={<Switch aria-label={badge} disabled={!notify} checked={events[alertKey] ?? true} onCheckedChange={(checked) => save({ [alertKey]: checked })} />}
             />
           );
         })}
       </div>
-    </section>
+    </FlatGroup>
   );
 }
 

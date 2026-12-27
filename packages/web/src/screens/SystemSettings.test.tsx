@@ -167,32 +167,22 @@ test('settings save what was chosen: Lead default, spill watermark, push and eac
   expect(alerts(region('Defaults'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
   screen.showTab('notifications'); // the failed saves stay with the settings, which live above the tabs
   expect(chrome()).toBe('Not saved');
-  const tiers = () => ['High', 'Normal', 'Low'].map((tier) => {
-    const switches = Array.from((region(tier) as HTMLElement).querySelectorAll('[role="switch"]'), (each) => each.getAttribute('aria-checked') === 'true');
-    return [region(tier)?.querySelector('h3 span')?.textContent, switches[0]];
-  });
-  // unsaved switches read as their priority's default
-  expect(tiers()).toEqual([['8 of 8 on', true], ['0 of 6 on', false], ['0 of 3 on', false]]);
-  click('Reply');
+  const groups = () => ['Decisions & approvals', 'Releases', 'Blocked work', 'System & access', 'Reminders'].map((group) =>
+    Array.from((region(group) as HTMLElement).querySelectorAll('[role="switch"]'), (each) => `${each.getAttribute('aria-label')}${each.getAttribute('aria-checked') === 'true' ? '*' : ''}`));
+  // the eight action alerts alone, each on until saved otherwise
+  expect(groups()).toEqual([['Question*', 'Approval*'], ['Release ready*'], ['Held build*', 'Failed run*'], ['Sign-in expired*', 'Preview down*'], ['Reminder*']]);
+  expect(document.querySelectorAll('[role="switch"]')).toHaveLength(9); // and Send alerts
   click('Question');
-  click('All High alerts');
-  expect(tiers().slice(0, 2)).toEqual([['0 of 8 on', false], ['1 of 6 on', true]]);
-  click('All High alerts'); // the picks come back
-  expect(tiers()[0]).toEqual(['7 of 8 on', true]);
-  expect(button('Question').getAttribute('aria-checked')).toBe('false');
-  click('All Low alerts'); // nothing kept: all of them
-  expect(tiers()[2]).toEqual(['3 of 3 on', true]);
+  expect(groups()[0]).toEqual(['Question', 'Approval*']);
   click('Send alerts');
-  const sets = screen.calls('global.settings.set').slice(3) as { changes: { notifyEvents?: Record<string, boolean> } }[];
-  expect(sets[0]).toEqual({ changes: { notifyEvents: { ...SETTINGS.notifyEvents, normalReply: true } } });
-  expect(sets.at(-2)?.changes.notifyEvents).toMatchObject({ normalReply: true, highQuestion: false, highApproval: true, lowShipped: true, lowQuickTask: true });
-  expect(sets.at(-1)).toEqual({ changes: { notify: false } });
+  const sets = screen.calls('global.settings.set').slice(3);
+  expect(sets).toEqual([{ changes: { notifyEvents: { ...SETTINGS.notifyEvents, highQuestion: false } } }, { changes: { notify: false } }]);
   expect(screen.calls('global.settings.set').slice(0, 3)).toEqual([
     { changes: { leadDefault: { runner: 'work', model: 'opus', effort: 'medium' } } },
     { changes: { spillWatermarkPercent: 40 } },
     { changes: { spillWatermarkPercent: 100 } },
   ]);
-  expect([button('Question').disabled, button('All High alerts').disabled]).toEqual([true, true]); // alerts off: the types wait
+  expect(button('Question').disabled).toBe(true); // alerts off: the types wait
   await screen.fail('global.settings.set', 'disk full');
   expect(button('Send alerts').getAttribute('aria-checked')).toBe('true');
   expect(alerts(region('Delivery'))).toEqual(['Not saved: disk full']);

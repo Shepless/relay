@@ -1,4 +1,3 @@
-import { canDismiss } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
 import { useLastReady, useRetryView, useView } from '../../transport/react';
@@ -14,7 +13,7 @@ const GLOBAL_INBOX_VIEW = { name: 'globalInbox' } as const;
 
 type Projects = ViewValue<'projects'>['projects'];
 
-const NOTHING: HomeInbox = { rows: [], snoozed: [], done: [], high: 0, more: [], stale: [], unreported: 0 };
+const NOTHING: HomeInbox = { rows: [], snoozed: [], high: 0, more: [], stale: [], unreported: 0 };
 
 /**
  * Every project's Inbox from the host's cached `globalInbox` view, so reading it wakes no engine; only acting on an item
@@ -31,12 +30,6 @@ export function GlobalInboxTile({ projects }: { readonly projects: Projects }) {
   // every project's rows, so a move is remembered while another pill is up
   useReportedRows(actions, useMemo(() => (inbox === null ? null : homeInbox(inbox, projects).rows), [inbox, projects]));
   const model = inbox === null ? NOTHING : homeInbox(inbox, projects, scope);
-  /** Clears each shown project that has such items (it clears all its pages), and the host's shown ones. */
-  const clear = (priority: 'normal' | 'low') => {
-    const shown = model.rows.filter(({ item }) => item.priority === priority && canDismiss(item));
-    actions.clear(priority, new Set(shown.flatMap((row) => (!row.host && row.projectId !== null ? [row.projectId] : []))),
-      shown.filter((row) => row.host).map((row) => row.item));
-  };
   return (
     <HomeTile title="Inbox">
       {model.stale.length > 0 && (
@@ -47,9 +40,7 @@ export function GlobalInboxTile({ projects }: { readonly projects: Projects }) {
         beside={<Pills projects={projects} scope={scope} onScope={setScope} />}
         rows={model.rows}
         snoozed={model.snoozed}
-        done={model.done}
-        totals={{ high: model.high }}
-        onClearPriority={clear}
+        uncarried={model.more.reduce((total, { count }) => total + count, 0)}
         actions={actions}
         loading={inbox === null}
         error={entry.status === 'error' ? entry.message : null}
@@ -89,7 +80,7 @@ function Pills({ projects, scope, onScope }: PillsProps) {
 function Elsewhere({ view, model, scope }: { readonly view: InboxView; readonly model: HomeInbox; readonly scope: HomeScope }) {
   if (view !== 'todo') {
     if (scope === 'host') return null;
-    return <p className="caption m-0 py-2 text-muted-foreground">Project items you snooze or finish are kept in that project’s Inbox.</p>;
+    return <p className="caption m-0 py-2 text-muted-foreground">Project items you snooze are kept in that project’s Inbox.</p>;
   }
   return (
     <>
