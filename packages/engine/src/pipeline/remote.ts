@@ -1,6 +1,6 @@
 // Runs a slice's check, or its AI turn, on the worker its lease was granted on. Main owns the lease and the evidence; the
-// worker gets only a pinned commit and the build recipe's files. A check that brings no result runs again here, under a fresh
-// lease, unless the project's work may only run on workers.
+// worker gets only a pinned commit and the build recipe's files. A check that brings no result, or cannot run there for want of
+// a tool, module or install, runs again here under a fresh lease, unless the project's work may only run on workers.
 import {
   isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
 } from '@relay-v3/contract';
@@ -54,6 +54,12 @@ function checkedResults(checks: Options['checks'], ran: WorkerCheckReport['ran']
       ...(result.telemetry && index === 0 ? { telemetry: { ...result.telemetry, leaseWaitMs: waitMs } } : {}),
     },
   }));
+}
+
+/** The first check that could not run, when none that ran failed: the worker is at fault, not the build. */
+function bootFailure(ran: readonly RanCheck[]): RanCheck | undefined {
+  const failing = ran.filter(({ result }) => !result.passed);
+  return failing.every(({ result }) => result.classification === 'did_not_run') ? failing[0] : undefined;
 }
 
 async function readReport(dir: string): Promise<WorkerCheckReport> {
@@ -115,19 +121,18 @@ export async function placedChecks(
     return dispatch(remote, conn, runId, options, grant);
   }, options.signal);
 
-  let problem: RemoteJobError;
-  if (await runGit(options.rootDir, ['status', '--porcelain', '--untracked-files=normal'], options.signal)) {
-    problem = new RemoteJobError('The build has uncommitted files, so it cannot be sent to a worker', false);
-  } else {
+  // a build with uncommitted files cannot be sent, so it goes straight to the run here
+  if (!await runGit(options.rootDir, ['status', '--porcelain', '--untracked-files=normal'], options.signal)) {
     try {
-      return await place();
+      const placed = await place();
+      const unbooted = sent ? bootFailure(placed.ran) : undefined;
+      if (!unbooted) return placed;
+      console.error(`relay-engine: a check could not run on a worker, so it runs here: ${unbooted.result.summary}`);
     } catch (error) {
       options.signal.throwIfAborted();
       // the connection's end and the lease's cancellation arrive apart, in either order
-      if (error instanceof RemoteJobError) problem = error;
-      else if (lost?.aborted) problem = new RemoteJobError('The worker was lost', true, { cause: error });
-      else throw error;
-      console.error('relay-engine: a check on a worker brought no result:', problem);
+      if (!(error instanceof RemoteJobError) && !lost?.aborted) throw error;
+      console.error('relay-engine: a check on a worker brought no result:', error);
     }
   }
   // The rerun takes a lease of its own: a worker's slot never stands in for one here. A loss made good here is deliberately

@@ -107,8 +107,8 @@ async function slice() {
   };
   const blobs = new BlobStore(join(dir, 'blobs'));
   const step = workflow('feature').steps.find((s) => s.step_type === 'command')!;
-  const check = (remoteJobs: RemoteJobs, suffix = '', onOutput = (): void => undefined) => {
-    const command = 'if [ ! -f .env ]; then echo local; exit 1; fi; test "$(cat .env config/linked)" = copiedcopied && test -d config/empty'
+  const check = (remoteJobs: RemoteJobs, suffix = '', onOutput = (): void => undefined, only?: string) => {
+    const command = only ?? 'if [ ! -f .env ]; then echo local; exit 1; fi; test "$(cat .env config/linked)" = copiedcopied && test -d config/empty'
       + ` && test "$(cat change.txt)" = slice && test "$(cat "$RELAY_CHANGED_FILES")" = change.txt && ./config/run${suffix}`;
     conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command }]));
     return runCheck({ conn, blobs, worktrees, leases, remoteJobs, now: Date.now }, worktree.path, new AbortController().signal, onOutput,
@@ -150,6 +150,24 @@ test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-ch
     expect(blobs.read(String(rows[0]?.['output_hash']))?.trim()).toBe(passes ? 'remote' : 'local');
     expect(conn.prepare('SELECT met FROM acceptance_checks').get()).toEqual({ met: passes ? 1 : 0 });
     expect(readdirSync(jobsDir)).toEqual([]);
+  } finally {
+    close();
+  }
+}, 20_000);
+
+// only the worker's checkout is given `.env`, so these commands fail there alone
+test.each([
+  ['remote-check-boot-fallback', "Error: Cannot find package 'left-pad' imported from /work/check.mjs", true],
+  ['real-remote-failure-no-fallback', 'AssertionError: expected 1 to be 2', false],
+])('%s', async (_name, output, boot) => {
+  if (worker.killed) await startWorker();
+  const { repo, conn, asked, check, close } = await slice();
+  try {
+    const command = `if [ -f .env ]; then echo "${output}"; exit 1; fi`;
+    expect(await check(jobsFor(repo), '', undefined, command)).toMatchObject({ passed: boot });
+    expect(asked).toEqual(boot ? [true, false] : [true]);
+    expect(conn.prepare('SELECT check_runs.outcome, worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all())
+      .toEqual([{ outcome: boot ? 'passed' : 'failed', worker_id: boot ? null : workerId }]);
   } finally {
     close();
   }
