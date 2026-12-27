@@ -1,7 +1,7 @@
 // Adding a project: the folder picker, staged clones, and `global.projects.add`, which registers a repository in
 // `global.db` and, when the wizard reviewed a setup, first writes it into the new project's `project.db` (no engine of
 // it exists yet, so nothing else has the file open).
-import { matchMachine, normalizeProjectChecks, type CheckTrial, type MachineFacts, type ProjectCheck, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { matchMachine, normalizeProjectChecks, problem, type CheckTrial, type MachineFacts, type ProjectCheck, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { openProjectDatabase, writeProjectSetup, type GlobalStore, type ProjectSetup } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
@@ -148,7 +148,7 @@ export function addProjectHandlers({ store, projectsDir, home, governor, machine
   };
 
   const clone = (input: { url: string; folder?: string | undefined; branch?: string | undefined }): Promise<string> => {
-    if (projectsDir === undefined) throw new Error('This host has no projects folder to clone into: set RELAY_PROJECTS_DIR');
+    if (projectsDir === undefined) throw problem('no_projects_folder');
     return cloneRepository({ url: input.url, projectsRoot: projectsDir, folder: input.folder, branch: input.branch });
   };
 

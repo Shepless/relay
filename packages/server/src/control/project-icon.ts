@@ -4,7 +4,7 @@ import { MONOREPO_FOLDERS, PROJECT_ICON_MIMES, type RpcHandler, type RpcInput } 
 import type { GlobalStore } from '@relay-v3/storage';
 import { createHash, randomUUID } from 'node:crypto';
 import { renameSync, rmSync } from 'node:fs';
-import { mkdir, open, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, sep } from 'node:path';
 import { CodedError } from '../ws/project-served';
 
@@ -25,8 +25,6 @@ export const projectIconFile = (home: string, projectId: string): string => join
 /** Where the icon is served to a signed-in browser; null for none. */
 export const projectIconUrl = (projectId: string, icon: { readonly version: string } | null): string | null =>
   icon === null ? null : `/api/projects/${encodeURIComponent(projectId)}/icon?v=${icon.version}`;
-
-export const removeProjectIconFile = (home: string, projectId: string): Promise<void> => rm(projectIconFile(home, projectId), { force: true });
 
 const startsWith = (bytes: Buffer, signature: readonly number[], at = 0): boolean =>
   signature.every((byte, index) => bytes[at + index] === byte);

@@ -886,8 +886,11 @@ test("the owner's installCli installs each CLI into the tools prefix one after a
   const mkdir = vi.fn(async () => undefined);
   const plane = { probe: { probe }, store: freshStore(), installMode: 'native-direct', initialPath: null, installCli: cliInstallerOf({ run, toolsDir: '/t/tools', mkdir }), now: () => 7, changed } as const;
   const environment = hostEnvironmentHandlers(plane).handlers['global.host.environment'];
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   const answer = await environment({ op: 'installCli', clis: ['claude', 'codex', 'copilot'] });
-  expect(answer.installResults).toEqual([{ cli: 'claude', ok: true, error: null }, { cli: 'codex', ok: false, error: 'EACCES' }, { cli: 'copilot', ok: true, error: null }]);
+  // npm's captured failure never reaches the owner's screen
+  expect(JSON.stringify(answer.installResults)).not.toContain('EACCES');
+  expect(answer.installResults).toEqual([{ cli: 'claude', ok: true, error: null }, { cli: 'codex', ok: false, error: expect.stringMatching(/^Relay couldn’t install Codex on this computer\. .*disk space/) }, { cli: 'copilot', ok: true, error: null }]);
   expect(mkdir).toHaveBeenCalledWith('/t/tools');
   expect(run.mock.calls.map(([cmd, args, ms]) => [cmd, args.join(' '), ms])).toEqual(
     ['@anthropic-ai/claude-code', '@openai/codex', '@github/copilot'].map((pkg) => ['npm', `install --global --prefix /t/tools --no-audit --no-fund ${pkg}@latest`, 120_000]),

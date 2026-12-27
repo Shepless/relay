@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { cloneRepository, listFolder } from './projects';
+import { cloneRepository, checkRepository, listFolder } from './projects';
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
@@ -78,7 +78,7 @@ test('a failed clone removes its folder and never shows credentials', async () =
 test('an ssh sign-in failure says Relay cannot prompt and removes its folder', async () => {
   process.env['GIT_CONFIG_COUNT'] = '0';
   process.env['GIT_SSH_COMMAND'] = `sh -c 'echo "Permission denied (publickey)." >&2; exit 255'`;
-  await expect(cloneRepository({ url: 'git@example.test:o/r.git', projectsRoot: root })).rejects.toThrow('Relay cannot prompt');
+  await expect(cloneRepository({ url: 'git@example.test:o/r.git', projectsRoot: root })).rejects.toMatchObject({ payload: { reason: 'repository_needs_sign_in' } });
   expect(readdirSync(root)).toEqual([]);
 });
 
@@ -111,4 +111,51 @@ test('listFolder flags git repositories without running git, and sorts repositor
     entries: [{ name: 'zeta', isDir: true, isGitRepo: true }, { name: 'alpha', isDir: true, isGitRepo: false }, { name: 'a.txt', isDir: false }],
   });
   expect((await listFolder(join(base, 'zeta'))).isGitRepo).toBe(true);
+});
+
+// Captured from Node 22 and git 2.43 on Linux (LC_ALL=C), verbatim.
+const CAPTURED_CLONE_FAILURES: readonly [string, string, string?][] = [
+  ["fatal: repository 'https://github.com/relay-nope/missing.git/' not found", 'repository_not_found'],
+  ['fatal: Could not resolve host: github.invalid', 'repository_not_found'],
+  ["fatal: could not read Username for 'https://github.com': terminal prompts disabled", 'repository_needs_sign_in'],
+  ['git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.', 'repository_needs_sign_in'],
+  ['fatal: Remote branch nope not found in upstream origin', 'repository_not_found', 'nope'],
+];
+
+test.each(CAPTURED_CLONE_FAILURES)('a failed clone that git reports as "%s" is explained as %s, with the raw text only in the details', async (stderr, reason, branch) => {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncat >&2 <<'EOF'\n${stderr}\nEOF\nexit 128\n`, { mode: 0o755 });
+  process.env['PATH'] = `${bin}:${process.env['PATH']}`;
+  const error = await cloneRepository({ url: 'https://example.test/o/r.git', projectsRoot: root, branch }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ name: 'ProblemError', payload: { reason, detail: stderr, ...(branch && { params: { branch } }) } });
+  expect((error as Error).message).not.toMatch(/fatal|exit|git@/);
+  expect(readdirSync(root)).toEqual([]);
+});
+
+test('a missing, unreadable or non-repository folder is explained in plain English, and a missing git is told apart from a missing folder', async () => {
+  const missing = join(dir, 'my-ap');
+  // `ENOENT: no such file or directory, scandir '<dir>/my-ap'` from node
+  await expect(listFolder(missing)).rejects.toMatchObject({ payload: { reason: 'folder_missing', params: { folder: missing } } });
+  await expect(checkRepository(missing)).rejects.toMatchObject({ payload: { reason: 'folder_missing' } });
+
+  const plain = join(dir, 'plain');
+  mkdirSync(plain);
+  await expect(checkRepository(plain)).rejects.toMatchObject({ code: 'notFound', message: `No git repository at ${plain}.` });
+
+  const locked = join(dir, 'locked');
+  mkdirSync(locked);
+  chmodSync(locked, 0o000);
+  try {
+    // root reads anything, so the refusal can only be proved for an ordinary user
+    if (process.getuid?.() !== 0) await expect(listFolder(locked)).rejects.toMatchObject({ payload: { reason: 'folder_not_allowed', detail: expect.stringContaining('EACCES') } });
+  } finally {
+    chmodSync(locked, 0o755);
+  }
+
+  // `spawn git ENOENT` means a missing git only while the folder exists
+  const empty = join(dir, 'no-programs');
+  mkdirSync(empty);
+  process.env['PATH'] = empty;
+  await expect(checkRepository(origin)).rejects.toMatchObject({ payload: { reason: 'git_missing', detail: 'spawn git ENOENT' } });
 });

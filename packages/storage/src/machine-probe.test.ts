@@ -17,8 +17,8 @@ test('a program on PATH passes only when its real work succeeds and produces som
   const { tools: list, browser: seen } = await probeMachine(browser, { run, env: {} });
   const tools = Object.fromEntries(list.map((tool) => [tool.name, tool]));
   expect(tools['git']).toEqual({ name: 'git', version: '1.2.3', ready: true });
-  expect(tools['cargo']).toMatchObject({ ready: false, problem: 'failed (exit 101) error: linker `cc` not found' });
-  expect(tools['openscad']).toMatchObject({ ready: false, problem: 'ran but produced nothing' });
+  expect(tools['cargo']).toMatchObject({ ready: false, problem: 'installed, but it didn’t work: error: linker `cc` not found' });
+  expect(tools['openscad']).toMatchObject({ ready: false, problem: 'ran, but made nothing' });
   expect(tools['codex']).toEqual({ name: 'codex', ready: false, problem: 'not installed' });
   expect(tools['claude']).toMatchObject({ ready: true, signedIn: true }); // only the AI tools are asked
   expect(tools['copilot']).toMatchObject({ ready: true, signedIn: true });

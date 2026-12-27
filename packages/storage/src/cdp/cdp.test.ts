@@ -14,10 +14,10 @@ const lookup = (installed: string[], env: NodeJS.ProcessEnv, platform: NodeJS.Pl
 test('findChromiumBinary honours RELAY_CHROMIUM_PATH (blank disables), then CHROME_PATH, then PATH', () => {
   const installed = ['/opt/bin/chromium', '/x/chrome'];
   expect(lookup(installed, { RELAY_CHROMIUM_PATH: '  ', CHROME_PATH: '/x/chrome', PATH: '/opt/bin' }, 'linux')).toEqual({
-    path: null, reason: 'Visual QA is turned off: RELAY_CHROMIUM_PATH is blank',
+    path: null, reason: 'Visual QA is turned off on this computer',
   });
   expect(lookup(installed, { RELAY_CHROMIUM_PATH: '' }, 'linux', { feature: 'Preview Browser' }).reason)
-    .toBe('Preview Browser is turned off: RELAY_CHROMIUM_PATH is blank');
+    .toBe('Preview Browser is turned off on this computer');
   expect(lookup(installed, { RELAY_CHROMIUM_PATH: '/x/plain' }, 'linux').path).toBeNull();
   expect(lookup(installed, { CHROME_PATH: '/x/chrome', PATH: '' }, 'linux').path).toBe('/x/chrome');
   expect(lookup(installed, { PATH: '/opt/bin' }, 'linux')).toEqual({ path: '/opt/bin/chromium', reason: 'found on PATH' });

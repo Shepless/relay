@@ -26,7 +26,7 @@ export interface ChromiumLookupOptions {
   readonly isExecutable?: (path: string) => boolean;
   /** False for a window the owner will see: `chrome-headless-shell` is then skipped on PATH and refused when configured. */
   readonly allowHeadlessShell?: boolean;
-  /** Named in the "turned off" message when the path variable is blank. */
+  /** Named in the "turned off" message when the browser path is blank. */
   readonly feature?: string;
 }
 
@@ -47,14 +47,14 @@ function macosAppBinaries(home: string): string[] {
 }
 
 /** An explicitly configured binary: blank turns the feature off; otherwise it must be an allowed executable file. */
-function configuredBinary(value: string, name: string, options: Required<ChromiumLookupOptions>): ChromiumLookup {
-  if (value === '') return { path: null, reason: `${options.feature} is turned off: ${name} is blank` };
+function configuredBinary(value: string, options: Required<ChromiumLookupOptions>): ChromiumLookup {
+  if (value === '') return { path: null, reason: `${options.feature} is turned off on this computer` };
   if (!options.allowHeadlessShell && basename(value) === HEADLESS_SHELL) {
-    return { path: null, reason: `${name} (${value}) is chrome-headless-shell, which cannot open a window` };
+    return { path: null, reason: `The browser Relay was pointed at (${value}) is chrome-headless-shell, which cannot open a window` };
   }
   return options.isExecutable(value)
-    ? { path: value, reason: `from ${name}` }
-    : { path: null, reason: `${name} (${value}) is not an executable file` };
+    ? { path: value, reason: 'chosen in this computer’s setup' }
+    : { path: null, reason: `The browser Relay was pointed at (${value}) can’t be run` };
 }
 
 /** The first known Chromium program name found in a PATH folder (or /usr/bin), or undefined. */
@@ -81,16 +81,16 @@ export function findChromiumBinary(options: ChromiumLookupOptions = {}): Chromiu
   };
   const { env, platform, home, isExecutable } = resolved;
   const pinned = env.RELAY_CHROMIUM_PATH;
-  if (pinned !== undefined) return configuredBinary(pinned.trim(), 'RELAY_CHROMIUM_PATH', resolved);
+  if (pinned !== undefined) return configuredBinary(pinned.trim(), resolved);
   const chrome = env.CHROME_PATH?.trim();
-  if (chrome) return configuredBinary(chrome, 'CHROME_PATH', resolved);
+  if (chrome) return configuredBinary(chrome, resolved);
   const onPath = pathBinary(env.PATH ?? '', resolved);
   if (onPath) return { path: onPath, reason: 'found on PATH' };
   if (platform === 'darwin') {
     const app = macosAppBinaries(home).find(isExecutable);
     if (app) return { path: app, reason: 'found in Applications' };
   }
-  return { path: null, reason: 'No Chrome or Chromium is installed: install one or set RELAY_CHROMIUM_PATH' };
+  return { path: null, reason: 'No Chrome or Chromium is installed on this computer: install one, then check again' };
 }
 
 /** How long Chromium gets to print its DevTools address by default. */

@@ -121,7 +121,8 @@ export async function probeSignedIn(tool: AiTool, { run = execProbe, env = proce
 function problemOf({ code, output }: Ran): string {
   if (code === 127) return 'not installed';
   const last = output.trim().split('\n').at(-1) ?? '';
-  return `failed (exit ${code}) ${last}`.trim().slice(0, MAX_PROBLEM_CHARS);
+  // the program's own last line says why; the exit number means nothing to an owner
+  return `installed, but it didn’t work${last === '' ? '' : `: ${last}`}`.slice(0, MAX_PROBLEM_CHARS);
 }
 
 /** On macOS the OpenSCAD app is a program even where no `openscad` is on `PATH`. */
@@ -151,7 +152,7 @@ async function probeTool(tool: ToolProbe, root: string, run: ProbeRun, env: NonN
     if (worked.code !== 0) return { ...known, ready: false, problem: problemOf(worked) };
   }
   if (tool.makes !== undefined && !(await stat(join(folder, tool.makes)).then((made) => made.size > 0, () => false))) {
-    return { ...known, ready: false, problem: 'ran but produced nothing' };
+    return { ...known, ready: false, problem: 'ran, but made nothing' };
   }
   return { ...known, ready: true, ...(isAiTool(name) ? { signedIn: await signedInIn(name, folder, run, env) } : {}) };
 }
@@ -166,7 +167,7 @@ export interface BrowserProbe {
 }
 
 /** An error may carry no message, and the server refuses an empty `problem`. */
-export const notReady = (why: unknown): ProbedFeature => ({ ready: false, problem: (why instanceof Error ? why.message : String(why)).slice(0, MAX_PROBLEM_CHARS) || 'failed' });
+export const notReady = (why: unknown): ProbedFeature => ({ ready: false, problem: (why instanceof Error ? why.message : String(why)).slice(0, MAX_PROBLEM_CHARS) || 'couldn’t be checked on this computer' });
 
 export interface MachineProbe extends BrowserProbe {
   readonly tools: readonly ProbedTool[];

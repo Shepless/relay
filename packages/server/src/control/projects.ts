@@ -5,6 +5,7 @@ import { access, lstat, mkdir, readdir, realpath, rm, stat } from 'node:fs/promi
 import { homedir } from 'node:os';
 import { isAbsolute, join, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { problem, type ProblemError } from '@relay-v3/contract';
 import { withoutHostSecrets } from '../providers/launch';
 import { CodedError } from '../ws/project-served';
 
@@ -16,8 +17,30 @@ const run = promisify(execFile);
  * ones, so a caller can recognise a failure whatever the host's language.
  */
 export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await run('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }, encoding: 'utf8' });
-  return stdout;
+  try {
+    const { stdout } = await run('git', ['-c', 'core.fsmonitor=false', ...args], { cwd, env: { ...withoutHostSecrets(process.env), GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }, encoding: 'utf8' });
+    return stdout;
+  } catch (error) {
+    throw await gitSpawnProblem(error, cwd) ?? error;
+  }
+}
+
+const errnoOf = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | null)?.code;
+
+/** Node reports `spawn git ENOENT` both when git is not installed and when the working folder is gone; only the folder tells which. */
+async function gitSpawnProblem(error: unknown, cwd: string): Promise<ProblemError | undefined> {
+  if (errnoOf(error) !== 'ENOENT' || (error as { syscall?: unknown }).syscall !== 'spawn git') return undefined;
+  const detail = String((error as Error).message);
+  return (await access(cwd).then(() => true, () => false)) ? problem('git_missing', undefined, detail) : problem('folder_missing', { folder: cwd }, detail);
+}
+
+/** Maps what the file system says about `path` (`ENOENT`, `EACCES`, ...) to the reason an owner can act on; anything else is left as it was. */
+export function folderProblem(error: unknown, path: string): unknown {
+  const code = errnoOf(error);
+  const detail = String((error as Error).message);
+  if (code === 'ENOENT' || code === 'ENOTDIR') return problem('folder_missing', { folder: path }, detail);
+  if (code === 'EACCES' || code === 'EPERM') return problem('folder_not_allowed', undefined, detail);
+  return error;
 }
 
 function absolute(path: string): string {
@@ -55,7 +78,9 @@ const hasLegacyRelay = (path: string): Promise<boolean> => lstat(join(path, '.re
  */
 export async function listFolder(requested: string, added: ReadonlySet<string> = new Set()): Promise<FolderListing> {
   const path = absolute(requested);
-  const [isGitRepo, children, real] = await Promise.all([hasGit(path), readdir(path, { withFileTypes: true }), realpath(path)]);
+  const [isGitRepo, children, real] = await Promise.all([hasGit(path), readdir(path, { withFileTypes: true }), realpath(path)]).catch((error: unknown) => {
+    throw folderProblem(error, path);
+  });
   const entries = await Promise.all(children.map(async (entry): Promise<FolderEntry> => {
     if (!entry.isDirectory()) return { name: entry.name, isDir: false };
     const repo = await hasGit(join(path, entry.name));
@@ -83,10 +108,13 @@ export async function makeFolder(path: string): Promise<void> {
  * named; refuses a path that is not an existing git repository's top folder (`notFound` when no repository is there).
  */
 export async function checkRepository(path: string): Promise<string> {
-  const real = await realpath(absolute(path));
+  const real = await realpath(absolute(path)).catch((error: unknown) => {
+    throw folderProblem(error, path);
+  });
   const shown = await git(real, 'rev-parse', '--show-toplevel').catch((error: unknown) => {
-    if (/not a git repository/.test(String((error as { stderr?: unknown }).stderr))) throw new CodedError('notFound', `No git repository at ${path}.`);
-    throw error;
+    const stderr = String((error as { stderr?: unknown }).stderr ?? '');
+    if (/not a git repository/.test(stderr)) throw new CodedError('notFound', `No git repository at ${path}.`);
+    throw error instanceof Error && error.name === 'ProblemError' ? error : problem('git_cannot_open', undefined, stderr.trim() || String((error as Error).message));
   });
   const top = shown.trim();
   if (top !== real) throw new Error(`${path} is inside the repository at ${top}, not its top folder`);
@@ -162,14 +190,16 @@ function defaultFolder(url: string): string {
   return url.replace(/\/+$/, '').split(/[/:]/).at(-1)?.replace(/\.git$/, '') ?? '';
 }
 
-function cloneFailure(error: unknown): Error {
+function cloneFailure(error: unknown, branch: string | undefined): Error {
   const failure = error as { stderr?: unknown; killed?: unknown; message?: unknown };
-  if (failure.killed === true) return new Error(`Cloning timed out after ${CLONE_TIMEOUT_MS / 60_000} minutes: check the URL and the network, then try again`);
+  if (failure.killed === true) return new Error(`Cloning timed out after ${CLONE_TIMEOUT_MS / 60_000} minutes: check the address and the network, then try again`);
   const detail = redact(typeof failure.stderr === 'string' && failure.stderr.trim() !== '' ? failure.stderr.trim() : String(failure.message));
-  if (/Authentication failed|could not read Username|Permission denied|Host key verification failed|terminal prompts disabled/i.test(detail)) {
-    return new Error(`Git could not sign in to that repository (${detail}). Relay cannot prompt: use a URL that works non-interactively, such as an SSH URL with a key the host has, or an HTTPS URL with a token`);
-  }
-  return new Error(`Cloning failed: ${detail}`);
+  if (errnoOf(error) === 'ENOENT') return problem('git_missing', undefined, detail);
+  if (/Authentication failed|could not read Username|Permission denied|Host key verification failed|terminal prompts disabled/i.test(detail)) return problem('repository_needs_sign_in', undefined, detail);
+  // the branch the owner typed, not the address, is what git could not find
+  if (branch !== undefined && /Remote branch .* not found/i.test(detail)) return problem('repository_not_found', { branch }, detail);
+  if (/repository '.*' not found|does not appear to be a git repository|Could not resolve host/i.test(detail)) return problem('repository_not_found', undefined, detail);
+  return problem('something_went_wrong', undefined, detail);
 }
 
 /** Refuses a URL, folder or branch that is not allowed, before anything touches the disk; returns the folder to use. */
@@ -189,8 +219,9 @@ function validateClone(url: string, folder: string | undefined, branch: string |
 export async function cloneRepository(request: { url: string; projectsRoot: string; folder?: string | undefined; branch?: string | undefined }): Promise<string> {
   const { url, projectsRoot, branch } = request;
   const folder = validateClone(url, request.folder, branch);
-  await mkdir(absolute(projectsRoot), { recursive: true });
-  const root = await realpath(projectsRoot);
+  const root = await mkdir(absolute(projectsRoot), { recursive: true }).then(() => realpath(projectsRoot)).catch((error: unknown) => {
+    throw folderProblem(error, projectsRoot);
+  });
   const destination = join(root, folder);
   if (!destination.startsWith(root + sep)) throw new Error(`${folder} would be outside the projects folder`);
   // Claiming the folder with a plain mkdir is atomic: of two clones racing for one name only the one that made it goes
@@ -207,7 +238,7 @@ export async function cloneRepository(request: { url: string; projectsRoot: stri
     });
   } catch (error) {
     await rm(destination, { recursive: true, force: true });
-    throw cloneFailure(error);
+    throw cloneFailure(error, branch);
   }
   return realpath(destination);
 }

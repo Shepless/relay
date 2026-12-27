@@ -1,7 +1,7 @@
 // Worker machines as the owner manages them (`global.workers`), and the ways a new machine joins: a pairing code, a join
 // request the owner approves, or setup over SSH. Codes, requests and setups live only in this process's memory: a
 // restart simply voids them.
-import { compareSemver, isLoopbackUrl, parseSemver, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
+import { AI_TOOL_LABELS, compareSemver, isLoopbackUrl, parseSemver, problem, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
@@ -26,6 +26,9 @@ const MAX_SETUPS = 8;
 /** An automatic update that could not go yet (release still publishing, jobs running) is tried again this often, for this long; time spent busy does not count. */
 const UPDATE_RETRY_MS = 2 * 60_000;
 const UPDATE_GIVE_UP_MS = 20 * 60_000;
+
+/** An AI tool as the owner knows it; the base tools (git, node, ...) are already named plainly. */
+const toolLabel = (tool: string): string => (Object.hasOwn(AI_TOOL_LABELS, tool) ? AI_TOOL_LABELS[tool as keyof typeof AI_TOOL_LABELS] : tool);
 
 type Pairing = NonNullable<RpcOutput<'global.workers'>['pairing']>;
 type Setup = RpcOutput<'global.workers'>['setups'][number];
@@ -194,7 +197,7 @@ export function createWorkerControl({
 
   const find = (workerId: WorkerId) => {
     const worker = workers.list().find((each) => each.id === workerId);
-    if (!worker) throw new CodedError('notFound', `No worker ${workerId}`);
+    if (!worker) throw new CodedError('notFound', 'That computer is no longer paired with this Relay. Refresh the list.');
     return worker;
   };
 
@@ -206,7 +209,7 @@ export function createWorkerControl({
     if (input.op === 'signInCancel') return signIns.cancel(worker.id, input.tool);
     if (input.op === 'signOut') return signIns.signOut(worker, input.tool);
     const probed = worker.capabilities?.tools.find((each) => each.name === input.tool);
-    if (!probed?.ready) throw new CodedError('conflict', `${input.tool} is not ready on ${worker.name}`);
+    if (!probed?.ready) throw new CodedError('conflict', `${AI_TOOL_LABELS[input.tool]} isn’t ready on ${worker.name}. Install it there first.`);
     if (probed.signedIn === undefined) throw new CodedError('conflict', `Update ${worker.name} before signing it in from here`);
     return signIns.start(worker, input.tool, input.methodId);
   };
@@ -339,7 +342,7 @@ export function createWorkerControl({
     if (!localHost) throw new CodedError('notFound', 'This server cannot manage this computer');
     if (input.op === 'reprobeLocal') return localHost.reprobe();
     const failed = (await localHost.provision(input.tools)).filter((each) => each.error !== null);
-    if (failed.length > 0) throw new CodedError('conflict', `Could not install ${failed.map((each) => `${each.tool}: ${each.error}`).join('; ')}`);
+    if (failed.length > 0) throw problem('tool_install_failed', { tool: failed.map((each) => toolLabel(each.tool)).join(', ') }, failed.map((each) => `${each.tool}: ${each.error}`).join('; '));
   };
 
   const manage: RpcHandler<'global.workers'> = async (input) => {

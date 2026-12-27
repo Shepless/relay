@@ -1,6 +1,6 @@
 // Installs AI CLIs into Relay's own tools prefix (`~/.relay/tools`), so no `sudo` or Node-version-specific global
 // folder is involved; `main.ts` puts `<prefix>/bin` on `PATH`, which is how the host probe then finds them.
-import type { RpcInput, RpcOutput } from '@relay-v3/contract';
+import { AI_TOOL_LABELS, describeProblem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { installAiCli, type DownloadScript } from '@relay-v3/storage/tool-installer';
 import type { RunCommand } from '../updater/commands';
 import { CodedError } from '../ws/project-served';
@@ -30,7 +30,10 @@ async function installOne(deps: CliInstallerDeps, cli: InstallableCli): Promise<
     });
     return { cli, ok: true, error: null };
   } catch (error) {
-    return { cli, ok: false, error: (error instanceof Error ? error.message : String(error)).slice(-MAX_ERROR) };
+    // the raw npm or download output is for the log, never the screen
+    console.warn(`Could not install ${cli}`, (error instanceof Error ? error.message : String(error)).slice(-MAX_ERROR));
+    const { body, nextStep } = describeProblem('tool_install_failed', { tool: AI_TOOL_LABELS[cli] });
+    return { cli, ok: false, error: `${body} ${nextStep}` };
   }
 }
 

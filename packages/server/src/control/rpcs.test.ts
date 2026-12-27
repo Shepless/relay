@@ -26,7 +26,7 @@ function handlers(projectsDir: string | undefined) {
 
 test("projects.add 'clone' refuses without a projects folder and rejects a bad URL", async () => {
   dir = mkdtempSync(join(tmpdir(), 'rpcs-'));
-  await expect(handlers(undefined)['global.projects.add']({ op: 'clone', url: 'https://example.test/o/r.git' })).rejects.toThrow('RELAY_PROJECTS_DIR');
+  await expect(handlers(undefined)['global.projects.add']({ op: 'clone', url: 'https://example.test/o/r.git' })).rejects.toMatchObject({ payload: { reason: 'no_projects_folder' } });
   await expect(handlers(dir)['global.projects.add']({ op: 'clone', url: 'file:///tmp/x' })).rejects.toThrow('must start with');
 });
 
@@ -128,10 +128,36 @@ test('project handlers need only project dependencies, and remove unregisters wh
   const before = store.projects.get('p-a')!;
   expect(await rpc['global.projects.rename']({ projectId: 'p-a', name: '  New name ' })).toEqual({ name: 'New name', previewUrl: null });
   for (const bad of ['   ', 'x'.repeat(81)]) await expect(rpc['global.projects.rename']({ projectId: 'p-a', name: bad })).rejects.toThrow('project name');
-  await expect(rpc['global.projects.rename']({ projectId: 'nowhere', name: 'x' })).rejects.toThrow('No project');
+  await expect(rpc['global.projects.rename']({ projectId: 'nowhere', name: 'x' })).rejects.toThrow('no longer in Relay');
   expect(store.projects.get('p-a')).toMatchObject({ name: 'New name', path: before.path, summary: { title: 'New name' } });
   await rpc['global.projects.remove']({ projectId: 'p-a', deleteFiles: false });
   expect(log).toEqual(['stopped', 'preview removed', 'unregistered']);
+});
+
+test('a project whose files cannot be deleted is still removed from Relay, and the error names only that project\'s folder', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'rpcs-'));
+  const store = controlStore({ now: 0 });
+  const projectPath = store.projects.get('p-a')!.path;
+  // captured from node's `rm` on a folder whose parent is read-only
+  const refusal = (path: string) => Object.assign(new Error(`EACCES: permission denied, rmdir '${path}'`), { code: 'EACCES' });
+  const removalFor = async (refused: string, deleteFiles: boolean) => {
+    const rpc = projectOpsHandlers({
+      store, engines: { restart: async () => undefined, whileStopped: (_id, work) => work() }, backups: {} as never, home: dir,
+      remove: async (path) => { if (path.startsWith(refused)) throw refusal(path); },
+    });
+    if (!store.projects.get('p-a')) store.projects.add({ id: 'p-a', name: 'A', path: projectPath, position: 0 });
+    return rpc['global.projects.remove']({ projectId: 'p-a', deleteFiles }).catch((e: unknown) => e);
+  };
+  for (const [refused, folder, deleteFiles] of [
+    [join(dir, 'projects', 'p-a'), join(dir, 'projects', 'p-a'), false],
+    [join(dir, 'project-icons', 'p-a'), join(dir, 'project-icons'), false],
+    [projectPath, projectPath, true],
+  ] as const) {
+    const error = await removalFor(refused, deleteFiles);
+    expect(error).toMatchObject({ payload: { reason: 'project_files_left_behind', params: { folder }, detail: expect.stringContaining('EACCES') } });
+    expect((error as Error).message).toContain('removed from Relay');
+    expect(store.projects.get('p-a')).toBeUndefined();
+  }
 });
 
 test('integrations.mcp adds, lists masked, tests and removes a server, and the integrations view follows every MCP table', async () => {

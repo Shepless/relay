@@ -121,6 +121,8 @@ test('an engine shares the host\'s workers, revoking ends one, and a raw sign-in
 
   expect(await manage({ op: 'revoke', workerId })).toMatchObject({ workers: [{ status: 'revoked' }] });
   await expect(manage({ op: 'revoke', workerId })).resolves.toBeDefined();
+  const unknown = await manage({ op: 'setPaused', workerId: '00000000-0000-4000-8000-000000000000' as never, paused: true }).catch((e: unknown) => e);
+  expect(unknown).toMatchObject({ code: 'notFound', message: expect.not.stringMatching(/0000|No worker/) });
   await expect(manage({ op: 'setLabels', workerId, labels: [] })).rejects.toMatchObject({ code: 'conflict' });
 });
 
@@ -471,5 +473,5 @@ test('the main host is listed with live load and capabilities, installs one at a
   const unusable = manage({ op: 'provisionLocal', tools: ['copilot'] });
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
   finish();
-  await expect(unusable).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('copilot: installed but not usable') });
+  await expect(unusable).rejects.toMatchObject({ message: expect.stringContaining('Couldn’t install GitHub Copilot'), payload: { detail: 'copilot: installed but not usable' } });
 });

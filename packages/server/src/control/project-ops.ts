@@ -1,10 +1,10 @@
-import type { RpcHandler, RpcInput } from '@relay-v3/contract';
+import { problem, type RpcHandler, type RpcInput } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError } from '../ws/project-served';
-import { removeProjectIconFile } from './project-icon';
+import { projectIconFile } from './project-icon';
 import type { ProjectBackups } from './server-ops';
 
 /** The longest name a project may be given. */
@@ -26,13 +26,17 @@ export interface ProjectOpsPlane {
   readonly onProjectRenamed?: (projectId: string, rename: () => void) => Promise<string | null>;
   /** Stops what the server holds for a project about to be unregistered (its running preview and that preview's proxy port). */
   readonly onProjectRemoved?: (projectId: string) => Promise<void>;
+  /** Deletes a file or folder and everything in it, quietly when it is already gone; a test may make it refuse. */
+  readonly remove?: (path: string) => Promise<void>;
 }
 
+const removeAll = (path: string): Promise<void> => rm(path, { recursive: true, force: true });
+
 /** Removes, restarts and backs up one project; nothing here reads more than the project it names. */
-export function projectOpsHandlers({ store, engines, backups, home, onProjectRemoved, onProjectRenamed = async (_, rename) => (rename(), null) }: ProjectOpsPlane): { readonly [N in ProjectOpsName]: RpcHandler<N> } {
+export function projectOpsHandlers({ store, engines, backups, home, onProjectRemoved, remove = removeAll, onProjectRenamed = async (_, rename) => (rename(), null) }: ProjectOpsPlane): { readonly [N in ProjectOpsName]: RpcHandler<N> } {
   const projectOf = (projectId: string) => {
     const project = store.projects.get(projectId);
-    if (!project) throw new CodedError('notFound', `No project ${projectId}`);
+    if (!project) throw new CodedError('notFound', 'That project is no longer in Relay.');
     return project;
   };
   return {
@@ -51,12 +55,19 @@ export function projectOpsHandlers({ store, engines, backups, home, onProjectRem
         await onProjectRemoved?.(projectId);
         store.projects.remove(projectId);
       });
-      await Promise.all([
-        rm(projectDataDir(home, projectId), { recursive: true, force: true }),
-        rm(join(home, 'project-backups', projectId), { recursive: true, force: true }),
-        removeProjectIconFile(home, projectId),
-        deleteFiles ? rm(project.path, { recursive: true, force: true }) : undefined,
+      // the project is already gone from Relay here, so a file that will not delete is reported as left behind, not as a failed removal
+      // `folder` is what the owner is told to delete by hand, so it is never Relay's home or anything shared with other projects
+      const attempt = (path: string, folder = path): Promise<{ folder: string; error: unknown } | undefined> =>
+        remove(path).then(() => undefined, (error: unknown) => ({ folder, error }));
+      const icon = projectIconFile(home, projectId);
+      const leftovers = await Promise.all([
+        attempt(projectDataDir(home, projectId)),
+        attempt(join(home, 'project-backups', projectId)),
+        attempt(icon, dirname(icon)),
+        deleteFiles ? attempt(project.path) : undefined,
       ]);
+      const left = leftovers.find((each) => each !== undefined);
+      if (left) throw problem('project_files_left_behind', { folder: left.folder }, String((left.error as Error).message));
       return { ok: true };
     },
     'global.projects.restartEngine': async ({ projectId }: RpcInput<'global.projects.restartEngine'>) => {

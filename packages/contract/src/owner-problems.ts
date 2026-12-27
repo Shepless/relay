@@ -46,7 +46,9 @@ const PROBLEMS = {
   folder_not_allowed: (): ProblemText => ({ title: 'Relay can’t open this folder', body: 'This computer doesn’t let Relay look inside it.', nextStep: 'Go up a level and choose another.' }),
   git_missing: (): ProblemText => ({ title: 'Git isn’t installed', body: 'Relay needs Git to work with projects, and this computer doesn’t have it.', nextStep: 'Install Git, then try again.' }),
   git_cannot_open: (): ProblemText => ({ title: 'Git wouldn’t open this folder', body: 'The folder isn’t a Git project Relay can use.', nextStep: 'Check it’s the right folder.' }),
-  repository_not_found: (): ProblemText => ({ title: 'No repository at that address', body: 'Relay couldn’t find a repository there.', nextStep: 'Check the address and try again.' }),
+  repository_not_found: (p): ProblemText => p['branch'] === undefined
+    ? { title: 'No repository at that address', body: 'Relay couldn’t find a repository there.', nextStep: 'Check the address and try again.' }
+    : { title: 'That branch isn’t there', body: `The repository has no branch called “${text(p, 'branch', 'that')}”.`, nextStep: 'Check the branch name, or leave it empty to use the main branch.' },
   repository_needs_sign_in: (): ProblemText => ({ title: 'This repository needs a sign-in', body: 'It needs a sign-in that Relay can’t do for you.', nextStep: 'Use an SSH address, or an HTTPS address that includes an access token.' }),
   project_files_left_behind: (p): ProblemText => ({ title: 'The project was removed, but some files remain', body: `The project was removed from Relay, but some files in ${text(p, 'folder', 'its folder')} couldn’t be deleted.`, nextStep: 'Delete that folder yourself.' }),
   tool_install_failed: (p): ProblemText => ({ title: `Couldn’t install ${text(p, 'tool', 'the tool')}`, body: `Relay couldn’t install ${text(p, 'tool', 'it')} on this computer.`, nextStep: 'Check its internet connection and free disk space, then try again.' }),
