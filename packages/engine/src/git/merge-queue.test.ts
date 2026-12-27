@@ -1,11 +1,15 @@
+import { WORKER_CHECK_FILES } from '@relay-v3/contract';
 import { BlobStore, EfficiencyStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
 import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
-import { liveAdapters } from '../pipeline/adapters';
+import { liveAdapters, type LiveDeps } from '../pipeline/adapters';
+import type { RemoteJobs } from '../pipeline/remote-jobs';
+import type { LeaseClient } from '../views/session';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import type { StepAdapter, StepContext } from '../pipeline/runner';
 import { MergeQueue, reconcileAfterRestart, type Landed, type Worktree, type WorkflowRunner, type Worktrees } from '../index';
@@ -579,8 +583,8 @@ async function lineUp(
   return { runner, clock, go: () => (open(), first) };
 }
 
-const liveOn = (conn: SqlConnection, worktrees: Worktrees) => liveAdapters({
-  conn, worktrees, blobs: new BlobStore(join(repo.root, 'blobs')), now: () => 5, snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
+const liveOn = (conn: SqlConnection, worktrees: Worktrees, remote: Pick<LiveDeps, 'remoteJobs' | 'leases'> = {}) => liveAdapters({
+  ...remote, conn, worktrees, blobs: new BlobStore(join(repo.root, 'blobs')), now: () => 5, snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
   deployment: () => Promise.reject(new Error('no release here')), spawn: () => { throw new Error('no runner here'); }, tools: undefined as never,
 });
 const setCheck = (conn: SqlConnection, command = 'true'): unknown => conn.prepare('INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, ?)').run(command);
@@ -616,6 +620,38 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
     .toEqual({ summary: expect.stringContaining('Merged in batch with Slice s1') });
   expect(sh(repo.repo, 'branch', '--list', 'relay/s*')).toBe('');
   if (mode === 'milestone_branch') expect([runtimeRow(conn, 'q').merge_queue_seq, read(preview, 'q.txt')]).toEqual([expect.any(Number), null]);
+});
+
+test.each([1, 2])('remote-merge-retest-binding: a worker pass for %s slice(s) lands only if the build stayed on the tested commit', async (count) => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const jobsDir = join(repo.root, 'jobs');
+  const workerId = randomUUID();
+  const tested: string[] = [];
+  const remoteJobs: RemoteJobs = {
+    repoDir: repo.repo, jobsDir, workersOnly: () => Promise.resolve(true), receive: () => undefined,
+    run: ({ start }) => {
+      const build = worktrees.buildFor(start.runId)!.path;
+      // the build moves under the first run only
+      if (tested.push(start.inputCommit) === 1) commit(build, { 'untested.txt': 'u' });
+      const result = { passed: true, classification: 'passed', exitCode: 0, signal: null, output: '', summary: 'ok', counts: null, durationMs: 1 };
+      writeFileSync(join(jobsDir, start.jobId, WORKER_CHECK_FILES.result), JSON.stringify({ ran: [{ check: { cwd: '.', command: 'true' }, result }], collided: false }));
+      return Promise.resolve();
+    },
+  };
+  const leases: LeaseClient = {
+    requestLease: () => Promise.resolve({ granted: true, leaseId: 'remote', workerId, cancelled: new AbortController().signal }),
+    renewLease: () => Promise.resolve('granted'), releaseLease: () => undefined,
+  };
+  const slices = Object.fromEntries(['s1', 's2'].slice(0, count).map((id) => [id, { [`${id}.txt`]: id }]));
+  const { go } = await lineUp(conn, worktrees, liveOn(conn, worktrees, { remoteJobs, leases }).steps.merge, slices);
+
+  await go();
+
+  expect(tested).toEqual([tested[0], tested[0]]);
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(tested[0]);
+  expect(conn.prepare('SELECT d.worker_id AS workerId FROM check_runs AS c JOIN step_dispatches AS d ON d.id = c.dispatch_id').all()).toEqual([{ workerId }]);
 });
 
 test('a batch led by a docs change still runs the project check when a follower changes a text file', async () => {

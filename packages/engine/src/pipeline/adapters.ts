@@ -37,7 +37,7 @@ import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
-import { placedChecks } from './remote';
+import { BuildMovedError, placedChecks } from './remote';
 import type { RemoteJobs } from './remote-jobs';
 import { insertCheckRun, parallelOf } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
@@ -93,6 +93,8 @@ interface LiveAdapters {
 const OUTPUT_TAIL = 4_000;
 /** A check's or a deferred setup's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
 const HEARTBEAT_EVERY_MS = 5_000;
+/** How often a merge retest is run before a build that will not hold still is given up on. */
+const MAX_RETEST_ATTEMPTS = 3;
 /** A file a docs-only change may touch: documentation, Relay's own records (`.relay/**`) or a `.gitignore`. */
 const DOC_FILE = /\.(md|mdx|txt|rst)$|^\.relay\/|(^|\/)\.gitignore$/i;
 /** The workflows whose docs-only changes skip the project check. */
@@ -217,9 +219,9 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   const mergeQueue = new MergeQueue({
     conn: deps.conn,
     worktrees: deps.worktrees,
-    retest: async (worktree, { sliceId, runId, dispatchId, step, signal, heartbeat }, batchPaths) => {
-      await setUpBuild(deps, worktree, { signal, heartbeat });
-      return runCheck(deps, worktree.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree, ...(batchPaths ? { batchPaths } : {}) });
+    retest: async (worktree, context, batchPaths) => {
+      await setUpBuild(deps, worktree, context);
+      return retestPinned(deps, worktree, context, batchPaths);
     },
     track: (sliceId, call) => calls.track(sliceId, call),
   });
@@ -282,6 +284,8 @@ interface CheckRecord {
    * never skipped as docs-only and rules no acceptance checks, since its result is not this slice's own.
    */
   readonly batchPaths?: readonly string[];
+  /** The commit the result must be for: should the worktree leave it, nothing is recorded and `BuildMovedError` is thrown. */
+  readonly pinned?: string;
 }
 
 /** The changed files of a recorded `docs` or `revert` slice when every one is documentation, else null: only then may the doc paths its checks name be ruled. */
@@ -416,6 +420,32 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   return executeChecks(deps, record, docs, options, lease);
 }
 
+/**
+ * A merge retest, here or on a worker, bound to the commit the queue built: what lands is that commit (a batch's members
+ * are already cut from it), so a worktree that left it is put back and tested again.
+ */
+async function retestPinned(
+  deps: CheckDeps, worktree: Worktree, { sliceId, runId, dispatchId, step, signal, heartbeat }: StepContext, batchPaths?: readonly string[],
+): Promise<CheckRun> {
+  const pinned = await revParse(worktree.path, 'HEAD');
+  const record = { sliceId, runId, dispatchId, step, worktree, pinned, ...(batchPaths ? { batchPaths } : {}) };
+  for (let attempt = 0; attempt < MAX_RETEST_ATTEMPTS; attempt++) {
+    try {
+      return await runCheck(deps, worktree.path, signal, heartbeat, record);
+    } catch (error) {
+      if (!(error instanceof BuildMovedError)) throw error;
+      console.error(`relay-engine: ${worktree.path} left ${pinned} during its merge retest`);
+      await runGit(worktree.path, ['checkout', '--detach', '--force', '--quiet', pinned], signal);
+      await runGit(worktree.path, ['clean', '-fd', '--quiet'], signal);
+    }
+  }
+  return { passed: false, failureKind: 'did_not_run', summary: `The build kept changing while it was tested (${MAX_RETEST_ATTEMPTS} attempts)` };
+}
+
+async function assertUnmoved(record: CheckRecord | undefined): Promise<void> {
+  if (record?.pinned && await revParse(record.worktree.path, 'HEAD') !== record.pinned) throw new BuildMovedError();
+}
+
 async function executeChecks(
   deps: CheckDeps, record: CheckRecord | undefined, docs: readonly string[] | null,
   options: Parameters<typeof runChecks>[0] & { signal: AbortSignal }, lease: (remote: boolean) => Leased,
@@ -423,11 +453,13 @@ async function executeChecks(
   if (record && deps.remoteJobs) {
     const placed = await placedChecks(deps.conn, record.runId, deps.remoteJobs, { ...options, timeoutMs: record.step.timeout_ms }, lease);
     options.signal.throwIfAborted();
+    await assertUnmoved(record);
     placed.collision?.onCollision();
     recordChecks(deps, record, placed.ran, docs, placed.workerId);
     return outcomeOf(placed.ran);
   }
   const ran = await runChecks({ ...options, lease: lease(false) });
+  await assertUnmoved(record);
   if (record) recordChecks(deps, record, ran, docs);
   return outcomeOf(ran);
 }

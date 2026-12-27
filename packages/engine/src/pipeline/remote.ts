@@ -15,6 +15,14 @@ import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 
 type Options = Parameters<typeof runChecks>[0] & { signal: AbortSignal; timeoutMs: number };
 
+/** The worktree left the commit under test, so no result of that run can be trusted. */
+export class BuildMovedError extends Error {
+  constructor() {
+    super('The build changed while it was being checked');
+    this.name = 'BuildMovedError';
+  }
+}
+
 /** Far more than every check's capped output comes to. */
 const MAX_REPORT_BYTES = 8 * 1024 * 1024;
 
@@ -73,7 +81,7 @@ async function dispatch(remote: RemoteJobs, conn: SqlConnection, runId: string, 
     await remote.run({ leaseId, signal, onOutput, start: { type: 'job.start', jobId, runId, inputCommit, work: { kind: 'check', checks, timeoutMs } } });
     const report = await readReport(dir);
     signal.throwIfAborted();
-    if (await revParse(rootDir, 'HEAD') !== inputCommit) throw new Error('Build changed during remote check');
+    if (await revParse(rootDir, 'HEAD') !== inputCommit) throw new BuildMovedError();
     return { workerId, ran: checkedResults(checks, report.ran, grant.waitMs), collision: report.collided ? parallel : undefined };
   } finally {
     // retried: a transfer cut off just now may still be removing its own half-received file
