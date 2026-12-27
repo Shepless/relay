@@ -173,7 +173,6 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
-  ...Object.fromEntries(['', '.workerId', '.labels'].map((field) => [`global.workers#op=setLabels${field}`, 'Lead\'s label edit ships with the Workers label editor.'])),
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
@@ -724,6 +723,7 @@ const PLAN: readonly Plan[] = [
       { action: 'provision', workerId: WORKER_MACHINE, tools: ['git', 'browser'] },
       { action: 'install_tool', workerId: WORKER_MACHINE, aiTool: 'copilot' },
       { action: 'provision_local', tools: ['copilot'] }, { action: 'reprobe_local' },
+      { action: 'set_labels', workerId: WORKER_MACHINE, labels: ['gpu'] }, { action: 'set_labels', labels: [] },
       { action: 'pair', name: 'box', serverUrl: 'https://relay.example.com' },
     ],
     proves: () => {
@@ -744,6 +744,8 @@ const PLAN: readonly Plan[] = [
       expect(sent).toContainEqual({ op: 'installTool', workerId: WORKER_MACHINE, tool: 'copilot' });
       expect(sent).toContainEqual({ op: 'provisionLocal', tools: ['copilot'] });
       expect(sent).toContainEqual({ op: 'reprobeLocal' });
+      expect(sent).toContainEqual({ op: 'setLabels', workerId: WORKER_MACHINE, labels: ['gpu'] });
+      expect(sent).toContainEqual({ op: 'setLabels', labels: [] });
       expect(sent.at(-1)).toEqual({ op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' });
     },
   },

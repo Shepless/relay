@@ -15,6 +15,7 @@ import { LIFECYCLE_STATES } from './lifecycle';
 import { ATTACHMENT_NOTE_MAX_CHARS } from './records';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_BATCH_MAX, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 import { ARCHITECTURE_FINDING_AREAS, ARCHITECTURE_WINDOW_DAYS } from './rpc/architecture';
+import { ENVIRONMENT_LIMITS } from './environment';
 import { CLEANUP_BUCKETS, FILE_KINDS, FILES_DELETE_MAX } from './rpc/files';
 import { LEGACY_RELAY_MODES } from './rpc/project';
 import { TEST_IMAGES_MAX } from './rpc/integrations';
@@ -679,6 +680,7 @@ const ACTION_SETS = {
       methodId: text('How to sign in, when the tool offers more than one way (claude: claudeai, console, sso).'),
       tools: list(choice(WORKER_PROVISIONABLE_TOOLS, 'One tool.'), 'Only these tools ("provision"); none is every missing base one.', 16),
       lines: int(`How many of the latest log lines to read, 1 to ${WORKER_LIMITS.logLines} (default 200).`, 1),
+      labels: list(text('One machine label: lowercase letters, digits, ".", "_", "+" or "-".'), 'The machine\'s complete label list ("set_labels"); [] clears it.', ENVIRONMENT_LIMITS.requires),
     },
     actions: {
       list: { does: 'List the paired worker machines (status, what each probed, jobs running); every project shares them and jobs are balanced automatically.' },
@@ -692,6 +694,7 @@ const ACTION_SETS = {
       provision_local: { does: 'Install what the main Relay host ("list" answers it under localHost) is missing of the base tools (Git, a browser, Claude, Codex, Gemini), or only the named ones (an AI tool named is updated in place); can take up to 15 minutes.', takes: ['tools'] },
       reprobe_local: { does: 'Scan the main Relay host\'s tools and capabilities again now.' },
       reprobe: { does: 'Scan an online worker\'s tools and capabilities again now (can take a few minutes).', needs: ['workerId'] },
+      set_labels: { does: 'Replace the custom machine labels a project\'s "requires" is matched against, on a worker or (workerId omitted) the main Relay host; "list" answers them under labels.', needs: ['labels'], takes: ['workerId'] },
       logs: { does: 'Read an online worker daemon\'s recent log lines, secrets removed.', needs: ['workerId'], takes: ['lines'] },
       pair: { does: 'Ask the owner to issue a single-use pairing code (valid ten minutes) for a new worker machine.', takes: ['name', 'serverUrl'] },
       setup_over_ssh: { does: 'Ask the owner to install, pair and start a worker on a Linux or macOS machine over SSH; progress shows in "list" under setups.', needs: ['host', 'serverUrl'], takes: ['name'] },

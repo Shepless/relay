@@ -288,3 +288,31 @@ test('remote workers hide Copilot and offer an AI tool Update only while behind 
   await click(named('Update Claude on box'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'installTool', workerId: BOX, tool: 'claude' });
 });
+
+test('machine labels show on a worker and on this computer, and each add or remove saves the whole list', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  const capabilities = STATE.workers[0]!.capabilities;
+  const localHost = { name: 'mac', version: '3.93.0', running: 0, slots: 8, telemetry: null, capabilities, provisioning: false, labels: ['solidworks'] };
+  const state = { ...STATE, workers: [{ ...STATE.workers[0], labels: ['gpu'] }], localHost };
+  await screen.answer(state);
+  await expand();
+  await click(named('mac').querySelector('button[aria-expanded]') as HTMLElement);
+  expect(named('box').textContent).toContain('gpu');
+  expect(named('mac').textContent).toContain('solidworks');
+
+  const add = async (card: string, text: string) => {
+    const field = named(card).querySelector<HTMLInputElement>('input[aria-label="New machine label"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, text);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(Array.from(named(card).querySelectorAll('button')).find((each) => each.textContent === 'Add label') as HTMLElement);
+  };
+  await add('box', ' Xcode-16 ');
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setLabels', workerId: BOX, labels: ['gpu', 'xcode-16'] });
+  await click(named('Remove label gpu'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setLabels', workerId: BOX, labels: [] });
+  await add('mac', 'gpu');
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setLabels', labels: ['solidworks', 'gpu'] });
+});

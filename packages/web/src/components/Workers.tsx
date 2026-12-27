@@ -7,6 +7,7 @@ import { ConfirmModal } from '../ui/modal';
 import { PairWorker } from './PairWorker';
 import { WorkerLogs } from './WorkerLogs';
 import { Button, ButtonGroup } from './relay/Button';
+import { Input } from './relay/Form';
 import { Chip, Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { EmptyState, FlatGroup } from './relay/Panel';
@@ -18,7 +19,7 @@ import { ago } from './work-index';
 
 type State = RpcOutput<'global.workers'>;
 type Worker = State['workers'][number];
-type Change = Extract<RpcInput<'global.workers'>, { op: 'approveJoin' | 'denyJoin' | 'revoke' | 'setPaused' }>;
+type Change = Extract<RpcInput<'global.workers'>, { op: 'approveJoin' | 'denyJoin' | 'revoke' | 'setPaused' | 'setLabels' }>;
 
 /** How long after one reading the next is asked for, while the panel is shown: load and status change on their own. */
 const POLL_MS = 5000;
@@ -119,7 +120,7 @@ function WorkerList({ state, loadError, onRetry, onChange, onState }: {
   if (state.workers.length === 0 && !state.localHost) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux or macOS machine to run builds and checks on it." />;
   return (
     <ul aria-label="Workers" className="mt-2 flex min-w-0 flex-col gap-2 max-md:px-4">
-      {state.localHost && <LocalCard host={state.localHost} onState={onState} />}
+      {state.localHost && <LocalCard host={state.localHost} onChange={onChange} onState={onState} />}
       {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} serverVersion={state.serverVersion} availableVersions={state.availableVersions} onChange={onChange} onState={onState} />)}
     </ul>
   );
@@ -307,6 +308,7 @@ function WorkerCard({ worker, serverVersion, availableVersions, onChange, onStat
       {expanded && worker.status !== 'revoked' && (
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
           <Capabilities capabilities={worker.capabilities} hideCopilot />
+          <MachineLabels labels={worker.labels} onSave={(labels) => onChange({ op: 'setLabels', workerId: worker.id, labels })} />
           <InstallMissing offered={canProvision(worker)} provision={provision} />
           <WorkerAiTools worker={worker} availableVersions={availableVersions} provisioning={provision.busy} onState={onState} />
           <ButtonGroup>
@@ -334,6 +336,29 @@ function WorkerCard({ worker, serverVersion, availableVersions, onChange, onStat
         onCancel={() => setRevoking(false)}
       />
     </li>
+  );
+}
+
+/** The owner's own labels for a machine, which a project's `requires` is matched against; each add or remove saves the whole list. */
+function MachineLabels({ labels, onSave }: { readonly labels: readonly string[]; readonly onSave: (labels: string[]) => void }) {
+  const [draft, setDraft] = useState('');
+  const add = (): void => {
+    const label = draft.trim().toLowerCase();
+    if (label === '') return;
+    setDraft('');
+    if (!labels.includes(label)) onSave([...labels, label]);
+  };
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="small text-muted-foreground">Machine labels</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {labels.map((label) => <Chip key={label} onRemove={() => onSave(labels.filter((each) => each !== label))} removeLabel={`Remove label ${label}`}>{label}</Chip>)}
+        <form className="flex min-w-0 items-center gap-1.5" onSubmit={(event) => { event.preventDefault(); add(); }}>
+          <Input aria-label="New machine label" maxLength={64} placeholder="e.g. xcode-16" className="w-40 max-md:text-base" value={draft} onChange={(event) => setDraft(event.target.value)} />
+          <Button size="sm" variant="ghost" icon="plus" type="submit" disabled={draft.trim() === ''}>Add label</Button>
+        </form>
+      </div>
+    </div>
   );
 }
 
@@ -373,7 +398,7 @@ function HostStats({ host: { uptimeMs, activeEngines, totalEngines, disk } }: { 
 }
 
 /** This computer, as a machine that runs Relay work: the same card as a remote worker, minus pairing, pausing and revoking. */
-function LocalCard({ host, onState }: { readonly host: NonNullable<State['localHost']>; readonly onState: (state: State) => void }) {
+function LocalCard({ host, onChange, onState }: { readonly host: NonNullable<State['localHost']>; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void }) {
   const [expanded, setExpanded] = useState(false);
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
@@ -394,6 +419,7 @@ function LocalCard({ host, onState }: { readonly host: NonNullable<State['localH
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
           <HostStats host={host} />
           <Capabilities capabilities={host.capabilities} />
+          <MachineLabels labels={host.labels} onSave={(labels) => onChange({ op: 'setLabels', labels })} />
           <InstallMissing offered={missingBaseTools(host.capabilities).length > 0} provision={provision} />
           <ButtonGroup>
             <Button size="sm" variant="ghost" icon="refresh-cw" loading={probing} onClick={reprobe}>Re-probe</Button>
