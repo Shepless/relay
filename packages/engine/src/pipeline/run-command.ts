@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
 import { excerptFailures, excerptWithVerdicts, stripAnsi } from './log-excerpt';
 import { OutputTap, type TestCounts } from './output-tap';
@@ -88,6 +89,8 @@ const OUTPUT_CHARS = 12_000;
 const TAIL_CHARS = 8_000;
 /** How long the group has after SIGTERM before it is sent SIGKILL. */
 const KILL_GRACE_MS = 2_000;
+/** How long a killed group is waited for: one stuck in the kernel, or never reaped by its container's init, holds nobody up longer. */
+const GONE_WAIT_MS = 1_000;
 
 /** Output that means the shell could not find the command itself. */
 const MISSING_COMMAND = /command not found|: not found/;
@@ -184,7 +187,8 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     const passed = classification === 'passed';
     const durationMs = Date.now() - started;
     const kept = passed || log === null ? Promise.resolve(null) : writeLog(options.logPath, log.text());
-    void Promise.all([sampler.stop(), kept]).then(([metrics, logPath]) => {
+    const gone = ended === null ? undefined : group.ended();
+    void Promise.all([sampler.stop(), kept, gone]).then(([metrics, logPath]) => {
       contained.cgroup?.release();
       resolve({
         passed,
@@ -363,8 +367,15 @@ export class ProcessGroup {
     this.send('SIGKILL');
   }
 
-  /** Signals the group; false when it no longer exists. */
-  private send(signal: NodeJS.Signals): boolean {
+  /** Ends the group and resolves once none of it is left: a kill is only delivered, not done, when it returns. */
+  async ended(): Promise<void> {
+    this.end();
+    const deadline = Date.now() + GONE_WAIT_MS;
+    while (this.send(0) && Date.now() < deadline) await delay(5);
+  }
+
+  /** Signals the group (0 only looks); false when it no longer exists. */
+  private send(signal: NodeJS.Signals | 0): boolean {
     if (this.pid === undefined) return false;
     try {
       process.kill(-this.pid, signal);

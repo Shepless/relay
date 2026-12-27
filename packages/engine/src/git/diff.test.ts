@@ -1,6 +1,6 @@
 import { DIFF_LIMITS, RPC_CATALOG, viewSub, viewPatch, type MilestoneId, type ViewPatch } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { open, readlink } from 'node:fs/promises';
 import { platform } from 'node:os';
@@ -454,7 +454,7 @@ test('retrying a failed Source with another subscriber still attached refreshes 
   for (const patch of sent) expect(patch.view.value).toMatchObject({ source: 'none' });
 
   renameSync(parked, repo);
-  const firstRetryCall = vi.mocked(execFile).mock.calls.length;
+  const firstRetryCall = vi.mocked(spawn).mock.calls.length;
   hub.unsubscribe('one');
   hub.subscribe('retry', view);
   hub.unsubscribe('retry');
@@ -462,7 +462,7 @@ test('retrying a failed Source with another subscriber still attached refreshes 
   await Promise.all(reads);
 
   expect(reads).toHaveLength(2);
-  const commitLookups = vi.mocked(execFile).mock.calls.slice(firstRetryCall).filter(([, args]) =>
+  const commitLookups = vi.mocked(spawn).mock.calls.slice(firstRetryCall).filter(([, args]) =>
     Array.isArray(args) && args.includes('--ignore-missing'));
   expect(commitLookups).toHaveLength(1);
   const recovered = sent.filter(patch => patch.rev === 2);

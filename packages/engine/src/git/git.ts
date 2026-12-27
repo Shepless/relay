@@ -6,10 +6,11 @@
 // (`…/worktrees/{build,look}/<id>`) or whose `.git` is a file is run with an explicit `--git-dir`/`--work-tree` only
 // once that file is proven to point at a worktree git itself made, owned by this user, whose back-link names this very
 // folder. A planted `.git` folder, missing `.git`, or replaced `.git` pointing anywhere else is refused.
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
+import { ProcessGroup } from '../pipeline/run-command';
 
 /** Enough for a large diff; past it git's output is an error, never silently cut. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -135,18 +136,45 @@ async function gitCommand(cwd: string, args: readonly string[]) {
   return { argv: [...SAFE_ARGS, ...location, ...withNoExtDiff(args)], env };
 }
 
-/** Runs `git args` in `cwd`, never through a shell, never prompting for credentials; `signal` kills it (and rejects with its reason). */
+/**
+ * Runs `git args` in `cwd`, never through a shell, never prompting for credentials. `signal` stops git and every helper
+ * it started (`index-pack`, a filter), which signalling git alone would leave running; it rejects with the signal's
+ * reason only once they are gone, so the caller may use the folder again.
+ */
 async function exec(cwd: string, args: readonly string[], signal?: AbortSignal, input?: string): Promise<GitExit> {
   const { argv, env } = await gitCommand(cwd, args);
+  signal?.throwIfAborted();
   return new Promise((done, reject) => {
-    const options = { cwd, env, signal, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8' } as const;
-    const child = execFile('git', argv, options, (error, stdout, stderr) => {
-      if (!error) return done({ code: 0, stdout, stderr });
-      if (typeof error.code === 'number') return done({ code: error.code, stdout, stderr });
-      reject(signal?.aborted ? signal.reason : error); // Node's own AbortError hides why the caller stopped it
+    const child = spawn('git', argv, { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const group = new ProcessGroup(child.pid);
+    let error: Error | undefined;
+    const fail = (cause: Error): void => {
+      error ??= cause;
+      group.kill();
+    };
+    const collect = (stream: typeof child.stdout): (() => string) => {
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      stream.on('error', fail).on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes > MAX_OUTPUT_BYTES) return fail(new Error(`git ${args.join(' ')} printed more than ${MAX_OUTPUT_BYTES} bytes`));
+        chunks.push(chunk);
+      });
+      return () => Buffer.concat(chunks).toString('utf8');
+    };
+    const stdout = collect(child.stdout);
+    const stderr = collect(child.stderr);
+    const onAbort = (): void => fail(signal?.reason as Error);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.once('error', fail);
+    child.once('close', (code, killedBy) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (error) return void group.ended().then(() => reject(error));
+      if (code === null) return reject(new Error(`git ${args.join(' ')} was killed by ${killedBy}`));
+      done({ code, stdout: stdout(), stderr: stderr() });
     });
     // A git that exits before reading it all closes the pipe: its exit status already says why.
-    if (input !== undefined) child.stdin?.on('error', () => undefined).end(input);
+    child.stdin.on('error', () => undefined).end(input);
   });
 }
 
