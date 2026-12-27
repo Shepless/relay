@@ -3,7 +3,7 @@ import { launchConfigProblems } from './subscriptions';
 import { toolName } from './worker';
 
 /** The repository-root file that tells Relay which machines and tools a project needs. */
-export const ENVIRONMENT_FILE = 'relay.environment.json';
+const ENVIRONMENT_FILE = 'relay.environment.json';
 export const ENVIRONMENT_LIMITS = { bytes: 16 * 1024, os: 3, requires: 16, setupInputs: 32, path: 16, env: 16, installInputs: 64, pathLength: 260 } as const;
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;

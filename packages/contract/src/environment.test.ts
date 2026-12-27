@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
-import { ENVIRONMENT_LIMITS, matchMachine, parseEnvironment } from './index';
+import { ENVIRONMENT_LIMITS, matchMachine, parseEnvironment, type EnvironmentV1 } from './index';
 
-const valid = {
+const valid: EnvironmentV1 = {
   version: 1, os: ['linux', 'darwin'], arch: ['x64', 'arm64'], requires: ['xcode-16'],
   setup: 'tools/setup.sh', setupInputs: ['rust-toolchain.toml'], path: ['gcc/bin'], env: { JAVA_HOME: 'jdk' }, installInputs: ['package.json', 'vendor'],
 };
