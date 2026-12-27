@@ -37,7 +37,7 @@ export {
 export type { GlobalInbox, InboxCursor, InboxHead, InboxItem, ProjectInbox } from './rpc/inbox';
 export { CLEANUP_BUCKETS, FILES_DELETE_MAX } from './rpc/files';
 export { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX, type TriggerEventKind, type TriggerRunStatus } from './rpc/triggers';
-export { HTTP_ROUTES, type HttpRoute } from './rpc/http';
+export { HTTP_ROUTES, WORKER_FILE_HEADERS, type HttpRoute } from './rpc/http';
 export { viewPatch, viewSub, viewUnsub, type ViewPatch, type ViewSub } from './views';
 export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams';
 export { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, LEAD_PARITY_EXCEPTIONS, mcpInstructions, roleSchema, TOOL_REGISTRY, type ToolSession } from './tools';

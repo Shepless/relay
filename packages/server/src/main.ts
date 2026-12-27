@@ -64,6 +64,7 @@ import type { ProjectServices } from './ws/project-served';
 import { PolledViewService } from './ws/server-view';
 import { createWorkerLink } from './worker/link';
 import { createWorkerControl } from './control/workers';
+import { createWorkerFiles } from './http/worker-files';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 
@@ -580,6 +581,7 @@ const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 const workerLink = createWorkerLink({ workers: store.workers });
+const workerFiles = createWorkerFiles({ workers: store.workers });
 const PLACEMENT_TABLES: ReadonlySet<string> = new Set(['workers', 'worker_projects', 'projects']);
 const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
 const vapid = await loadVapidKeys(home);
@@ -620,7 +622,10 @@ conn.onChange((change) => {
   if (HOST_INBOX_TABLES.has(table) || (table === 'projects' && store.projects.get(String(entityId)) === undefined)) sweepInbox();
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
-  if (table === 'workers') workerLink.recheck(String(entityId));
+  if (table === 'workers') {
+    workerLink.recheck(String(entityId));
+    workerFiles.recheck(String(entityId));
+  }
   // who is connected, what they may work for and how a project routes all change where waiting work can run
   if (PLACEMENT_TABLES.has(table)) leases.workersChanged();
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
@@ -643,6 +648,7 @@ const projectFolder = (projectId: string, name: string): string | null =>
 const routes = router(
   {
     ...uploadRoutes(home, (projectId) => store.projects.get(projectId) !== undefined),
+    ...workerFiles.routes,
     '/api/file/*': fileRoute((projectId) => store.projects.get(projectId)?.path ?? null, {
       uploads: (projectId) => projectFolder(projectId, 'uploads'),
       records: (projectId) => projectFolder(projectId, 'records'),

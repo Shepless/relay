@@ -20,11 +20,15 @@ export type HttpRoute = JsonRoute<unknown, unknown> | { readonly kind: 'bytes' |
 const json = <B, R>(method: HttpMethod, body: Schema<B>, response: Schema<R>): JsonRoute<B, R> => ({ kind: 'json', methods: [method], body, response });
 const raw = <K extends 'bytes' | 'static' | 'proxy' | 'upgrade'>(kind: K, ...methods: HttpMethod[]) => ({ kind, methods }) as const;
 
+/** A job file request names its worker (its credential rides `authorization: Bearer`) and the content's SHA-256 in hex. */
+export const WORKER_FILE_HEADERS = { worker: 'x-relay-worker', sha256: 'x-relay-sha256' } as const;
+
 const upload = object({ uploadId: name, received: count, bytes: count });
 
 /**
  * The canonical HTTP routes, by path (`:id` one segment, `/*` the rest of the path). Everything else is RPC over `/ws`:
- * plain HTTP is kept only for health, uploads, file ranges, handover, Web Push, previews and the app shell.
+ * plain HTTP is kept only for health, uploads, file ranges, handover, Web Push, previews, a remote worker's job files and
+ * the app shell.
  */
 export const HTTP_ROUTES = {
   '/api/health': json('GET', none, object({ ok: boolean(), version: name, bootId: name })),
@@ -35,6 +39,8 @@ export const HTTP_ROUTES = {
   '/api/uploads/:id/chunk': raw('bytes', 'PUT'),
   '/api/uploads/:id/complete': json('POST', none, object({ uploadId: name, path: name })),
   '/api/uploads/:id': json('DELETE', none, done),
+  /** A file of one job, `:id`, streamed by the worker running it, which signs in with its own credential. */
+  '/api/worker/jobs/:id/files/*': raw('bytes', 'GET', 'PUT'),
   '/api/handover/export': raw('bytes', 'GET'),
   '/api/handover/import': json('POST', object({ name, bytes: count }), object({ importId: name })),
   '/api/handover/import-chunk': raw('bytes', 'POST'),

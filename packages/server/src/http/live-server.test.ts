@@ -1,4 +1,4 @@
-import { request, type IncomingMessage } from 'node:http';
+import { request, Server, type IncomingMessage, type RequestListener } from 'node:http';
 import { createServer as createTcpServer, type Server as TcpServer, type Socket } from 'node:net';
 import { afterEach, expect, test, vi } from 'vitest';
 import { CodedError } from '../ws/project-served';
@@ -15,11 +15,12 @@ afterEach(async () => {
 });
 
 /** A server that answers every request `ok` and accepts WebSocket upgrades, remembering the server side of each. */
-async function started() {
+async function started(handler: RequestListener = (_req, res) => void res.end('ok'), bodyIdleMs?: number) {
   const peers: Peer[] = [];
   const live = new LiveHttpServer(
-    (_req, res) => void res.end('ok'),
+    handler,
     (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => (peers.push(peer), { message: () => undefined, closed: () => undefined })),
+    bodyIdleMs,
   );
   await live.listen('127.0.0.1', 0);
   const track = { live, sockets: [] as Socket[], blockers: [] as TcpServer[] };
@@ -81,4 +82,22 @@ test('concurrent rebinds run one at a time and the last one wins', async () => {
   expect(order).toEqual(['first', 'second']);
   expect(live.address()?.host).toBe('0.0.0.0');
   expect(await get()).toBe('ok');
+});
+
+test('a body may take any time while it keeps arriving, but one that stalls is cut; a slow answer is not', async () => {
+  const listen = vi.spyOn(Server.prototype, 'listen');
+  const cut = vi.fn();
+  const { get, port } = await started((req, res) => {
+    if (req.method === 'PUT') return void req.on('error', cut).resume();
+    res.once('timeout', () => res.end('slow')); // answers only once the socket has been quiet for the whole limit
+  }, 50);
+  const [server] = listen.mock.contexts as Server[];
+  listen.mockRestore();
+  expect([server?.requestTimeout, server?.headersTimeout]).toEqual([0, 60_000]);
+
+  expect(await get()).toBe('slow');
+  await new Promise<void>((resolve) => {
+    request({ host: '127.0.0.1', port: port(), method: 'PUT', headers: { 'content-length': 8 } }).on('error', () => resolve()).write('1234');
+  });
+  await vi.waitFor(() => expect(cut).toHaveBeenCalledOnce());
 });

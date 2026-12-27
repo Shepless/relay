@@ -8,6 +8,7 @@ import type { TokenGate } from './auth/token';
 import { unlockPage } from './auth/unlock-page';
 import { MONOGRAM_PATH } from './http/monogram-icon';
 import { json } from './http/router';
+import { WORKER_FILE_PATH } from './http/worker-files';
 import type { PreviewUpgrade } from './previews/manager';
 import type { PreviewRouteProber } from './previews/route-probe';
 import { isOwnOrigin, refuseUpgrade } from './previews/proxy';
@@ -59,7 +60,8 @@ type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
  * probe of a running preview-route test, and `GET`/`HEAD` of Relay's exact public PWA manifest/icon paths, needed before
  * sign-in and by background OS notification/WebAPK fetches. Those go straight to `publicAssets.serve` (Relay's own built
  * files, never the preview proxy in front of `serve`), and never on a preview host, whose paths are its private app's. A
- * worker's pairing request goes the same way when its transport can safely carry the code. A provider that
+ * worker's pairing request goes the same way when its transport can safely carry the code, and so do a remote worker's
+ * job-file requests: their route has its own sign-in. A provider that
  * cannot decide answers 503. Health carries this process's `bootId` and is never cached, so a client polling it sees
  * a restart (or rollback) as a changed id rather than a stale answer.
  */
@@ -118,9 +120,16 @@ const isPublicPwaAsset = (assets: PublicAssets, req: IncomingMessage, path: stri
 const isWorkerPairing = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
   req.method === 'POST' && path === WORKER_PATHS.pair && !assets.isPreviewHost(req.headers.host);
 
-/** What is served ahead of sign-in: the PWA files, and a worker machine's pairing, whose single-use code is its way in. */
+/** A worker has no user sign-in: its job-file route checks the worker's own credential and transport. */
+const isWorkerFile = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
+  WORKER_FILE_PATH.test(path) && !assets.isPreviewHost(req.headers.host);
+
+/**
+ * What is served ahead of sign-in: the PWA files, a worker machine's pairing, whose single-use code is its way in, and a
+ * worker's job files.
+ */
 const isPublicRoute = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
-  isPublicPwaAsset(assets, req, path) || isWorkerPairing(assets, req, path);
+  isPublicPwaAsset(assets, req, path) || isWorkerPairing(assets, req, path) || isWorkerFile(assets, req, path);
 
 /** A pairing code and the credential it buys are taken only over a transport safe to carry them. */
 function servePublic(assets: PublicAssets, req: IncomingMessage, res: ServerResponse, path: string): void | Promise<void> {

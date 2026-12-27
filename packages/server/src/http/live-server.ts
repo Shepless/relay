@@ -7,6 +7,9 @@ type UpgradeListener = (req: IncomingMessage, socket: Duplex, head: Buffer) => v
 /** A same-port rebind may find the old listening handle not yet released by the kernel; it is retried this often. */
 const BIND_RETRIES = 5;
 const BIND_RETRY_MS = 50;
+/** How long a client may take to send its headers, and how long it may then go quiet in the middle of a body. */
+const HEADERS_MS = 60_000;
+const BODY_IDLE_MS = 120_000;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -28,6 +31,7 @@ export class LiveHttpServer {
   constructor(
     private readonly handler: RequestListener,
     private readonly upgrade: UpgradeListener,
+    private readonly bodyIdleMs = BODY_IDLE_MS,
   ) {}
 
   /** The address now served, once {@link listen} has run. */
@@ -102,9 +106,22 @@ export class LiveHttpServer {
     }
   }
 
+  /**
+   * Serves one request, cutting it if its body stalls. An answer may take as long as it needs: listening for the timeout
+   * also stops Node from closing the quiet socket itself.
+   */
+  private readonly serve: RequestListener = (req, res) => {
+    res.setTimeout(this.bodyIdleMs, () => {
+      if (!req.complete) req.socket.destroy(); // to the handler, the same as a client that left
+    });
+    this.handler(req, res);
+  };
+
   private async bind(host: string, port: number, retries = 0): Promise<Listening> {
     for (let attempt = 0; ; attempt++) {
-      const server = createServer(this.handler);
+      // Node's `requestTimeout` caps a whole body however steadily it arrives, which would cut a large upload; `serve` bounds
+      // stalls instead. Turning it off also turns off the headers' limit unless that is set.
+      const server = createServer({ requestTimeout: 0, headersTimeout: HEADERS_MS }, this.serve);
       server.on('upgrade', this.upgrade);
       try {
         const bound = await new Promise<number>((resolve, reject) => {
