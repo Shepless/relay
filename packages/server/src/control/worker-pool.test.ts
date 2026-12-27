@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { addWorker, controlStore } from './fixture';
-import { loadScore, WorkerPool } from './worker-pool';
+import { loadScore, WorkerPool, workerSlots } from './worker-pool';
 
 const PROJECTS = ['p-a', 'p-b', 'p-c', 'p-d', 'p-e'];
 
@@ -12,8 +12,8 @@ function pool() {
 
 test('unified-worker-pool: five projects spread over every online worker by load', () => {
   const { store, pool: workers } = pool();
-  addWorker(store, 'big', { cores: 16, gb: 64 }); // 4 slots
-  addWorker(store, 'small', { cores: 8, gb: 8 }); // 2 slots: memory bound
+  addWorker(store, 'big', { cores: 16, gb: 64 }); // 8 slots
+  addWorker(store, 'small', { cores: 8, gb: 4 }); // 2 slots: memory bound
 
   const survey = workers.survey();
   const placed = PROJECTS.map((projectId) => {
@@ -22,8 +22,8 @@ test('unified-worker-pool: five projects spread over every online worker by load
     return worker?.id;
   });
   // no project lists its workers: each job goes to whichever is least full
-  expect(placed).toEqual(['big', 'small', 'big', 'small', 'big']);
-  expect(survey().worker?.id).toBe('big'); // the one slot left
+  expect(placed).toEqual(['big', 'small', 'big', 'big', 'big']);
+  expect(survey().worker?.id).toBe('small'); // both half full: the one with fewer jobs
 });
 
 test('a placement is lost when its worker goes offline or is revoked', () => {
@@ -91,4 +91,23 @@ test('a full or saturated machine scores as no room, otherwise by its tightest o
   expect(loadScore({ jobs: 1, slots: 4, cpuPercent: 20, memUsedRatio: 0.3 })).toBe(0.3);
   expect(loadScore({ jobs: 3, slots: 4 })).toBe(0.75);
   expect([loadScore({ jobs: 4, slots: 4 }), loadScore({ jobs: 0, slots: 4, cpuPercent: 90 }), loadScore({ jobs: 0, slots: 4, memUsedRatio: 0.9 })]).toEqual([Infinity, Infinity, Infinity]);
+});
+
+test('worker-split-agent-test-slots: agents get one slot per 2 cores / 2 GB, tests one per 4 cores / 4 GB, and together never pass the agent total', () => {
+  const caps = (cpuCores: number, gb: number) => ({ cpuCores, memoryMb: gb * 1024 }) as Parameters<typeof workerSlots>[0];
+  expect([workerSlots(caps(8, 16)), workerSlots(caps(8, 16), 'test')]).toEqual([4, 2]);
+  expect([workerSlots(caps(11, 18)), workerSlots(caps(11, 18), 'test')]).toEqual([5, 2]);
+  expect([workerSlots(caps(1, 1)), workerSlots(caps(1, 1), 'test')]).toEqual([1, 1]);
+
+  const { store, pool: workers } = pool();
+  const id = addWorker(store, 'box', { cores: 8, gb: 16 });
+  workers.occupy('t1', id, 'p-a', 'test');
+  expect(workers.survey('test')().worker?.id).toBe(id);
+  workers.occupy('t2', id, 'p-b', 'test');
+  expect(workers.survey('test')().worker).toBeUndefined(); // test cap of 2 reached
+  expect(workers.survey('agent')().worker?.id).toBe(id); // agents still have 2 of 4
+  workers.occupy('a1', id, 'p-a');
+  workers.occupy('a2', id, 'p-b');
+  expect(workers.survey()().worker).toBeUndefined(); // total cap of 4 reached
+  expect(workers.running('test')).toEqual(new Map([[id, 2]]));
 });

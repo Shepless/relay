@@ -409,8 +409,8 @@ const workerOf = (answer: [string, ServerToEngine] | undefined) => (answer?.[1] 
 
 test('unified-worker-pool: a main computer under pressure or out of disk never holds back a free worker slot', () => {
   const { pressure, answers, ask, askRemote, store, leases } = arbiter({ cores: 64, vars: {} });
-  addWorker(store, 'one');
-  addWorker(store, 'two');
+  addWorker(store, 'one', { cores: 2, gb: 2 });
+  addWorker(store, 'two', { cores: 2, gb: 2 });
   pressure.reading = { ...pressure.reading, level: 'critical' };
 
   // p-a's local-only build waits for this computer; the remote-capable ones behind it do not
@@ -469,7 +469,7 @@ test('lease-arbiter-remote-integration: a job that can run remotely falls back t
   askRemote('p-a', 'a1'); // no worker yet
   expect(answers()).toEqual([granted('p-a', 'a1')]); // here, as before
 
-  addWorker(store, 'one');
+  addWorker(store, 'one', { cores: 2, gb: 2 });
   leases.workersChanged();
   askRemote('p-c', 'c1');
   const [grantC] = answers();

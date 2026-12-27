@@ -2,7 +2,7 @@ import type { EngineToServer, ServerToEngine, WorkerTelemetry } from '@relay-v3/
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceBudget, type ResourceGovernor } from './governor';
-import { loadScore, WorkerPool, type Choice } from './worker-pool';
+import { loadScore, WorkerPool, type Choice, type WorkKind } from './worker-pool';
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
 type Answer = Extract<ServerToEngine, { type: 'lease.grant' | 'lease.deny' }>;
@@ -61,6 +61,9 @@ interface Held {
 }
 
 /** One pass's reading of the worker pool; undefined when nobody waiting can run remotely. */
+/** Remote workers tell only light agent turns from heavy test checks. */
+const workKind = (kind: LeaseKind): WorkKind => (kind === 'test' ? 'test' : 'agent');
+
 type Survey = ReturnType<WorkerPool['survey']>;
 
 /** Where a waiter could be granted now: on a worker, or (undefined `worker`) on this computer. */
@@ -344,7 +347,7 @@ export class LeaseArbiter {
   private grantQueue(kind: LeaseKind): void {
     const queue = this.waiters[kind];
     if (queue.length === 0) return;
-    const survey = queue.some((waiter) => waiter.remote) ? this.pool.survey() : undefined;
+    const survey = queue.some((waiter) => waiter.remote) ? this.pool.survey(workKind(kind)) : undefined;
     const held = kind !== 'test' && this.idleHolds > 0;
     if (held && !survey) return;
     const { governor } = this.options;
@@ -410,7 +413,7 @@ export class LeaseArbiter {
     if (!this.take(waiter, lease, worker ? worker.slots : capacity)) return false;
     this.waiters[kind].splice(this.waiters[kind].indexOf(waiter), 1);
     this.held.set(leaseId, lease);
-    if (worker) this.pool.occupy(leaseId, worker.id, projectId);
+    if (worker) this.pool.occupy(leaseId, worker.id, projectId, workKind(kind));
     this.window.add(projectId, 'waitMs', now - since, now);
     this.answer(waiter, { type: 'lease.grant', requestId, leaseId, ...this.budgetOf(lease), ...(worker ? { workerId: worker.id } : {}) });
     return true;
