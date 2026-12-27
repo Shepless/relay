@@ -27,7 +27,7 @@ test('installs allow-listed packages into the tools folder one at a time, then r
   installs.handle({ type: 'install_tool', requestId: 'a', tool: 'claude' }, session);
   installs.handle({ type: 'install_tool', requestId: 'b', tool: 'codex' }, session);
   await vi.waitFor(() => expect(running).toHaveLength(1));
-  const args = (pkg: string) => ['install', '--global', '--prefix', join(home, 'tools'), '--no-audit', '--no-fund', pkg];
+  const args = (pkg: string) => ['install', '--global', '--prefix', join(home, 'tools'), '--no-audit', '--no-fund', `${pkg}@latest`];
   expect(ran).toEqual([args('@anthropic-ai/claude-code')]);
 
   running[0]!.done();

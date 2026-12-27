@@ -1,17 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
-import { expect, test, vi } from 'vitest';
+import { expect, test } from 'vitest';
 import type { BrowserDriver, BrowserPage } from '../visual-qa/types';
-import { freshCapabilities, probeCapabilities, probeSignedIn, type ProbeRun } from './probe';
+import { freshCapabilities, probeCapabilities, type ProbeRun } from './probe';
 
-/** A machine where everything is on PATH: cargo cannot link, openscad "succeeds" with no output, codex is missing. */
-const run: ProbeRun = async (command, args, cwd) => {
-  if (command === 'codex') return { code: 127, output: '' };
-  if (command === 'cargo' && args[0] === 'build') return { code: 101, output: 'error: linker `cc` not found\n' };
-  if (command === 'python3') await writeFile(join(cwd, 'unused'), '');
-  return { code: 0, output: `${command} version 1.2.3\n` };
-};
+/** A machine where everything is on PATH except codex. */
+const run: ProbeRun = async (command) => (command === 'codex' ? { code: 127, output: '' } : { code: 0, output: `${command} version 1.2.3
+` });
 
 function browser(webgl: boolean, closed: string[] = []): BrowserDriver {
   const page = {
@@ -22,17 +15,6 @@ function browser(webgl: boolean, closed: string[] = []): BrowserDriver {
   } as unknown as BrowserPage;
   return { open: async () => page };
 }
-
-test('a program on PATH passes only when its real work succeeds and produces something', async () => {
-  const found = await probeCapabilities({ run, browser: browser(true) });
-  const tools = Object.fromEntries(found.tools.map((tool) => [tool.name, tool]));
-  expect(tools['git']).toEqual({ name: 'git', version: '1.2.3', ready: true });
-  expect(tools['cargo']).toMatchObject({ ready: false, problem: 'failed (exit 101) error: linker `cc` not found' });
-  expect(tools['openscad']).toMatchObject({ ready: false, problem: 'ran but produced nothing' });
-  expect(tools['codex']).toEqual({ name: 'codex', ready: false, problem: 'not installed' });
-  expect(tools['claude']).toMatchObject({ ready: true, signedIn: true }); // only the AI tools are asked
-  expect([found.browser, found.webgl]).toEqual([{ ready: true }, { ready: true }]);
-});
 
 test('a missing browser or a browser without working 3D is reported as such', async () => {
   const closed: string[] = [];
@@ -67,31 +49,9 @@ test('reconnecting reuses a recent probe and redoes an old one, which a sign-in 
   expect(probes).toBe(3);
 });
 
-test('a signed-out agy is answered as soon as it says so, not once it stops waiting for a sign-in', async () => {
-  const bin = await mkdtemp(join(tmpdir(), 'relay-fake-agy-'));
-  try {
-    // what agy 1.x prints on stderr when signed out, after which it waits
-    await writeFile(join(bin, 'agy'), '#!/bin/sh\necho "Authentication required. Please visit the URL to log in:" >&2\nexec sleep 60\n', { mode: 0o755 });
-    vi.stubEnv('PATH', `${bin}${delimiter}${process.env['PATH'] ?? ''}`);
-    expect(await probeSignedIn('agy')).toBe(false);
-  } finally {
-    vi.unstubAllEnvs();
-    await rm(bin, { recursive: true, force: true });
-  }
-});
-
-test('reports that it can provision, and on macOS finds OpenSCAD in its app when it is not on PATH', async () => {
-  const ran: string[] = [];
-  const mac: ProbeRun = async (command, args, cwd) => {
-    ran.push(command);
-    if (command === 'openscad') return { code: 127, output: '' };
-    if (command.endsWith('/OpenSCAD') && args[0] === '-o') await writeFile(join(cwd, 'cube.stl'), 'solid');
-    return { code: 0, output: `${command} version 1.2.3\n` };
-  };
-  const found = await probeCapabilities({ run: mac, browser: browser(true), platform: 'darwin' });
+test('the capabilities carry the shared tool probe, the browser, and that this worker can provision', async () => {
+  const found = await probeCapabilities({ run, browser: browser(true) });
   expect(found.provision).toBe(true);
-  expect(found.tools.find((tool) => tool.name === 'openscad')).toMatchObject({ ready: true });
-  expect(ran).toContain('/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD');
-  const linux = await probeCapabilities({ run: mac, browser: browser(true), platform: 'linux' });
-  expect(linux.tools.find((tool) => tool.name === 'openscad')).toMatchObject({ ready: false, problem: 'not installed' });
+  expect(found.tools.find((tool) => tool.name === 'codex')).toEqual({ name: 'codex', ready: false, problem: 'not installed' });
+  expect([found.browser, found.webgl]).toEqual([{ ready: true }, { ready: true }]);
 });

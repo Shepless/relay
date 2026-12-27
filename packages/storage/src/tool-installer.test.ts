@@ -2,10 +2,10 @@ import { existsSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { installAiCli } from './tool-installer';
 
-test('npm CLIs install into the tools prefix with no admin rights', async () => {
+test('npm CLIs install their latest release into the tools prefix with no admin rights, so installing again upgrades', async () => {
   const calls: string[] = [];
   for (const cli of ['claude', 'codex', 'copilot'] as const) await installAiCli(cli, { toolsDir: '/t', run: async (c, a, ms) => void calls.push(`${c} ${a.join(' ')} ${ms}`) });
-  expect(calls).toEqual(['@anthropic-ai/claude-code', '@openai/codex', '@github/copilot'].map((pkg) => `npm install --global --prefix /t --no-audit --no-fund ${pkg} 120000`));
+  expect(calls).toEqual(['@anthropic-ai/claude-code', '@openai/codex', '@github/copilot'].map((pkg) => `npm install --global --prefix /t --no-audit --no-fund ${pkg}@latest 120000`));
 });
 
 test('agy runs the downloaded official script into <tools>/bin and removes its temp file, even when it fails', async () => {

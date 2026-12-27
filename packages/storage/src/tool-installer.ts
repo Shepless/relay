@@ -1,9 +1,11 @@
-// The one place that knows how to install the AI CLIs into a tools folder without admin rights. The main Relay host
-// and remote workers both call it, each passing its own command runner (the worker's supervises and scrubs the
-// environment). Node only: no SQLite, so a worker can import it.
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+// The one place that knows how to install the standard tools (Git, Python, Rust, OpenSCAD, a headless browser and the
+// AI CLIs) into a tools folder, or the system where that needs admin. The main Relay host and remote workers both call
+// it, each passing its own command runner (the worker's supervises and scrubs the environment). Only the recipes
+// named here ever run: a caller picks a tool, never a package or a command. Node only: no SQLite, so a worker can
+// import it.
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 
 const AI_CLI_PACKAGES = {
   claude: '@anthropic-ai/claude-code',
@@ -11,11 +13,17 @@ const AI_CLI_PACKAGES = {
   copilot: '@github/copilot',
 } as const;
 export type AiCli = keyof typeof AI_CLI_PACKAGES | 'agy';
+export type InstallableTool = 'git' | 'python3' | 'cargo' | 'openscad' | 'browser' | AiCli;
 
 const AGY_INSTALLER_URL = 'https://antigravity.google/cli/install.sh';
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_SCRIPT_BYTES = 2_000_000;
 const AI_CLI_INSTALL_MS = 120_000;
+const RUSTUP_INSTALLER_URL = 'https://sh.rustup.rs';
+const LONG_INSTALL_TIMEOUT_MS = 600_000;
+const OPENSCAD_APP = '/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD';
+/** Shared libraries a downloaded Chromium needs on Debian and Ubuntu; the sound library is named differently on newer releases. */
+const CHROMIUM_LIBS = ['libnss3', 'libatk1.0-0', 'libatk-bridge2.0-0', 'libcups2', 'libdrm2', 'libxkbcommon0', 'libxcomposite1', 'libxdamage1', 'libxfixes3', 'libxrandr2', 'libgbm1'];
 
 /** Runs `command`; resolves once it exits 0, rejects with why it did not. */
 type RunTool = (command: string, args: readonly string[], timeoutMs: number) => Promise<unknown>;
@@ -36,18 +44,173 @@ export interface AiCliInstall {
   readonly download?: DownloadScript;
 }
 
-/** npm packages go under `<toolsDir>`; Antigravity's own script is fetched to a temp file (always removed) and put in `<toolsDir>/bin`. */
+/** npm packages go under `<toolsDir>`, always at their latest release so installing again upgrades in place; Antigravity's own script is fetched to a temp file (always removed) and put in `<toolsDir>/bin`. */
 export async function installAiCli(cli: AiCli, { toolsDir, run, download = downloadScript }: AiCliInstall): Promise<void> {
   if (cli !== 'agy') {
-    await run('npm', ['install', '--global', '--prefix', toolsDir, '--no-audit', '--no-fund', AI_CLI_PACKAGES[cli]], AI_CLI_INSTALL_MS);
+    await run('npm', ['install', '--global', '--prefix', toolsDir, '--no-audit', '--no-fund', `${AI_CLI_PACKAGES[cli]}@latest`], AI_CLI_INSTALL_MS);
     return;
   }
+  await withScript(download, AGY_INSTALLER_URL, (file) => run('bash', [file, '--dir', join(toolsDir, 'bin')], AI_CLI_INSTALL_MS));
+}
+
+/** Downloads an installer script into its own temporary folder, hands it to `use`, and always removes the folder. */
+async function withScript(download: DownloadScript, url: string, use: (file: string) => Promise<unknown>): Promise<void> {
   const folder = await mkdtemp(join(tmpdir(), 'relay-installer-'));
   try {
     const file = join(folder, 'install.sh');
-    await download(AGY_INSTALLER_URL, file);
-    await run('bash', [file, '--dir', join(toolsDir, 'bin')], AI_CLI_INSTALL_MS);
+    await download(url, file);
+    await use(file);
   } finally {
     await rm(folder, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+/** Runs `command`; resolves with the end of what it printed, rejects with what went wrong. */
+type InstallRun = (command: string, args: readonly string[], options: { readonly env?: Readonly<Record<string, string>>; readonly timeoutMs?: number }) => Promise<string>;
+
+export interface ToolInstallHost {
+  readonly toolsDir: string;
+  readonly run: InstallRun;
+  readonly download: DownloadScript;
+  readonly platform: NodeJS.Platform;
+  /** 0 is root, which needs no `sudo`. */
+  readonly uid: number;
+  /** The `ID=` of the operating system's release file, which tells Debian (a real Chromium package) from Ubuntu (a Snap stub). */
+  readonly osId: () => Promise<string>;
+  readonly exists: (path: string) => Promise<boolean>;
+  /** Whether apt's package lists were refreshed in this install job: fresh containers ship none, and old ones go stale. */
+  readonly apt: { listsFresh: boolean };
+}
+
+/** What a recipe left undone that the tool may need (null when nothing), said if the tool then proves unusable. */
+export type Caveat = string | null;
+
+export const osIdFromFile = async (): Promise<string> =>
+  /^ID=("?)([\w.-]+)\1$/m.exec(await readFile('/etc/os-release', 'utf8').catch(() => ''))?.[2] ?? '';
+export const pathExists = (path: string): Promise<boolean> => access(path).then(() => true, () => false);
+
+const exec = (host: ToolInstallHost, command: string, args: readonly string[], env?: Readonly<Record<string, string>>, timeoutMs?: number): Promise<string> =>
+  host.run(command, args, { ...(env ? { env } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
+const has = (host: ToolInstallHost, command: string): Promise<boolean> => exec(host, command, ['--version']).then(() => true, () => false);
+
+async function linkIntoBin(host: ToolInstallHost, target: string, name: string): Promise<void> {
+  const bin = join(host.toolsDir, 'bin');
+  await mkdir(bin, { recursive: true, mode: 0o700 });
+  const link = join(bin, name);
+  await rm(link, { force: true });
+  await symlink(target, link);
+}
+
+/** What puts `sudo` in front of a command, or an error saying why this machine cannot do admin work. */
+async function adminPrefix(host: ToolInstallHost): Promise<readonly string[]> {
+  if (host.uid === 0) return [];
+  if (await exec(host, 'sudo', ['-n', 'true']).then(() => true, () => false)) return ['sudo', '-n'];
+  return Promise.reject(new Error('this needs passwordless admin access (root, or sudo without a password), which this worker does not have'));
+}
+
+async function systemPackager(host: ToolInstallHost): Promise<'apt-get' | 'dnf'> {
+  for (const manager of ['apt-get', 'dnf'] as const) if (await has(host, manager)) return manager;
+  throw new Error('no supported package manager (apt-get or dnf) was found on this machine');
+}
+
+/** Installs system packages on Linux, named per package manager. */
+async function systemInstall(host: ToolInstallHost, packages: { readonly apt: readonly string[]; readonly dnf: readonly string[] }): Promise<void> {
+  const manager = await systemPackager(host);
+  const prefix = await adminPrefix(host);
+  if (manager === 'dnf') {
+    const [command = '', ...args] = [...prefix, 'dnf', 'install', '-y', ...packages.dnf];
+    return void (await exec(host, command, args, undefined, LONG_INSTALL_TIMEOUT_MS));
+  }
+  // in argv, as `sudo` drops the caller's environment
+  const [command = '', ...apt] = [...prefix, 'env', 'DEBIAN_FRONTEND=noninteractive', 'apt-get'];
+  if (!host.apt.listsFresh) {
+    await exec(host, command, [...apt, 'update'], undefined, LONG_INSTALL_TIMEOUT_MS);
+    host.apt.listsFresh = true;
+  }
+  await exec(host, command, [...apt, 'install', '-y', ...packages.apt], undefined, LONG_INSTALL_TIMEOUT_MS);
+}
+
+async function brewInstall(host: ToolInstallHost, args: readonly string[]): Promise<void> {
+  if (!(await has(host, 'brew'))) throw new Error('Homebrew (brew) is not installed on this machine, and installing it needs an administrator');
+  await exec(host, 'brew', ['install', ...args], undefined, LONG_INSTALL_TIMEOUT_MS);
+}
+
+/** On Linux, a system package; on macOS, a Homebrew formula (or cask). */
+async function nativeInstall(host: ToolInstallHost, packages: { readonly apt: readonly string[]; readonly dnf: readonly string[]; readonly brew: readonly string[] }): Promise<void> {
+  if (host.platform === 'darwin') return brewInstall(host, packages.brew);
+  if (host.platform === 'linux') return systemInstall(host, packages);
+  throw new Error(`installing this is not supported on ${host.platform}`);
+}
+
+const installAi = (host: ToolInstallHost, tool: AiCli): Promise<void> =>
+  installAiCli(tool, { toolsDir: host.toolsDir, download: host.download, run: (command, args, timeoutMs) => exec(host, command, args, undefined, timeoutMs) });
+
+/** Runs a system install that the tool can do without; why it could not run is kept as the caveat. */
+const optionalSystemInstall = (host: ToolInstallHost, what: string, packages: Parameters<typeof systemInstall>[1]): Promise<Caveat> =>
+  systemInstall(host, packages).then(() => null, (error: unknown) => {
+    if (!(error instanceof Error) || !/admin access|package manager/.test(error.message)) throw error;
+    return `needs ${what}, which could not be installed: ${error.message}`;
+  });
+
+async function installCargo(host: ToolInstallHost): Promise<Caveat> {
+  // building needs a C linker; a machine without one gets it only where an administrator is at hand
+  const caveat = host.platform === 'linux' && !(await has(host, 'cc'))
+    ? await optionalSystemInstall(host, 'a C linker', { apt: ['build-essential'], dnf: ['gcc'] })
+    : null;
+  await withScript(host.download, RUSTUP_INSTALLER_URL, (file) => exec(host, 'sh', [file, '-y', '--no-modify-path', '--profile', 'minimal'], {
+    CARGO_HOME: join(host.toolsDir, 'cargo'), RUSTUP_HOME: join(host.toolsDir, 'rustup'),
+  }, LONG_INSTALL_TIMEOUT_MS));
+  return caveat;
+}
+
+async function installOpenscad(host: ToolInstallHost): Promise<Caveat> {
+  await nativeInstall(host, { apt: ['openscad'], dnf: ['openscad'], brew: ['--cask', 'openscad'] });
+  if (host.platform === 'darwin' && (await host.exists(OPENSCAD_APP))) await linkIntoBin(host, OPENSCAD_APP, 'openscad');
+  return null;
+}
+
+/** A Chromium that needs no admin rights: the headless shell, from the Chrome for Testing downloads. */
+async function installHeadlessShell(host: ToolInstallHost): Promise<void> {
+  const printed = await exec(host, 'npx', ['--yes', '@puppeteer/browsers', 'install', 'chrome-headless-shell@stable', '--path', join(host.toolsDir, 'browsers')], undefined, LONG_INSTALL_TIMEOUT_MS);
+  const line = printed.trim().split('\n').at(-1) ?? '';
+  const path = line.slice(line.indexOf(' ') + 1).trim();
+  if (!isAbsolute(path) || basename(path) !== 'chrome-headless-shell' || !(await host.exists(path))) throw new Error('the browser download did not say where it put the browser');
+  await linkIntoBin(host, path, 'chrome-headless-shell');
+}
+
+async function installBrowser(host: ToolInstallHost): Promise<Caveat> {
+  let caveat: Caveat = null;
+  if (host.platform === 'linux') {
+    const admin = await adminPrefix(host).then(() => null, (error: Error) => error.message);
+    const manager = await systemPackager(host).catch(() => null);
+    // Ubuntu's `chromium` package is a Snap stub that cannot run in a service, so only Debian and Fedora use their own
+    if (admin === null && manager === 'dnf') return systemInstall(host, { apt: [], dnf: ['chromium'] }).then(() => null);
+    if (admin === null && manager === 'apt-get') {
+      if ((await host.osId()) === 'debian') return systemInstall(host, { apt: ['chromium'], dnf: [] }).then(() => null);
+      await systemInstall(host, { apt: [...CHROMIUM_LIBS, 'libasound2t64'], dnf: [] })
+        .catch(() => systemInstall(host, { apt: [...CHROMIUM_LIBS, 'libasound2'], dnf: [] }));
+    } else caveat = `needs its shared libraries, which could not be installed: ${admin ?? 'no supported package manager (apt-get or dnf) was found'}`;
+  }
+  await installHeadlessShell(host);
+  return caveat;
+}
+
+const nothingLeft = (work: Promise<void>): Promise<Caveat> => work.then(() => null);
+
+const RECIPES: Readonly<Record<InstallableTool, (host: ToolInstallHost) => Promise<Caveat>>> = {
+  git: (host) => nothingLeft(nativeInstall(host, { apt: ['git'], dnf: ['git'], brew: ['git'] })),
+  python3: (host) => nothingLeft(nativeInstall(host, { apt: ['python3', 'python3-venv'], dnf: ['python3'], brew: ['python@3'] })),
+  cargo: installCargo,
+  openscad: installOpenscad,
+  browser: installBrowser,
+  claude: (host) => nothingLeft(installAi(host, 'claude')),
+  codex: (host) => nothingLeft(installAi(host, 'codex')),
+  copilot: (host) => nothingLeft(installAi(host, 'copilot')),
+  agy: (host) => nothingLeft(installAi(host, 'agy')),
+};
+
+/** Installs one standard tool; resolves with what it left undone (null when nothing), rejects with why it could not. */
+export async function installTool(tool: InstallableTool, host: ToolInstallHost): Promise<Caveat> {
+  await mkdir(host.toolsDir, { recursive: true, mode: 0o700 });
+  return RECIPES[tool](host);
 }
