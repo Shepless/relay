@@ -55,6 +55,10 @@ test('join requests are decided at the top, and a card is one headline until ope
   expect(screen.inputs().at(-1)).toEqual({ op: 'denyJoin', requestId: 'r1' });
   await screen.answer({ ...state, requests: [] });
   expect(named('Waiting to join')).toBeNull();
+  expect(named('box').textContent).toContain('Needs sign-in'); // online, but no runnable AI tool is signed in
+  await act(async () => vi.advanceTimersByTimeAsync(5000)); // a fresh reading to answer
+  const signedIn = [{ name: 'git', version: '2.45', ready: true }, { name: 'codex', ready: true, signedIn: true }, { name: 'copilot', ready: true }];
+  await screen.answer({ ...state, requests: [], workers: [{ ...state.workers[0], capabilities: { ...state.workers[0]!.capabilities, tools: signedIn } }] });
 
   for (const fact of ['Online', '1 / 4 jobs', 'CPU 12%', 'RAM 2.0 / 8.0 GB', 'linux x64', '16 cores', '32 GB']) expect(named('box').textContent).toContain(fact);
   expect(named('box').textContent).not.toContain('git');
@@ -66,6 +70,7 @@ test('join requests are decided at the top, and a card is one headline until ope
 
   await expand();
   expect(named('box').textContent).toContain('git 2.45');
+  expect(named('box').textContent).not.toContain('copilot');
   expect(named('box').textContent).toContain('browser (not ready)');
   expect(document.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
   expect(document.body.textContent).not.toContain('Where work runs');

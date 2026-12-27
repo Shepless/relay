@@ -70,5 +70,6 @@ test('a machine set up before can be set up again, and the new setup shows its o
   expect(screen.input()).toMatchObject({ op: 'sshSetup', host: 'me@box' });
   await screen.answer({ ...EMPTY, setups: [ready('old'), ready('new')] });
   expect(document.body.textContent).toContain('The worker is online');
+  expect(document.body.textContent).toContain('sign in to Claude, Codex, or Gemini');
   expect(button('Set up')).toBeUndefined();
 });

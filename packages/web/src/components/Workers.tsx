@@ -1,4 +1,4 @@
-import { compareSemver, missingInstallableTools, parseSemver, WORKER_BASE_PROVISION_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
+import { compareSemver, missingInstallableTools, parseSemver, WORKER_BASE_PROVISION_TOOLS, WORKER_RUNNABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -129,9 +129,14 @@ const gb = (memoryMb: number): string => (memoryMb / 1024).toFixed(1);
 
 const jobsOf = (slots: number): string => (slots === 1 ? 'job' : 'jobs');
 
+/** Online is only useful for agent work once at least one tool Relay can run there is signed in. */
+const signedInToRunnableTool = ({ tools }: NonNullable<Worker['capabilities']>): boolean =>
+  tools.some((tool) => tool.signedIn === true && (WORKER_RUNNABLE_AI_TOOLS as readonly string[]).includes(tool.name));
+
 /** A paused machine reads as parked whatever its connection; one still draining also says how much is left. */
-function statusOf({ status, paused, running, slots, provisioning }: Worker): { readonly tone: StatusTone; readonly label: string } {
+function statusOf({ status, paused, running, slots, provisioning, capabilities }: Worker): { readonly tone: StatusTone; readonly label: string } {
   if (!paused && status === 'online' && provisioning === true) return { tone: 'building', label: 'Setting up' };
+  if (!paused && status === 'online' && capabilities !== null && !signedInToRunnableTool(capabilities)) return { tone: 'needs_user', label: 'Needs sign-in' };
   if (!paused || status === 'revoked') return STATUS[status];
   const draining = status === 'online' && running > 0;
   return { tone: 'held', label: draining ? `Paused · Running ${running} of ${slots} ${jobsOf(slots)}` : 'Paused' };
@@ -301,7 +306,7 @@ function WorkerCard({ worker, serverVersion, availableVersions, onChange, onStat
       <WorkerUpdate worker={worker} serverVersion={serverVersion} onState={onState} />
       {expanded && worker.status !== 'revoked' && (
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
-          <Capabilities capabilities={worker.capabilities} />
+          <Capabilities capabilities={worker.capabilities} hideCopilot />
           <InstallMissing offered={canProvision(worker)} provision={provision} />
           <WorkerAiTools worker={worker} availableVersions={availableVersions} provisioning={provision.busy} onState={onState} />
           <ButtonGroup>
@@ -332,11 +337,11 @@ function WorkerCard({ worker, serverVersion, availableVersions, onChange, onStat
   );
 }
 
-/** The tools the worker found on its own machine; hovering one that is not ready says why. */
-function Capabilities({ capabilities }: { readonly capabilities: Worker['capabilities'] }) {
+/** The tools the worker found on its own machine; hovering one that is not ready says why. Copilot cannot run on a remote worker, so its card hides it. */
+function Capabilities({ capabilities, hideCopilot = false }: { readonly capabilities: Worker['capabilities']; readonly hideCopilot?: boolean }) {
   if (capabilities === null) return <span className="small text-muted-foreground">Capabilities appear once the machine connects.</span>;
   const { tools, browser, webgl } = capabilities;
-  const probes = [...tools, { name: 'browser', version: undefined, ...browser }, { name: 'webgl', version: undefined, ...webgl }];
+  const probes = [...(hideCopilot ? tools.filter((tool) => tool.name !== 'copilot') : tools), { name: 'browser', version: undefined, ...browser }, { name: 'webgl', version: undefined, ...webgl }];
   return (
     <div className="flex min-w-0 flex-wrap gap-1.5">
       {probes.map((probe) => (

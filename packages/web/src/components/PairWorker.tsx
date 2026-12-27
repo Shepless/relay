@@ -181,7 +181,7 @@ function Progress({ setup }: { readonly setup: Setup }) {
           </li>
         ))}
       </ul>
-      {setup.status === 'ready' && <p className="small">The worker is online. It is listed in the Workers tab.</p>}
+      {setup.status === 'ready' && <p className="small">The worker is online. It is listed in the Workers tab. Expand its card there to sign in to Claude, Codex, or Gemini before it can take work.</p>}
       {setup.status === 'running' && <p className="small text-muted-foreground">Setup keeps going if you close this.</p>}
       {setup.error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{setup.error}</p>}
     </div>
