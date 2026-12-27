@@ -1,9 +1,9 @@
 import type { DispatchId, ServerToEngine } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
 import { build } from 'esbuild';
-import { fork, type ChildProcess } from 'node:child_process';
+import { execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
@@ -72,15 +72,16 @@ afterAll(() => {
   worker?.kill('SIGKILL');
   server?.kill('SIGKILL');
   const installed = existsSync(join(root, 'home', TOOLS_FOLDER));
+  execFileSync('chmod', ['-R', 'u+w', root]); // the cached project tools are read-only
   rmSync(root, { recursive: true, force: true });
   expect(installed, 'the test worker installed tools on this computer').toBe(false);
 });
 
 /**
  * A slice with a committed build, whose check passes only on a worker given exactly the recipe's files. `needsMachine`: the
- * project asks for a machine this computer is not, so its local leases are refused.
+ * project asks for a machine this computer is not, so its local leases are refused. `tools`: the text of the project's setup script.
  */
-async function slice({ needsMachine = false } = {}) {
+async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; tools?: string } = {}) {
   const { repo, root: dir, cleanup } = tempRepo();
   const conn = testProject();
   const [runId, dispatchId] = [randomUUID(), randomUUID()];
@@ -88,7 +89,10 @@ async function slice({ needsMachine = false } = {}) {
   conn.prepare("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, 's1', 'Check', '[]', 'active', 1, 1)").run(runId);
   conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES (?, ?, 'test', 'command', 'running', 1, 1)").run(dispatchId, runId);
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Pass', 'tests', 0)");
-  if (needsMachine) commit(repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: [process.platform], requires: ['gpu'] }) }, 'declare tools');
+  if (needsMachine || tools !== undefined) {
+    const declared = { version: 1, os: [process.platform], ...(needsMachine ? { requires: ['gpu'] } : {}), ...(tools === undefined ? {} : { setup: 'tools.sh', path: ['bin'] }) };
+    commit(repo, { 'relay.environment.json': JSON.stringify(declared), ...(tools === undefined ? {} : { 'tools.sh': tools }) }, 'declare tools');
+  }
   const worktrees = testWorktrees(conn, dir, repo);
   const worktree = await worktrees.createBuild(runId, 'slice');
   const prepared = vi.spyOn(worktrees, 'toolsEnv');
@@ -300,3 +304,72 @@ test('a project needing a machine this computer is not never falls back here: th
     close();
   }
 }, 20_000);
+
+/** A setup script that installs `mytool` (printing `version`) and notes each run in `log`; `wait` runs first. */
+const toolsScript = (version: string, log: string, wait = '') =>
+  `${wait}mkdir -p "$RELAY_TOOLS/bin"\nprintf '#!/bin/sh\\necho ${version}\\n' > "$RELAY_TOOLS/bin/mytool"\nchmod +x "$RELAY_TOOLS/bin/mytool"\necho ${version} >> '${log}'\n`;
+const builds = (log: string): string[] => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
+const usesTool = (version: string) => [{ cwd: '.', command: `test "$(mytool)" = ${version}` }];
+
+test('a project\'s tools follow it across machines: placed on a fitting worker, rebuilt only when a commit changes them, caught up after an offline spell, absent for legacy projects', async () => {
+  if (worker.killed) await startWorker();
+  const log = join(root, `setups-${randomUUID()}`);
+  const built = await slice({ needsMachine: true, tools: toolsScript('tool-v1', log) });
+  const { repo, conn, asked, check, worktree, prepared, close } = built;
+  try {
+    // this computer cannot match, so the worker prepares the tools and runs the check with them
+    expect(await check(jobsFor(repo), '', undefined, usesTool('tool-v1'))).toMatchObject({ passed: true });
+    expect(asked).toEqual([true]);
+    expect(prepared).not.toHaveBeenCalled();
+    expect(conn.prepare('SELECT DISTINCT worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all()).toEqual([{ worker_id: workerId }]);
+    expect(builds(log)).toEqual(['tool-v1']);
+
+    // a commit that does not touch the setup reuses the tools; one that changes the setup script rebuilds them
+    commit(worktree.path, { 'unrelated.txt': 'x' });
+    expect(await check(jobsFor(repo), '', undefined, usesTool('tool-v1'))).toMatchObject({ passed: true });
+    expect(builds(log)).toEqual(['tool-v1']);
+    commit(worktree.path, { 'tools.sh': toolsScript('tool-v2', log) });
+    expect(await check(jobsFor(repo), '', undefined, usesTool('tool-v2'))).toMatchObject({ passed: true });
+    expect(builds(log)).toEqual(['tool-v1', 'tool-v2']);
+
+    // a worker offline while the tools changed builds the new ones on its first job back
+    worker.kill('SIGKILL');
+    commit(worktree.path, { 'tools.sh': toolsScript('tool-v3', log) });
+    await startWorker();
+    expect(await check(jobsFor(repo), '', undefined, usesTool('tool-v3'))).toMatchObject({ passed: true });
+    expect(builds(log)).toEqual(['tool-v1', 'tool-v2', 'tool-v3']);
+    expect(asked).toEqual([true, true, true, true]);
+  } finally {
+    close();
+  }
+
+  // a project that declares nothing runs as before: no setup, no tools
+  const legacy = await slice();
+  try {
+    expect(await legacy.check(jobsFor(legacy.repo))).toMatchObject({ passed: true });
+    expect(legacy.asked).toEqual([true]);
+    expect(builds(log)).toHaveLength(3);
+  } finally {
+    legacy.close();
+  }
+}, 40_000);
+
+test('a first-time tool setup that is still running does not fail the AI turn waiting for it', async () => {
+  if (worker.killed) await startWorker();
+  const log = join(root, `setups-${randomUUID()}`);
+  const gate = join(root, `gate-${randomUUID()}`);
+  // the setup holds until the test opens the gate, however long that takes: no clock decides when it ends
+  const built = await slice({ tools: toolsScript('tool-cold', log, `while [ ! -e '${gate}' ]; do sleep 0.05; done\n`) });
+  try {
+    const turn = turns(built, () => undefined)('agent', '[write]');
+    let settled = false;
+    void turn.finally(() => { settled = true; });
+    await vi.waitFor(() => expect(existsSync(log) || readdirSync(join(root, 'home', 'environments')).length > 0).toBe(true));
+    expect(settled).toBe(false);
+    writeFileSync(gate, '');
+    expect(await turn).toMatchObject({ outcome: 'succeeded', ranOn: workerId });
+    expect(builds(log)).toEqual(['tool-cold']);
+  } finally {
+    built.close();
+  }
+}, 30_000);
