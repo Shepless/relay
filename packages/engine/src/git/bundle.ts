@@ -15,6 +15,12 @@ interface Bundle {
   readonly base?: string | undefined;
 }
 
+/** Deletes every job's ref: for a starting engine, when no job is live and a killed one's would keep its commits for good. */
+export async function clearJobRefs(repoDir: string): Promise<void> {
+  const refs = await runGit(repoDir, ['for-each-ref', '--format=%(refname)', JOB_REF('')]);
+  await deleteRefs(repoDir, refs.split('\n').filter(Boolean));
+}
+
 export class BundleRejectedError extends Error {
   constructor(reason: string) {
     super(`The bundle was rejected: ${reason}`);

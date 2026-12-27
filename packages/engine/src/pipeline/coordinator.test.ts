@@ -1,6 +1,6 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RunId, type DeploymentTarget, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -195,6 +195,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
   const mailed: string[] = [];
   const pipeline = new PipelineCoordinator({
     conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), ...wired,
+    ...(existsSync(join(dir, 'worker-jobs')) ? { remoteJobsDir: join(dir, 'worker-jobs') } : {}),
     // Only GitHub is stood in for: the live landing adapters' git work is real.
     ...(github && 'milestoneLanding' in wired ? { milestoneLanding: { ...wired.milestoneLanding, run: github } } : {}),
   });
@@ -880,6 +881,21 @@ describe('Work mutations run live through relay-engine', () => {
     expect(after.conn.prepare("SELECT state, ended_at IS NOT NULL AS ended FROM runs WHERE id = 'r-c'").get()).toEqual({ state: 'stopped', ended: 1 });
     expect(after.conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-c'").get()).toEqual({ outcome: 'interrupted' });
     expect(after.conn.prepare('SELECT count(*) AS n FROM agent_mail').get()).toEqual({ n: 0 });
+  });
+
+  test('remote-startup-cleanup: a starting engine sweeps the job folders and private job refs a killed one left', async () => {
+    const dir = project({});
+    sh(dir, 'init', '--quiet');
+    sh(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'one');
+    sh(dir, 'update-ref', 'refs/relay/job/left-over', 'HEAD');
+    sh(dir, 'update-ref', 'refs/relay/pre-resolve/r1', 'HEAD');
+    mkdirSync(join(dir, 'worker-jobs', 'left-over'), { recursive: true });
+    writeFileSync(join(dir, 'worker-jobs', 'left-over', '.env'), 'SECRET=1');
+
+    await engine(dir);
+
+    expect(existsSync(join(dir, 'worker-jobs'))).toBe(false);
+    expect(sh(dir, 'for-each-ref', '--format=%(refname)', 'refs/relay')).toBe('refs/relay/pre-resolve/r1');
   });
 
   test('drain ends the step in flight as interrupted, counting no failure, and the next engine builds the slice to the end', async () => {

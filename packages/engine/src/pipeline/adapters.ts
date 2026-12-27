@@ -574,19 +574,8 @@ const canTravel = ({ remoteJobs, recordsDir }: LiveDeps, { step }: StepContext, 
   remoteJobs !== undefined && recordsDir !== undefined && source.workflowKind === 'delivery' && source.usesWorktree === 1
   && REMOTE_STEPS.has(step.step_type) && step.step_name !== REPLAN;
 
-const WORKER_LOST = 'The link to the worker was lost, so the step runs again';
-/** Losing its worker costs a step no retry, so a step that itself brings workers down is no longer sent after this many losses. */
-const MAX_WORKER_LOSSES = 3;
-/** Losses of a run's step (a dual review's round is one) since it last succeeded or was held as unable to run. */
-const WORKER_LOSSES = `SELECT count(DISTINCT coalesce(json_extract(config_json, '$.round'), id)) AS n FROM step_dispatches
-  WHERE run_id = ?1 AND step_name = ?2 AND outcome = 'interrupted' AND last_error = ?3 AND attempt > (
-    SELECT coalesce(max(attempt), 0) FROM step_dispatches
-    WHERE run_id = ?1 AND step_name = ?2 AND (outcome = 'succeeded' OR failure_kind = 'did_not_run'))`;
-
-/** Why this turn is not sent to a worker (its session cannot reach one: `refuseRemote` in `acp/session`; or it keeps losing them), or null when it can be. */
-async function staysHere(deps: LiveDeps, { runId, step }: StepContext, { launch }: Routed): Promise<string | null> {
-  const { n: losses } = deps.conn.prepare(WORKER_LOSSES).get(runId, step.step_name, WORKER_LOST) as { n: number };
-  if (losses >= MAX_WORKER_LOSSES) return `step ${step.step_name} lost its worker ${losses} times`;
+/** Why this turn's session cannot reach a worker (`refuseRemote` in `acp/session`), or null when it can. */
+async function staysHere(deps: LiveDeps, { launch }: Routed): Promise<string | null> {
   if (launch.toolBridge === 'cli' || dialectFor(launch.providerKey).mcpConfigFile) return `${launch.providerKey} reaches Relay's tools through this computer`;
   const external = await externalFor(deps.externalMcp, 'delivery');
   return external.servers.length > 0 ? 'external MCP servers are only reachable from this computer' : null;
@@ -609,7 +598,7 @@ async function withoutResult(
 ): Promise<StepResult> {
   context.signal.throwIfAborted();
   if (lost || (error instanceof NotSentError && error.cause instanceof RemoteJobError && error.cause.lost)) {
-    return { outcome: 'requeue', route, summary: WORKER_LOST };
+    return { outcome: 'requeue', route, workerLost: true };
   }
   if (!(error instanceof NotSentError)) throw error;
   if (await deps.remoteJobs?.workersOnly()) return failed(error.message, route, 'did_not_run');
@@ -620,14 +609,15 @@ async function withoutResult(
 
 /**
  * The step's turn where its `agent` lease places it: on a worker, else here. A lost worker ends it `requeue` (an
- * interruption, never a failure); a turn that could not be sent, or whose step keeps losing its worker, runs here, unless
- * the project runs only on workers.
+ * interruption, never a failure); a turn that could not be sent, or follows such a loss, runs here, unless the project
+ * runs only on workers.
  */
 async function placedTurn(deps: LiveDeps, context: StepContext, routed: Routed): Promise<StepResult> {
   const here = (): Promise<StepResult> => agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget), context.signal);
   const remote = deps.remoteJobs;
   if (!remote || !canTravel(deps, context, routed.source)) return here();
-  const unreachable = await staysHere(deps, context, routed);
+  if (context.lostWorker && !(await remote.workersOnly())) return here();
+  const unreachable = await staysHere(deps, routed);
   if (unreachable !== null) {
     if (await remote.workersOnly()) return failed(`This project runs only on workers, but ${unreachable}`, routed.route, 'did_not_run');
     return here();

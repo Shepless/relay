@@ -228,6 +228,14 @@ const DEADLINES = `SELECT id, config_json AS config FROM step_dispatches WHERE i
 const SINCE_RETRY = `EXISTS (SELECT 1 FROM pipeline_events AS e WHERE e.dispatch_id = d.id AND e.kind = 'dispatch'
   AND e.id > (SELECT coalesce(max(r.id), 0) FROM pipeline_events AS r WHERE r.run_id = ?1 AND r.kind IN ('retry', 'owner_feedback', 'gate_changes_requested')))`;
 
+/** Why a dispatch whose link to its worker was lost ended \`interrupted\`: what the loss queries below match on. */
+export const WORKER_LOST = 'The link to the worker was lost, so the step runs again';
+/** Losses of run `?1` since the owner last retried it; a dual review's round is one. */
+const WORKER_LOSSES = `SELECT count(DISTINCT coalesce(json_extract(d.config_json, '$.round'), d.id)) AS n FROM step_dispatches AS d
+  WHERE d.run_id = ?1 AND d.outcome = 'interrupted' AND d.last_error = ?2 AND ${SINCE_RETRY}`;
+const LAST_ENDED_LOST_WORKER = `SELECT outcome = 'interrupted' AND last_error IS ?3 AS lost FROM step_dispatches
+  WHERE run_id = ?1 AND step_name = ?2 AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
+
 const SPENT = `SELECT count(*) AS dispatches, total(d.input_tokens + d.output_tokens) AS tokens, total(d.cost_usd) AS costUsd
   FROM step_dispatches AS d WHERE d.run_id = ?1 AND d.step_name = ?2 AND ${SINCE_RETRY}`;
 
@@ -453,6 +461,16 @@ export class RuntimeStore {
   endDispatches(ids: readonly string[], outcome: 'interrupted' | 'timed_out', error: string, at: number): number {
     if (ids.length === 0) return 0;
     return Number(this.conn.prepare(END_DISPATCHES).run(outcome, error, at, at, JSON.stringify(ids)).changes);
+  }
+
+  /** How many times the run has lost the link to a worker since the owner last retried it. */
+  workerLosses(runId: string): number {
+    return (this.conn.prepare(WORKER_LOSSES).get(runId, WORKER_LOST) as { n: number }).n;
+  }
+
+  /** Whether the step's latest ended dispatch lost its worker. */
+  lostWorker(runId: string, stepName: string): boolean {
+    return (this.conn.prepare(LAST_ENDED_LOST_WORKER).get(runId, stepName, WORKER_LOST) as { lost: number } | undefined)?.lost === 1;
   }
 
   /** Marks every dispatch in `ids` as `interrupted` without erasing an earlier lane's `ended_at` or telemetry. */

@@ -16,6 +16,7 @@ import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, tes
 import { holdOf, writeMove } from './fsm';
 import { onFailure } from './policy';
 import { loadReviewHistory } from './review-scope';
+import { RemoteJobError } from './remote-jobs';
 import type { StepAdapter, StepContext } from './runner';
 import { reconcileAfterRestart, RuntimeStore } from './runtime';
 import { sweepStaleDispatches } from './watchdog';
@@ -62,6 +63,41 @@ function deliveryProject(): { conn: ReturnType<typeof testProject>; root: string
   addSlice(conn, 's1');
   return { conn, root, repo, worktrees: testWorktrees(conn, root, repo), cleanup };
 }
+
+test('remote-loss-fallback-policy: one lost worker link runs the step again here, a second holds, and an owner stop never reruns', async () => {
+  const conn = testProject();
+  const clock = testClock();
+  const lost = { outcome: 'requeue', workerLost: true } as const;
+  // the build loses its link; a later review's workers-only check does too
+  const { adapters, contexts } = scriptedAdapters({ build: [lost], test: ['ok'], review: ['hang', 'hang'] });
+  const gone: StepAdapter = { run: () => Promise.reject(new RemoteJobError('The worker disconnected', true)) };
+  let checks = 0;
+  const command: StepAdapter = { run: (context) => (checks++ === 0 ? gone : adapters.command).run(context) };
+  const runner = testRunner(conn, { ...adapters, command }, clock);
+  addSlice(conn, 's1');
+  runner.start('s1', workflow('feature'));
+
+  await runner.advance('s1');
+  expect(sliceRow(conn, 's1')).toMatchObject({ step: 'build', hold: null });
+  await runner.advance('s1');
+  expect(contexts.map((context) => context.lostWorker)).toEqual([false, true]);
+
+  expect(await runner.run('s1')).toEqual({ status: 'held' });
+  expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'test', hold: { code: 'owner_requested', reason: expect.stringContaining('lost twice') } });
+  expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0, failure_count: 0 });
+
+  // the owner's retry starts a fresh count, and an owner's stop is no loss: its dispatch ends and nothing runs it again
+  const runId = String(runtimeRow(conn, 's1').run_id);
+  conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'retry', runId, at: clock.now(), hold: null }));
+  await runner.advance('s1');
+  const review = runner.advance('s1');
+  runner.interrupt(contexts.at(-1)!.dispatchId, 'Stopped by the owner');
+  expect(await review).toEqual({ status: 'waiting', until: null });
+  expect(conn.prepare("SELECT outcome, last_error AS error FROM step_dispatches WHERE step_name = 'review'").all())
+    .toEqual([{ outcome: 'interrupted', error: 'Stopped by the owner' }]);
+  expect(new RuntimeStore(conn).workerLosses(runId)).toBe(0);
+  expect(sliceRow(conn, 's1').hold).toBeNull();
+});
 
 describe('workflow shapes', () => {
   test.each(BUILT_IN_WORKFLOW_SLUGS)('%s runs its enabled happy-path steps in order and completes', async (slug) => {
@@ -841,7 +877,7 @@ describe('dual parallel review', () => {
       async run(context) {
         const route = started++ === 0 ? A : B;
         context.routed(route);
-        if (route === A) return { outcome: 'requeue', route, summary: 'The link to the worker was lost' };
+        if (route === A) return { outcome: 'requeue', route, workerLost: true };
         return { outcome: 'succeeded', route, verdict: 'approve', summary: 'Fine' };
       },
     };
@@ -852,6 +888,11 @@ describe('dual parallel review', () => {
     expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
       .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
     expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0 });
+    // the round counts as one loss, however many of its lanes it took down: the next round's is the second
+    expect(sliceRow(conn, 's1').hold).toBeNull();
+    started = 0;
+    await runner.advance('s1');
+    expect(sliceRow(conn, 's1').hold).toMatchObject({ code: 'owner_requested' });
   });
 
   test('an engine restart mid-review interrupts the lane that already finished too, so resume is a clean round 1', async () => {

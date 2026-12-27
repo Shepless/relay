@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { approves, DUAL_REVIEWERS, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewRound } from './dual-review';
 import { commitMoves, holdOf, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
-import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
+import { RemoteJobError } from './remote-jobs';
+import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
 
 /** What a step adapter is given for one dispatch. */
 export interface StepContext {
@@ -22,6 +23,8 @@ export interface StepContext {
   /** Routes a dual review's other reviewers hold (running now, or approved already): this one picks another. */
   readonly reserved?: readonly StepSlotConfig[];
   readonly mergeQueueSeq: number | null;
+  /** The step's last attempt lost its worker, so this one runs on this computer where the project allows it. */
+  readonly lostWorker?: boolean;
   /** The milestone's decisions, for a review step; empty for every other step. */
   readonly decisions: readonly Decision[];
   /** Aborted when the watchdog reaps the dispatch. */
@@ -36,6 +39,8 @@ export interface StepContext {
 export interface StepResult {
   /** `requeue`: nothing is decided. The dispatch ends `interrupted`, at no retry or failure cost, and the step runs again at once. */
   readonly outcome: 'succeeded' | 'failed' | 'requeue';
+  /** A `requeue` because the link to the worker was lost: the run's second one holds the slice instead of running again. */
+  readonly workerLost?: boolean;
   readonly route?: StepSlotConfig;
   /** A review step's verdict: only `approve` and `approve_with_fixes` pass the step. */
   readonly verdict?: ReviewVerdict;
@@ -84,6 +89,9 @@ export type Advance =
   | { readonly status: 'held' }
   | { readonly status: 'done' };
 
+/** The loss of a worker link at which a run stops running again by itself. */
+const WORKER_LOSSES_HELD = 2;
+const WORKER_LOST_HOLD = 'The link to a worker was lost twice. Check that the worker is online, then retry.';
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
 const UNRULED_CHECKS = "SELECT group_concat(check_key || ' (' || text || ')', '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
@@ -425,9 +433,11 @@ export class WorkflowRunner {
       const result = await this.execute(rt, step, id, attempt);
       const interrupted = this.interrupting.get(id);
       if (interrupted !== undefined || result.outcome === 'requeue') {
-        this.conn.transaction(() => {
-          this.store.endDispatches([id], 'interrupted', interrupted ?? result.summary ?? 'Run again', this.now());
+        const lost = interrupted === undefined && result.workerLost === true;
+        this.commit(() => {
+          this.store.endDispatches([id], 'interrupted', interrupted ?? (lost ? WORKER_LOST : result.summary ?? 'Run again'), this.now());
           this.conn.changed('step_dispatches', id);
+          if (lost) this.holdRepeatedLoss(rt.sliceId, id);
         });
         return interrupted === undefined;
       }
@@ -438,6 +448,13 @@ export class WorkflowRunner {
       this.interrupting.delete(id);
       this.busy.delete(rt.sliceId);
     }
+  }
+
+  /** Holds a slice whose run keeps losing its worker link (inside a transaction, the lost dispatch already ended). */
+  private holdRepeatedLoss(sliceId: string, dispatchId: DispatchId): void {
+    const rt = this.load(sliceId);
+    if (rt.state !== 'active' || rt.hold !== null || this.store.workerLosses(rt.runId) < WORKER_LOSSES_HELD) return;
+    this.hold(rt, rt, { code: 'owner_requested', reason: WORKER_LOST_HOLD }, this.now(), { dispatchId });
   }
 
   /** Opens a dispatch of `step` and records the move, inside the caller's transaction. */
@@ -479,10 +496,12 @@ export class WorkflowRunner {
       const interrupted = ends.find((end) => this.interrupting.has(end.id));
       const requeued = ends.find((end) => end.result.outcome === 'requeue');
       if (interrupted || requeued) {
-        const why = interrupted ? this.interrupting.get(interrupted.id) ?? 'interrupted' : requeued?.result.summary ?? 'Run again';
-        this.conn.transaction(() => {
+        const lost = interrupted ? undefined : ends.find((end) => end.result.workerLost);
+        const why = interrupted ? this.interrupting.get(interrupted.id) ?? 'interrupted' : lost ? WORKER_LOST : requeued?.result.summary ?? 'Run again';
+        this.commit(() => {
           this.store.interruptDispatches(ends.map(({ id }) => id), why, this.now());
           for (const { id } of ends) this.conn.changed('step_dispatches', id);
+          if (lost) this.holdRepeatedLoss(rt.sliceId, lost.id);
         });
         return !interrupted;
       }
@@ -566,21 +585,29 @@ export class WorkflowRunner {
         failedRoutes: [...tried.filter((each) => each.executionFailed).map((each) => each.route), ...(lane?.failed ?? [])],
         ...(lane ? { reserved: lane.reserved } : {}),
         mergeQueueSeq: rt.mergeQueueSeq,
+        lostWorker: this.store.lostWorker(rt.runId, step.step_name),
         decisions: step.step_type === 'review' ? this.store.decisions(rt.milestoneId) : [],
         signal: controller.signal,
         heartbeat: () => this.store.heartbeat(dispatchId, this.now()),
         routed: (route) => this.store.stampRoute(dispatchId, route),
       }), aborted]);
     } catch (error) {
-      // Reaped or thrown mid-run: it ran on the route it was stamped with, and a review's runner failed to run it (`runner_error`), so the next route runs.
-      const route = this.store.stampedRoute(dispatchId);
-      return {
-        outcome: 'failed', summary: error instanceof Error ? error.message : String(error),
-        ...(route ? { route } : {}), ...(route && step.step_type === 'review' ? { failureKind: 'runner_error' as const } : {}),
-      };
+      return this.thrown(step, dispatchId, error, controller.signal.aborted);
     } finally {
       this.inflight.delete(dispatchId);
     }
+  }
+
+  /** What a dispatch reaped or thrown mid-run comes to. */
+  private thrown(step: WorkflowStep, dispatchId: DispatchId, error: unknown, aborted: boolean): StepResult {
+    // It ran on the route it was stamped with, and a review's runner failed to run it (`runner_error`), so the next route runs.
+    const route = this.store.stampedRoute(dispatchId);
+    // A workers-only check that lost its worker twice over is an interruption too, never a failed check.
+    if (error instanceof RemoteJobError && error.lost && !aborted) return { outcome: 'requeue', workerLost: true, ...(route ? { route } : {}) };
+    return {
+      outcome: 'failed', summary: error instanceof Error ? error.message : String(error),
+      ...(route ? { route } : {}), ...(route && step.step_type === 'review' ? { failureKind: 'runner_error' as const } : {}),
+    };
   }
 
   /** Records the dispatch and moves the slice on, retries, repairs, replans or holds it. Inside a transaction. */

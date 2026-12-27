@@ -221,13 +221,13 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
     spawn: () => { throw new Error(HERE); },
   });
   let attempt = 0;
-  return async (type: 'agent' | 'repair' | 'review', brief: string) => {
+  return async (type: 'agent' | 'repair' | 'review', brief: string, lostWorker = false) => {
     const dispatchId = randomUUID() as DispatchId;
     conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'running', 1, 1)").run(dispatchId, runId, type, type, ++attempt);
     const step = workflow('feature').steps.find((each) => each.step_type === type)!;
     const result = await adapters.steps[type].run({
       sliceId: 's1', runId, dispatchId, step: { ...step, brief, models: [{ runner: 'claude', model: 'opus' }] }, attempt: 1, triedRoutes: [], failedRoutes: [],
-      mergeQueueSeq: null, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+      mergeQueueSeq: null, lostWorker, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
     });
     // as the runner ends it
     if (result.outcome === 'requeue') new RuntimeStore(conn).endDispatches([dispatchId], 'interrupted', result.summary ?? '', 1);
@@ -257,10 +257,10 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
     expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);
     expect(sh(worktree.path, 'status', '--porcelain')).toBe('');
 
-    // a step that keeps losing its worker is not sent for ever: it runs here, or is held when only workers may run it
-    for (let loss = 0; loss < 3; loss++) expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'requeue' });
-    expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
-    expect(await turns(built, () => undefined, true)('repair', '[cut]')).toMatchObject({ failureKind: 'did_not_run', summary: expect.stringContaining('lost its worker 3 times') });
+    // the attempt after a lost worker runs here; where only workers may run it, it is sent again
+    expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'requeue', workerLost: true });
+    expect(await run('repair', '[cut]', true)).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
+    expect(await turns(built, () => void worker.kill('SIGKILL'), true)('repair', '[cut]', true)).toMatchObject({ outcome: 'requeue', workerLost: true });
     expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);
     expect(readdirSync(jobsDir)).toEqual([]);
   } finally {

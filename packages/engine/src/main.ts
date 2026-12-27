@@ -5,7 +5,6 @@
 import { randomUUID } from 'node:crypto';
 import { WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
-import { rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BtwRunner } from './acp/btw-runner';
@@ -84,9 +83,7 @@ const leases: LeaseClient = {
   renewLease: (leaseId, kind, signal) => session.renewLease(leaseId, kind, signal),
   releaseLease: (leaseId) => session.releaseLease(leaseId),
 };
-// Files of remote jobs an engine that was killed left behind (copied `.env` files among them): none of those jobs is live.
 const jobsDir = join(projectDir, WORKER_JOBS_FOLDER);
-await rm(jobsDir, { recursive: true, force: true }).catch(fail('clearing old remote job files'));
 const remoteJobs = createRemoteJobs({
   repoDir, jobsDir, send,
   workersOnly: async () => (await bridge.host('global.workers', { op: 'list' })).projects.some(({ projectId, mode }) => projectId === basename(projectDir) && mode === 'remote_only'),
@@ -174,7 +171,7 @@ const abTests = new AbTestRunner({
   onMail: (sessionId) => scheduler.notify(sessionId),
 });
 const pipeline = new PipelineCoordinator({
-  conn, blobs, worktrees, snapshots: () => session.snapshots,
+  conn, blobs, worktrees, snapshots: () => session.snapshots, remoteJobsDir: jobsDir,
   onMail: (sessionId) => scheduler.notify(sessionId),
   playbooks,
   abTests,

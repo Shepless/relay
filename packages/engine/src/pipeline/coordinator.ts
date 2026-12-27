@@ -1,7 +1,9 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import { isId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
 import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
 import type { Worktrees } from '../git/worktrees';
@@ -31,6 +33,8 @@ export interface CoordinatorOptions {
   readonly mergeQueue: Pick<MergeQueue, 'on' | 'resume' | 'awaitsSharedCheck'>;
   readonly worktrees: Pick<Worktrees, 'project' | 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf' | 'stopMilestoneSetups'>;
   readonly release: ReleaseAdapters;
+  /** Where remote jobs stage their files; with it, starting clears what a killed engine's jobs left behind. */
+  readonly remoteJobsDir?: string;
   /** What landing a milestone's own branch needs (its worktrees, git and a retest); without it `release.landMilestone` is refused. */
   readonly milestoneLanding?: Parameters<typeof landMilestoneBranch>[0];
   settled(key?: string): Promise<void>;
@@ -397,8 +401,18 @@ export class PipelineCoordinator {
       reconcileAfterRestart(this.conn, this.now());
       this.unwoken = this.watches.interrupted();
       await this.options.worktrees.recover();
+      await this.clearRemoteLeftovers();
     } finally { this.recovering = false; }
     this.startWatchdog();
+  }
+
+  /** No remote job outlives its engine: their staged files (copied `.env` files among them) and private refs go. */
+  private async clearRemoteLeftovers(): Promise<void> {
+    const { remoteJobsDir, worktrees } = this.options;
+    if (remoteJobsDir === undefined) return;
+    // Neither may stop the engine starting.
+    await rm(remoteJobsDir, { recursive: true, force: true }).catch(fail('clearing old remote job files'));
+    await clearJobRefs(worktrees.project.repoDir).catch(fail('clearing old remote job refs'));
   }
 
   resume(): void {
