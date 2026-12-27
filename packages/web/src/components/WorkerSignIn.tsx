@@ -15,7 +15,7 @@ type State = RpcOutput<'global.workers'>;
 type Worker = State['workers'][number];
 type SignInInput = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' }>;
 
-const LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini' };
+export const AI_TOOL_LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini' };
 
 const isInstallable = (tool: WorkerAiTool): tool is WorkerInstallableAiTool => (WORKER_INSTALLABLE_AI_TOOLS as readonly WorkerAiTool[]).includes(tool);
 
@@ -27,7 +27,7 @@ function useInstallTool(worker: Worker, onState: (state: State) => void) {
   const install = (tool: WorkerInstallableAiTool): void => {
     setInstalling(tool);
     setInstallError(null);
-    const failed = (reason: string) => setInstallError(`Could not install ${LABELS[tool]}: ${reason}`);
+    const failed = (reason: string) => setInstallError(`Could not install ${AI_TOOL_LABELS[tool]}: ${reason}`);
     socket.call('global.workers', { op: 'installTool', workerId: worker.id, tool })
       .then((state) => {
         onState(state);
@@ -39,7 +39,9 @@ function useInstallTool(worker: Worker, onState: (state: State) => void) {
 }
 
 /** One row per AI tool: install a missing one where Relay can, or open an installed one's sign-in sheet. */
-export function WorkerAiTools({ worker, onState }: { readonly worker: Worker; readonly onState: (state: State) => void }) {
+export function WorkerAiTools({ worker, provisioning, onState }: {
+  readonly worker: Worker; readonly provisioning: boolean; readonly onState: (state: State) => void;
+}) {
   const [open, setOpen] = useState<WorkerAiTool | null>(null);
   const { installing, installError, install } = useInstallTool(worker, onState);
   const { capabilities } = worker;
@@ -53,7 +55,7 @@ export function WorkerAiTools({ worker, onState }: { readonly worker: Worker; re
         <>
           <ToolStatus tone="planned" label="Not installed" />
           {isInstallable(tool) && (tool !== 'agy' || capabilities.provision === true) && (
-            <Button size="sm" disabled={offline || installing !== null} loading={installing === tool} aria-label={`Install ${LABELS[tool]} on ${worker.name}`} onClick={() => install(tool)}>Install</Button>
+            <Button size="sm" disabled={offline || provisioning || installing !== null} loading={installing === tool} aria-label={`Install ${AI_TOOL_LABELS[tool]} on ${worker.name}`} onClick={() => install(tool)}>Install</Button>
           )}
         </>
       );
@@ -64,9 +66,9 @@ export function WorkerAiTools({ worker, onState }: { readonly worker: Worker; re
       <>
         <ToolStatus tone={probed.signedIn ? 'completed' : 'planned'} label={probed.signedIn ? 'Signed in' : 'Signed out'} />
         {probed.signedIn ? (
-          <IconButton size="sm" icon="rotate-ccw" label={`Sign in to ${LABELS[tool]} on ${worker.name} again`} disabled={offline} onClick={() => setOpen(tool)} />
+          <IconButton size="sm" icon="rotate-ccw" label={`Sign in to ${AI_TOOL_LABELS[tool]} on ${worker.name} again`} disabled={offline} onClick={() => setOpen(tool)} />
         ) : (
-          <Button size="sm" disabled={offline} aria-label={`Sign in to ${LABELS[tool]} on ${worker.name}`} onClick={() => setOpen(tool)}>Sign in</Button>
+          <Button size="sm" disabled={offline} aria-label={`Sign in to ${AI_TOOL_LABELS[tool]} on ${worker.name}`} onClick={() => setOpen(tool)}>Sign in</Button>
         )}
       </>
     );
@@ -76,7 +78,7 @@ export function WorkerAiTools({ worker, onState }: { readonly worker: Worker; re
     <div className="flex min-w-0 flex-col border-t border-hairline pt-1">
       {WORKER_AI_TOOLS.map((tool) => (
         <div key={tool} className="flex min-h-11 min-w-0 items-center gap-3 md:min-h-8">
-          <span className="small min-w-0 flex-1 truncate">{LABELS[tool]}</span>
+          <span className="small min-w-0 flex-1 truncate">{AI_TOOL_LABELS[tool]}</span>
           {controls(tool)}
         </div>
       ))}
@@ -109,7 +111,7 @@ function WorkerSignInSheet({ worker, tool, onState, onClose }: {
   const pending = unanswered.length > 0;
   const cancelling = unanswered.includes('signInCancel');
   const starting = !active && unanswered.includes('signIn');
-  const subject = { label: `${LABELS[tool]} on ${worker.name}`, providerKey: tool };
+  const subject = { label: `${AI_TOOL_LABELS[tool]} on ${worker.name}`, providerKey: tool };
 
   const send = (input: SignInInput): void => {
     setUnanswered((ops) => [...ops, input.op]);

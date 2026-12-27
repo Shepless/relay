@@ -137,6 +137,48 @@ test('a missing AI tool is installed from the card where Relay can, and offers s
   expect(named('Sign in to Claude on box')).not.toBeNull();
 });
 
+test('everything missing is installed with one click where the worker can, showing progress and each failure', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  const reporting = (names: string[], extra: object = {}) => ({
+    ...STATE,
+    workers: [{
+      ...STATE.workers[0], ...extra,
+      capabilities: { ...STATE.workers[0]!.capabilities, provision: true, browser: { ready: true }, tools: names.map((name) => ({ name, ready: true })) },
+    }],
+  });
+  const all = ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy'];
+  await screen.answer(reporting(all.slice(0, -1)));
+  await expand();
+  expect(named('Install Gemini on box')).not.toBeNull();
+
+  await click(button('Install all missing'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'provision', workerId: BOX });
+  expect(named('box').textContent).toContain('Installing tools…');
+  expect((named('Install Gemini on box') as HTMLButtonElement).disabled).toBe(true);
+  await screen.answer({
+    ...reporting(all.slice(0, -1)),
+    provisionResult: { workerId: BOX, ok: false, results: [{ tool: 'git', status: 'already_ready', error: null }, { tool: 'agy', status: 'failed', error: 'download refused' }] },
+  });
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Could not install Gemini: download refused');
+  expect(named('box').textContent).not.toContain('Installing tools…');
+
+  await click(button('Install all missing'));
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await screen.fail('worker went away');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('worker went away');
+
+  // a run started elsewhere, such as on joining, is shown from what the server reports
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await screen.answer(reporting(all.slice(0, -1), { provisioning: true }));
+  expect(named('box').textContent).toContain('Installing tools…');
+  expect((named('Install Gemini on box') as HTMLButtonElement).disabled).toBe(true);
+
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await screen.answer(reporting(all));
+  expect(button('Install all missing')).toBeUndefined();
+});
+
 test('an online worker is re-probed on request, and its log sheet reads, refreshes and copies', async () => {
   vi.useFakeTimers();
   const copied: string[] = [];

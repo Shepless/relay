@@ -1,4 +1,4 @@
-import { compareSemver, parseSemver, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { compareSemver, parseSemver, WORKER_PROVISIONABLE_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -11,7 +11,7 @@ import { Chip, Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { EmptyState, FlatGroup } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
-import { WorkerAiTools } from './WorkerSignIn';
+import { AI_TOOL_LABELS, WorkerAiTools } from './WorkerSignIn';
 import { ago } from './work-index';
 
 type State = RpcOutput<'global.workers'>;
@@ -181,6 +181,61 @@ function canUpdate(worker: Worker, serverVersion: string): boolean {
   return running !== null && latest !== null && compareSemver(running, latest) < 0;
 }
 
+const TOOL_LABELS: Partial<Record<WorkerProvisionableTool, string>> = AI_TOOL_LABELS;
+
+/** Whether anything a worker is expected to have is not ready on it. */
+function lacksCapabilities({ tools, browser, webgl }: NonNullable<Worker['capabilities']>): boolean {
+  if (!browser.ready || !webgl.ready) return true;
+  return WORKER_PROVISIONABLE_TOOLS.some((name) => name !== 'browser' && !tools.some((tool) => tool.name === name && tool.ready));
+}
+
+/** Has the worker install everything it is missing, keeping why any of it failed. */
+function useProvision(worker: Worker, onState: (state: State) => void) {
+  const socket = useTransport();
+  const [asking, setAsking] = useState(false);
+  const [errors, setErrors] = useState<readonly string[]>([]);
+  const run = (): void => {
+    setAsking(true);
+    setErrors([]);
+    const failed = (reason: string) => setErrors([`Could not install tools: ${reason}`]);
+    void socket.call('global.workers', { op: 'provision', workerId: worker.id })
+      .then((state) => {
+        onState(state);
+        const result = state.provisionResult;
+        if (!result) return;
+        const reasons = result.results
+          .filter((each) => each.status === 'failed')
+          .map((each) => `Could not install ${TOOL_LABELS[each.tool] ?? each.tool}: ${each.error ?? 'the worker gave no reason'}`);
+        if (reasons.length > 0) setErrors(reasons);
+        else if (!result.ok) failed('the worker gave no reason');
+      }, (failure: unknown) => failed(messageOf(failure)))
+      .finally(() => setAsking(false));
+  };
+  return { busy: asking || worker.provisioning === true, errors, run };
+}
+
+/** One click for everything missing, with its progress and whatever could not be installed. */
+function InstallMissing({ worker, provision }: { readonly worker: Worker; readonly provision: ReturnType<typeof useProvision> }) {
+  const { busy, errors, run } = provision;
+  const { capabilities } = worker;
+  const offered = worker.status === 'online' && capabilities?.provision === true && lacksCapabilities(capabilities);
+  return (
+    <>
+      {(offered || busy) && (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {offered && <Button size="sm" icon="download" loading={busy} onClick={run}>Install all missing</Button>}
+          {busy && <span role="status" className="small text-muted-foreground">Installing tools…</span>}
+        </div>
+      )}
+      {errors.length > 0 && (
+        <div role="alert" className="flex min-w-0 flex-col gap-1">
+          {errors.map((error) => <p key={error} className="small wrap-anywhere text-destructive">{error}</p>)}
+        </div>
+      )}
+    </>
+  );
+}
+
 function WorkerCard({ worker, serverVersion, onChange, onState }: {
   readonly worker: Worker; readonly serverVersion: string; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
 }) {
@@ -192,6 +247,7 @@ function WorkerCard({ worker, serverVersion, onChange, onState }: {
   const [updating, setUpdating] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const socket = useTransport();
+  const provision = useProvision(worker, onState);
   const update = () => {
     setUpdating(true);
     setUpdateError(null);
@@ -224,7 +280,8 @@ function WorkerCard({ worker, serverVersion, onChange, onState }: {
       {expanded && worker.status !== 'revoked' && (
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
           <Capabilities capabilities={worker.capabilities} />
-          <WorkerAiTools worker={worker} onState={onState} />
+          <InstallMissing worker={worker} provision={provision} />
+          <WorkerAiTools worker={worker} provisioning={provision.busy} onState={onState} />
           <ButtonGroup>
             {worker.status === 'online' && (
               <>
