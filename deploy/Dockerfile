@@ -23,7 +23,7 @@ FROM node:22-bookworm-slim AS runtime
 
 # The tools agents expect on a host: Python, sqlite3, jq, unzip, a C toolchain, the GitHub CLI, procps (ps, pgrep),
 # ripgrep (rg), iproute2 (ss) and headless Chromium with core fonts (CHROME_PATH) for screenshots and PDFs.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg git gnupg \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg git gnupg openssh-client \
     python3 python3-pip python3-venv sqlite3 jq unzip build-essential procps ripgrep iproute2 \
     chromium fonts-liberation fonts-dejavu-core \
   && install -m 0755 -d /etc/apt/keyrings \

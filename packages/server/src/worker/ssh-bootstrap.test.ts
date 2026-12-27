@@ -3,7 +3,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { bootstrapOverSsh, SSH_STEPS, workerOrigin, type BootstrapOptions, type SshOptions } from './ssh-bootstrap';
+import { bootstrapOverSsh, normalizeSshTarget, SSH_STEPS, workerOrigin, type BootstrapOptions, type SshOptions } from './ssh-bootstrap';
+
+function writeProgram(home: string, path: string, body: string): void {
+  writeFileSync(join(home, path), `#!/bin/sh\n${body}\n`);
+  chmodSync(join(home, path), 0o755);
+}
 
 function setup(fail?: string, online = true) {
   const calls: { args: readonly string[]; options: SshOptions }[] = [];
@@ -45,7 +50,11 @@ test('stops at the first failure or when the worker never connects, and refuses 
   await expect(bootstrapOverSsh({ ...headless.options, pairing: () => (issued++, { code: 'x', online: () => true }) })).rejects.toThrow(SSH_STEPS[0]);
   expect(issued).toBe(0);
 
-  for (const host of ['-oProxyCommand=x', 'me@-x', 'a b', 'a;rm']) {
+  expect(normalizeSshTarget('office')).toBe('office');
+  expect(normalizeSshTarget('worker.example.org')).toBe('root@worker.example.org');
+  expect(normalizeSshTarget('2001:db8::a')).toBe('root@2001:db8::a');
+  expect(normalizeSshTarget('me@2001:db8::a')).toBe('me@2001:db8::a');
+  for (const host of ['bad:port', 'a@b@c', '::1%bad;cmd', '-oProxyCommand=x', 'me@-x', 'a b', 'a;rm']) {
     const bad = setup();
     await expect(bootstrapOverSsh({ ...bad.options, host }), host).rejects.toThrow('user@host');
     expect(bad.calls).toEqual([]);
@@ -57,10 +66,7 @@ test('accepts Linux and logged-in macOS only, and on Linux switches linger on or
   const { calls, options } = setup();
   await bootstrapOverSsh(options);
   const home = mkdtempSync(join(tmpdir(), 'relay-ssh-bootstrap-'));
-  const program = (path: string, body: string): void => {
-    writeFileSync(join(home, path), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(home, path), 0o755);
-  };
+  const program = (path: string, body: string) => writeProgram(home, path, body);
   try {
     mkdirSync(join(home, '.relay/bin'), { recursive: true });
     mkdirSync(join(home, '.local/bin'), { recursive: true });
@@ -68,14 +74,14 @@ test('accepts Linux and logged-in macOS only, and on Linux switches linger on or
     const remote = (step: number, os: string, linger = 'no') => {
       program('.local/bin/uname', `echo ${os}`);
       program('.local/bin/loginctl', `echo Linger=${linger}`);
-      return spawnSync('sh', ['-c', calls[step]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
+      return spawnSync('sh', ['-c', calls[step]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8', timeout: 5000 });
     };
+    program('.local/bin/id', 'case "$1" in -u) echo 1000 ;; *) echo me ;; esac');
     program('.local/bin/launchctl', '[ "$1 $2" = "print gui/$(id -u)" ]');
     // `enable-linger` works only where sudo (or being root) allows it, and then `show-user` reports it
     const lingerable = (allowed: boolean): void => {
       rmSync(join(home, 'lingering'), { force: true });
       program('.local/bin/sudo', `[ "$1" = -n ] || exit 9\nshift\n${allowed ? 'exec "$@"' : 'exit 1'}`);
-      program('.local/bin/id', 'case "$1" in -u) echo 1000 ;; *) echo me ;; esac');
       program('.local/bin/loginctl', `if [ "$1" = enable-linger ]; then echo "$2" >> "$HOME/enabled"; ${allowed ? ': > "$HOME/lingering"' : 'exit 1'}; exit 0; fi\nif [ -f "$HOME/lingering" ]; then echo Linger=yes; else echo Linger=no; fi`);
     };
     expect([remote(0, 'Linux').status, remote(0, 'Darwin').status]).toEqual([0, 0]);
@@ -85,7 +91,7 @@ test('accepts Linux and logged-in macOS only, and on Linux switches linger on or
     expect(remote(0, 'FreeBSD')).toMatchObject({ status: 1, stderr: expect.stringContaining('Linux or macOS only') });
     expect(remote(3, 'Darwin').status).toBe(0); // no linger on macOS
     expect(remote(3, 'Linux', 'yes').status).toBe(0);
-    const linux = () => (program('.local/bin/uname', 'echo Linux'), spawnSync('sh', ['-c', calls[3]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' }));
+    const linux = () => (program('.local/bin/uname', 'echo Linux'), spawnSync('sh', ['-c', calls[3]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8', timeout: 5000 }));
     lingerable(true);
     expect(linux().status).toBe(0);
     expect(readFileSync(join(home, 'enabled'), 'utf8')).toBe('me\n');
@@ -98,18 +104,16 @@ test('accepts Linux and logged-in macOS only, and on Linux switches linger on or
   }
 });
 
-test('installs a checksummed Node in the home folder only when a Linux machine has none new enough', async () => {
+test('checks Node on Linux and provisions a persistent non-root worker for a bare IP', async () => {
   const { calls, options } = setup();
-  await bootstrapOverSsh(options);
-  const script = calls[1]!.args.at(-1)!;
+  await bootstrapOverSsh({ ...options, host: '203.0.113.10' });
+  expect(calls.every(({ args }) => args.at(-2) === 'root@203.0.113.10')).toBe(true);
   const home = mkdtempSync(join(tmpdir(), 'relay-ssh-node-'));
   const bin = join(home, '.local/bin');
-  const program = (name: string, body: string): void => {
-    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
-    chmodSync(join(bin, name), 0o755);
-  };
+  const program = (name: string, body: string) => writeProgram(bin, name, body);
   try {
     mkdirSync(bin, { recursive: true });
+    program('id', 'echo 1000');
     program('uname', 'if [ "$1" = -m ]; then echo aarch64; else echo Linux; fi');
     // the system's Node is too old: its version check fails
     program('node', 'exit 1');
@@ -122,7 +126,9 @@ case "$2" in
 esac`);
     // macOS has no `sha256sum`, and this test runs the Linux branch there too
     program('sha256sum', `[ "$1" = -c ] && { read -r sum file; [ "$(shasum -a 256 "$file" | cut -d ' ' -f 1)" = "$sum" ]; exit; }\nexec shasum -a 256 "$@"`);
-    const run = () => spawnSync('sh', ['-c', script], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
+    const run = (step = 1) => spawnSync('sh', ['-c', calls[step]!.args.at(-1)!], {
+      env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8', input: calls[step]!.options.input, timeout: 5000,
+    });
 
     writeFileSync(join(home, 'tampered'), '');
     expect(run()).toMatchObject({ status: 1, stderr: expect.stringContaining('checksum') });
@@ -137,6 +143,43 @@ esac`);
     rmSync(join(home, 'fetched'));
     expect(run().status).toBe(0);
     expect(readFileSync(join(home, 'fetched'), 'utf8')).not.toContain('nodejs.org');
+
+    // Simulate a fresh root login. Confine privileged commands to the test directory.
+    program('id', `case "$1" in
+  relay) test -f "$HOME/account" ;;
+  -un) echo relay ;;
+  *) if [ "$2" = relay ] || [ "$AS_RELAY" = yes ]; then echo 1001; else echo 0; fi ;;
+esac`);
+    program('apt-get', 'echo "$@" >> "$HOME/packages"');
+    program('useradd', 'echo "$@" > "$HOME/account"');
+    program('mktemp', 'case "$1" in /etc/sudoers.d/*) echo "$HOME/rule" ;; *) PATH=$(command -p getconf PATH); exec mktemp "$@" ;; esac');
+    program('visudo', 'test "$2" = "$HOME/rule"');
+    program('mv', '[ "$3" = /etc/sudoers.d/relay ] && cat "$2" > "$HOME/sudoers"');
+    program('loginctl', 'if [ "$1" = enable-linger ]; then echo "$2" > "$HOME/linger"; else echo Linger=yes; fi');
+    program('systemctl', 'test "$*" = "start user@1001.service"');
+    program('sudo', `[ "$1 $2 $3 $4 $5" = "-n -H -u relay --" ] || exit 9
+shift 5
+export AS_RELAY=yes
+exec "$@"`);
+    program('curl', `[ "$AS_RELAY" = yes ] || exit 9
+echo 'echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"' > "$4"`);
+    mkdirSync(join(home, '.relay/bin'));
+    writeProgram(home, '.relay/bin/relay', `[ "$AS_RELAY" = yes ] || exit 9
+echo "$XDG_RUNTIME_DIR $*" >> "$HOME/actions"
+if [ "$2" = pair ]; then cat > "$HOME/code"; fi`);
+    expect(run().status).toBe(0);
+    const read = (name: string) => readFileSync(join(home, name), 'utf8').trim();
+    expect(read('packages')).toContain('curl ca-certificates sudo dbus-user-session');
+    expect(read('account')).toContain('-m -s /bin/bash relay');
+    expect(read('sudoers')).toBe('relay ALL=(ALL) NOPASSWD:ALL');
+    expect(read('linger')).toBe('relay');
+    expect(read('runtime')).toBe('/run/user/1001');
+    expect(run(2).status).toBe(0);
+    expect(run(3).status).toBe(0);
+    expect(read('actions')).toBe('/run/user/1001 worker pair https://relay.example.com\n/run/user/1001 worker service install');
+    expect(read('code')).toBe('SECRET-CODE');
+    program('grep', 'exit 1');
+    expect(run()).toMatchObject({ status: 1, stderr: expect.stringContaining('already in use') });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

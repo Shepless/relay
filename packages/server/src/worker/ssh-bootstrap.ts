@@ -1,10 +1,11 @@
 // Sets a Linux or macOS machine up as a worker over SSH, from this computer: the same installer and `relay worker` commands the
 // owner would type there. The pairing code goes down the connection's standard input, never into a command line.
 import { spawn } from 'node:child_process';
+import { isIP } from 'node:net';
 
 const INSTALLER = 'https://raw.githubusercontent.com/Shepless/relay/main/install.sh';
 /** `user@host` or an alias. A leading `-` would be read by ssh as an option. */
-const TARGET = /^(?!-)[A-Za-z0-9._-]+(@(?!-)[A-Za-z0-9._:-]+)?$/;
+const NAME = /^(?!-)[A-Za-z0-9._-]+$/;
 const ORIGIN = /^https?:\/\/[A-Za-z0-9.\-_[\]:]+$/;
 /** Enough of a failed command's output to say why. */
 const MAX_OUTPUT = 4000;
@@ -54,13 +55,63 @@ export function workerOrigin(serverUrl: string): string | null {
   return ORIGIN.test(origin) ? origin : null;
 }
 
-export const isSshTarget = (host: string): boolean => host.length <= 255 && TARGET.test(host);
+export function normalizeSshTarget(input: string): string | null {
+  if (input.length > 255) return null;
+  const at = input.indexOf('@');
+  const host = input.slice(at + 1);
+  if (at >= 0 && !NAME.test(input.slice(0, at))) return null;
+  const ip = isIP(host);
+  if (!NAME.test(host) && !(ip === 6 && !host.includes('%'))) return null;
+  // Leave short names to SSH config so aliases keep their configured user.
+  return at < 0 && (ip || host.includes('.')) ? `root@${host}` : input;
+}
+
+export const isSshTarget = (host: string): boolean => normalizeSshTarget(host) !== null;
 
 const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
-/** `script` as the remote login shell will run it, with a POSIX `sh` whatever that shell is. */
-const remote = (script: string): string =>
-  `sh -lc ${quote(`set -e\nPATH="$HOME/.relay/node/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"\n[ "$(uname -s)" != Linux ] || export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"\n${script}`)}`;
+const PROVISION = `export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends curl ca-certificates sudo dbus-user-session
+policy='relay ALL=(ALL) NOPASSWD:ALL'
+if id relay >/dev/null 2>&1; then
+  if [ "$(id -u relay)" = 0 ] || ! grep -Fxq "$policy" /etc/sudoers.d/relay; then
+    echo "The relay account is already in use. Connect as a non-root SSH user instead." >&2
+    exit 1
+  fi
+else
+  rule=$(mktemp /etc/sudoers.d/.relay-XXXXXX)
+  trap 'rm -f "$rule"' EXIT
+  echo "$policy" > "$rule"
+  chmod 0440 "$rule"
+  visudo -cf "$rule"
+  useradd -m -s /bin/bash relay
+  mv -f "$rule" /etc/sudoers.d/relay
+  trap - EXIT
+fi
+loginctl enable-linger relay
+systemctl start "user@$(id -u relay).service"`;
+
+const PATH_SETUP = 'PATH="$HOME/.relay/node/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"';
+
+/** Switch before evaluating HOME, PATH and the session directory. Keep stdin free for the pairing code. */
+function remote(index: number, script: string): string {
+  const worker = `set -e
+if [ "$0" = relay-worker ]; then
+  cd "$HOME"
+  unset XDG_RUNTIME_DIR
+fi
+${PATH_SETUP}
+if [ "$(uname -s)" = Linux ]; then export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"; fi
+${script}`;
+  const command = index === 0 ? script : `worker=${quote(worker)}
+if [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; then
+  ${index === 1 ? PROVISION : ''}
+  exec sudo -n -H -u relay -- sh -c "$worker" relay-worker
+fi
+exec sh -c "$worker"`;
+  return `sh -lc ${quote(`set -e\n${PATH_SETUP}\n${command}`)}`;
+}
 
 /** A Mac's LaunchAgent can only load into a graphical login session, so that is checked before a pairing code is spent. */
 const CHECK = `case "$(uname -s)" in Linux|Darwin) ;; *) echo "A Relay worker runs on Linux or macOS only" >&2; exit 1 ;; esac
@@ -109,14 +160,14 @@ ${/^\d+\.\d+\.\d+$/.test(version) ? `RELAY_VERSION=${version} ` : ''}sh "$file" 
 
 /**
  * Without linger a Linux machine stops the service soon after this SSH session closes. It is switched on here when the user is
- * root or has password-less sudo; otherwise the setup fails with what to run.
+ * able to use password-less sudo; otherwise the setup fails with what to run.
  */
 const START = `${RELAY} worker service install
 if [ "$(uname -s)" = Linux ]; then
   user=$(id -un)
   lingers() { loginctl show-user "$user" -p Linger | grep -qx Linger=yes; }
   if ! lingers; then
-    if [ "$(id -u)" = 0 ]; then loginctl enable-linger "$user" || true; else sudo -n loginctl enable-linger "$user" || true; fi
+    sudo -n loginctl enable-linger "$user" || true
     lingers || {
       echo "The worker would stop when SSH disconnects. On that machine run: sudo loginctl enable-linger $user - then try again" >&2
       exit 1
@@ -140,13 +191,14 @@ export interface BootstrapOptions {
 
 /** Runs every step in order; throws with the machine's own words at the first that fails. */
 export async function bootstrapOverSsh(options: BootstrapOptions): Promise<void> {
-  const { host, origin, version, run, signal, onStep } = options;
-  if (!isSshTarget(host)) throw new Error('Give the machine as user@host or an SSH alias');
+  const { origin, version, run, signal, onStep } = options;
+  const host = normalizeSshTarget(options.host);
+  if (!host) throw new Error('Give the machine as user@host or an SSH alias');
   // no password prompts (nothing could answer them); a new host key is trusted once, a changed one still refused
   const flags = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new', '--', host];
   const step = async (index: number, script: string, timeoutMs: number, input?: string): Promise<void> => {
     onStep(index);
-    const { code, output } = await run([...flags, remote(script)], { timeoutMs, signal, ...(input === undefined ? {} : { input }) });
+    const { code, output } = await run([...flags, remote(index, script)], { timeoutMs, signal, ...(input === undefined ? {} : { input }) });
     if (code !== 0) throw new Error(`${SSH_STEPS[index]} failed: ${output.trim().slice(-500) || `exit code ${code}`}`);
   };
   await step(0, CHECK, MINUTE);
