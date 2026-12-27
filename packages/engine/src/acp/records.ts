@@ -95,11 +95,10 @@ export interface TurnEnd {
   readonly accountRefused?: true;
 }
 
-/** How full the runner's context window was after a turn (its latest ACP `usage_update`), and what it cost when said. */
+/** How full the runner's context window was after a turn (its latest ACP `usage_update`). */
 export interface TurnContext {
   readonly used: number;
   readonly size: number;
-  readonly costUsd: number | null;
 }
 
 /** What a turn measured as it ran: when its prompt was sent, and the context it ended on, when the runner said. */
@@ -124,11 +123,10 @@ function cacheDenomOf(quality: string, tokens: TurnTokens): number {
 }
 
 /**
- * What a turn cost and how that is known: the runner's own figure when it gave one, else the model's list price for
- * its tokens; uncosted ($0, no source) when it used none or Relay does not price the model.
+ * What a turn cost and how that is known: the model's list price for its own tokens, never a runner's dollar counter
+ * (those are cumulative across a session); uncosted ($0, no source) when it used none or Relay does not price the model.
  */
-function turnCost(model: string, reportedUsd: number | null, tokens: TurnTokens): { usd: number; source: StoredTurnCostSource | null } {
-  if (reportedUsd !== null && reportedUsd > 0) return { usd: reportedUsd, source: 'reported' };
+function turnCost(model: string, tokens: TurnTokens): { usd: number; source: StoredTurnCostSource | null } {
   const estimate = estimateCost(model, tokens);
   return estimate.costSource === 'estimated' && estimate.costUsd > 0 ? { usd: estimate.costUsd, source: 'estimated' } : { usd: 0, source: null };
 }
@@ -183,7 +181,7 @@ export class SessionRecords {
     const { promptStartedAt, context } = measures;
     const at = this.now();
     const tokens = tokensOf(end.usage);
-    const cost = turnCost(this.who.model, context?.costUsd ?? null, tokens);
+    const cost = turnCost(this.who.model, tokens);
     const quality = end.usage?.quality ?? 'partial';
     this.conn.transaction(() => {
       const row = this.conn.prepare(FINISH_TURN).get(end.state, end.stopReason, tokens.inputTokens, tokens.outputTokens,

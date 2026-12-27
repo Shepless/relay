@@ -145,21 +145,14 @@ const STEER_METHOD = '_session/steering';
 const wholeAtLeast = (value: unknown, least: number): number | null =>
   (Number.isInteger(value) && (value as number) >= least ? (value as number) : null);
 
-/** The amount of an ACP `cost` in US dollars, or null when it gives none (or another currency). */
-function dollars(cost: unknown): number | null {
-  const { amount, currency } = (typeof cost === 'object' && cost !== null ? cost : {}) as { amount?: unknown; currency?: unknown };
-  return typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && (currency ?? 'USD') === 'USD' ? amount : null;
-}
-
 /**
- * How full the runner's context window is, from ACP `usage_update` `update`: its `used` and `size`, and its cost in US
- * dollars when it says one (else the cost said `before`); `before` when it gives no usable window.
+ * How full the runner's context window is, from ACP `usage_update` `update`: its `used` and `size`; `before` when it gives no usable window.
  */
 function contextOf(update: Readonly<Record<string, unknown>>, before: TurnContext | null): TurnContext | null {
   const used = wholeAtLeast(update.used, 0);
   const size = wholeAtLeast(update.size, 1);
   if (used === null || size === null) return before;
-  return { used, size, costUsd: dollars(update.cost) ?? before?.costUsd ?? null };
+  return { used, size };
 }
 
 /** The params each ACP config call takes its value as. */

@@ -637,7 +637,7 @@ test('a sharp context fall between turns counts one automatic compaction, unless
   let at = 10;
   const records = new SessionRecords(conn, {} as BlobStore, { sessionId: 'lead', agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, () => (at += 10));
   const turn = (used: number): unknown => {
-    records.finishTurn(records.startTurn('owner'), { state: 'done', stopReason: 'end_turn', usage: null }, { promptStartedAt: at, context: { used, size: 200_000, costUsd: null } });
+    records.finishTurn(records.startTurn('owner'), { state: 'done', stopReason: 'end_turn', usage: null }, { promptStartedAt: at, context: { used, size: 200_000 } });
     return (conn.prepare("SELECT auto_compactions AS n FROM sessions WHERE id = 'lead'").get() as { n: number }).n;
   };
 

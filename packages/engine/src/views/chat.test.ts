@@ -306,7 +306,7 @@ test('each turn\'s route, timing, tokens and context reach the transcript and ev
   await settle();
   clock = 1500;
   const usage = dialectFor('claude').normalizeUsage(CAPTURED.claude.promptResult.usage);
-  records.finishTurn(turnId, { state: 'done', stopReason: 'end_turn', usage }, { promptStartedAt: 1200, context: { used: 26830, size: 1000000, costUsd: 0.77 } });
+  records.finishTurn(turnId, { state: 'done', stopReason: 'end_turn', usage }, { promptStartedAt: 1200, context: { used: 26830, size: 1000000 } });
   await settle();
 
   const meta = {

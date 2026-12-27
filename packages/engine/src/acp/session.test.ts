@@ -25,6 +25,7 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
   const tools = new ToolServer({});
   const calls: string[] = [];
   const configured: unknown[] = [];
+  let prompts = 0;
   const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
   const runner = mockRunner(PID, {
     notification: () => undefined,
@@ -50,7 +51,9 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
       const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one\ntwo', newText: 'one\nTWO\nthree' };
       update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'edit', title: 'Edit a.ts', content: [diff] });
       update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [diff], rawOutput: 'x'.repeat(5000) });
-      update(CAPTURED.claude.usageUpdate); // the turn's latest window is the one kept
+      // The turn's latest window is the one kept; its dollars are the session's running total, so they grow with each prompt.
+      const { cost } = CAPTURED.claude.usageUpdate;
+      update({ ...CAPTURED.claude.usageUpdate, cost: { ...cost, amount: cost.amount * ++prompts } });
       await new Promise((resolve) => setImmediate(resolve));
       return CAPTURED.claude.promptResult;
     },
@@ -78,14 +81,15 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
       context_used AS used, context_size AS size, active_ms AS active, wait_ms AS wait, telemetry_quality AS quality FROM turns WHERE session_id = ?`).all('w1'))
     .toEqual([{
       dispatch: DISPATCH, state: 'done', runner: 'claude', model: 'opus', effort: 'high', input: 4, output: 17, cacheRead: 23696, cacheWrite: 29926,
-      thought: 0, cost: 0.7782450000000001, used: 26830, size: 1000000, active: 31_150, wait: 0, quality: 'full',
+      thought: 0, cost: 0.2445032, used: 26830, size: 1000000, active: 31_150, wait: 0, quality: 'full',
     }]);
+  // The captured runner reported a larger cumulative dollar total (0.778); the turn is priced from its own tokens instead.
   // A delivery turn, counted whole once recorded: the cache denominator is everything sent (4 + 23696 + 29926), none else is running.
   expect(usage).toEqual([{
     turnId: 1, minActiveTurnId: null,
     bucket: {
       dayUtc: new Date(clock.now()).toISOString().slice(0, 10), subscriptionId: 'claude', runner: 'claude', model: 'opus', role: 'delivery', turns: 1,
-      inputTokens: 4, cacheReadTokens: 23696, cacheWriteTokens: 29926, cacheDenomTokens: 53_626, outputTokens: 17, costUsd: 0.7782450000000001, partialTurns: 0,
+      inputTokens: 4, cacheReadTokens: 23696, cacheWriteTokens: 29926, cacheDenomTokens: 53_626, outputTokens: 17, costUsd: 0.2445032, partialTurns: 0,
     },
   }]);
   expect(conn.prepare('SELECT dispatch_id AS dispatch, slice_id AS slice, path, added, removed FROM file_changes').all())
@@ -95,6 +99,11 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
   expect(conn.prepare('SELECT count(*) AS n FROM item_blobs').get()).toEqual({ n: 1 });
   expect(conn.prepare('SELECT last_heartbeat_at AS beat FROM step_dispatches WHERE id = ?').get(DISPATCH)).toEqual({ beat: clock.now() });
   expect(sent).toEqual([{ type: 'lease.renew', requestId: 'w1:renew:1', leaseId: 'lease-1', kind: 'agent' }]);
+
+  // A second turn of the same tokens costs the same, though the runner's running total has doubled.
+  await session.prompt('Carry on', 'step');
+  expect(conn.prepare('SELECT cost_usd AS cost, cost_source AS source FROM turns WHERE session_id = ? ORDER BY ordinal').all('w1'))
+    .toEqual([{ cost: 0.2445032, source: 'estimated' }, { cost: 0.2445032, source: 'estimated' }]);
 
   runner.exit();
   await session.exited;

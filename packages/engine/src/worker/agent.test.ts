@@ -1,6 +1,6 @@
 import { parseServerFrame, parseWorkerFrame, type JobId, type RunId, type WorkerCapabilities, type WorkerFrame } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test, vi } from 'vitest';
@@ -12,7 +12,8 @@ import { spawnRunner } from '../execution/agent-launch';
 import { ToolServer } from '../tools/server';
 import { createWorkerAgents, type AgentOutcome } from './agent';
 
-const root = mkdtempSync(join(tmpdir(), 'relay-worker-agent-'));
+// Real path: macOS reaches its temp folder through a symlink, and a started tool reports where that leads.
+const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-worker-agent-')));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 // An ACP tool that, on a prompt, calls Relay as relay-mcp would and says what it was given; "sign out" refuses it, "crash" kills it.

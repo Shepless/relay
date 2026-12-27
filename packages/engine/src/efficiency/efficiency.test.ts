@@ -151,23 +151,29 @@ test('a fable dispatch that reported tokens but no dollars is costed at fable ra
   expect(store.dispatchTelemetry('d1', 'claude-fable-5-2').costUsd).toBeCloseTo(12.2, 6);
 });
 
-test('a Lead Chat turn is costed when it ends: at list price when its runner gave no dollars, else as the runner reported', () => {
+test('every turn is priced once from its own tokens, and unpriced models stay uncosted', () => {
   const conn = testProject();
   const dir = mkdtempSync(join(tmpdir(), 'relay-eff-turn-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const blobs = new BlobStore(join(dir, 'blobs'));
   const usage = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: null, cacheWriteTokens: null, quality: 'partial' } as const;
-  const finish = (sessionId: string, model: string, costUsd: number | null): unknown => {
+  const finish = (sessionId: string, model: string, inputTokens = 1_000_000): unknown => {
     const records = new SessionRecords(conn, blobs, { sessionId, agentName: 'Lead', runner: 'acp', model, effort: null, speed: null, dispatchId: null }, () => 5);
     const turn = records.startTurn('owner');
-    records.finishTurn(turn, { state: 'done', stopReason: 'end_turn', usage }, { promptStartedAt: 1, context: { used: 1, size: 2, costUsd } });
+    records.finishTurn(turn, { state: 'done', stopReason: 'end_turn', usage: { ...usage, inputTokens } }, { promptStartedAt: 1, context: { used: 1, size: 2 } });
     return conn.prepare('SELECT dispatch_id AS dispatchId, cost_usd AS costUsd, cost_source AS costSource FROM turns WHERE id = ?').get(turn);
   };
 
-  expect(finish('neon', 'gemini-4-neon', null)).toEqual({ dispatchId: null, costUsd: 3, costSource: 'estimated' });
-  expect(finish('claude', 'claude-opus-5-5', 0.42)).toEqual({ dispatchId: null, costUsd: 0.42, costSource: 'reported' });
+  expect(finish('neon', 'gemini-4-neon')).toEqual({ dispatchId: null, costUsd: 3, costSource: 'estimated' });
+  // Turns of one session are each priced alone: the same tokens cost the same, twice the tokens twice as much.
+  const first = finish('claude', 'claude-opus-5-5') as { costUsd: number };
+  const second = finish('claude', 'claude-opus-5-5') as { costUsd: number };
+  expect(first).toMatchObject({ costSource: 'estimated' });
+  expect(first.costUsd).toBeGreaterThan(0);
+  expect(second).toEqual(first);
+  expect(finish('claude', 'claude-opus-5-5', 2_000_000)).toMatchObject({ costUsd: first.costUsd * 2 });
   // A model Relay does not price stays uncosted rather than borrowing another's rates.
-  expect(finish('custom', 'my-local-llm', 0)).toEqual({ dispatchId: null, costUsd: 0, costSource: null });
+  expect(finish('custom', 'my-local-llm')).toEqual({ dispatchId: null, costUsd: 0, costSource: null });
 });
 
 test('a release dispatch rolls its turns up when it ends, reported and estimated cost together as mixed', () => {
