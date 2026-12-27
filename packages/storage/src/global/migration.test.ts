@@ -60,6 +60,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 39, name: 'inbox_head' },
     { version: 40, name: 'priority_inbox' },
     { version: 41, name: 'inbox_head_priority_only' },
+    { version: 42, name: 'workers' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -70,7 +71,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   expect(tables).toEqual(
     [
       'agents', 'concurrency_leases', 'host_access', 'host_inbox_state', 'inbox_head', 'inbox_head_meta', 'integration_connections', 'mcp_oauth', 'mcp_server_secrets', 'mcp_servers', 'previews', 'project_mcp_servers', 'projects', 'push_subscriptions', 'revoked_sessions', 'schema_migrations', 'settings',
-      'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'token_usage_daily', 'token_usage_inflight_turns', 'token_usage_watermarks', 'trigger_wake_hints', 'workflow_step_models', 'workflow_steps', 'workflows',
+      'subscription_quota_windows', 'subscription_secrets', 'subscriptions', 'token_usage_daily', 'token_usage_inflight_turns', 'token_usage_watermarks', 'trigger_wake_hints', 'worker_projects', 'workers', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
   expect(db.prepare('SELECT count(*) AS rows FROM settings').get()).toEqual({ rows: 1 });

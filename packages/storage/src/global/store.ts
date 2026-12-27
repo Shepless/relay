@@ -15,6 +15,7 @@ import { SettingsStore } from './settings';
 import { SubscriptionsStore } from './subscriptions';
 import { TokenUsageStore } from './token-usage';
 import { TriggerHints } from './trigger-hints';
+import { Workers } from './workers';
 import { Workflows } from './workflows';
 
 /** `global.db`, the host-wide control plane `relay-server` alone owns: one typed part per table. */
@@ -33,6 +34,7 @@ export class GlobalStore {
   readonly leases: Leases;
   readonly triggerHints: TriggerHints;
   readonly tokenUsage: TokenUsageStore;
+  readonly workers: Workers;
   readonly workflows: Workflows;
 
   /** `now` is the clock for stored times and lease expiry, in epoch milliseconds. */
@@ -51,6 +53,7 @@ export class GlobalStore {
     this.leases = new Leases(conn, now);
     this.triggerHints = new TriggerHints(conn);
     this.tokenUsage = new TokenUsageStore(conn, now);
+    this.workers = new Workers(conn, now);
     this.workflows = new Workflows(conn, now);
   }
 }
