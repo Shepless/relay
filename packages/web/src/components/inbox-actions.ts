@@ -1,6 +1,6 @@
 import type { InboxItem } from '@relay-v3/contract';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { navigate, projectHref } from '../layouts/nav';
+import { navigate } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { messageOf } from '../transport/error';
 import { backAt, inboxHref, inboxRefOf, tomorrow9am } from './inbox-model';
@@ -64,16 +64,19 @@ export function useInboxActions() {
       setError(messageOf(failure));
     });
   };
-  const triage = (target: InboxTarget, item: InboxItem, op: 'archive' | 'unarchive' | 'unsnooze' | 'snooze', until?: number) => {
-    const input = { ...(op === 'snooze' ? { op, until: until! } : { op }), ...inboxRefOf(item) };
+  const snoozing = (target: InboxTarget, item: InboxItem, until?: number) => {
+    const input = { ...(until === undefined ? { op: 'unsnooze' as const } : { op: 'snooze' as const, until }), ...inboxRefOf(item) };
     return target.host || target.projectId === null
       ? socket.call('global.inbox.triage', input)
       : socket.call('chat.inbox', input, target.projectId);
   };
+  /** Only a project's own items can be dismissed: every host one still stops work. */
+  const dismissing = (target: InboxTarget, item: InboxItem, op: 'archive' | 'unarchive') =>
+    socket.call('chat.inbox', { op, ...inboxRefOf(item) }, target.projectId!);
   /** Takes back a move: the item is listed again at once, and the server is told. */
-  const restore = (target: InboxTarget, item: InboxItem, op: 'unarchive' | 'unsnooze') => {
+  const restore = (target: InboxTarget, item: InboxItem, call: () => Promise<unknown>) => {
     move(moveKey(target, item), null);
-    run(() => triage(target, item, op));
+    run(call);
   };
   /** Undo is for the last change only, in the app's one toast stack, so no notification covers it. */
   const offerUndo = (title: string, body: string, undo: () => void) => {
@@ -92,23 +95,6 @@ export function useInboxActions() {
     },
     restart_preview(target, item) {
       run(() => socket.call('preview.control', { action: 'restart' }, target.projectId), undefined, gone(target, item));
-    },
-    /** Starts the reviewed speed-up build the Check Health alert offers. */
-    fix_checks(target, item) {
-      let started: string | undefined;
-      run(() => socket.call('chat.inbox', { op: 'fixChecks' }, target.projectId).then(({ sliceId }) => void (started = sliceId)), () => {
-        socket.pushToast({
-          tone: 'success', title: 'Speed-up build started', body: 'It is reviewed before it is merged.',
-          ...(started === undefined ? {} : { action: { label: 'Open', run: () => navigate(projectHref(target.projectId, 'work', { slice: started })) } }),
-        });
-      }, gone(target, item));
-    },
-    /** Opens Lead Chat with the findings in the message box, for the owner to send. */
-    ask_checks(target) {
-      run(() => socket.call('chat.open', { kind: 'lead' }, target.projectId).then(async ({ sessionId }) => {
-        await socket.call('chat.inbox', { op: 'askChecks', sessionId }, target.projectId);
-        navigate(projectHref(target.projectId, 'lead', { chat: sessionId }));
-      }));
     },
   };
   return {
@@ -130,14 +116,14 @@ export function useInboxActions() {
     answered(target: InboxTarget, item: InboxItem) {
       move(moveKey(target, item), GONE);
     },
-    bringBack: (target: InboxTarget, item: InboxItem) => restore(target, item, 'unsnooze'),
+    bringBack: (target: InboxTarget, item: InboxItem) => restore(target, item, () => snoozing(target, item)),
     done(target: InboxTarget, item: InboxItem) {
-      run(() => triage(target, item, 'archive'), () => offerUndo('Marked done', item.title, () => restore(target, item, 'unarchive')),
-        gone(target, item));
+      run(() => dismissing(target, item, 'archive'),
+        () => offerUndo('Marked done', item.title, () => restore(target, item, () => dismissing(target, item, 'unarchive'))), gone(target, item));
     },
     snooze(target: InboxTarget, item: InboxItem) {
       const until = tomorrow9am(Date.now());
-      run(() => triage(target, item, 'snooze', until), () => offerUndo('Snoozed', backAt(until), () => restore(target, item, 'unsnooze')),
+      run(() => snoozing(target, item, until), () => offerUndo('Snoozed', backAt(until), () => restore(target, item, () => snoozing(target, item))),
         { key: moveKey(target, item), to: { to: 'snoozed', until } });
     },
   };

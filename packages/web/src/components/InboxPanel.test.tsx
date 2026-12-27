@@ -9,7 +9,7 @@ import { InboxPanel } from './InboxPanel';
 const SESSION = '00000000-0000-4000-8000-000000000001' as NonNullable<InboxItem['sessionId']>;
 const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
   kind: 'report', entityId, occurrence: '1', title: entityId, subtitle: 'Lead', occurredAt: 1, readAt: null,
-  priority: 'normal', badge: 'Report ready', canDismiss: true, canSnooze: true, alertKey: 'normalReport', actions: [{ verb: 'open', label: 'Open' }], ...over,
+  priority: 'normal', badge: 'Report ready', canDismiss: true, canSnooze: true, alertKey: 'highFailedRun', actions: [{ verb: 'open', label: 'Open' }], ...over,
 });
 const ASK = item('7', { kind: 'question', title: 'Any day?', priority: 'high', badge: 'Question', alertKey: 'highQuestion', canDismiss: false, sessionId: SESSION, actions: [{ verb: 'answer', label: 'Answer', cardId: 7 }] });
 const NOTE = item('Weekly', { badge: 'Reminder', alertKey: 'highReminder' });

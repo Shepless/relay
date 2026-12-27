@@ -4,7 +4,7 @@ import { highBadge, homeInbox, type HomeScope } from './global-inbox-model';
 
 const item = (entityId: string, occurredAt: number, over: Partial<InboxItem> = {}): InboxItem => ({
   kind: 'completion', entityId, occurrence: '1', title: entityId, subtitle: 'Inbox', occurredAt, readAt: null,
-  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, actions: [{ verb: 'open', label: 'Open work' }], alertKey: 'lowQuickTask', ...over,
+  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, actions: [{ verb: 'open', label: 'Open work' }], alertKey: 'highFailedRun', ...over,
 });
 const project = (projectId: string) => ({
   projectId, engine: 'cold' as const, summary: { title: projectId.toUpperCase(), active: 0, queued: 0, releaseReady: 0, updatedAt: 1 },
@@ -32,7 +32,7 @@ test('a full head says how many it leaves out, and what is missing or stale is s
 test('each pill narrows rows and counts alike, and a host alert counts once, under the project it names or the Host', () => {
   const high = (entityId: string, at = 1) => item(entityId, at, { priority: 'high' });
   const inbox: GlobalInbox = {
-    host: { items: [{ item: high('sign-in', 9) }, { projectId: 'a', item: high('preview', 8) }, { projectId: 'gone', item: high('ghost') }], snoozed: [], done: [] },
+    host: { items: [{ item: high('sign-in', 9) }, { projectId: 'a', item: high('preview', 8) }, { projectId: 'gone', item: high('ghost') }], snoozed: [] },
     projects: [
       // the head carries fewer High items than the engine counted
       head('a', [high('ask'), item('reply', 2, { priority: 'normal' })], { counts: { high: 5 } }),

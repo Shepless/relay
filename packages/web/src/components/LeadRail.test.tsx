@@ -50,7 +50,7 @@ const report = (entityId: string, over: object) => ({
   kind: 'chat', entityId, occurrence: '7', title: entityId, subtitle: 'Lead', occurredAt: 1, readAt: null, sessionId: CHAT,
   priority: 'high', badge: 'Reminder', canDismiss: true, canSnooze: true, alertKey: 'highReminder', actions: [{ verb: 'open', label: 'Open chat' }], ...over,
 });
-const inbox = { items: [report('Check the deploy', {}), report('Elsewhere', { sessionId: '99999999-2222-4333-8444-555555555555' })], counts: { high: 2, normal: 0, low: 0 }, more: [], done: [], snoozed: [] };
+const inbox = { items: [report('Check the deploy', {}), report('Elsewhere', { sessionId: '99999999-2222-4333-8444-555555555555' })], counts: { high: 2, normal: 0, low: 0 }, more: [], snoozed: [] };
 
 test('the panel opens on Inbox, keeps its tab in the address and has no Source tab', async () => {
   const wire = mountRail();
@@ -105,14 +105,12 @@ test('Open on a waiting or failed playbook opens it over Lead, its chat open or 
   expect(told).toEqual(['open: false', runs[0]]);
 });
 
-test('further waiting items page in place, finished work is not offered, and a moved boundary drops the page it was read from', async () => {
+test('further waiting items page in place, and a moved boundary drops the page it was read from', async () => {
   const wire = mountRail();
   const press = (label: string) => act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === label)!.click());
   const further = { source: 'question', at: 9, id: '9' };
   const listed = () => document.querySelector('[aria-label="Older"]')?.textContent ?? '';
-  await wire.show('inbox', { ...inbox, items: [], more: [further, { source: 'completion', at: 1, id: '1' }, { source: 'archived', at: 1, id: '1' }] });
-  expect(document.body.textContent).not.toContain('Show older finished work');
-  expect(document.body.textContent).not.toContain('Show older items marked done');
+  await wire.show('inbox', { ...inbox, items: [], more: [further] });
   press('Show older questions');
   await wire.show('inbox', { ...inbox, items: [report('Long ago', {})], more: [{ ...further, at: 5 }] }); // the page just subscribed to
   expect(listed()).toContain('Long ago');

@@ -82,13 +82,11 @@ export function chatHandlers(
     'chat.itemBlob': ({ sessionId, itemId }) => Promise.resolve(reads.itemBlob(sessionId, itemId)),
     'chat.sentHistory': (input) => Promise.resolve(reads.sent(input)),
     'chat.inbox': async (input) => {
-      if (input.op === 'fixChecks' || input.op === 'snoozeChecks' || input.op === 'askChecks') {
+      if (input.op === 'fixChecks' || input.op === 'snoozeChecks') {
         if (!checks) throw new Error('This engine keeps no Check Health');
         if (input.op === 'fixChecks') return { sliceId: await checks.fix(input.sessionId) };
-        if (input.op === 'snoozeChecks') checks.dismiss();
-        else writes.addToDraft(input.sessionId, checks.question());
+        checks.dismiss();
       } else if (input.op === 'dismiss') writes.dismiss(input.sessionId);
-      else if (input.op === 'archivePriority') return { archived: writes.archivePriority(input.priority) };
       else writes.markInbox(input);
       return {};
     },

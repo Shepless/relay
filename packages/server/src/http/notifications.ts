@@ -22,7 +22,7 @@ const BROKEN: ReadonlySet<string> = new Set(['preview_down', 'sign_in', 'connect
 
 function itemTone({ kind, priority }: InboxItem): ServerToast['tone'] {
   if (BROKEN.has(kind)) return 'error';
-  if (priority === 'high' || kind === 'high_load') return 'warning';
+  if (priority === 'high') return 'warning';
   return priority === 'low' ? 'success' : 'info';
 }
 

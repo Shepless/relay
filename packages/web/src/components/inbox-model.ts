@@ -14,13 +14,10 @@ export const inboxKey = (item: Pick<InboxItem, 'kind' | 'entityId'>): string => 
 /** What `chat.inbox` names an item by: it is refused once the item has moved on from this occurrence. */
 export const inboxRefOf = ({ kind, entityId, occurrence }: InboxItem) => ({ kind, entityId, occurrence });
 
-/** The kinds that are one of Lead's messages: each one's occurrence is its message's place in the chat. */
-const MESSAGE_KINDS: ReadonlySet<string> = new Set(['chat', 'reply', 'reminder', 'report']);
-
-/** The chat message a reply, reminder, report or question card is about; null for any other item. */
+/** The chat message a reminder or question card is about (a reminder's occurrence is its message's place); null for any other item. */
 export function messageTargetOf({ kind, sessionId, occurrence, ordinal: asked }: InboxItem) {
   const asks = kind === 'question' || kind === 'approval';
-  const ordinal = asks ? asked : MESSAGE_KINDS.has(kind) ? Number(occurrence) : undefined;
+  const ordinal = asks ? asked : kind === 'chat' ? Number(occurrence) : undefined;
   return sessionId !== undefined && Number.isInteger(ordinal) ? { sessionId, ordinal: ordinal! } : null;
 }
 
@@ -42,12 +39,11 @@ export function inboxHref(projectId: string | null, item: InboxItem): string {
   }
   if (projectId === null) return homeHref();
   switch (to.to) {
-    case 'triggers': return projectHref(projectId, 'triggers', { trigger: to.triggerId, run: to.runId });
     case 'releases': return projectHref(projectId, 'releases', { release: to.releaseId });
     case 'chat': return projectHref(projectId, 'lead', { chat: to.sessionId });
     case 'slice': return projectHref(projectId, 'work', { slice: to.sliceId });
     case 'run': return projectHref(projectId, 'lead');
-    default: return projectHref(projectId, to.to === 'efficiency' || to.to === 'preview' ? to.to : 'lead');
+    default: return projectHref(projectId, to.to);
   }
 }
 
@@ -62,16 +58,7 @@ const SOURCE_LABEL: Readonly<Record<InboxCursor['source'], string>> = {
   parkedPlaybook: 'playbook approvals',
   release: 'releases',
   failedPlaybook: 'failed playbooks',
-  completion: 'finished work',
-  shipped: 'shipped releases',
-  finishedPlaybook: 'finished playbooks',
-  comparison: 'model comparisons',
   urgentChat: 'urgent replies',
-  mainCheck: 'main check failures',
-  chat: 'replies',
-  archived: 'items marked done',
   snoozed: 'snoozed items',
-  trigger: 'triggered runs',
-  checks: 'check alerts',
 };
 export const olderLabel = (source: InboxCursor['source']): string => `Show ${source === 'snoozed' ? 'more' : 'older'} ${SOURCE_LABEL[source]}`;

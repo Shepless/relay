@@ -37,7 +37,7 @@ test('the Project Inbox over 12,000 failed runs reads a bounded page of each lis
   const failed = inbox.items.filter((item) => item.kind === 'playbook');
   expect([failed.length, failed[0]?.entityId]).toEqual([50, 'r11800']);
   expect(inbox.items.filter((item) => item.kind === 'slice')).toHaveLength(50);
-  expect([inbox.done.length, inbox.snoozed.length]).toEqual([0, 50]);
+  expect(inbox.snoozed).toHaveLength(50);
   expect(inbox.counts.high).toBe(8860 /* 9,000 not put away, less 200 snoozed, and the held builds */);
 
   const cursor = (source: InboxCursor['source']) => inbox.more.find((more) => more.source === source)!;

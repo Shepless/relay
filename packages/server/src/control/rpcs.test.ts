@@ -356,7 +356,7 @@ test('Home triage snoozes a listed item and refuses one that is not', async () =
   const store = controlStore({ now: 0 });
   store.previews.save({ projectId: 'p-a', state: 'failed', url: null, pinned: false, config: null, lastActiveAt: 900 });
   const rpc = serverHandlers({ store, now: () => 0 } as unknown as Parameters<typeof serverHandlers>[0]);
-  await expect(rpc['global.inbox.triage']({ op: 'archive', kind: 'sign_in', entityId: 'claude', occurrence: '1' })).rejects.toMatchObject({ code: 'conflict' });
+  await expect(rpc['global.inbox.triage']({ op: 'unsnooze', kind: 'sign_in', entityId: 'claude', occurrence: '1' })).rejects.toMatchObject({ code: 'conflict' });
   await rpc['global.inbox.triage']({ op: 'snooze', kind: 'preview_down', entityId: 'p-a', occurrence: '900', until: 5_000 });
   expect(store.hostInbox.list()).toMatchObject([{ kind: 'preview_down', entityId: 'p-a', projectId: 'p-a', occurrence: '900', snoozedUntil: 5_000 }]);
 });

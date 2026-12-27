@@ -9,7 +9,7 @@ import { count, done, milestoneId, name, procedure, runId, sessionId, sliceId, t
  */
 const inboxAction = object({
   verb: oneOf([
-    'open', 'answer', 'approve', 'deny', 'request_changes', 'retry', 'start_release', 'restart_preview', 'update', 'sign_in', 'fix_checks', 'ask_checks',
+    'open', 'answer', 'approve', 'deny', 'request_changes', 'retry', 'restart_preview', 'sign_in',
   ]),
   label: name,
   cardId: optional(count),
@@ -55,31 +55,25 @@ const inboxCounts = object({ high: count });
 /** Every open item of a project at each priority, exactly. The head a host keeps carries only High (`inboxCounts`). */
 const projectInboxCounts = object({ high: count, normal: count, low: count });
 
-const asideDone = object({ item: inboxItem, at: timestamp, how: oneOf(['done', 'answered']), answer: optional(string()) });
 const asideSnoozed = object({ item: inboxItem, until: timestamp });
 
 /** Where the read of one source stopped: the place its next page starts after. */
 export const inboxCursor = object({
-  source: oneOf([
-    'question', 'slice', 'parkedPlaybook', 'release', 'failedPlaybook', 'finishedPlaybook', 'comparison', 'urgentChat', 'chat', 'trigger',
-    'mainCheck', 'checks', 'completion', 'shipped', 'archived', 'snoozed',
-  ]),
+  source: oneOf(['question', 'slice', 'parkedPlaybook', 'release', 'failedPlaybook', 'urgentChat', 'snoozed']),
   at: timestamp, id: name,
 });
 
 /**
- * The project's Inbox: the newest of each source, without what is snoozed or done, High first and newest first
+ * The project's Inbox: the newest of each source, without what is snoozed or dismissed, High first and newest first
  * within a priority, and `counts` every open item at each, listed or not. An approval card asking about a held build, a parked playbook or a waiting release stands for it, so
  * the two are one item. `more` names each source not read to its end: it may hold older items, which the `inbox` view
  * lists given that entry as `after`; the counts of such a page cover only what it lists.
- * `done` (newest first) is what the owner marked done, which can be brought back, and the cards they answered; `snoozed`
- * (soonest first) comes back at `until`. Archives and snoozes page independently of the latest answers.
+ * `snoozed` (soonest first) comes back at `until`, and pages independently of the open items.
  */
 export const projectInbox = object({
   items: array(inboxItem),
   counts: projectInboxCounts,
   more: array(inboxCursor),
-  done: array(asideDone),
   snoozed: array(asideSnoozed),
 });
 
@@ -113,7 +107,6 @@ export const globalInbox = object({
   host: optional(object({
     items: array(object({ projectId: optional(name), item: inboxItem })),
     snoozed: array(object({ projectId: optional(name), item: inboxItem, until: timestamp })),
-    done: array(object({ projectId: optional(name), item: inboxItem, at: timestamp })),
   })),
   projects: array(object({ projectId: name, syncedAt: nullable(timestamp), stale: boolean(), counts: inboxCounts, items: array(inboxItem) })),
 });
@@ -130,16 +123,14 @@ const triageRef = { kind: name, entityId: name, occurrence: name };
 export const INBOX_PROCEDURES = {
   /**
    * The owner's triage of one host or preview item on Home, named as the `globalInbox` view listed it and refused once
-   * it has changed: `snooze` until a time within the next year, `archive` (Done, refused for a live blocker), and
-   * `unsnooze` or `unarchive` to take either back.
+   * it has changed: `snooze` until a time within the next year, and `unsnooze` to take that back. Each still stops
+   * work, so none can be dismissed.
    */
   'global.inbox.triage': procedure(
     discriminated(
       'op',
       object({ op: literal('snooze'), ...triageRef, until: timestamp }),
       object({ op: literal('unsnooze'), ...triageRef }),
-      object({ op: literal('archive'), ...triageRef }),
-      object({ op: literal('unarchive'), ...triageRef }),
     ),
     done,
   ),

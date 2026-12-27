@@ -1,5 +1,5 @@
 import {
-  ACTION_INBOX_TYPES, EFFORTS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_TYPES, inboxGroupOf, type InboxAlertKey, type InboxGroup, type RpcInput, type RpcOutput,
+  EFFORTS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_TYPES, type InboxAlertKey, type InboxGroup, type RpcInput, type RpcOutput,
 } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
@@ -33,7 +33,7 @@ type ServerStatus = RpcOutput<'global.server.status'>;
 type ServerAction = RpcInput<'global.server.act'>['action'];
 type Section = 'general' | 'server';
 
-type AlertType = (typeof ACTION_INBOX_TYPES)[number];
+type AlertType = keyof typeof INBOX_TYPES;
 /** Each alert's row: its glyph and what it is about. */
 const ALERTS: Readonly<Record<AlertType, { readonly icon: IconName; readonly hint: string }>> = {
   question: { icon: 'message-circle-question', hint: 'Lead needs an answer from you' },
@@ -431,7 +431,7 @@ function AlertGroup({ group, state }: { readonly group: InboxGroup; readonly sta
   return (
     <FlatGroup label={INBOX_GROUP_LABELS[group]} className="max-md:-mx-4">
       <div className="flex min-w-0 flex-col px-4 md:px-0">
-        {ACTION_INBOX_TYPES.filter((type) => inboxGroupOf(INBOX_TYPES[type].alertKey) === group).map((type) => {
+        {(Object.keys(INBOX_TYPES) as AlertType[]).filter((type) => INBOX_TYPES[type].group === group).map((type) => {
           const { alertKey, badge } = INBOX_TYPES[type];
           return (
             <FlatSettingRow

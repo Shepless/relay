@@ -23,12 +23,10 @@ const ITEMS: Readonly<Record<'p-a' | 'p-b', readonly InboxItem[]>> = {
     reported('question', 'question', 'Which colour?', 500),
     reported('held_build', 'slice', 'Checkout build', 400),
     reported('failed_run', 'playbook', 'Nightly audit', 300),
-    reported('reply', 'chat', 'A plain reply', 200),
   ],
   'p-b': [
     reported('approval', 'approval', 'Ship the plan?', 450),
     reported('reminder', 'chat', 'Check the deploy', 350),
-    reported('shipped', 'release', 'Version 2', 250),
   ],
 };
 
@@ -59,7 +57,6 @@ const HOST: NonNullable<GlobalInbox['host']> = {
     },
   ],
   snoozed: [],
-  done: [],
 };
 
 /** The `globalInbox` view those events make. A project's count includes its crashed preview, which is listed under `host`. */

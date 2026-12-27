@@ -52,11 +52,11 @@ async function host(projectName?: (projectId: string) => string | null, projectI
   return { store, posted, toasts, tab, notifications };
 }
 
-/** An Inbox item as alerting hands it over: the host's update unless told otherwise. */
+/** An Inbox item as alerting hands it over: a lapsed sign-in unless told otherwise. */
 const item = (over: Partial<InboxItem> = {}): InboxItem => ({
-  kind: 'host_update', entityId: 'relay', occurrence: 'v9', title: 'Relay update available', subtitle: 'v9 is ready to install', occurredAt: 1,
-  readAt: null, priority: 'normal', badge: 'Host update', canDismiss: true, canSnooze: true, actions: [{ verb: 'update', label: 'Update' }],
-  alertKey: 'normalHostUpdate', ...over,
+  kind: 'sign_in', entityId: 'claude', occurrence: '9', title: 'Claude sign-in expired', subtitle: 'Sign in again', occurredAt: 1,
+  readAt: null, priority: 'high', badge: 'Sign-in expired', canDismiss: false, canSnooze: true, actions: [{ verb: 'sign_in', label: 'Sign in' }],
+  alertKey: 'highSignIn', ...over,
 });
 
 /** What a browser would read of an `aes128gcm` push body (RFC 8291). */
@@ -109,20 +109,20 @@ test('an Inbox item is sent only with its type switched on and its chat unwatche
   const { store, posted, toasts, tab, notifications } = await host((projectId) => (projectId === 'p-a' ? 'relay' : null));
   tab().watch('p-a', CHAT);
   expect(await notifications.alert('p-a', question)).toBe(false);
-  // Normal stays quiet until the owner switches its type on
+  store.settings.set({ notifyEvents: { highSignIn: false } });
   expect(await notifications.alert(null, item())).toBe(false);
-  store.settings.set({ notifyEvents: { normalHostUpdate: true, highQuestion: false } });
+  store.settings.set({ notifyEvents: { highSignIn: true, highQuestion: false } });
   expect(await notifications.alert('p-b', question)).toBe(false);
   expect(await notifications.alert(null, item())).toBe(true);
   store.settings.set({ notifyEvents: { highQuestion: true } });
   expect(await notifications.alert('p-b', question)).toBe(true);
   expect(await notifications.alert('p-a', item({ kind: 'preview_down', priority: 'high', alertKey: 'highPreviewDown' }))).toBe(true);
 
-  expect(posted.map((message) => message['url'])).toEqual(['/#/?settings=server.updates', `/#/p/p-b/lead?chat=${CHAT}`, '/#/p/p-a/preview']);
-  expect(posted.map((message) => message['title'])).toEqual(['Relay update available', 'Which colour?', 'relay - Relay update available']);
+  expect(posted.map((message) => message['url'])).toEqual(['/#/?settings=subscriptions', `/#/p/p-b/lead?chat=${CHAT}`, '/#/p/p-a/preview']);
+  expect(posted.map((message) => message['title'])).toEqual(['Claude sign-in expired', 'Which colour?', 'relay - Claude sign-in expired']);
   expect(toasts[0]).toEqual({
-    type: 'server.toast', id: 'host:host_update:relay:v9', event: 'normalHostUpdate', tone: 'info', title: 'Relay update available',
-    body: 'v9 is ready to install', url: '/#/?settings=server.updates', at: 1_234,
+    type: 'server.toast', id: 'host:sign_in:claude:9', event: 'highSignIn', tone: 'error', title: 'Claude sign-in expired',
+    body: 'Sign in again', url: '/#/?settings=subscriptions', at: 1_234,
   });
 });
 

@@ -76,12 +76,11 @@ test('a snooze holds for the listed version only, sends again when it runs out o
   const preview = refOf(inbox, 'preview_down');
   const triage = (input: RpcInput<'global.inbox.triage'>) => () => inbox.triage(input);
 
-  expect(triage({ op: 'archive', ...preview })).toThrow('still stops work');
   expect(triage({ op: 'snooze', ...preview, occurrence: 'old', until: NOW + 1 })).toThrow('no longer there');
   expect(triage({ op: 'snooze', ...preview, until: NOW })).toThrow('within the next year');
 
   inbox.triage({ op: 'snooze', ...preview, until: NOW + 1_000 });
-  expect(inbox.view()).toMatchObject({ snoozed: [{ projectId: 'p-a', item: { kind: 'preview_down' }, until: NOW + 1_000 }], done: [] });
+  expect(inbox.view()).toMatchObject({ snoozed: [{ projectId: 'p-a', item: { kind: 'preview_down' }, until: NOW + 1_000 }] });
   expect(globalInbox(store.inboxHead, NOW, inbox.view()).projects).toEqual([]);
   expect(inbox.earliestSnooze(NOW)).toBe(NOW + 1_000);
   expect(inbox.sweep()).toEqual([]);
@@ -97,7 +96,7 @@ test('a snooze holds for the listed version only, sends again when it runs out o
   signIn(store, true);
   store.previews.save({ projectId: 'p-a', state: 'stopped', url: null, pinned: false, config: null, lastActiveAt: 900 });
   inbox.sweep();
-  expect(inbox.view()).toEqual({ items: [], snoozed: [], done: [] });
+  expect(inbox.view()).toEqual({ items: [], snoozed: [] });
 });
 
 const question = (entityId: string, over: Partial<InboxHead['items'][number]> = {}): InboxHead['items'][number] => ({

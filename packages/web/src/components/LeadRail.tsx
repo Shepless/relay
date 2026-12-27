@@ -306,12 +306,8 @@ function useRailView(props: LeadRailProps) {
   };
 }
 
-/** Sources of finished work, which the Inbox no longer lists, so no page of them is offered. */
-const FINISHED: ReadonlySet<InboxCursor['source']> = new Set(['archived', 'completion', 'shipped', 'finishedPlaybook', 'comparison']);
-
-/** The sources that hold the further items of one of the panel's views. */
 const olderCursors = (more: readonly InboxCursor[], view: InboxView): readonly InboxCursor[] =>
-  more.filter(({ source }) => !FINISHED.has(source) && (source === 'snoozed') === (view === 'snoozed'));
+  more.filter(({ source }) => (source === 'snoozed') === (view === 'snoozed'));
 
 /** `actions` with a playbook opened in its slide-over over Lead: its address is Lead's own, so going there would show nothing. */
 function withPlaybooks(actions: InboxActions, onOpenPlaybook: LeadRailProps['onOpenPlaybook']): InboxActions {

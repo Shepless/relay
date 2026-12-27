@@ -5,7 +5,7 @@ import { byGroup, inboxHref, tomorrow9am } from './inbox-model';
 const NOW = new Date(2026, 11, 31, 23, 30).getTime();
 const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
   kind: 'completion', entityId, occurrence: '1', title: entityId, subtitle: 'Inbox', occurredAt: NOW - 1000, readAt: null,
-  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, actions: [{ verb: 'open', label: 'Open work' }], alertKey: 'lowQuickTask', ...over,
+  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, actions: [{ verb: 'open', label: 'Open work' }], alertKey: 'highFailedRun', ...over,
 });
 
 test('tomorrow 9:00 AM is the next local calendar day, across a month and year end and just after midnight', () => {
@@ -19,7 +19,7 @@ test('each item opens where it is dealt with', () => {
   expect(href({ sliceId: 's1' as never })).toBe('#/p/p1/work?slice=s1');
   expect(href({ kind: 'release', releaseId: 'r1' })).toBe('#/p/p1/releases?release=r1');
   expect(href({ kind: 'release' })).toBe('#/p/p1/releases');
-  expect(href({ kind: 'trigger', runId: 'run1' as never })).toBe('#/p/p1/triggers?trigger=x&run=run1');
+  expect(href({ kind: 'playbook', runId: 'run1' as never })).toBe('#/p/p1/lead');
 });
 
 test('rows group by type in the fixed order, the most urgent and newest first within one, with no empty group', () => {

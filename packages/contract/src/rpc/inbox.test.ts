@@ -8,7 +8,7 @@ const item = {
   ...listed, priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion',
   actions: [{ verb: 'answer', label: 'Answer', cardId: 4, choices: ['Teal', 'Purple'] }, { verb: 'open', label: 'Close' }],
 };
-const head = (items: readonly object[]) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'inbox', value: { items, counts: { high: 1, normal: 0, low: 0 }, more: [], done: [], snoozed: [] } } });
+const head = (items: readonly object[]) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'inbox', value: { items, counts: { high: 1, normal: 0, low: 0 }, more: [], snoozed: [] } } });
 const accepts = (value: object): boolean => viewPatch.safeParse(head([value])).ok;
 
 test('an item declares its priority, badge, what it allows and one or two buttons, all together, with at most one thing to view', () => {
@@ -31,7 +31,7 @@ test('an item declares its priority, badge, what it allows and one or two button
 
 test('a head carries every High item up to its cap and fifty others beside them', () => {
   const headOf = (high: number, other: number) => ({
-    items: [...Array<object>(high).fill(item), ...Array<object>(other).fill({ ...item, priority: 'normal', alertKey: 'normalReply', canDismiss: true })]
+    items: [...Array<object>(high).fill(item), ...Array<object>(other).fill({ ...item, priority: 'normal', alertKey: 'highFailedRun', canDismiss: true })]
       .map((each) => ({ ...each, snoozedUntil: null })),
     counts: { high },
   });
@@ -43,19 +43,18 @@ test('a head carries every High item up to its cap and fifty others beside them'
 
 test('Home lists host and preview items and triages them by the version it listed; a run is followed by id', () => {
   const hostItem = { projectId: 'p1', item: { ...item, kind: 'preview_down', badge: 'Preview down', alertKey: 'highPreviewDown', actions: [{ verb: 'restart_preview', label: 'Restart preview' }] } };
-  const host = { items: [hostItem], snoozed: [{ ...hostItem, until: 9 }], done: [{ ...hostItem, at: 2 }] };
+  const host = { items: [hostItem], snoozed: [{ ...hostItem, until: 9 }] };
   const patch = { type: 'view.patch', subId: 's', rev: 1, view: { name: 'globalInbox', value: { host, projects: [] } } };
   expect(viewPatch.parse(patch)).toEqual(patch);
 
   const triage = RPC_CATALOG['global.inbox.triage'].input;
   const ref = { kind: 'sign_in', entityId: 'claude', occurrence: '3' };
-  for (const input of [{ op: 'snooze', ...ref, until: 9 }, { op: 'unsnooze', ...ref }, { op: 'archive', ...ref }, { op: 'unarchive', ...ref }]) {
+  for (const input of [{ op: 'snooze', ...ref, until: 9 }, { op: 'unsnooze', ...ref }]) {
     expect(triage.parse(input)).toEqual(input);
   }
-  expect(triage.safeParse({ op: 'archive', kind: 'sign_in', entityId: 'claude' }).ok).toBe(false);
+  // every host item stops work, so none can be put away
+  expect(triage.safeParse({ op: 'archive', ...ref }).ok).toBe(false);
   expect(RPC_CATALOG['chat.inbox'].input.safeParse({ op: 'markRead', ...ref, upToOrdinal: 12 }).ok).toBe(true);
-  const clears = (priority: string) => RPC_CATALOG['chat.inbox'].input.safeParse({ op: 'archivePriority', priority }).ok;
-  expect([clears('normal'), clears('low'), clears('high')]).toEqual([true, true, false]);
 
   const followed = { type: 'view.sub', subId: 's', view: { name: 'workRail', projectId: 'p1', runId: RUN } };
   expect(viewSub.parse(followed)).toEqual(followed);

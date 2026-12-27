@@ -69,8 +69,8 @@ const COLUMNS = ['theme', 'accent', 'notify', ...EVENT_COLUMNS.map(([, column]) 
 const SELECT_ROW = `SELECT ${COLUMNS.join(', ')} FROM settings WHERE id = 1`;
 const UPDATE_ROW = `UPDATE settings SET ${COLUMNS.map((column) => `${column} = ?`).join(', ')} WHERE id = 1`;
 
-/** An Inbox switch the owner never touched is on for a High type and off for a Normal or Low one. */
-const INBOX_DEFAULTS = Object.fromEntries(INBOX_ALERT_KEYS.map((key) => [key, key.startsWith('high')])) as Record<InboxAlertKey, boolean>;
+/** An Inbox switch the owner never touched is on. */
+const INBOX_DEFAULTS = Object.fromEntries(INBOX_ALERT_KEYS.map((key) => [key, true])) as Record<InboxAlertKey, boolean>;
 
 /** The singleton `settings` row, read and changed as one typed object. */
 export class SettingsStore {
@@ -88,7 +88,7 @@ export class SettingsStore {
     this.conn.transaction(() => {
       const next = merge(this.stored(), changes);
       // only what the owner has set is kept, so the rest keep following the defaults
-      const inbox = { ...this.inboxChoices(), ...definedOnly(pickInbox(changes.notifyEvents)) };
+      const inbox = { ...this.inboxChoices(this.conn.prepare('SELECT notify_inbox_json AS json FROM settings WHERE id = 1').get()!['json']), ...definedOnly(pickInbox(changes.notifyEvents)) };
       this.conn.prepare(UPDATE_ROW).run(
         next.theme,
         next.accent,
@@ -107,9 +107,9 @@ export class SettingsStore {
     });
   }
 
-  private inboxChoices(): Partial<Record<InboxAlertKey, boolean>> {
-    const row = this.conn.prepare('SELECT notify_inbox_json AS json FROM settings WHERE id = 1').get() as { json: string };
-    return JSON.parse(row.json) as Partial<Record<InboxAlertKey, boolean>>;
+  /** The stored switches; one for a type the Inbox no longer has is ignored. */
+  private inboxChoices(json: SQLOutputValue | undefined): Partial<Record<InboxAlertKey, boolean>> {
+    return definedOnly(pickInbox(JSON.parse(json as string) as Settings['notifyEvents']));
   }
 
   private stored(): Stored {
@@ -122,7 +122,7 @@ export class SettingsStore {
       notifyEvents: {
         ...mapValues(EVENT_COLUMN, (column) => row[column] === 1),
         ...INBOX_DEFAULTS,
-        ...(JSON.parse(row['notify_inbox_json'] as string) as Partial<Record<InboxAlertKey, boolean>>),
+        ...this.inboxChoices(row['notify_inbox_json']),
       },
       ...mapValues(SLOT_PREFIX, (prefix) => storedSlot(row, prefix)),
       spillWatermarkPercent: row['spill_watermark_percent'] as number,

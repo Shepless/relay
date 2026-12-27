@@ -1,6 +1,6 @@
 // The project's one Inbox reader, projected live from the tables that own each item. Its sources are what waits on the owner
 // (`inbox-waits.ts`) and what failed or came due (`inbox-results.ts`), each built as `inbox-source.ts` says. Only items that
-// ask the owner to act are listed, and no Done history is kept. Nothing here writes: state kept for an earlier occurrence of an item is simply ignored.
+// ask the owner to act are listed. Nothing here writes: state kept for an earlier occurrence of an item is simply ignored.
 // `inboxStanding` answers from the same sources which occurrence of one item is current, and whether it still stops work.
 import {
   compareInboxItems, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, INBOX_PRIORITIES, isBlockingAlert, type InboxCursor, type InboxHead, type InboxItem,
@@ -45,7 +45,7 @@ function countsOf(parts: readonly Part[]): Totals {
 function combined(parts: readonly Part[]): ProjectInbox {
   return {
     items: parts.flatMap((part) => part.items).sort(compareInboxItems), counts: countsOf(parts),
-    more: parts.flatMap((part) => part.more ?? []), done: [], snoozed: [],
+    more: parts.flatMap((part) => part.more ?? []), snoozed: [],
   };
 }
 
@@ -175,7 +175,7 @@ export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor):
 }
 
 /** Every open item that is not snoozed: each source read to its end, however many pages it fills. */
-export function openItems(conn: Conn, now: number): InboxItem[] {
+function openItems(conn: Conn, now: number): InboxItem[] {
   const items: InboxItem[] = [];
   for (const source of Object.values(SOURCES)) {
     let part = source.read(conn, now);

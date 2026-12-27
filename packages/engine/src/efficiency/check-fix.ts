@@ -49,8 +49,6 @@ export interface CheckActions {
   fix(leadSessionId: SessionId | undefined): Promise<SliceId>;
   /** "Not now": dismisses the findings shown; new or worse ones raise the alert again. */
   dismiss(): void;
-  /** What Lead Chat's message box is filled with. */
-  question(): string;
 }
 
 function assertReviewed(workflows: readonly Workflow[] | undefined): void {
@@ -65,7 +63,6 @@ export function checkActions({ conn, blobs, now, workflows, handlers }: CheckFix
   const assertAlert = (): void => {
     if (!hasCheckAlert(conn)) throw new Error('There is no check alert any more');
   };
-  const current = (): string => figures(readAlertHealth(conn, blobs, now()));
   return {
     async fix(leadSessionId) {
       const build = handlers?.['pipeline.build'];
@@ -74,16 +71,12 @@ export function checkActions({ conn, blobs, now, workflows, handlers }: CheckFix
       assertReviewed(workflows());
       const id = randomUUID();
       if (!isId('slice', id)) throw new Error(`randomUUID gave a non-canonical id ${id}`);
-      const intent = `Make this project's checks faster and steadier. Relay's Check Health found:\n${current()}\n\n${SAFETY_RULES}`;
+      const intent = `Make this project's checks faster and steadier. Relay's Check Health found:\n${figures(readAlertHealth(conn, blobs, now()))}\n\n${SAFETY_RULES}`;
       // Made and the alert taken down together, so a second press finds nothing to fix.
       new RoadmapStore(conn, now).createQuickTask({ id, title: FIX_TITLE, intent, workflow: FIX_WORKFLOW }, () => dismissCheckAlert(conn, now()));
       await build({ target: 'slice', sliceId: id, ...(leadSessionId === undefined ? {} : { leadSessionId }) });
       return id;
     },
     dismiss: () => conn.transaction(() => dismissCheckAlert(conn, now())),
-    question: () => {
-      assertAlert();
-      return `Let's look at the Check Health findings before changing anything:\n${current()}`;
-    },
   };
 }

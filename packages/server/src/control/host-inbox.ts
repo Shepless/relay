@@ -55,7 +55,7 @@ function itemOf({ kind, ...facts }: ItemFacts): InboxItem {
 
 const action = (verb: Action['verb'], label: string): Action => ({ verb, label });
 
-/** Remembers a project item that left its head unread, so that restoring it from Done does not send it again. */
+/** Remembers a project item that left its head unread, so that restoring a dismissed one does not send it again. */
 const LEFT = 'left:';
 const leftRef = (projectId: string, { kind, entityId, occurrence }: Pick<InboxItem, 'kind' | 'entityId' | 'occurrence'>) =>
   ({ kind: `${LEFT}${kind}`, entityId: `${projectId}/${entityId}`, occurrence, projectId });
@@ -67,7 +67,7 @@ export class HostInbox {
     this.now = options.now ?? Date.now;
   }
 
-  /** The host's items as `globalInbox` lists them: open and snoozed (until when). No Done history is kept. */
+  /** The host's items as `globalInbox` lists them: open and snoozed (until when). */
   view(): HostSection {
     const states = this.states();
     const now = this.now();
@@ -79,22 +79,20 @@ export class HostInbox {
       else items.push(entry);
     }
     items.sort((a, b) => compareInboxItems(a.item, b.item));
-    return { items, snoozed, done: [] };
+    return { items, snoozed };
   }
 
-  /** The owner's snooze of one item, named as the view listed it: refused once it changed. Each still stops work, so none is put away. */
+  /** The owner's snooze of one item, named as the view listed it: refused once it changed. */
   triage(input: RpcInput<'global.inbox.triage'>): void {
     const { hostInbox } = this.options.store;
     const entry = this.entries().find(({ item }) => inboxKey(item) === inboxKey(input));
     if (entry === undefined) throw new CodedError('conflict', GONE);
     const ref = { kind: input.kind, entityId: input.entityId, occurrence: input.occurrence, projectId: entry.projectId ?? null };
-    if (input.op === 'archive') throw new CodedError('conflict', 'This still stops work: snooze it, or fix it.');
     if (input.op === 'snooze') {
       const now = this.now();
       if (input.until <= now || input.until > now + MAX_SNOOZE_MS) throw new CodedError('invalid', 'Snooze until a time within the next year.');
       hostInbox.snooze(ref, input.until);
-    } else if (input.op === 'unsnooze') hostInbox.unsnooze(ref);
-    // nothing is ever put away, so there is nothing to restore
+    } else hostInbox.unsnooze(ref);
   }
 
   /** The soonest host or project snooze still ahead, for the server's one timer. */

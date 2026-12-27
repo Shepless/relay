@@ -49,7 +49,7 @@ const FILES: Readonly<Record<string, { readonly type: string; readonly body: str
 
 function Row({ attachment }: { readonly attachment: NonNullable<InboxItem['attachment']> }) {
   const item: InboxItem = { kind: 'report', entityId: 'a', occurrence: '1', title: 'Weekly', subtitle: 'Lead', occurredAt: 1, readAt: null, attachment,
-    priority: 'normal', badge: 'Report ready', canDismiss: true, canSnooze: true, actions: [{ verb: 'open', label: 'Open' }], alertKey: 'normalReport',
+    priority: 'normal', badge: 'Report ready', canDismiss: true, canSnooze: true, actions: [{ verb: 'open', label: 'Open' }], alertKey: 'highFailedRun',
   };
   return <InboxRow row={{ projectId: 'p1', item }} actions={useInboxActions()} />;
 }

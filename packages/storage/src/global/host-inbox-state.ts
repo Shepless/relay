@@ -17,15 +17,14 @@ interface HostAlertState {
   readonly projectId: string | null;
   readonly occurrence: string;
   readonly snoozedUntil: number | null;
-  readonly dismissedAt: number | null;
   /** When it was last sent; one sent before `snoozedUntil` is due again once that passes. */
   readonly alertedAt: number | null;
 }
 
-const FACTS = ['snoozed_until', 'dismissed_at', 'alerted_at'] as const;
+const FACTS = ['snoozed_until', 'alerted_at'] as const;
 type Fact = (typeof FACTS)[number];
 
-/** Sets one fact of an alert; a new occurrence starts with the other two forgotten. */
+/** Sets one fact of an alert; a new occurrence starts with the other forgotten. */
 const upsert = (fact: Fact): string => `INSERT INTO host_inbox_state (kind, entity_id, project_id, occurrence, ${fact})
   VALUES (?, ?, ?, ?, ?)
   ON CONFLICT (kind, entity_id) DO UPDATE SET project_id = excluded.project_id, occurrence = excluded.occurrence, ${FACTS.map((column) =>
@@ -33,7 +32,7 @@ const upsert = (fact: Fact): string => `INSERT INTO host_inbox_state (kind, enti
   ).join(', ')}`;
 
 /**
- * The `host_inbox_state` table: the owner's snooze and dismissal of host and preview alerts, and which were sent. The
+ * The `host_inbox_state` table: the owner's snooze of host and preview alerts, and which were sent. The
  * alerts themselves are read from their sources, never stored. Removing a project removes its rows.
  */
 export class HostInboxState {
@@ -45,7 +44,7 @@ export class HostInboxState {
   list(): HostAlertState[] {
     return this.conn
       .prepare(`SELECT kind, entity_id AS entityId, project_id AS projectId, occurrence, snoozed_until AS snoozedUntil,
-        dismissed_at AS dismissedAt, alerted_at AS alertedAt FROM host_inbox_state`)
+        alerted_at AS alertedAt FROM host_inbox_state`)
       .all() as unknown as HostAlertState[];
   }
 
@@ -55,14 +54,6 @@ export class HostInboxState {
 
   unsnooze(ref: HostAlertRef): void {
     this.set(ref, 'snoozed_until', null);
-  }
-
-  dismiss(ref: HostAlertRef): void {
-    this.set(ref, 'dismissed_at', this.now());
-  }
-
-  restore(ref: HostAlertRef): void {
-    this.set(ref, 'dismissed_at', null);
   }
 
   markAlerted(ref: HostAlertRef): void {

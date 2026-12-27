@@ -13,8 +13,8 @@ const item = (over: Partial<InboxItem>): InboxItem => ({
 });
 const ROWS: readonly InboxRowData[] = [
   { projectId: 'p1', item: item({ sliceId: SLICE as NonNullable<InboxItem['sliceId']>, actions: [{ verb: 'retry', label: 'Try again' }, { verb: 'open', label: 'Open build' }] }) },
-  { projectId: 'p1', item: item({ kind: 'checks', entityId: 'c', title: 'Checks', priority: 'normal', badge: 'Check Health', canDismiss: true, alertKey: 'normalCheckHealth', actions: [{ verb: 'fix_checks', label: 'Fix it' }, { verb: 'ask_checks', label: 'Ask Lead' }] }) },
-  { projectId: null, project: 'Host', item: item({ kind: 'host_update', entityId: 'relay', title: 'Update', priority: 'low', badge: 'Host update', canDismiss: true, alertKey: 'normalHostUpdate', actions: [{ verb: 'update', label: 'Update' }] }) },
+  { projectId: 'p1', item: item({ kind: 'playbook', entityId: 'c', title: 'Audit', badge: 'Failed run', canDismiss: true, alertKey: 'highFailedRun', actions: [{ verb: 'retry', label: 'Run again' }] }) },
+  { projectId: null, project: 'Host', item: item({ kind: 'sign_in', entityId: 'claude', title: 'Expired', badge: 'Sign-in expired', alertKey: 'highSignIn', actions: [{ verb: 'sign_in', label: 'Sign in' }] }) },
 ];
 
 function List() {
@@ -37,7 +37,7 @@ afterEach(() => {
 test('every waiting item is a card with its reason and its buttons, and a live blocker is never offered Dismiss', () => {
   renderOnWire(<List />);
   expect(buttons('Build one')).toEqual(['Try again', 'Open build', SNOOZE]);
-  expect(buttons('Checks')).toEqual(['Fix it', 'Ask Lead', SNOOZE, 'Dismiss']);
+  expect(buttons('Audit')).toEqual(['Run again', SNOOZE, 'Dismiss']);
   expect(card('Build one')!.textContent).toContain('Held build');
   expect(card('Build one')!.querySelector('p')!.textContent).toBe('On hold');
   expect(document.querySelectorAll('[aria-label="Unread"]')).toHaveLength(3);
@@ -65,13 +65,13 @@ test('each button does what it declares, a host item is triaged by the server, a
   await wire.fail('pipeline.retry', 'It moved on');
   expect(card('Build one')).toBeDefined();
 
-  await press('Checks', 'Fix it');
-  expect(wire.calls('chat.inbox')).toEqual([{ op: 'fixChecks' }]);
-  expect(card('Checks')).toBeUndefined();
+  await press('Audit', 'Dismiss');
+  expect(wire.calls('chat.inbox')).toEqual([{ op: 'archive', kind: 'playbook', entityId: 'c', occurrence: '1' }]);
+  expect(card('Audit')).toBeUndefined();
 
-  await press('Update', 'Update');
-  expect(window.location.hash).toContain('settings=server.updates');
-  await press('Update', 'Dismiss');
-  expect(wire.calls('global.inbox.triage')).toEqual([{ op: 'archive', kind: 'host_update', entityId: 'relay', occurrence: '1' }]);
-  expect(card('Update')).toBeUndefined();
+  await press('Expired', 'Sign in');
+  expect(window.location.hash).toContain('settings=subscriptions');
+  await press('Expired', SNOOZE);
+  expect(wire.calls('global.inbox.triage')).toMatchObject([{ op: 'snooze', kind: 'sign_in', entityId: 'claude', occurrence: '1' }]);
+  expect(card('Expired')).toBeUndefined();
 });

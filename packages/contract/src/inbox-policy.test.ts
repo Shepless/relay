@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  ACTION_INBOX_TYPES, canDismiss, compareInboxItems, INBOX_ALERT_KEYS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_PRIORITIES, INBOX_TYPES,
+  canDismiss, compareInboxItems, INBOX_ALERT_KEYS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_PRIORITIES, INBOX_TYPES,
   inboxDestination, inboxGroupOf, isBlockingAlert, type InboxDestination, type InboxGroup, type InboxPriority,
 } from './index';
 
@@ -20,13 +20,13 @@ test('every type rings a switch grouped under its own priority, and no live bloc
     expect(isBlockingAlert(rule.alertKey), rule.badge).toBe(rule.blocker);
   }
   expect(Object.entries(INBOX_TYPES).filter(([, rule]) => rule.blocker).map(([type]) => type))
-    .toEqual(['question', 'approval', 'release', 'held_build', 'preview_down', 'sign_in']);
-  expect(canDismiss({ canDismiss: false, alertKey: 'normalReport' })).toBe(false);
+    .toEqual(['question', 'approval', 'release', 'held_build', 'sign_in', 'preview_down']);
+  expect(canDismiss({ canDismiss: false, alertKey: 'highFailedRun' })).toBe(false);
 });
 
-test('every type that asks for action has its group, shown in one fixed order', () => {
+test('the Inbox has exactly the eight action types, each in its group, shown in one fixed order', () => {
   const grouped: Partial<Record<InboxGroup, string[]>> = {};
-  for (const type of ACTION_INBOX_TYPES) (grouped[inboxGroupOf(INBOX_TYPES[type].alertKey)] ??= []).push(type);
+  for (const [type, rule] of Object.entries(INBOX_TYPES)) (grouped[inboxGroupOf(rule.alertKey)] ??= []).push(type);
   expect(INBOX_GROUPS.map((group) => [INBOX_GROUP_LABELS[group], grouped[group]])).toEqual([
     ['Decisions & approvals', ['question', 'approval']],
     ['Releases', ['release']],
@@ -34,22 +34,19 @@ test('every type that asks for action has its group, shown in one fixed order', 
     ['System & access', ['sign_in', 'preview_down']],
     ['Reminders', ['reminder']],
   ]);
-  expect(inboxGroupOf('normalReport')).toBe('system');
 });
 
 test('each item opens somewhere real, an old run with no chat in the run inspector', () => {
   const cases: [Parameters<typeof inboxDestination>[0], InboxDestination][] = [
-    [{ kind: 'failedPlaybook', entityId: 'r', runId: 'r' }, { to: 'run', runId: 'r' }],
-    [{ kind: 'failedPlaybook', entityId: 'r', runId: 'r', sessionId: 's' }, { to: 'chat', sessionId: 's' }],
-    [{ kind: 'slice', entityId: 'x', sliceId: 'x' }, { to: 'slice', sliceId: 'x' }],
-    [{ kind: 'trigger', entityId: 't', runId: 'r' }, { to: 'triggers', triggerId: 't', runId: 'r' }],
-    [{ kind: 'release', entityId: 'x', releaseId: 'v', sessionId: 's' }, { to: 'releases', releaseId: 'v' }],
-    [{ kind: 'checks', entityId: 'checks' }, { to: 'efficiency' }],
-    [{ kind: 'preview_down', entityId: 'p' }, { to: 'preview' }],
-    [{ kind: 'sign_in', entityId: 'claude' }, { to: 'settings', section: 'subscriptions' }],
-    [{ kind: 'connection', entityId: 'mcp:docs' }, { to: 'settings', section: 'connections' }],
-    [{ kind: 'worker_join', entityId: 'r' }, { to: 'settings', section: 'server.workers' }],
-    [{ kind: 'constructor', entityId: 'x' }, { to: 'lead' }],
+    [{ kind: 'failedPlaybook', runId: 'r' }, { to: 'run', runId: 'r' }],
+    [{ kind: 'failedPlaybook', runId: 'r', sessionId: 's' }, { to: 'chat', sessionId: 's' }],
+    [{ kind: 'slice', sliceId: 'x' }, { to: 'slice', sliceId: 'x' }],
+    [{ kind: 'release', releaseId: 'v', sessionId: 's' }, { to: 'releases', releaseId: 'v' }],
+    [{ kind: 'preview_down' }, { to: 'preview' }],
+    [{ kind: 'sign_in' }, { to: 'settings', section: 'subscriptions' }],
+    [{ kind: 'connection' }, { to: 'settings', section: 'connections' }],
+    [{ kind: 'worker_join' }, { to: 'settings', section: 'server.workers' }],
+    [{ kind: 'constructor' }, { to: 'lead' }],
   ];
   for (const [from, to] of cases) expect(inboxDestination(from), from.kind).toEqual(to);
 });

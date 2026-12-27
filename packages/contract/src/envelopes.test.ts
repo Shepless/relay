@@ -262,7 +262,7 @@ test('host.mcp.resolve is an engine-only host call of 1 to 32 ids, and snapshot.
 });
 
 test('an engine cannot call Home triage, which is the owner\'s', () => {
-  const call = { type: 'host.call', callId: 5, call: { name: 'global.inbox.triage', input: { op: 'archive', kind: 'sign_in', entityId: 'claude', occurrence: '1' } } };
+  const call = { type: 'host.call', callId: 5, call: { name: 'global.inbox.triage', input: { op: 'unsnooze', kind: 'sign_in', entityId: 'claude', occurrence: '1' } } };
   expect(engineToServer.safeParse(call)).toMatchObject({ ok: false });
 });
 

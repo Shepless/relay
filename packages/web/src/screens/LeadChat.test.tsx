@@ -453,7 +453,7 @@ test('phone header shortcuts count what waits and runs, and each opens the one s
   try {
     await openChat(screen);
     feedRail(screen);
-    screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: { items: [], counts: { high: 3, normal: 0, low: 0 }, more: [], done: [], snoozed: [] } } });
+    screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: { items: [], counts: { high: 3, normal: 0, low: 0 }, more: [], snoozed: [] } } });
     expect(button('Inbox, 3 high priority').textContent).toContain('3');
     expect(button('Agents, 1 running').textContent).toContain('1');
     expect(sheet()).toBeNull();
@@ -1314,10 +1314,10 @@ test('clicking a reply or reminder card in the Inbox jumps to and highlights its
   screen.flush();
   const card = (entityId: string, sessionId: string, title: string, occurrence: string) => ({
     kind: 'chat', entityId, occurrence, title, subtitle: 'New reply', occurredAt: 1, readAt: null, sessionId,
-    priority: 'normal', badge: 'Reply', canDismiss: true, canSnooze: true, alertKey: 'normalReply', actions: [{ verb: 'open', label: 'Open chat' }],
+    priority: 'normal', badge: 'Reply', canDismiss: true, canSnooze: true, alertKey: 'highFailedRun', actions: [{ verb: 'open', label: 'Open chat' }],
   });
   screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: {
-    items: [card('stored', CHAT, 'Newest reply', '92'), card(CHAT, CHAT, 'Colour reply', '13'), card(FRESH, FRESH, 'Release reply', '24')], counts: { high: 0, normal: 0, low: 0 }, more: [], done: [], snoozed: [],
+    items: [card('stored', CHAT, 'Newest reply', '92'), card(CHAT, CHAT, 'Colour reply', '13'), card(FRESH, FRESH, 'Release reply', '24')], counts: { high: 0, normal: 0, low: 0 }, more: [], snoozed: [],
   } } });
   const needRow = (title: string) => rail()!.querySelector<HTMLButtonElement>(`[aria-label="Show in chat: ${title}"]`)!;
 

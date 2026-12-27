@@ -130,20 +130,20 @@ test('Home shows project rows, quick links and thresholded subscription meters f
 
 const inboxRow = (entityId: string, extra: object = {}) => ({
   kind: 'completion', entityId, occurrence: '1', title: entityId, subtitle: 'Quick task', occurredAt: Date.now(), readAt: null,
-  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, alertKey: 'lowQuickTask', actions: [{ verb: 'open', label: 'Open work' }], ...extra,
+  priority: 'low', badge: 'Quick task', canDismiss: true, canSnooze: true, alertKey: 'highFailedRun', actions: [{ verb: 'open', label: 'Open work' }], ...extra,
 });
 /** A card that may not be put away unless `extra` says so. */
 const card = (entityId: string, priority: 'high' | 'low', extra: object = {}) => inboxRow(entityId, {
-  priority, badge: 'Alert', canDismiss: false, canSnooze: true, alertKey: 'normalReport', actions: [{ verb: 'open', label: 'Open' }], ...extra,
+  priority, badge: 'Alert', canDismiss: false, canSnooze: true, alertKey: 'highFailedRun', actions: [{ verb: 'open', label: 'Open' }], ...extra,
 });
 
 test('the Inbox filters by project or Host, groups what waits by type, and triages each item where it lives', async () => {
   const wire = renderOnWire(<Home />);
   await wire.show('projects', { projects: [RELAY, ATLAS] });
   await wire.show('globalInbox', {
-    host: { items: [{ item: card('Sign in again', 'high', { kind: 'host_update', canDismiss: true, alertKey: 'normalHostUpdate' }) }], snoozed: [], done: [] },
+    host: { items: [{ item: card('Sign in again', 'high', { kind: 'sign_in', alertKey: 'highSignIn' }) }], snoozed: [] },
     projects: [
-      { projectId: 'p1', syncedAt: 1, stale: false, counts: { high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice', alertKey: 'highHeldBuild' }), card('Quiet one', 'low', { readAt: 1 })] },
+      { projectId: 'p1', syncedAt: 1, stale: false, counts: { high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice', alertKey: 'highHeldBuild' }), card('Quiet one', 'low', { readAt: 1, alertKey: 'highSignIn' })] },
       { projectId: 'p2', syncedAt: 1, stale: true, counts: { high: 1 }, items: [card('Ship it', 'high', { kind: 'release', alertKey: 'highRelease' })] },
     ],
   });
@@ -173,9 +173,9 @@ test('the Inbox filters by project or Host, groups what waits by type, and triag
 
   pill('Host');
   expect([headings(), titles()]).toEqual([['System & access1'], ['Sign in again']]);
-  click('Dismiss');
-  expect(wire.calls('global.inbox.triage')).toEqual([{ op: 'archive', kind: 'host_update', entityId: 'Sign in again', occurrence: '1' }]);
-  expect(tabs()).toEqual(['Needs you', 'Snoozed']);
+  click('Snooze until tomorrow 9:00 AM');
+  expect(wire.calls('global.inbox.triage')).toMatchObject([{ op: 'snooze', kind: 'sign_in', entityId: 'Sign in again', occurrence: '1' }]);
+  expect(tabs()).toEqual(['Needs you', 'Snoozed1']);
   expect(wire.views()).not.toContain('inbox');
 });
 

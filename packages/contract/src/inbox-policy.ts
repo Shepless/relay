@@ -5,37 +5,6 @@
 export const INBOX_PRIORITIES = ['high', 'normal', 'low'] as const;
 export type InboxPriority = (typeof INBOX_PRIORITIES)[number];
 
-interface InboxTypeRule {
-  readonly priority: InboxPriority;
-  /** The plain-English type shown on the card. */
-  readonly badge: string;
-  /** Still stops work until it is resolved: it may be snoozed, never dismissed. */
-  readonly blocker: boolean;
-}
-
-/** Every type of message, with its default priority. */
-export const INBOX_TYPES = {
-  question: { priority: 'high', badge: 'Question', blocker: true, alertKey: 'highQuestion' },
-  approval: { priority: 'high', badge: 'Approval', blocker: true, alertKey: 'highApproval' },
-  release: { priority: 'high', badge: 'Release ready', blocker: true, alertKey: 'highRelease' },
-  held_build: { priority: 'high', badge: 'Held build', blocker: true, alertKey: 'highHeldBuild' },
-  failed_run: { priority: 'high', badge: 'Failed run', blocker: false, alertKey: 'highFailedRun' },
-  preview_down: { priority: 'high', badge: 'Preview down', blocker: true, alertKey: 'highPreviewDown' },
-  sign_in: { priority: 'high', badge: 'Sign-in expired', blocker: true, alertKey: 'highSignIn' },
-  reminder: { priority: 'high', badge: 'Reminder', blocker: false, alertKey: 'highReminder' },
-  ready_to_cut: { priority: 'normal', badge: 'Ready to cut', blocker: false, alertKey: 'normalReadyToCut' },
-  report: { priority: 'normal', badge: 'Report ready', blocker: false, alertKey: 'normalReport' },
-  check_health: { priority: 'normal', badge: 'Check Health', blocker: false, alertKey: 'normalCheckHealth' },
-  reply: { priority: 'normal', badge: 'Reply', blocker: false, alertKey: 'normalReply' },
-  host_update: { priority: 'normal', badge: 'Host update', blocker: false, alertKey: 'normalHostUpdate' },
-  high_load: { priority: 'normal', badge: 'High load', blocker: false, alertKey: 'normalHighLoad' },
-  milestone_done: { priority: 'low', badge: 'Milestone done', blocker: false, alertKey: 'lowMilestoneDone' },
-  quick_task: { priority: 'low', badge: 'Quick task', blocker: false, alertKey: 'lowQuickTask' },
-  shipped: { priority: 'low', badge: 'Shipped', blocker: false, alertKey: 'lowShipped' },
-} as const satisfies Record<string, InboxTypeRule & { readonly alertKey: `${InboxPriority}${string}` }>;
-
-export type InboxAlertKey = (typeof INBOX_TYPES)[keyof typeof INBOX_TYPES]['alertKey'];
-
 /** The groups the Inbox sorts what needs the owner into, in the order they are shown. */
 export const INBOX_GROUPS = ['decisions', 'releases', 'blocked', 'system', 'reminders'] as const;
 export type InboxGroup = (typeof INBOX_GROUPS)[number];
@@ -48,26 +17,33 @@ export const INBOX_GROUP_LABELS: Readonly<Record<InboxGroup, string>> = {
   reminders: 'Reminders',
 };
 
-/** The types that ask the owner to act. */
-export const ACTION_INBOX_TYPES = [
-  'question', 'approval', 'release', 'held_build', 'failed_run', 'sign_in', 'preview_down', 'reminder',
-] as const satisfies readonly (keyof typeof INBOX_TYPES)[];
+interface InboxTypeRule {
+  readonly priority: InboxPriority;
+  /** The plain-English type shown on the card. */
+  readonly badge: string;
+  /** Still stops work until it is resolved: it may be snoozed, never dismissed. */
+  readonly blocker: boolean;
+  readonly group: InboxGroup;
+}
 
-const ACTION_GROUPS: Readonly<Record<(typeof ACTION_INBOX_TYPES)[number], InboxGroup>> = {
-  question: 'decisions',
-  approval: 'decisions',
-  release: 'releases',
-  held_build: 'blocked',
-  failed_run: 'blocked',
-  sign_in: 'system',
-  preview_down: 'system',
-  reminder: 'reminders',
-};
+/** Every type of message, each asking the owner to act, with its default priority; listed in this order within a group. */
+export const INBOX_TYPES = {
+  question: { priority: 'high', badge: 'Question', blocker: true, group: 'decisions', alertKey: 'highQuestion' },
+  approval: { priority: 'high', badge: 'Approval', blocker: true, group: 'decisions', alertKey: 'highApproval' },
+  release: { priority: 'high', badge: 'Release ready', blocker: true, group: 'releases', alertKey: 'highRelease' },
+  held_build: { priority: 'high', badge: 'Held build', blocker: true, group: 'blocked', alertKey: 'highHeldBuild' },
+  failed_run: { priority: 'high', badge: 'Failed run', blocker: false, group: 'blocked', alertKey: 'highFailedRun' },
+  sign_in: { priority: 'high', badge: 'Sign-in expired', blocker: true, group: 'system', alertKey: 'highSignIn' },
+  preview_down: { priority: 'high', badge: 'Preview down', blocker: true, group: 'system', alertKey: 'highPreviewDown' },
+  reminder: { priority: 'high', badge: 'Reminder', blocker: false, group: 'reminders', alertKey: 'highReminder' },
+} as const satisfies Record<string, InboxTypeRule & { readonly alertKey: `${InboxPriority}${string}` }>;
 
-const GROUP_OF_ALERT = new Map<InboxAlertKey, InboxGroup>(ACTION_INBOX_TYPES.map((type) => [INBOX_TYPES[type].alertKey, ACTION_GROUPS[type]]));
+export type InboxAlertKey = (typeof INBOX_TYPES)[keyof typeof INBOX_TYPES]['alertKey'];
 
-/** The group an item of this type is listed under; a type that asks for no action falls in with the system's notices. */
-export const inboxGroupOf = (alertKey: InboxAlertKey): InboxGroup => GROUP_OF_ALERT.get(alertKey) ?? 'system';
+const GROUP_OF_ALERT = Object.fromEntries(Object.values(INBOX_TYPES).map((rule) => [rule.alertKey, rule.group])) as Record<InboxAlertKey, InboxGroup>;
+
+/** The group an item of this type is listed under. */
+export const inboxGroupOf = (alertKey: InboxAlertKey): InboxGroup => GROUP_OF_ALERT[alertKey];
 
 /** The owner's alert switches, one per type, grouped by the priority their name starts with. */
 export const INBOX_ALERT_KEYS = Object.values(INBOX_TYPES).map((rule) => rule.alertKey) as [InboxAlertKey, ...InboxAlertKey[]];
@@ -99,9 +75,8 @@ export const compareInboxItems = (a: Ordered, b: Ordered): number =>
 
 /** Where opening an item leads, for each surface to turn into its own link. */
 export type InboxDestination =
-  | { readonly to: 'efficiency' | 'preview' | 'lead' }
-  | { readonly to: 'settings'; readonly section: 'subscriptions' | 'connections' | 'server.host' | 'server.workers' | 'server.updates' | 'server.resources' }
-  | { readonly to: 'triggers'; readonly triggerId: string; readonly runId?: string }
+  | { readonly to: 'preview' | 'lead' }
+  | { readonly to: 'settings'; readonly section: 'subscriptions' | 'connections' | 'server.host' | 'server.workers' }
   | { readonly to: 'releases'; readonly releaseId?: string }
   | { readonly to: 'chat'; readonly sessionId: string }
   | { readonly to: 'slice'; readonly sliceId: string }
@@ -109,7 +84,6 @@ export type InboxDestination =
 
 interface Linked {
   readonly kind: string;
-  readonly entityId: string;
   readonly sessionId?: string | undefined;
   readonly sliceId?: string | undefined;
   readonly runId?: string | undefined;
@@ -118,20 +92,15 @@ interface Linked {
 
 /** Kinds whose destination is fixed, whatever else the item refers to. */
 const FIXED: Readonly<Record<string, InboxDestination>> = {
-  checks: { to: 'efficiency' },
-  check_health: { to: 'efficiency' },
   preview_down: { to: 'preview' },
   sign_in: { to: 'settings', section: 'subscriptions' },
   connection: { to: 'settings', section: 'connections' },
   worker_join: { to: 'settings', section: 'server.workers' },
-  host_update: { to: 'settings', section: 'server.updates' },
-  high_load: { to: 'settings', section: 'server.resources' },
 };
 
-export function inboxDestination({ kind, entityId, sessionId, sliceId, runId, releaseId }: Linked): InboxDestination {
+export function inboxDestination({ kind, sessionId, sliceId, runId, releaseId }: Linked): InboxDestination {
   const fixed = Object.hasOwn(FIXED, kind) ? FIXED[kind] : undefined;
   if (fixed) return fixed;
-  if (kind === 'trigger') return { to: 'triggers', triggerId: entityId, ...(runId === undefined ? {} : { runId }) };
   if (kind === 'release') return { to: 'releases', ...(releaseId === undefined ? {} : { releaseId }) };
   // A card or a playbook is answered in its chat, even when it is about one build.
   if (sessionId !== undefined) return { to: 'chat', sessionId };

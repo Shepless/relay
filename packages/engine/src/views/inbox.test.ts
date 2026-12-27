@@ -100,7 +100,7 @@ test('lists only what asks the owner to act, newest first, each saying why it is
     .toEqual(['Release is on hold', 'You said not yet', 'Release is waiting for your go-ahead']);
   expect(inbox.items.at(-1)).toMatchObject({ badge: 'Reminder', subtitle: 'Time to check the deploy', actions: [{ verb: 'open', label: 'Open chat' }] });
   expect(inbox.counts).toEqual({ high: 9, normal: 0, low: 0 });
-  expect([inbox.more, inbox.done]).toEqual([[], []]);
+  expect(inbox.more).toEqual([]);
 });
 
 test('finds the current occurrence of every listed item, hidden or not, and of nothing it would not list', () => {
@@ -214,7 +214,7 @@ test('a snooze can be lifted from any client, and nothing done, answered or reso
   const after = load(engine);
   expect(after.items.map((item) => item.entityId)).not.toContain(id(21));
   expect(after.items.map((item) => item.title)).not.toContain('Run it');
-  expect([after.done, after.snoozed]).toEqual([[], []]);
+  expect(after.snoozed).toEqual([]);
 });
 
 test('no live blocker can be marked done, though each can be snoozed', async () => {
@@ -507,20 +507,13 @@ test('"Not now" takes a raised check alert down without starting anything', asyn
   expect(engine.conn.db.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 0 });
 });
 
-test('"Fix it" starts one reviewed build held to the safety rules, and "Ask Lead" only fills the message box', async () => {
+test('"Fix it" starts one reviewed build held to the safety rules', async () => {
   const build = vi.fn<RpcHandlerMap['pipeline.build']>(() => Promise.resolve({ queued: [] }));
   const engine = testEngine({ 'pipeline.build': build });
   engines.push(engine);
   const bugfix = { id: id(70), ...DEFAULT_WORKFLOW_TEMPLATES.bugfix };
   await engine.session.receive({ type: 'snapshot.workflows', workflows: [bugfix], catalog: [] });
   raise(engine.conn);
-  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
-  const draft = () => engine.conn.db.prepare('SELECT draft_text AS text FROM sessions WHERE id = ?').get(sessionId) as { text: string };
-  await rpc(engine, 'chat.inbox', { op: 'askChecks', sessionId });
-  await rpc(engine, 'chat.inbox', { op: 'askChecks', sessionId });
-  expect(draft().text.match(/Check Health findings/g)).toHaveLength(1);
-  expect(build).not.toHaveBeenCalled();
-
   const { sliceId } = await rpc(engine, 'chat.inbox', { op: 'fixChecks' });
   expect(build).toHaveBeenCalledExactlyOnceWith({ target: 'slice', sliceId });
   const slice = engine.conn.db.prepare('SELECT workflow_slug AS workflow, spec_markdown AS spec, milestone_id AS milestone FROM slices WHERE id = ?').get(sliceId!) as { workflow: string; spec: string; milestone: null };
@@ -528,5 +521,4 @@ test('"Fix it" starts one reviewed build held to the safety rules, and "Ask Lead
   for (const rule of [/critical guard/, /must not drop silently/, /matched timings/]) expect(slice.spec).toMatch(rule);
   expect(alerts(engine)).toEqual([]);
   await expect(rpc(engine, 'chat.inbox', { op: 'fixChecks' })).rejects.toThrow('no check alert');
-  await expect(rpc(engine, 'chat.inbox', { op: 'askChecks', sessionId })).rejects.toThrow('no check alert');
 });

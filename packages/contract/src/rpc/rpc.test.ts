@@ -918,9 +918,9 @@ test('a transcript pages before, after or around an ordinal, and a long tool out
 
 test('a toast names an Inbox alert, a browser says which chat it watches, and compact, retry and edit stay the owner\'s', () => {
   expect(RPC_CATALOG['global.settings.set'].input.parse({ changes: { notifyEvents: { highLoad: false } } })).toEqual({ changes: { notifyEvents: { highLoad: false } } });
-  const grouped = { changes: { notifyEvents: { highQuestion: false, normalReport: true, lowShipped: true } } };
+  const grouped = { changes: { notifyEvents: { highQuestion: false, highReminder: true } } };
   expect(RPC_CATALOG['global.settings.set'].input.parse(grouped)).toEqual(grouped);
-  const toast = { type: 'server.toast', id: 'highLoad:1', event: 'normalHighLoad', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 };
+  const toast = { type: 'server.toast', id: 'highSignIn:1', event: 'highSignIn', tone: 'warning', title: 'High host load', body: 'CPU 95%', url: '/#/?settings=server.resources', at: 100 };
   expect(serverToClient.parse(toast)).toEqual(toast);
   expect(serverToClient.safeParse({ ...toast, tone: 'urgent' })).toMatchObject({ ok: false, issues: [{ path: '$.tone' }] });
   expect(clientWatching.parse({ type: 'client.watching', projectId: null, sessionId: null })).toEqual({ type: 'client.watching', projectId: null, sessionId: null });

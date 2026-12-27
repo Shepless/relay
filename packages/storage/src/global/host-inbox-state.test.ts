@@ -15,16 +15,16 @@ test('triage and sent alerts hold for one occurrence and are forgotten once the 
   store.hostInbox.markAlerted(signIn);
   store.hostInbox.snooze(signIn, 500);
   clock.now = 200;
-  store.hostInbox.dismiss(preview);
+  store.hostInbox.snooze(preview, 900);
   expect(store.hostInbox.list()).toEqual([
-    { ...signIn, projectId: null, snoozedUntil: 500, dismissedAt: null, alertedAt: 100 },
-    { ...preview, snoozedUntil: null, dismissedAt: 200, alertedAt: null },
+    { ...signIn, projectId: null, snoozedUntil: 500, alertedAt: 100 },
+    { ...preview, snoozedUntil: 900, alertedAt: null },
   ]);
   expect(announced).toContainEqual(['host_inbox_state', 'claude']);
 
   store.hostInbox.unsnooze(signIn);
-  store.hostInbox.restore(preview);
-  expect(store.hostInbox.list()).toMatchObject([{ snoozedUntil: null, alertedAt: 100 }, { dismissedAt: null }]);
+  store.hostInbox.unsnooze(preview);
+  expect(store.hostInbox.list()).toMatchObject([{ snoozedUntil: null, alertedAt: 100 }, { snoozedUntil: null }]);
 
   // a new occurrence does not inherit what was done with the last one
   store.hostInbox.snooze({ ...signIn, occurrence: '2' }, 900);
@@ -35,6 +35,6 @@ test('triage and sent alerts hold for one occurrence and are forgotten once the 
   expect(store.hostInbox.list().map((row) => row.kind)).toEqual(['preview_down']);
   store.projects.remove('p1');
   expect(store.hostInbox.list()).toEqual([]);
-  store.hostInbox.dismiss(signIn);
+  store.hostInbox.markAlerted(signIn);
   expect(store.hostInbox.retain([])).toBe(1);
 });

@@ -75,8 +75,7 @@ const MCP_CREDENTIAL_OWNER_ONLY = 'Raw credentials are owner-only: a header valu
 /** Why the owner alone reads, snoozes and finishes Inbox items. */
 const INBOX_OWNER_ONLY = 'The owner\'s own Inbox triage, like their read mark: Lead reading, snoozing or finishing an item would hide it from them.';
 const inboxTriage = Object.fromEntries(Object.entries({ markRead: ['.read', '.upToOrdinal'], snooze: ['.until'], unsnooze: [], archive: [], unarchive: [] }).flatMap(([op, own]) =>
-  ['', '.kind', '.entityId', '.occurrence', ...own].map((field) => [`chat.inbox#op=${op}${field}`, INBOX_OWNER_ONLY]))
-  .concat(['', '.priority'].map((field) => [`chat.inbox#op=archivePriority${field}`, INBOX_OWNER_ONLY])));
+  ['', '.kind', '.entityId', '.occurrence', ...own].map((field) => [`chat.inbox#op=${op}${field}`, INBOX_OWNER_ONLY])));
 
 /**
  * Branches and fields of RPCs Lead's tools reach (`rpc#op=branch.field`, as `surface` names them) that no Lead call
@@ -91,8 +90,6 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'pipeline.resolve#of=gate.note': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.revise': 'The owner\'s gate approval, above.',
   'pipeline.tests#op=run': 'tests_run runs the project checks on the repository or a slice copy directly.',
-  'chat.inbox#op=askChecks': 'Ask Lead only fills the owner\'s message box; Lead reads the same figures with efficiency_report.',
-  'chat.inbox#op=askChecks.sessionId': 'Ask Lead, above.',
   'chat.send#kind=answer': 'Answers to a question card are the owner\'s: an agent never answers for them.',
   'chat.send#kind=answer.sessionId': 'The owner\'s answers, above.',
   'chat.send#kind=answer.answers': 'The owner\'s answers, above.',
