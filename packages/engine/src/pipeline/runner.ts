@@ -94,11 +94,15 @@ const WORKER_LOSSES_HELD = 2;
 const WORKER_LOST_HOLD = 'The link to a worker was lost twice. Check that the worker is online, then retry.';
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
-const UNRULED_CHECKS = "SELECT group_concat(check_key || ' (' || text || ')', '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
+const UNRULED_CHECKS = "SELECT group_concat(text, '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
 
 const RULE_OWNER_CHECKS = "UPDATE acceptance_checks SET met = 1, ruled_by = 'owner', ruled_at = ?, ruled_reason = NULL WHERE slice_id = ? AND met = 0 RETURNING id";
 const MERGE_LANDED = "SELECT EXISTS (SELECT 1 FROM step_dispatches WHERE run_id = ? AND step_type = 'merge' AND outcome = 'succeeded') AS landed";
-const CHECKS_UNRULED_PREFIX = 'Checks not ruled:';
+const CHECKS_UNRULED_PREFIX = 'Confirm these checks before merging:';
+/** Holds stored before the plain wording still wait on the same sign-off. */
+const LEGACY_CHECKS_UNRULED_PREFIX = 'Checks not ruled:';
+
+const isChecksSignOff = (reason: string): boolean => reason.startsWith(CHECKS_UNRULED_PREFIX) || reason.startsWith(LEGACY_CHECKS_UNRULED_PREFIX);
 
 /** Check eligibility both when offering approval and again inside the transaction that applies it. */
 export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep: WorkflowStep | null = null) {
@@ -107,7 +111,7 @@ export function acceptancePlan(store: RuntimeStore, sliceId: string, replanStep:
     throw new Error(`Slice ${sliceId} is not held at a step: retry it or put the slice back`);
   }
   const current = stepNamed(rt.workflow, rt.currentStep, replanStep);
-  const signOff = rt.hold.code === 'owner_requested' && rt.hold.reason.startsWith(CHECKS_UNRULED_PREFIX);
+  const signOff = rt.hold.code === 'owner_requested' && isChecksSignOff(rt.hold.reason);
   if (signOff) return { rt, current, signOff };
   if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT || rt.currentStep === REBASE_REPAIR) {
     throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
@@ -679,7 +683,7 @@ export class WorkflowRunner {
     this.moveTo(rt, counters, next ?? null, at);
   }
 
-  /** Moves to `next`, lifting any hold, or completes the slice when it is null; holds instead before a merge or completion while any acceptance check is unruled (listed as `key (text)` in plan order). */
+  /** Moves to `next`, lifting any hold, or completes the slice when it is null; holds instead before a merge or completion while any acceptance check is unruled (listing each check's text in plan order). */
   private moveTo(rt: SliceRuntime, counters: Counters, next: WorkflowStep | null, at: number, event?: string): 'completed' | 'active' | 'held' {
     const { unruled } = next === null || next.step_type === 'merge' ? this.conn.prepare(UNRULED_CHECKS).get(rt.sliceId) as { unruled: string | null } : { unruled: null };
     if (unruled !== null) {

@@ -109,8 +109,8 @@ test('a slice proved by an existing check and a docs diff in a review-less workf
     state: 'active',
     hold: {
       code: 'owner_requested',
-      reason: 'Checks not ruled: reads-well (The guide reads well); accurate (docs/guide.md is accurate); '
-        + 'human-review (docs/guide.md is accurate); verify-links (docs/guide.md links work)',
+      reason: 'Confirm these checks before merging: The guide reads well; docs/guide.md is accurate; '
+        + 'docs/guide.md is accurate; docs/guide.md links work',
     },
   });
   expect(sh(repo, 'rev-parse', 'HEAD')).toBe(landed);

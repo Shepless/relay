@@ -229,7 +229,7 @@ describe('workflow shapes', () => {
       step: 'merge',
       hold: {
         code: 'owner_requested',
-        reason: 'Checks not ruled: docs-ok (Docs updated); manual-ok (Owner verified)',
+        reason: 'Confirm these checks before merging: Docs updated; Owner verified',
       },
     });
 
@@ -265,7 +265,7 @@ describe('the owner signs off unruled checks', () => {
     expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
   });
 
-  test('accepting a held review with unruled and unmet checks enters the merge in one click, with no second "Checks not ruled" hold', async () => {
+  test('accepting a held review with unruled and unmet checks enters the merge in one click, with no second sign-off hold', async () => {
     const conn = testProject();
     const clock = testClock();
     const { adapters, calls } = scriptedAdapters({ review: ['needs_decision'] });
@@ -314,7 +314,7 @@ describe('the owner signs off unruled checks', () => {
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
-    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested', reason: 'Checks not ruled: manual-ok (Owner verified)' } });
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'owner_requested', reason: 'Confirm these checks before merging: Owner verified' } });
 
     expect(runner.accept('s1')).toBe('completed');
     expect(calls.filter((name) => name === 'merge')).toHaveLength(1);

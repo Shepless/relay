@@ -143,7 +143,7 @@ test('an empty merge offers a rebuild on retry and only allows signing off outst
   expect(p.cards()[0]?.title).toContain(`${summary}\nRetry with the saved workflow models? Relay may repair the work or rebuild if no committed work is available.`);
 
   p.conn.transaction(() => writeMove(p.conn, { sliceId: SLICE, event: 'hold', at: now(),
-    hold: { code: 'owner_requested', reason: 'Checks not ruled: manual-ok (Owner verified)' } }));
+    hold: { code: 'owner_requested', reason: 'Confirm these checks before merging: Owner verified' } }));
   await settle('allow');
   expect(p.cards().at(-1)?.options[0]?.label).toBe('Approve checks');
 });

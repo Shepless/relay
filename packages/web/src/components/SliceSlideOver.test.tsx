@@ -197,10 +197,14 @@ test('failure holds offer recovery through the control that moves it on; retryin
   await screen.show(detail({ state: 'active', nextRetryAt: 5 }));
   expect(document.body.textContent).toContain('Retry scheduled');
 });
-test('a hold on unruled checks offers Approve checks, which accepts them', async () => {
+test('a hold on unruled checks (new or stored legacy wording) lists plain checks and offers Approve checks, which accepts them', async () => {
   const screen = await open();
-  await screen.show(detail({ ...held('owner_requested', 'Checks not ruled: manual-ok (Owner verified)') }));
-  expect(card('Checks not ruled: manual-ok (Owner verified)')?.textContent?.endsWith('Approve checksRetry')).toBe(true);
+  await screen.show(detail({ ...held('owner_requested', 'Checks not ruled: manual-ok (Owner verified); docs-ok (Docs updated)') }));
+  const legacy = card('Confirm checks before merging')?.textContent ?? '';
+  expect(legacy).toContain('Owner verifiedDocs updated');
+  expect(legacy).not.toContain('manual-ok');
+  await screen.show(detail({ ...held('owner_requested', 'Confirm these checks before merging: Owner verified') }));
+  expect(card('Confirm checks before merging')?.textContent?.endsWith('Approve checksRetry')).toBe(true);
   click('Approve checks');
   expect(screen.calls('pipeline.resolve')).toEqual([{ sliceId: SLICE, of: 'failure', settle: 'accept' }]);
 });

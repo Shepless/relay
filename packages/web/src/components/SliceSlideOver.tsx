@@ -607,6 +607,25 @@ const quota = (detail: HoldDetail | null, { again }: Controls): Way => {
 /** A failure's output, when the hold carries one. */
 const failure = (text: string | undefined): ReactNode => <FailureTail text={text ?? ''} />;
 
+const CHECKS_HOLD_PREFIXES = ['Confirm these checks before merging:', 'Checks not ruled:'] as const;
+
+/** The check descriptions of a sign-off hold (current or stored legacy wording; legacy items are `key (text)`), else null. */
+function uncheckedChecks(reason: string): readonly string[] | null {
+  const prefix = CHECKS_HOLD_PREFIXES.find((candidate) => reason.startsWith(candidate));
+  if (prefix === undefined) return null;
+  const legacy = prefix === CHECKS_HOLD_PREFIXES[1];
+  return reason.slice(prefix.length).split('; ').map((item) => (legacy ? item.trim().replace(/^[\w.-]+ \(([\s\S]*)\)$/, '$1') : item.trim())).filter(Boolean);
+}
+
+function UncheckedChecks({ checks }: { readonly checks: readonly string[] }) {
+  return (
+    <>
+      <p>No automated step verified these checks yet. Review the changes and approve to merge.</p>
+      <ul className="list-disc pl-5 text-muted-foreground">{checks.map((check, at) => <li key={at}>{check}</li>)}</ul>
+    </>
+  );
+}
+
 /** Each hold's way on: what its card shows beyond the reason, and the controls that move the slice on. */
 const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Controls) => Way>> = {
   needs_decision: decide,
@@ -618,7 +637,10 @@ const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Cont
   quota,
   baseline_failing: (detail, { again, reason }) => ({ controls: again, body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
   // Unruled checks only wait for the owner's sign-off: approving rules them met, so Resume would only hold on them again.
-  owner_requested: (_, { again, settle, resume }) => ({ controls: resume ? again : [settle('Approve checks', 'accept', 'primary'), again] }),
+  owner_requested: (_, { again, settle, resume, reason }) => {
+    const checks = uncheckedChecks(reason);
+    return { controls: resume ? again : [settle('Approve checks', 'accept', 'primary'), again], body: checks && <UncheckedChecks checks={checks} /> };
+  },
   stopped: () => ({ controls: null }),
 };
 
@@ -629,7 +651,7 @@ function ReasonCard({ code, reason, detail, actions, touch }: ReasonCardProps) {
     <Button key={label} variant={variant} size="md" disabled={actions.busy} onClick={onClick}>{label}</Button>
   );
   const resume = code === 'no_model' || code === 'no_reviewer' || code === 'quota'
-    || (code === 'owner_requested' && !reason.startsWith('Checks not ruled:'));
+    || (code === 'owner_requested' && uncheckedChecks(reason) === null);
   const controls: Controls = {
     again: act(resume ? 'Resume' : 'Retry', () => void actions.retry(), 'primary'),
     settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
@@ -639,7 +661,7 @@ function ReasonCard({ code, reason, detail, actions, touch }: ReasonCardProps) {
     touch,
   };
   const way = WAYS[code](detail, controls);
-  return <Hold code={code} heading={plainTitle(reason)} actions={way.controls} touch={touch}>
+  return <Hold code={code} heading={code === 'owner_requested' && uncheckedChecks(reason) ? 'Confirm checks before merging' : plainTitle(reason)} actions={way.controls} touch={touch}>
     {way.body}
     <HoldHints decision={code === 'needs_decision'} resume={resume} />
   </Hold>;
