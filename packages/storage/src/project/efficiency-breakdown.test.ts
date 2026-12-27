@@ -11,17 +11,15 @@ import { migratedProjectDb } from './fixture';
 const WINDOW = { since: 1_000, until: 2_000 };
 const MILLION = 1_000_000;
 
-/** `gemini-4-neon` lists at $3 per million input tokens: a million of them cost exactly $3. */
-const NEON_MILLION = 3;
-
 /**
  * One of everything inside `WINDOW` (and a dispatch, a turn, a check and an event outside it, which no reader may count):
  *   delivery run `rd` of slice `s1`: build `d1` (reported $1, full cache telemetry), review `d2` (estimated $0.5, approve),
  *     repair `d3` (changes_needed, failed with a since-retired failure kind), the check `d4` and the merge `dm` (no model);
  *   playbook `rp`: `d5`, mixed: a turn that reported $0.5 beside one that did not, $3.5 in all;
- *   release run `rr`: `d6` (estimated $1);  worker run `rw` (no workflow): `d7`, never costed (before 017) on a model Relay
- *     prices, and `d8`, never costed on one it does not;
- *   Lead chat turns (no dispatch): reported $0.2, never costed on its session's priced model, and one with no tokens.
+ *   release run `rr`: `d6` (estimated $1);  worker run `rw` (no workflow): `d7`, never costed on a model Relay prices,
+ *     and `d8`, never costed on one it does not;
+ *   Lead chat turns (no dispatch): reported $0.2, estimated $7 (not what today's price list gives its million tokens),
+ *     one never costed on its session's priced model, and one with no tokens.
  */
 function smallProject(): DatabaseSync {
   const db = migratedProjectDb();
@@ -44,7 +42,7 @@ function smallProject(): DatabaseSync {
     ${dispatch('d4', 'rd', 'test', 'command', { ...delivery, failure_kind: 'tests_failed', active_ms: 900 })}
     ${dispatch('dm', 'rd', 'merge', 'merge', delivery)}
     ${dispatch('d5', 'rp', 'think', 'agent', { workflow_slug: 'research', workflow_kind: 'thinking', runner_kind: 'claude', model_id: 'opus', cost_usd: 3.5, cost_source: 'mixed', active_ms: 70 })}
-    ${dispatch('d6', 'rr', 'ship', 'agent', { workflow_slug: 'release', workflow_kind: 'release', runner_kind: 'codex', model_id: 'gpt-5', cost_usd: 1, cost_source: 'estimated' })}
+    ${dispatch('d6', 'rr', 'ship', 'agent', { workflow_slug: 'release', workflow_kind: 'release', runner_kind: 'codex', model_id: 'gpt-5', cost_usd: 1, cost_source: 'estimated', output_tokens: 20, thought_tokens: 900_000 })}
     ${dispatch('d7', 'rw', 'task', 'agent', { runner_kind: 'agy', model_id: 'gemini-4-neon', input_tokens: MILLION, telemetry_quality: 'partial' })}
     ${dispatch('d8', 'rw', 'task2', 'agent', { runner_kind: 'agy', model_id: 'mystery-model', input_tokens: 5000 })}
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at, ended_at, runner_kind, model_id, cost_usd, cost_source)
@@ -52,7 +50,7 @@ function smallProject(): DatabaseSync {
     INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, cost_usd, cost_source, input_tokens) VALUES
       ('ws', 'd5', 1, 'agent', 'done', 1500, 0.5, 'reported', 10), ('ws', 'd5', 2, 'agent', 'done', 1500, 3, 'estimated', ${MILLION}),
       ('lead', NULL, 1, 'user', 'done', 1500, 0.2, 'reported', 100), ('lead', NULL, 2, 'user', 'done', 1500, 0, NULL, ${MILLION}),
-      ('lead', NULL, 3, 'user', 'done', 1500, 0, NULL, 0), ('lead', NULL, 4, 'user', 'done', 5000, 99, 'reported', 100);
+      ('lead', NULL, 3, 'user', 'done', 1500, 0, NULL, 0), ('lead', NULL, 5, 'user', 'done', 1500, 7, 'estimated', ${MILLION}), ('lead', NULL, 4, 'user', 'done', 5000, 99, 'reported', 100);
     INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, duration_ms, lease_wait_ms, created_at) VALUES
       ('s1', 'd4', 'npm test', 'passed', 1000, 30, 1500), ('s1', 'd4', 'npm test', 'failed', 500, NULL, 1500),
       ('s1', 'dm', 'npm test', 'passed', 700, 20, 1500), (NULL, NULL, 'npm test', 'passed', 300, 10, 1500),
@@ -67,23 +65,25 @@ function smallProject(): DatabaseSync {
 const rounded = <T extends object>(rows: readonly T[], keys: readonly (keyof T)[]): unknown[][] =>
   rows.map((row) => keys.map((key) => (typeof row[key] === 'number' ? Math.round((row[key] as number) * 1e6) / 1e6 : row[key])));
 
-test('readSpendBreakdown() counts every category and splits reported from estimated dollars', () => {
+test('readSpendBreakdown() counts every category and sums saved dollars, split into reported and estimated', () => {
   const db = smallProject();
   const spend = readSpendBreakdown(plainConnection(db), WINDOW);
 
-  // Reported: d1 $1, d5's turn $0.5, the chat turn $0.2. Estimated: d2 $0.5, d5's rest $3, d6 $1, d7 and the neon chat turn $3 each.
-  expect(rounded([spend], ['totalCostUsd', 'reportedCostUsd', 'estimatedCostUsd', 'costSource', 'uncostedTurns'])).toEqual([[12.2, 1.7, 10.5, 'mixed', 1]]);
+  // Reported: d1 $1, d5's turn $0.5, the chat turn $0.2. Estimated: d2 $0.5, d5's rest $3, d6 $1, the chat turn's saved $7.
+  // Uncosted rows (d7, d8 and the neon chat turn) add no dollars, priced model or not.
+  expect(rounded([spend], ['totalCostUsd', 'reportedCostUsd', 'estimatedCostUsd', 'costSource', 'uncostedTurns'])).toEqual([[13.2, 1.7, 11.5, 'mixed', 3]]);
   expect(spend).not.toHaveProperty('activeMs');
   expect(rounded(spend.categories, ['category', 'dispatches', 'turns', 'costUsd', 'reportedCostUsd', 'estimatedCostUsd', 'costSource'])).toEqual([
+    ['lead_chat', 0, 4, 7.2, 0.2, 7, 'mixed'],
     ['playbook', 1, 2, 3.5, 0.5, 3, 'mixed'],
-    ['lead_chat', 0, 3, 3.2, 0.2, 3, 'mixed'],
-    ['worker', 2, 0, 3, 0, 3, 'estimated'],
     ['delivery', 5, 0, 1.5, 1, 0.5, 'mixed'],
     ['release', 1, 0, 1, 0, 1, 'estimated'],
+    ['worker', 2, 0, 0, 0, 0, 'unknown'],
   ]);
   expect(rounded(spend.phases, ['phase', 'dispatches', 'costUsd', 'costSource', 'activeMs'])).toEqual([
-    ['playbook', 1, 3.5, 'mixed', 70], ['lead_chat', 0, 3.2, 'mixed', 0], ['worker', 2, 3, 'estimated', 0], ['build', 1, 1, 'reported', 100],
-    ['release', 1, 1, 'estimated', 0], ['review', 1, 0.5, 'estimated', 40], ['merge', 1, 0, 'unknown', 0], ['repair', 1, 0, 'unknown', 60], ['test', 1, 0, 'unknown', 900],
+    ['lead_chat', 0, 7.2, 'mixed', 0], ['playbook', 1, 3.5, 'mixed', 70], ['build', 1, 1, 'reported', 100], ['release', 1, 1, 'estimated', 0],
+    ['review', 1, 0.5, 'estimated', 40], ['merge', 1, 0, 'unknown', 0], ['repair', 1, 0, 'unknown', 60], ['test', 1, 0, 'unknown', 900],
+    ['worker', 2, 0, 'unknown', 0],
   ]);
   // Only d1 reported its cache (full telemetry): 500 read of 400 + 500 + 100 prompt tokens. d7's partial telemetry read none.
   expect(spend.categories.find((row) => row.category === 'delivery')?.cacheHitRate).toBe(0.5);
@@ -193,16 +193,17 @@ test('readFailureVerdictStats() counts a retired failure kind as stored, and eac
   db.close();
 });
 
-test('readModelCacheStats() reads the cache only where it was reported, and prices what was never costed', () => {
+test('readModelCacheStats() reads the cache only where it was reported, and adds only saved costs', () => {
   const db = smallProject();
   const models = readModelCacheStats(plainConnection(db), WINDOW);
-  // Most tokens first. Opus: d1 reported $1 and d5 mixed $0.5 + $3, but only d1 reported its cache (500 of 1000 prompt tokens).
+  // Most tokens first, thinking tokens not added again (else gpt-5 would pass opus and mystery-model). Opus: d1 reported $1 and d5 mixed $0.5 + $3, but only d1 reported its cache (500 of 1000 prompt tokens).
   expect(rounded(models, ['runner', 'model', 'dispatches', 'totalCostUsd', 'reportedCostUsd', 'estimatedCostUsd', 'costSource', 'cacheHitRate'])).toEqual([
-    ['agy', 'gemini-4-neon', 2, 0.5 + NEON_MILLION, 0, 0.5 + NEON_MILLION, 'estimated', null],
+    ['agy', 'gemini-4-neon', 2, 0.5, 0, 0.5, 'estimated', null],
     ['agy', 'mystery-model', 1, 0, 0, 0, 'unknown', null],
     ['claude', 'opus', 3, 4.5, 1.5, 3, 'mixed', 0.5],
     ['codex', 'gpt-5', 1, 1, 0, 1, 'estimated', null],
   ]);
+  expect(models[3]).toMatchObject({ model: 'gpt-5', outputTokens: 20, thoughtTokens: 900_000 });
   expect(models[2]).toMatchObject({ inputTokens: 400, cacheReadTokens: 500, cacheWriteTokens: 100 });
   db.close();
 });
@@ -279,7 +280,7 @@ test('on 10,000 rows every reader goes through its indexes, with no table scan a
     expect(counted, name).toEqual(read(plainConnection(db)));
   }
   const spend = readSpendBreakdown(plainConnection(db), WINDOW);
-  // 1000 chat turns (500 reported at $1, the rest priced as 1000 neon input tokens each) and 1000 dispatches at $1 each when costed.
+  // 1000 chat turns (500 reported at $1, the rest never costed) and 1000 dispatches at $1 each when costed.
   expect(spend.categories.find((row) => row.category === 'lead_chat')).toMatchObject({ turns: 1_000, reportedCostUsd: 500 });
   expect(spend.categories.reduce((sum, row) => sum + row.dispatches, 0)).toBe(1_000);
   db.close();

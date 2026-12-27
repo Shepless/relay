@@ -2,7 +2,7 @@
 // were judged, and how well each model's prompt cache worked. Each reader is a fixed number of indexed queries whose
 // work grows with the window, never with the project's history (project.db 015's `step_dispatches_step_time` and
 // `check_runs_created`, 017's `turns_chat_created` and `pipeline_events_at`).
-import { estimateCost, type CostSource, type ReviewVerdict } from '@relay-v3/contract';
+import type { CostSource, ReviewVerdict } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
 import { CACHE_REPORTED, CHECK_PHASE, RAN_A_COMMAND, type Window } from './efficiency';
 
@@ -45,7 +45,7 @@ interface SpendPhaseRow extends Totals {
 
 interface SpendBreakdown extends Omit<Totals, 'costUsd' | 'activeMs'> {
   readonly totalCostUsd: number;
-  /** Dispatches and chat turns that used tokens on a model Relay has no price for, or on none. */
+  /** Dispatches and chat turns that used tokens but have no saved cost. */
   readonly uncostedTurns: number;
   readonly categories: SpendCategoryRow[];
   readonly phases: SpendPhaseRow[];
@@ -105,9 +105,9 @@ interface ModelCacheStat extends Omit<Totals, 'costUsd' | 'activeMs'> {
 // ── SQL ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * Token, time and cache sums of one group, plus the cost the rows recorded by source. Rows with no `cost_source` were
- * never costed: their tokens are summed apart so the reader can price them (`unsourced*`). Written unqualified, so it
- * reads `step_dispatches` and `turns` alike.
+ * Token, time and cache sums of one group, plus the cost the rows recorded by source; rows with tokens but no
+ * `cost_source` are counted as uncosted. Thinking tokens are already inside output tokens, so they are never added
+ * to them. Written unqualified, so it reads `step_dispatches` and `turns` alike.
  */
 const GROUP_COLUMNS = `sum(active_ms) AS activeMs,
   sum(input_tokens) AS inputTokens, sum(output_tokens) AS outputTokens, sum(cache_read_tokens) AS cacheReadTokens,
@@ -117,13 +117,8 @@ const GROUP_COLUMNS = `sum(active_ms) AS activeMs,
   total(CASE cost_source WHEN 'reported' THEN cost_usd END) AS reportedUsd,
   total(CASE cost_source WHEN 'estimated' THEN cost_usd END) AS estimatedUsd,
   total(CASE cost_source WHEN 'mixed' THEN cost_usd END) AS mixedUsd,
-  count(CASE WHEN cost_source IS NULL AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + thought_tokens > 0
-    THEN 1 END) AS unsourcedRows,
-  sum(CASE WHEN cost_source IS NULL THEN input_tokens END) AS unsourcedInputTokens,
-  sum(CASE WHEN cost_source IS NULL THEN output_tokens END) AS unsourcedOutputTokens,
-  sum(CASE WHEN cost_source IS NULL THEN cache_read_tokens END) AS unsourcedCacheReadTokens,
-  sum(CASE WHEN cost_source IS NULL THEN cache_write_tokens END) AS unsourcedCacheWriteTokens,
-  sum(CASE WHEN cost_source IS NULL THEN thought_tokens END) AS unsourcedThoughtTokens`;
+  count(CASE WHEN cost_source IS NULL AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens > 0
+    THEN 1 END) AS uncostedRows`;
 
 /** The part of a mixed dispatch's cost its turns reported; the rest of `mixedUsd` was estimated. */
 const MIXED_REPORTED = `total(CASE WHEN d.cost_source = 'mixed' THEN
@@ -144,18 +139,17 @@ const PHASE = `CASE WHEN d.workflow_kind = 'release' THEN 'release' WHEN r.slice
   ELSE CASE d.step_type WHEN 'review' THEN 'review' WHEN 'repair' THEN 'repair' WHEN 'command' THEN 'test'
     WHEN 'merge' THEN 'merge' ELSE 'build' END END`;
 
-const SELECT_SPEND_DISPATCHES = `SELECT ${CATEGORY} AS category, ${PHASE} AS phase, d.model_id AS model, count(*) AS units,
+const SELECT_SPEND_DISPATCHES = `SELECT ${CATEGORY} AS category, ${PHASE} AS phase, count(*) AS units,
     sum((SELECT count(*) FROM turns AS n WHERE n.dispatch_id = d.id)) AS turns, ${GROUP_COLUMNS}, ${MIXED_REPORTED}
   FROM ${FINISHED} LEFT JOIN runs AS r ON r.id = d.run_id
   WHERE ${FINISHED_IN_WINDOW}
-  GROUP BY category, phase, d.model_id`;
+  GROUP BY category, phase`;
 
-/** Chat turns (no dispatch), grouped by the model that answered: the turn's own, else its session's. */
-const SELECT_SPEND_CHAT = `SELECT coalesce(t.model_id, (SELECT s.model_id FROM sessions AS s WHERE s.id = t.session_id)) AS model,
-    count(*) AS units, ${GROUP_COLUMNS}, 0 AS mixedReportedUsd
+/** Chat turns (no dispatch) as one group; no row when the window has none. */
+const SELECT_SPEND_CHAT = `SELECT count(*) AS units, ${GROUP_COLUMNS}, 0 AS mixedReportedUsd
   FROM turns AS t INDEXED BY turns_chat_created
   WHERE t.dispatch_id IS NULL AND t.created_at >= ? AND t.created_at < ?
-  GROUP BY model`;
+  HAVING count(*) > 0`;
 
 /**
  * Dispatches of delivery runs only: a playbook, release or worker dispatch is not slice delivery time. `building` is the
@@ -225,7 +219,7 @@ const SELECT_MODEL_CACHE = `SELECT d.runner_kind AS runner, d.model_id AS model,
   FROM ${FINISHED}
   WHERE d.runner_kind IS NOT NULL AND d.model_id IS NOT NULL AND ${FINISHED_IN_WINDOW}
   GROUP BY d.runner_kind, d.model_id
-  ORDER BY sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + thought_tokens) DESC, d.runner_kind, d.model_id
+  ORDER BY sum(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) DESC, d.runner_kind, d.model_id
   LIMIT ${MAX_MODELS}`;
 
 // ── Costing ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -245,43 +239,23 @@ interface GroupRow {
   readonly estimatedUsd: number;
   readonly mixedUsd: number;
   readonly mixedReportedUsd: number;
-  readonly unsourcedRows: number;
-  readonly unsourcedInputTokens: number | null;
-  readonly unsourcedOutputTokens: number | null;
-  readonly unsourcedCacheReadTokens: number | null;
-  readonly unsourcedCacheWriteTokens: number | null;
-  readonly unsourcedThoughtTokens: number | null;
+  readonly uncostedRows: number;
 }
 
 interface GroupCost {
   readonly reportedUsd: number;
   readonly estimatedUsd: number;
-  /** Rows with tokens that no price could be put on. */
-  readonly uncosted: number;
 }
 
 const sourceOf = (reported: number, estimated: number): CostSource =>
   reported > 0 && estimated > 0 ? 'mixed' : reported > 0 ? 'reported' : estimated > 0 ? 'estimated' : 'unknown';
 
-/**
- * A group's reported and estimated dollars. A mixed dispatch's reported share comes from its turns; rows never costed
- * (before 017) are estimated here from their tokens at `model`'s list price, once for the group. The price is taken
- * at the mean request, so a long-context tier applies only when a typical request reaches it, not the group's sum.
- */
-function costOf(group: GroupRow, model: string | null): GroupCost {
-  const reportedUsd = group.reportedUsd + group.mixedReportedUsd;
-  let estimatedUsd = group.estimatedUsd + Math.max(0, group.mixedUsd - group.mixedReportedUsd);
-  const n = group.unsourcedRows;
-  if (n === 0) return { reportedUsd, estimatedUsd, uncosted: 0 };
-  const mean = (tokens: number | null): number => (tokens ?? 0) / n;
-  const estimate = estimateCost(model, {
-    inputTokens: mean(group.unsourcedInputTokens), outputTokens: mean(group.unsourcedOutputTokens),
-    cacheReadTokens: mean(group.unsourcedCacheReadTokens), cacheWriteTokens: mean(group.unsourcedCacheWriteTokens),
-    thoughtTokens: mean(group.unsourcedThoughtTokens),
-  });
-  if (estimate.costSource === 'unknown') return { reportedUsd, estimatedUsd, uncosted: n };
-  estimatedUsd += estimate.costUsd * n;
-  return { reportedUsd, estimatedUsd, uncosted: 0 };
+/** A group's saved reported and estimated dollars. A mixed dispatch's reported share comes from its turns. */
+function costOf(group: GroupRow): GroupCost {
+  return {
+    reportedUsd: group.reportedUsd + group.mixedReportedUsd,
+    estimatedUsd: group.estimatedUsd + Math.max(0, group.mixedUsd - group.mixedReportedUsd),
+  };
 }
 
 const hitRate = (cached: number, prompt: number): number | null => (prompt > 0 ? cached / prompt : null);
@@ -344,34 +318,29 @@ const byCostThen = <T extends { readonly costUsd: number }>(key: (row: T) => str
 interface DispatchGroup extends GroupRow {
   readonly category: Exclude<SpendCategory, 'lead_chat'>;
   readonly phase: Exclude<SpendPhase, 'lead_chat'>;
-  readonly model: string | null;
   readonly turns: number;
-}
-
-interface ChatGroup extends GroupRow {
-  readonly model: string | null;
 }
 
 /**
  * Everything spent in `[since, until)`, in two indexed queries: finished dispatches of every kind (delivery,
  * playbooks, releases, Lead-coordinated workers) and the chat turns that belong to no dispatch (Lead Chat). Each
- * figure is split into what the runner reported and what Relay estimated from its price list.
+ * figure sums the saved costs, split into what the runner reported and what Relay estimated when it recorded them.
  */
 export function readSpendBreakdown(conn: SqlConnection, window: Window): SpendBreakdown {
   const dispatches = conn.prepare(SELECT_SPEND_DISPATCHES).all(window.since, window.until) as unknown as DispatchGroup[];
-  const chat = conn.prepare(SELECT_SPEND_CHAT).all(window.since, window.until) as unknown as ChatGroup[];
+  const chat = conn.prepare(SELECT_SPEND_CHAT).all(window.since, window.until) as unknown as GroupRow[];
 
   const categories = new Map<SpendCategory, Fold>();
   const phases = new Map<SpendPhase, Fold>();
   const all = emptyFold();
   let uncostedTurns = 0;
-  const add = (category: SpendCategory, phase: SpendPhase, group: GroupRow, model: string | null, kind: { dispatches: number; turns: number }): void => {
-    const cost = costOf(group, model);
-    uncostedTurns += cost.uncosted;
+  const add = (category: SpendCategory, phase: SpendPhase, group: GroupRow, kind: { dispatches: number; turns: number }): void => {
+    const cost = costOf(group);
+    uncostedTurns += group.uncostedRows;
     for (const target of [all, slot(categories, category), slot(phases, phase)]) fold(target, group, cost, kind);
   };
-  for (const group of dispatches) add(group.category, group.phase, group, group.model, { dispatches: group.units, turns: group.turns });
-  for (const group of chat) add('lead_chat', 'lead_chat', group, group.model, { dispatches: 0, turns: group.units });
+  for (const group of dispatches) add(group.category, group.phase, group, { dispatches: group.units, turns: group.turns });
+  for (const group of chat) add('lead_chat', 'lead_chat', group, { dispatches: 0, turns: group.units });
 
   const { costUsd: totalCostUsd, ...split } = costTotalsOf(all);
   return {
@@ -565,7 +534,7 @@ export function readFailureVerdictStats(conn: SqlConnection, window: Window): { 
 export function readModelCacheStats(conn: SqlConnection, window: Window): ModelCacheStat[] {
   const groups = conn.prepare(SELECT_MODEL_CACHE).all(window.since, window.until) as unknown as (GroupRow & { runner: string; model: string })[];
   return groups.map((group): ModelCacheStat => {
-    const cost = costOf(group, group.model);
+    const cost = costOf(group);
     return {
       runner: group.runner, model: group.model, dispatches: group.units,
       inputTokens: group.inputTokens, outputTokens: group.outputTokens, cacheReadTokens: group.cacheReadTokens,
