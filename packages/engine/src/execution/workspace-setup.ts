@@ -55,8 +55,6 @@ const INSTALL_CORE = String.raw`(?:cd\s+${WORD}\s*&&\s*)?(?:env(?:\s+(?:-u\s+${W
 /** A package manager's own dependency install, alone or in a `( … )` subshell, which a hard-linked copy makes unnecessary. */
 const PACKAGE_INSTALL = new RegExp(String.raw`^(?:${INSTALL_CORE}|\(\s*${INSTALL_CORE}\s*\))$`);
 
-const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []);
-
 /** Where a workspace's files come from, and how its installs run. */
 export interface WorkspaceOptions extends InstallOptions {
   /** A repository of this project on the same machine: dependencies are reflinked from it and `link` paths symlinked into it. */
@@ -70,24 +68,28 @@ export interface WorkspaceOptions extends InstallOptions {
  * Once `options.signal` aborts no further step starts and it throws the abort's reason.
  */
 export async function prepareWorkspace(worktreePath: string, recipe: BuildRecipe, options: WorkspaceOptions = {}): Promise<void> {
-  const { signal, seedRepoDir, stagedFilesDir } = options;
-  const filesDir = stagedFilesDir ?? seedRepoDir;
-  if (filesDir !== undefined) {
-    for (const path of recipe.copy) {
-      signal?.throwIfAborted();
-      await copyIn('copy', filesDir, worktreePath, path);
-    }
-    for (const path of recipe.link) {
-      signal?.throwIfAborted();
-      // A link into a staged folder would dangle once that folder is cleared, so its files are copied instead.
-      await (stagedFilesDir === undefined ? linkIn(filesDir, worktreePath, path) : copyIn('link', filesDir, worktreePath, path));
-    }
-  }
+  const { signal, seedRepoDir } = options;
+  await placeRecipeFiles(worktreePath, recipe, options);
   const allLinked = seedRepoDir !== undefined && await hardlinkDependencies(seedRepoDir, worktreePath, signal);
   for (const command of recipe.install) {
     signal?.throwIfAborted();
     if (allLinked && PACKAGE_INSTALL.test(command.trim())) continue;
     await runInstall(worktreePath, command, options);
+  }
+}
+
+/** Puts the recipe's `copy` and `link` files in the worktree, from the staged folder when there is one, else the seed; with neither there is nothing to place. */
+async function placeRecipeFiles(worktreePath: string, recipe: BuildRecipe, { signal, seedRepoDir, stagedFilesDir }: WorkspaceOptions): Promise<void> {
+  const filesDir = stagedFilesDir ?? seedRepoDir;
+  if (filesDir === undefined) return;
+  for (const path of recipe.copy) {
+    signal?.throwIfAborted();
+    await copyIn('copy', filesDir, worktreePath, path);
+  }
+  for (const path of recipe.link) {
+    signal?.throwIfAborted();
+    // A link into a staged folder would dangle once that folder is cleared, so its files are copied instead.
+    await (stagedFilesDir === undefined ? linkIn(filesDir, worktreePath, path) : copyIn('link', filesDir, worktreePath, path));
   }
 }
 
