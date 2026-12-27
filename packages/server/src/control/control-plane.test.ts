@@ -882,7 +882,7 @@ test("the owner's global.host.environment keeps the wizard due through its own p
 
 test("the owner's installCli installs each CLI into the tools prefix one after another, reports each outcome and rescans with auto-connect", async () => {
   const changed = vi.fn();
-  const run = vi.fn<RunCommand>(async (_cmd, args) => (args.includes('@openai/codex') ? { code: 1, output: 'EACCES' } : { code: 0, output: '' }));
+  const run = vi.fn<RunCommand>(async (_cmd, args) => (args.includes('@openai/codex@latest') ? { code: 1, output: 'EACCES' } : { code: 0, output: '' }));
   const mkdir = vi.fn(async () => undefined);
   const plane = { probe: { probe }, store: freshStore(), installMode: 'native-direct', initialPath: null, installCli: cliInstallerOf({ run, toolsDir: '/t/tools', mkdir }), now: () => 7, changed } as const;
   const environment = hostEnvironmentHandlers(plane).handlers['global.host.environment'];
@@ -890,7 +890,7 @@ test("the owner's installCli installs each CLI into the tools prefix one after a
   expect(answer.installResults).toEqual([{ cli: 'claude', ok: true, error: null }, { cli: 'codex', ok: false, error: 'EACCES' }, { cli: 'copilot', ok: true, error: null }]);
   expect(mkdir).toHaveBeenCalledWith('/t/tools');
   expect(run.mock.calls.map(([cmd, args, ms]) => [cmd, args.join(' '), ms])).toEqual(
-    ['@anthropic-ai/claude-code', '@openai/codex', '@github/copilot'].map((pkg) => ['npm', `install --global --prefix /t/tools --no-audit --no-fund ${pkg}`, 120_000]),
+    ['@anthropic-ai/claude-code', '@openai/codex', '@github/copilot'].map((pkg) => ['npm', `install --global --prefix /t/tools --no-audit --no-fund ${pkg}@latest`, 120_000]),
   );
   expect(probe).toHaveBeenLastCalledWith({ refresh: true, autoAdd: true });
   expect(changed).toHaveBeenCalledTimes(1);
