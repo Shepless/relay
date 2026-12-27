@@ -552,6 +552,13 @@ test('governor-matches-machine-needs: a need picks only matching machines, waits
   expect(answers()).toEqual([deny('n3', { cause: 'worker_outdated' })]);
   askNeed('p-a', 'n4', { os: ['linux'], labels: ['gpu'] });
   expect(answers()).toEqual([deny('n4', { cause: 'missing_label', missing: ['gpu'] })]);
+  // this computer's own stored labels count too
+  store.workers.setLocalLabels(['gpu']);
+  askNeed('p-a', 'n5', { os: ['linux'], labels: ['gpu'] });
+  const local = answers().at(-1);
+  expect(local?.[1]).toEqual(expect.objectContaining({ type: 'lease.grant' }));
+  release('p-a', leaseOf(local));
+  store.workers.setLocalLabels([]);
 
   // a matching worker that is busy keeps the request waiting, and it is placed once the slot frees
   const mac = addMachine(store, 'mac', 'darwin');

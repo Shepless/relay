@@ -435,7 +435,7 @@ export class LeaseArbiter {
   }
 
   private machine(): MachineFacts {
-    return this.options.machine ?? { os: process.platform, arch: process.arch };
+    return { ...(this.options.machine ?? { os: process.platform, arch: process.arch }), labels: this.store.workers.localLabels() };
   }
 
   /** Whether this computer is a machine `waiter` may run on. */

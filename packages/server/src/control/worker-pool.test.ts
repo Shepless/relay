@@ -124,3 +124,20 @@ test('worker-split-agent-test-slots: agents get one slot per 2 cores / 2 GB, tes
   expect(workers.survey()().worker).toBeUndefined(); // total cap of 4 reached
   expect(workers.running('test')).toEqual(new Map([[id, 2]]));
 });
+
+test('governor-matches-custom-machine-labels: a job needing labels goes only to a worker carrying every one, and names what is missing otherwise', () => {
+  const { store, pool: workers } = pool();
+  addWorker(store, 'plain'); // no labels, and no version: never a candidate
+  const gpu = addWorker(store, 'gpu');
+  const both = addWorker(store, 'both');
+  for (const id of [gpu, both]) store.workers.setCapabilities(id, { ...store.workers.list().find((worker) => worker.id === id)!.capabilities!, version: 'v3.40.0' });
+  store.workers.setLabels(gpu, ['gpu']);
+  store.workers.setLabels(both, ['gpu', 'xcode-16']);
+
+  expect(workers.survey('agent', undefined, { os: ['linux'], labels: ['gpu'] })().worker?.id).toBe('both');
+  workers.occupy('l1', both, 'p-a');
+  expect(workers.survey('agent', undefined, { os: ['linux'], labels: ['gpu', 'xcode-16'] })().worker?.id).toBe('both');
+  expect(workers.survey('agent', undefined, { os: ['linux'], labels: ['gpu', 'xcode-16'] })().unmet).toBeUndefined();
+  store.workers.setLabels(both, []);
+  expect(workers.survey('agent', undefined, { os: ['linux'], labels: ['gpu', 'xcode-16'] })().unmet).toEqual({ cause: 'missing_label', missing: ['gpu', 'xcode-16'] });
+});

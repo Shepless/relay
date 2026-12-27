@@ -108,7 +108,7 @@ export class WorkerPool {
   private unfit(worker: Listed, need: MachineNeed): NoMatch | undefined {
     const { capabilities } = worker;
     if (!capabilities) return { cause: 'offline' };
-    const match = matchMachine(need, capabilities);
+    const match = matchMachine(need, { os: capabilities.os, arch: capabilities.arch, labels: worker.labels });
     if (!match.ok) return refusalOf(match);
     const version = capabilities.version === undefined ? null : parseSemver(capabilities.version);
     if (!version || compareSemver(version, MIN_ENVIRONMENT_WORKER) < 0) return { cause: 'worker_outdated' };
