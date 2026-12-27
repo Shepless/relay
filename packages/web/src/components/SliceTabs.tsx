@@ -447,6 +447,8 @@ function stepsOf(run: Run, atGate: boolean): readonly RunStep[] {
   return steps;
 }
 
+const workerIdsOf = (runs: readonly Run[] | null) => (runs ?? []).flatMap((run) => (run.steps ?? []).map((step) => step.workerId));
+
 const cap = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
 /** A step's summary as its one-line outcome, and the whole of it when there is more than that line. */
@@ -551,7 +553,7 @@ function Attempt({ run, number, waiting, children }: { run: Run; number: number;
 type TimelineProps = Pick<SliceTabPanelProps, 'projectId' | 'runs' | 'detail' | 'status' | 'diff' | 'onOpenTranscript'>;
 
 function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }: TimelineProps) {
-  const workers = useWorkerNames(runs?.flatMap((run) => (run.steps ?? []).map((step) => step.workerId)) ?? []);
+  const workers = useWorkerNames(workerIdsOf(runs));
   if (runs === null) return <div aria-busy="true" aria-label="Loading runs"><Skeleton className="shimmer h-24" /></div>;
   const gate = currentGate(detail, status, runs[0]);
   const events = unmatchedEvents(detail.events, runs).filter(event => event !== gate?.event);
