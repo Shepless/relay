@@ -110,7 +110,7 @@ WantedBy=default.target
  * The worker's unit. It runs the daemon itself (no wrapper in between), and `KillMode=control-group` makes systemd
  * kill every process any job started when the service stops or the daemon dies, so nothing needs a watchdog.
  */
-export function renderWorkerUnit(nodePath: string, entry: string, path: string, workerHome?: string): string {
+function renderWorkerUnit(nodePath: string, entry: string, path: string, workerHome?: string): string {
   return `[Unit]
 Description=Relay worker
 After=network-online.target
