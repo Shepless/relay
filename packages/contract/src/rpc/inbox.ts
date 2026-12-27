@@ -67,9 +67,6 @@ export const inboxCursor = object({
   at: timestamp, id: name,
 });
 
-/** The most answered cards `done` lists: a list this full may leave out older ones, and nothing pages to them. */
-export const INBOX_ANSWERED_CAP = 50;
-
 /**
  * The project's Inbox: the newest of each source, without what is snoozed or done, High first and newest first
  * within a priority, and `counts` every open item at each, listed or not. An approval card asking about a held build, a parked playbook or a waiting release stands for it, so
