@@ -1,4 +1,4 @@
-export const RETRY_HINT = 'Retry uses saved models to rerun the step or start a repair. It may rebuild if no committed work is available.';
+const RETRY_HINT = 'Retry uses saved models to rerun the step or start a repair. It may rebuild if no committed work is available.';
 
 export function HoldHints({ decision, chat = false, resume = false }: { decision: boolean; chat?: boolean; resume?: boolean }) {
   return (

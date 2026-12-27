@@ -143,7 +143,7 @@ function screenWidth(wide: boolean, phone = false) {
 let tab: MockInstance | undefined;
 const setTab = (state: 'visible' | 'hidden') =>
   act(() => { tab ??= vi.spyOn(document, 'visibilityState', 'get'); tab.mockReturnValue(state); document.dispatchEvent(new Event('visibilitychange')); });
-afterEach(() => { document.body.innerHTML = ''; vi.unstubAllGlobals(); tab?.mockRestore(); tab = undefined; });
+afterEach(() => { document.body.innerHTML = ''; window.history.replaceState(null, '', '/'); vi.unstubAllGlobals(); tab?.mockRestore(); tab = undefined; });
 test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops it, and a pick mid-thread waits in the picker for Switch, with no notice over the composer", async () => {
   const screen = renderLeadChat();
   const { root, sent, callOf, chats } = screen;
@@ -432,42 +432,68 @@ function feedPlaybook(screen: ReturnType<typeof renderLeadChat>) {
 const playbookRow = (scope: ParentNode) => Array.from(scope.querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Plan the launch'))!;
 // the slide-over heads itself with the run's subject (its objective's first sentence), the workflow's title in a pill
 const playbookSheet = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.querySelector('h2')?.textContent === 'Find the best launch week');
-test('on a phone a playbook run in the Activity sheet closes it and opens the playbook slide-over', async () => {
+const sheet = () => document.querySelector('[role="dialog"] [aria-label="Inspector"]')?.closest('[role="dialog"]') ?? null;
+const lit = () => sheet()?.querySelector('[aria-label="Inspector"] [data-state="on"]')?.textContent;
+const shortcut = (name: string) => act(() => document.querySelector<HTMLButtonElement>(`button[title="${name}"]`)!.click());
+test('on a phone a playbook run in the Agents sheet closes it and opens the playbook slide-over', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat();
   await openChat(screen);
-  act(() => button('Activity').click());
+  shortcut('Agents');
   feedPlaybook(screen);
-  act(() => playbookRow(Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Activity'))!).click());
-  expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
+  act(() => playbookRow(sheet()!).click());
+  expect(sheet()).toBeNull();
   feedPlaybook(screen);
   expect(playbookSheet()?.textContent).toContain('Find the best launch week');
   act(() => screen.root.unmount());
 });
-test('phone Activity opens the rail items with pinned tabs and closes on a row', async () => {
+test('phone header shortcuts count what waits and runs, and each opens the one sheet on its tab, the address following', async () => {
   screenWidth(false, true);
   const screen = renderLeadChat();
   try {
     await openChat(screen);
-    // closed, the sheet subscribes to nothing: its views open with it
-    expect(screen.subOf('workRail')).toBeUndefined();
-    act(() => button('Activity').click());
-    const activity = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Activity'))!;
-    // the tabs are the sheet's fixed row, the items scroll under them
-    expect(activity().querySelector('[aria-label="Inspector"]')).not.toBeNull();
     feedRail(screen);
-    act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Composer')))!.click());
-    // the row closes the sheet and opens the slice, live
-    expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
-    expect(screen.sent.some((message) => message.view?.name === 'slice' && message.view.sliceId === SLICE)).toBe(true);
-    // a chat need with an open question closes the sheet too, and jumps the feed to the page around its card
-    act(() => button('Activity').click());
-    const needs = [{ id: 'n2', sessionId: CHAT, sliceId: null, title: 'Pick a color?', at: 0, itemId: 12, ordinal: 12 }];
-    screen.say({ type: 'view.patch', subId: screen.subOf('needs'), rev: 2, view: { name: 'needs', value: { needs } } });
-    act(() => (Array.from(activity().querySelectorAll<HTMLElement>('[role="button"]')).find((row) => row.textContent?.includes('Pick a color?')))!.click());
-    expect(Array.from(document.querySelectorAll('[role="dialog"]')).some((each) => each.textContent?.startsWith('Activity'))).toBe(false);
-    expect(screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 12)?.call?.input)
-      .toEqual({ sessionId: CHAT, around: 12, limit: 100 });
+    screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: { items: [], counts: { needs: 3, ready: 0, unread: 0, high: 3 }, more: [], done: [], snoozed: [] } } });
+    expect(button('Inbox, 3 high priority').textContent).toContain('3');
+    expect(button('Agents, 1 running').textContent).toContain('1');
+    expect(sheet()).toBeNull();
+    shortcut('Terminal');
+    expect(lit()).toBe('Terminal');
+    expect(window.location.hash).toContain('panel=terminal');
+  } finally { act(() => screen.root.unmount()); }
+});
+test('a tab picked beside the chat opens no sheet over it once the window narrows, and a shortcut then does', async () => {
+  let wide = true;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    get matches() { return wide && query === XL; }, media: query,
+    addEventListener: (_: string, listener: () => void) => void listeners.add(listener), removeEventListener: (_: string, listener: () => void) => void listeners.delete(listener),
+  }));
+  const screen = renderLeadChat();
+  try {
+    await openChat(screen);
+    act(() => Array.from(rail()!.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button')).find((each) => each.textContent === 'Agents')!.click());
+    expect(window.location.hash).toContain('panel=agents');
+    act(() => { wide = false; for (const listener of [...listeners]) listener(); });
+    expect(sheet()).toBeNull();
+    expect(window.location.hash).not.toContain('panel=');
+    shortcut('Agents');
+    expect(lit()).toBe('Agents');
+  } finally { act(() => screen.root.unmount()); }
+});
+test('while the phone Inbox sheet covers the chat it is neither watched nor read; the read then names what was received', async () => {
+  screenWidth(false, true);
+  const screen = renderLeadChat();
+  try {
+    await openChat(screen);
+    shortcut('Inbox');
+    expect(lit()).toContain('Inbox');
+    expect(watched(screen.sent).at(-1)).toBeNull();
+    screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 2, view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread: true }], folders: [], more: false } } });
+    expect(reads(screen.sent)).toEqual([]);
+    await act(async () => void window.history.replaceState(window.history.state, '', '#/p/p-a/lead'));
+    await act(async () => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+    expect(reads(screen.sent)).toEqual([{ set: 'read', sessionId: CHAT, upToOrdinal: 2 }]);
   } finally { act(() => screen.root.unmount()); }
 });
 const WORKER = '22222222-3333-4444-8555-666666666666' as SessionId;
@@ -492,10 +518,11 @@ const openAgent = (title: string) => act(() => runningRow(title).click());
 const transcript = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Fix the parser') || each.textContent?.includes('Where should caching live'));
 const shown = () => transcript()?.textContent ?? '';
 const inTranscript = (selector: string) => Array.from(transcript()?.querySelectorAll(selector) ?? []).map((each) => each.textContent ?? '');
-test("the rail's Agents section lists Lead's working agents live from the chats view, and a row opens its transcript read-only, kept done until the run finishes", async () => {
+test("the rail's Agents tab lists Lead's working agents live from the chats view, and a row opens its transcript read-only, and drops it once done", async () => {
   screenWidth(true);
   const screen = renderLeadChat();
   await openChat(screen);
+  act(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-label="Inspector"] button'))[1]!.click());
   expect(runningSection()).toBeFalsy();
   runningPatch(screen, 2, [worker('running'), sideChat]);
   openAgent('Fix the parser');
@@ -510,13 +537,10 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
   expect(shown()).toContain('Keep the old parser?');
   expect(inTranscript('textarea')).toEqual([]);
   expect(inTranscript('button').filter((text) => /Keep it|Other|Send|Move chat|Wait/.test(text))).toEqual([]);
-  runningPatch(screen, 3, [worker('done', 61_000), sideChat]);
-  expect(runningRow('Fix the parser').textContent).toContain('done');
-  expect(shown()).toContain('done');
-  // workers finish_run drops the worker and the ended side chat leaves: the rail empties, the open transcript stays as last listed
+  // a worker that finished leaves the list; the open transcript stays as last listed
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    runningPatch(screen, 4);
+    runningPatch(screen, 3, [worker('done', 61_000)]);
     act(() => void vi.advanceTimersByTime(160));
   } finally { vi.useRealTimers(); }
   expect(runningSection()).toBeFalsy();
@@ -524,8 +548,6 @@ test("the rail's Agents section lists Lead's working agents live from the chats 
   expect(shown()).toContain('done');
   expect(inTranscript('[aria-label="Running"]')).toEqual([]);
   expect(screen.sent.filter((message) => message.call?.name === 'chat.list')).toEqual([]);
-  runningPatch(screen, 5, [worker('failed', 61_000)]);
-  expect(runningRow('Fix the parser').textContent).toContain('failed');
   act(() => screen.root.unmount());
 });
 
@@ -955,11 +977,20 @@ test('only a visible connected chat is marked read, including after following a 
   expect(reads(screen.sent)).toEqual([]);
   expect(document.querySelector('[role="alert"]')).toBeNull();
   screen.reopen();
-  expect(reads(screen.sent)).toEqual([{ set: 'read', sessionId: CHAT }]);
+  expect(reads(screen.sent)).toEqual([]); // nothing has arrived yet, so there is no position to read up to
+  const delivered = (items: object[]) => {
+    const subId = screen.sent.findLast((message) => message.type === 'stream.sub')?.subId;
+    screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'chat', chunk: { items, more: false } } });
+    screen.flush();
+  };
+  delivered([item(1, 'user_message', 'Plan it'), item(2, 'assistant_message', 'Planned.')]);
+  expect(reads(screen.sent)).toEqual([{ set: 'read', sessionId: CHAT, upToOrdinal: 2 }]);
   list(2, { open: false, other: true });
   followChat(FRESH);
   expect(watched(screen.sent).at(-1)).toBe(FRESH);
-  expect(reads(screen.sent)).toEqual([{ set: 'read', sessionId: CHAT }, { set: 'read', sessionId: FRESH }]);
+  expect(reads(screen.sent)).toHaveLength(1); // nothing of the chat followed to has arrived yet
+  delivered([item(9, 'assistant_message', 'Older reply.')]);
+  expect(reads(screen.sent).at(-1)).toEqual({ set: 'read', sessionId: FRESH, upToOrdinal: 9 });
   act(() => screen.root.unmount());
 });
 test('expanding a truncated tool call in Lead Chat requests chat.itemBlob with its sessionId, itemId and projectId and renders the full output', async () => {
@@ -1259,7 +1290,7 @@ test('a live roadmap hold accepts or puts back the selected slice', async ({ onT
   act(() => textButton('Put back').click());
   expect(screen.callOf('pipeline.putBack')?.call?.input).toMatchObject({ sliceId: THIRD_SLICE });
 });
-test('clicking a Needs you chat row jumps to and highlights the open question card on the already-open chat, and switches to another chat before jumping to its release card', async ({ onTestFinished }) => {
+test('clicking a reply or reminder card in the Inbox jumps to and highlights its message, switching to its chat first', async ({ onTestFinished }) => {
   screenWidth(true);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   let scrolls = 0;
@@ -1281,31 +1312,24 @@ test('clicking a Needs you chat row jumps to and highlights the open question ca
     stream: { name: 'chat', chunk: { items: [item(90, 'user_message', 'Latest'), item(91, 'assistant_message', 'Done.')], more: false, hasMoreBefore: true } },
   });
   screen.flush();
-  screen.say({
-    type: 'view.patch', subId: screen.subOf('needs'), rev: 1,
-    view: {
-      name: 'needs',
-      value: {
-        needs: [
-          { id: 'n-open', sessionId: CHAT, sliceId: null, title: 'Pick a color?', at: 0, itemId: 12, ordinal: 12 },
-          { id: 'n-other', sessionId: FRESH, sliceId: null, title: 'Release M6?', at: 0, itemId: 24, ordinal: 24 },
-        ],
-      },
-    },
+  const card = (entityId: string, sessionId: string, title: string, occurrence: string) => ({
+    kind: 'chat', entityId, occurrence, title, subtitle: 'New reply', occurredAt: 1, readAt: null, sessionId, bucket: 'activity',
   });
-  const needRow = (title: string) =>
-    Array.from(rail()!.querySelectorAll<HTMLElement>('section[aria-label="Needs you"] [role="button"]')).find((row) => row.textContent?.includes(title))!;
+  screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: {
+    items: [card('stored', CHAT, 'Newest reply', '92'), card(CHAT, CHAT, 'Colour reply', '13'), card(FRESH, FRESH, 'Release reply', '24')], counts: { needs: 0, ready: 0, unread: 2 }, more: [], done: [], snoozed: [],
+  } } });
+  const needRow = (title: string) => rail()!.querySelector<HTMLButtonElement>(`[aria-label="Show in chat: ${title}"]`)!;
 
-  // Already-open chat: jumps immediately to the unloaded question card and highlights it.
-  act(() => needRow('Pick a color?').click());
-  const openAround = screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 12);
-  expect(openAround?.call?.input).toEqual({ sessionId: CHAT, around: 12, limit: 100 });
-  const asked = {
-    kind: 'question', id: 12, ordinal: 12, turnId: 2, at: 0, streaming: false,
-    title: 'Pick a color?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: 'o1', label: 'Blue' }],
-  };
-  await screen.answerCall(openAround, { items: [inTurn(2, item(11, 'user_message', 'Start')), asked], more: false, hasMoreBefore: true, hasMoreAfter: true });
-  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Pick a color?');
+  // A position kept from a turn that ended on an item no chat shows lies past the newest one: its reply is still found.
+  act(() => needRow('Newest reply').click());
+  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Done.');
+
+  // Already-open chat: jumps immediately to the unloaded reply and highlights it.
+  act(() => needRow('Colour reply').click());
+  const openAround = screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 13);
+  expect(openAround?.call?.input).toEqual({ sessionId: CHAT, around: 13, limit: 100 });
+  await screen.answerCall(openAround, { items: [inTurn(2, item(11, 'user_message', 'Start')), inTurn(2, item(13, 'assistant_message', 'Pick a colour.'))], more: false, hasMoreBefore: true, hasMoreAfter: true });
+  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Pick a colour.');
 
   // A search jump replaces the need jump for good: closing search neither scrolls back to the card nor highlights it.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1324,8 +1348,8 @@ test('clicking a Needs you chat row jumps to and highlights the open question ca
   expect(scrolls).toBe(scrolledBefore);
   vi.useRealTimers();
 
-  // Switching chats: waits until the target chat catches up before calling chat.transcript around its release card.
-  act(() => needRow('Release M6?').click());
+  // Switching chats: waits until the target chat catches up before calling chat.transcript around its reply.
+  act(() => needRow('Release reply').click());
   expect(screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { sessionId?: string }).sessionId === FRESH)).toBeUndefined();
   await screen.answer('chat.item', { chat: otherSummary, options: { runner: 'claude', model: 'opus', effort: 'medium' } });
   const freshSub = screen.sent.findLast((message) => message.type === 'stream.sub' && (message.stream as { sessionId?: string } | undefined)?.sessionId === FRESH)?.subId;
@@ -1337,10 +1361,10 @@ test('clicking a Needs you chat row jumps to and highlights the open question ca
   const otherAround = screen.sent.find((message) => message.call?.name === 'chat.transcript' && (message.call.input as { around?: number }).around === 24);
   expect(otherAround?.call?.input).toEqual({ sessionId: FRESH, around: 24, limit: 100 });
   await screen.answerCall(otherAround, {
-    items: [inTurn(4, item(23, 'user_message', 'Ship it')), { ...releaseApproval('open', null), id: 24, ordinal: 24, turnId: 4 }],
+    items: [inTurn(4, item(23, 'user_message', 'Ship it')), inTurn(4, item(24, 'assistant_message', 'Shipped.'))],
     more: false, hasMoreBefore: true, hasMoreAfter: true,
   });
-  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Release milestone "Web shell"?');
+  expect(document.querySelector('[data-highlighted]')?.textContent).toContain('Shipped.');
 });
 
 function deferred<T = void>() {

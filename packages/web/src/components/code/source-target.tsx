@@ -12,7 +12,7 @@ import { ago } from '../work-index';
 /** The checkout Source reads: the primary one, a building slice's or a milestone's. */
 export type SourcePick = Exclude<DiffRef, { target: 'release' }>;
 
-export interface SourceActions {
+interface SourceActions {
   loadFullFile: ReturnType<typeof useLoadFullFile>;
   projectId: string;
   refresh: () => void;

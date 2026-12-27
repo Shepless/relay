@@ -576,7 +576,7 @@ test('chat search finds inline and blob-held messages newest first, the migrated
 });
 
 test('a Lead reply or question marks its chat unread and is told once, stamped urgent for a question, reminder or report; reading moves forward only', async () => {
-  const replies = [
+  const replies: Record<string, unknown>[][] = [
     [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is the plan.' } }],
     [{ sessionUpdate: 'question', title: 'Which view first?', options: [{ id: 'a', label: 'Needs' }] },
       { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tell me.' } }],
@@ -643,10 +643,18 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
   await woken('reminder', '**Stand-up** time.\n```bash\nnpm test\nnpm run x\n```\nBring `your\nnotes`.\n\n```chart\n{"type":"bar"}');
   const reminded = newest();
   expect(stamped()).toEqual({ urgent: reminded, preview: 'Stand-up time. Bring your notes.' });
-  replies.push(said('All quiet.'));
+  replies.push([...said('All quiet.'), { sessionUpdate: 'session_info_update', title: 'Stand-up' }]);
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Anything else?' });
   await answered(4);
   expect(stamped()).toEqual({ urgent: reminded, preview: 'All quiet.' });
+  // The turn ended on an update the chat never shows: reading up to the last item it does show still clears the reply.
+  const { items = [] } = await rpc(engine, 'chat.transcript', { sessionId });
+  const lastShown = items.at(-1)!.ordinal;
+  expect(newest()).toBe(lastShown + 1);
+  expect(told()[3]).toMatchObject({ eventId: `${sessionId}:${lastShown}` });
+  expect(await unread()).toBe(true);
+  await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: lastShown });
+  expect(await unread()).toBe(false);
   await woken('report', 'The build finished.');
   const reported = newest();
   expect(stamped()).toEqual({ urgent: reported, preview: 'The build finished.' });

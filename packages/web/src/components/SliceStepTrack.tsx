@@ -184,7 +184,7 @@ export function useRailSlice(projectId: string, sliceId: SliceId): RailSlice | u
   return rail.status === 'ready' ? rail.value.active.find(item => item.sliceId === sliceId) : undefined;
 }
 
-export function retryableStep(status: SliceStatus, budgetCapReached: boolean | undefined) {
+function retryableStep(status: SliceStatus, budgetCapReached: boolean | undefined) {
   return status.kind === 'waiting_owner' && (status.code === 'merge_failed' || status.code === 'check_did_not_run'
     || (status.code === 'escalation_exhausted' && budgetCapReached === false));
 }

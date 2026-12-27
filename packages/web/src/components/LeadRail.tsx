@@ -1,56 +1,71 @@
-import type { RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
+import type { InboxCursor, InboxItem, RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
-import { navigate, projectHref } from '../layouts/nav';
-import { useTransport } from '../transport/react';
+import { navigate, projectHref, useLocation } from '../layouts/nav';
+import { useLastReady, useRetryView, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
-import { ActiveWork, WorkGroup, PlaybookRow, QueuedWork, SliceCard, useRailWork, type RailAbTest, type RailGate, type RailPlaybook, type RailSlice, type RailWork } from './LeadRailWork';
+import { ActiveWork, QueuedWork, useRailWork, type RailWork } from './LeadRailWork';
+import { useInboxActions, type InboxActions } from './inbox-actions';
+import { InboxPanel, type InboxView } from './InboxPanel';
+import type { InboxRowData } from './InboxRow';
+import { messageTargetOf, olderOf, priorityOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
-import { EmptyState, StatusRow } from './relay/Panel';
-import { StatusBadge, StatusDot } from './relay/Status';
+import { EmptyState } from './relay/Panel';
+import { StatusDot } from './relay/Status';
 import { Rail, Sheet } from './relay/Templates';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { Button, IconButton } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { Skeleton } from './relay/Extras';
-import type { Diff } from './diff/diff-state';
-import { LiveSource } from './code/LiveSource';
-import { LeadSource } from './LeadSource';
-import { plainTitle } from './display-subject';
-import { useCardAction } from './InlineCard';
-import { duration } from './SliceStepTrack';
 import { ExitPresence } from '../ui/presence';
 
 const LeadTerminal = lazy(() => import('./LeadTerminal'));
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
-type Need = RpcOutput<'chat.inbox'>['needs'][number];
 
-export interface ChatJumpTarget {
-  readonly itemId: number;
-  readonly ordinal: number;
+const LEAD_TABS = ['inbox', 'agents', 'terminal'] as const;
+type LeadTab = (typeof LEAD_TABS)[number];
+
+/**
+ * The panel tab the address names (`?panel=`), null when it names none. Docked, that is Inbox; below `xl` the sheet is
+ * open exactly while one is named, so a link can open it.
+ */
+export function useLeadPanel(projectId: string) {
+  const { params } = useLocation();
+  const named = params.get('panel');
+  const go = (tab: LeadTab | null) => {
+    const next = new URLSearchParams(params);
+    if (tab === null) next.delete('panel');
+    else next.set('panel', tab);
+    navigate(projectHref(projectId, 'lead', Object.fromEntries(next)), { replace: true });
+  };
+  return { tab: LEAD_TABS.find((tab) => tab === named) ?? null, show: (tab: LeadTab) => go(tab), close: () => go(null) };
 }
 
 interface LeadRailProps {
   readonly projectId: string;
-  readonly needs: readonly Need[] | null;
-  /** The active Lead chats: a need raised in one of them opens it. */
+  /** The active Lead chats: a card about a message in one of them goes to it. */
   readonly leadChats: readonly ChatSummary[];
   readonly runningAgents: readonly RunningAgent[];
-  readonly onOpenChat: (sessionId: SessionId, target?: ChatJumpTarget) => void;
+  /** Where each open question card is in its chat, by item id: its Inbox card goes to it. */
+  readonly questions: ReadonlyMap<number, number>;
+  /** Goes to the message at `ordinal` of a Lead chat. */
+  readonly onOpenMessage: (sessionId: SessionId, ordinal: number) => void;
   /** Opens an agent's transcript, read-only, in the screen's agent slide-over. */
   readonly onOpenAgent: (agent: RunningAgent) => void;
   /** Opens a slice in the screen's live slice slide-over. */
   readonly onOpenSlice: (sliceId: SliceId) => void;
+  /** Opens that slide-over on the slice's changes. */
+  readonly onViewCode: (sliceId: SliceId) => void;
   /** Opens a playbook run in the screen's live playbook slide-over. */
   readonly onOpenPlaybook: (runId: RunId) => void;
 }
 
 /**
- * Agents, Source and Terminal, docked beside the chat from `xl` up.
+ * Inbox, Agents and Terminal, docked beside the chat from `xl` up.
  * Narrower screens mount nothing, so no live `workRail` subscription or timer runs for a rail nobody sees;
- * they open the same items in `LeadActivity`.
+ * they open the same tabs in `LeadActivity`.
  */
 export function LeadRail(props: LeadRailProps) {
   if (!useMediaQuery(XL_UP)) return null;
@@ -164,20 +179,22 @@ interface LeadActivityProps extends LeadRailProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/** Below `xl`: the rail's items in an inspector Sheet, opened by the Activity button. Closed, it subscribes to nothing. */
+/** Below `xl`: the rail's tabs in an inspector Sheet, opened by the header's shortcuts. Closed, it subscribes to nothing. */
 export function LeadActivity({ open, ...props }: LeadActivityProps) {
   return <ExitPresence value={open || null}>{() => <OpenActivity {...props} />}</ExitPresence>;
 }
 
-function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook, ...rail }: Omit<LeadActivityProps, 'open'>) {
-
+function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, onViewCode, onOpenPlaybook, ...rail }: Omit<LeadActivityProps, 'open'>) {
   const closeThen =
     <A extends unknown[]>(act: (...args: A) => void) =>
     (...args: A) => {
       onOpenChange(false);
       act(...args);
     };
-  const view = useRailView({ ...rail, onOpenChat: closeThen(onOpenChat), onOpenAgent: closeThen(onOpenAgent), onOpenSlice: closeThen(onOpenSlice), onOpenPlaybook: closeThen(onOpenPlaybook) });
+  const view = useRailView({
+    ...rail, onOpenMessage: closeThen(onOpenMessage), onOpenAgent: closeThen(onOpenAgent), onOpenSlice: closeThen(onOpenSlice),
+    onViewCode: closeThen(onViewCode), onOpenPlaybook: closeThen(onOpenPlaybook),
+  });
   return (
     <Sheet
       open
@@ -189,7 +206,7 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
         }
       }}
       kind="inspector"
-      title="Activity"
+      title="Lead panel"
       below={<div className="px-4 pb-2">{view.header}</div>}
       className="bg-background md:w-rail-lead max-md:h-[88%]"
     >
@@ -198,109 +215,160 @@ function OpenActivity({ onOpenChange, onOpenChat, onOpenAgent, onOpenSlice, onOp
   );
 }
 
-const NO_GATES: readonly RailGate[] = [];
-const NO_NEEDS: readonly Need[] = [];
-const NO_SLICES: readonly RailSlice[] = [];
-const NO_PLAYBOOKS: readonly RailPlaybook[] = [];
-const NO_AB_TESTS: readonly RailAbTest[] = [];
-
-/** The rail's facts: what needs the owner, what runs and what is queued. */
-function useRailFacts(projectId: string, needList: readonly Need[] | null, agents: readonly RunningAgent[]) {
+/** The rail's facts: what runs and what is queued. */
+function useRailFacts(projectId: string, agents: readonly RunningAgent[]) {
   const work = useRailWork(projectId);
-  const gates = work?.gates ?? NO_GATES;
-  const ownerSlices = work?.owner ?? NO_SLICES;
-  // The inbox also carries held slices. Prefer the full card once its workflow and hold details arrive.
-  const needs = useMemo(() => {
-    const shown = new Set(ownerSlices.map(({ slice }) => slice.sliceId));
-    return (needList ?? NO_NEEDS).filter(need => need.sliceId === null || !shown.has(need.sliceId));
-  }, [needList, ownerSlices]);
-  const running = work?.running ?? NO_SLICES;
-  const queued = work?.queued ?? NO_SLICES;
-  const { ownerPlaybooks, runningPlaybooks, architecture, abTests, otherAgents } = usePlaybookFacts(work, agents);
-  const runningCount = running.length + runningPlaybooks.length + abTests.length + Number(architecture !== null);
-  const needCount = gates.length + needs.length + ownerSlices.length + ownerPlaybooks.length;
-  return {
-    loadingWork: work === null,
-    gates, needs, ownerSlices, ownerPlaybooks, running, runningPlaybooks, architecture, abTests, otherAgents, queued, needCount,
-    activeCount: runningCount + otherAgents.filter(agent => agent.state === 'running').length,
-    liveCount: needCount + runningCount + otherAgents.length + queued.length,
-    loading: needList === null || work === null,
-  };
+  const { running, queued, playbooks, abTests, architecture, otherAgents } = useLiveWork(work, agents);
+  const activeCount = running.length + playbooks.length + abTests.length + Number(architecture !== null) + otherAgents.length;
+  return { loading: work === null, running, queued, playbooks, abTests, architecture, otherAgents, activeCount, liveCount: activeCount + queued.length };
 }
 
-/** The rail's playbook runs by group, and the running agents that are not already a card (a playbook step, the Architecture review, an A/B trial). */
-function usePlaybookFacts(work: RailWork | null, agents: readonly RunningAgent[]) {
-  // The chats view keeps each worker until its run closes, even after its own dispatch ends.
-  const otherAgents = useMemo(() => work === null ? agents : agents.filter(agent => !work.shownSessions.has(agent.sessionId)), [agents, work]);
+const NONE: readonly never[] = [];
+
+/** The live work, with the running agents that are not already a card (a playbook step, the Architecture review, an A/B trial). */
+function useLiveWork(work: RailWork | null, agents: readonly RunningAgent[]) {
+  // The chats view keeps each worker until its run closes, even after its own dispatch ends: only the running ones are live.
+  const otherAgents = useMemo(() => agents.filter((agent) => agent.state === 'running' && !work?.shownSessions.has(agent.sessionId)), [agents, work]);
   return {
-    ownerPlaybooks: work?.playbooks.owner ?? NO_PLAYBOOKS,
-    runningPlaybooks: work?.playbooks.running ?? NO_PLAYBOOKS,
-    architecture: work?.architecture ?? null,
-    abTests: work?.abTests ?? NO_AB_TESTS,
-    otherAgents,
+    running: work?.running ?? NONE, queued: work?.queued ?? NONE, playbooks: work?.playbooks ?? NONE,
+    abTests: work?.abTests ?? NONE, architecture: work?.architecture ?? null, otherAgents,
   };
 }
 
 type RailFacts = ReturnType<typeof useRailFacts>;
 
-function AgentsLabel({ needCount, activeCount }: Pick<RailFacts, 'needCount' | 'activeCount'>) {
-  const waiting = needCount > 0;
+/** The project's `inbox` view, what the owner does in it, and how many High items wait. */
+function useRailInbox(projectId: string) {
+  const view = { name: 'inbox', projectId } as const;
+  const entry = useView(view);
+  const inbox = useLastReady(entry);
+  const high = inbox === null ? 0 : inbox.counts.high ?? inbox.items.filter((item) => priorityOf(item) === 'high').length;
+  return { inbox, high, error: entry.status === 'error' ? entry.message : null, retry: useRetryView(view) };
+}
+
+function HighCount({ count }: { readonly count: number }) {
+  if (count === 0) return null;
+  return (
+    <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-warning px-1 text-[11px] font-bold tabular-nums text-background">
+      {count}<span className="sr-only"> high priority</span>
+    </span>
+  );
+}
+
+function RunningCount({ count }: { readonly count: number }) {
+  if (count === 0) return null;
+  return (
+    <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+      <StatusDot tone="building" className="animate-pulse motion-reduce:animate-none" />
+      {count}<span className="sr-only"> running</span>
+    </span>
+  );
+}
+
+interface LeadShortcutsProps {
+  readonly projectId: string;
+  readonly runningAgents: readonly RunningAgent[];
+  readonly onPick: (tab: LeadTab) => void;
+}
+
+/** Below `xl`, in the header: one button for each of the sheet's tabs. */
+export function LeadShortcuts({ projectId, runningAgents, onPick }: LeadShortcutsProps) {
+  const { activeCount } = useRailFacts(projectId, runningAgents);
+  const { high } = useRailInbox(projectId);
   return (
     <>
-      <Icon name="users" />Agents
-      {(waiting || activeCount > 0) && (
-        <>
-          <StatusDot tone={waiting ? 'needs_user' : 'building'}
-            className={waiting ? 'rounded-full' : 'animate-pulse motion-reduce:animate-none'} />
-          <span className="sr-only">{waiting ? `${needCount} ${needCount === 1 ? 'needs' : 'need'} you` : `${activeCount} active`}</span>
-        </>
-      )}
+      <Button variant="toolbar" icon="inbox" title="Inbox" aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
+        <HighCount count={high} />
+      </Button>
+      <Button variant="toolbar" icon="users" title="Agents" aria-label={activeCount ? `Agents, ${activeCount} running` : 'Agents'} onClick={() => onPick('agents')}>
+        <RunningCount count={activeCount} />
+      </Button>
+      <IconButton variant="toolbar" icon="terminal" label="Terminal" onClick={() => onPick('terminal')} />
     </>
   );
 }
 
-/** The tabs and the open tab's panel, shared by the docked rail and the Activity sheet. */
+/** The tabs and the open tab's panel, shared by the docked rail and the sheet. */
 function useRailView(props: LeadRailProps) {
-  const facts = useRailFacts(props.projectId, props.needs, props.runningAgents);
-  const [last, remember] = useState<{ projectId: string; diff: Diff }>();
-  const [tab, setTab] = useState('agents');
+  const facts = useRailFacts(props.projectId, props.runningAgents);
+  const inbox = useRailInbox(props.projectId);
+  const actions = useInboxActions();
+  const panel = useLeadPanel(props.projectId);
+  const tab = panel.tab ?? 'inbox';
   return {
-    header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={setTab} items={[
-      { value: 'agents', label: <AgentsLabel needCount={facts.needCount} activeCount={facts.activeCount} /> },
-      { value: 'source', label: <><Icon name="git-branch" />Source</> },
+    header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={(next) => panel.show(next as LeadTab)} items={[
+      { value: 'inbox', label: <><Icon name="inbox" />Inbox<HighCount count={inbox.high} /></> },
+      { value: 'agents', label: <><Icon name="users" />Agents<RunningCount count={facts.activeCount} /></> },
       { value: 'terminal', label: <><Icon name="terminal" />Terminal</> },
     ]} />,
     panel: tab === 'terminal' ? (
       <Suspense fallback={<Skeleton className="flex-1" />}>
         <LeadTerminal key={props.projectId} projectId={props.projectId} />
       </Suspense>
-    ) : tab === 'agents' ? <Agents {...props} facts={facts} /> : (
-      <LiveSource key={props.projectId} projectId={props.projectId}
-        cached={last?.projectId === props.projectId ? last.diff : undefined} remember={remember}>
-        {source => <LeadSource {...source} />}
-      </LiveSource>
-    ),
+    ) : tab === 'agents' ? <Agents {...props} facts={facts} /> : <Inbox {...props} state={inbox} actions={actions} />,
   };
 }
 
-function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSlice, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {
-  const onOpenWork = () => navigate(projectHref(projectId, 'work'));
-  const onOpenReleases = () => navigate(projectHref(projectId, 'releases'));
-  const { gates, ownerSlices, ownerPlaybooks, running, runningPlaybooks, otherAgents, queued, needCount } = facts;
+const olderTab = (more: readonly InboxCursor[], view: InboxView): 'needs' | 'activity' | 'done' | null => {
+  if (view === 'done') return olderOf(more, 'done').length ? 'done' : null;
+  const sources = more.filter(({ source }) => (source === 'snoozed') === (view === 'snoozed'));
+  if (olderOf(sources, 'needs').length) return 'needs';
+  return olderOf(sources, 'activity').length ? 'activity' : null;
+};
 
+/** `actions` with a playbook opened in its slide-over over Lead: its address is Lead's own, so going there would show nothing. */
+function withPlaybooks(actions: InboxActions, onOpenPlaybook: LeadRailProps['onOpenPlaybook']): InboxActions {
+  const opens = (item: InboxItem) => {
+    if (item.kind !== 'playbook' || item.runId === undefined) return false;
+    onOpenPlaybook(item.runId);
+    return true;
+  };
+  return {
+    ...actions,
+    open: (target, item) => void (opens(item) || actions.open(target, item)),
+    act: (target, item, button) => void (opens(item) || actions.act(target, item, button)),
+  };
+}
+
+interface InboxTabProps extends LeadRailProps {
+  readonly state: ReturnType<typeof useRailInbox>;
+  readonly actions: InboxActions;
+}
+
+function Inbox({ projectId, leadChats, questions, onOpenMessage, onOpenPlaybook, state: { inbox, error, retry }, actions }: InboxTabProps) {
+  const lists = useMemo(() => ({
+    rows: inbox?.items.map((item) => ({ projectId, item })) ?? [],
+    snoozed: inbox?.snoozed.map(({ item, until }) => ({ projectId, item, until })) ?? [],
+    done: inbox?.done.map(({ item, at, how, answer }) => ({ projectId, item, at, how, answer })) ?? [],
+  }), [projectId, inbox]);
+  const jumpOf = ({ item }: InboxRowData) => {
+    const target = messageTargetOf(item, questions);
+    if (target === null || !leadChats.some((chat) => chat.sessionId === target.sessionId)) return undefined;
+    return () => onOpenMessage(target.sessionId, target.ordinal);
+  };
+  const older = (view: InboxView) => {
+    const tab = inbox === null ? null : olderTab(inbox.more, view);
+    if (tab === null) return null;
+    return (
+      <Button variant="ghost" size="sm" iconRight="arrow-right" className="self-start"
+        onClick={() => navigate(projectHref(projectId, 'inbox', tab === 'needs' ? undefined : { tab }))}>See older items</Button>
+    );
+  };
+  return (
+    <div className="p-1">
+      <InboxPanel {...lists} actions={withPlaybooks(actions, onOpenPlaybook)} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
+    </div>
+  );
+}
+
+function Agents({ projectId, facts, onOpenAgent, onOpenSlice, onViewCode, onOpenPlaybook }: LeadRailProps & { facts: RailFacts }) {
+  const onOpenWork = () => navigate(projectHref(projectId, 'work'));
   return (
     <>
-      <div key={`${projectId}-${facts.loadingWork}`} aria-label="Agents" role="region" className="flex shrink-0 flex-col px-1 tabular-nums empty:hidden">
-        <WorkGroup key={String(facts.loading)} title="Needs you" count={needCount}>
-          {gates.map((gate) => <GateRow key={gate.releaseId} gate={gate} onOpenReleases={onOpenReleases} />)}
-          {facts.needs.map((need) => (
-            <NeedRow key={need.id} projectId={projectId} need={need} leadChat={leadChats.some((chat) => chat.sessionId === need.sessionId)} onOpenChat={onOpenChat} onOpenSlice={onOpenSlice} />
-          ))}
-          {ownerSlices.map((owned) => <SliceCard key={owned.slice.sliceId} {...owned} projectId={projectId} onOpenSlice={onOpenSlice} />)}
-          {ownerPlaybooks.map((run) => <PlaybookRow key={run.runId} run={run} now={Date.now()} onOpenPlaybook={onOpenPlaybook} />)}
-        </WorkGroup>
-        <ActiveWork running={running} playbooks={runningPlaybooks} agents={otherAgents} architecture={facts.architecture} abTests={facts.abTests} projectId={projectId} ticking={facts.activeCount > 0} onOpenSlice={onOpenSlice} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
-        <QueuedWork queued={queued} onOpenSlice={onOpenSlice} />
+      <div key={`${projectId}-${facts.loading}`} aria-label="Agents" role="region" className="flex shrink-0 flex-col px-1 tabular-nums empty:hidden">
+        <ActiveWork running={facts.running} playbooks={facts.playbooks} agents={facts.otherAgents} architecture={facts.architecture} abTests={facts.abTests} projectId={projectId} ticking={facts.activeCount > 0}
+          onOpenSlice={onOpenSlice} onViewCode={onViewCode} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
+        <QueuedWork queued={facts.queued} onOpenSlice={onOpenSlice} />
       </div>
       {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : (
         <EmptyState size="page" icon="users" title="All quiet"
@@ -308,68 +376,5 @@ function Agents({ projectId, facts, leadChats, onOpenChat, onOpenAgent, onOpenSl
           action={<Button size="sm" variant="outline" iconRight="arrow-right" onClick={onOpenWork}>Open Work</Button>} />
       ))}
     </>
-  );
-}
-
-const waiting = (since: number): string => `waiting ${duration(Date.now() - since)}`;
-
-/** A release waiting at its gate for the owner's go, reviewed on the Releases screen. */
-function GateRow({ gate, onOpenReleases }: { readonly gate: RailGate; readonly onOpenReleases: () => void }) {
-  return (
-    <StatusRow
-      layout="stacked"
-      icon="rocket"
-      code={gate.milestoneCode}
-      title={`Approve release ${gate.version ?? plainTitle(gate.milestoneTitle)}`}
-      badge={<StatusBadge tone="needs_user">Gate</StatusBadge>}
-      cue={waiting(gate.updatedAt)}
-      onClick={onOpenReleases}
-    />
-  );
-}
-
-interface NeedRowProps {
-  readonly projectId: string;
-  readonly need: Need;
-  /** The need was raised in one of the Lead chats, so it opens there. */
-  readonly leadChat: boolean;
-  readonly onOpenChat: (sessionId: SessionId, target?: ChatJumpTarget) => void;
-  readonly onOpenSlice: (sliceId: SliceId) => void;
-}
-
-/** A chat asking the owner (opened in its Lead chat), or a slice waiting on them (opened in the slice slide-over). */
-function NeedRow({ projectId, need, leadChat, onOpenChat, onOpenSlice }: NeedRowProps) {
-  const socket = useTransport();
-  const dismiss = useCardAction();
-  const { sessionId, sliceId, itemId, ordinal } = need;
-  const target = itemId !== undefined && ordinal !== undefined ? { itemId, ordinal } : undefined;
-  // A chat ask raised outside the Lead chats has nowhere to open here, so its row stays inert rather than looking clickable.
-  const open = sessionId !== null && leadChat ? () => onOpenChat(sessionId, target) : sliceId !== null ? () => onOpenSlice(sliceId) : undefined;
-  const asks = sessionId !== null;
-  return (
-    <StatusRow
-      layout="stacked"
-      {...(asks ? { icon: 'message-square' as const } : { tone: 'needs_user' as const })}
-      title={plainTitle(need.title)}
-      {...(dismiss.error === null ? {} : { meta: <span role="alert" className="text-destructive">{dismiss.error}</span> })}
-      badge={<StatusBadge tone="needs_user" icon={asks}>{asks ? 'Ask' : 'Waiting'}</StatusBadge>}
-      cue={waiting(need.at)}
-      {...(asks ? {
-        actions: (
-          <IconButton
-            icon="x"
-            label="Dismiss"
-            variant="ghost"
-            size="sm"
-            disabled={dismiss.pending}
-            onClick={(event) => {
-              event.stopPropagation();
-              dismiss.run(() => socket.call('chat.inbox', { op: 'dismiss', needId: need.id }, projectId));
-            }}
-          />
-        ),
-      } : {})}
-      {...(open === undefined ? {} : { onClick: open })}
-    />
   );
 }

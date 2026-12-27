@@ -36,7 +36,11 @@ interface InboxPanelProps extends InboxLists {
   readonly lead?: ReactNode;
   /** The exact High total where `rows` carry only some of them. */
   readonly highTotal?: number | undefined;
+  /** Where a card about a message shown beside the list goes; none for any other card. */
+  readonly jumpOf?: JumpOf;
 }
+
+type JumpOf = (row: InboxRowData) => (() => void) | undefined;
 
 const keyOf = (row: InboxRowData): string => moveKey(row, row.item);
 
@@ -72,7 +76,7 @@ const EMPTY: Readonly<Record<InboxView, { readonly title: string; readonly descr
 };
 
 /** The one Inbox list: what waits (High first), what is snoozed and what is done. Lead and Home feed it alike. */
-export function InboxPanel({ actions, loading = false, error = null, onRetry, older, message = false, lead, highTotal, ...lists }: InboxPanelProps) {
+export function InboxPanel({ actions, loading = false, error = null, onRetry, older, message = false, lead, highTotal, jumpOf, ...lists }: InboxPanelProps) {
   const [view, setView] = useState<InboxView>('todo');
   useReportedRows(actions, loading ? null : lists.rows);
   const { now, uncarried, count } = tally(lists, actions.moves, highTotal);
@@ -86,7 +90,7 @@ export function InboxPanel({ actions, loading = false, error = null, onRetry, ol
       {error !== null && <Failed error={error} loading={loading} onRetry={onRetry} />}
       {loading ? error === null && <Loading /> : (
         <>
-          {count[view] === 0 ? <EmptyState size="panel" icon="inbox" {...EMPTY[view]} /> : <Rows view={view} lists={now} actions={actions} message={message} uncarried={uncarried} />}
+          {count[view] === 0 ? <EmptyState size="panel" icon="inbox" {...EMPTY[view]} /> : <Rows view={view} lists={now} actions={actions} message={message} uncarried={uncarried} jumpOf={jumpOf} />}
           {older?.(view)}
         </>
       )}
@@ -144,14 +148,15 @@ interface RowsProps {
   readonly message: boolean;
   /** High items counted but not listed. */
   readonly uncarried: number;
+  readonly jumpOf: JumpOf | undefined;
 }
 
-function Rows({ view, lists, actions, message, uncarried }: RowsProps) {
+function Rows({ view, lists, actions, message, uncarried, jumpOf }: RowsProps) {
   if (view === 'snoozed') {
-    return <FlatList aria-label="Snoozed" className="md:mx-0">{lists.snoozed.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} state={{ view, until: row.until }} />)}</FlatList>;
+    return <FlatList aria-label="Snoozed" className="md:mx-0">{lists.snoozed.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} state={{ view, until: row.until }} onJump={jumpOf?.(row)} />)}</FlatList>;
   }
   if (view === 'done') {
-    return <FlatList aria-label="Done" className="md:mx-0">{lists.done.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} state={{ view, at: row.at, how: row.how, answer: row.answer }} />)}</FlatList>;
+    return <FlatList aria-label="Done" className="md:mx-0">{lists.done.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} state={{ view, at: row.at, how: row.how, answer: row.answer }} onJump={jumpOf?.(row)} />)}</FlatList>;
   }
   const groups = byPriority(lists.rows, (row) => row.item);
   return (
@@ -163,7 +168,7 @@ function Rows({ view, lists, actions, message, uncarried }: RowsProps) {
           // only High stands on cards; the rest are plain rows
           <RailGroup key={priority} title={LABEL[priority]} count={count} queued={priority !== 'high'} phase="still">
             <FlatList aria-label={LABEL[priority]} className="md:mx-0">
-              {groups[priority].map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} />)}
+              {groups[priority].map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} onJump={jumpOf?.(row)} />)}
             </FlatList>
           </RailGroup>
         );

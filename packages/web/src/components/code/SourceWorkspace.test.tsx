@@ -183,3 +183,24 @@ test('a worktree that disappears closes its open file instead of reading it from
   expect(query('[aria-label="File"]')!.textContent).toContain('Pick a file');
   expect(wire.calls('git.diff')).toEqual([{ target: 'milestone', milestoneId, path: file.path, fullFile: true }]);
 });
+
+test('only a slice with a live build is offered, and a failed read of it retries that build', async () => {
+  const wire = renderOnWire(<SourceWorkspace projectId="p" />);
+  const slice = { sliceId: '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f', sliceCode: 'M127-2', title: 'Build', state: 'active', hold: null, nextRetryAt: null,
+    currentStep: 'build', workflowSlug: 'feature', milestoneId, milestoneCode: 'M127', milestoneTitle: 'Source', queuedSeq: null, updatedAt: 0 };
+  const held = { ...slice, sliceId: '2c6d4b2f-8e3a-4f9b-8d7c-2b3c4d5e6f70', sliceCode: 'M127-3', state: 'queued', queuedSeq: 1 };
+  const worktrees = [{ sliceId: slice.sliceId, title: 'Build', code: 'M127/01', branch: 'relay/build' }];
+  await wire.show('workRail', { active: [slice, held], queued: [], recent: [], playbooks: [], gates: [] });
+  await wire.show('source', { ...clean, worktrees });
+  await act(async () => { query('[aria-label="Branch / Worktree: main"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); });
+  const items = () => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+  expect(items().map((item) => item.textContent)).toEqual(['main', 'M127-2 · Build']);
+  await act(async () => items()[1]!.click());
+  const reads = () => wire.views().filter((name) => name === 'source').length;
+  await wire.show('source', { ...unavailable, worktrees });
+  const before = reads();
+  await press('Retry');
+  expect(reads()).toBe(before + 1);
+  await wire.show('source', { ...clean, worktree: { path: '/build', branch: 'relay/build' }, worktrees });
+  expect(query('[aria-label="Branch / Worktree: M127-2"]')).not.toBeNull();
+});

@@ -1,5 +1,4 @@
 import { navigate, projectHref } from '../layouts/nav';
-import { RETRY_HINT } from './HoldHints';
 import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { Children, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement } from 'react';
@@ -18,31 +17,25 @@ import { Button } from './relay/Button';
 import { Icon } from './relay/Icon';
 import { ItemCard } from './relay/ItemCard';
 import { StatusRow } from './relay/Panel';
-import { SliceStatusIcon, StatusDot, StatusBadge, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
+import { SliceStatusIcon, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
 import { ModelBadge, StepRunner } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
-import { duration, RailSliceTrack, retryableStep, slotWaitLabel, StepGlyph } from './SliceStepTrack';
+import { duration, RailSliceTrack, slotWaitLabel, StepGlyph } from './SliceStepTrack';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
-export type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
-export type RailGate = ViewValue<'workRail'>['gates'][number];
+type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
 type RailArchitecture = NonNullable<ViewValue<'workRail'>['architecture']>;
-export type RailAbTest = NonNullable<ViewValue<'workRail'>['abTests']>[number];
-export interface RailSlice { readonly slice: WorkRailSlice; readonly status: SliceStatus }
+type RailAbTest = NonNullable<ViewValue<'workRail'>['abTests']>[number];
+interface RailSlice { readonly slice: WorkRailSlice; readonly status: SliceStatus }
 
 /** The work rail's slices by where the rail shows them, each with its one status. */
 export interface RailWork {
-  /** Waiting on the owner: shown under Needs you. */
+  /** Waiting on the owner: listed in the Inbox, counted by `/status`. */
   readonly owner: readonly RailSlice[];
   readonly queued: readonly RailSlice[];
   readonly running: readonly RailSlice[];
-  /** The releases waiting at their gate, as the view lists them. */
-  readonly gates: readonly RailGate[];
-  /** The playbook runs, grouped as the slices are: waiting at their gate or running. */
-  readonly playbooks: {
-    readonly owner: readonly RailPlaybook[];
-    readonly running: readonly RailPlaybook[];
-  };
+  /** The playbook runs under way; one waiting at its gate is in the Inbox. */
+  readonly playbooks: readonly RailPlaybook[];
   /** The Architecture review under way; null when none is. */
   readonly architecture: RailArchitecture | null;
   /** The open A/B tests. */
@@ -53,7 +46,7 @@ export interface RailWork {
 
 /**
  * Sorts the bounded `workRail` view by `sliceStatusOf` alone. A slice held for the system or stopped by the owner is
- * left off: the rail shows what needs the owner, and what is queued or running.
+ * left off: the rail shows only what is queued or running, and what needs the owner is in the Inbox.
  */
 function railWorkOf(value: ViewValue<'workRail'>): RailWork {
   const owner: RailSlice[] = [];
@@ -64,16 +57,13 @@ function railWorkOf(value: ViewValue<'workRail'>): RailWork {
     else if (isInFlight(status)) running.push({ slice, status });
   }
   const queued = value.queued.map((slice, index) => ({ slice, status: sliceStatusOf(slice, { queuePosition: index + 1 }) }));
-  const playbooks = {
-    owner: value.playbooks.filter((run) => run.state === 'awaiting_gate'),
-    running: value.playbooks.filter((run) => run.state === 'running'),
-  };
+  const playbooks = value.playbooks.filter((run) => run.state === 'running');
   const architecture = value.architecture ?? null;
   const shownSessions = new Set(value.playbooks.flatMap((run) => run.steps.flatMap((step) => (step.sessionId === null ? [] : [step.sessionId]))));
   if (architecture?.sessionId) shownSessions.add(architecture.sessionId);
   const abTests = value.abTests ?? [];
   for (const { sessionIds } of abTests) for (const id of sessionIds) shownSessions.add(id);
-  return { owner, queued, running, gates: value.gates, playbooks, architecture, abTests, shownSessions };
+  return { owner, queued, running, playbooks, architecture, abTests, shownSessions };
 }
 
 /** The project's live work for the Lead rail, from the bounded `workRail` view; null until it first arrives. */
@@ -84,62 +74,14 @@ export function useRailWork(projectId: string): RailWork | null {
 
 const sentence = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
-type OwnerStatus = Extract<SliceStatus, { kind: 'waiting_owner' }>;
-
-type Attention = { action: 'review' | 'retry' | 'inspect'; reason: string };
-const APPROVAL: Attention = { action: 'review', reason: 'Approval required' };
-
-function attentionFor(status: OwnerStatus, budgetCapReached: WorkRailSlice['budgetCapReached']): Attention {
-  if (retryableStep(status, budgetCapReached)) return { action: 'retry', reason: status.reason };
-  switch (status.code) {
-    case 'waiting_owner': return { action: 'review', reason: status.reason };
-    case 'escalation_exhausted':
-      if (budgetCapReached) return { action: 'inspect', reason: 'Budget cap reached' };
-      break;
-  }
-  return { action: 'inspect', reason: status.reason };
-}
-
-function RetryButton({ projectId, sliceId }: { projectId: string; sliceId: SliceId }) {
-  const socket = useTransport();
-  const { pending, error, run } = useCardAction();
-  return <>
-    <p className="caption w-full text-muted-foreground">{RETRY_HINT}</p>
-    <Button size="sm" variant="toolbar" icon="rotate-ccw" loading={pending} onClick={event => {
-      event.stopPropagation();
-      run(() => socket.call('pipeline.retry', { target: 'slice', sliceId }, projectId));
-    }}>Retry</Button>
-    <CardError error={error} />
-  </>;
-}
-
-function WorkCard({ attention, retry, ...card }: ComponentProps<typeof ItemCard> & {
-  attention: Attention | undefined;
-  retry?: ReactElement | undefined;
-}) {
-  if (!attention) return <ItemCard singleLine {...card} />;
-  const failed = attention.action === 'retry';
-  const review = attention.action === 'review';
-  return (
-    <div className={`rounded-xl ring-1 ring-inset ${failed ? 'ring-destructive/20' : 'ring-warning/20'}`}>
-      <ItemCard singleLine {...card} indicator={<StatusDot tone={failed ? 'failed' : 'needs_user'} className="size-2 rotate-0 rounded-full ring-4 ring-current/10" />} />
-      <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5">
-        {failed && retry}
-        <Button size="sm" className="rounded-full" variant={review ? 'primary' : 'ghost'} onClick={card.onClick}>
-          {review ? 'Review →' : 'Inspect →'}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 interface SliceCardProps extends RailSlice {
-  readonly projectId?: string;
-  /** The right of the card's top line: a queue position, an age. */
+  /** The right of the card's top line: a queue position. */
   readonly cue?: string;
   /** Shows the live step, its elapsed time and model (an active slice). */
   readonly now?: number;
   readonly onOpenSlice: (sliceId: SliceId) => void;
+  /** Offers the build's changes: only a build with a worktree has them. */
+  readonly onViewCode?: (sliceId: SliceId) => void;
 }
 
 function sliceTitle({ title, sliceCode }: WorkRailSlice) {
@@ -154,7 +96,6 @@ const readable = (name: string) => sentence(name.replace(/[_-]/g, ' '));
 
 interface MetadataProps {
   readonly workflow: ReactElement;
-  readonly attention: Attention | undefined;
   readonly stepType?: string | undefined;
   readonly activeModel: string | undefined;
   readonly activeRunner: string | undefined;
@@ -162,13 +103,13 @@ interface MetadataProps {
   readonly waiting?: string | undefined;
 }
 
-function WorkMetadata({ workflow, attention, stepType, activeModel, activeRunner, activeEffort, waiting }: MetadataProps) {
+function WorkMetadata({ workflow, stepType, activeModel, activeRunner, activeEffort, waiting }: MetadataProps) {
   return (
-    <div className={`flex min-w-0 items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground ${attention ? '' : 'flex-wrap'}`}>
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
       <span className="inline-flex max-w-full overflow-hidden text-foreground/80 *:text-inherit">
         {workflow}
       </span>
-      {attention ? <span className={`min-w-0 line-clamp-2 wrap-anywhere tabular-nums font-medium ${attention.action === 'retry' ? 'text-destructive' : 'text-warning'}`}>{plainTitle(attention.reason)}</span> : waiting ? <span>{waiting}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} />}
+      {waiting ? <span>{waiting}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} />}
     </div>
   );
 }
@@ -179,19 +120,17 @@ function sliceElapsedMs(now: number | undefined, start: number | undefined) {
   return now !== undefined && start !== undefined ? now - start : undefined;
 }
 
-export function SliceCard({ slice, status, cue, now, onOpenSlice, projectId }: SliceCardProps) {
-  const attention = status.kind === 'waiting_owner' ? attentionFor(status, slice.budgetCapReached) : undefined;
+function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode }: SliceCardProps) {
   const elapsedMs = sliceElapsedMs(now, slice.stepStartedAt);
-  const showSteps = (now !== undefined || attention) && slice.currentStep;
-  const age = attention ? duration(Date.now() - slice.updatedAt) : cue ?? (elapsedMs === undefined ? undefined : duration(elapsedMs));
+  const showSteps = now !== undefined && slice.currentStep;
   return (
-    <WorkCard kind="slice" title={sliceTitle(slice)} cue={age} onClick={() => onOpenSlice(slice.sliceId)}
-      attention={attention} retry={projectId ? <RetryButton projectId={projectId} sliceId={slice.sliceId} /> : undefined}
-      indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}>
-      <WorkMetadata attention={attention} stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={slotWaitLabel(slice.waitingFor, status)}
+    <ItemCard singleLine kind="slice" title={sliceTitle(slice)} cue={cue ?? (elapsedMs === undefined ? undefined : duration(elapsedMs))} onClick={() => onOpenSlice(slice.sliceId)}
+      indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}
+      actions={onViewCode && <Button size="sm" variant="ghost" icon="code" onClick={() => onViewCode(slice.sliceId)}>View code</Button>}>
+      <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={slotWaitLabel(slice.waitingFor, status)}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
-    </WorkCard>
+    </ItemCard>
   );
 }
 
@@ -209,24 +148,22 @@ function playbookStep(step: RailPlaybook['steps'][number], now: number) {
 }
 
 /** A playbook run as a rail card, opening its inspector. */
-export function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void }) {
-  const waiting = run.state === 'awaiting_gate';
-  const active = run.steps.find(step => step.status === (waiting ? 'waiting' : 'running'));
-  const since = waiting ? run.updatedAt : active?.startedAt ?? run.createdAt;
+function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void }) {
+  const active = run.steps.find(step => step.status === 'running');
+  const since = active?.startedAt ?? run.createdAt;
   const showSteps = run.steps.length > 1;
-  const attention = waiting ? APPROVAL : undefined;
   return (
-    <WorkCard attention={attention} kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - since)}
+    <ItemCard singleLine kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - since)}
       indicator={showSteps ? null : <StepNode state="active" label="Running" />}
       onClick={() => onOpenPlaybook(run.runId)}>
-      <WorkMetadata attention={attention} stepType={active?.type} activeModel={active?.model} activeRunner={active?.runner} workflow={
+      <WorkMetadata stepType={active?.type} activeModel={active?.model} activeRunner={active?.runner} workflow={
         <span className="inline-flex min-w-0 items-center gap-1 font-medium">
           <StepGlyph name={run.workflowSlug} />
           <span className="truncate">{plainTitle(run.title)}</span>
         </span>
       } />
       {showSteps && <S1StepTrack steps={run.steps.map(step => playbookStep(step, now))} />}
-    </WorkCard>
+    </ItemCard>
   );
 }
 
@@ -343,7 +280,7 @@ function PresenceCard({ element, phase, spaced, remove }: Card & { spaced: boole
   );
 }
 
-export function WorkGroup({ children, ...group }: Omit<ComponentProps<typeof RailGroup>, 'phase'>) {
+function WorkGroup({ children, ...group }: Omit<ComponentProps<typeof RailGroup>, 'phase'>) {
   const reduced = useMediaQuery('(prefers-reduced-motion: reduce)');
   const [state, setState] = useState(() => ({ children, reduced, cards: cardsOf(children, [], false) }));
   if (children !== state.children || reduced !== state.reduced) {
@@ -371,16 +308,17 @@ interface ActiveProps {
   readonly onOpenSlice: (sliceId: SliceId) => void;
   readonly onOpenPlaybook: (runId: RunId) => void;
   readonly onOpenAgent: (agent: RunningAgent) => void;
+  readonly onViewCode: (sliceId: SliceId) => void;
 }
 
 /** Active: the slices in flight, the playbook runs, the A/B tests, the Architecture review, then the other agents working for Lead; a click opens the slice, the run or the agent's transcript. */
-export function ActiveWork({ running, playbooks, abTests, agents, architecture, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent, projectId }: ActiveProps) {
+export function ActiveWork({ running, playbooks, abTests, agents, architecture, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent, onViewCode, projectId }: ActiveProps) {
   const count = running.length + playbooks.length + abTests.length + agents.length + (architecture ? 1 : 0);
   const now = useNow(ticking);
   return (
     <WorkGroup title="Active" count={count}>
       {running.map((item) => (
-        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} />
+        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} onViewCode={onViewCode} />
       ))}
       {playbooks.map((run) => (
         <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} />
@@ -391,20 +329,18 @@ export function ActiveWork({ running, playbooks, abTests, agents, architecture, 
       {architecture && (
         <ArchitectureRow key={architecture.runId} review={architecture} now={now} onOpenAgent={onOpenAgent} projectId={projectId} />
       )}
-      {agents.map((agent) => {
-        const tone = STEP_STATUS_TONE[agent.state === 'done' ? 'succeeded' : agent.state];
-        return <div key={agent.sessionId} className="[&_[data-tone=building]]:text-foreground">
+      {agents.map((agent) => (
+        <div key={agent.sessionId} className="[&_[data-tone=building]]:text-foreground">
           <StatusRow
             layout="stacked"
-            tone={tone}
+            tone={STEP_STATUS_TONE[agent.state === 'done' ? 'succeeded' : agent.state]}
             title={<span className="block truncate" title={plainTitle(agent.title)}>{plainTitle(agent.title)}</span>}
             meta={agent.agent}
             cue={elapsedOf(agent, now)}
-            badge={agent.state === 'running' ? undefined : <StatusBadge tone={tone} icon={false}>{agent.state}</StatusBadge>}
             onClick={() => onOpenAgent(agent)}
           />
-        </div>;
-      })}
+        </div>
+      ))}
     </WorkGroup>
   );
 }

@@ -17,7 +17,7 @@ import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext, type ThreadUsage } from '../components/ContextMeter';
 import { mergeThreadUsage } from '../components/thread-usage';
 import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, handoverReference, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
-import { LeadActivity, LeadRail, type ChatJumpTarget } from '../components/LeadRail';
+import { LeadActivity, LeadRail, LeadShortcuts, useLeadPanel } from '../components/LeadRail';
 import type { ArchitectureReviewActions } from '../components/ArchitectureReviewCard';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
@@ -70,8 +70,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const { draft, savedDraft, hydrated, history, context, statusContext, activeCompact, compactHeld, feed, threadUsage, compact, startCompact } = useComposerChat(socket, projectId, opened, picked, stream, fail, clearError, locked);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
-  const needJump = useNeedJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
-  useWatchPresence(socket, projectId, thread, fail);
+  const messageJump = useMessageJump(opened, stream.caughtUp, thread.select, stream.jumpToItem, search, fail);
+  useWatchPresence(socket, projectId, thread, stream, fail);
 
   // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message
   const send = async (text: string, attachments: readonly string[], steer: boolean, mentions: readonly Mention[]) => {
@@ -165,17 +165,18 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   });
   const rail = {
     projectId,
-    needs: needs.list,
     leadChats: thread.leadChats,
     runningAgents: thread.runningAgents,
-    onOpenChat: needJump.openChat,
+    questions: needs.questions,
+    onOpenMessage: messageJump.openMessage,
     onOpenAgent: agent.open,
     onOpenSlice: slice.roadmap.openSlice,
+    onViewCode: slice.viewCode,
     onOpenPlaybook: shownRun.open,
   };
   return (
     <>
-      <ChatHeader activity={rail} onSearch={search.open} />
+      <ChatHeader rail={rail} onSearch={search.open} />
       <WorkspaceSplit
         selfScrolling
         inspector={<LeadRail {...rail} />}
@@ -240,11 +241,11 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || feed.length === 0 ? (
           <LeadEmpty loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={needJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} onAwayChange={setAway} draftScope={draftScope} readOnly={archived} handover={handover} onOpenChat={thread.select} />
+          <ChatFeed key={opened} items={feed} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} abTest={abTest.actions} architecture={architecture} jump={messageJump.jump} roadmap={slice.roadmap} releases={releases} history={stream} onAwayChange={setAway} draftScope={draftScope} readOnly={archived} handover={handover} onOpenChat={thread.select} />
         )}
       </WorkspaceSplit>
       {fresh.dialog}
-      <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
+      <SliceSlideOver projectId={projectId} sliceId={slice.shown} initialTab={slice.tab} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
       <PlaybookSlideOver projectId={projectId} runId={shownRun.shown} actions={playbook.actions} onClose={shownRun.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={agent.watched} onClose={agent.close} />
       <AgentTranscriptSlideOver projectId={projectId} agent={playbook.watched} onClose={playbook.close} />
@@ -417,12 +418,23 @@ const tabVisible = (): boolean => document.visibilityState === 'visible';
 const isOpen = (status: string): boolean => status === 'open';
 
 /**
- * Tells the server which chat the owner is watching: the open one while this tab is visible, none when it is hidden or
- * the screen is left. An unread chat watched is marked read, which clears its dot; the server only ever moves it forward.
+ * Tells the server which chat the owner is watching: the open one while this tab is visible and the Inbox sheet (below
+ * `xl`) does not lie over it, none otherwise or once the screen is left. An unread chat watched is marked read up to the newest item received, so a
+ * reply still on its way stays unread; the server only ever moves it forward.
  */
-function useWatchPresence(socket: RelaySocket, projectId: string, { opened, summary }: ReturnType<typeof useLeadThread>, fail: (failure: unknown) => void) {
+function useWatchPresence(
+  socket: RelaySocket,
+  projectId: string,
+  { opened, summary }: ReturnType<typeof useLeadThread>,
+  { caughtUp, newest }: ReturnType<typeof useChatItems>,
+  fail: (failure: unknown) => void,
+) {
+  const docked = useMediaQuery(XL_UP);
+  const panel = useLeadPanel(projectId);
   const unread = summary?.unread === true;
-  const visible = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
+  const received = caughtUp ? newest?.ordinal : undefined;
+  const tabShown = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
+  const visible = tabShown && (docked || panel.tab !== 'inbox');
   const online = useStore(socket.connection, isOpen);
   useEffect(() => {
     socket.setWatching(visible ? projectId : null, visible ? opened : null);
@@ -430,11 +442,11 @@ function useWatchPresence(socket: RelaySocket, projectId: string, { opened, summ
   useEffect(() => () => socket.setWatching(null, null), [socket]);
   // offline, the read waits for the reconnect, which runs this again; a read lost to a dropped connection is no error to show
   useEffect(() => {
-    if (!online || !visible || !unread || opened === null) return;
-    socket.call('chat.update', { set: 'read', sessionId: opened }, projectId).catch((failure: unknown) => {
+    if (!online || !visible || !unread || opened === null || received === undefined) return;
+    socket.call('chat.update', { set: 'read', sessionId: opened, upToOrdinal: received }, projectId).catch((failure: unknown) => {
       if (socket.connection.get() === 'open') fail(failure);
     });
-  }, [socket, projectId, opened, online, visible, unread, fail]);
+  }, [socket, projectId, opened, online, visible, unread, received, fail]);
 }
 
 /**
@@ -488,10 +500,10 @@ function useChatSearch(
 }
 
 /**
- * Jumps from a **Needs you** chat row to its open question or release card: immediately when that chat is open and
- * caught up, or once switching chats finishes catching up.
+ * Jumps from an Inbox card to the reply it is about: immediately when that chat is open and caught up, or once switching
+ * chats finishes catching up.
  */
-function useNeedJump(
+function useMessageJump(
   opened: SessionId | null,
   caughtUp: boolean,
   select: (sessionId: SessionId) => void,
@@ -501,43 +513,36 @@ function useNeedJump(
 ) {
   const { close: closeSearch } = search;
   const [jump, setJump] = useState<{ readonly chat: SessionId; readonly feed: FeedJump } | null>(null);
-  const [pending, setPending] = useState<{ readonly sessionId: SessionId; readonly target: ChatJumpTarget } | null>(null);
+  const [pending, setPending] = useState<{ readonly sessionId: SessionId; readonly ordinal: number } | null>(null);
   if (jump !== null && jump.chat !== opened) setJump(null);
-  // The newest jump wins: a search jump replaces a need jump for good, so closing search never scrolls back to it.
+  // The newest jump wins: a search jump replaces a card's jump for good, so closing search never scrolls back to it.
   if (search.jump !== null && (jump !== null || pending !== null)) {
     setJump(null);
     setPending(null);
   }
+  const go = useCallback(
+    (sessionId: SessionId, ordinal: number) => {
+      setPending(null);
+      setJump({ chat: sessionId, feed: { replyAt: ordinal } });
+      jumpToItem(ordinal).catch(fail);
+    },
+    [jumpToItem, fail],
+  );
   useEffect(() => {
     if (pending === null) return;
-    if (opened !== pending.sessionId) {
-      setPending(null);
-      return;
-    }
-    if (!caughtUp) return;
-    setPending(null);
-    setJump({ chat: pending.sessionId, feed: { itemId: pending.target.itemId } });
-    jumpToItem(pending.target.ordinal).catch(fail);
-  }, [pending, opened, caughtUp, jumpToItem, fail]);
-  const openChat = useCallback(
-    (sessionId: SessionId, target?: ChatJumpTarget) => {
+    if (opened !== pending.sessionId) setPending(null);
+    else if (caughtUp) go(pending.sessionId, pending.ordinal);
+  }, [pending, opened, caughtUp, go]);
+  const openMessage = useCallback(
+    (sessionId: SessionId, ordinal: number) => {
       select(sessionId);
-      if (target === undefined) {
-        setPending(null);
-        return;
-      }
       closeSearch();
-      if (opened === sessionId && caughtUp) {
-        setPending(null);
-        setJump({ chat: sessionId, feed: { itemId: target.itemId } });
-        jumpToItem(target.ordinal).catch(fail);
-        return;
-      }
-      setPending({ sessionId, target });
+      if (opened === sessionId && caughtUp) go(sessionId, ordinal);
+      else setPending({ sessionId, ordinal });
     },
-    [opened, caughtUp, select, jumpToItem, closeSearch, fail],
+    [opened, caughtUp, select, closeSearch, go],
   );
-  return { jump: search.jump ?? (jump !== null && jump.chat === opened ? jump.feed : null), openChat };
+  return { jump: search.jump ?? (jump !== null && jump.chat === opened ? jump.feed : null), openMessage };
 }
 
 /**
@@ -818,17 +823,18 @@ function useMentionSource(socket: RelaySocket, projectId: string): MentionSource
 }
 
 /**
- * The one slice shown in the live slice slide-over, opened from the feed's cards and the rail alike; and the Roadmap,
- * opened on exactly the items a card names.
+ * The one slice shown in the live slice slide-over, opened from the feed's cards and the rail alike (on its changes by
+ * View code); and the Roadmap, opened on exactly the items a card names.
  */
 function useSliceOpener(projectId: string) {
-  const [shown, setShown] = useState<SliceId | null>(null);
+  const [shown, setShown] = useState<{ readonly sliceId: SliceId; readonly tab?: 'changes' } | null>(null);
   const close = useCallback(() => setShown(null), []);
+  const viewCode = useCallback((sliceId: SliceId) => setShown({ sliceId, tab: 'changes' }), []);
   const roadmap = useMemo<RoadmapOpens>(
-    () => ({ projectId, openSlice: setShown, openRoadmap: (target) => navigate(workHref(target, projectId)) }),
+    () => ({ projectId, openSlice: (sliceId) => setShown({ sliceId }), openRoadmap: (target) => navigate(workHref(target, projectId)) }),
     [projectId],
   );
-  return { shown, close, roadmap };
+  return { shown: shown?.sliceId ?? null, tab: shown?.tab, close, viewCode, roadmap };
 }
 
 /** The one playbook run shown in the live playbook slide-over, opened from the rail. */
@@ -998,15 +1004,29 @@ function useQueueActions(socket: RelaySocket, projectId: string, sessionId: Sess
 
 interface ChatHeaderProps {
   readonly onSearch: (() => void) | null;
-  /** What the Activity sheet lists, below `xl` where the rail is not docked. */
-  readonly activity: ComponentProps<typeof LeadRail>;
+  /** What the sheet's tabs hold, below `xl` where the rail is not docked. */
+  readonly rail: ComponentProps<typeof LeadRail>;
 }
 
-function ChatHeader({ onSearch, activity }: ChatHeaderProps) {
+/**
+ * Whether the sheet is open: below `xl`, while the address names a tab. One named while the panel was docked is no
+ * request for the sheet, so narrowing the window drops it rather than covering the chat.
+ */
+function useSheetOpen(docked: boolean, { tab, close }: ReturnType<typeof useLeadPanel>): boolean {
+  const [wasDocked, setWasDocked] = useState(docked);
+  if (docked && !wasDocked) setWasDocked(true);
+  if (!docked && wasDocked && tab === null) setWasDocked(false);
+  const left = !docked && wasDocked && tab !== null;
+  useEffect(() => {
+    if (left) close();
+  }, [left, close]);
+  return !docked && !wasDocked && tab !== null;
+}
+
+function ChatHeader({ onSearch, rail }: ChatHeaderProps) {
   const docked = useMediaQuery(XL_UP);
-  const [activityOpen, setActivityOpen] = useState(false);
-  // Docking unmounts the sheet; drop its open flag so shrinking back below `xl` does not reopen it.
-  if (docked && activityOpen) setActivityOpen(false);
+  const panel = useLeadPanel(rail.projectId);
+  const sheetOpen = useSheetOpen(docked, panel);
   return (
     <>
       <PageHeader
@@ -1015,11 +1035,11 @@ function ChatHeader({ onSearch, activity }: ChatHeaderProps) {
         actions={
           <div className="flex shrink-0 items-center gap-1.5">
             {onSearch && <IconButton variant="toolbar" icon="search" label="Search this chat" size="md" onClick={onSearch} />}
-            {!docked && <IconButton variant="toolbar" icon="panel-right" label="Activity" size="md" onClick={() => setActivityOpen(true)} />}
+            {!docked && <LeadShortcuts projectId={rail.projectId} runningAgents={rail.runningAgents} onPick={panel.show} />}
           </div>
         }
       />
-      <LeadActivity {...activity} open={activityOpen && !docked} onOpenChange={setActivityOpen} />
+      <LeadActivity {...rail} open={sheetOpen} onOpenChange={(open) => !open && panel.close()} />
     </>
   );
 }

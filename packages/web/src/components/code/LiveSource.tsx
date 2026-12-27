@@ -19,7 +19,7 @@ function isGone(pick: SourcePick, { worktrees, milestoneWorktrees }: Lists): boo
   return pick.target === 'milestone' && !!milestoneWorktrees && !milestoneWorktrees.some(copy => copy.milestoneId === pick.milestoneId);
 }
 
-/** The live `source` view for the picked checkout, shared by the Lead rail and the full-screen Source workspace. */
+/** The live `source` view for the picked checkout, as the Source workspace shows it. */
 export function LiveSource({ projectId, children, ...cache }: SourceCache & Render & { projectId: string }) {
   const work = useLastReady(useView({ name: 'workRail', projectId }));
   const [selected, select] = useState<SourcePick>(WORKING);

@@ -4,7 +4,7 @@
 import { cleanPlainText, RUNNERS, type EngineToServer, type RpcInput, type SessionId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { addModelSwitch, messageOf, payloadOf, type ReadBlob } from './chat-items';
+import { addModelSwitch, messageOf, payloadOf, SHOWN_KINDS, type ReadBlob } from './chat-items';
 import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 import { assertChatOpenToChange, assertHandoverDeletable, cancelPendingHandover, dropHandoverAttempts } from './handover-cutover';
@@ -134,11 +134,13 @@ function snoozeEnd(until: number, now: number): number {
 
 /**
  * What turn `?2` of Lead chat `?1` said, when it was asked (not a compaction) and answered: the open question it asks,
- * else its newest message, and the ordinal it ended at. It is urgent when it asks that question, or the turn carried a
+ * else its newest message, and the ordinal of the last item it shows (a runner may end a turn on an update no chat shows,
+ * which a reader could never say they had reached). It is urgent when it asks that question, or the turn carried a
  * reminder or a finished report (`mail_turn`). Read through the turn's items by `items_turn`.
  */
 const REPLIED = `SELECT coalesce(nullif(s.title, ''), s.agent_name) AS title, i.kind = 'question' AS question, i.payload_json AS payload,
-    b.hash AS hash, (SELECT max(ordinal) FROM items WHERE turn_id = t.id) AS upTo, coalesce(t.stop_reason, '') = 'cancelled' AS cancelled,
+    b.hash AS hash, (SELECT max(ordinal) FROM items WHERE turn_id = t.id AND hidden = 0 AND kind IN ${SHOWN_KINDS}) AS upTo,
+    coalesce(t.stop_reason, '') = 'cancelled' AS cancelled,
     (i.kind = 'question' OR EXISTS (SELECT 1 FROM agent_mail WHERE wake_turn_id = t.id AND kind IN ('reminder', 'report'))) AS urgent
   FROM sessions AS s JOIN turns AS t ON t.id = ?2 AND t.session_id = s.id AND t.state = 'done' AND t.source <> 'compact'
     JOIN items AS i ON i.turn_id = t.id LEFT JOIN item_blobs AS b ON b.item_id = i.id
@@ -210,7 +212,7 @@ export function replyPreview(said: string): string | null {
 
 /**
  * Inside the transaction that ends its turn: when `reply` is past what the owner was last notified of, moves the chat's
- * notify cursor to its last item (so the chat reads unread), keeps its one-line `preview` and, when urgent, its
+ * notify cursor to its last shown item (so the chat reads unread), keeps its one-line `preview` and, when urgent, its
  * position. Answers whether it did.
  */
 export function recordReply(conn: Pick<SqlConnection, 'prepare' | 'changed'>, reply: Reply, preview: string | null): boolean {

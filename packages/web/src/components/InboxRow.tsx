@@ -99,25 +99,31 @@ interface InboxRowProps {
   readonly state?: InboxRowState;
   /** Home's message-inbox rows: more air, an unread dot, and the buttons beside the message where there is room. */
   readonly message?: boolean;
+  /** The card is about a message beside this list: pressing it goes there, so no button to open it is drawn. */
+  readonly onJump?: (() => void) | undefined;
 }
 
 /**
  * The one Inbox card, the same wherever it is listed: it draws what the item declares (priority, badge, buttons, what it
  * can open, whether it can be put away), never what kind of item it is. A waiting card leaves as soon as it is dealt with.
  */
-export function InboxRow({ row, actions, state = TODO, message = false }: InboxRowProps) {
+export function InboxRow({ row, actions, state = TODO, message = false, onJump }: InboxRowProps) {
   const [answering, setAnswering] = useState<number | null>(null);
   const { item, projectId } = row;
   if (state.view === 'todo' && actions.moves.has(moveKey(row, item))) return null;
   return (
     <FlatListRow data-item={projectId === null ? inboxKey(item) : `${projectId}/${inboxKey(item)}`}>
-      <div className={cn('@container flex min-w-0 flex-col gap-2 px-3', message ? 'py-4' : 'py-3')}>
+      <div className={cn('@container relative flex min-w-0 flex-col gap-2 px-3', message ? 'py-4' : 'py-3')}>
+        {/* under the buttons, over the words: the whole card is the way to its message */}
+        {onJump && <button type="button" aria-label={`Show in chat: ${item.title}`} onClick={onJump} className="absolute inset-0 cursor-pointer rounded-xl outline-none hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary" />}
         <div className={cn('flex min-w-0 flex-col gap-2', message && '@lg:grid @lg:grid-cols-[minmax(0,1fr)_auto] @lg:items-end @lg:gap-x-3')}>
           <Heading row={row} state={state} message={message} />
-          <Controls row={row} actions={actions} state={state} message={message} answering={answering} onAnswering={setAnswering} />
+          <Controls row={row} actions={actions} state={state} message={message} answering={answering} onAnswering={setAnswering} jumps={onJump !== undefined} />
         </div>
         {answering !== null && projectId !== null && (
-          <InlineAnswer projectId={projectId} item={item} cardId={answering} onAnswered={(answer) => actions.answered(row, item, answer)} />
+          <div className="relative min-w-0">
+            <InlineAnswer projectId={projectId} item={item} cardId={answering} onAnswered={(answer) => actions.answered(row, item, answer)} />
+          </div>
         )}
       </div>
     </FlatListRow>
@@ -127,8 +133,8 @@ export function InboxRow({ row, actions, state = TODO, message = false }: InboxR
 function Controls({ state, message, ...buttons }: ButtonsProps & { readonly state: InboxRowState; readonly message: boolean }) {
   const { row, actions } = buttons;
   return (
-    <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', message && '@lg:max-w-80 @lg:justify-end')}>
-      {state.view === 'todo' ? <Buttons {...buttons} /> : <AsideButtons row={row} actions={actions} state={state} />}
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', message && '@lg:max-w-80 @lg:justify-end', buttons.jumps && 'pointer-events-none relative [&_button]:pointer-events-auto')}>
+      {state.view === 'todo' ? <Buttons {...buttons} /> : <AsideButtons row={row} actions={actions} state={state} jumps={buttons.jumps} />}
       <Attachment row={row} />
       {state.view === 'todo' && <PutAway row={row} actions={actions} />}
     </div>
@@ -153,11 +159,12 @@ interface ButtonsProps {
   readonly actions: InboxActions;
   readonly answering: number | null;
   readonly onAnswering: (cardId: number | null) => void;
+  readonly jumps: boolean;
 }
 
-function Buttons({ row, actions, answering, onAnswering }: ButtonsProps) {
+function Buttons({ row, actions, answering, onAnswering, jumps }: ButtonsProps) {
   const { item } = row;
-  return buttonsOf(item).map((button: InboxButton, at) => {
+  return buttonsOf(item).filter((button) => !jumps || button.verb !== 'open').map((button: InboxButton, at) => {
     const inline = row.projectId !== null && answersInline(item, button);
     const open = inline && answering === button.cardId;
     return (
@@ -169,11 +176,18 @@ function Buttons({ row, actions, answering, onAnswering }: ButtonsProps) {
   });
 }
 
-function AsideButtons({ row, actions, state }: { readonly row: InboxRowData; readonly actions: InboxActions; readonly state: Exclude<InboxRowState, { view: 'todo' }> }): ReactNode {
+interface AsideButtonsProps {
+  readonly row: InboxRowData;
+  readonly actions: InboxActions;
+  readonly state: Exclude<InboxRowState, { view: 'todo' }>;
+  readonly jumps: boolean;
+}
+
+function AsideButtons({ row, actions, state, jumps }: AsideButtonsProps): ReactNode {
   if (state.view === 'snoozed') return <Button variant="ghost" size="sm" onClick={() => actions.bringBack(row, row.item)}>Bring back now</Button>;
   return (
     <>
-      <Button variant="ghost" size="sm" onClick={() => actions.open(row, row.item)}>Open</Button>
+      {!jumps && <Button variant="ghost" size="sm" onClick={() => actions.open(row, row.item)}>Open</Button>}
       {state.how === 'done' && <Button variant="ghost" size="sm" onClick={() => actions.moveBack(row, row.item)}>Move back</Button>}
     </>
   );

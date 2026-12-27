@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { openWire } from '../transport/fake-wire';
-import { type RpcOutput, type SessionId, type SliceId } from '@relay-v3/contract';
+import { type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -28,24 +28,26 @@ const WORK = {
   queued: [], recent: [], playbooks: [], gates: GATES,
 };
 const roots: Root[] = [];
-afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { act(() => roots.splice(0).forEach((root) => root.unmount())); document.body.innerHTML = ''; vi.unstubAllGlobals(); vi.useRealTimers(); window.location.hash = ''; });
 
-type Fed = { readonly work: object; readonly needs: RpcOutput<'chat.inbox'>['needs']; readonly agents: readonly RunningAgent[] };
-const BUSY: Fed = { work: WORK, needs: [{ id: 'n1', sessionId: null, sliceId: sliceId(3), title: 'Approve the gate', at: 0 }], agents: [AGENT] };
+type Fed = { readonly work: object; readonly agents: readonly RunningAgent[] };
+const BUSY: Fed = { work: WORK, agents: [AGENT] };
 
-/** The docked rail on a fake wire, with the work rail view sent. */
+/** The docked rail's Agents tab on a fake wire, with the work rail view sent. */
 function renderRail(fed: Fed = BUSY) {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 1280px)', media: query, addEventListener() {}, removeEventListener() {} }));
+  window.location.hash = '#/p/p1/lead?panel=agents';
   const { sent, events, socket } = openWire<Sent>();
   const opened: SliceId[] = [];
+  const coded: SliceId[] = [];
   const agents: string[] = [];
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
       <TooltipProvider><LeadRail
-        projectId="p1" needs={fed.needs} leadChats={[]} runningAgents={fed.agents}
-        onOpenChat={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)} onOpenPlaybook={() => undefined}
+        projectId="p1" leadChats={[]} questions={new Map()} runningAgents={fed.agents} onViewCode={(id) => void coded.push(id)}
+        onOpenMessage={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)} onOpenPlaybook={() => undefined}
       /></TooltipProvider>
     </TransportProvider>,
   ));
@@ -54,7 +56,7 @@ function renderRail(fed: Fed = BUSY) {
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name, value } })));
   };
   patch('workRail', fed.work);
-  return { sent, opened, agents };
+  return { sent, opened, coded, agents };
 }
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
 const section = (title: string) => rail()?.querySelector(`section[aria-label="${title}"]`);
@@ -62,53 +64,30 @@ const rows = (title: string) => Array.from(section(title)?.querySelectorAll<HTML
 const texts = (title: string) => rows(title).map((row) => row.textContent);
 const link = (label: string) => Array.from(rail()?.querySelectorAll<HTMLElement>('button') ?? []).find((each) => each.textContent === label)!;
 
-const exhausted = held('escalation_exhausted', 'The build step failed after 3 attempts');
-const emptyBuild = 'Nothing committed to merge: rebuild needed';
-
-test.each([
-  [emptyBuild, { ...held('merge_failed', emptyBuild), currentStep: 'merge' }],
-  ['The build step failed after 3 attempts', { ...exhausted, budgetCapReached: false }],
-] as const)('%s fires Retry once while pending and only Inspect opens the held slice', (reason, hold) => {
-  const active = [railSlice(4, 'Failed step', hold)];
-  const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active, gates: [] }, needs: [] });
-  expect(texts('Needs you')[0]).toContain(reason);
-  expect(section('Needs you')?.textContent).toContain('Retry uses saved models to rerun the step or start a repair. It may rebuild if no committed work is available.');
-  const retry = link('Retry');
-  act(() => retry.click());
-  expect(retry.hasAttribute('disabled')).toBe(true);
-  act(() => retry.click());
-  expect(opened).toEqual([]);
-  expect(sent.filter(frame => frame.type === 'rpc.call')).toEqual([
-    expect.objectContaining({ projectId: 'p1', call: { name: 'pipeline.retry', input: { target: 'slice', sliceId: sliceId(4) } } }),
-  ]);
-  act(() => link('Inspect →').click());
-  expect(opened).toEqual([sliceId(4)]);
-});
-
-test.each([
-  ['Choose model', held('no_model', 'Choose model')],
-  ['Budget cap reached', { ...exhausted, budgetCapReached: true }],
-  ['The build step failed after 3 attempts', exhausted],
-] as const)('%s only offers inspection for %j', (reason, hold) => {
-  const active = [railSlice(7, 'Paused step', { ...hold, currentStep: 'build', stepNames: ['build', 'test'] })];
-  const { opened, sent } = renderRail({ ...BUSY, work: { ...WORK, active, gates: [] }, needs: [] });
-  expect(texts('Needs you')[0]).toContain(reason);
-  expect(rows('Needs you')[0]?.querySelector('[aria-label="Build · Needs you"]')).not.toBeNull();
-  expect(section('Needs you')?.querySelectorAll('button')).toHaveLength(1);
-  act(() => link('Inspect →').click());
-  expect(opened).toEqual([sliceId(7)]);
-  expect(sent.some(frame => frame.type === 'rpc.call')).toBe(false);
-});
-test('rows open the selected slice, agent transcript or release list', () => {
-  const { opened, agents, sent } = renderRail();
+test('rows open the selected slice or agent transcript, and only live and queued work is listed', () => {
+  const done: RunningAgent = { ...AGENT, sessionId: '44444444-3333-4444-8555-666666666666' as SessionId, title: 'Finished', state: 'done', endedAt: 1 };
+  const { opened, agents, sent } = renderRail({ ...BUSY, agents: [AGENT, done] });
+  expect(section('Needs you')).toBeNull();
+  expect(section('Active')?.textContent).not.toMatch(/Gated one|Finished|Approve release/);
   act(() => rows('Active')[0]!.click());
-  act(() => link('Review →').click());
-  expect(opened).toEqual([sliceId(1), sliceId(3)]);
-  expect(sent.some(frame => frame.type === 'rpc.call')).toBe(false);
+  expect(opened).toEqual([sliceId(1)]);
   act(() => rows('Active')[2]!.click());
   expect(agents).toEqual(['Fix the parser']);
-  act(() => rows('Needs you')[0]!.click());
-  expect(window.location.hash).toBe('#/p/p1/releases');
+  expect(sent.some(frame => frame.type === 'rpc.call')).toBe(false);
+});
+
+test('View code is offered on builds alone, never on a research run, review or agent', () => {
+  const run = {
+    runId: '11111111-2222-4333-8444-555555555555', workflowSlug: 'research', title: 'Research', objective: 'Why?', state: 'running', error: null, createdAt: 0, updatedAt: 0,
+    steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: null, artifacts: [], startedAt: 0, endedAt: null }],
+  };
+  const architecture = { runId: 'run', depth: 'fast', label: 'Checking…', progressPct: 0, startedAt: 0, sessionId: null };
+  const { coded, opened } = renderRail({ ...BUSY, work: { ...WORK, active: [WORK.active[0]], gates: [], playbooks: [run], architecture } });
+  const view = Array.from(rail()!.querySelectorAll('button')).filter((button) => button.textContent === 'View code');
+  expect(view).toHaveLength(1);
+  act(() => view[0]!.click());
+  expect(coded).toEqual([sliceId(1)]);
+  expect(opened).toEqual([]);
 });
 
 test('rail slice, playbook-less agent cards keep one-line titles with the full title in a tooltip', () => {
@@ -146,7 +125,7 @@ test('active slice card renders formatted model, effort, brand icon and raw slug
 
 test('the Architecture review under way is one Active card: its pass agent is not listed again, and it opens and cancels', () => {
   const architecture = { runId: 'run', depth: 'deep', label: 'Auditing web…', progressPct: 40, startedAt: 0, sessionId: AGENT.sessionId };
-  const { agents, sent } = renderRail({ work: { active: [], queued: [], recent: [], playbooks: [], gates: [], architecture }, needs: [], agents: [AGENT] });
+  const { agents, sent } = renderRail({ work: { active: [], queued: [], recent: [], playbooks: [], gates: [], architecture }, agents: [AGENT] });
   expect(texts('Active')).toEqual([expect.stringContaining('Deep architecture audit')]);
   expect(section('Active')?.textContent).not.toContain('Fix the parser');
   expect(section('Active')?.textContent).toContain('Auditing web…40%');
@@ -160,7 +139,7 @@ test('the Architecture review under way is one Active card: its pass agent is no
 
 test('a Fast review shows no percentage', () => {
   const architecture = { runId: 'run', depth: 'fast', label: 'Checking code quality…', progressPct: 40, startedAt: 0, sessionId: null };
-  renderRail({ work: { active: [], queued: [], recent: [], playbooks: [], gates: [], architecture }, needs: [], agents: [] });
+  renderRail({ work: { active: [], queued: [], recent: [], playbooks: [], gates: [], architecture }, agents: [] });
   expect(section('Active')?.textContent).toContain('Checking code quality…');
   expect(section('Active')?.textContent).not.toContain('%');
 });
@@ -174,7 +153,7 @@ const AB_TEST = {
 };
 // The chats view lists every session of the open run: the ended trial's, and the running one's before its card names it.
 const renderAbTest = (over: object = {}) =>
-  renderRail({ work: { ...WORK, active: [], gates: [], abTests: [{ ...AB_TEST, ...over }] }, needs: [], agents: [AGENT, ENDED_TRIAL] });
+  renderRail({ work: { ...WORK, active: [], gates: [], abTests: [{ ...AB_TEST, ...over }] }, agents: [AGENT, ENDED_TRIAL] });
 
 test('an A/B test is one card with its progress, opening its trial and stopping its run, with no row for its ended trial', () => {
   const { agents, sent } = renderAbTest();

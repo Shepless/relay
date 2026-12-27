@@ -16,6 +16,16 @@ export const inboxKey = (item: Pick<InboxItem, 'kind' | 'entityId'>): string => 
 /** What `chat.inbox` names an item by: it is refused once the item has moved on from this occurrence. */
 export const inboxRefOf = ({ kind, entityId, occurrence }: InboxItem) => ({ kind, entityId, occurrence });
 
+/** The kinds that are one of Lead's messages: each one's occurrence is its message's place in the chat. */
+const MESSAGE_KINDS: ReadonlySet<string> = new Set(['chat', 'reply', 'reminder', 'report']);
+
+/** The chat message a reply, reminder, report or question card is about (`questions`: where each open one is, by item id); null for any other item. */
+export function messageTargetOf({ kind, entityId, sessionId, occurrence }: InboxItem, questions: ReadonlyMap<number, number>) {
+  const asks = kind === 'question' || kind === 'approval';
+  const ordinal = asks ? questions.get(Number(entityId)) : MESSAGE_KINDS.has(kind) ? Number(occurrence) : undefined;
+  return sessionId !== undefined && Number.isInteger(ordinal) ? { sessionId, ordinal: ordinal! } : null;
+}
+
 /** A source not yet moved over to priorities files only a bucket: what waited on the owner is High, the rest Low. */
 export const priorityOf = ({ priority, bucket }: InboxItem): InboxPriority => priority ?? (bucket === 'activity' ? 'low' : 'high');
 

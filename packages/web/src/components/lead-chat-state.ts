@@ -566,11 +566,13 @@ export function useLeadThread(projectId: string) {
   return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', listed, summary, select, startNew };
 }
 
-/** What still waits on the owner, from the `needs` view, and their ids (the decisions still open); null until it is first read. */
+/** The ids of what still waits on the owner (the decisions still open), from the `needs` view; null until it is first read. */
 export function useNeeds(projectId: string) {
   const needs = useLastReady(useView({ name: 'needs', projectId }));
   const ids = useMemo(() => (needs === null ? null : new Set(needs.needs.map((need) => need.id))), [needs]);
-  return { list: needs?.needs ?? null, ids };
+  /** Where each open question card is in its chat, by item id. */
+  const questions = useMemo(() => new Map(needs?.needs.flatMap(({ itemId, ordinal }) => (itemId === undefined || ordinal === undefined ? [] : [[itemId, ordinal] as const]))), [needs]);
+  return { ids, questions };
 }
 
 /**

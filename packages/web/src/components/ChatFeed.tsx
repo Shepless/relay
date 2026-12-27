@@ -93,10 +93,11 @@ export interface FeedHistory {
   readonly showLatest: () => void;
 }
 
-/** A search's jump to one message: a new object for each jump, so the same message can be gone to again. */
-export interface FeedJump {
-  readonly itemId: number;
-}
+/**
+ * A jump to one message: a new object for each jump, so the same message can be gone to again. A search names the item;
+ * an Inbox card knows only the position its reply ended at.
+ */
+export type FeedJump = { readonly itemId: number } | { readonly replyAt: number };
 
 interface FeedProps {
   readonly items: readonly ChatItem[];
@@ -258,7 +259,7 @@ export function ChatFeed(props: ChatFeedProps) {
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
-  const jumped = useJumpScroll(jump, exchanges, rows.length - exchanges.length, list);
+  const jumped = useJumpScroll(jump, exchanges, rows.length - exchanges.length, atLive, list);
   return (
     // A pinned search bar already clears the header when it precedes the feed.
     <div className={cn('relative flex min-h-0 flex-1 flex-col bg-background', !readOnly && 'first:[--feed-inset:calc(var(--header-height,0px)+--spacing(6))]')}>
@@ -282,7 +283,7 @@ export function ChatFeed(props: ChatFeedProps) {
                 turns={turns}
                 live={exchange.streaming || (running && atLive && exchange === last)}
                 offers={exchange === last ? offers : null}
-                highlight={jump !== null && exchange === exchanges[jumped] ? jump.itemId : null}
+                highlight={exchange === exchanges[jumped.index] ? jumped.itemId : null}
                 isNewest={exchange === newestExchange}
                 context={context}
               />
@@ -369,19 +370,39 @@ function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readon
 }
 
 /**
- * The exchange a search jumped to, by index (-1 until its message is loaded); `leading` is how many rows come before the
- * first exchange. Only a new jump scrolls, once its message is loaded (at once, or when the page around it arrives): the
- * feed growing afterwards leaves the reader where the jump put them. Before paint, so the feed never shows elsewhere first.
+ * The item a jump goes to: the question at its position, else Lead's last message up to there; null until that position
+ * is loaded. A position kept from a turn that ended on an update no chat shows may lie past every item, so at the chat's
+ * newest end (`atLive`) the last message is the one meant.
  */
-function useJumpScroll(jump: FeedJump | null, exchanges: readonly Exchange[], leading: number, list: RefObject<VirtualListHandle | null>): number {
-  const jumped = useMemo(() => (jump === null ? -1 : exchanges.findIndex((exchange) => exchange.items.some((item) => item.id === jump.itemId))), [jump, exchanges]);
-  const scrolledTo = useRef<FeedJump | null>(null);
+function jumpedItem(jump: FeedJump, exchanges: readonly Exchange[], atLive: boolean): number | null {
+  if ('itemId' in jump) return jump.itemId;
+  let reply: number | null = null;
+  for (const exchange of exchanges) {
+    for (const item of exchange.items) {
+      if (item.ordinal > jump.replyAt) return reply;
+      if (item.kind === 'assistant_message' || (item.kind === 'question' && item.ordinal === jump.replyAt)) reply = item.id;
+      if (item.ordinal === jump.replyAt) return reply;
+    }
+  }
+  return atLive ? reply : null;
+}
+
+/**
+ * The exchange jumped to, by index (-1 until its message is loaded), and the message in it; `leading` is how many rows
+ * come before the first exchange. Only a new jump scrolls, once its message is loaded (at once, or when the page around
+ * it arrives), or again when its reply arrives after an earlier one stood in for it: the feed growing afterwards leaves
+ * the reader where the jump put them. Before paint, so the feed never shows elsewhere first.
+ */
+function useJumpScroll(jump: FeedJump | null, exchanges: readonly Exchange[], leading: number, atLive: boolean, list: RefObject<VirtualListHandle | null>) {
+  const itemId = useMemo(() => (jump === null ? null : jumpedItem(jump, exchanges, atLive)), [jump, exchanges, atLive]);
+  const index = useMemo(() => (itemId === null ? -1 : exchanges.findIndex((exchange) => exchange.items.some((item) => item.id === itemId))), [itemId, exchanges]);
+  const scrolledTo = useRef<{ readonly jump: FeedJump; readonly itemId: number | null } | null>(null);
   useLayoutEffect(() => {
-    if (jump === null || scrolledTo.current === jump || jumped === -1) return;
-    scrolledTo.current = jump;
-    list.current?.scrollToIndex(jumped + leading, 'center');
-  }, [jump, jumped, leading, list]);
-  return jumped;
+    if (jump === null || index === -1 || (scrolledTo.current?.jump === jump && scrolledTo.current.itemId === itemId)) return;
+    scrolledTo.current = { jump, itemId };
+    list.current?.scrollToIndex(index + leading, 'center');
+  }, [jump, itemId, index, leading, list]);
+  return { index, itemId };
 }
 
 /**
@@ -444,18 +465,13 @@ function LoadingOlder() {
   );
 }
 
-/** A round down-arrow at the foot of the feed, flush with the composer's right edge; a dot marks what arrived while scrolled up. */
+/** A round down-arrow tucked into the feed's bottom right corner, clear of the text; a dot marks what arrived while scrolled up. */
 function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonly onClick: () => void }) {
   return (
-    // The wrapper mirrors the composer's column (41rem, same side padding) and lets clicks through; only the button takes them.
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 px-[13px] md:px-6">
-      <div className="mx-auto flex w-full justify-end [max-inline-size:41rem]">
-        <span className="pointer-events-auto relative">
-          <IconButton icon="chevron-down" label="Scroll to latest" variant="outline" onClick={onClick} className="size-9 rounded-full bg-card" />
-          {unread && <StatusDot tone="primary" label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 ring-2 ring-background" />}
-        </span>
-      </div>
-    </div>
+    <span className="absolute right-2.5 bottom-3 md:right-1.5">
+      <IconButton icon="chevron-down" label="Scroll to latest" variant="outline" onClick={onClick} className="size-9 rounded-full bg-card" />
+      {unread && <StatusDot tone="primary" label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 ring-2 ring-background" />}
+    </span>
   );
 }
 
@@ -891,7 +907,7 @@ function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswe
     case 'answer': {
       const shownLive = inLiveCards.get(entry.item.turnId);
       return (
-        <div className={cn('min-w-0 rounded-md break-words', entry.item.id === highlight && HIGHLIGHT)}>
+        <div {...(entry.item.id === highlight ? { 'data-highlighted': '' } : {})} className={cn('min-w-0 rounded-md break-words', entry.item.id === highlight && HIGHLIGHT)}>
           <ChatMarkdown
             text={entry.item.text}
             streaming={live}
