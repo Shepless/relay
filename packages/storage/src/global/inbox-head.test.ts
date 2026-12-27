@@ -21,9 +21,10 @@ test('039 adds the inbox head to a populated database without touching its proje
   db.exec("INSERT INTO projects (id, name, path, position, created_at, title, updated_at) VALUES ('p1', 'A', '/w/a', 0, 1, 'A', 1)");
   const before = db.prepare('SELECT * FROM projects').all();
 
-  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
-
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 39)); // 039 alone: a later migration may add project columns
   expect(db.prepare('SELECT * FROM projects').all()).toEqual(before);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
   expect(storeAt(db, { now: 0 }).inboxHead.listAll(0)).toEqual([]); // not reported yet, not an empty inbox
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
