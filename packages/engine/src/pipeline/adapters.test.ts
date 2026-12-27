@@ -790,7 +790,7 @@ test('a repair that changes nothing fails rather than claiming the files its sli
     attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
 
-  expect(result).toMatchObject({ outcome: 'failed', summary: expect.stringContaining('made no changes') });
+  expect(result).toMatchObject({ outcome: 'failed', failureKind: 'empty_build', summary: expect.stringContaining('made no changes') });
   expect(result.headCommit).toBeUndefined();
   expect(sh(build.path, 'rev-parse', 'HEAD')).toBe(before);
 });

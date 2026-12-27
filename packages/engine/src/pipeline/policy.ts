@@ -157,7 +157,8 @@ function unrun(failure: Failure): FailureAction | null {
 function faultHold(failure: Failure): FailureAction | null {
   const { failureKind, step, error, workflow } = failure;
   if (failureKind === 'did_not_run' || failureKind === 'timed_out') return owner({ code: 'check_did_not_run', stepName: step.step_name, lastError: error });
-  if (failureKind === 'empty_build') return mergeFailed(failure);
+  // An idle repair is `empty_build` too, but spends its repairs like any other failed one.
+  if (failureKind === 'empty_build' && step.step_type !== 'repair') return mergeFailed(failure);
   // A resolution that failed has already rolled back: what is left is the owner's.
   if (step.step_name === RESOLVE_CONFLICT) return mergeFailed(failure);
   const rebased = rebaseRepair(failure);

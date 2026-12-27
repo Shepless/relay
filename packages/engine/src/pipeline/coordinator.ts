@@ -701,12 +701,13 @@ export class PipelineCoordinator {
   /**
    * The rebase repair a slice held as `merge_failed` restarts at when its rebased build last failed its tests (at the
    * merge, or on the check after a recovery) or in a rebase repair: retrying the merge would only re-test the same
-   * failing build. Null when it resumes where it stands, as with a workflow that never repairs.
+   * failing build. Null when it resumes where it stands, as with a workflow that never repairs, or after a rebase
+   * repair that changed nothing: the fault may lie on the target branch, so only a fresh merge can tell.
    */
   private rebaseRepairFrom(rt: SliceRuntime): string | null {
     if (rt.hold?.code !== 'merge_failed' || rt.workflow.onFailure === 'pause_owner') return null;
     const last = this.conn.prepare(LAST_SETTLED_DISPATCH).get(rt.runId) as { step: string; failureKind: string | null } | undefined;
-    if (!last || (last.failureKind !== 'tests_failed' && last.step !== REBASE_REPAIR)) return null;
+    if (!last || last.failureKind === 'empty_build' || (last.failureKind !== 'tests_failed' && last.step !== REBASE_REPAIR)) return null;
     return stepNamed(rt.workflow, REBASE_REPAIR, null)?.step_name ?? null;
   }
 

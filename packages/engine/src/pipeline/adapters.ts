@@ -1002,7 +1002,7 @@ async function finishBuild(deps: LiveDeps, build: TurnBuild, context: StepContex
   if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
   // Judged on this turn alone: the slice's earlier files would make an idle repair look like work, and be checked again.
   const changed = await repairedFiles(build);
-  if (changed.length === 0) return { outcome: 'failed', summary: `Step ${context.step.step_name} made no changes: there is nothing new to check` };
+  if (changed.length === 0) return { outcome: 'failed', summary: `Step ${context.step.step_name} made no changes: there is nothing new to check`, failureKind: 'empty_build' };
   const ruling = checkRepairScope({
     changed, buildFiles, planPaths: pathsIn(source.plan),
     auditor: hasEnabledReview(source.pipelineJson) ? 'review' : 'none',

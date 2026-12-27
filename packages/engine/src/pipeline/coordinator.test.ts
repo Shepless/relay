@@ -493,6 +493,24 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(5)).toEqual(['rebase_repair', 'rebase_repair', 'test', 'merge']);
   });
 
+  test('retrying a merge held after rebase repairs that changed nothing merges again at once, without repairing', async () => {
+    const testsFailed = { outcome: 'failed', summary: 'Tests failed when re-tested before merging', failureKind: 'tests_failed' } as const;
+    const idle = { outcome: 'failed', summary: 'Step rebase_repair made no changes', failureKind: 'empty_build' } as const;
+    const e = await engine(project({ s1: 'docs' }), { merge: [testsFailed], rebase_repair: [idle, idle] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
+    const runId = String(runtimeRow(e.conn, ids.s1).run_id);
+    e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
+      VALUES ('wt-1', ?, 'build', '/nowhere', 'relay/s1', 'base', 'ready', 1)`).run(runId);
+    e.conn.prepare("UPDATE step_dispatches SET worktree_id = 'wt-1', head_commit = 'c0ffee' WHERE run_id = ? AND step_name = 'build'").run(runId);
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+    expect(e.calls).toEqual(['build', 'test', 'merge', 'rebase_repair', 'rebase_repair', 'merge']);
+  });
+
   test('retrying a needs_decision hold with a note records the owner feedback and repairs (or rebuilds without a commit), while a bare retry reviews again', async () => {
     const e = await engine(project({ s1: 'reviewing', s2: 'bugfix' }), {
       review: ['needs_decision', 'needs_decision', 'approve', 'needs_decision', 'approve'],

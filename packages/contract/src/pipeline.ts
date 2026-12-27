@@ -42,8 +42,8 @@ type FailurePolicy = (typeof FAILURE_POLICIES)[number];
 
 /**
  * How a failed dispatch failed, as `step_dispatches.failure_kind` records it:
- * a check that failed, did not run or timed out; a merge that conflicted or found nothing to build; a repair that
- * strayed out of scope; and a runner that ended with no verdict or errored. The last two are runner aborts:
+ * a check that failed, did not run or timed out; a merge that conflicted; a merge or repair that
+ * found nothing to build; a repair that strayed out of scope; and a runner that ended with no verdict or errored. The last two are runner aborts:
  * they say nothing of the code, so a review that ends that way switches route instead of repairing.
  */
 export const FAILURE_KINDS = [
