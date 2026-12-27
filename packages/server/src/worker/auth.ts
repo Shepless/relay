@@ -12,6 +12,8 @@ import type { WorkerChannel, WorkerLink } from './link';
 
 /** How long the worker has to say whether a tool is signed in: past its own 20 s limit, within the flow's 30 s to verify. */
 const CHECK_MS = 25_000;
+const LOGOUT_MS = 20_000;
+const LOGOUT_ARGS: Readonly<Partial<Record<WorkerAiTool, readonly string[]>>> = { claude: ['auth', 'logout'], codex: ['logout'], agy: ['logout'] };
 const MAX_OUTPUT = 64 * 1024;
 const LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini', copilot: 'Copilot' };
 
@@ -153,6 +155,22 @@ export function createWorkerSignIns({ link, flows = new AuthFlowManager() }: Wor
     },
     async cancel(workerId: WorkerId, tool: WorkerAiTool): Promise<void> {
       await flows.cancel(key(workerId, tool));
+    },
+    /**
+     * Signs `tool` out on the worker. The logout program's own exit code is not trusted (a headless Linux worker
+     * without a keyring makes it fail after the credential is already gone): the worker's own check decides.
+     */
+    async signOut(worker: { id: WorkerId; name: string }, tool: WorkerAiTool): Promise<void> {
+      const args = LOGOUT_ARGS[tool];
+      if (!args) throw new CodedError('conflict', `${LABELS[tool]} cannot be signed out from here`);
+      const channel = link.channel(worker.id);
+      if (!channel) throw new CodedError('conflict', `${worker.name} is offline; sign out once it has reconnected`);
+      await flows.cancel(key(worker.id, tool));
+      const { code, stderr } = await runRemote(remoteProcess(channel, tool, args), LOGOUT_MS);
+      if (await checkSignedIn(channel, tool)) {
+        const why = stderr.trim().split('\n').at(-1);
+        throw new CodedError('conflict', `${LABELS[tool]} is still signed in on ${worker.name}${code === 0 || !why ? '' : `: ${why}`}`);
+      }
     },
     /** The sign-ins under way or just ended on a worker. */
     list(workerId: WorkerId): { tool: WorkerAiTool; flow: SubscriptionAuthFlow }[] {

@@ -543,6 +543,7 @@ function workerActions(bridge: HostBridge): Record<string, ToolHandler> {
     deny_join: (args) => call({ op: 'denyJoin', requestId: args.requestId }),
     sign_in: (args) => call({ op: 'signIn', workerId: args.workerId, tool: args.aiTool, methodId: args.methodId }),
     cancel_sign_in: (args) => call({ op: 'signInCancel', workerId: args.workerId, tool: args.aiTool }),
+    sign_out: (args) => call({ op: 'signOut', workerId: args.workerId, tool: args.aiTool }),
     update: async (args) => (await call({ op: 'update', workerId: args.workerId })).updateResult,
     reprobe: (args) => call({ op: 'reprobe', workerId: args.workerId }),
     provision_local: (args) => call({ op: 'provisionLocal', tools: args.tools }),

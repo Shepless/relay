@@ -56,9 +56,9 @@ interface WorkerControlOptions {
   readonly onJoinRequests?: () => void;
 }
 
-type SignInOp = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' }>;
+type SignInOp = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' | 'signOut' }>;
 const isSignInOp = (input: RpcInput<'global.workers'>): input is SignInOp =>
-  input.op === 'signIn' || input.op === 'signInCode' || input.op === 'signInCancel';
+  input.op === 'signIn' || input.op === 'signInCode' || input.op === 'signInCancel' || input.op === 'signOut';
 
 type LocalOp = Extract<RpcInput<'global.workers'>, { op: 'provisionLocal' | 'reprobeLocal' }>;
 const isLocalOp = (input: RpcInput<'global.workers'>): input is LocalOp => input.op === 'provisionLocal' || input.op === 'reprobeLocal';
@@ -204,6 +204,7 @@ export function createWorkerControl({
     if (!signIns) throw new CodedError('notFound', 'This server cannot sign workers in');
     if (input.op === 'signInCode') return signIns.submit(worker.id, input.tool, input.code);
     if (input.op === 'signInCancel') return signIns.cancel(worker.id, input.tool);
+    if (input.op === 'signOut') return signIns.signOut(worker, input.tool);
     const probed = worker.capabilities?.tools.find((each) => each.name === input.tool);
     if (!probed?.ready) throw new CodedError('conflict', `${input.tool} is not ready on ${worker.name}`);
     if (probed.signedIn === undefined) throw new CodedError('conflict', `Update ${worker.name} before signing it in from here`);

@@ -144,6 +144,17 @@ test('a missing AI tool is installed from the card where Relay can, and offers s
   expect(named('Sign in to Claude on box')).not.toBeNull();
 });
 
+test('a signed-in tool is signed out from its row, and a failure is shown', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]?.capabilities, tools: [{ name: 'codex', ready: true, signedIn: true }] } }] });
+  await expand();
+  await click(named('Sign out of Codex on box'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'signOut', workerId: BOX, tool: 'codex' });
+  await screen.fail('still signed in');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('still signed in');
+});
+
 test('everything missing is installed with one click where the worker can, showing progress and each failure', async () => {
   vi.useFakeTimers();
   const screen = await render();

@@ -47,9 +47,9 @@ export const WORKER_BASE_PROVISION_TOOLS = ['git', 'browser', 'claude', 'codex',
 
 /** The only programs a worker runs for a sign-in, argument for argument: the server can ask for nothing else. */
 export const WORKER_SIGN_IN_COMMANDS: Readonly<Record<WorkerAiTool, readonly (readonly string[])[]>> = {
-  claude: [['auth', 'login', '--claudeai'], ['auth', 'login', '--console'], ['auth', 'login', '--sso'], ['auth', 'status']],
-  codex: [['login', '--device-auth']],
-  agy: [['acp', '--login']],
+  claude: [['auth', 'login', '--claudeai'], ['auth', 'login', '--console'], ['auth', 'login', '--sso'], ['auth', 'status'], ['auth', 'logout']],
+  codex: [['login', '--device-auth'], ['logout']],
+  agy: [['acp', '--login'], ['logout']],
   copilot: [['login', '--device-code'], ['login']],
 };
 

@@ -50,12 +50,28 @@ function useInstallTool(worker: Worker, onState: (state: State) => void) {
   return { installing, installError, install };
 }
 
+/** Signs a tool out on the worker; keeps why the last attempt failed. */
+function useSignOut(worker: Worker, onState: (state: State) => void) {
+  const socket = useTransport();
+  const [signingOut, setSigningOut] = useState<WorkerAiTool | null>(null);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const signOut = (tool: WorkerAiTool): void => {
+    setSigningOut(tool);
+    setSignOutError(null);
+    socket.call('global.workers', { op: 'signOut', workerId: worker.id, tool })
+      .then(onState, (failure: unknown) => setSignOutError(`Could not sign out of ${AI_TOOL_LABELS[tool]}: ${messageOf(failure)}`))
+      .finally(() => setSigningOut(null));
+  };
+  return { signingOut, signOutError, signOut };
+}
+
 /** One row per AI tool: install a missing one where Relay can, or open an installed one's sign-in sheet. */
 export function WorkerAiTools({ worker, availableVersions, provisioning, onState }: {
   readonly worker: Worker; readonly availableVersions: State['availableVersions']; readonly provisioning: boolean; readonly onState: (state: State) => void;
 }) {
   const [open, setOpen] = useState<WorkerAiTool | null>(null);
   const { installing, installError, install } = useInstallTool(worker, onState);
+  const { signingOut, signOutError, signOut } = useSignOut(worker, onState);
   const { capabilities } = worker;
   if (capabilities === null) return null;
   const offline = worker.status !== 'online';
@@ -80,7 +96,7 @@ export function WorkerAiTools({ worker, availableVersions, provisioning, onState
         <ToolStatus tone={probed.signedIn ? 'completed' : 'planned'} label={probed.signedIn ? 'Signed in' : 'Signed out'} />
         {updateButton}
         {probed.signedIn ? (
-          <IconButton size="sm" icon="rotate-ccw" label={`Sign in to ${AI_TOOL_LABELS[tool]} on ${worker.name} again`} disabled={offline} onClick={() => setOpen(tool)} />
+          <SignedInControls tool={tool} worker={worker} offline={offline} signingOut={signingOut} onSignIn={() => setOpen(tool)} onSignOut={signOut} />
         ) : (
           <Button size="sm" disabled={offline} aria-label={`Sign in to ${AI_TOOL_LABELS[tool]} on ${worker.name}`} onClick={() => setOpen(tool)}>Sign in</Button>
         )}
@@ -97,8 +113,22 @@ export function WorkerAiTools({ worker, availableVersions, provisioning, onState
         </div>
       ))}
       {installError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{installError}</p>}
+      {signOutError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{signOutError}</p>}
       {open !== null && <WorkerSignInSheet worker={worker} tool={open} onState={onState} onClose={() => setOpen(null)} />}
     </div>
+  );
+}
+
+function SignedInControls({ tool, worker, offline, signingOut, onSignIn, onSignOut }: {
+  readonly tool: WorkerAiTool; readonly worker: Worker; readonly offline: boolean; readonly signingOut: WorkerAiTool | null; readonly onSignIn: () => void; readonly onSignOut: (tool: WorkerAiTool) => void;
+}) {
+  const label = AI_TOOL_LABELS[tool];
+  const busy = offline || signingOut !== null;
+  return (
+    <>
+      <IconButton size="sm" icon="rotate-ccw" label={`Sign in to ${label} on ${worker.name} again`} disabled={busy} onClick={onSignIn} />
+      {tool !== 'copilot' && <Button size="sm" disabled={busy} loading={signingOut === tool} aria-label={`Sign out of ${label} on ${worker.name}`} onClick={() => onSignOut(tool)}>Sign out</Button>}
+    </>
   );
 }
 

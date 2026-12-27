@@ -271,6 +271,31 @@ test('signing a worker in runs the tool there, takes the owner\'s code and ends 
   await signIns.close();
 });
 
+test('signing out runs the logout there and trusts the worker\'s own check, even when a headless worker\'s logout fails on its keyring', async () => {
+  const { store, manage, redeem, issue, worker, signIns } = setup();
+  const { workerId } = await redeem((await issue()).code);
+  store.workers.setCapabilities(workerId, capabilities(true));
+
+  const done = manage({ op: 'signOut', workerId, tool: 'agy' });
+  const logout = await worker.asked('signin.run', 'logout');
+  expect(worker.sent.at(-1)).toMatchObject({ tool: 'agy', args: ['logout'] });
+  worker.say({ type: 'signin.output', signInId: logout, stream: 'stderr', chunk: 'Error: org.freedesktop.secrets was not provided by any .service files\n' });
+  worker.say({ type: 'signin.exit', signInId: logout, code: 1 });
+  worker.say({ type: 'signin.checked', signInId: await worker.asked('signin.check'), capabilities: capabilities(false) });
+  await expect(done).resolves.toBeDefined();
+
+  // still signed in afterwards: that is the failure, with the program's last line
+  const stuck = manage({ op: 'signOut', workerId, tool: 'claude' });
+  const again = await worker.asked('signin.run', 'auth');
+  worker.say({ type: 'signin.output', signInId: again, stream: 'stderr', chunk: 'no keyring\n' });
+  worker.say({ type: 'signin.exit', signInId: again, code: 1 });
+  const checks = worker.sent.filter((each) => each.type === 'signin.check').length;
+  await vi.waitFor(() => expect(worker.sent.filter((each) => each.type === 'signin.check')).toHaveLength(checks + 1));
+  worker.say({ type: 'signin.checked', signInId: await worker.asked('signin.check'), capabilities: capabilities(true) });
+  await expect(stuck).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('no keyring') });
+  await signIns.close();
+});
+
 test('cancelling, timing out or losing the worker stops the program there and leaves nothing listening', async () => {
   const { store, manage, redeem, issue, worker, signIns } = setup();
   const { workerId } = await redeem((await issue()).code);

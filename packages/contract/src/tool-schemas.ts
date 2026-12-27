@@ -688,6 +688,7 @@ const ACTION_SETS = {
       revoke: { does: 'Cut a worker off for good, for every project; the machine must be paired again to return.', needs: ['workerId'] },
       sign_in: { does: 'Start signing an AI tool on a worker in; the owner finishes it in Server Settings → Workers.', needs: ['workerId', 'aiTool'], takes: ['methodId'] },
       cancel_sign_in: { does: 'Cancel a sign-in running on a worker.', needs: ['workerId', 'aiTool'] },
+      sign_out: { does: 'Sign an AI tool out on a worker.', needs: ['workerId', 'aiTool'] },
       install_tool: { does: 'Install Claude, Codex, Gemini ("agy") or Copilot into an online worker\'s own tools folder, without admin rights (can take a few minutes); an already installed AI tool is updated to its latest version in place. "agy" and "copilot" need a worker that supports provisioning.', needs: ['workerId', 'aiTool'] },
       provision: { does: 'Install the base tools an online worker is missing (Git, a browser, Claude, Codex, Gemini), or only the named ones (Python, Rust, OpenSCAD and Copilot only when named); can take up to 15 minutes. A worker also installs the base tools by itself when it connects.', needs: ['workerId'], takes: ['tools'] },
       update: { does: 'Update an online worker to this server\'s Relay release now; it restarts on success, and refuses while it is running jobs (workers also update themselves when idle).', needs: ['workerId'] },
