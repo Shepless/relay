@@ -1290,7 +1290,7 @@ describe('liveAdapters', () => {
   });
 });
 
-describe('Lead hears of holds and finished milestones or batches, not of each success', () => {
+describe('Lead hears of holds, finished quick tasks and finished milestones or batches, not of each milestone slice', () => {
   const ALL = { s1: 'docs', s2: 'docs', s3: 'docs' } as const;
   const BLOCKED = { outcome: 'failed' as const, summary: 'blocked', hold: { code: 'needs_decision' as const, reason: 'Which way?' } };
 
@@ -1310,6 +1310,14 @@ describe('Lead hears of holds and finished milestones or batches, not of each su
     return { e, mail, build, finished };
   }
 
+  /** Standalone tasks have no milestone, which this schema still requires: lift that for this database only. */
+  function standalone(e: Engine, ...names: Name[]): void {
+    e.conn.db.exec(`PRAGMA writable_schema = ON;
+      UPDATE sqlite_schema SET sql = replace(sql, 'milestone_id TEXT NOT NULL', 'milestone_id TEXT') WHERE type = 'table' AND name = 'slices';
+      PRAGMA writable_schema = RESET;`);
+    for (const name of names) e.conn.prepare('UPDATE slices SET milestone_id = NULL WHERE id = ?').run(ids[name]);
+  }
+
   test('a green slice with unfinished siblings is silent, and the owner is still notified', async () => {
     const { e, mail, build, finished } = await leadEngine();
     await e.connect();
@@ -1321,26 +1329,25 @@ describe('Lead hears of holds and finished milestones or batches, not of each su
     expect(e.notified.map(({ event }) => event)).toEqual(['sliceCompleted']);
   });
 
-  test('a standalone task is silent, unless it is what ends a batch', async () => {
+  test('a quick task Lead queued mails Lead when it completes, with the summary of a batch it ends', async () => {
     const { e, mail, build, finished } = await leadEngine(ALL, {}, [['s3', 's2']]);
-    // Standalone tasks have no milestone, which this schema still requires: lift that for this database only.
-    e.conn.db.exec(`PRAGMA writable_schema = ON;
-      UPDATE sqlite_schema SET sql = replace(sql, 'milestone_id TEXT NOT NULL', 'milestone_id TEXT') WHERE type = 'table' AND name = 'slices';
-      PRAGMA writable_schema = RESET;`);
-    e.conn.prepare('UPDATE slices SET milestone_id = NULL WHERE id IN (?, ?)').run(ids.s1, ids.s3);
+    standalone(e, 's1', 's3');
     await e.connect();
     await build(['s1']);
     await finished('s1');
 
-    expect(mail()).toEqual([]);
+    const first = expect.stringMatching(/^Slice "Slice s1" completed in \w+\.$/) as string;
+    expect(mail()).toEqual([first]);
+    expect(e.mailed).toEqual(['lead']);
     expect(e.notified.map(({ event }) => event)).toEqual(['sliceCompleted']);
 
     // s2 leaves its milestone with nothing to do, which is news of its own; the batch then ends on the task.
     await build(['s2', 's3']);
     await finished('s2', 's3');
     expect(mail()).toEqual([
+      first,
       expect.stringMatching(/^Slice "Slice s2" completed in .*\nMilestone "Engine" is complete: 1 slice\(s\) done\.$/) as string,
-      'Your queued batch has finished: 2 done, 0 held, 0 put back.',
+      expect.stringMatching(/^Slice "Slice s3" completed in \w+\.\nYour queued batch has finished: 2 done, 0 held, 0 put back\.$/) as string,
     ]);
   });
 
@@ -1379,6 +1386,7 @@ describe('Lead hears of holds and finished milestones or batches, not of each su
 
   test("the owner's own builds mail no Lead", async () => {
     const { e, mail, build, finished } = await leadEngine();
+    standalone(e, 's1');
     await build(['s1', 's2', 's3'], '');
     await e.connect();
     await finished('s1', 's2', 's3');

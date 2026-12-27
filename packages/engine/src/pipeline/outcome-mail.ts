@@ -1,5 +1,6 @@
-// Which slice outcomes reach Lead: holds at once; routine successes stay quiet until a milestone or a batch ends. Every
-// function runs inside the transaction that changes the slice, so the change and its note commit or roll back together.
+// Which slice outcomes reach Lead: holds and quick tasks' successes at once; a milestone slice's success stays quiet until
+// its milestone or a batch ends. Every function runs inside the transaction that changes the slice, so the change and its
+// note commit or roll back together.
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Outcome } from './fsm';
 import { keepMail } from './mail';
@@ -142,10 +143,9 @@ function noteOf(conn: SqlConnection, sliceId: string, row: OutcomeRow, outcome: 
   const to = outcome === 'held' ? row.leadSessionId : row.queuedBy;
   if (to === null) return null;
   const summary = batchSummary(conn, to, sliceId);
-  // A standalone task's success is never news by itself, though it can be what ends a batch.
-  if (outcome === 'completed' && row.milestoneId === null) return summary === null ? null : { to, body: summary };
   const milestone = outcome === 'completed' && row.milestoneId !== null ? milestoneNote(conn, row.milestoneId) : null;
-  if (outcome === 'completed' && milestone === null && summary === null) return null;
+  // A milestone slice's success waits for its milestone or batch; a quick task's is news at once.
+  if (outcome === 'completed' && row.milestoneId !== null && milestone === null && summary === null) return null;
   return { to, body: [outcomeNote(row, outcome, at), milestone, summary].filter((part) => part !== null).join('\n') };
 }
 
