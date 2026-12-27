@@ -6,6 +6,7 @@
 import { OWNER_VOICE_RULE } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
+import type { JobInputs } from '../pipeline/job-inputs';
 import { loadLivingDocs, type LivingDoc } from './docs';
 
 /** The docs' share of the prompt, in estimated tokens: inside the 6–8k the spec allows. */
@@ -28,12 +29,15 @@ interface PromptInput {
   readonly recordsDir: string;
   readonly task: string;
   readonly docBudgetTokens?: number;
+  /** For a remote job: what it calls each indexed doc (by its `path`), in place of a folder on this computer. */
+  readonly stagedDocs?: ReadonlyMap<string, string> | undefined;
 }
 
-/** The assembled prompt, and which docs went in whole. */
+/** The assembled prompt, which docs went in whole, and which are only named. */
 interface Prompt {
   readonly text: string;
   readonly included: readonly LivingDoc[];
+  readonly indexed: readonly LivingDoc[];
 }
 
 /** Assembles the prompt; nothing in it depends on the clock or on the order docs were read. A doc that does not fit is skipped and later smaller ones may still go in. */
@@ -49,17 +53,18 @@ export function assemblePrompt(input: PromptInput): Prompt {
       used += cost;
     } else indexed.push(doc);
   }
-  const index = indexed.map((doc) => `- ${doc.path} — ${doc.summary}`);
+  const index = indexed.map((doc) => `- ${input.stagedDocs?.get(doc.path) ?? doc.path} — ${doc.summary}`);
+  const from = input.stagedDocs ? '' : `from \`${input.recordsDir}/\` `;
   const sections = [
     input.instructions.trim(),
     `# Rules for every project\n\n${input.globalRules.trim()}`,
     `# Rules for this project\n\n${input.projectRules.trim()}`,
     ...included.map(docSection),
-    ...(index.length > 0 ? [`# Project docs (read from \`${input.recordsDir}/\` when relevant)\n\n${index.join('\n')}`] : []),
+    ...(index.length > 0 ? [`# Project docs (read ${from}when relevant)\n\n${index.join('\n')}`] : []),
     OWNER_VOICE_RULE,
     `# Task\n\n${input.task.trim()}`,
   ];
-  return { text: sections.filter(Boolean).join('\n\n'), included };
+  return { text: sections.filter(Boolean).join('\n\n'), included, indexed };
 }
 
 /** Where an agent's prompt is made from. */
@@ -79,6 +84,8 @@ export interface AgentPrompt {
   readonly task: string;
   /** Told what the house rules and docs given whole were, once the prompt is made (a chat's hand-over records them). */
   readonly onAssembled?: (attachedDocs: readonly string[]) => void;
+  /** Set for a remote job: indexed docs are staged and no path into this computer is left. Fails with `MissingInputError`. */
+  readonly inputs?: JobInputs | undefined;
 }
 
 /** Makes an agent's prompt and records the docs it was given whole; session `sessionId` must already exist. */
@@ -90,16 +97,23 @@ const hashOf = (text: string): string => createHash('sha256').update(text).diges
 
 export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transaction'>, sources: PromptSources): PromptAssembler {
   const now = sources.now ?? Date.now;
-  return async ({ sessionId, instructions, task, onAssembled }) => {
+  return async ({ sessionId, instructions, task, onAssembled, inputs }) => {
     const [globalRules, projectRules, docs] = await Promise.all([sources.globalRules(), sources.projectRules(), loadLivingDocs(sources.recordsDir)]);
-    const prompt = assemblePrompt({ instructions, globalRules, projectRules, docs, recordsDir: sources.recordsDir, task });
+    const input = { instructions, globalRules, projectRules, docs, recordsDir: sources.recordsDir, task };
+    let prompt = assemblePrompt(input);
+    let { text } = prompt;
+    if (inputs) {
+      const stagedDocs = new Map(await Promise.all(prompt.indexed.map(async ({ path }) => [path, await inputs.add(path)] as const)));
+      prompt = assemblePrompt({ ...input, stagedDocs });
+      text = await inputs.rewrite(prompt.text);
+    }
     onAssembled?.([...(globalRules.trim() ? ['Global rules'] : []), ...(projectRules.trim() ? ['Project rules'] : []), ...prompt.included.map((doc) => doc.path)]);
-    if (prompt.included.length === 0) return prompt.text;
+    if (prompt.included.length === 0) return text;
     const at = now();
     const delivered = conn.prepare(DELIVERED);
     conn.transaction(() => {
       for (const doc of prompt.included) delivered.run(sessionId, doc.path, hashOf(doc.body), at);
     });
-    return prompt.text;
+    return text;
   };
 }
