@@ -9,18 +9,15 @@ import { SegmentedControl } from './relay/SegmentedControl';
 import { StatusIcon, type StatusTone } from './relay/Status';
 
 type State = RpcOutput<'global.workers'>;
-type Pairing = NonNullable<State['pairing']>;
 type Setup = State['setups'][number];
-type Mode = 'ssh' | 'install' | 'approve';
-type Change = Extract<RpcInput<'global.workers'>, { op: 'pair' | 'sshSetup' | 'approveJoin' | 'denyJoin' }>;
+type Mode = 'ssh' | 'manual';
+type Change = Extract<RpcInput<'global.workers'>, { op: 'sshSetup' }>;
 type Send = (change: Change, then?: (state: State) => void) => void;
 
 const INSTALL_COMMAND = 'curl -fsSL https://raw.githubusercontent.com/Shepless/relay/main/install.sh | sh -s -- --no-service';
 const MODES = [
-  { value: 'ssh', label: 'SSH (1-step)' },
-  // the longer words would overflow a phone, so it shows the first of each
-  { value: 'install', label: <span>One-line<span className="max-sm:hidden"> install</span></span> },
-  { value: 'approve', label: <span>Approve<span className="max-sm:hidden"> pending request</span></span> },
+  { value: 'ssh', label: 'Set up over SSH' },
+  { value: 'manual', label: 'Manual install' },
 ];
 const STEP_TONE: Readonly<Record<Setup['steps'][number]['status'], StatusTone>> = {
   pending: 'planned', running: 'building', done: 'completed', failed: 'failed',
@@ -78,7 +75,7 @@ const Actions = ({ onClose, closeLabel, children }: { readonly onClose: () => vo
   </div>
 );
 
-/** Adds a Linux or macOS machine: set it up over SSH, run a command on it, or approve one that asked to join. */
+/** Adds a Linux or macOS machine: set it up over SSH or run a command on it, or run one command on it. */
 export function PairWorker({ open, onClose, state, onState }: {
   readonly open: boolean; readonly onClose: () => void; readonly state: State | null; readonly onState: (state: State) => void;
 }) {
@@ -111,8 +108,7 @@ export function PairWorker({ open, onClose, state, onState }: {
       <div className="flex min-w-0 flex-col gap-4 p-4">
         <SegmentedControl aria-label="How to add the machine" size="sm" block items={MODES} value={mode} onValueChange={(next) => { setMode(next as Mode); setFailure(null); }} />
         {mode === 'ssh' && <SshMode {...shared} />}
-        {mode === 'install' && <InstallMode {...shared} />}
-        {mode === 'approve' && <ApproveMode {...shared} />}
+        {mode === 'manual' && <ManualMode {...shared} />}
         {failure !== null && <p role="alert" className="small text-destructive">{failure}</p>}
       </div>
     </Modal>
@@ -158,7 +154,7 @@ function SshMode({ fields, state, send, busy, onClose, onFailure }: ModeProps) {
   return (
     <form className="flex min-w-0 flex-col gap-4" onSubmit={submit}>
       <RelayKey state={state} onFailure={onFailure} />
-      <Field label="Machine" hint="An IP address (signs in as root) or user@host, or an SSH alias. This Relay computer must be able to sign in with a key, and the machine needs Node 22.20 or newer.">
+      <Field label="Machine" hint="An IP address (signs in as root) or user@host, or an SSH alias. This Relay computer must be able to sign in with a key.">
         <Input code aria-label="Machine address" className="max-md:text-base" placeholder="203.0.113.10 or root@203.0.113.10" value={host} onChange={(event) => setHost(event.target.value)} />
       </Field>
       <CommonFields {...fields} />
@@ -192,52 +188,13 @@ function Progress({ setup }: { readonly setup: Setup }) {
   );
 }
 
-function InstallMode({ fields, send, busy, onClose, onFailure }: ModeProps) {
-  const [pairing, setPairing] = useState<Pairing | null>(null);
-  const create = (event: FormEvent) => {
-    event.preventDefault();
-    const url = fields.serverUrl.trim();
-    send({ op: 'pair', ...given(fields), ...(url === '' ? {} : { serverUrl: url }) }, (state) => setPairing(state.pairing ?? null));
-  };
-  return (
-    <form className="flex min-w-0 flex-col gap-4" onSubmit={create}>
-      <Copyable label="Install command" value={INSTALL_COMMAND} onFailure={onFailure} />
-      {pairing === null ? <CommonFields {...fields} /> : (
-        <>
-          <p className="text-sm">Run this command on the new machine, then paste the code when it asks.</p>
-          <Copyable label="Join command" value={pairing.command} onFailure={onFailure} />
-          <Copyable label="Pairing code" value={pairing.code} onFailure={onFailure} />
-          <p className="small text-muted-foreground">The code works once, until {new Date(pairing.expiresAt).toLocaleTimeString()}.</p>
-        </>
-      )}
-      <Actions onClose={onClose} closeLabel={pairing === null ? 'Cancel' : 'Done'}>
-        {pairing === null && <Button size="sm" type="submit" variant="primary" loading={busy}>Create code</Button>}
-      </Actions>
-    </form>
-  );
-}
-
-function ApproveMode({ fields, state, send, busy, onClose, onFailure }: ModeProps) {
-  const requests = state?.requests ?? [];
+function ManualMode({ fields, onClose, onFailure }: ModeProps) {
+  const command = `${INSTALL_COMMAND} && ~/.relay/bin/relay worker join ${fields.serverUrl.trim()}`;
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <p className="text-sm">With Relay installed on the new machine, run this there. No code to copy.</p>
       <ServerAddress serverUrl={fields.serverUrl} setServerUrl={fields.setServerUrl} />
-      <Copyable label="Knock command" value={`~/.relay/bin/relay worker join ${fields.serverUrl.trim()}`} onFailure={onFailure} />
-      {requests.length === 0 ? <p className="small text-muted-foreground">Nothing is waiting. A request appears here, at the top of the Workers tab and in your Inbox.</p> : (
-        <ul aria-label="Pending requests" className="flex min-w-0 flex-col divide-y divide-hairline">
-          {requests.map((request) => (
-            <li key={request.requestId} className="flex min-w-0 flex-wrap items-center gap-2 py-2">
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="label truncate">{request.name}</span>
-                <span className="small text-muted-foreground">Check code <code className="tabular-nums">{request.checkCode}</code></span>
-              </div>
-              <Button size="sm" variant="primary" disabled={busy} onClick={() => send({ op: 'approveJoin', requestId: request.requestId })}>Approve</Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => send({ op: 'denyJoin', requestId: request.requestId })}>Deny</Button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <p className="text-sm">Run this on the new machine. It then appears in the Workers tab, where you approve it.</p>
+      <Copyable label="Install command" value={command} onFailure={onFailure} />
       <Actions onClose={onClose} closeLabel="Done" />
     </div>
   );

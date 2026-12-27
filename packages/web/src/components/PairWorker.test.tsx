@@ -53,28 +53,12 @@ test('each way of adding a machine sends its own call and shows what came back',
   expect(document.body.textContent).toContain('Permission denied');
   expect(button('Try again')).toBeDefined();
 
-  await click(button('One-line install'));
-  await click(button('Create code'));
-  expect(screen.input()).toEqual({ op: 'pair', serverUrl });
-  await screen.answer({ ...EMPTY, pairing: { code: 'CODE123', expiresAt: 600_000, command: 'relay worker pair http://relay.test' } });
-  expect(named('Pairing code').textContent).toBe('CODE123');
-  expect(named('Join command').textContent).toBe('relay worker pair http://relay.test');
-
-  await click(button('Approve pending request'));
+  await click(button('Manual install'));
   // opened at localhost, the address must be corrected before the command is any use elsewhere
   expect(document.body.textContent).toContain('only works on the Relay computer itself');
   await type(named('Server address'), 'https://relay.example.com');
   expect(document.body.textContent).not.toContain('only works on the Relay computer itself');
-  expect(named('Knock command').textContent).toBe('~/.relay/bin/relay worker join https://relay.example.com');
-  // the requests are the state's, so a later reading brings them
-  await click(button('SSH (1-step)'));
-  await type(named('Machine address'), 'other');
-  await click(button('Set up'));
-  await screen.answer({ ...EMPTY, requests: [{ requestId: 'r1', name: 'box', checkCode: 'ABC234', requestedAt: 1, expiresAt: 2 }] });
-  await click(button('Approve pending request'));
-  expect(named('Pending requests').textContent).toContain('ABC234');
-  await click(button('Approve'));
-  expect(screen.input()).toEqual({ op: 'approveJoin', requestId: 'r1' });
+  expect(named('Install command').textContent).toMatch(/install\.sh \| sh -s -- --no-service && ~\/\.relay\/bin\/relay worker join https:\/\/relay\.example\.com$/);
 });
 
 test('a machine set up before can be set up again, and the new setup shows its own result', async () => {
