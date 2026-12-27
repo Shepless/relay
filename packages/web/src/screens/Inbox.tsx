@@ -1,6 +1,6 @@
 import type { InboxCursor, InboxItem, ProjectInbox } from '@relay-v3/contract';
-import { useState } from 'react';
-import { useInboxActions } from '../components/inbox-actions';
+import { useMemo, useState } from 'react';
+import { useInboxActions, useReportedRows } from '../components/inbox-actions';
 import { InboxRow } from '../components/InboxRow';
 import {
   activityOf, activitySections, grouped, inboxKey, inboxTab, needsOf, olderLabel, olderOf,
@@ -28,6 +28,7 @@ export function Inbox({ projectId }: { readonly projectId: string }) {
   const { inbox, failed, retry } = useInbox(projectId);
   const phone = useMediaQuery(BELOW_DESKTOP);
   const actions = useProjectActions(projectId);
+  useReportedInbox(actions, inbox);
   const needs = inbox === null ? undefined : needsOf(inbox.items).length;
   const tabs = (
     <SegmentedControl
@@ -85,6 +86,11 @@ function useProjectActions(projectId: string) {
 }
 
 type Actions = ReturnType<typeof useProjectActions>;
+
+/** Each page reports its own rows: an item moved on an older page is not on the first one. */
+function useReportedInbox({ projectId, shared }: Actions, inbox: ProjectInbox | null) {
+  useReportedRows(shared, useMemo(() => inbox?.items.map((item) => ({ projectId, item })) ?? null, [projectId, inbox]));
+}
 
 function Tab({ tab, inbox, actions }: { readonly tab: InboxTab; readonly inbox: ProjectInbox; readonly actions: Actions }) {
   const older = olderOf(inbox.more, tab);
@@ -166,6 +172,7 @@ interface PageProps {
 
 function OlderPage({ cursor, actions, previous, next }: PageProps) {
   const { inbox, failed, retry } = useInbox(actions.projectId, cursor);
+  useReportedInbox(actions, inbox);
   const after = inbox?.more[0];
   return (
     <>

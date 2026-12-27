@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
 import { useLastReady, useRetryView, useView } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
 import { cn } from '../../ui/cn';
 import { BELOW_DESKTOP, useMediaQuery } from '../../ui/use-media-query';
-import { useInboxActions } from '../inbox-actions';
+import { useInboxActions, useReportedRows } from '../inbox-actions';
 import { inboxKey } from '../inbox-model';
 import { InboxRow } from '../InboxRow';
 import { Button } from '../relay/Button';
@@ -32,6 +32,7 @@ export function GlobalInboxTile({ projects }: { readonly projects: ViewValue<'pr
   const [filter, setFilter] = useState<GlobalFilter>('all');
   const phone = useMediaQuery(BELOW_DESKTOP);
   const actions = useInboxActions();
+  useReportedRows(actions, useMemo(() => inbox?.projects.flatMap(({ projectId, items }) => items.map((item) => ({ projectId, item }))) ?? null, [inbox]));
   const model = inbox === null ? null : globalInboxModel(inbox, projects);
   const filters = model !== null && <Filters counts={model.counts} value={filter} onChange={setFilter} phone={phone} />;
   return (

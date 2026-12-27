@@ -1,7 +1,9 @@
 import { recordUrlOf, type InboxItem, type MilestoneId, type SliceId } from '@relay-v3/contract';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { MilestoneChangesTab, ReleaseChangesTab } from './diff/SliceChangesTab';
-import { OpenedRecord } from './records';
+import { useFileMeta } from './FileCard';
+import { FileToolbar, FileView } from './FileViewerModal';
+import { Skeleton } from './relay/Extras';
 import { Sheet } from './relay/Templates';
 import { SliceSlideOver } from './SliceSlideOver';
 
@@ -19,7 +21,7 @@ interface InboxAttachmentSheetProps {
  * milestone's changes, or the saved design, report or document. It is chosen by the attachment alone.
  */
 export function InboxAttachmentSheet({ projectId, attachment, releaseId, title, onClose }: InboxAttachmentSheetProps) {
-  if (attachment.kind !== 'code') return <SavedRecord projectId={projectId} path={attachment.path} onClose={onClose} />;
+  if (attachment.kind !== 'code') return <SavedRecord projectId={projectId} path={attachment.path} title={title} onClose={onClose} />;
   if (attachment.sliceId !== undefined) return <SliceChanges projectId={projectId} sliceId={attachment.sliceId} onClose={onClose} />;
   return <ChangesSheet projectId={projectId} releaseId={releaseId} milestoneId={attachment.milestoneId} title={title} onClose={onClose} />;
 }
@@ -50,21 +52,23 @@ function ChangesSheet({ projectId, releaseId, milestoneId, title, onClose }: Cha
   );
 }
 
-/** A saved record in the file viewer; a read that fails says why in a sheet of its own. */
-function SavedRecord({ projectId, path, onClose }: { readonly projectId: string; readonly path: string; readonly onClose: () => void }) {
-  const [failure, setFailure] = useState<string | null>(null);
-  // the viewer closes itself after a failed read: the failure keeps this open instead
-  const failed = useRef(false);
-  if (failure !== null) {
-    return (
-      <Sheet open onOpenChange={(open) => !open && onClose()} kind="inspector" title="Couldn't open the file">
-        <p role="alert" className="caption px-4 py-4 text-destructive wrap-anywhere">{failure}</p>
-      </Sheet>
-    );
-  }
-  const fail = (message: string) => {
-    failed.current = true;
-    setFailure(message);
-  };
-  return <OpenedRecord record={{ path, url: recordUrlOf(projectId, path) }} onFail={fail} onClose={() => !failed.current && onClose()} />;
+/** A saved design, report or document in the file viewer's own body, or why it cannot be read. */
+function SavedRecord({ projectId, path, title, onClose }: { readonly projectId: string; readonly path: string; readonly title: string; readonly onClose: () => void }) {
+  const url = recordUrlOf(projectId, path);
+  const file = useFileMeta(url);
+  return (
+    <Sheet
+      open onOpenChange={(open) => !open && onClose()} kind="inspector" className="max-md:h-[92vh]" title={title} wrapTitle
+      below={file.status === 'ready' && (
+        <div className="flex min-w-0 shrink-0 items-center gap-1 border-b border-hairline px-4 pb-2 md:px-6">
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={path}>{path}</span>
+          <FileToolbar path={path} url={url} kind={file.meta.kind} />
+        </div>
+      )}
+    >
+      {file.status === 'ready' ? <div className="flex h-full min-h-0 flex-col"><FileView url={url} name={path.split('/').at(-1) ?? path} meta={file.meta} line={null} /></div>
+        : file.status === 'failed' ? <p role="alert" className="caption px-4 py-4 text-destructive wrap-anywhere md:px-6">{path}: {file.error}</p>
+          : <div role="status" aria-busy="true" aria-label="Reading the file" className="px-4 py-4 md:px-6"><Skeleton className="h-40 w-full" /></div>}
+    </Sheet>
+  );
 }

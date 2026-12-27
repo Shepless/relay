@@ -3,7 +3,9 @@ import type { InboxItem, MilestoneId, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
+import { useInboxActions } from './inbox-actions';
 import { InboxAttachmentSheet } from './InboxAttachmentSheet';
+import { InboxRow } from './InboxRow';
 
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
 const MILESTONE = '33333333-3333-4333-8333-333333333333' as MilestoneId;
@@ -37,4 +39,33 @@ test('a saved record that cannot be read says why instead of closing silently', 
   await act(async () => undefined);
   expect(head).toHaveBeenCalledWith('/api/file/p1@records/reports/costs.md', expect.objectContaining({ method: 'HEAD' }));
   expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toContain('no longer there');
+});
+
+const FILES: Readonly<Record<string, { readonly type: string; readonly body: string }>> = {
+  '/api/file/p1@records/designs/inbox.html': { type: 'text/html; charset=utf-8', body: '<html><head></head><body><p>Mock-up</p></body></html>' },
+  '/api/file/p1@records/reports/costs.md': { type: 'text/markdown; charset=utf-8', body: 'Costs fell' },
+  '/api/file/p1@records/docs/news.md': { type: 'text/markdown; charset=utf-8', body: 'What is new' },
+};
+
+function Row({ attachment }: { readonly attachment: NonNullable<InboxItem['attachment']> }) {
+  const item: InboxItem = { kind: 'report', entityId: 'a', occurrence: '1', title: 'Weekly', subtitle: 'Lead', occurredAt: 1, readAt: null, attachment };
+  return <InboxRow row={{ projectId: 'p1', item }} actions={useInboxActions()} />;
+}
+
+test('a card opens its design, report or document in a drawer over the screen, and closing it leaves the card', async () => {
+  vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(FILES[url]!.body, { headers: { 'content-type': FILES[url]!.type } }))));
+  const drawer = () => document.querySelector('[data-slot="sheet-content"]');
+  for (const [attachment, shown] of [
+    [{ kind: 'design', label: 'View design', path: 'designs/inbox.html' }, () => drawer()?.querySelector('iframe[sandbox="allow-scripts"]')?.getAttribute('srcdoc')],
+    [{ kind: 'report', label: 'View report', path: 'reports/costs.md' }, () => drawer()?.textContent],
+    [{ kind: 'doc', label: 'View document', path: 'docs/news.md' }, () => drawer()?.textContent],
+  ] as const) {
+    renderOnWire(<Row attachment={attachment} />);
+    await act(async () => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === attachment.label)!.click());
+    await vi.waitFor(() => expect(shown()).toContain({ design: 'Mock-up', report: 'Costs fell', doc: 'What is new' }[attachment.kind]));
+    await act(async () => drawer()!.querySelector<HTMLElement>('[aria-label="Close"]')!.click());
+    expect(drawer()).toBeNull();
+    expect(document.querySelector('h4')?.textContent).toBe('Weekly');
+    unmountPages();
+  }
 });

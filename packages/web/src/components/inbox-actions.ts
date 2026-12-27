@@ -1,5 +1,5 @@
 import type { InboxItem } from '@relay-v3/contract';
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { messageOf } from '../transport/error';
@@ -9,6 +9,10 @@ import { backAt, inboxHref, inboxRefOf, tomorrow9am } from './inbox-model';
 export interface InboxTarget {
   readonly projectId: string | null;
   readonly host?: boolean | undefined;
+}
+
+interface ReportedRow extends InboxTarget {
+  readonly item: InboxItem;
 }
 
 export type InboxButton = NonNullable<InboxItem['actions']>[number];
@@ -38,6 +42,20 @@ export function useInboxActions() {
     else next.set(key, to);
     return next;
   });
+  const lists = useRef(new Map<string, ReadonlySet<string>>());
+  /**
+   * Takes a list's To do rows as last reported (null once it is gone). A move is only ahead of the server: once no list
+   * holds its item the server has caught up, so the move is dropped and the item shows if it is ever listed again.
+   */
+  const report = useCallback((list: string, rows: readonly ReportedRow[] | null) => {
+    if (rows === null) return void lists.current.delete(list);
+    lists.current.set(list, new Set(rows.map((row) => moveKey(row, row.item))));
+    const reported = [...lists.current.values()];
+    setMoves((now) => {
+      const ahead = [...now].filter(([key]) => reported.some((keys) => keys.has(key)));
+      return ahead.length === now.size ? now : new Map(ahead);
+    });
+  }, []);
   /** Moves the item now, and back again if the server refuses. */
   const run = (call: () => Promise<unknown>, then?: () => void, moved?: { readonly key: string; readonly to: InboxMove }) => {
     setError(null);
@@ -97,6 +115,7 @@ export function useInboxActions() {
   return {
     error,
     moves,
+    report,
     open,
     act(target: InboxTarget, item: InboxItem, { verb }: InboxButton) {
       const handler = press[verb];
@@ -122,3 +141,12 @@ export function useInboxActions() {
 }
 
 export type InboxActions = ReturnType<typeof useInboxActions>;
+
+/** Keeps `actions` in step with one list's reported To do rows, moved ones included; null until they are read. */
+export function useReportedRows({ report }: InboxActions, rows: readonly ReportedRow[] | null): void {
+  const list = useId();
+  useEffect(() => {
+    if (rows !== null) report(list, rows);
+  }, [report, list, rows]);
+  useEffect(() => () => report(list, null), [report, list]);
+}

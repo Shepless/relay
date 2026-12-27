@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { InboxItem } from '@relay-v3/contract';
-import { act } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { afterEach, expect, test } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
 import { useInboxActions } from './inbox-actions';
@@ -14,8 +14,13 @@ const item = (entityId: string, over: Partial<InboxItem> = {}): InboxItem => ({
 const ASK = item('7', { kind: 'question', title: 'Any day?', priority: 'high', canDismiss: false, sessionId: SESSION, actions: [{ verb: 'answer', label: 'Answer', cardId: 7 }] });
 const ROWS = [item('Weekly'), ASK].map((each) => ({ projectId: 'p1', item: each }));
 
+type Lists = Pick<ComponentProps<typeof InboxPanel>, 'rows' | 'snoozed'>;
+/** Lists what the server reports next. */
+let report: (lists: Lists) => void;
 function Panel() {
-  return <InboxPanel rows={ROWS} snoozed={[]} done={[]} actions={useInboxActions()} />;
+  const [lists, setLists] = useState<Lists>({ rows: ROWS, snoozed: [] });
+  report = setLists;
+  return <InboxPanel {...lists} done={[]} actions={useInboxActions()} />;
 }
 
 const all = () => Array.from(document.querySelectorAll('button'));
@@ -49,4 +54,16 @@ test('what is snoozed, dismissed or answered moves at once with live counts, and
   expect(document.body.textContent).toContain('All caught up');
   await press('Done1');
   expect(document.body.textContent).toContain('You answered');
+});
+
+test('a snoozed item is back in To do once the server lists the same occurrence again', async () => {
+  renderOnWire(<Panel />);
+  await act(async () => all().find((each) => each.getAttribute('aria-label') === 'Snooze until tomorrow 9:00 AM')!.click());
+  await act(async () => report({ rows: [...ROWS], snoozed: [] })); // an unrelated change, reported before the snooze
+  expect(tabs()).toEqual(['To do1', 'Snoozed1', 'Done']);
+  await act(async () => report({ rows: [ROWS[0]!], snoozed: [{ ...ROWS[1]!, until: 2 }] }));
+  expect(tabs()).toEqual(['To do1', 'Snoozed1', 'Done']);
+  await act(async () => report({ rows: ROWS, snoozed: [] }));
+  expect(tabs()).toEqual(['To do2', 'Snoozed', 'Done']);
+  expect(titles()).toEqual(['Any day?', 'Weekly']);
 });

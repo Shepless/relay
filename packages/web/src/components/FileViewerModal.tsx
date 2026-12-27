@@ -66,9 +66,6 @@ interface FileViewerProps {
 export function FileViewerModal({ open, onOpenChange, path, url, meta, line, actions, note }: FileViewerProps) {
   const name = path.split('/').at(-1) ?? path;
   const phone = useMediaQuery(BELOW_MD);
-  // A web page has no Open raw, so it only ever runs inside the viewer's sandboxed frame.
-  const raw = meta.kind !== 'html';
-  const Toolbar = phone ? PhoneActions : DesktopActions;
   return (
     <Modal
       open={open}
@@ -78,7 +75,7 @@ export function FileViewerModal({ open, onOpenChange, path, url, meta, line, act
       icon={<Icon name={KIND_ICON[meta.kind]} className="text-muted-foreground" />}
       // A phone has no room for the path beside the actions: it is in the ⋯ menu there.
       subtitle={phone ? undefined : <span title={note ? `${note} · ${path}` : path}>{note && <span className="text-foreground">{note} · </span>}{path}</span>}
-      actions={<><Toolbar path={path} note={note} url={url} raw={raw} />{actions}</>}
+      actions={<><FileToolbar path={path} note={note} url={url} kind={meta.kind} />{actions}</>}
     >
       <FileView url={url} name={name} meta={meta} line={line} />
     </Modal>
@@ -92,7 +89,14 @@ interface FileActionsProps {
   readonly url: string;
   /** Offers Open raw. */
   readonly raw: boolean;
-  readonly note: string | undefined;
+  readonly note?: string | undefined;
+}
+
+/** What can be done with a shown file, sized to the screen. */
+export function FileToolbar({ kind, ...file }: Omit<FileActionsProps, 'raw'> & { readonly kind: FileKind }) {
+  const Actions = useMediaQuery(BELOW_MD) ? PhoneActions : DesktopActions;
+  // A web page has no Open raw, so it only ever runs inside the viewer's sandboxed frame.
+  return <Actions {...file} raw={kind !== 'html'} />;
 }
 
 /** Copy path and what it last said. The clipboard is missing outside a secure context (plain http off localhost): it then says it failed. */
@@ -174,7 +178,8 @@ function PhoneActions({ path, url, raw, note }: FileActionsProps) {
   );
 }
 
-function FileView({ url, name, meta, line }: { readonly url: string; readonly name: string; readonly meta: FileMeta; readonly line: number | null }) {
+/** The file shown as what it is, filling the flex column it is placed in. */
+export function FileView({ url, name, meta, line }: { readonly url: string; readonly name: string; readonly meta: FileMeta; readonly line: number | null }) {
   switch (meta.kind) {
     case 'markdown':
       return <TextView url={url} size={meta.size}>{(text) => <MarkdownView text={text} />}</TextView>;

@@ -1,6 +1,6 @@
 import { INBOX_PRIORITIES, type InboxPriority } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
-import { moveKey, type InboxActions, type InboxMove } from './inbox-actions';
+import { moveKey, useReportedRows, type InboxActions, type InboxMove } from './inbox-actions';
 import { byPriority } from './inbox-model';
 import { InboxRow, type InboxRowData, type InboxRowState } from './InboxRow';
 import { RailGroup } from './lead-rail-parts';
@@ -60,6 +60,7 @@ const EMPTY: Readonly<Record<InboxView, { readonly title: string; readonly descr
 /** The one Inbox list: what waits (High first), what is snoozed and what is done. Lead and Home feed it alike. */
 export function InboxPanel({ actions, loading = false, error = null, onRetry, older, ...lists }: InboxPanelProps) {
   const [view, setView] = useState<InboxView>('todo');
+  useReportedRows(actions, loading ? null : lists.rows);
   const now = settled(lists, actions.moves);
   const count = { todo: now.rows.length, snoozed: now.snoozed.length, done: now.done.length };
   return (
