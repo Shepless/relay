@@ -120,12 +120,15 @@ if [ "$(uname -s)" = Darwin ] && ! launchctl print "gui/$(id -u)" >/dev/null 2>&
 fi`;
 const RELAY = '"$HOME/.relay/bin/relay"';
 
-/** The Node put on a Linux machine that has none new enough for Relay (`engines.node`), in the user's home so no sudo. */
-const NODE_VERSION = 'v22.22.0';
-const NODE_DIST = `https://nodejs.org/dist/${NODE_VERSION}`;
+/** A server on a build nodejs.org has no release for (nightly, rc) gives the worker this one. */
+const nodeRelease = (version: string): string => (/^v\d+\.\d+\.\d+$/.test(version) ? version : 'v22.24.0');
 
-/** Unpacked beside its final place and moved in only once verified and seen to run, so a failure leaves nothing half-done. */
-const ENSURE_NODE = `node_ok() {
+/**
+ * Puts the server's own Node release, and so its built-in SQLite, on a Linux machine that has none new enough for Relay
+ * (`engines.node`), in the user's home so no sudo. Unpacked
+ * beside its final place and moved in only once verified and seen to run, so a failure leaves nothing half-done.
+ */
+const ensureNode = (release: string): string => `node_ok() {
   command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=20)?0:1)'
 }
 if [ "$(uname -s)" = Linux ] && ! node_ok; then
@@ -138,9 +141,9 @@ if [ "$(uname -s)" = Linux ] && ! node_ok; then
   (
     staging=$(mktemp -d "$HOME/.relay/.node-XXXXXX")
     trap 'rm -rf "$staging"' EXIT
-    name=node-${NODE_VERSION}-linux-$arch
-    curl -fsSL ${NODE_DIST}/$name.tar.gz -o "$staging/$name.tar.gz"
-    curl -fsSL ${NODE_DIST}/SHASUMS256.txt -o "$staging/SHASUMS256.txt"
+    name=node-${release}-linux-$arch
+    curl -fsSL https://nodejs.org/dist/${release}/$name.tar.gz -o "$staging/$name.tar.gz"
+    curl -fsSL https://nodejs.org/dist/${release}/SHASUMS256.txt -o "$staging/SHASUMS256.txt"
     (cd "$staging" && grep " $name.tar.gz\\$" SHASUMS256.txt | sha256sum -c - >/dev/null) || { echo "The Node.js download did not match its SHA-256 checksum" >&2; exit 1; }
     tar -xzf "$staging/$name.tar.gz" -C "$staging"
     "$staging/$name/bin/node" -v >/dev/null || { echo "The downloaded Node.js does not run on that machine. Install Node.js 22.20 or later there, then try again" >&2; exit 1; }
@@ -151,7 +154,7 @@ if [ "$(uname -s)" = Linux ] && ! node_ok; then
 fi`;
 
 /** Installs the server's own release when it is one, else the latest. */
-const install = (version: string): string => `${ENSURE_NODE}
+const install = (version: string, node: string): string => `${ensureNode(node)}
 file=$(mktemp)
 trap 'rm -f "$file"' EXIT
 curl -fsSL ${INSTALLER} -o "$file"
@@ -179,6 +182,8 @@ export interface BootstrapOptions {
   /** Checked with {@link workerOrigin}. */
   readonly origin: string;
   readonly version: string;
+  /** The server's `process.version` unless given. */
+  readonly nodeVersion?: string | undefined;
   /** A fresh single-use pairing code, and whether the worker it made has connected. */
   readonly pairing: () => { readonly code: string; readonly online: () => boolean };
   readonly run: RunSsh;
@@ -201,7 +206,7 @@ export async function bootstrapOverSsh(options: BootstrapOptions): Promise<void>
     if (code !== 0) throw new Error(`${SSH_STEPS[index]} failed: ${output.trim().slice(-500) || `exit code ${code}`}`);
   };
   await step(0, CHECK, MINUTE);
-  await step(1, install(version), 10 * MINUTE);
+  await step(1, install(version, nodeRelease(options.nodeVersion ?? process.version)), 10 * MINUTE);
   // issued only now, so the install does not eat into the code's life
   const pairing = options.pairing();
   await step(2, `${RELAY} worker pair ${origin}`, 2 * MINUTE, `${pairing.code}\n`);

@@ -14,7 +14,7 @@ function setup(fail?: string, online = true) {
   const calls: { args: readonly string[]; options: SshOptions }[] = [];
   const steps: number[] = [];
   const options: BootstrapOptions = {
-    host: 'me@box', origin: 'https://relay.example.com', version: '3.4.5', signal: new AbortController().signal,
+    host: 'me@box', origin: 'https://relay.example.com', version: '3.4.5', nodeVersion: 'v24.1.2', signal: new AbortController().signal,
     pairing: () => ({ code: 'SECRET-CODE', online: () => online }),
     run: async (args, given) => {
       calls.push({ args, options: given });
@@ -37,6 +37,13 @@ test('checks, installs, pairs and starts in order, the code only on standard inp
   expect(calls.every(({ args }) => args.at(-3) === '--' && args.at(-2) === 'me@box' && args.includes('BatchMode=yes'))).toBe(true);
   expect(JSON.stringify(calls.map(({ args }) => args))).not.toContain('SECRET-CODE');
   expect(calls.map(({ options: given }) => given.input)).toEqual([undefined, undefined, 'SECRET-CODE\n', undefined]);
+
+  // the worker's Node is the server's own release, or a fixed one when the server runs an unreleased build
+  for (const [nodeVersion, release] of [[undefined, process.version], ['v25.0.0-nightly2025', 'v22.24.0']] as const) {
+    const other = setup();
+    await bootstrapOverSsh({ ...other.options, nodeVersion });
+    expect(other.calls[1]!.args.at(-1)).toContain(`https://nodejs.org/dist/${release}/SHASUMS256.txt`);
+  }
 });
 
 test('stops at the first failure or when the worker never connects, and refuses a target ssh would read as an option', async () => {
@@ -121,7 +128,7 @@ test('checks Node on Linux and provisions a persistent non-root worker for a bar
     program('curl', `echo "$2" >> "$HOME/fetched"
 case "$2" in
   *.tar.gz) d=$(mktemp -d); name=$(basename "$2" .tar.gz); mkdir -p "$d/$name/bin"; printf '#!/bin/sh\\nexit 0\\n' > "$d/$name/bin/node"; chmod +x "$d/$name/bin/node"; tar -czf "$4" -C "$d" "$name"; rm -rf "$d" ;;
-  */SHASUMS256.txt) cd "$(dirname "$4")"; if [ -f "$HOME/tampered" ]; then echo "0000  node-v22.22.0-linux-arm64.tar.gz" > "$4"; else sha256sum node-*.tar.gz > "$4"; fi ;;
+  */SHASUMS256.txt) cd "$(dirname "$4")"; if [ -f "$HOME/tampered" ]; then echo "0000  node-v24.1.2-linux-arm64.tar.gz" > "$4"; else sha256sum node-*.tar.gz > "$4"; fi ;;
   *) echo 'command -v node > "$HOME/used"' > "$4" ;;
 esac`);
     // macOS has no `sha256sum`, and this test runs the Linux branch there too
@@ -136,7 +143,7 @@ esac`);
     rmSync(join(home, 'tampered'));
 
     expect(run()).toMatchObject({ status: 0 });
-    expect(readFileSync(join(home, 'fetched'), 'utf8')).toContain('https://nodejs.org/dist/v22.22.0/node-v22.22.0-linux-arm64.tar.gz');
+    expect(readFileSync(join(home, 'fetched'), 'utf8')).toContain('https://nodejs.org/dist/v24.1.2/node-v24.1.2-linux-arm64.tar.gz');
     expect(readFileSync(join(home, 'used'), 'utf8').trim()).toBe(join(home, '.relay/node/bin/node'));
 
     // already there and first on PATH: nothing more is downloaded
