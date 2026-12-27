@@ -21,7 +21,16 @@ import type { LeaseGrant, Leased } from './containment';
 import { remoteCapture } from './remote-capture';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 
-type Options = Parameters<typeof runChecks>[0] & { signal: AbortSignal; timeoutMs: number };
+/** Checks to run here or on a worker; `env` prepares the project's tools, and is asked only when they run here. */
+export type PlacedCheckOptions = Omit<Parameters<typeof runChecks>[0], 'env' | 'lease'> & {
+  signal: AbortSignal; env: () => Promise<Readonly<Record<string, string>>>;
+};
+type Options = PlacedCheckOptions & { timeoutMs: number };
+
+/** Runs the checks on this computer under `lease`, the project's tools prepared once it is granted (so under its budget and turn). */
+export function runChecksHere(options: PlacedCheckOptions, lease: Leased): Promise<RanCheck[]> {
+  return lease(async grant => runChecks({ ...options, env: await options.env(), lease: work => work(grant) }), options.signal);
+}
 
 /** The worktree left the commit under test, so no result of that run can be trusted. */
 export class BuildMovedError extends Error {
@@ -104,7 +113,7 @@ export async function placedChecks(
   let sent = false;
   const local = async (grant: LeaseGrant) => {
     if (sent) placedOn(null);
-    return { ran: await runChecks({ ...options, lease: work => work(grant) }), collision: undefined };
+    return { ran: await runChecksHere(options, work => work(grant)), collision: undefined };
   };
   let lost: AbortSignal | undefined;
   const place = () => lease(true)(async grant => {

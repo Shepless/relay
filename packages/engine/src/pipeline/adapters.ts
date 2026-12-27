@@ -17,7 +17,7 @@ import { changedPaths, revParse, runGit } from '../git/git';
 import { DUAL_REVIEWERS, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
 import { fetchRemoteTarget, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
-import { rollupOf, runChecks, type RanCheck } from '../execution/check-execution';
+import { rollupOf, type RanCheck } from '../execution/check-execution';
 import { WorktreeSetupError } from '../execution/workspace-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
@@ -39,7 +39,7 @@ import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
-import { BuildMovedError, openRemoteTurn, placedChecks, type RemoteTurn } from './remote';
+import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type PlacedCheckOptions, type RemoteTurn } from './remote';
 import { jobInputs, type JobInputs } from './job-inputs';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 import { insertCheckRun, parallelOf } from './project-check';
@@ -416,7 +416,8 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
     const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased, { remote });
     return record ? markingWait(deps.conn, record.dispatchId, 'test_slot', testLease) : testLease;
   };
-  const env = await deps.worktrees.toolsEnv(cwd, { signal, onOutput: beating(deps.now, heartbeat) });
+  // Prepared only when the checks run here, never for a worker that brings its own.
+  const env = () => deps.worktrees.toolsEnv(cwd, { signal, onOutput: beating(deps.now, heartbeat) });
   const options = {
     checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
     idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms, onOutput: beating(deps.now, heartbeat),
@@ -452,7 +453,7 @@ async function assertUnmoved(record: CheckRecord | undefined): Promise<void> {
 
 async function executeChecks(
   deps: CheckDeps, record: CheckRecord | undefined, docs: readonly string[] | null,
-  options: Parameters<typeof runChecks>[0] & { signal: AbortSignal }, lease: (remote: boolean) => Leased,
+  options: PlacedCheckOptions, lease: (remote: boolean) => Leased,
 ): Promise<CheckRun> {
   if (record && deps.remoteJobs) {
     const placed = await placedChecks(deps.conn, record.runId, deps.remoteJobs, { ...options, timeoutMs: record.step.timeout_ms }, lease,
@@ -463,7 +464,7 @@ async function executeChecks(
     recordChecks(deps, record, placed.ran, docs);
     return outcomeOf(placed.ran);
   }
-  const ran = await runChecks({ ...options, lease: lease(false) });
+  const ran = await runChecksHere(options, lease(false));
   await assertUnmoved(record);
   if (record) recordChecks(deps, record, ran, docs);
   return outcomeOf(ran);

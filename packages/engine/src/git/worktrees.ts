@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearRunRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
-import { isDependencyFile, type InstallOptions } from '../execution/workspace-setup';
+import { isDependencyFile, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
 import { adoptReturned, dropAdoptions, finishAdoption, isUnfinished, pendingAdoptions, type Adoption, type AdoptTarget, type ReturnedWork } from './adopt';
 import { RepoEventBus } from './events';
 import { SerialQueue } from './serial-queue';
@@ -110,7 +110,7 @@ export class Worktrees {
     const worktree = this.reserve({ kind: 'build', runId, branch }, base);
     // Marked before git makes the folder, so no crash can leave a ready copy that looks set up and is not.
     if (later) this.setSetupPending(worktree, true);
-    return this.add(worktree, 'ready', recipe && ((path) => prepareWorktree(this.project.repoDir, path, recipe, this.install)));
+    return this.add(worktree, 'ready', recipe && ((path) => this.installHere(path, recipe, {})));
   }
 
   /**
@@ -133,9 +133,14 @@ export class Worktrees {
   private async setUpOwed(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
     await this.finishAdoptions(worktree);
     if (this.conn.prepare(SETUP_PENDING).get(worktree.id) === undefined) return;
-    const env = await this.toolsEnv(worktree.path, options);
-    await prepareWorktree(this.project.repoDir, worktree.path, readBuildRecipe(this.conn), { ...this.install, ...options, env: { ...this.install.env, ...env } });
+    await this.installHere(worktree.path, readBuildRecipe(this.conn), options);
     this.setSetupPending(worktree, false);
+  }
+
+  /** Sets `path` up by `recipe` on this computer, its installs seeing the project's prepared tools. */
+  private async installHere(path: string, recipe: BuildRecipe, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
+    const tools = await this.toolsEnv(path, options);
+    await prepareWorktree(this.project.repoDir, path, recipe, { ...this.install, ...options, env: { ...this.install.env, ...tools } });
   }
 
   /** The project's declared tools as commands run in `path` should see them: prepared on first use, then found in the cache. */
@@ -159,7 +164,7 @@ export class Worktrees {
     if ((await gitStatus(this.project.repoDir, ['cat-file', '-e', `${baseCommit}^{commit}`])).code !== 0) throw new Error(`Commit ${baseCommit} does not exist: not making a replay worktree`);
     const recipe = install ? readBuildRecipe(this.conn) : undefined;
     const worktree = this.reserve({ kind: 'build', runId, branch: null }, baseCommit);
-    return this.add(worktree, 'ready', recipe && ((path) => prepareWorktree(this.project.repoDir, path, recipe, this.install)));
+    return this.add(worktree, 'ready', recipe && ((path) => this.installHere(path, recipe, {})));
   }
 
   /**
@@ -201,7 +206,7 @@ export class Worktrees {
 
   /** Sets a milestone worktree's dependencies up by the saved build recipe; safe to run again on one already set up. `signal` stops it. */
   prepareMilestoneWorktree({ path }: Worktree, signal: AbortSignal): Promise<void> {
-    return prepareWorktree(this.project.repoDir, path, readBuildRecipe(this.conn), { ...this.install, signal });
+    return this.installHere(path, readBuildRecipe(this.conn), { signal });
   }
 
   /** For the engine's close: ends the setup of every milestone worktree being made (each caller's promise rejects) and refuses later ones. */

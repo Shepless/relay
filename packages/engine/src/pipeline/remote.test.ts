@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { afterAll, beforeAll, expect, test } from 'vitest';
+import { afterAll, beforeAll, expect, test, vi } from 'vitest';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { sliceCommitMessage } from '../git/merge-queue';
 import { subscription } from '../routing/fixture';
@@ -87,6 +87,7 @@ async function slice() {
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Pass', 'tests', 0)");
   const worktrees = testWorktrees(conn, dir, repo);
   const worktree = await worktrees.createBuild(runId, 'slice');
+  const prepared = vi.spyOn(worktrees, 'toolsEnv');
   commit(worktree.path, { 'change.txt': 'slice' });
   writeFileSync(join(repo, '.env'), 'copied');
   mkdirSync(join(repo, 'config/empty'), { recursive: true });
@@ -116,7 +117,7 @@ async function slice() {
     return runCheck({ conn, blobs, worktrees, leases, remoteJobs, now: Date.now }, worktree.path, new AbortController().signal, onOutput,
       { worktree, step, sliceId: 's1', runId, dispatchId });
   };
-  return { repo, dir, conn, blobs, leases, worktrees, runId, lost, asked, released, check, worktree, close: () => { conn.db.close(); cleanup(); } };
+  return { repo, dir, conn, blobs, leases, worktrees, runId, lost, asked, released, check, worktree, prepared, close: () => { conn.db.close(); cleanup(); } };
 }
 
 const jobsFor = (repoDir: string): RemoteJobs => {
@@ -129,7 +130,7 @@ const jobsFor = (repoDir: string): RemoteJobs => {
 
 // one worker serves all three in turn, so the second also proves a cancelled job left it free, and the last ends it
 test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-check-disconnect-fallback'])('%s', async (name) => {
-  const { repo, conn, blobs, lost, asked, check, close } = await slice();
+  const { repo, conn, blobs, lost, asked, check, prepared, close } = await slice();
   try {
     const passes = name === 'end-to-end-remote-check';
     let cut = false;
@@ -144,6 +145,8 @@ test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-ch
     });
     expect(result.passed).toBe(passes);
     expect(asked).toEqual(passes ? [true] : [true, false]);
+    // the project's tools are prepared here only for the run here, never for checks the worker runs with its own
+    expect(prepared).toHaveBeenCalledTimes(passes ? 0 : 1);
     const rows = conn.prepare('SELECT check_runs.outcome, check_runs.exit_code, check_runs.output_hash, check_runs.duration_ms, check_runs.lease_wait_ms, check_runs.cpu_budget, worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all();
     expect(rows).toEqual([{
       outcome: passes ? 'passed' : 'failed', exit_code: passes ? 0 : 1, output_hash: expect.any(String),
