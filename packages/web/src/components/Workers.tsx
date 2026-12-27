@@ -90,7 +90,7 @@ export function Workers() {
 function JoinRequests({ requests, onChange }: { readonly requests: State['requests']; readonly onChange: (change: Change) => void }) {
   return (
     <FlatGroup label="Waiting to join" count={requests.length}>
-      <ul aria-label="Waiting to join" className="flex min-w-0 flex-col gap-2 max-md:px-4">
+      <ul aria-label="Waiting to join" className="mt-2 flex min-w-0 flex-col gap-2 max-md:px-4">
         {requests.map((request) => (
           <li key={request.requestId} className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-warning/35 bg-card px-3.5 py-2.5">
             <div className="flex min-w-0 flex-1 basis-40 flex-col">
@@ -113,12 +113,12 @@ function WorkerList({ state, loadError, onRetry, onChange, onState }: {
   readonly onRetry: () => void; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
 }) {
   if (state === null) {
-    if (loadError === null) return <div aria-busy="true" className="max-md:px-4"><Skeleton className="h-24 w-full rounded-lg" /></div>;
+    if (loadError === null) return <div aria-busy="true" className="mt-2 max-md:px-4"><Skeleton className="h-24 w-full rounded-lg" /></div>;
     return <EmptyState tone="error" size="panel" icon="circle-alert" title="Couldn't read workers" description={loadError} action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>} />;
   }
   if (state.workers.length === 0 && !state.localHost) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux or macOS machine to run builds and checks on it." />;
   return (
-    <ul aria-label="Workers" className="flex min-w-0 flex-col gap-2 max-md:px-4">
+    <ul aria-label="Workers" className="mt-2 flex min-w-0 flex-col gap-2 max-md:px-4">
       {state.localHost && <LocalCard host={state.localHost} onState={onState} />}
       {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} serverVersion={state.serverVersion} availableVersions={state.availableVersions} onChange={onChange} onState={onState} />)}
     </ul>
