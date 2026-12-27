@@ -577,6 +577,7 @@ const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 const workerLink = createWorkerLink({ workers: store.workers });
+const PLACEMENT_TABLES: ReadonlySet<string> = new Set(['workers', 'worker_projects', 'projects']);
 const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
 const vapid = await loadVapidKeys(home);
 const push = new WebPush(store, vapid, undefined, Date.now, env.vapidSubject);
@@ -617,6 +618,8 @@ conn.onChange((change) => {
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   if (table === 'workers') workerLink.recheck(String(entityId));
+  // who is connected, what they may work for and how a project routes all change where waiting work can run
+  if (PLACEMENT_TABLES.has(table)) leases.workersChanged();
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
   watchUpdateStatus(change);

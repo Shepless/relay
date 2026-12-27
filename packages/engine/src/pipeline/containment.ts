@@ -21,6 +21,8 @@ export interface LeaseGrant {
   readonly budget: ResourceBudget | undefined;
   readonly waitMs: number;
   readonly lost?: AbortSignal;
+  /** The remote worker the slot is on; absent for a slot on this computer. */
+  readonly workerId?: string;
 }
 
 /** A slot that was refused, or held and then lost. */

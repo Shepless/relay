@@ -41,12 +41,20 @@ type RpcAnswer = Extract<EngineToServer, { type: 'rpc.answer' }>['answer'];
 type LeaseKind = Extract<EngineToServer, { type: 'lease.renew' }>['kind'];
 type LeaseDenial = Extract<ServerToEngine, { type: 'lease.deny' }>['reason'];
 export type LeaseAnswer =
-  | { readonly granted: true; readonly leaseId: string; readonly resourceBudget?: ResourceBudget | undefined }
+  | {
+      readonly granted: true;
+      readonly leaseId: string;
+      readonly resourceBudget?: ResourceBudget | undefined;
+      /** Set, with `cancelled`, when the slot is on a remote worker: `cancelled` aborts once the server takes it back. */
+      readonly workerId?: string | undefined;
+      readonly cancelled?: AbortSignal | undefined;
+    }
   | { readonly granted: false; readonly reason: LeaseDenial };
 
 /** Global concurrency lease client backed by `EngineSession` IPC. */
 export interface LeaseClient {
-  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal): Promise<LeaseAnswer>;
+  /** `remote`: the work can run on a remote worker, so the grant may name one. */
+  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote?: boolean): Promise<LeaseAnswer>;
   /** Aborting `signal` gives up on the reply: it answers `expired`, and a grant that still arrives is released. */
   renewLease(leaseId: string, kind: LeaseKind, signal?: AbortSignal): Promise<'granted' | LeaseDenial>;
   releaseLease(leaseId: string): void;
@@ -57,6 +65,22 @@ const LEASE_RENEW_MS = 30_000;
 const LEASE_REPLY_MS = 15_000;
 const SUMMARY_DEBOUNCE_MS = 250;
 
+/** What work under a granted lease is told; `lost` is given for a strict lease alone. */
+function grantOf(
+  { leaseId, resourceBudget, workerId }: Extract<LeaseAnswer, { granted: true }>, asked: number, lost: AbortSignal | undefined,
+): LeaseGrant {
+  return {
+    leaseId, budget: resourceBudget, waitMs: Math.max(0, Date.now() - asked),
+    ...(lost ? { lost } : {}), ...(workerId === undefined ? {} : { workerId }),
+  };
+}
+
+/** Runs `run` once `signal` aborts, at once if it already has; never without a signal. */
+function whenAborted(signal: AbortSignal | undefined, run: () => void): void {
+  if (signal?.aborted) run();
+  else signal?.addEventListener('abort', run, { once: true });
+}
+
 /**
  * Acquires a global `kind` lease, renews it on an interval while `work` runs (re-acquiring if a renewal is denied,
  * retrying on subsequent ticks if re-acquire is transiently denied, so the supervisor never idles the engine mid-work),
@@ -65,6 +89,9 @@ const SUMMARY_DEBOUNCE_MS = 250;
  *
  * A `strict` lease never re-acquires: a renewal that is denied, fails or gets no reply in time aborts the work's `lost`
  * signal, and once the work settles this rejects with that loss, whatever the work answered.
+ *
+ * `remote` work may be granted a slot on a remote worker (`workerId`). Such a lease is always strict, as its work cannot
+ * move here, and the server cancelling it loses it at once.
  */
 export async function withLease<T>(
   leases: LeaseClient | undefined,
@@ -72,16 +99,16 @@ export async function withLease<T>(
   runId: string,
   work: (grant: LeaseGrant) => Promise<T>,
   signal?: AbortSignal,
-  { strict = false, renewMs = LEASE_RENEW_MS }: { readonly strict?: boolean; readonly renewMs?: number } = {},
+  { strict = false, renewMs = LEASE_RENEW_MS, remote = false }: { readonly strict?: boolean; readonly renewMs?: number; readonly remote?: boolean } = {},
 ): Promise<T> {
   if (!leases) return work({ leaseId: null, budget: undefined, waitMs: 0 });
   const asked = Date.now();
-  const acquired = await leases.requestLease(kind, runId, signal);
+  const acquired = await leases.requestLease(kind, runId, signal, remote);
   if (!acquired.granted) throw new LeaseError(`Could not acquire ${kind} lease (${acquired.reason})`);
+  const { workerId, cancelled } = acquired;
+  const isStrict = strict || workerId !== undefined;
   const lost = new AbortController();
-  const grant: LeaseGrant = {
-    leaseId: acquired.leaseId, budget: acquired.resourceBudget, waitMs: Math.max(0, Date.now() - asked), ...(strict ? { lost: lost.signal } : {}),
-  };
+  const grant = grantOf(acquired, asked, isStrict ? lost.signal : undefined);
   let leaseId: string | null = acquired.leaseId;
   let active = true;
   let renewing = false;
@@ -107,11 +134,12 @@ export async function withLease<T>(
       clearTimeout(deadline);
     }
   };
+  const onCancelled = (): void => lose('its worker is gone');
   const timer = setInterval(() => {
     if (!active || renewing || signal?.aborted) return;
     renewing = true;
     const step = async (): Promise<void> => {
-      if (strict) return renewStrictly(acquired.leaseId);
+      if (isStrict) return renewStrictly(acquired.leaseId);
       if (leaseId !== null) {
         const answer = await leases.renewLease(leaseId, kind);
         if (!active || answer === 'granted') return;
@@ -126,7 +154,9 @@ export async function withLease<T>(
     void step().catch(() => undefined).finally(() => { renewing = false; });
   }, renewMs);
   timer.unref();
+  whenAborted(cancelled, onCancelled);
   try {
+    lost.signal.throwIfAborted();
     return await work(grant);
   } finally {
     active = false;
@@ -292,6 +322,8 @@ export class EngineSession {
   private readonly handlers: Partial<RpcHandlerMap>;
   private readonly leases = new Map<string, (answer: LeaseAnswer) => void>();
   private readonly abandonedLeases = new Set<string>();
+  /** The slots held on remote workers, by lease id: each is aborted if the server cancels it. */
+  private readonly placements = new Map<string, AbortController>();
   /** RPC calls still being answered: the drain waits for them before it closes the database. */
   private readonly calls = new Set<Promise<void>>();
   /** Aborted when the drain starts: stops long calls (a run of the project check) so the drain need not wait them out. */
@@ -410,7 +442,19 @@ export class EngineSession {
     'snapshot.secrets': ({ secrets }) => void (this.snapshots.secrets = secrets),
     'snapshot.mcp': ({ servers }) => void (this.snapshots.mcp = servers),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
-    'lease.grant': ({ requestId, leaseId, resourceBudget }) => this.answerLease(requestId, { granted: true, leaseId, resourceBudget }),
+    'lease.grant': ({ requestId, leaseId, resourceBudget, workerId }) => {
+      let cancelled: AbortSignal | undefined;
+      if (workerId !== undefined) {
+        const placement = new AbortController();
+        this.placements.set(leaseId, placement);
+        cancelled = placement.signal;
+      }
+      this.answerLease(requestId, { granted: true, leaseId, resourceBudget, workerId, cancelled });
+    },
+    'lease.cancel': ({ leaseId }) => {
+      this.placements.get(leaseId)?.abort();
+      this.placements.delete(leaseId);
+    },
     'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, { granted: false, reason }),
     'rpc.call': (message) => this.track(this.call(message)),
     'view.sub': ({ subId, view }) => this.subscribe(subId, view),
@@ -478,11 +522,11 @@ export class EngineSession {
   }
 
   /** Asks the server for a global concurrency lease; if aborted while waiting, releases any late grant so no slot leaks. */
-  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal): Promise<LeaseAnswer> {
+  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote = false): Promise<LeaseAnswer> {
     if (this.draining || signal?.aborted) return Promise.resolve({ granted: false, reason: 'expired' });
     const requestId = randomUUID();
     const id = isId('run', runId) ? runId : (randomUUID() as RunId);
-    return this.awaitLease(requestId, { type: 'lease.request', requestId, kind, runId: id }, signal);
+    return this.awaitLease(requestId, { type: 'lease.request', requestId, kind, runId: id, ...(remote ? { remote } : {}) }, signal);
   }
 
   /**
@@ -498,6 +542,7 @@ export class EngineSession {
 
   /** Releases a previously granted global concurrency lease back to the server. */
   releaseLease(leaseId: string): void {
+    this.placements.delete(leaseId);
     if (!this.draining) this.options.send({ type: 'lease.release', leaseId });
   }
 

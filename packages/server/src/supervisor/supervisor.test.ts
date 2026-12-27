@@ -1,7 +1,7 @@
 import { serverToEngine, type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { controlStore, fakeTools, testGovernor } from '../control/fixture';
+import { addWorker, controlStore, fakeTools, routeProjects, testGovernor } from '../control/fixture';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
 
 const IDLE_MS = 60_000;
@@ -41,7 +41,7 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
     engine(projectId).say({ type: 'lifecycle.ready', version: '3.0.0' });
     return held;
   };
-  return { store, spawn, supervisor, engine, holdReady, route };
+  return { store, leases, spawn, supervisor, engine, holdReady, route };
 }
 
 beforeEach(() => void vi.useFakeTimers());
@@ -290,5 +290,30 @@ test('unexpectedly crashed engines restart with bounded backoff while active wor
   await expect(waking).rejects.toThrow();
   await vi.advanceTimersByTimeAsync(60_000);
   expect(spawn).toHaveBeenCalledTimes(spawnsBeforeStop + 1);
+  expect(supervisor.state('p-a')).toBe('cold');
+});
+
+test('a worker\'s slot goes back when its engine exits, and a cancelled one lets the engine idle without waking a sleeping one', async () => {
+  const { store, leases, spawn, supervisor, engine, holdReady } = host();
+  routeProjects(store, ['p-a', 'p-b'], 'remote_only');
+  const one = addWorker(store, 'one', ['p-a', 'p-b']);
+  const ask = (projectId: string, requestId: string) => engine(projectId).say({ type: 'lease.request', requestId, kind: 'agent', runId: RUN, remote: true });
+  const releaseA = await holdReady('p-a');
+  const releaseB = await holdReady('p-b');
+  ask('p-a', 'a1');
+  ask('p-b', 'b1');
+  engine('p-a').exit();
+  expect(engine('p-b').sent.at(-1)).toMatchObject({ type: 'lease.grant', requestId: 'b1', workerId: one });
+
+  releaseA();
+  releaseB();
+  await vi.advanceTimersByTimeAsync(IDLE_MS);
+  expect(supervisor.state('p-b')).toBe('active'); // its remote lease keeps it up
+  store.workers.setStatus(one, 'offline');
+  leases.workersChanged();
+  expect(engine('p-b').sent.at(-1)).toMatchObject({ type: 'lease.cancel' });
+  await vi.advanceTimersByTimeAsync(IDLE_MS);
+  expect(supervisor.state('p-b')).toBe('draining');
+  expect(spawn).toHaveBeenCalledTimes(2);
   expect(supervisor.state('p-a')).toBe('cold');
 });

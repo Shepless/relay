@@ -78,7 +78,7 @@ const external = externalMcp({
   resolve: async (serverIds) => (await bridge.host('host.mcp.resolve', { serverIds: [...serverIds] })).servers,
 });
 const leases: LeaseClient = {
-  requestLease: (kind, runId, signal) => session.requestLease(kind, runId, signal),
+  requestLease: (kind, runId, signal, remote) => session.requestLease(kind, runId, signal, remote),
   renewLease: (leaseId, kind, signal) => session.renewLease(leaseId, kind, signal),
   releaseLease: (leaseId) => session.releaseLease(leaseId),
 };

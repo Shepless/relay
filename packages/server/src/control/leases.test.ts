@@ -2,7 +2,7 @@ import type { RunId, ServerToEngine } from '@relay-v3/contract';
 import { expect, test, vi } from 'vitest';
 import { LeaseArbiter } from '../index';
 import { MAX_WAITERS_PER_PROJECT } from './leases';
-import { controlStore, testGovernor } from './fixture';
+import { addWorker, controlStore, routeProjects, testGovernor } from './fixture';
 
 const RUN = 'run-1' as RunId;
 
@@ -26,7 +26,9 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
   const ask = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
     leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN });
   const release = (projectId: string, leaseId: string) => leases.receive(projectId, { type: 'lease.release', leaseId });
-  return { clock, pressure, governor, leases, answers, ask, release, waiting, store };
+  const askRemote = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
+    leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN, remote: true });
+  return { clock, pressure, governor, leases, answers, ask, askRemote, release, waiting, store };
 }
 
 type Grant = Extract<ServerToEngine, { type: 'lease.grant' }>;
@@ -397,4 +399,83 @@ test('the host\'s own test run is refused, never run, when no slot frees in time
   pressure.hardFloor = 'disk';
   await expect(leases.withHostTestSlot(work)).rejects.toThrow('out of disk space');
   expect(work).not.toHaveBeenCalled();
+});
+
+const workerOf = (answer: [string, ServerToEngine] | undefined) => (answer?.[1] as Grant).workerId;
+
+test('unified-worker-pool: a main computer under pressure or out of disk never holds back a free worker slot', () => {
+  const { pressure, answers, ask, askRemote, store, leases } = arbiter({ cores: 64, vars: {} });
+  routeProjects(store, ['p-a', 'p-b', 'p-c', 'p-d']);
+  addWorker(store, 'one', ['p-a', 'p-b', 'p-c', 'p-d']);
+  addWorker(store, 'two', ['p-a', 'p-b', 'p-c', 'p-d']);
+  pressure.reading = { ...pressure.reading, level: 'critical' };
+
+  // p-a's local-only build waits for this computer; the remote-capable ones behind it do not
+  ask('p-a', 'local');
+  askRemote('p-b', 'b1');
+  askRemote('p-c', 'c1');
+  askRemote('p-d', 'd1');
+  const first = answers();
+  expect(first).toEqual([granted('p-b', 'b1'), granted('p-c', 'c1')]);
+  expect(first.map(workerOf)).toEqual(['one', 'two']);
+  expect(first.map(budgetOf)).toEqual([undefined, undefined]);
+
+  pressure.hardFloor = 'disk';
+  askRemote('p-a', 'a1');
+  askRemote('p-a', 'chat', 'chat');
+  // this computer's own waiter and the chat are refused; the remote-capable ones keep waiting for a slot
+  expect(answers()).toEqual([
+    ['p-a', { type: 'lease.deny', requestId: 'local', reason: 'disk' }],
+    ['p-a', { type: 'lease.deny', requestId: 'chat', reason: 'disk' }],
+  ]);
+  leases.receive('p-b', { type: 'lease.release', leaseId: leaseOf(first[0]) });
+  expect(answers()).toEqual([granted('p-d', 'd1')]);
+});
+
+test('lease-arbiter-remote-integration: a full or unfit pool falls back to this computer, except for a remote_only project', () => {
+  const { answers, ask, askRemote, store, leases } = arbiter();
+  routeProjects(store, ['p-a', 'p-b']);
+  routeProjects(store, ['p-c'], 'remote_only');
+  askRemote('p-c', 'c1'); // no worker yet
+  askRemote('p-a', 'a1');
+  expect(answers()).toEqual([granted('p-a', 'a1')]); // here, as before
+
+  addWorker(store, 'one', ['p-a', 'p-b', 'p-c']);
+  leases.workersChanged();
+  const [grantC] = answers();
+  expect(grantC).toEqual(granted('p-c', 'c1'));
+  expect(workerOf(grantC)).toBe('one');
+
+  // the worker is full and so is this computer: both kinds of request wait, in one fair queue
+  askRemote('p-b', 'b1');
+  ask('p-b', 'b2');
+  expect(answers()).toEqual([]);
+  expect(leases.status().leases[0]).toEqual({ kind: 'agent', active: 1, waiting: 2, cap: 1 });
+});
+
+test('lease-arbiter-remote-integration: a disconnected worker cancels its leases without moving them here or raising the local cap', () => {
+  const { answers, ask, askRemote, store, leases } = arbiter();
+  routeProjects(store, ['p-a', 'p-b'], 'remote_only');
+  const one = addWorker(store, 'one', ['p-a', 'p-b']);
+  ask('p-b', 'local');
+  askRemote('p-a', 'a1');
+  askRemote('p-b', 'b1');
+  const [, grantA] = answers();
+  const leaseId = leaseOf(grantA);
+
+  // another project can neither renew nor release it, and its owner renews it on the worker's scope
+  leases.receive('p-b', { type: 'lease.release', leaseId });
+  leases.receive('p-b', { type: 'lease.renew', requestId: 'r0', leaseId, kind: 'agent' });
+  leases.receive('p-a', { type: 'lease.renew', requestId: 'r1', leaseId, kind: 'agent' });
+  expect(answers()).toEqual([
+    ['p-b', { type: 'lease.deny', requestId: 'r0', reason: 'expired' }],
+    ['p-a', { type: 'lease.grant', requestId: 'r1', leaseId }],
+  ]);
+
+  store.workers.setStatus(one, 'offline');
+  leases.workersChanged();
+  expect(answers()).toEqual([['p-a', { type: 'lease.cancel', leaseId }]]);
+  expect(leases.status().leases[0]).toEqual({ kind: 'agent', active: 1, waiting: 1, cap: 1 });
+  leases.receive('p-a', { type: 'lease.renew', requestId: 'r2', leaseId, kind: 'agent' });
+  expect(answers()).toEqual([['p-a', { type: 'lease.deny', requestId: 'r2', reason: 'expired' }]]);
 });

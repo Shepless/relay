@@ -91,6 +91,8 @@ export class EngineLink {
   send(message: ServerToEngine): boolean {
     if (message.type === 'lease.grant') this.track(() => this.granted(message.requestId, message.leaseId));
     else if (message.type === 'lease.deny') this.track(() => this.lapsed(message.requestId));
+    // a cancelled placement is no longer work that keeps the engine awake
+    else if (message.type === 'lease.cancel') this.track(() => this.held.delete(message.leaseId));
     if (!this.child.connected) return false;
     try {
       this.child.send(message);

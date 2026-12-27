@@ -271,8 +271,13 @@ export const serverToEngine = discriminated(
   object({ type: literal('snapshot.workflows'), workflows: array(workflowSchema), catalog: array(modelAvailability) }),
   /** The external MCP servers switched on for this project that can attach now. Never a URL, header, env value or token. */
   object({ type: literal('snapshot.mcp'), servers: array(object({ id: name, slug: name, scope: oneOf(MCP_ROLE_SCOPES) })) }),
-  /** `resourceBudget`: what the job may use, when the server's governor sized it. */
-  object({ type: literal('lease.grant'), requestId: name, leaseId: name, resourceBudget: optional(resourceBudget) }),
+  /**
+   * `resourceBudget`: what the job may use of the main computer, when the server's governor sized it. `workerId`: the
+   * slot is on that remote worker instead (only for a request that said `remote`).
+   */
+  object({ type: literal('lease.grant'), requestId: name, leaseId: name, resourceBudget: optional(resourceBudget), workerId: optional(name) }),
+  /** The worker a lease was placed on can no longer serve it: the slot is gone and its work must stop. */
+  object({ type: literal('lease.cancel'), leaseId: name }),
   /**
    * `expired`: a renewal came after the lease had lapsed, so the slot it held is gone. `wait_timeout`: the request
    * waited in the queue longer than the governor allows. `cap`: the project already has as many requests of that kind
@@ -323,7 +328,8 @@ export const engineToServer = discriminated(
    * whether a preview turning unhealthy fires any trigger, so the server never opens `project.db` to learn either.
    */
   object({ type: literal('sync.triggers'), nextScheduleAt: nullable(timestamp), hasPreviewTrigger: boolean() }),
-  object({ type: literal('lease.request'), requestId: name, kind: leaseKind, runId }),
+  /** `remote`: the job can run on a remote worker, so the slot may be on one. */
+  object({ type: literal('lease.request'), requestId: name, kind: leaseKind, runId, remote: optional(boolean()) }),
   /** Keeps a long-running lease alive; answered by `lease.grant`, or `lease.deny` with `expired` once it has lapsed. */
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),
   object({ type: literal('lease.release'), leaseId: name }),

@@ -2,9 +2,11 @@ import type { EngineToServer, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceBudget, type ResourceGovernor } from './governor';
+import { WorkerPool, type Choice } from './worker-pool';
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
 type Answer = Extract<ServerToEngine, { type: 'lease.grant' | 'lease.deny' }>;
+type Cancel = Extract<ServerToEngine, { type: 'lease.cancel' }>;
 
 interface ArbiterOptions {
   readonly governor: ResourceGovernor;
@@ -12,8 +14,8 @@ interface ArbiterOptions {
   readonly ttlMs: number;
   /** How long a request may wait for a slot before it is refused with `wait_timeout`. */
   readonly maxWaitMs?: number;
-  /** Answers an engine. */
-  readonly send: (projectId: string, answer: Answer) => void;
+  /** Answers an engine, or tells it a placement was cancelled. */
+  readonly send: (projectId: string, answer: Answer | Cancel) => void;
   /** Told whenever whether anyone waits changes: the pressure monitor samples (and calls `tick`) while anyone does. */
   readonly waiting?: (anyone: boolean) => void;
   readonly now: () => number;
@@ -35,6 +37,8 @@ interface Waiter {
   readonly requestId: string;
   readonly leaseId: string;
   readonly since: number;
+  /** The job can run on a remote worker. */
+  readonly remote: boolean;
   /** Set for the host's own request: told the answer here, as no engine asked, and refused sooner than an engine's. */
   readonly host?: { readonly reply: (answer: Answer) => void; readonly maxWaitMs: number } | undefined;
 }
@@ -44,9 +48,22 @@ interface Held {
   readonly projectId: string;
   readonly kind: LeaseKind;
   readonly slot: number | undefined;
+  /** The remote worker it was placed on; undefined for work on this computer. */
+  readonly workerId: string | undefined;
   readonly grantedAt: number;
   expiresAt: number;
 }
+
+/** One pass's reading of the worker pool; undefined when nobody waiting can run remotely. */
+type Survey = ReturnType<WorkerPool['survey']>;
+
+/** Where a waiter could be granted now: on a worker, or (undefined `worker`) on this computer. */
+interface Placement {
+  readonly worker?: Choice['worker'];
+}
+
+/** The `concurrency_leases` scope a lease counts in: each worker's slots apart, so none takes from this computer's caps. */
+const scopeOf = ({ kind, workerId }: Pick<Held, 'kind' | 'workerId'>): string => (workerId === undefined ? kind : `worker:${workerId}`);
 
 /**
  * The host-wide arbiter of `concurrency_leases`, run by the `ResourceGovernor`: engines ask for a slot per dispatch
@@ -55,6 +72,9 @@ interface Held {
  * holding the fewest leases of that kind, then the one that held least over the last few minutes, then first come, so
  * one busy project cannot starve another. Transient CPU or memory pressure only holds the queue; a request is refused
  * at once only when the disk is past its hard floor, and a waiter only when it has waited past `maxWaitMs`.
+ *
+ * Connected remote workers add slots to the same queue (see `WorkerPool`): a job that says it can run on one is placed
+ * there, whatever this computer's pressure, and counts against none of its caps.
  *
  * Every grant is remembered here with its project, so an engine can renew or release only its own leases, never
  * another project's; the leases themselves live in `global.db`, which the server alone opens.
@@ -65,6 +85,7 @@ export class LeaseArbiter {
   /** Per project and kind, the decayed hold time of leases that ended (`score` as of `at`). */
   private readonly decayed = new Map<string, { score: number; at: number }>();
   private readonly window = new ProjectWindow();
+  private readonly pool: WorkerPool;
   private anyoneWaited = false;
   /** Open `holdIdleWork` holds: while any is open, `agent` and `chat` requests only wait. */
   private idleHolds = 0;
@@ -72,10 +93,12 @@ export class LeaseArbiter {
   constructor(
     private readonly store: GlobalStore,
     private readonly options: ArbiterOptions,
-  ) {}
+  ) {
+    this.pool = new WorkerPool(store.workers);
+  }
 
   receive(projectId: string, message: LeaseMessage): void {
-    if (message.type === 'lease.request') return this.request({ projectId, requestId: message.requestId }, message.kind);
+    if (message.type === 'lease.request') return this.request({ projectId, requestId: message.requestId, remote: message.remote === true }, message.kind);
     if (message.type === 'lease.renew') return this.renew(projectId, message.requestId, message.leaseId);
     this.release(projectId, message.leaseId);
   }
@@ -90,7 +113,7 @@ export class LeaseArbiter {
         if (answer.type === 'lease.grant') resolve(answer);
         else reject(new Error(answer.reason === 'disk' ? 'This host is almost out of disk space, so no checks can run' : 'This host is busy with other test runs; try again in a few minutes'));
       };
-      this.request({ projectId: HOST, requestId: randomUUID(), host: { reply, maxWaitMs } }, 'test');
+      this.request({ projectId: HOST, requestId: randomUUID(), remote: false, host: { reply, maxWaitMs } }, 'test');
     });
     try {
       return await work(resourceBudget);
@@ -103,9 +126,32 @@ export class LeaseArbiter {
     const lease = this.held.get(leaseId);
     // a lease this server never granted to this project is not this engine's to give back
     if (!lease || lease.projectId !== projectId) return;
-    if (projectId !== HOST) this.store.leases.release(lease.kind, leaseId);
+    if (projectId !== HOST) this.store.leases.release(scopeOf(lease), leaseId);
     this.end(leaseId, lease, this.options.now());
-    this.grantWaiting(lease.kind);
+    this.grantFreed(lease);
+  }
+
+  /** A worker's slots are shared by test runs and builds, so freeing one offers it to both; finishing work goes first. */
+  private grantFreed({ kind, workerId }: Pick<Held, 'kind' | 'workerId'>): void {
+    if (workerId === undefined) return this.grantWaiting(kind);
+    this.grantWaiting('test');
+    this.grantWaiting('agent');
+  }
+
+  /**
+   * Call when a worker, or what it may work for, changes. Placements it can no longer serve are cancelled (never moved
+   * to this computer), and waiting jobs are offered whatever slots there are now.
+   */
+  workersChanged(): void {
+    for (const leaseId of this.pool.lost()) {
+      const lease = this.held.get(leaseId);
+      if (!lease) continue;
+      this.store.leases.release(scopeOf(lease), leaseId);
+      this.end(leaseId, lease, this.options.now());
+      this.options.send(lease.projectId, { type: 'lease.cancel', leaseId });
+    }
+    this.grantWaiting('test');
+    this.grantWaiting('agent');
   }
 
   private answer(waiter: Pick<Waiter, 'projectId' | 'host'>, answer: Answer): void {
@@ -165,7 +211,8 @@ export class LeaseArbiter {
   private hasAgentOrChatWork(): boolean {
     this.expire(this.options.now());
     for (const lease of this.held.values()) {
-      if (lease.kind === 'agent' || lease.kind === 'chat') return true;
+      // a worker runs its own tools, so its jobs never race maintenance on this computer
+      if (lease.workerId === undefined && (lease.kind === 'agent' || lease.kind === 'chat')) return true;
     }
     return this.waiters.agent.length > 0 || this.waiters.chat.length > 0;
   }
@@ -212,7 +259,8 @@ export class LeaseArbiter {
       maxParallelSlices: governor.parallelSlices.effective,
       leases: KINDS.map((kind) => ({
         kind,
-        active: [...this.held.values()].filter((lease) => lease.kind === kind).length,
+        // against this computer's cap, so its own leases alone
+        active: this.localLeases(kind).length,
         waiting: this.waiters[kind].length,
         cap: governor.capFor(kind),
       })),
@@ -224,13 +272,17 @@ export class LeaseArbiter {
     };
   }
 
-  private request(asker: Pick<Waiter, 'projectId' | 'requestId' | 'host'>, kind: LeaseKind): void {
+  private request(asker: Pick<Waiter, 'projectId' | 'requestId' | 'remote' | 'host'>, kind: LeaseKind): void {
     const { projectId, requestId } = asker;
-    // a disk past its floor does not ease on its own: the request is refused, not queued
-    if (this.options.governor.floor() === 'disk') return this.answer(asker, { type: 'lease.deny', requestId, reason: 'disk' });
+    // a chat is a person waiting on this computer: it is never placed elsewhere
+    const remote = asker.remote && kind !== 'chat';
+    // a disk past its floor does not ease on its own: the request is refused, not queued, unless a worker can take it
+    if (this.options.governor.floor() === 'disk' && !(remote && this.pool.survey()(projectId).qualified)) {
+      return this.answer(asker, { type: 'lease.deny', requestId, reason: 'disk' });
+    }
     // one project cannot grow the queues without bound, nor wait twice under one request id
     if (this.overQueued(projectId, requestId, kind)) return this.answer(asker, { type: 'lease.deny', requestId, reason: 'cap' });
-    this.waiters[kind].push({ ...asker, leaseId: `${kind}:${randomUUID()}`, since: this.options.now() });
+    this.waiters[kind].push({ ...asker, remote, leaseId: `${kind}:${randomUUID()}`, since: this.options.now() });
     this.grantWaiting(kind);
   }
 
@@ -245,62 +297,113 @@ export class LeaseArbiter {
   private renew(projectId: string, requestId: string, leaseId: string): void {
     const lease = this.held.get(leaseId);
     const now = this.options.now();
-    if (lease && lease.projectId === projectId && this.store.leases.renew(lease.kind, leaseId, this.options.ttlMs)) {
+    if (lease && lease.projectId === projectId && this.store.leases.renew(scopeOf(lease), leaseId, this.options.ttlMs)) {
       lease.expiresAt = now + this.options.ttlMs;
-      return this.options.send(projectId, { type: 'lease.grant', requestId, leaseId, resourceBudget: this.options.governor.budget(lease.kind, lease.slot) });
+      return this.options.send(projectId, { type: 'lease.grant', requestId, leaseId, ...this.budgetOf(lease) });
     }
     this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'expired' });
     // the lapsed lease's slot is free for whoever waits
     if (lease && lease.projectId === projectId) {
       this.end(leaseId, lease, now);
-      this.grantWaiting(lease.kind);
+      this.grantFreed(lease);
     }
   }
 
+  /** A grant's budget of this computer; a worker's job is not sized from it, so it carries none. */
+  private budgetOf({ kind, slot, workerId }: Pick<Held, 'kind' | 'slot' | 'workerId'>): { resourceBudget?: ResourceBudget } {
+    return workerId === undefined ? { resourceBudget: this.options.governor.budget(kind, slot) } : {};
+  }
+
   /**
-   * Grants waiting requests while the kind's cap at the present pressure has room, fairest first (see `nextFair`).
-   * A disk past its floor refuses everyone waiting; any other pressure, a memory floor included, only holds them.
+   * Grants waiting requests while there is room, on a worker or under this computer's cap at its present pressure,
+   * fairest first (see `nextFair`). A disk past its floor refuses everyone no worker can take; any other pressure, a
+   * memory floor included, only holds them.
    */
   private grantWaiting(kind: LeaseKind): void {
-    if (kind === 'test' || this.idleHolds === 0) this.grantQueue(kind);
+    this.grantQueue(kind);
     this.noteWaiting();
   }
 
   private grantQueue(kind: LeaseKind): void {
     const queue = this.waiters[kind];
     if (queue.length === 0) return;
+    const survey = queue.some((waiter) => waiter.remote) ? this.pool.survey() : undefined;
+    const held = kind !== 'test' && this.idleHolds > 0;
+    if (held && !survey) return;
     const { governor } = this.options;
-    if (governor.floor() === 'disk') {
-      for (const waiter of queue.splice(0)) this.answer(waiter, { type: 'lease.deny', requestId: waiter.requestId, reason: 'disk' });
-      return;
-    }
-    const capacity = governor.capFor(kind);
-    // no room at this pressure: nothing to weigh, and no transaction to open
-    if (capacity <= 0) return;
-    const now = this.options.now();
+    if (governor.floor() === 'disk') this.refuseForDisk(kind, survey);
+    const capacity = held ? 0 : governor.capFor(kind);
+    // no room anywhere: nothing to weigh, and no transaction to open
+    if (capacity <= 0 && !survey) return;
+    this.grantReady(kind, survey, capacity, this.options.now());
+  }
+
+  /** Grants, one at a time and fairest first, every waiter there is now a place for. */
+  private grantReady(kind: LeaseKind, survey: Survey | undefined, capacity: number, now: number): void {
     this.expire(now);
-    while (queue.length > 0) {
-      const at = this.nextFair(queue, kind, now);
-      const next = queue[at]!;
-      const slot = kind === 'test' ? this.freeSlot() : undefined;
-      if (kind === 'test' && slot === undefined) return;
-      if (!this.take(next, kind, capacity)) return;
-      queue.splice(at, 1);
-      this.held.set(next.leaseId, { projectId: next.projectId, kind, slot, grantedAt: now, expiresAt: next.host ? Infinity : now + this.options.ttlMs });
-      this.window.add(next.projectId, 'waitMs', now - next.since, now);
-      this.answer(next, { type: 'lease.grant', requestId: next.requestId, leaseId: next.leaseId, resourceBudget: governor.budget(kind, slot) });
+    for (;;) {
+      const ready = this.readyWaiters(kind, survey, capacity);
+      if (ready.size === 0) return;
+      const next = this.nextFair([...ready.keys()], kind, now);
+      const { worker } = ready.get(next)!;
+      // the store refused a local place it was thought to have: offer this computer nothing more in this pass
+      if (!this.grant(next, kind, worker, capacity, now)) {
+        if (worker) return;
+        capacity = 0;
+      }
     }
   }
 
+  /** The waiters of `kind` that could be granted now, in queue order, each with where. */
+  private readyWaiters(kind: LeaseKind, survey: Survey | undefined, capacity: number): Map<Waiter, Placement> {
+    const localRoom = this.localRoom(kind, capacity);
+    const ready = new Map<Waiter, Placement>();
+    for (const waiter of this.waiters[kind]) {
+      const placement = placementFor(waiter, survey, localRoom);
+      if (placement) ready.set(waiter, placement);
+    }
+    return ready;
+  }
+
+  private refuseForDisk(kind: LeaseKind, survey: Survey | undefined): void {
+    this.waiters[kind] = this.waiters[kind].filter((waiter) => {
+      if (waiter.remote && survey?.(waiter.projectId).qualified) return true;
+      this.answer(waiter, { type: 'lease.deny', requestId: waiter.requestId, reason: 'disk' });
+      return false;
+    });
+  }
+
+  private localLeases(kind: LeaseKind): Held[] {
+    return [...this.held.values()].filter((lease) => lease.kind === kind && lease.workerId === undefined);
+  }
+
+  private localRoom(kind: LeaseKind, capacity: number): boolean {
+    return this.localLeases(kind).length < capacity && (kind !== 'test' || this.freeSlot() !== undefined);
+  }
+
+  /** Takes the place in `global.db`, remembers the lease and answers; false when the scope turned out to be full. */
+  private grant(waiter: Waiter, kind: LeaseKind, worker: Choice['worker'], capacity: number, now: number): boolean {
+    const { leaseId, projectId, requestId, host, since } = waiter;
+    const slot = !worker && kind === 'test' ? this.freeSlot() : undefined;
+    const lease = { projectId, kind, slot, workerId: worker?.id, grantedAt: now, expiresAt: host ? Infinity : now + this.options.ttlMs };
+    if (!this.take(waiter, lease, worker ? worker.slots : capacity)) return false;
+    this.waiters[kind].splice(this.waiters[kind].indexOf(waiter), 1);
+    this.held.set(leaseId, lease);
+    if (worker) this.pool.occupy(leaseId, worker.id, projectId);
+    this.window.add(projectId, 'waitMs', now - since, now);
+    this.answer(waiter, { type: 'lease.grant', requestId, leaseId, ...this.budgetOf(lease), ...(worker ? { workerId: worker.id } : {}) });
+    return true;
+  }
+
   /**
-   * Takes one of `capacity` places for `waiter`. The host's own lease has no project to be stored under and dies with this
-   * process, so it lives in `held` alone, without a time limit, and leaves the engines that much less room.
+   * Takes one of `capacity` places in the lease's scope. The host's own lease has no project to be stored under and dies
+   * with this process, so it lives in `held` alone, without a time limit, and leaves the engines that much less room.
    */
-  private take({ leaseId, projectId, host }: Waiter, kind: LeaseKind, capacity: number): boolean {
-    const live = [...this.held.values()].filter((lease) => lease.kind === kind);
-    if (host) return live.length < capacity;
-    const room = capacity - live.filter((lease) => lease.projectId === HOST).length;
-    return this.store.leases.acquire({ scope: kind, holder: leaseId, projectId, capacity: room, ttlMs: this.options.ttlMs });
+  private take({ leaseId, projectId, host }: Waiter, lease: Held, capacity: number): boolean {
+    // `localRoom` already saw a place free for the host
+    if (host) return true;
+    const hosts = lease.workerId === undefined ? this.localLeases(lease.kind).filter((each) => each.projectId === HOST).length : 0;
+    return this.store.leases.acquire({ scope: scopeOf(lease), holder: leaseId, projectId, capacity: capacity - hosts, ttlMs: this.options.ttlMs });
   }
 
   /** The lowest test slot no live test lease holds. */
@@ -311,10 +414,10 @@ export class LeaseArbiter {
   }
 
   /**
-   * The index of the waiter in a non-empty `queue` to grant next: its project holds the fewest live leases of `kind`,
+   * The waiter in a non-empty `queue` to grant next: its project holds the fewest live leases of `kind`,
    * then held the least (decayed) over the last few minutes, then asked first.
    */
-  private nextFair(queue: readonly Waiter[], kind: LeaseKind, now: number): number {
+  private nextFair(queue: readonly Waiter[], kind: LeaseKind, now: number): Waiter {
     const weigh = new Map<string, readonly [number, number]>();
     const weight = (projectId: string) => weigh.get(projectId) ?? weigh.set(projectId, this.weightOf(projectId, kind, now)).get(projectId)!;
     let best = 0;
@@ -323,7 +426,7 @@ export class LeaseArbiter {
       const [bestCount, bestScore] = weight(queue[best]!.projectId);
       if (count < bestCount || (count === bestCount && score < bestScore)) best = at;
     });
-    return best;
+    return queue[best]!;
   }
 
   /** How many live leases of `kind` `projectId` holds, and its decayed hold time (ended leases plus open ones). */
@@ -347,6 +450,7 @@ export class LeaseArbiter {
   /** Forgets a lease that ended at `at`, counting its hold time toward its project's decayed score and hour. */
   private end(leaseId: string, lease: Held, at: number): void {
     if (!this.held.delete(leaseId)) return;
+    this.pool.vacate(leaseId);
     const heldMs = Math.max(0, at - lease.grantedAt);
     const key = `${lease.projectId}\u0000${lease.kind}`;
     const past = this.decayed.get(key);
@@ -361,6 +465,17 @@ export class LeaseArbiter {
     this.anyoneWaited = anyone;
     this.options.waiting?.(anyone);
   }
+}
+
+/**
+ * A worker with a free slot for a job that can run remotely, else this computer if it has room; a `remote_only` project
+ * only ever waits for a worker.
+ */
+function placementFor(waiter: Waiter, survey: Survey | undefined, localRoom: boolean): Placement | undefined {
+  const choice = waiter.remote ? survey?.(waiter.projectId) : undefined;
+  if (choice?.worker) return { worker: choice.worker };
+  if (choice?.mode === 'remote_only') return undefined;
+  return localRoom ? {} : undefined;
 }
 
 /** A decayed hold score as it stands at `now`. */
