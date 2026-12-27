@@ -98,7 +98,7 @@ export type WorkerJoinRequest = Infer<typeof workerJoinRequest>;
 export type WorkerJoinAnswer = Infer<typeof workerJoinAnswer>;
 
 /** A probed tool's or need's name, such as `git` or `openscad`. */
-const toolName = branded('tool name', (value: string): value is string => /^[a-z0-9][a-z0-9._+-]{0,63}$/.test(value));
+export const toolName = branded('tool name', (value: string): value is string => /^[a-z0-9][a-z0-9._+-]{0,63}$/.test(value));
 /** Needs answered by a capability of their own rather than a tool, so no tool may take their names. */
 const FEATURES = ['browser', 'webgl'] as const;
 

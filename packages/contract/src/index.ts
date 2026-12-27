@@ -68,3 +68,4 @@ export {
   type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerInstallableAiTool, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerProvisionableTool, type WorkerRunnableAiTool, type WorkerToolPath,
   type ServerJobFrame, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport, type WorkerJobFrame,
 } from './worker';
+export * from './environment';
