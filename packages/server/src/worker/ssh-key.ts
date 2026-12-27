@@ -39,6 +39,16 @@ async function readPublic(fs: KeyFiles, path: string): Promise<string | null> {
   }
 }
 
+async function hasPrivateKey(fs: KeyFiles, path: string): Promise<boolean> {
+  try {
+    if (!(await fs.lstat(path)).isFile()) throw new Error('Invalid SSH private key file');
+    return true;
+  } catch (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+}
+
 /** Read the default OpenSSH identity, deriving a missing public half without replacing a private key. */
 export async function ensureRelaySshPublicKey({ home = homedir(), fs = files, run = keygen }: KeyOptions = {}): Promise<string | null> {
   const dir = join(home, '.ssh');
@@ -49,14 +59,10 @@ export async function ensureRelaySshPublicKey({ home = homedir(), fs = files, ru
   const existing = await readPublic(fs, pub);
   if (existing) return existing;
 
-  const privateKey = await fs.lstat(key).catch((error: unknown) => {
-    if (!missing(error)) throw error;
-    return null;
-  });
-  if (privateKey && !privateKey.isFile()) throw new Error('Invalid SSH private key file');
+  const hasPrivate = await hasPrivateKey(fs, key);
   await fs.chmod(dir, 0o700);
   try {
-    if (privateKey) return publicLine(await run(['-y', '-P', '', '-f', key]));
+    if (hasPrivate) return publicLine(await run(['-y', '-P', '', '-f', key]));
     await run(['-t', 'ed25519', '-N', '', '-f', key, '-C', 'relay-server']);
   } catch (error) {
     if (missing(error)) return null;
