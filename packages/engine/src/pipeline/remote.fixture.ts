@@ -12,6 +12,8 @@ export const SERVER = `
   const [workerId, credential, jobsDir] = process.argv.slice(2);
   const { conn, store } = openGlobalStore(':memory:');
   store.workers.create({ id: workerId, name: 'box', credential });
+  // a paused worker is not auto-provisioned: the real daemon would install software on the computer running the tests
+  store.workers.setPaused(workerId, true);
   conn.onChange(({ table }) => {
     if (table === 'workers' && store.workers.list()[0].status === 'online') process.send({ online: true });
   });

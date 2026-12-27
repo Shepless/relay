@@ -3,7 +3,7 @@ import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
 import { build } from 'esbuild';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
@@ -14,7 +14,7 @@ import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
 import { RecipeStore } from '../recipes/store';
 import type { LeaseClient } from '../views/session';
-import { savePairing } from '../worker/credential';
+import { savePairing, TOOLS_FOLDER } from '../worker/credential';
 import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
 import { RuntimeStore } from './runtime';
@@ -71,7 +71,9 @@ beforeAll(async () => {
 afterAll(() => {
   worker?.kill('SIGKILL');
   server?.kill('SIGKILL');
+  const installed = existsSync(join(root, 'home', TOOLS_FOLDER));
   rmSync(root, { recursive: true, force: true });
+  expect(installed, 'the test worker installed tools on this computer').toBe(false);
 });
 
 /** A slice with a committed build, whose check passes only on a worker given exactly the recipe's files. */
