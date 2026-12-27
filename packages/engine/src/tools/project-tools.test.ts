@@ -20,6 +20,8 @@ import type { LeaseClient } from '../views/session';
 import { composeTools } from './actions';
 import { readActiveDispatches } from './active-dispatches';
 import { opsTools } from './ops-tools';
+import { RemoteJobError } from '../pipeline/remote-jobs';
+import type { RemoteJobs } from '../pipeline/remote-jobs';
 import { pipelineTools, type HostCall } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
 import { TestsJobs } from './tests-jobs';
@@ -409,6 +411,48 @@ test('tests_run runs each check, on the repository and on a slice copy, under a 
   expect(released).toEqual(['lease-1', 'lease-2']);
   expect(prepared).toEqual([repo, copy]);
   expect(conn.prepare('SELECT cpu_budget AS cpuBudget FROM check_runs ORDER BY id').all()).toEqual([{ cpuBudget: 2 }, { cpuBudget: 2 }]);
+});
+
+/** A project whose committed tools file asks for the system this computer is not, with leases that place a remote check on a worker and refuse every other. */
+function foreignProject() {
+  const made = project();
+  const foreign = process.platform === 'linux' ? 'darwin' : 'linux';
+  commit(made.repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: [foreign] }) }, 'declare tools');
+  const asked: { remote: unknown; need: unknown }[] = [];
+  const leases: LeaseClient = {
+    requestLease: (_kind, _runId, _signal, remote, need) => {
+      asked.push({ remote, need });
+      return Promise.resolve(remote
+        ? { granted: true, leaseId: 'lease-w', workerId: 'worker-1', resourceBudget: undefined }
+        : { granted: false, reason: 'no_match', detail: { cause: 'none_connected' } }) as ReturnType<LeaseClient['requestLease']>;
+    },
+    renewLease: () => Promise.resolve('granted'),
+    releaseLease: () => undefined,
+  };
+  const started: unknown[] = [];
+  const remoteJobs = {
+    repoDir: made.repo, jobsDir: join(made.root, 'jobs'),
+    run: ({ start }: { start: unknown }) => { started.push(start); return Promise.reject(new RemoteJobError('worker gone', true)); },
+  } as unknown as RemoteJobs;
+  const tools = composeTools(pipelineTools({
+    conn: made.conn, repoDir: made.repo, blobs: made.blobs, recordsDir: made.recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, remoteJobs, now: () => 7,
+  }));
+  return { ...made, foreign, asked, started, tools };
+}
+
+test('tests_run on a project that needs another system sends a clean tree to a worker that fits', async () => {
+  const { foreign, asked, started, tools } = foreignProject();
+  await expect(call(tools, 'tests_run')).rejects.toThrow(/worker gone|No computer/);
+  expect(asked[0]).toMatchObject({ remote: true, need: { os: [foreign] } });
+  expect(started).toMatchObject([{ type: 'job.start', work: { kind: 'check' } }]);
+});
+
+test('tests_run on a project that needs another system, with uncommitted changes, says to commit them first and sends nothing', async () => {
+  const { repo, asked, started, tools } = foreignProject();
+  writeFileSync(join(repo, 'wip.txt'), 'not committed');
+  await expect(call(tools, 'tests_run')).rejects.toThrow('Commit these changes first');
+  expect(started).toEqual([]);
+  expect(asked.every(({ remote }) => !remote)).toBe(true);
 });
 
 test('tests_run runs every check in each place, reports each one\'s folder, command and outcome, and keeps a check run per check', async () => {

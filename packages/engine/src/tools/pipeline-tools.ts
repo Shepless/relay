@@ -9,12 +9,13 @@ import { loadLivingDocs } from '../files/docs';
 import type { RanCheck } from '../execution/check-execution';
 import { runChecksHere } from '../pipeline/remote';
 import type { Worktrees } from '../git/worktrees';
+import type { CheckJobs } from '../pipeline/remote';
 import { checkRepository, insertCheckRun, parallelOf, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { askingTurn, type HandoverStart } from '../views/handover-cutover';
 import { priorityInbox } from '../views/inbox';
-import { leasedBy, type LeaseClient } from '../views/session';
+import { leasedBy, placementOf, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolParts } from './actions';
 import type { ToolHandler } from './server';
@@ -49,6 +50,8 @@ export interface PipelineToolPlaces {
   readonly host: HostCall;
   /** Global concurrency leases: each `tests_run` check runs under a `test` lease, as the pipeline's command step does. */
   readonly leases?: LeaseClient;
+  /** The link to remote workers: with it and `leases`, a clean project check goes to a worker that fits the project's tools file. */
+  readonly remoteJobs?: Partial<CheckJobs>;
   /** Tracks background `tests_run` jobs so the engine's drain aborts and awaits them before closing `project.db`. */
   readonly jobs?: TestsJobs;
   /** Writes `update` into chat `sessionId`'s turn in flight (false when it has none): a roadmap change shows there as a card. */
@@ -174,10 +177,11 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
   const runPlaces = async (checks: readonly ProjectCheck[], where: readonly CheckPlace[], signal?: AbortSignal): Promise<TestsReport> => {
     const ran: { sliceId: string | null; where: string; run: RanCheck & { checkRunId: number } }[] = [];
     const lease = leasedBy(places.leases, 'test');
+    const placement = placementOf(places.leases, places.remoteJobs);
     for (const { sliceId, dir } of where) {
       checkAborted(signal);
       const runs = dir === repoDir
-        ? (await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, env: standaloneToolsEnv(places.worktrees, repoDir, signal), ...(signal ? { signal } : {}) })).runs
+        ? (await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, env: standaloneToolsEnv(places.worktrees, repoDir, signal), ...(placement ? { placement } : {}), ...(signal ? { signal } : {}) })).runs
         : await checkCopy(checks, sliceId, dir, lease, signal);
       for (const run of runs) ran.push({ sliceId, where: dir === repoDir ? 'project' : 'copy', run });
     }

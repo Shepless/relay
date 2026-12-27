@@ -2,13 +2,15 @@
 // parallel choice, records each run in `check_runs`, and keeps a run
 // on the repository as the baseline of the commit it checked (what the `baseline` view shows). One run of the
 // repository at a time: a caller that asks while one is running waits for that run's answer.
-import { formatCheckLabel } from '@relay-v3/contract';
+import { formatCheckLabel, type MachineNeed } from '@relay-v3/contract';
 import { readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { rollupOf, type CheckResult, type ParallelRun, type RanCheck } from '../execution/check-execution';
 import { revParse } from '../git/git';
 import type { Worktrees } from '../git/worktrees';
 import type { Leased } from './containment';
-import { runChecksHere } from './remote';
+import { randomUUID } from 'node:crypto';
+import { needAt } from './machine-need';
+import { placedChecks, runChecksHere, type CheckJobs, type PlacedCheckOptions } from './remote';
 
 const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, cwd, outcome, exit_code, classification, counts_known,
     passed, failed, duration_ms, output_hash, created_at, lease_wait_ms, cpu_budget, cpu_ms, peak_rss_mb, peak_procs, host_load_before,
@@ -122,6 +124,16 @@ export interface RepositoryCheck extends CheckResult {
   readonly runs: readonly (RanCheck & { readonly checkRunId: number })[];
 }
 
+/** What lets a check go to another computer when the project's tools file asks for a machine this one is not. */
+export interface CheckPlacement {
+  /** A `test` lease for a check that needs `need`; `remote` lets it be granted on a worker. */
+  readonly lease: (remote: boolean, need: MachineNeed) => Leased;
+  readonly jobs: CheckJobs;
+}
+
+/** Longest a check sent to a worker with no step of its own may run before it is stopped. */
+export const PLACED_TIMEOUT_MS = 60 * 60_000;
+
 interface RepositoryCheckOptions {
   /** Whose check this is (a merged slice's), or null for the project. */
   readonly sliceId?: string | null;
@@ -134,6 +146,8 @@ interface RepositoryCheckOptions {
   readonly lease?: Leased;
   /** Prepares the project's declared tools for the run, asked once its lease is granted; without it the checks see only the engine's environment. */
   readonly env?: () => Promise<Readonly<Record<string, string>>>;
+  /** Sends the checks to a fitting worker when the project's committed tools file needs a machine this computer is not; without it they run here. */
+  readonly placement?: CheckPlacement;
 }
 
 /** How a standalone check of `dir` prepares the project's declared tools, as a slice's checks do; without `worktrees`, it adds none. */
@@ -157,15 +171,24 @@ export function checkRepository(conn: SqlConnection, repoDir: string, options: R
   return run;
 }
 
+/** Runs the checks on a worker when the project's tools file needs one and a placement exists, else here under the caller's lease. */
+async function runPlaced(conn: SqlConnection, repoDir: string, options: RepositoryCheckOptions, placed: PlacedCheckOptions): Promise<RanCheck[]> {
+  const need = options.placement ? await needAt(repoDir) : undefined;
+  if (!options.placement || !need) return runChecksHere(placed, options.lease ?? ((work) => work({ leaseId: null, budget: undefined, waitMs: 0 })));
+  const { lease, jobs } = options.placement;
+  const sent = await placedChecks(conn, randomUUID(), jobs, { ...placed, timeoutMs: PLACED_TIMEOUT_MS }, (remote) => lease(remote, need), () => undefined);
+  sent.collision?.onCollision();
+  return sent.ran;
+}
+
 async function checkOnce(conn: SqlConnection, repoDir: string, options: RepositoryCheckOptions): Promise<RepositoryCheck> {
   const { signal, now = Date.now } = options;
   const checks = readProjectChecks(conn);
   if (checks.length === 0) throw new Error('The project has no check command: set one in Project settings');
   const before = await revParse(repoDir, 'HEAD');
-  const ran = await runChecksHere(
-    { checks, rootDir: repoDir, signal: signal ?? new AbortController().signal, env: options.env ?? (() => Promise.resolve({})), parallel: parallelOf(conn, now) },
-    options.lease ?? ((work) => work({ leaseId: null, budget: undefined, waitMs: 0 })),
-  );
+  const ran = await runPlaced(conn, repoDir, options, {
+    checks, rootDir: repoDir, signal: signal ?? new AbortController().signal, env: options.env ?? (() => Promise.resolve({})), parallel: parallelOf(conn, now),
+  });
   if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
   const at = now();
   const runs = conn.transaction(() => ran.map((each) => ({

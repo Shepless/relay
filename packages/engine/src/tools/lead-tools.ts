@@ -19,6 +19,7 @@ import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
 import type { ReminderEngine } from '../pipeline/reminders';
 import type { ArchitectureService } from '../architecture/service';
+import type { CheckJobs } from '../pipeline/remote';
 import type { RemoteCapture, RemoteJobs } from '../pipeline/remote-jobs';
 import { readActiveDispatches } from './active-dispatches';
 import { composeTools, type ToolParts } from './actions';
@@ -61,7 +62,7 @@ interface LeadToolPlaces {
   /** The browser `artifact` "visual_qa" drives; the real headless Chromium unless a test hands in its own. */
   readonly visualQaDriver?: BrowserDriver;
   /** Where a step on a remote worker has its `visual_qa` captured; without it every capture runs here. */
-  readonly remoteJobs?: Pick<RemoteJobs, 'captureFor'>;
+  readonly remoteJobs?: Pick<RemoteJobs, 'captureFor'> & Partial<CheckJobs>;
   readonly now?: () => number;
 }
 
@@ -745,7 +746,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       architectureTools(procedures, places.architecture),
       reminderTools(places.reminders),
       releaseTools(procedures),
-      pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.handovers ? { handovers: places.handovers } : {}), ...(places.leases ? { leases: places.leases } : {}), worktrees, now }),
+      pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.handovers ? { handovers: places.handovers } : {}), ...(places.leases ? { leases: places.leases } : {}), ...(places.remoteJobs ? { remoteJobs: places.remoteJobs } : {}), worktrees, now }),
       opsTools({ conn, blobs, repoDir, worktrees, host, procedures, now }),
       { worker_read: workerReadTool({ conn, blobs, pipeline: procedures }), task_done: taskDoneTool(conn, now) },
       hostTools({ conn, bridge, projectId, repoDir, recordsDir: places.recordsDir, snapshots, pipeline: procedures, triggers: procedures, now }),

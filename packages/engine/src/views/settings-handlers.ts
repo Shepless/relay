@@ -16,7 +16,7 @@ import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
 import { detectProjectChecks } from '../pipeline/detect-check';
 import { resolveCheckCwd } from '../execution/check-execution';
-import { checkCommand, checkRepository, readParallelChecks, setParallelChecks, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
+import { checkCommand, checkRepository, type CheckPlacement, readParallelChecks, setParallelChecks, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
 
@@ -61,7 +61,7 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * also settles the open ones GitHub has merged or closed (telling `onMerged` which merged) and fast-forwards the local target.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
-  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased },
+  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased; readonly placement?: CheckPlacement },
   env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void): SettingsProcedures {
   const writeRules = (value: string | null): void => {
     conn.prepare('UPDATE project_settings SET house_rules = ? WHERE id = 1').run(value);

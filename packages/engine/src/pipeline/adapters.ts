@@ -43,7 +43,7 @@ import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
 import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type PlacedCheckOptions, type RemoteTurn } from './remote';
 import { jobInputs, type JobInputs } from './job-inputs';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
-import { insertCheckRun, parallelOf } from './project-check';
+import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
@@ -449,7 +449,7 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
     checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
     idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms, onOutput: beating(deps.now, heartbeat),
   };
-  return executeChecks(deps, record, docs, options, lease);
+  return executeChecks(deps, record, docs, options, lease, need);
 }
 
 /**
@@ -480,15 +480,16 @@ async function assertUnmoved(record: CheckRecord | undefined): Promise<void> {
 
 async function executeChecks(
   deps: CheckDeps, record: CheckRecord | undefined, docs: readonly string[] | null,
-  options: PlacedCheckOptions, lease: (remote: boolean) => Leased,
+  options: PlacedCheckOptions, lease: (remote: boolean) => Leased, need: MachineNeed | undefined,
 ): Promise<CheckRun> {
-  if (record && deps.remoteJobs) {
-    const placed = await placedChecks(deps.conn, record.runId, deps.remoteJobs, { ...options, timeoutMs: record.step.timeout_ms }, lease,
-      (workerId) => setWorker(deps, record.dispatchId, workerId));
+  // A check outside a slice (a merge retest, a release's clean checkout) goes to a worker only when the project needs one.
+  if (deps.remoteJobs && (record || need)) {
+    const placed = await placedChecks(deps.conn, record?.runId ?? randomUUID(), deps.remoteJobs, { ...options, timeoutMs: record?.step.timeout_ms ?? PLACED_TIMEOUT_MS }, lease,
+      (workerId) => { if (record) setWorker(deps, record.dispatchId, workerId); });
     options.signal.throwIfAborted();
     await assertUnmoved(record);
     placed.collision?.onCollision();
-    recordChecks(deps, record, placed.ran, docs);
+    if (record) recordChecks(deps, record, placed.ran, docs);
     return outcomeOf(placed.ran);
   }
   const ran = await runChecksHere(options, lease(false));

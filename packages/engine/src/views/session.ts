@@ -5,6 +5,8 @@ import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummarie
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
 import { noMachine } from '../pipeline/machine-need';
+import type { CheckPlacement } from '../pipeline/project-check';
+import type { CheckJobs } from '../pipeline/remote';
 import { RELEASE_NOT_YET } from '../release/store';
 import { CardReconciler } from './card-reconciler';
 import { AutoCleanupScheduler } from '../files/cleanup';
@@ -184,6 +186,15 @@ export async function withLease<T>(
   }
 }
 
+/** How a standalone project check may go to a worker: undefined without a lease client or a worker link to place with. */
+export function placementOf(leases: LeaseClient | undefined, jobs: Partial<CheckJobs> | undefined): CheckPlacement | undefined {
+  if (!leases || !jobs?.run || jobs.jobsDir === undefined || jobs.repoDir === undefined) return undefined;
+  return {
+    jobs: { run: jobs.run, jobsDir: jobs.jobsDir, repoDir: jobs.repoDir },
+    lease: (remote, need) => (work, signal) => withLease(leases, 'test', randomUUID(), work, signal, { remote, need }),
+  };
+}
+
 /** Runs work under a fresh `kind` lease from `leases` (each call its own run), or unleased when there is no client. */
 export function leasedBy(leases: LeaseClient | undefined, kind: LeaseKind): Leased {
   return (work, signal) => withLease(leases, kind, randomUUID(), work, signal);
@@ -285,7 +296,7 @@ export interface EngineSessionOptions {
    */
   readonly bridge?: { receive(reply: BridgeReply): void; close(reason: Error): void; preview(tool: 'upstream', input: Record<string, never>): Promise<unknown> };
   /** Given what remote workers say about this engine's jobs. */
-  readonly remoteJobs?: { receive(message: Extract<ServerToEngine, { type: 'worker.job' }>): void };
+  readonly remoteJobs?: { receive(message: Extract<ServerToEngine, { type: 'worker.job' }>): void } & Partial<CheckJobs>;
   /**
    * The project's workflow triggers: served as the `triggers` view and procedures, fired by a failed baseline commit and
    * the host's `event.internal`, and summed up for the host as `sync.triggers` whenever one is written. Closed first by
@@ -410,6 +421,7 @@ export class EngineSession {
       conn, blobs: options.blobs, now: this.now, workflows: () => this.snapshots.workflows?.workflows, handlers: options.handlers,
     });
     const chat = chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner, options.btw, options.handovers, checks);
+    const placement = placementOf(options.leases, options.remoteJobs);
     this.handlers = {
       'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
@@ -419,6 +431,7 @@ export class EngineSession {
       ...projectHandlers(conn, this.now, options.blobs, options.recordsDir),
       ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
+        ...(placement ? { placement } : {}),
       }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
       ...onboardingHandlers(conn, options.repoDir, options.recordsDir, this.now),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),

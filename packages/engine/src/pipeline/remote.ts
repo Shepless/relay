@@ -72,7 +72,10 @@ async function readReport(dir: string): Promise<WorkerCheckReport> {
   return workerCheckReport.parse(JSON.parse(await readFile(file, 'utf8')));
 }
 
-async function dispatch(remote: RemoteJobs, conn: SqlConnection, runId: string, options: Options, grant: LeaseGrant) {
+/** What a check sent to a worker needs of the remote jobs: where its files go, and the link to run it. */
+export type CheckJobs = Pick<RemoteJobs, 'run' | 'jobsDir' | 'repoDir'>;
+
+async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, options: Options, grant: LeaseGrant) {
   const { workerId, leaseId, lost } = grant;
   if (!workerId || !leaseId || !lost || !isId('run', runId)) throw new Error('Invalid remote placement');
   const { rootDir, checks, timeoutMs, idleTimeoutMs, changedFiles, onOutput } = options;
@@ -109,7 +112,7 @@ async function dispatch(remote: RemoteJobs, conn: SqlConnection, runId: string, 
 
 /** Runs the checks where `lease` places them; `placedOn` hears the worker as they are sent to it, and null if they are then run here instead. */
 export async function placedChecks(
-  conn: SqlConnection, runId: string, remote: RemoteJobs, options: Options, lease: (remote: boolean) => Leased, placedOn: (workerId: string | null) => void,
+  conn: SqlConnection, runId: string, remote: CheckJobs, options: Options, lease: (remote: boolean) => Leased, placedOn: (workerId: string | null) => void,
 ) {
   let sent = false;
   const local = async (grant: LeaseGrant) => {
@@ -145,7 +148,7 @@ export async function placedChecks(
       console.error('relay-engine: a check on a worker brought no result:', error);
     }
   } else {
-    unsent = 'The build has uncommitted files, so it cannot be sent to a worker.';
+    unsent = 'Commit these changes first: uncommitted files cannot be sent to another computer.';
   }
   // The rerun takes a lease of its own: a worker's slot never stands in for one here. A loss made good here is deliberately
   // not counted towards the runner's hold: the check still gets its result, so there is nothing for the owner to do.
