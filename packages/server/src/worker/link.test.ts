@@ -1,4 +1,4 @@
-import type { WorkerCapabilities, WorkerId } from '@relay-v3/contract';
+import { WORKER_PATHS, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -37,7 +37,7 @@ async function host() {
   server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   cleanups.push(() => conn.db.close(), () => void server.close(), () => link.close());
-  const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/worker`;
+  const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}${WORKER_PATHS.link}`;
 
   /** A worker's side of one connection: `closed` resolves with the server's close code. */
   const connect = async () => {

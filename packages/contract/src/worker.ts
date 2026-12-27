@@ -25,7 +25,7 @@ const text = (max: number): Schema<string> => refine(string(1), (value) => (valu
 const listOf = <T>(item: Schema<T>, max: number): Schema<readonly T[]> =>
   refine(array(item), (items) => (items.length <= max ? null : `expected at most ${max} items`));
 
-const workerId = branded('worker id', (value: string): value is WorkerId => isId('worker', value));
+export const workerId = branded('worker id', (value: string): value is WorkerId => isId('worker', value));
 const jobId = branded('job id', (value: string): value is JobId => isId('job', value));
 /** A full lowercase commit hash: never a short one, a branch or anything Git would have to resolve. */
 const commitSha = branded('40-character commit hash', (value: string): value is string => /^[0-9a-f]{40}$/.test(value));
@@ -58,7 +58,7 @@ const tools = refine(listOf(probedTool, WORKER_LIMITS.tools), (list) => {
 });
 
 /** What a worker found on its own machine. Nothing names who hosts it: placement reads only what was probed. */
-const workerCapabilities = object({
+export const workerCapabilities = object({
   os: text(32),
   arch: text(32),
   cpuCores: number({ integer: true, min: 1 }),
@@ -72,11 +72,12 @@ const workerCapabilities = object({
 export type WorkerCapabilities = Infer<typeof workerCapabilities>;
 
 /** A project's routing: `prefer_remote` falls back to the main computer, `remote_only` waits for a worker. */
-export const workerRouting = object({
+export const workerRoutingFields = {
   mode: oneOf(['local', 'prefer_remote', 'remote_only']),
   /** What a worker must have ready for this project: tool names, `browser` or `webgl`. Listed, never inferred. */
   needs: refine(listOf(toolName, WORKER_LIMITS.needs), (needs) => (new Set(needs).size === needs.length ? null : 'a need is listed twice')),
-});
+};
+export const workerRouting = object(workerRoutingFields);
 export type WorkerRouting = Infer<typeof workerRouting>;
 
 /** The needs this worker cannot meet, in the order given; none means it qualifies. */

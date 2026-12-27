@@ -191,6 +191,7 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
     rpc: 'global.workflows.replaceModel',
     reason: 'Bulk model replacement mutates every workflow and project override across the host: the owner\'s one-click maintenance action.',
   },
+  { rpc: 'global.workers', reason: 'Lead has no worker tools yet: pairing, routing and revoking are done from the owner\'s window.' },
 ];
 
 /**

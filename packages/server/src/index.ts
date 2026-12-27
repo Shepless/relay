@@ -1,3 +1,4 @@
+import { WORKER_PATHS } from '@relay-v3/contract';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -10,7 +11,7 @@ import { json } from './http/router';
 import type { PreviewUpgrade } from './previews/manager';
 import type { PreviewRouteProber } from './previews/route-probe';
 import { isOwnOrigin, refuseUpgrade } from './previews/proxy';
-import { WORKER_LINK_PATH, type WorkerLink } from './worker/link';
+import { workerTransportAllowed, type WorkerLink } from './worker/link';
 
 export { bearerProvider, localProvider, type AuthProvider } from './auth/provider';
 export { cloudflareAccessProvider } from './auth/cloudflare';
@@ -57,7 +58,8 @@ type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
  * `GET /api/health` from this machine, so the container's own health probe needs no credential, the one-time
  * probe of a running preview-route test, and `GET`/`HEAD` of Relay's exact public PWA manifest/icon paths, needed before
  * sign-in and by background OS notification/WebAPK fetches. Those go straight to `publicAssets.serve` (Relay's own built
- * files, never the preview proxy in front of `serve`), and never on a preview host, whose paths are its private app's. A provider that
+ * files, never the preview proxy in front of `serve`), and never on a preview host, whose paths are its private app's. A
+ * worker's pairing request goes the same way when its transport can safely carry the code. A provider that
  * cannot decide answers 503. Health carries this process's `bootId` and is never cached, so a client polling it sees
  * a restart (or rollback) as a changed id rather than a stale answer.
  */
@@ -76,7 +78,7 @@ export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; 
     if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
     // a wildcard-route self-test's probe arrives from the internet, so it is answered ahead of sign-in, and only while one runs
     if (probed(req, res)) return;
-    if (publicAssets && isPublicPwaAsset(publicAssets, req, path)) return publicAssets.serve(req, res);
+    if (publicAssets && isPublicRoute(publicAssets, req, path)) return servePublic(publicAssets, req, res, path);
     const gate = authGate?.();
     if (gate && isSessionRoute(req, path)) return guardSession(gate, path, req, res);
     const admitted = await admit(auth, req);
@@ -112,6 +114,21 @@ const PUBLIC_PWA_PATHS = new Set([
 
 const isPublicPwaAsset = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
   (req.method === 'GET' || req.method === 'HEAD') && (PUBLIC_PWA_PATHS.has(path) || MONOGRAM_PATH.test(path) || assets.isProjectIcon?.(path) === true) && !assets.isPreviewHost(req.headers.host);
+
+const isWorkerPairing = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
+  req.method === 'POST' && path === WORKER_PATHS.pair && !assets.isPreviewHost(req.headers.host);
+
+/** What is served ahead of sign-in: the PWA files, and a worker machine's pairing, whose single-use code is its way in. */
+const isPublicRoute = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
+  isPublicPwaAsset(assets, req, path) || isWorkerPairing(assets, req, path);
+
+/** A pairing code and the credential it buys are taken only over a transport safe to carry them. */
+function servePublic(assets: PublicAssets, req: IncomingMessage, res: ServerResponse, path: string): void | Promise<void> {
+  if (path === WORKER_PATHS.pair && !workerTransportAllowed(req.headers, req.socket.remoteAddress)) {
+    return json(res, 403, { error: 'Pair over HTTPS, a private network or Tailscale' });
+  }
+  return assets.serve(req, res);
+}
 
 const isSessionRoute = (req: IncomingMessage, path: string): boolean =>
   req.method === 'POST' && (path === '/api/auth/unlock' || path === '/api/auth/logout');
@@ -150,7 +167,7 @@ function upgradeTarget(req: IncomingMessage, previews: PreviewUpgrade | undefine
     return 400;
   }
   const preview = previews?.match(req) === true;
-  const worker = !preview && path === WORKER_LINK_PATH;
+  const worker = !preview && path === WORKER_PATHS.link;
   if (!preview && !worker && path !== '/ws') return 404;
   if (!sameOrigin(req)) return 403;
   if (worker) return 'worker';

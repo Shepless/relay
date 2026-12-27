@@ -10,8 +10,6 @@ import { isForwarded } from '../auth/provider';
 import { refuseUpgrade } from '../previews/proxy';
 import { acceptWebSocket, type Peer } from '../ws/socket';
 
-export const WORKER_LINK_PATH = '/worker';
-
 /** How long a new connection has to sign in. */
 const AUTH_MS = 10_000;
 /** A signed-in worker heard nothing from for this long is gone. */

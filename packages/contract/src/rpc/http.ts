@@ -1,4 +1,5 @@
 import { array, boolean, nullable, object, oneOf, optional, string, type Schema } from '../schema';
+import { WORKER_PATHS, workerIdentity, workerPairRequest } from '../worker';
 import { count, done, name, none } from './common';
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD';
@@ -47,6 +48,8 @@ export const HTTP_ROUTES = {
   '/api/push/unsubscribe': json('POST', object({ endpoint: name }), done),
   '/api/push/test': json('POST', none, done),
   '/api/mcp/oauth/callback': raw('bytes', 'GET'),
+  /** A worker machine trades its single-use pairing code for its identity; it has no user sign-in. */
+  [WORKER_PATHS.pair]: json('POST', workerPairRequest, workerIdentity),
   '/api/projects/:id/icon': raw('bytes', 'GET', 'HEAD'),
   /** A project's PNG icon as `<projectId>-<version>.png`: public, as a push notification's picture is fetched without sign-in. */
   '/icons/project/:id': raw('bytes', 'GET', 'HEAD'),

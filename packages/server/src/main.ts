@@ -63,6 +63,7 @@ import { acceptWebSocket } from './ws/socket';
 import type { ProjectServices } from './ws/project-served';
 import { PolledViewService } from './ws/server-view';
 import { createWorkerLink } from './worker/link';
+import { createWorkerControl } from './control/workers';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 
@@ -502,6 +503,7 @@ const readUpdate = (): void => {
     sweepInbox();
   }).catch(logNotifyFailure);
 };
+const workerControl = createWorkerControl({ workers: store.workers });
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir, home }),
   ...serverHandlers({
@@ -537,6 +539,7 @@ const handlers = {
   ...mcpHandlers(mcpServers, mcpOAuth),
   ...hostAccessHandlers(() => access),
   ...environment.handlers,
+  ...workerControl.handlers,
 };
 // every tool is probed and its usage read in the background: the server listens at once, and a tool that cannot be asked is logged
 subscriptions.warmUp();
@@ -658,6 +661,7 @@ const routes = router(
     ...pushRoutes(store, push, vapid.publicKey),
     ...projectIconRoutes(store.projects, home),
     ...mcpOAuthRoutes(mcpOAuth),
+    ...workerControl.routes,
     '/preview/:id/*': previews.pathRoute,
     ...spaRoutes(webDir),
   },

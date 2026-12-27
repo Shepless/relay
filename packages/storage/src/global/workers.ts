@@ -99,6 +99,16 @@ export class Workers {
     return row && { mode: row.mode, needs: JSON.parse(row.needsJson) as string[] };
   }
 
+  /** Every project's routing, in one query. */
+  routings(): (WorkerRouting & { projectId: string })[] {
+    const rows = this.conn.prepare('SELECT id AS projectId, remote_mode AS mode, remote_needs_json AS needsJson FROM projects ORDER BY position, id').all() as unknown as {
+      projectId: string;
+      mode: WorkerRouting['mode'];
+      needsJson: string;
+    }[];
+    return rows.map(({ needsJson, ...row }) => ({ ...row, needs: JSON.parse(needsJson) as string[] }));
+  }
+
   /** True when the project exists. */
   setRouting(projectId: string, { mode, needs }: WorkerRouting): boolean {
     return writeOne(this.conn, 'projects', projectId, 'UPDATE projects SET remote_mode = ?, remote_needs_json = ? WHERE id = ?', mode, JSON.stringify(needs), projectId);

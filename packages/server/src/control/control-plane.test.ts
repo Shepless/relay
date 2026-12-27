@@ -21,6 +21,7 @@ import { IntegrationsService } from './integrations';
 import { McpServersService } from './mcp-servers';
 import { resolveForProject } from '../mcp/resolve';
 import { answerHostCall, hostAccessHandlers, hostEnvironmentHandlers, integrationHandlers, serverHandlers, type HostRoutes } from './rpcs';
+import { createWorkerControl } from './workers';
 import { SecretBox } from './secret-box';
 import { pushSnapshots } from '../supervisor/ipc-bridge';
 import { CodedError } from '../ws/project-served';
@@ -767,6 +768,7 @@ test("an engine's host calls reach only its own project: its preview is configur
     ...integrationHandlers(new IntegrationsService(h.store, new SecretBox(Buffer.alloc(32))), new McpServersService(h.store, new SecretBox(Buffer.alloc(32), 1, 'mcp_secret'))),
     ...hostAccessHandlers(() => access),
     ...environmentOf(fresh),
+    ...createWorkerControl({ workers: h.store.workers }).handlers,
   };
   const configure = vi.fn(async () => ({ ok: true as const }));
   const setBinding = vi.fn(async () => ({ bindings: [] }));
@@ -966,7 +968,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   const notHere = async (): Promise<never> => {
     throw new Error('not reached by a workflow change');
   };
-  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere, 'global.host.access': notHere, 'global.host.environment': notHere };
+  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere, 'global.host.access': notHere, 'global.host.environment': notHere, 'global.workers': notHere };
   const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */

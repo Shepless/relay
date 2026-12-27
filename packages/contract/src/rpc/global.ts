@@ -1,6 +1,7 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
+import { WORKER_LIMITS, workerCapabilities, workerId, workerRoutingFields } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -13,6 +14,8 @@ const usageDays = refine(
   number({ integer: true }),
   (v): string | null => (v === 7 || v === 30 || v === 90 ? null : 'expected 7, 30 or 90'),
 ) as Schema<7 | 30 | 90>;
+
+const workerName = refine(name, (value) => (value.length <= 64 ? null : 'expected at most 64 characters'));
 
 const usageCounters = {
   turns: count,
@@ -394,6 +397,36 @@ export const GLOBAL_PROCEDURES = {
       service: serviceStatus,
       onboarding: onboardingState,
       installResults: optional(array(object({ cli: oneOf(INSTALLABLE_AI_CLIS), ok: boolean(), error: nullable(string()) }))),
+    }),
+  ),
+  /**
+   * The remote worker machines and where each project's work runs: list them, issue a pairing code, change a project's
+   * routing, let a worker work for a project or stop it, or revoke one. Every op answers the state as it now stands;
+   * `pairing` comes back only from `pair`. No answer ever holds a worker's credential.
+   */
+  'global.workers': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('list') }),
+      /** `serverUrl` is the address the worker machine reaches this server at, to complete the join command. */
+      object({ op: literal('pair'), name: optional(workerName), serverUrl: optional(name) }),
+      object({ op: literal('setProjectRouting'), projectId: name, ...workerRoutingFields }),
+      object({ op: literal('authorize'), workerId, projectId: name, allowed: boolean() }),
+      object({ op: literal('revoke'), workerId }),
+    ),
+    object({
+      workers: array(object({
+        id: workerId,
+        name,
+        status: oneOf(['offline', 'online', 'revoked']),
+        capabilities: nullable(workerCapabilities),
+        createdAt: timestamp,
+        lastSeenAt: nullable(timestamp),
+        projectIds: array(name),
+      })),
+      projects: array(object({ projectId: name, ...workerRoutingFields })),
+      /** A single-use code, when it stops working, and the command to run on the worker machine (it then asks for the code). */
+      pairing: optional(object({ code: refine(name, (code) => (code.length <= WORKER_LIMITS.code ? null : 'too long')), expiresAt: timestamp, command: name })),
     }),
   ),
   /** Host-wide token and cache burn over the last 7, 30 or 90 UTC days (default 30), read from the host's ledger so no project engine wakes. */

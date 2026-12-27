@@ -651,11 +651,21 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.projects.setIcon':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
-    case 'global.server.status':
-      return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
     case 'global.host.access':
       assertEngineAccessOp(call.input);
       return { name: call.name, output: await routes.handlers[call.name](call.input) };
+    default:
+      return answerAsOwnProject(routes, projectId, call);
+  }
+}
+
+/** A project-less host procedure: what it answers is narrowed to the engine's own project, or what it may ask is limited. */
+async function answerAsOwnProject(routes: HostRoutes, projectId: string, call: Extract<HostCall, { name: HostGlobalName }>): Promise<HostAnswer> {
+  switch (call.name) {
+    case 'global.server.status':
+      return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
+    case 'global.workers':
+      return { name: call.name, output: await ownWorkers(routes, projectId, call.input) };
     case 'global.usage.summary':
       // an engine learns no other project's name or id: storage folds their rows into one
       return { name: call.name, output: routes.tokenUsage.summary(call.input.days, projectId) };
@@ -701,6 +711,22 @@ async function ownStatus(routes: HostRoutes, projectId: string, input: RpcInput<
   const status = await routes.handlers['global.server.status'](input);
   if (status.governor === undefined) return status;
   return { ...status, governor: { ...status.governor, projects: status.governor.projects.filter((entry) => entry.projectId === projectId) } };
+}
+
+/**
+ * The workers as an engine sees them: machines are the host's, but of projects and their routing only its own. It may
+ * change no other project's. `pair` is reached only by Lead's approval card, which runs at most once per owner click.
+ */
+async function ownWorkers(routes: HostRoutes, projectId: string, input: RpcInput<'global.workers'>): Promise<RpcOutput<'global.workers'>> {
+  if ((input.op === 'setProjectRouting' || input.op === 'authorize') && input.projectId !== projectId) {
+    throw new CodedError('invalid', `An engine may only change its own project's workers, not ${input.projectId}`);
+  }
+  const { workers, projects, pairing } = await routes.handlers['global.workers'](input);
+  return {
+    workers: workers.map((worker) => ({ ...worker, projectIds: worker.projectIds.filter((id) => id === projectId) })),
+    projects: projects.filter((entry) => entry.projectId === projectId),
+    ...(pairing ? { pairing } : {}),
+  };
 }
 
 /** A host procedure that names no project, answered by its handler as the owner's screens are. */
