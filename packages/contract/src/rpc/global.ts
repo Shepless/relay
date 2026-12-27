@@ -402,7 +402,7 @@ export const GLOBAL_PROCEDURES = {
   /**
    * The remote worker machines, shared by every project and balanced automatically: list them, issue a pairing code, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
-   * `signInCancel`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
+   * `signInCancel`), pause or resume one (`setPaused`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
    * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
@@ -412,6 +412,7 @@ export const GLOBAL_PROCEDURES = {
       /** `serverUrl` is the address the worker machine reaches this server at, to complete the join command. */
       object({ op: literal('pair'), name: optional(workerName), serverUrl: optional(name) }),
       object({ op: literal('revoke'), workerId }),
+      object({ op: literal('setPaused'), workerId, paused: boolean() }),
       /** `host` is `user@host` or an SSH alias known to the server's computer; setup runs in the background. */
       object({ op: literal('sshSetup'), host: name, name: optional(workerName), serverUrl: name }),
       object({ op: literal('approveJoin'), requestId: name }),
@@ -428,6 +429,8 @@ export const GLOBAL_PROCEDURES = {
         id: workerId,
         name,
         status: oneOf(['offline', 'online', 'revoked']),
+        /** Takes no new jobs until resumed; whatever it is running finishes. */
+        paused: boolean(),
         capabilities: nullable(workerCapabilities),
         /** The latest heartbeat's live load; null until the worker has reported one. */
         telemetry: nullable(workerTelemetry),

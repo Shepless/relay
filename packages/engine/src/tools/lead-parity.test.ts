@@ -714,6 +714,7 @@ const PLAN: readonly Plan[] = [
     tool: 'remote_workers',
     calls: () => [
       { action: 'list' }, { action: 'revoke', workerId: WORKER_MACHINE },
+      { action: 'set_paused', workerId: WORKER_MACHINE, paused: true }, { action: 'set_paused', workerId: WORKER_MACHINE, paused: false },
       { action: 'deny_join', requestId: 'req-1' }, { action: 'approve_join', requestId: 'req-1' },
       { action: 'setup_over_ssh', host: 'dev@box', name: 'box', serverUrl: 'https://relay.example.com' },
       { action: 'sign_in', workerId: WORKER_MACHINE, aiTool: 'claude', methodId: 'claudeai' }, { action: 'cancel_sign_in', workerId: WORKER_MACHINE, aiTool: 'claude' },
@@ -725,6 +726,8 @@ const PLAN: readonly Plan[] = [
       const sent = reached.filter(({ name }) => name === 'global.workers').map(({ input }) => input);
       // pairing waits for the card
       expect(sent).toContainEqual({ op: 'revoke', workerId: WORKER_MACHINE });
+      expect(sent).toContainEqual({ op: 'setPaused', workerId: WORKER_MACHINE, paused: true });
+      expect(sent).toContainEqual({ op: 'setPaused', workerId: WORKER_MACHINE, paused: false });
       expect(sent).toContainEqual({ op: 'approveJoin', requestId: 'req-1' });
       expect(sent).toContainEqual({ op: 'sshSetup', host: 'dev@box', name: 'box', serverUrl: 'https://relay.example.com' });
       expect(sent).toContainEqual({ op: 'signIn', workerId: WORKER_MACHINE, tool: 'claude', methodId: 'claudeai' });

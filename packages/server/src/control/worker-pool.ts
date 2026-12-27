@@ -35,7 +35,7 @@ const telemetryLoad = (telemetry: WorkerTelemetry | undefined): Pick<LoadReading
   telemetry ? { cpuPercent: telemetry.cpuPercent, memUsedRatio: telemetry.memUsedMb / telemetry.memTotalMb } : {};
 
 export interface Choice {
-  /** Whether any online worker has reported its capabilities, busy or not. */
+  /** Whether any online, unpaused worker has reported its capabilities, busy or not. */
   readonly qualified: boolean;
   /** The least loaded of those with room, if any; `load` is its {@link loadScore}. */
   readonly worker?: { readonly id: string; readonly slots: number; readonly load: number } | undefined;
@@ -57,13 +57,13 @@ export class WorkerPool {
 
   /**
    * One reading for one pass over a queue: the workers are read at most once. Every online worker that has reported
-   * its capabilities is open to every project. The load is counted live, so a choice made after `occupy` sees it.
+   * its capabilities and is not paused is open to every project. The load is counted live, so a choice made after `occupy` sees it.
    */
   survey(): () => Choice {
     let listed: Listed[] | undefined;
     return () => {
       listed ??= this.workers.list();
-      const fit = listed.flatMap((worker) => (online(worker) && worker.capabilities ? [{ id: worker.id, slots: workerSlots(worker.capabilities) }] : []));
+      const fit = listed.flatMap((worker) => (online(worker) && !worker.paused && worker.capabilities ? [{ id: worker.id, slots: workerSlots(worker.capabilities) }] : []));
       return { qualified: fit.length > 0, worker: this.leastLoaded(fit) };
     };
   }
@@ -83,7 +83,7 @@ export class WorkerPool {
     return running;
   }
 
-  /** The leases whose worker has gone offline, been revoked or removed. */
+  /** The leases whose worker has gone offline, been revoked or removed. A paused worker keeps its own until they end. */
   lost(): string[] {
     if (this.placed.size === 0) return [];
     const byId = new Map<string, Listed>(this.workers.list().map((worker) => [worker.id, worker]));

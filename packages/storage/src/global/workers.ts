@@ -11,13 +11,15 @@ interface Worker {
   readonly id: WorkerId;
   readonly name: string;
   readonly status: 'offline' | 'online' | 'revoked';
+  /** Takes no new jobs until resumed; whatever it is running finishes. */
+  readonly paused: boolean;
   /** What it last reported; null until it first has. */
   readonly capabilities: WorkerCapabilities | null;
   readonly createdAt: number;
   readonly lastSeenAt: number | null;
 }
 
-type WorkerRow = Omit<Worker, 'capabilities'> & { capabilitiesJson: string | null };
+type WorkerRow = Omit<Worker, 'capabilities' | 'paused'> & { capabilitiesJson: string | null; paused: number };
 
 // A credential is a long random token, not a password, so one unsalted SHA-256 is enough and can be looked up by index.
 const hashOf = (credential: string): string => createHash('sha256').update(credential).digest('hex');
@@ -49,12 +51,13 @@ export class Workers {
   list(): Worker[] {
     const rows = this.conn
       .prepare(
-        `SELECT id, name, status, capabilities_json AS capabilitiesJson, created_at AS createdAt, last_seen_at AS lastSeenAt
+        `SELECT id, name, status, paused, capabilities_json AS capabilitiesJson, created_at AS createdAt, last_seen_at AS lastSeenAt
         FROM workers ORDER BY created_at, id`,
       )
       .all() as unknown as WorkerRow[];
-    return rows.map(({ capabilitiesJson, ...row }) => ({
+    return rows.map(({ capabilitiesJson, paused, ...row }) => ({
       ...row,
+      paused: paused === 1,
       capabilities: capabilitiesJson === null ? null : (JSON.parse(capabilitiesJson) as WorkerCapabilities),
     }));
   }
@@ -67,6 +70,11 @@ export class Workers {
   /** Records a connection or its end; false when there is no such worker or it is revoked. */
   setStatus(id: WorkerId, status: 'offline' | 'online'): boolean {
     return writeOne(this.conn, WORKERS, id, "UPDATE workers SET status = ?, last_seen_at = ? WHERE id = ? AND status <> 'revoked'", status, this.now(), id);
+  }
+
+  /** Pauses or resumes the worker; false when there is no such worker or it is revoked. */
+  setPaused(id: WorkerId, paused: boolean): boolean {
+    return writeOne(this.conn, WORKERS, id, "UPDATE workers SET paused = ? WHERE id = ? AND status <> 'revoked'", paused ? 1 : 0, id);
   }
 
   /** Stores what the worker probed; false when there is no such worker or it is revoked. */

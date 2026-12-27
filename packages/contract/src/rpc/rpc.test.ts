@@ -1034,13 +1034,13 @@ test('global.host.access takes each op and answers the access with a token only 
 test('global.workers takes each op and answers no credential', () => {
   const { input, output } = RPC_CATALOG['global.workers'];
   const workerId = RUN;
-  for (const value of [{ op: 'list' }, { op: 'pair' }, { op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' }, { op: 'revoke', workerId }, { op: 'installTool', workerId, tool: 'codex' }]) {
+  for (const value of [{ op: 'list' }, { op: 'pair' }, { op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' }, { op: 'revoke', workerId }, { op: 'setPaused', workerId, paused: true }, { op: 'installTool', workerId, tool: 'codex' }]) {
     expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
   }
-  for (const value of [{ op: 'revoke', workerId: 'box' }, { op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: [] }, { op: 'authorize', workerId, projectId: 'p1', allowed: false }, { op: 'pair', name: 'x'.repeat(65) }, { op: 'installTool', workerId, tool: 'agy' }]) {
+  for (const value of [{ op: 'revoke', workerId: 'box' }, { op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: [] }, { op: 'authorize', workerId, projectId: 'p1', allowed: false }, { op: 'pair', name: 'x'.repeat(65) }, { op: 'setPaused', workerId }, { op: 'installTool', workerId, tool: 'agy' }]) {
     expect(input.safeParse(value), JSON.stringify(value)).toMatchObject({ ok: false });
   }
-  const worker = { id: workerId, name: 'box', status: 'offline', capabilities: null, createdAt: 1, lastSeenAt: null, telemetry: null, running: 0, slots: 0, signIns: [] };
+  const worker = { id: workerId, name: 'box', status: 'offline', paused: false, capabilities: null, createdAt: 1, lastSeenAt: null, telemetry: null, running: 0, slots: 0, signIns: [] };
   expect(output.safeParse({ workers: [worker], requests: [], setups: [], pairing: { code: 'abc', expiresAt: 2, command: 'relay worker pair <server-url>' } })).toMatchObject({ ok: true });
   expect(output.safeParse({ workers: [worker], requests: [], setups: [], installResult: { workerId, tool: 'claude', ok: false, error: 'npm failed' } })).toMatchObject({ ok: true });
   const telemetry = { cpuPercent: 3, memUsedMb: 100, memTotalMb: 200, load1m: 0.1 };

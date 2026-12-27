@@ -201,6 +201,10 @@ export function createWorkerControl({
         find(input.workerId);
         workers.revoke(input.workerId); // revoking one already revoked changes nothing
         return undefined;
+      case 'setPaused':
+        find(input.workerId);
+        if (!workers.setPaused(input.workerId, input.paused)) throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
+        return undefined;
       case 'sshSetup':
         startSetup(input);
         return undefined;

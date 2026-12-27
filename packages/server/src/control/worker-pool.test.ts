@@ -40,6 +40,22 @@ test('a placement is lost when its worker goes offline or is revoked', () => {
   expect(workers.lost()).toEqual(['l2']);
 });
 
+test('a paused worker takes no new job but keeps the ones it is running, until resumed', () => {
+  const { store, pool: workers } = pool();
+  const one = addWorker(store, 'one');
+  workers.occupy('l1', one, 'p-a');
+
+  store.workers.setPaused(one, true);
+  expect(workers.survey()()).toEqual({ qualified: false, worker: undefined });
+  expect(workers.lost()).toEqual([]);
+  expect(workers.running()).toEqual(new Map([[one, 1]]));
+
+  workers.vacate('l1');
+  expect(workers.survey()().worker).toBeUndefined(); // still paused, though now idle
+  store.workers.setPaused(one, false);
+  expect(workers.survey()().worker?.id).toBe(one);
+});
+
 test('headroom-balanced-placement: live processor and memory steer jobs to the least busy worker and skip a saturated one', () => {
   const telemetry = new Map<string, { cpuPercent: number; memUsedMb: number; memTotalMb: number; load1m: number }>();
   const store = controlStore({ now: 1_000 });

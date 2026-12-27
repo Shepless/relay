@@ -41,7 +41,24 @@ test('status and capabilities read back as they were set', () => {
   store.workers.setStatus(first, 'online');
   store.workers.setCapabilities(first, capabilities);
 
-  expect(store.workers.list()[0]).toEqual({ id: first, name: 'box', status: 'online', capabilities, createdAt: 10, lastSeenAt: 20 });
+  expect(store.workers.list()[0]).toEqual({ id: first, name: 'box', status: 'online', paused: false, capabilities, createdAt: 10, lastSeenAt: 20 });
+});
+
+test('a pause outlasts a restart and reconnection until resumed, and a revoked worker takes none', () => {
+  const { db, store, clock, announced } = paired();
+  announced.length = 0;
+
+  expect(store.workers.setPaused(first, true)).toBe(true);
+  expect(announced).toEqual([['workers', first]]);
+
+  const reopened = storeAt(db, clock, announced);
+  reopened.workers.setStatus(first, 'online');
+  expect(reopened.workers.list().map((worker) => worker.paused)).toEqual([true, false]);
+  expect(reopened.workers.setPaused(first, false)).toBe(true);
+  expect(reopened.workers.list()[0]!.paused).toBe(false);
+
+  reopened.workers.revoke(first);
+  expect(reopened.workers.setPaused(first, true)).toBe(false);
 });
 
 test('revoking, deleting a worker or removing a project cleans up the links', () => {

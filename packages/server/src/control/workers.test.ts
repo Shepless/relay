@@ -101,6 +101,8 @@ test('an engine shares the host\'s workers, revoking ends one, and a raw sign-in
   expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ running: 1, slots: 0 });
   store.workers.setCapabilities(workerId, { os: 'linux', arch: 'x64', cpuCores: 8, memoryMb: 16_384, tools: [], browser: { ready: false }, webgl: { ready: false } });
   expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ slots: 2 });
+  expect((await manage({ op: 'setPaused', workerId, paused: true })).workers[0]).toMatchObject({ paused: true, running: 1 });
+  expect((await manage({ op: 'setPaused', workerId, paused: false })).workers[0]).toMatchObject({ paused: false });
 
   const routes = { handlers: control.handlers } as unknown as HostRoutes;
   const engine = (input: unknown) =>

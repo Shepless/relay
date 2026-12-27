@@ -538,6 +538,7 @@ function workerActions(bridge: HostBridge): Record<string, ToolHandler> {
   const call = (input: Record<string, unknown>) => bridge.host('global.workers', RPC_CATALOG['global.workers'].input.parse(defined(input)));
   return {
     list: () => call({ op: 'list' }),
+    set_paused: (args) => call({ op: 'setPaused', workerId: args.workerId, paused: args.paused }),
     revoke: (args) => call({ op: 'revoke', workerId: args.workerId }),
     deny_join: (args) => call({ op: 'denyJoin', requestId: args.requestId }),
     sign_in: (args) => call({ op: 'signIn', workerId: args.workerId, tool: args.aiTool, methodId: args.methodId }),
