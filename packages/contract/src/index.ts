@@ -51,7 +51,7 @@ export {
   type PreviewAdapterKind, type PreviewConfig,
 } from './preview-config';
 export { readPlan, validatePlan } from './plan-parser';
-export { COST_SOURCES, estimateCost, MODEL_PRICING, resolveModelRates, type CostSource, type StoredDispatchCostSource, type StoredTurnCostSource } from './pricing';
+export { COST_SOURCES, estimateCost, type CostSource, type StoredDispatchCostSource, type StoredTurnCostSource } from './pricing';
 export { CHART_TYPES, chartSpec, parseChartSpec, type ChartSpec } from './chart';
 export { compareSpec, parseCompareSpec, type CompareSpec } from './compare';
 export { tableSpec, parseTableSpec, type TableSpec } from './table';
