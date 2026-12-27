@@ -448,13 +448,13 @@ test('one scenario gives the same High count and items on Home, the project rows
   ].filter((item) => item.priority === 'high').map((item) => item.title).sort();
   /** The titles listed under the High heading of the Inbox in `root`. */
   const listedHigh = (root: ParentNode) => {
-    const heading = Array.from(root.querySelectorAll('h3')).find((each) => each.textContent!.startsWith('High'))!;
-    return [heading.textContent, titles(root.querySelector('[aria-label="High"]')!)];
+    const high = root.querySelector('section[aria-label="High"]')!;
+    return [high.querySelector('[aria-expanded]')!.textContent, titles(high)];
   };
 
   const home = renderOnWire(<><GlobalInboxTile projects={projects} /><ProjectsTile projects={projects} error={null} onRetry={noop} onRemove={noop} setup={null} /></>);
   await home.show('globalInbox', PARITY_VIEW);
-  expect(listedHigh(document.querySelector('section[aria-label="Inbox"]')!)).toEqual([`High · ${total}`, highTitles('all')]);
+  expect(listedHigh(document.querySelector('section[aria-label="Inbox"]')!)).toEqual([`High${total}`, highTitles('all')]);
   expect(Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'), (row) => row.querySelector('[data-high]')?.firstChild?.textContent))
     .toEqual([String(PARITY_HIGH['p-a']), String(PARITY_HIGH['p-b'])]);
   unmountPages();
@@ -467,7 +467,7 @@ test('one scenario gives the same High count and items on Home, the project rows
     await lead.show('inbox', { items: own, counts: { high: own.filter((item) => item.priority === 'high').length, normal: 0, low: 0 }, more: [], done: [], snoozed: [] });
     await lead.show('globalInbox', PARITY_VIEW);
     expect(document.querySelector('[aria-label="Inspector"] button')!.textContent).toBe(`Inbox${PARITY_HIGH[projectId]} high priority`);
-    expect(listedHigh(document.querySelector('aside[aria-label="Lead panel"]')!)).toEqual([`High · ${PARITY_HIGH[projectId]}`, highTitles(projectId)]);
+    expect(listedHigh(document.querySelector('aside[aria-label="Lead panel"]')!)).toEqual([`High${PARITY_HIGH[projectId]}`, highTitles(projectId)]);
     unmountPages();
   }
   vi.unstubAllGlobals();

@@ -37,9 +37,23 @@ afterEach(() => {
 test('a card draws what its item declares, and a live blocker is never offered Dismiss', () => {
   renderOnWire(<List />);
   expect(buttons('Build one')).toEqual(['Try again', 'Open build', SNOOZE]);
-  expect(buttons('Checks')).toEqual(['Fix it', 'Ask Lead', SNOOZE, 'Dismiss']);
+  // a Normal row opens when pressed
+  expect(buttons('Checks')).toEqual(['Open: Checks', 'Fix it', 'Ask Lead', SNOOZE, 'Dismiss']);
   expect(card('Build one')!.textContent).toContain('Held build');
-  expect(Array.from(document.querySelectorAll('[data-priority]'), (each) => each.getAttribute('aria-label'))).toEqual(['High priority', 'Normal priority', 'Low priority']);
+  expect(document.querySelectorAll('[aria-label="Unread"]')).toHaveLength(3);
+});
+
+test('a Low row opens on press with no Open button, no View code and no line that only repeats its badge', () => {
+  const done = item({ kind: 'completion', title: 'Tidy', subtitle: 'Quick task', badge: 'Quick task', priority: 'low', canDismiss: true, alertKey: 'lowQuickTask', sliceId: SLICE as NonNullable<InboxItem['sliceId']>,
+    attachment: { kind: 'code', label: 'View code', sliceId: SLICE as NonNullable<InboxItem['sliceId']> }, actions: [{ verb: 'open', label: 'Open work' }] });
+  function Low() {
+    return <InboxRow row={{ projectId: 'p1', item: done }} actions={useInboxActions()} />;
+  }
+  renderOnWire(<Low />);
+  expect(buttons('Tidy')).toEqual(['Open: Tidy', SNOOZE, 'Dismiss']);
+  expect(card('Tidy')!.querySelector('p')).toBeNull();
+  act(() => card('Tidy')!.querySelector('button')!.click());
+  expect(window.location.hash).toContain(`slice=${SLICE}`);
 });
 
 test('each button does what it declares, a host item is triaged by the server, and a refusal brings the card back', async () => {

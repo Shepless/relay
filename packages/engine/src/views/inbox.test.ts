@@ -242,6 +242,22 @@ test('lists a finished comparison and a failing main check, and drops finished w
   expect(load(engine, week + 60).items.map((item) => item.badge)).toContain('Awaiting merge');
 });
 
+test('a release names its version once, and a shipped one does not repeat its badge', () => {
+  const engine = seeded();
+  const { db } = engine.conn;
+  const release = (title: string, version: string) => {
+    db.prepare("UPDATE releases SET milestone_id = NULL, title = ?, version = ? WHERE id = 'held'").run(title, version);
+    const item = load(engine).items.find((each) => each.releaseId === 'held')!;
+    return [item.title, item.subtitle];
+  };
+  expect(release('v3.91.1', 'v3.91.1')).toEqual(['v3.91.1', 'Release is on hold']);
+  expect(release('Relay v3.91.1', '3.91.1')[0]).toBe('Relay v3.91.1');
+  expect(release('Relay 3.91', '3.9')[0]).toBe('Relay 3.91 3.9');
+  db.exec("UPDATE releases SET released_at = 55, state = 'released' WHERE id = 'held'");
+  expect(release('v3.91.1', 'v3.91.1')).toEqual(['v3.91.1', '']);
+  expect(release('Inbox', 'v3.91.1')).toEqual(['Inbox v3.91.1', '']);
+});
+
 test('a release keeps its snooze through edits to its notes or version, until a step is tried again', () => {
   const engine = seeded();
   const { db } = engine.conn;

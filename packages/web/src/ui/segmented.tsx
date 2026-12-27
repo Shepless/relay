@@ -5,6 +5,10 @@ import { cn } from './cn';
 export const segmentTrack = 'relative isolate inline-flex w-fit max-w-full shrink-0 gap-0.5 rounded-full border border-edge bg-track overflow-x-auto overflow-y-hidden pointer-coarse:overflow-visible p-[3px]';
 export const segmentItem = 'relative z-10 inline-flex touch-target cursor-pointer items-center justify-center gap-1.5 rounded-full px-2.5 font-medium whitespace-nowrap text-muted-foreground outline-none transition-[color] hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50 [&:is([data-state=on],[data-state=active])]:bg-selected [&:is([data-state=on],[data-state=active])]:peer-[:not([hidden])]/pill:bg-transparent [&:is([data-state=on],[data-state=active])]:text-foreground';
 
+/** The underline strip: words over a 2px rule under the chosen one, with no track or pill. */
+export const lineTrack = 'inline-flex w-fit max-w-full shrink-0 gap-5';
+export const lineItem = 'inline-flex h-9 touch-target cursor-pointer items-center justify-center gap-1.5 border-b-2 border-transparent text-xs font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary data-[state=on]:border-foreground data-[state=on]:font-semibold data-[state=on]:text-foreground';
+
 const GROUP = {
   slim: 'h-7 items-center border-0 p-[2px] inset-ring inset-ring-edge pointer-coarse:h-auto',
   sm: 'h-7', md: 'h-8', touch: 'h-8 border-0 p-[2px] inset-ring inset-ring-edge',

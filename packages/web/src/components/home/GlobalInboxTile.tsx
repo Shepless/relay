@@ -44,7 +44,7 @@ export function GlobalInboxTile({ projects }: { readonly projects: Projects }) {
       )}
       <InboxPanel
         message
-        lead={<Pills projects={projects} scope={scope} onScope={setScope} />}
+        beside={<Pills projects={projects} scope={scope} onScope={setScope} />}
         rows={model.rows}
         snoozed={model.snoozed}
         done={model.done}

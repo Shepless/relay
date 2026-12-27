@@ -416,6 +416,8 @@ interface SheetProps {
   /** right on desktop (448, or 680 for an inspector); a bottom sheet below md whatever this says. */
   readonly side?: 'right' | 'bottom';
   readonly title: ReactNode;
+  /** Drawn in the title row in place of the title, which is then read out only: a tab bar, say. */
+  readonly header?: ReactNode;
   /** Allow long inspector subjects to wrap beside the close control. */
   readonly wrapTitle?: boolean;
   /** Muted caption above the title: "M65 › 03". */
@@ -434,11 +436,11 @@ interface SheetProps {
   readonly children: ReactNode;
 }
 
-type SheetHeadProps = Pick<SheetProps, 'title' | 'wrapTitle' | 'breadcrumb' | 'badges' | 'actions'> & {
+type SheetHeadProps = Pick<SheetProps, 'title' | 'header' | 'wrapTitle' | 'breadcrumb' | 'badges' | 'actions'> & {
   readonly bottom: boolean;
 };
 
-function SheetHead({ bottom, title, wrapTitle, breadcrumb, badges, actions }: SheetHeadProps) {
+function SheetHead({ bottom, title, header, wrapTitle, breadcrumb, badges, actions }: SheetHeadProps) {
   return (
     <header
       data-slot="sheet-head"
@@ -447,8 +449,9 @@ function SheetHead({ bottom, title, wrapTitle, breadcrumb, badges, actions }: Sh
       {bottom ? <span aria-hidden="true" data-slot="sheet-drag-handle" className="mx-auto -mb-1 h-1 w-9 shrink-0 rounded-full bg-input" /> : null}
       <div className="flex min-h-11 items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-col">
+          {header}
           {breadcrumb ? <span className="text-xs tabular-nums text-muted-foreground">{breadcrumb}</span> : null}
-          <SheetTitle tabIndex={-1} className={cn('title outline-none', wrapTitle ? 'line-clamp-3 wrap-anywhere' : 'truncate')}>{title}</SheetTitle>
+          <SheetTitle tabIndex={-1} className={header != null ? 'sr-only' : cn('title outline-none', wrapTitle ? 'line-clamp-3 wrap-anywhere' : 'truncate')}>{title}</SheetTitle>
         </div>
         {bottom ? null : actions}
         <SheetClose asChild>
@@ -488,7 +491,7 @@ function useSheetFocus(onCloseAutoFocus: SheetProps['onCloseAutoFocus']) {
  * it. Below `md` it is always a bottom sheet (`ui/sheet.tsx` docks every side there), so it always has the drag
  * handle, a touch-size close and no desktop actions.
  */
-export function Sheet({ open: wanted, onOpenChange, onEscapeKeyDown, kind, side = 'right', title, wrapTitle = false, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
+export function Sheet({ open: wanted, onOpenChange, onEscapeKeyDown, kind, side = 'right', title, header, wrapTitle = false, breadcrumb, badges, actions, below, footer, className, onCloseAutoFocus, children }: SheetProps) {
   const open = useIsOpen(wanted);
   const focus = useSheetFocus(onCloseAutoFocus);
   const phone = useMediaQuery(BELOW_MD);
@@ -509,7 +512,7 @@ export function Sheet({ open: wanted, onOpenChange, onEscapeKeyDown, kind, side 
       >
         {/* the content fades on its own (tokens.css) so the drawer surface stays opaque */}
         <div data-slot="sheet-inner" className="flex min-h-0 flex-auto flex-col">
-          <SheetHead bottom={bottom} title={title} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
+          <SheetHead bottom={bottom} title={title} header={header} wrapTitle={wrapTitle} breadcrumb={breadcrumb} badges={badges} actions={actions} />
           {below}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">{children}</div>
           {footer ? <footer className={cn('flex shrink-0 flex-wrap gap-2 border-t border-hairline px-4 pt-3', bottom ? 'pb-[max(1.25rem,env(safe-area-inset-bottom))]' : 'pb-5')}>{footer}</footer> : null}

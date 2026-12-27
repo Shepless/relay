@@ -27,13 +27,24 @@ const all = () => Array.from(document.querySelectorAll('button'));
 const press = (label: string) => act(async () => all().find((each) => (each.getAttribute('aria-label') ?? each.textContent) === label)!.click());
 const tabs = () => Array.from(document.querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent);
 const titles = () => Array.from(document.querySelectorAll('h4'), (each) => each.textContent);
+const bar = (label: string) => document.querySelector<HTMLButtonElement>(`section[aria-label="${label}"] [aria-expanded]`)!;
+const toggle = (label: string) => act(async () => bar(label).click());
 
 afterEach(unmountPages);
 
 test('what is snoozed, dismissed or answered moves at once with live counts, and Undo brings it back', async () => {
   const wire = renderOnWire(<Panel />);
   expect(tabs()).toEqual(['To do2', 'Snoozed', 'Done']);
-  expect(titles()).toEqual(['Any day?', 'Weekly']); // High first
+  // High first, and alone open
+  expect(Array.from(document.querySelectorAll('section'), (each) => [each.getAttribute('aria-label'), bar(each.getAttribute('aria-label')!).getAttribute('aria-expanded')]))
+    .toEqual([['High', 'true'], ['Normal', 'false']]);
+  expect(Array.from(document.querySelectorAll('[data-slot="flat-group-bar"] svg.lucide-arrow-up, [data-slot="flat-group-bar"] svg.lucide-arrow-right'))).toHaveLength(2);
+  expect(titles()).toEqual(['Any day?']);
+  await toggle('High');
+  expect(titles()).toEqual([]);
+  await toggle('High');
+  await toggle('Normal');
+  expect(titles()).toEqual(['Any day?', 'Weekly']);
 
   await press('Dismiss');
   expect(tabs()).toEqual(['To do1', 'Snoozed', 'Done1']);
@@ -58,6 +69,7 @@ test('what is snoozed, dismissed or answered moves at once with live counts, and
 
 test('a snoozed item is back in To do once the server lists the same occurrence again', async () => {
   renderOnWire(<Panel />);
+  await toggle('Normal');
   await act(async () => all().find((each) => each.getAttribute('aria-label') === 'Snooze until tomorrow 9:00 AM')!.click());
   await act(async () => report({ rows: [...ROWS], snoozed: [] })); // an unrelated change, reported before the snooze
   expect(tabs()).toEqual(['To do1', 'Snoozed1', 'Done']);
@@ -79,7 +91,9 @@ test('counts past what is carried decrement by one, a capped Done shows a plus, 
   expect(all().filter((each) => each.textContent === 'Clear all').map((each) => each.getAttribute('aria-label'))).toEqual(['Clear all Normal']);
   await press('Clear all Normal');
   expect(cleared).toEqual(['normal']);
+  expect(bar('Normal').getAttribute('aria-expanded')).toBe('false'); // clearing leaves the group shut
+  await toggle('Normal');
   await press('Dismiss');
   expect(tabs()).toEqual(['To do60', 'Snoozed', 'Done1+']);
-  expect(document.body.textContent).toContain('Normal · 59');
+  expect(bar('Normal').textContent).toBe('Normal59');
 });

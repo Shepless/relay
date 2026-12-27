@@ -132,6 +132,7 @@ test('a full list of answered cards marks Done as capped with no older archives,
   expect(doneTab()).toBe('Done49');
   await wire.show('inbox', { ...inbox, items: [report('Weekly', { priority: 'normal', canDismiss: true })], counts: { high: 0, normal: 312, low: 0 }, done, more: [] });
   expect(doneTab()).toBe('Done50+');
+  act(() => document.querySelector<HTMLButtonElement>('section[aria-label="Normal"] [aria-expanded]')!.click());
   act(() => document.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click());
   expect(doneTab()).toBe('Done50+');
   await wire.answer('chat.inbox', {});
@@ -150,4 +151,8 @@ test('the phone sheet subscribes only once opened, on the tab the address names'
   const wire = mount(true);
   expect(wire.views()).toContain('workRail');
   expect(document.querySelector('[data-slot="toggle-group-item"][data-state="on"]')?.textContent).toBe('Agents');
+  // the tabs share the close button's row, and the sheet is still named for screen readers
+  const head = document.querySelector('[data-slot="sheet-head"]')!;
+  expect(head.querySelector('[aria-label="Inspector"]')!.parentElement!.parentElement!.querySelector('[aria-label="Close"]')).not.toBeNull();
+  expect(head.querySelector('[data-slot="sheet-title"]')!.classList).toContain('sr-only');
 });

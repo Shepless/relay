@@ -46,6 +46,15 @@ export function capabilities(type: keyof typeof INBOX_TYPES, actions: InboxActio
   return { priority: rule.priority, badge: badge ?? rule.badge, canDismiss: !rule.blocker, canSnooze: true, actions, alertKey: rule.alertKey };
 }
 
+/** A release's title with its version, which is not repeated where the title already names it. */
+export function releaseTitle(title: string, version: string | null): string {
+  if (version === null) return title;
+  const number = version.replace(/^v/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // a whole number, so 3.9 is not found in 3.91
+  const named = new RegExp(`(?<![\\w.])v?${number}(?!\\.?\\w)`, 'i');
+  return named.test(title) ? title : `${title} ${version}`;
+}
+
 export const openAction = (label: string): InboxActions => [{ verb: 'open', label }];
 
 /**

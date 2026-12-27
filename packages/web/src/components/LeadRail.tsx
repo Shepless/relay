@@ -208,7 +208,7 @@ function OpenActivity({ onOpenChange, onOpenMessage, onOpenAgent, onOpenSlice, o
       }}
       kind="inspector"
       title="Lead panel"
-      below={<div className="px-4 pb-2">{view.header}</div>}
+      header={view.header}
       className="bg-background md:w-rail-lead max-md:h-[88%]"
     >
       <div className="flex h-full min-h-full flex-1 flex-col gap-0.5 p-2">{view.panel}</div>

@@ -149,10 +149,11 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   });
   const inbox = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"]')!;
   const titles = () => Array.from(inbox().querySelectorAll('h4'), (heading) => heading.textContent).sort();
-  const headings = () => Array.from(inbox().querySelectorAll('h3'), (heading) => heading.textContent);
+  const headings = () => Array.from(inbox().querySelectorAll('[data-slot="flat-group-bar"] > button'), (bar) => bar.textContent);
   const badges = () => Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'), (row) => row.querySelector('[data-high]')?.firstChild?.textContent);
   const pill = (label: string) => act(() => Array.from(inbox().querySelectorAll<HTMLButtonElement>('[aria-label="Project"] button')).find((each) => each.textContent === label)!.click());
-  expect(headings()).toEqual(['High · 5', 'Low · 1']);
+  expect(headings()).toEqual(['High5', 'Low1']);
+  act(() => inbox().querySelector<HTMLButtonElement>('section[aria-label="Low"] [aria-expanded="false"]')!.click());
   expect(badges()).toEqual(['3', '1']);
   expect(Array.from(inbox().querySelectorAll('[data-project]'), (each) => each.textContent).sort()).toEqual(['AAtlas', 'Host', 'RRelay', 'RRelay']);
   expect(inbox().querySelectorAll('[aria-label="Unread"]')).toHaveLength(3);
@@ -160,9 +161,9 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   expect(button('2 more in Relay')).toBeDefined();
 
   pill('Relay');
-  expect([headings(), titles()]).toEqual([['High · 3', 'Low · 1'], ['Pick a day', 'Quiet one']]);
+  expect([headings(), titles()]).toEqual([['High3', 'Low1'], ['Pick a day', 'Quiet one']]);
   click('Snooze until tomorrow 9:00 AM');
-  expect(headings()).toEqual(['High · 2', 'Low · 1']);
+  expect(headings()).toEqual(['High2', 'Low1']);
   const [snooze] = wire.calls('chat.inbox') as { op: string; until: number }[];
   expect(snooze).toMatchObject({ op: 'snooze', kind: 'slice', entityId: 'Pick a day', occurrence: '1' });
   expect(new Date(snooze!.until).getHours()).toBe(9);
@@ -171,7 +172,7 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   expect(wire.calls('chat.inbox').at(-1)).toMatchObject({ op: 'unsnooze', entityId: 'Pick a day' });
 
   pill('Host');
-  expect([headings(), titles()]).toEqual([['High · 1'], ['Sign in again']]);
+  expect([headings(), titles()]).toEqual([['High1'], ['Sign in again']]);
   click('Dismiss');
   expect(wire.calls('global.inbox.triage')).toEqual([{ op: 'archive', kind: 'host_update', entityId: 'Sign in again', occurrence: '1' }]);
   expect(Array.from(inbox().querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent)).toEqual(['To do', 'Snoozed', 'Done1']);

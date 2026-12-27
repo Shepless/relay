@@ -1319,6 +1319,7 @@ test('clicking a reply or reminder card in the Inbox jumps to and highlights its
   screen.say({ type: 'view.patch', subId: screen.subOf('inbox'), rev: 1, view: { name: 'inbox', value: {
     items: [card('stored', CHAT, 'Newest reply', '92'), card(CHAT, CHAT, 'Colour reply', '13'), card(FRESH, FRESH, 'Release reply', '24')], counts: { high: 0, normal: 0, low: 0 }, more: [], done: [], snoozed: [],
   } } });
+  act(() => rail()!.querySelector<HTMLButtonElement>('section[aria-label="Normal"] [aria-expanded]')!.click());
   const needRow = (title: string) => rail()!.querySelector<HTMLButtonElement>(`[aria-label="Show in chat: ${title}"]`)!;
 
   // A position kept from a turn that ended on an item no chat shows lies past the newest one: its reply is still found.

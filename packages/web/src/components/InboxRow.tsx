@@ -1,5 +1,5 @@
-import { canDismiss, type InboxItem, type InboxPriority } from '@relay-v3/contract';
-import { useState, type ReactNode } from 'react';
+import { canDismiss, type InboxItem } from '@relay-v3/contract';
+import { useState } from 'react';
 import { cn } from '../ui/cn';
 import { InboxAttachmentSheet } from './InboxAttachmentSheet';
 import { moveKey, type InboxActions, type InboxButton, type InboxTarget } from './inbox-actions';
@@ -29,12 +29,6 @@ export type InboxRowState =
 
 const TODO: InboxRowState = { view: 'todo' };
 
-const PRIORITY: Readonly<Record<InboxPriority, { readonly label: string; readonly dot: string }>> = {
-  high: { label: 'High', dot: 'border-warning bg-warning' },
-  normal: { label: 'Normal', dot: 'border-muted-foreground' },
-  low: { label: 'Low', dot: 'border-dotted border-muted-foreground' },
-};
-
 const noteOf = (state: InboxRowState): string | null => {
   if (state.view === 'todo') return null;
   if (state.view === 'snoozed') return backAt(state.until);
@@ -42,109 +36,173 @@ const noteOf = (state: InboxRowState): string | null => {
   return `${how} · ${ago(state.at)}`;
 };
 
-interface HeadingProps {
+/** The line under the title: what was done with the item, or what it says where that adds to its badge. */
+function detailOf({ subtitle, badge }: InboxItem, state: InboxRowState): string {
+  const repeats = subtitle.trim().toLowerCase() === badge.trim().toLowerCase();
+  return noteOf(state) ?? (repeats ? '' : subtitle);
+}
+
+interface PartProps {
   readonly row: InboxRowData;
   readonly state: InboxRowState;
-  /** The airy message form: the dot says unread, since priority heads the group it is in. */
+  /** Home's rows, where the host is marked as such. */
   readonly message: boolean;
 }
 
-function Dot({ row: { item }, state, message }: HeadingProps) {
-  if (message) {
-    const unread = state.view === 'todo' && item.readAt === null;
-    return unread ? <span aria-label="Unread" role="img" className="size-2 shrink-0 rounded-full bg-primary" /> : <span aria-hidden="true" className="size-2 shrink-0" />;
-  }
-  const { priority } = item;
-  return <span data-priority={priority} aria-label={`${PRIORITY[priority].label} priority`} role="img" className={cn('size-2 shrink-0 rounded-full border-[1.5px]', PRIORITY[priority].dot)} />;
+function UnreadDot({ row: { item }, state }: PartProps) {
+  if (state.view !== 'todo' || item.readAt !== null) return null;
+  return <span aria-label="Unread" role="img" className="size-1.5 shrink-0 rounded-full bg-primary" />;
 }
 
-function Heading({ row, state, message }: HeadingProps) {
-  const { item, project, iconUrl, projectId } = row;
+/** Where the item is from, what it is and how old it is. */
+function Tags({ row: { item, project, iconUrl, projectId }, message }: PartProps) {
   return (
-    // a message's parts sit in the row's own grid, so its time reaches the far edge above the buttons
-    <div className={message ? 'contents' : 'flex min-w-0 flex-col gap-1'}>
-      <div className={cn('flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]', message && '@lg:col-span-2')}>
-        <Dot row={row} state={state} message={message} />
-        {project !== undefined && (
-          <span data-project className="inline-flex h-[22px] max-w-full min-w-0 items-center gap-1.5 rounded-sm bg-secondary pr-2 pl-1 font-semibold">
-            {message && projectId === null ? <Icon name="server" size={14} /> : <Monogram name={project} iconUrl={iconUrl ?? null} />}
-            <span className="truncate">{project}</span>
-          </span>
-        )}
-        <span className="inline-flex h-[22px] items-center rounded-full border border-edge bg-secondary px-2 font-medium whitespace-nowrap">{item.badge}</span>
-        <span className="ml-auto text-xs tabular-nums whitespace-nowrap text-muted-foreground">{ago(item.occurredAt)}</span>
-      </div>
-      <Words row={row} state={state} message={message} />
+    <>
+      {project !== undefined && (
+        <span data-project className="inline-flex h-[22px] max-w-32 min-w-0 items-center gap-1 rounded-sm bg-secondary pr-1.5 pl-1 font-semibold">
+          {message && projectId === null ? <Icon name="server" size={14} /> : <Monogram name={project} iconUrl={iconUrl ?? null} />}
+          <span className="truncate">{project}</span>
+        </span>
+      )}
+      <span className="inline-flex h-[22px] max-w-full shrink-0 items-center truncate rounded-full border border-edge bg-secondary px-1.5 font-medium">{item.badge}</span>
+      <span className="shrink-0 text-xs tabular-nums whitespace-nowrap text-muted-foreground">{ago(item.occurredAt)}</span>
+    </>
+  );
+}
+
+function Title({ row, state, message, clip }: PartProps & { readonly clip: boolean }) {
+  return (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <UnreadDot row={row} state={state} message={message} />
+      <h4 className={cn('m-0 min-w-0 text-[13px] leading-[18px]', clip ? 'truncate' : 'wrap-anywhere', state.view === 'todo' ? 'font-semibold' : 'font-medium text-muted-foreground')}>{row.item.title}</h4>
     </div>
   );
 }
 
-/** What the item says, or what was done with it. */
-function Words({ row: { item, stale }, state, message }: HeadingProps) {
-  const note = noteOf(state);
-  return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <h4 className={cn('m-0 wrap-anywhere', message ? 'text-[15px] leading-5' : 'text-[13px] leading-[18px]', state.view === 'todo' ? 'font-semibold' : 'font-medium text-muted-foreground')}>{item.title}</h4>
-      <p className={cn('m-0 text-muted-foreground tabular-nums wrap-anywhere', message ? 'text-[13px] leading-5' : 'text-xs leading-[18px]')}>
-        {note ?? item.subtitle}
-        {stale && <span className="text-warning"> · May be out of date</span>}
-      </p>
-    </div>
-  );
-}
+const Stale = () => <span className="text-warning">May be out of date</span>;
 
 interface InboxRowProps {
   readonly row: InboxRowData;
   readonly actions: InboxActions;
   readonly state?: InboxRowState;
-  /** Home's message-inbox rows: more air, an unread dot, and the buttons beside the message where there is room. */
+  /** Home's message-inbox rows. */
   readonly message?: boolean;
   /** The card is about a message beside this list: pressing it goes there, so no button to open it is drawn. */
   readonly onJump?: (() => void) | undefined;
 }
 
 /**
- * The one Inbox card, the same wherever it is listed: it draws what the item declares (priority, badge, buttons, what it
- * can open, whether it can be put away), never what kind of item it is. A waiting card leaves as soon as it is dealt with.
+ * The one Inbox row, the same wherever it is listed: it draws what the item declares (priority, badge, buttons, what it
+ * can open, whether it can be put away), never what kind of item it is. What waits at High is a raised card with its
+ * buttons spelled out; everything else is two lines that open when pressed. A waiting row leaves as soon as it is dealt with.
  */
 export function InboxRow({ row, actions, state = TODO, message = false, onJump }: InboxRowProps) {
   const [answering, setAnswering] = useState<number | null>(null);
   const { item, projectId } = row;
   if (state.view === 'todo' && actions.moves.has(moveKey(row, item))) return null;
+  const shape = state.view === 'todo' && item.priority === 'high' ? 'card' : 'compact';
+  const { Body, row: frame, body } = SHAPE[shape];
+  // a card's own button opens it, unless there is a message to go to; a compact row is opened by pressing it
+  const opensByPress = onJump !== undefined || shape === 'compact';
   return (
-    <FlatListRow data-item={projectId === null ? inboxKey(item) : `${projectId}/${inboxKey(item)}`}>
-      <div className={cn('@container relative flex min-w-0 flex-col gap-2 px-3', message ? 'py-4' : 'py-3')}>
-        {/* under the buttons, over the words: the whole card is the way to its message */}
-        {onJump && <button type="button" aria-label={`Show in chat: ${item.title}`} onClick={onJump} className="absolute inset-0 cursor-pointer rounded-xl outline-none hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary" />}
-        <div className={cn('flex min-w-0 flex-col gap-2', message && '@lg:grid @lg:grid-cols-[minmax(0,1fr)_auto] @lg:items-end @lg:gap-x-3')}>
-          <Heading row={row} state={state} message={message} />
-          <Controls row={row} actions={actions} state={state} message={message} answering={answering} onAnswering={setAnswering} jumps={onJump !== undefined} />
-        </div>
-        {answering !== null && projectId !== null && (
-          <div className="relative min-w-0">
-            <InlineAnswer projectId={projectId} item={item} cardId={answering} onAnswered={(answer) => actions.answered(row, item, answer)} />
-          </div>
-        )}
+    <FlatListRow data-item={[projectId, inboxKey(item)].filter((part) => part !== null).join('/')} className={frame}>
+      <div className={cn('@container relative flex min-w-0 flex-col gap-1.5 px-3', body)}>
+        {opensByPress && <RowPress title={item.title} jumps={onJump !== undefined} onPress={onJump ?? (() => actions.open(row, item))} />}
+        <Body row={row} actions={actions} state={state} message={message} answering={answering} onAnswering={setAnswering} opensByPress={opensByPress} />
+        <Answering row={row} actions={actions} cardId={answering} />
       </div>
     </FlatListRow>
   );
 }
 
-function Controls({ state, message, ...buttons }: ButtonsProps & { readonly state: InboxRowState; readonly message: boolean }) {
-  const { row, actions } = buttons;
+/** The question's choices, open under its row. */
+function Answering({ row, actions, cardId }: { readonly row: InboxRowData; readonly actions: InboxActions; readonly cardId: number | null }) {
+  const { item, projectId } = row;
+  if (cardId === null || projectId === null) return null;
   return (
-    <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', message && '@lg:max-w-80 @lg:justify-end', buttons.jumps && 'pointer-events-none relative [&_button]:pointer-events-auto')}>
-      {state.view === 'todo' ? <Buttons {...buttons} /> : <AsideButtons row={row} actions={actions} state={state} jumps={buttons.jumps} />}
-      <Attachment row={row} />
-      {state.view === 'todo' && <PutAway row={row} actions={actions} />}
+    <div className="relative min-w-0">
+      <InlineAnswer projectId={projectId} item={item} cardId={cardId} onAnswered={(answer) => actions.answered(row, item, answer)} />
     </div>
   );
 }
 
-/** What the item can open, with its drawer. The host has no files of its own to open. */
+/** Under the buttons, over the words: the whole row is the way to what it is about. */
+function RowPress({ title, jumps, onPress }: { readonly title: string; readonly jumps: boolean; readonly onPress: () => void }) {
+  return <button type="button" aria-label={`${jumps ? 'Show in chat' : 'Open'}: ${title}`} onClick={onPress} className="absolute inset-0 cursor-pointer rounded-xl outline-none hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary" />;
+}
+
+interface BodyProps extends PartProps {
+  readonly actions: InboxActions;
+  readonly answering: number | null;
+  readonly onAnswering: (cardId: number | null) => void;
+  /** Pressing the row opens it, so no button does, and what lies over that press lets it through. */
+  readonly opensByPress: boolean;
+}
+
+/** Lets a press on anything but a button reach the row underneath. */
+const THROUGH = 'pointer-events-none relative [&_button]:pointer-events-auto';
+
+function CardBody(props: BodyProps) {
+  const { row, state, message, opensByPress } = props;
+  const detail = detailOf(row.item, state);
+  return (
+    <>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]"><Tags row={row} state={state} message={message} /></div>
+      <Title row={row} state={state} message={message} clip={false} />
+      {(detail !== '' || row.stale) && (
+        <p className="m-0 text-xs leading-[18px] text-muted-foreground tabular-nums wrap-anywhere">{detail}{detail !== '' && row.stale && ' · '}{row.stale && <Stale />}</p>
+      )}
+      <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', opensByPress && THROUGH)}>
+        <Buttons {...props} />
+        <Attachment row={row} />
+        <PutAway row={row} actions={props.actions} />
+      </div>
+    </>
+  );
+}
+
+/** Whether a waiting compact row draws a button of its own, leaving no room for a detail. */
+const hasButton = ({ item, projectId }: InboxRowData): boolean => item.actions.some(({ verb }) => verb !== 'open') || attachmentOf(item, projectId) !== undefined;
+
+function CompactBody(props: BodyProps) {
+  const { row, actions, state, message } = props;
+  // where it is narrow, a row with a button drops its detail to stay at two lines
+  const crowded = state.view === 'todo' && hasButton(row) && !row.stale;
+  const detail = detailOf(row.item, state);
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <Title row={row} state={state} message={message} clip />
+        <div className={cn('flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]', THROUGH)}>
+          <Tags row={row} state={state} message={message} />
+          {(detail !== '' || row.stale) && (
+            <p className={cn('m-0 min-w-0 flex-1 truncate text-xs text-muted-foreground tabular-nums', crowded && 'hidden @lg:block')}>{row.stale && <Stale />}{row.stale && detail !== '' && ' · '}{detail}</p>
+          )}
+          {state.view === 'todo' ? <Buttons {...props} /> : <AsideButtons row={row} actions={actions} state={state} />}
+          <Attachment row={row} />
+        </div>
+      </div>
+      {state.view === 'todo' && <span className="relative flex shrink-0"><PutAway row={row} actions={actions} /></span>}
+    </div>
+  );
+}
+
+/** How the two shapes of a row are framed: a raised card, or a plain line in the list. */
+const SHAPE = {
+  card: { Body: CardBody, row: 'rounded-xl bg-card ring-1 ring-edge ring-inset before:hidden md:rounded-xl', body: 'py-2.5' },
+  compact: { Body: CompactBody, row: undefined, body: 'min-h-14 justify-center py-2' },
+} as const;
+
+/** The file a row offers to open, if it offers one. The host has no files of its own to open. */
+function attachmentOf({ attachment, priority }: InboxItem, projectId: string | null) {
+  // Low history stays uncluttered: its code is a press away once the item is open
+  return projectId === null || (attachment?.kind === 'code' && priority === 'low') ? undefined : attachment;
+}
+
+/** What the item can open, with its drawer. */
 function Attachment({ row: { projectId, item } }: { readonly row: InboxRowData }) {
   const [viewing, setViewing] = useState(false);
-  const { attachment } = item;
+  const attachment = attachmentOf(item, projectId);
   if (attachment === undefined || projectId === null) return null;
   return (
     <>
@@ -154,17 +212,9 @@ function Attachment({ row: { projectId, item } }: { readonly row: InboxRowData }
   );
 }
 
-interface ButtonsProps {
-  readonly row: InboxRowData;
-  readonly actions: InboxActions;
-  readonly answering: number | null;
-  readonly onAnswering: (cardId: number | null) => void;
-  readonly jumps: boolean;
-}
-
-function Buttons({ row, actions, answering, onAnswering, jumps }: ButtonsProps) {
+function Buttons({ row, actions, answering, onAnswering, opensByPress }: BodyProps) {
   const { item } = row;
-  return item.actions.filter((button) => !jumps || button.verb !== 'open').map((button: InboxButton, at) => {
+  return item.actions.filter((button) => !opensByPress || button.verb !== 'open').map((button: InboxButton, at) => {
     const inline = row.projectId !== null && answersInline(item, button);
     const open = inline && answering === button.cardId;
     return (
@@ -180,17 +230,11 @@ interface AsideButtonsProps {
   readonly row: InboxRowData;
   readonly actions: InboxActions;
   readonly state: Exclude<InboxRowState, { view: 'todo' }>;
-  readonly jumps: boolean;
 }
 
-function AsideButtons({ row, actions, state, jumps }: AsideButtonsProps): ReactNode {
+function AsideButtons({ row, actions, state }: AsideButtonsProps) {
   if (state.view === 'snoozed') return <Button variant="ghost" size="sm" onClick={() => actions.bringBack(row, row.item)}>Bring back now</Button>;
-  return (
-    <>
-      {!jumps && <Button variant="ghost" size="sm" onClick={() => actions.open(row, row.item)}>Open</Button>}
-      {state.how === 'done' && <Button variant="ghost" size="sm" onClick={() => actions.moveBack(row, row.item)}>Move back</Button>}
-    </>
-  );
+  return state.how === 'done' && <Button variant="ghost" size="sm" onClick={() => actions.moveBack(row, row.item)}>Move back</Button>;
 }
 
 function PutAway({ row, actions }: { readonly row: InboxRowData; readonly actions: InboxActions }) {

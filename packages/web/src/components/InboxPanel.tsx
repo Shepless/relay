@@ -3,10 +3,10 @@ import { useState, type ReactNode } from 'react';
 import { moveKey, useReportedRows, type InboxActions, type InboxMove } from './inbox-actions';
 import { byPriority } from './inbox-model';
 import { InboxRow, type InboxRowData, type InboxRowState } from './InboxRow';
-import { RailGroup } from './lead-rail-parts';
 import { Button } from './relay/Button';
 import { Skeleton } from './relay/Extras';
-import { EmptyState, FlatList } from './relay/Panel';
+import { Icon, type IconName } from './relay/Icon';
+import { EmptyState, FlatGroup, FlatList } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 
 export type InboxView = InboxRowState['view'];
@@ -37,8 +37,8 @@ interface InboxPanelProps extends InboxLists {
   readonly older?: (view: InboxView) => ReactNode;
   /** Home's message-inbox rows. */
   readonly message?: boolean;
-  /** What shares the tabs' row, ahead of them. */
-  readonly lead?: ReactNode;
+  /** What shares the tabs' row, after them. */
+  readonly beside?: ReactNode;
   /** The exact totals where `rows` carry only some of the items. */
   readonly totals?: InboxTotals | undefined;
   /** `done` lists only the newest; there is more. */
@@ -89,6 +89,15 @@ function tally(lists: InboxLists, moves: ReadonlyMap<string, InboxMove>, totals:
 
 const LABEL: Readonly<Record<InboxPriority, string>> = { high: 'High', normal: 'Normal', low: 'Low' };
 
+/** Each priority's mark on its bar. */
+const MARK: Readonly<Record<InboxPriority, { readonly icon: IconName; readonly tint: string }>> = {
+  high: { icon: 'arrow-up', tint: 'text-destructive' },
+  normal: { icon: 'arrow-right', tint: 'text-info' },
+  low: { icon: 'arrow-down', tint: 'text-success' },
+};
+
+const OPEN_AT_FIRST: Readonly<Record<InboxPriority, boolean>> = { high: true, normal: false, low: false };
+
 const EMPTY: Readonly<Record<InboxView, { readonly title: string; readonly description: string }>> = {
   todo: { title: 'All caught up', description: 'Questions, approvals and finished work will show up here.' },
   snoozed: { title: 'Nothing snoozed', description: 'Items you snooze wait here until they come back.' },
@@ -96,21 +105,24 @@ const EMPTY: Readonly<Record<InboxView, { readonly title: string; readonly descr
 };
 
 /** The one Inbox list: what waits (High first), what is snoozed and what is done. Lead and Home feed it alike. */
-export function InboxPanel({ actions, loading = false, error = null, onRetry, older, message = false, lead, totals, doneHasMore, onClearPriority, jumpOf, ...lists }: InboxPanelProps) {
+export function InboxPanel({ actions, loading = false, error = null, onRetry, older, message = false, beside, totals, doneHasMore, onClearPriority, jumpOf, ...lists }: InboxPanelProps) {
   const [view, setView] = useState<InboxView>('todo');
+  // held here so that a group stays as it was left while another tab is up
+  const [open, setOpen] = useState(OPEN_AT_FIRST);
+  const toggle = (priority: InboxPriority) => setOpen((now) => ({ ...now, [priority]: !now[priority] }));
   useReportedRows(actions, loading ? null : lists.rows);
   const { now, uncarried, count } = tally(lists, actions.moves, totals, doneHasMore);
-  const tabs = <Tabs view={view} onView={setView} count={count} block={lead === undefined} />;
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {lead === undefined ? tabs : (
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">{lead}{tabs}</div>
-      )}
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-hairline">
+        <Tabs view={view} onView={setView} count={count} />
+        {beside}
+      </div>
       {actions.error !== null && <p role="alert" className="caption text-destructive wrap-anywhere">{actions.error}</p>}
       {error !== null && <Failed error={error} loading={loading} onRetry={onRetry} />}
       {loading ? error === null && <Loading /> : (
         <>
-          {count[view] === 0 ? <EmptyState size="panel" icon="inbox" {...EMPTY[view]} /> : <Rows view={view} lists={now} actions={actions} message={message} uncarried={uncarried} onClearPriority={onClearPriority} jumpOf={jumpOf} />}
+          {count[view] === 0 ? <EmptyState size="panel" icon="inbox" {...EMPTY[view]} /> : <Rows view={view} lists={now} actions={actions} message={message} uncarried={uncarried} open={open} onToggle={toggle} onClearPriority={onClearPriority} jumpOf={jumpOf} />}
           {older?.(view)}
         </>
       )}
@@ -122,14 +134,12 @@ interface TabsProps {
   readonly view: InboxView;
   readonly onView: (view: InboxView) => void;
   readonly count: Readonly<Record<InboxView, number | string>>;
-  readonly block: boolean;
 }
 
-function Tabs({ view, onView, count, block }: TabsProps) {
+function Tabs({ view, onView, count }: TabsProps) {
   return (
     <SegmentedControl
-      size="slim"
-      block={block}
+      variant="line"
       aria-label="Show"
       items={(['todo', 'snoozed', 'done'] as const).map((value) => ({
         value, label: { todo: 'To do', snoozed: 'Snoozed', done: 'Done' }[value], ...(count[value] ? { count: count[value] } : {}),
@@ -166,11 +176,14 @@ interface RowsProps {
   readonly message: boolean;
   /** Items counted but not listed, at each priority. */
   readonly uncarried: Readonly<Record<InboxPriority, number>>;
+  /** Which priority groups show their items. */
+  readonly open: Readonly<Record<InboxPriority, boolean>>;
+  readonly onToggle: (priority: InboxPriority) => void;
   readonly onClearPriority: ((priority: ClearablePriority) => void) | undefined;
   readonly jumpOf: JumpOf | undefined;
 }
 
-function Rows({ view, lists, actions, message, uncarried, onClearPriority, jumpOf }: RowsProps) {
+function Rows({ view, lists, actions, message, uncarried, open, onToggle, onClearPriority, jumpOf }: RowsProps) {
   if (view === 'snoozed') {
     return <FlatList aria-label="Snoozed" className="md:mx-0">{lists.snoozed.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} state={{ view, until: row.until }} onJump={jumpOf?.(row)} />)}</FlatList>;
   }
@@ -183,16 +196,19 @@ function Rows({ view, lists, actions, message, uncarried, onClearPriority, jumpO
       {INBOX_PRIORITIES.map((priority) => {
         const count = groups[priority].length + uncarried[priority];
         if (count === 0) return null;
+        const { icon, tint } = MARK[priority];
         return (
-          // only High stands on cards; the rest are plain rows
-          <RailGroup key={priority} title={LABEL[priority]} count={count} queued={priority !== 'high'} phase="still"
-            action={priority !== 'high' && onClearPriority && (uncarried[priority] > 0 || groups[priority].some((row) => canDismiss(row.item))) && (
+          <FlatGroup key={priority} variant="bar" label={LABEL[priority]} count={count} leading={<Icon name={icon} size={14} className={tint} />}
+            expanded={open[priority]} onToggle={() => onToggle(priority)}
+            actions={priority !== 'high' && onClearPriority && (uncarried[priority] > 0 || groups[priority].some((row) => canDismiss(row.item))) && (
               <Button variant="ghost" size="sm" aria-label={`Clear all ${LABEL[priority]}`} className="text-muted-foreground" onClick={() => onClearPriority(priority)}>Clear all</Button>
             )}>
-            <FlatList aria-label={LABEL[priority]} className="md:mx-0">
-              {groups[priority].map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} onJump={jumpOf?.(row)} />)}
-            </FlatList>
-          </RailGroup>
+            {open[priority] && (
+              <FlatList aria-label={LABEL[priority]} className={priority === 'high' ? 'gap-1.5 md:mx-0' : 'md:mx-0'}>
+                {groups[priority].map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} onJump={jumpOf?.(row)} />)}
+              </FlatList>
+            )}
+          </FlatGroup>
         );
       })}
     </div>

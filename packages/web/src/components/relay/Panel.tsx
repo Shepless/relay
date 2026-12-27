@@ -207,11 +207,40 @@ interface FlatGroupProps {
   readonly onToggle?: (() => void) | undefined;
   readonly actions?: ReactNode | undefined;
   readonly className?: string | undefined;
+  /** `bar`: a framed, full-width header whose whole surface toggles the group. */
+  readonly variant?: 'plain' | 'bar' | undefined;
   readonly children?: ReactNode;
 }
 
-/** Accessible group of flat rows: optional 14px status/neutral icon or leading cue, overline label, muted tabular count, optional collapse toggle and trailing actions. */
-export function FlatGroup({ label, count, tone, icon, leading, expanded, onToggle, actions, className, children }: FlatGroupProps) {
+/** Accessible group of flat rows: optional 14px status/neutral icon or leading cue, label, muted tabular count, optional collapse toggle and trailing actions. */
+export function FlatGroup({ variant = 'plain', ...props }: FlatGroupProps) {
+  return variant === 'bar' ? <BarGroup {...props} /> : <PlainGroup {...props} />;
+}
+
+/** `actions` sits beside the toggle, never inside it, so pressing one leaves the group as it is. */
+function BarGroup({ label, count, tone, icon, leading, expanded = true, onToggle, actions, className, children }: Omit<FlatGroupProps, 'variant'>) {
+  return (
+    <section aria-label={label} className={cn('flex min-w-0 shrink-0 flex-col gap-1 pt-2 first:pt-0', className)}>
+      <h2 data-slot="flat-group-bar" className="flex h-9 shrink-0 items-center gap-2 rounded-lg border border-edge bg-card/70 has-[>button:first-child:hover]:bg-secondary">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={onToggle}
+          className="flex h-full min-w-0 flex-1 cursor-pointer touch-target items-center gap-2 rounded-lg px-2.5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        >
+          <Icon name="chevron-down" size={14} className={cn('shrink-0 text-muted-foreground transition-transform duration-150', !expanded && '-rotate-90')} />
+          {leading ?? <RowLead tone={tone} icon={icon} size={14} animate={false} />}
+          <span className="min-w-0 truncate text-[13px] font-semibold">{label}</span>
+          {count != null ? <span className="inline-flex h-[18px] min-w-5 shrink-0 items-center justify-center rounded-full bg-secondary px-1.5 text-[11px] font-bold tabular-nums text-muted-foreground">{count}</span> : null}
+        </button>
+        {actions ? <span className="flex shrink-0 items-center gap-2 pr-1">{actions}</span> : null}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+function PlainGroup({ label, count, tone, icon, leading, expanded, onToggle, actions, className, children }: Omit<FlatGroupProps, 'variant'>) {
   const lead = leading ?? <RowLead tone={tone} icon={icon} size={14} animate={false} />;
   const collapsible = onToggle !== undefined && expanded !== undefined;
   return (

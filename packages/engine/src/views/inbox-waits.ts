@@ -8,7 +8,7 @@ import { OPEN_QUESTION } from './chat-queue';
 import { OWNER_HELD } from './chat-reads';
 import {
   capabilities, card, CHAT_TITLE, keptAttachment, keptBy, openAction, plain, sourceOf, statementsOf,
-  type Candidate, type InboxActions, type RunRef, type SessionRef, type SliceRef, type Source,
+  type Candidate, type InboxActions, type RunRef, type SessionRef, type SliceRef, type Source, releaseTitle,
 } from './inbox-source';
 
 /** A card in a chat the owner can still answer in. */
@@ -135,7 +135,7 @@ const releaseItem = (row: ReleaseRow): Candidate => {
   const waiting = row.notYet === 1 ? 'You said not yet' : 'Release is waiting for your go-ahead';
   return {
     kind: 'release', entityId: row.releaseId, occurrence: row.occurrence,
-    title: plain(row.version === null ? row.title : `${row.title} ${row.version}`, 'Release'),
+    title: plain(releaseTitle(row.title, row.version), 'Release'),
     subtitle: held ? 'Release is on hold' : waiting, occurredAt: row.at, releaseId: row.releaseId,
     ...capabilities('release', openAction('Open release'), held ? 'Release on hold' : undefined),
   };

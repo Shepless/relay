@@ -3,7 +3,7 @@
 // release has none, for the release's own card stands for it.
 import { NO_OPEN_RELEASE, readySlice, workFinished } from '../release/store';
 import {
-  capabilities, LOW_WINDOW_DAYS, openAction, plain, sourceOf, statementsOf, within, type Candidate, type MilestoneRef, type SliceRef, type Source,
+  capabilities, LOW_WINDOW_DAYS, openAction, plain, sourceOf, statementsOf, within, type Candidate, type MilestoneRef, type SliceRef, type Source, releaseTitle,
 } from './inbox-source';
 
 /**
@@ -90,7 +90,8 @@ const SHIPPED = statementsOf({
 
 const shippedItem = (row: { releaseId: string; occurrence: string; title: string; version: string | null; at: number }): Candidate => ({
   kind: 'release', entityId: row.releaseId, occurrence: row.occurrence,
-  title: plain(row.version === null ? row.title : `${row.title} ${row.version}`, 'Release'), subtitle: 'Shipped', occurredAt: row.at,
+  // the badge already says it shipped
+  title: plain(releaseTitle(row.title, row.version), 'Release'), subtitle: '', occurredAt: row.at,
   releaseId: row.releaseId, ...capabilities('shipped', openAction('Open release')),
 });
 
