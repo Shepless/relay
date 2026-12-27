@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import type { DockerEndpointSource } from './docker-endpoint';
 import { LocalDockerReleases } from './local-docker-releases';
 
 let dir = '';
@@ -47,7 +48,7 @@ test('authenticated jobs reach the resolved daemon through a private config, and
   const { path, seen } = fakeDocker();
   const env = { PATH: `${path}:/usr/bin:/bin` };
   // the context changes while Relay runs: each job asks again
-  const endpoint = vi.fn(async () => ({ env, remote: 'ssh://build-box' as string | null }));
+  const endpoint = vi.fn<DockerEndpointSource>(async () => ({ env, remote: 'ssh://build-box' }));
   const auth = { username: 'u', password: 'p' };
   const options = { projectPath: () => dir, worktreesRoot: () => dir, env, endpoint };
   // a build needs a committed source: the last Docker command is then the authenticated `docker build`
