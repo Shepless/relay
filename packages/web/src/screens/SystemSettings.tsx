@@ -5,8 +5,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
 import { HostAccessPanel } from '../components/HostAccessPanel';
 import { UpdatesAndServicePanel } from '../components/UpdatesAndServicePanel';
-import { Workers } from '../components/Workers';
-import { CpuSparkline, Donut, pushSample } from '../components/HostTelemetryCharts';
 import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { Button, IconButton } from '../components/relay/Button';
 import { Skeleton } from '../components/relay/Extras';
@@ -69,7 +67,7 @@ const AUTO_SAVED_TABS: ReadonlySet<string> = new Set(['lead', 'notifications']);
 
 /**
  * Relay's host-wide settings for the Settings modal's General (theme, Lead, notifications, global house rules) and Server
- * & Updates (host, workers, access, updates, resources, upkeep) sections: the screen shows the one tab the location names. The
+ * & Updates (access, updates, resources, upkeep) sections: the screen shows the one tab the location names. The
  * settings are read here, above the tabs, so switching tabs never reads them again.
  */
 export function SystemSettings({ themePreference, section, tab }: { readonly themePreference: ThemePreference; readonly section?: Section; readonly tab?: string | undefined }) {
@@ -579,15 +577,6 @@ function BrowserPush() {
   );
 }
 
-function uptime(ms: number): string {
-  const [days, hours, minutes] = [Math.floor(ms / 86_400_000), Math.floor(ms / 3_600_000) % 24, Math.floor(ms / 60_000) % 60];
-  return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-}
-
-const gb = (bytes: number): string => (bytes / 1e9).toFixed(1);
-/** A share of a whole as a percent; nothing of nothing is 0. */
-const share = (part: number, whole: number): number => (whole > 0 ? (part / whole) * 100 : 0);
-
 const SERVER_VIEW = { name: 'server' } as const;
 
 /** The `server` view's reading; the last one stays while the view re-syncs, and only a view that never answered reads as unreachable. */
@@ -641,7 +630,7 @@ function useServerActions(): ServerActions {
   return { confirming, setConfirming, busy, updateOutcome, upkeepOutcome: updateOutcome === null ? outcome : null, updateBusy: isUpdateAction(busy) ? busy : null, act };
 }
 
-/** The server's version, uptime, engines and live load (its `server` view), its update, and upkeep through `relay-docker`; risky actions ask first. */
+/** The server's access, update, resource governor (its `server` view) and upkeep through `relay-docker`; risky actions ask first. */
 function Server({ tab, settings }: { readonly tab: string; readonly settings: SettingsState }) {
   const { status, retry } = useServerStatus();
   const { confirming, setConfirming, busy, updateOutcome, upkeepOutcome, updateBusy, act } = useServerActions();
@@ -649,10 +638,6 @@ function Server({ tab, settings }: { readonly tab: string; readonly settings: Se
   const idle = known !== null && busy === null;
   return (
     <>
-      {tab === 'host' && (
-        status === 'unreachable' ? <HostUnreachable onRetry={retry} /> : <HostPanel status={status} />
-      )}
-      {tab === 'workers' && <Workers />}
       {tab === 'access' && <HostAccessPanel />}
       {tab === 'updates' && (
         <UpdatesAndServicePanel status={known} busy={updateBusy} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />
@@ -710,90 +695,6 @@ function UpkeepPanel({ idle, busy, outcome, onBackup, onAsk }: {
         </div>
       )}
     </section>
-  );
-}
-
-/** Version, uptime and engines in a 3-cell KPI strip, then 3 telemetry cards (CPU, memory, disk). */
-function HostPanel({ status }: { readonly status: ServerStatus | 'loading' }) {
-  const known = typeof status === 'object' ? status : null;
-  const engines = known?.engines && `${known.engines.active} of ${known.engines.total}`;
-  const cells = [['Version', known?.version], ['Uptime', known && uptime(known.uptimeMs)], ['Active engines', engines]] as const;
-  return (
-    <section aria-label="Host" className="flex min-w-0 flex-col gap-3">
-      <div role="group" aria-label="Host summary" className="grid shrink-0 grid-cols-3 divide-x divide-hairline rounded-lg border border-edge bg-card tabular-nums">
-        {cells.map(([label, value]) => (
-          <div key={label} className="flex min-w-0 flex-col gap-0.5 px-3 py-2.5 md:px-4 md:py-3">
-            <span className="caption text-muted-foreground">{label}</span>
-            {status === 'loading' ? (
-              <Skeleton className="mt-1 h-5 w-16" />
-            ) : (
-              <span className="truncate text-[17px] leading-6 font-semibold tracking-[-0.02em] text-foreground md:text-[20px] md:leading-7">
-                {value ?? '—'}
-              </span>
-            )}
-          </div>
-        ))}
-      </div>
-      {known === null ? <LoadSkeleton /> : <Load status={known} />}
-    </section>
-  );
-}
-
-function LoadSkeleton() {
-  return (
-    <div aria-busy="true" className="grid grid-cols-1 gap-3 md:grid-cols-3">
-      {[0, 1, 2].map((index) => (
-        <div key={index} className="flex min-w-0 items-center gap-3 rounded-lg border border-edge bg-card px-3.5 py-3">
-          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-            <Skeleton className="h-2.5 w-2/5" />
-            <Skeleton className="h-5 w-1/2" />
-            <Skeleton className="h-2.5 w-3/4" />
-          </div>
-          <Skeleton className={index === 0 ? 'h-9 w-24' : 'size-12 rounded-full'} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** CPU, memory and free disk, each in a `--card` telemetry card with its chart and detail line. */
-function Load({ status: { cpu, memory, disk, diskFreeBytes } }: { readonly status: ServerStatus }) {
-  const [cpuSamples, setCpuSamples] = useState<readonly number[]>([]);
-  // `cpu` is a fresh object per server view update, so equal readings still extend the line.
-  useEffect(() => {
-    if (cpu) setCpuSamples((samples) => pushSample(samples, cpu.percent));
-  }, [cpu]);
-  const meters: readonly MeterProps[] = [
-    ...(cpu ? [{ label: 'CPU usage', value: `${Math.round(cpu.percent)}%`, chart: <div className="w-24 shrink-0"><CpuSparkline samples={cpuSamples} /></div>, detail: `${cpu.cores} cores · load ${cpu.load1m.toFixed(2)}` }] : []),
-    ...(memory ? [{ label: 'Memory usage', value: `${gb(memory.usedBytes)} / ${gb(memory.totalBytes)} GB`, chart: <Donut label="Memory usage" used={share(memory.usedBytes, memory.totalBytes)} series={2} />, detail: `Relay ${Math.round(memory.rssBytes / 1e6)} MB` }] : []),
-    disk
-      ? { label: 'Free disk', value: `${gb(disk.freeBytes)} GB`, chart: <Donut label="Disk" used={share(disk.usedBytes, disk.totalBytes)} series={3} />, detail: `${gb(disk.usedBytes)} of ${gb(disk.totalBytes)} GB used` }
-      : { label: 'Free disk', value: `${gb(diskFreeBytes)} GB` },
-  ];
-  return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-3 tabular-nums">
-      {meters.map((meter) => <Meter key={meter.label} {...meter} />)}
-    </div>
-  );
-}
-
-interface MeterProps {
-  readonly label: string;
-  readonly value: string;
-  readonly chart?: ReactNode;
-  readonly detail?: string;
-}
-
-function Meter({ label, value, chart, detail }: MeterProps) {
-  return (
-    <div role="group" aria-label={label} className="flex min-w-0 items-center gap-3 rounded-lg border border-edge bg-card px-3.5 py-3">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="caption text-muted-foreground">{label}</span>
-        <span className="truncate text-[20px] leading-7 font-semibold tracking-[-0.02em] text-foreground">{value}</span>
-        {detail && <span className="caption truncate text-muted-foreground">{detail}</span>}
-      </div>
-      {chart}
-    </div>
   );
 }
 

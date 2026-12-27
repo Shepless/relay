@@ -62,7 +62,7 @@ function useWorkers() {
   return { state, loadError, failure, change, refresh, show: setState };
 }
 
-/** Server Settings' remote worker machines: approve who asks to join, add, watch and revoke. */
+/** This computer and the remote worker machines: approve who asks to join, add, watch and revoke. */
 export function Workers() {
   const { state, loadError, failure, change, refresh, show } = useWorkers();
   /** Counts openings, so each starts with an empty form and no old code. */

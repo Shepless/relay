@@ -394,6 +394,6 @@ test('Global setup names the delivery route and connections, and each row opens 
     return window.location.hash;
   };
   expect(open('Default delivery')).toContain('settings=workflows');
-  expect(open('Connections')).toContain('settings=connections');
+  expect(open('Connections')).toContain('settings=subscriptions.registries');
   expect(open('House rules')).toContain('settings=general.rules');
 });

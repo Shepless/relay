@@ -28,6 +28,7 @@ const Releases = lazyScreen(() => import('./screens/Releases').then((module) => 
 const Preview = lazyScreen(() => import('./screens/Preview').then((module) => module.Preview));
 const Subscriptions = lazyScreen(() => import('./screens/Subscriptions').then((module) => module.Subscriptions));
 const Integrations = lazyScreen(() => import('./screens/Integrations').then((module) => module.Integrations));
+const Workers = lazyScreen(() => import('./screens/Workers').then((module) => module.Workers));
 const Workflows = lazyScreen(() => import('./screens/Workflows').then((module) => module.Workflows));
 const SystemSettings = lazyScreen(() => import('./screens/SystemSettings').then((module) => module.SystemSettings));
 const ProjectSettings = lazyScreen(() => import('./screens/ProjectSettings').then((module) => module.ProjectSettings));
@@ -37,7 +38,7 @@ const Triggers = lazyScreen(() => import('./screens/Triggers').then((module) => 
 const Efficiency = lazyScreen(() => import('./screens/Efficiency').then((module) => module.Efficiency));
 const PreviewLauncher = lazyScreen(() => import('./screens/PreviewLauncher').then((module) => module.PreviewLauncher));
 /** Preload order: the pages an owner opens most come first. */
-const SCREENS = [Home, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workflows, PreviewLauncher];
+const SCREENS = [Home, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workers, Workflows, PreviewLauncher];
 
 // Module-scoped so its identity is stable: the sign-out effect depends on it and must not re-run on every render.
 const reloadPage = () => window.location.reload();
@@ -352,8 +353,8 @@ interface SettingsPageProps {
 /** Each Settings section; Workflows offers the project the owner is in its overrides. */
 const SETTINGS_PAGES: Record<SettingsSection, (props: SettingsPageProps) => ReactNode> = {
   general: ({ themePreference, tab }) => <SystemSettings themePreference={themePreference} section="general" tab={tab} />,
-  subscriptions: ({ tab }) => <Subscriptions tab={tab} />,
-  connections: ({ tab }) => <Integrations tab={tab} />,
+  subscriptions: ({ tab }) => (tab === 'registries' || tab === 'tools' ? <Integrations tab={tab} /> : <Subscriptions tab={tab} />),
+  workers: () => <Workers />,
   workflows: ({ projectId }) => <Workflows key={projectId ?? 'none'} projectId={projectId} />,
   server: ({ themePreference, tab }) => <SystemSettings themePreference={themePreference} section="server" tab={tab} />,
 };

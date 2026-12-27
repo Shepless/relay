@@ -21,6 +21,9 @@ vi.mock('./screens/Releases', () => ({ Releases: ({ projectId }: { projectId: st
 vi.mock('./screens/Efficiency', () => ({ Efficiency: () => null }));
 vi.mock('./screens/PreviewLauncher', () => ({ PreviewLauncher: ({ relayHref }: { relayHref: string }) => <p>Launcher to {relayHref}</p> }));
 vi.mock('./screens/SystemSettings', () => ({ SystemSettings: () => <p>General page</p> }));
+vi.mock('./screens/Subscriptions', () => ({ Subscriptions: () => <p data-page>Accounts page</p> }));
+vi.mock('./screens/Integrations', () => ({ Integrations: () => <p data-page>Connections page</p> }));
+vi.mock('./screens/Workers', () => ({ Workers: () => <p data-page>Machines page</p> }));
 // The Workflows chunk stays pending until the test lets it load, to watch the Settings modal meanwhile.
 const workflowsChunk = vi.hoisted(() => ({ release: () => undefined as void, loaded: undefined as unknown as Promise<void> }));
 workflowsChunk.loaded = new Promise<void>((resolve) => (workflowsChunk.release = resolve));
@@ -226,6 +229,20 @@ test('old settings links become the overlay on the project they came from, an un
   expect(dockIcon('server')?.disabled).toBe(false);
   act(() => app.events?.closed());
   expect(dockIcon('server')?.disabled).toBe(true);
+  act(() => app.root.unmount());
+});
+test('Accounts & Connections shows the screen its tab belongs to, and Workers has a section of its own', async () => {
+  const app = renderApp('#/home');
+  const shownAt = async (settings: string) => {
+    act(() => navigate(`#/home?settings=${settings}`));
+    await settle();
+    return document.querySelector('[data-slot="modal"] [data-page]')?.textContent;
+  };
+  expect(await shownAt('subscriptions')).toBe('Accounts page');
+  expect(await shownAt('subscriptions.usage')).toBe('Accounts page');
+  expect(await shownAt('subscriptions.registries')).toBe('Connections page');
+  expect(await shownAt('subscriptions.tools')).toBe('Connections page');
+  expect(await shownAt('workers')).toBe('Machines page');
   act(() => app.root.unmount());
 });
 test('Cmd+K opens the quick switcher over the views already followed: opening it subscribes to nothing, a pick navigates', async () => {

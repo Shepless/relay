@@ -76,7 +76,7 @@ export const compareInboxItems = (a: Ordered, b: Ordered): number =>
 /** Where opening an item leads, for each surface to turn into its own link. */
 export type InboxDestination =
   | { readonly to: 'preview' | 'lead' }
-  | { readonly to: 'settings'; readonly section: 'subscriptions' | 'server.workers' }
+  | { readonly to: 'settings'; readonly section: 'subscriptions' | 'workers' }
   | { readonly to: 'releases'; readonly releaseId?: string }
   | { readonly to: 'chat'; readonly sessionId: string }
   | { readonly to: 'slice'; readonly sliceId: string }
@@ -94,7 +94,7 @@ interface Linked {
 const FIXED: Readonly<Record<string, InboxDestination>> = {
   preview_down: { to: 'preview' },
   sign_in: { to: 'settings', section: 'subscriptions' },
-  worker_join: { to: 'settings', section: 'server.workers' },
+  worker_join: { to: 'settings', section: 'workers' },
 };
 
 export function inboxDestination({ kind, sessionId, sliceId, runId, releaseId }: Linked): InboxDestination {

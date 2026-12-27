@@ -46,7 +46,7 @@ test('a sign-in-required server is switched off and says where to sign in', asyn
   const screen = render();
   await screen.servers([server('sentry', { status: 'untested', authMode: 'oauth', oauth: { status: 'auth_required', clientId: null, clientRegistration: null, hasClientSecret: false, scope: null, expiresAt: null, lastError: null } })]);
   await screen.answer([]);
-  expect([toggle('sentry').disabled, document.body.textContent?.includes('Sign in under Connections first')]).toEqual([true, true]);
+  expect([toggle('sentry').disabled, document.body.textContent?.includes('Sign in under Accounts & Connections first')]).toEqual([true, true]);
 });
 test('a scope change is sent for an enabled server; a server that cannot attach may only be switched off', async () => {
   const screen = render();

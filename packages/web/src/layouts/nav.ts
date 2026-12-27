@@ -28,8 +28,8 @@ export const PROJECT_NAV = [
 /** Relay's host-wide settings, in the Settings dock's order. */
 export const SETTINGS_NAV = [
   { id: 'general', label: 'General' },
-  { id: 'subscriptions', label: 'Subscriptions' },
-  { id: 'connections', label: 'Connections' },
+  { id: 'subscriptions', label: 'Accounts & Connections' },
+  { id: 'workers', label: 'Workers' },
   { id: 'workflows', label: 'Workflows' },
   { id: 'server', label: 'Server & Updates' },
 ] as const satisfies readonly NavItem<string>[];
@@ -40,10 +40,10 @@ export type SettingsSection = (typeof SETTINGS_NAV)[number]['id'];
 /** Each section's tabs in display order: the first is the default, and none means one panel with no tab bar. */
 export const SETTINGS_TABS: Readonly<Record<SettingsSection, readonly string[]>> = {
   general: ['appearance', 'lead', 'notifications', 'rules'],
-  subscriptions: ['accounts', 'usage'],
-  connections: ['registries', 'tools'],
+  subscriptions: ['accounts', 'usage', 'registries', 'tools'],
+  workers: [],
   workflows: [],
-  server: ['host', 'workers', 'access', 'updates', 'resources', 'upkeep'],
+  server: ['access', 'updates', 'resources', 'upkeep'],
 };
 
 /** The open System settings: a section and, unless it is the section's default, its tab. */
@@ -73,7 +73,7 @@ const SCREEN_ALIASES: Readonly<Record<string, ProjectScreen>> = { knowledge: 'do
 const LEGACY_SCREENS = new Set<string>(['lead', 'work', 'releases', 'preview', 'triggers', 'documents', 'efficiency', 'knowledge', 'project-settings']);
 /** The old flat host-wide pages (and the retired Agents page, now part of Workflows) and the Settings section each became. */
 const LEGACY_SECTIONS: ReadonlyMap<string, SettingsSection> = new Map<string, SettingsSection>([
-  ['system-settings', 'general'], ['subscriptions', 'subscriptions'], ['integrations', 'connections'], ['connections', 'connections'], ['workflows', 'workflows'], ['agents', 'workflows'],
+  ['system-settings', 'general'], ['subscriptions', 'subscriptions'], ['integrations', 'subscriptions'], ['connections', 'subscriptions'], ['workflows', 'workflows'], ['agents', 'workflows'],
 ]);
 
 const isScreen = (value: string): value is ProjectScreen => SCREENS.has(value);
@@ -139,19 +139,25 @@ const sectionOf = (name: string): SettingsSection => (isSection(name) ? name : (
 /** A tab only when it is one of the section's own and not its default, which is the section alone. */
 const tabOf = (section: SettingsSection, tab: string | null): string | null => (tab !== null && SETTINGS_TABS[section].indexOf(tab) > 0 ? tab : null);
 
+/** The overlay a section name and tab mean, the retired `connections` section and `server` Workers and Host tabs included. */
+function settingsOf(name: string, tab: string | null): SettingsOverlay {
+  if (name === 'connections' || name === 'integrations') return { section: 'subscriptions', tab: tab === 'tools' ? 'tools' : 'registries' };
+  if (name === 'server' && (tab === 'workers' || tab === 'host')) return { section: 'workers', tab: null };
+  const section = sectionOf(name);
+  return { section, tab: tabOf(section, tab) };
+}
+
 /** `server.updates`, `general`, an old section's name: whatever `?settings=` holds, as the overlay it means. */
 function overlayOf(raw: string): SettingsOverlay {
   const dot = raw.indexOf('.');
-  const section = sectionOf(dot === -1 ? raw : raw.slice(0, dot));
-  return { section, tab: tabOf(section, dot === -1 ? null : raw.slice(dot + 1)) };
+  return dot === -1 ? settingsOf(raw, null) : settingsOf(raw.slice(0, dot), raw.slice(dot + 1));
 }
 
 const overlayParam = ({ section, tab }: SettingsOverlay): string => (tab === null ? section : `${section}.${tab}`);
 
 /** An old `#/settings[/<section>][?from=<project>]` page (or flat page), as its overlay on that project's Lead, else on Home. */
 function legacySettingsPlace(named: string | undefined, params: URLSearchParams): Place {
-  const section = named === undefined ? 'general' : sectionOf(named);
-  const settings = { section, tab: tabOf(section, params.get('tab')) };
+  const settings = settingsOf(named ?? 'general', params.get('tab'));
   const from = params.get('from') ?? '';
   return from === '' ? { kind: 'home', params: new URLSearchParams(), settings } : projectPlace(from, undefined, new URLSearchParams(), settings);
 }
@@ -161,8 +167,7 @@ function placeOf(segments: readonly string[], params: URLSearchParams, settings:
   if (first === 'p' && second !== undefined) return projectPlace(safeDecode(second), third, params, settings);
   if (first === 'settings') return legacySettingsPlace(second, params);
   if (first === 'previews') return { kind: 'previews', params: new URLSearchParams(), settings: null };
-  const legacySection = LEGACY_SECTIONS.get(first);
-  if (legacySection !== undefined) return legacySettingsPlace(legacySection, params);
+  if (LEGACY_SECTIONS.has(first)) return legacySettingsPlace(first, params);
   const legacy = LEGACY_SCREENS.has(first) && segments.length === 1 ? screenOf(first, params) : null;
   if (legacy !== null) return { kind: 'legacyProject', ...legacy, settings };
   return homePlace(segments, params, settings);

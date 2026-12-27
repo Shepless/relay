@@ -281,7 +281,7 @@ function Loaded({ summary }: { readonly summary: UsageSummary }) {
   );
 }
 
-/** System Settings → Subscriptions → Usage & burn: how many tokens the host spent, on what, with honest cache figures. */
+/** System Settings → Accounts & Connections → Usage & burn: how many tokens the host spent, on what, with honest cache figures. */
 export function UsageBurnPanel() {
   const [days, setDays] = useState<Days>(30);
   const phone = useMediaQuery(BELOW_MD);

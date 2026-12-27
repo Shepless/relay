@@ -15,7 +15,7 @@ interface SettingsDockProps {
 const DOCK_SHORT_LABEL: Readonly<Record<SettingsSection, string>> = {
   general: 'General',
   subscriptions: 'Accounts',
-  connections: 'Connections',
+  workers: 'Workers',
   workflows: 'Workflows',
   server: 'Server',
 };

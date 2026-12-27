@@ -34,7 +34,7 @@ function restored(current: Bound, serverId: string, before: McpRoleScope | undef
 const BLOCKED_TONE = { error: 'failed', auth_required: 'needs_user' } as const;
 
 function offNote(server: McpServer, attachable: boolean): string {
-  if (!attachable) return mcpCardStatus(server) === 'auth_required' ? 'Sign in under Connections first' : 'Fix its connection first';
+  if (!attachable) return mcpCardStatus(server) === 'auth_required' ? 'Sign in under Accounts & Connections first' : 'Fix its connection first';
   return mcpIsLarge(server) ? 'Off — large toolset, best kept on Lead & Playbooks' : 'Off — agents in this project can’t see it';
 }
 
@@ -90,8 +90,8 @@ function Empty() {
     <EmptyState
       size="panel"
       icon="plug"
-      description="Add connections with tools in System Settings → Connections to enable them for this project."
-      action={<Button size="sm" iconRight="external-link" onClick={() => openSettings('connections', 'tools')}>Open Connections</Button>}
+      description="Add connections with tools in System Settings → Accounts & Connections to enable them for this project."
+      action={<Button size="sm" iconRight="external-link" onClick={() => openSettings('subscriptions', 'tools')}>Open Connections</Button>}
     />
   );
 }
@@ -142,7 +142,7 @@ function useMcpBindings(projectId: string) {
 
 function ManageLink({ className }: { readonly className?: string }) {
   const location = useLocation();
-  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsOverlayHref(location, 'connections', 'tools')} onClick={followLink}>Manage connections</a>;
+  return <a className={cn('small text-primary underline-offset-4 hover:underline', className)} href={settingsOverlayHref(location, 'subscriptions', 'tools')} onClick={followLink}>Manage connections</a>;
 }
 
 const HEADER = { step: 4, title: 'Agent Tools', sub: 'Connections whose tools this project’s agents may call. Off by default.' } as const;

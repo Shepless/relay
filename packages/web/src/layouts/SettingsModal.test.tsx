@@ -66,7 +66,7 @@ test('a tab switches in place, and Close, Esc and a press on the scrim each drop
   renderAt('#/p/p1/work?tab=board&settings=server');
   const length = window.history.length;
   expect(tabs()[0]?.getAttribute('aria-selected')).toBe('true');
-  act(() => { (tabs()[4] as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); });
+  act(() => { (tabs()[2] as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); });
   expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=server.resources');
   expect(window.history.length).toBe(length);
   click(buttonNamed('Close', modal() as HTMLElement));
@@ -145,7 +145,7 @@ function Nested() {
   );
 }
 test('Esc dismisses only the topmost nested sheet or confirmation, leaving the settings modal open beneath, and then the modal itself', async () => {
-  renderAt('#/p/p1/lead?settings=connections', { screen: <Nested /> });
+  renderAt('#/p/p1/lead?settings=subscriptions.tools', { screen: <Nested /> });
   await settle();
   const nested = { sheet: '[data-slot="sheet-content"]', confirm: '[role="alertdialog"]' };
   for (const [opener, selector] of [['Open sheet', nested.sheet], ['Open confirm', nested.confirm]] as const) {
@@ -154,7 +154,7 @@ test('Esc dismisses only the topmost nested sheet or confirmation, leaving the s
     press('Escape');
     expect(document.querySelector(selector)).toBeNull();
     expect(modal()).not.toBeNull();
-    expect(window.location.hash).toBe('#/p/p1/lead?settings=connections');
+    expect(window.location.hash).toBe('#/p/p1/lead?settings=subscriptions.tools');
   }
   press('Escape');
   expect(modal()).toBeNull();
@@ -244,7 +244,15 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=server'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
-  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Host', 'Workers', 'Access & Network', 'Updates', 'Resources', 'Upkeep']);
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Access & Network', 'Updates', 'Resources', 'Upkeep']);
+  act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=subscriptions'));
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  await settle();
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Accounts', 'Usage & burn', 'Registries', 'Agent tools']);
+  act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=workers'));
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  await settle();
+  expect(tabs()).toEqual([]);
   act(() => root?.unmount());
   root = null;
   document.body.innerHTML = '';
@@ -256,7 +264,7 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=server'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
-  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Host', 'Workers', 'Access', 'Updates', 'Load', 'Upkeep']);
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Access', 'Updates', 'Load', 'Upkeep']);
 });
 
 test('phone keeps settings size, mounts one tablist outside sheet-head, and drags sheet-head down to dismiss while dimming modal-overlay', async () => {

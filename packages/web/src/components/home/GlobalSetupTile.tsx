@@ -62,7 +62,7 @@ export function GlobalSetupTile() {
     <HomeTile title="Global setup">
       <div className="-mx-2.5 -mb-1.5 flex flex-1 flex-col">
         <SetupRow title="Default delivery" onClick={() => openSettings('workflows')}>{delivery}</SetupRow>
-        <SetupRow title="Connections" onClick={() => openSettings('connections')}>{connections}</SetupRow>
+        <SetupRow title="Connections" onClick={() => openSettings('subscriptions', 'registries')}>{connections}</SetupRow>
         <SetupRow title="House rules" onClick={() => openSettings('general', 'rules')}>Apply to every project</SetupRow>
       </div>
     </HomeTile>

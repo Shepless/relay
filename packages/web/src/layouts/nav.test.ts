@@ -41,11 +41,14 @@ test('?settings=<section>[.<tab>] is an overlay on the page, which never sees it
   expect(['#/home?settings=server', '#/p/p1/work?tab=board&settings=subscriptions.usage', '#/home?settings=general.rules'].map(canonical)).toEqual([undefined, undefined, undefined]);
   // an empty, default, unknown or aliased overlay is spelled once, canonically
   expect(plain(parseHash('#/home?settings='))).toMatchObject({ settings: null });
-  expect(['#/home?settings=', '#/home?settings=server.host', '#/home?settings=server.bogus', '#/home?settings=workflows.anything', '#/home?settings=nope'].map(canonical)).toEqual(
-    ['#/home', '#/home?settings=server', '#/home?settings=server', '#/home?settings=workflows', '#/home?settings=general'],
+  expect(['#/home?settings=', '#/home?settings=server.host', '#/home?settings=server.workers', '#/home?settings=server.bogus', '#/home?settings=workflows.anything', '#/home?settings=nope'].map(canonical)).toEqual(
+    ['#/home', '#/home?settings=workers', '#/home?settings=workers', '#/home?settings=server', '#/home?settings=workflows', '#/home?settings=general'],
+  );
+  expect(['connections', 'connections.registries', 'connections.tools', 'connections.bogus'].map((name) => canonical(`#/home?settings=${name}`))).toEqual(
+    ['#/home?settings=subscriptions.registries', '#/home?settings=subscriptions.registries', '#/home?settings=subscriptions.tools', '#/home?settings=subscriptions.registries'],
   );
   expect(['integrations', 'agents', 'system-settings', 'constructor'].map((name) => canonical(`#/home?settings=${name}`))).toEqual(
-    ['#/home?settings=connections', '#/home?settings=workflows', '#/home?settings=general', '#/home?settings=general'],
+    ['#/home?settings=subscriptions.registries', '#/home?settings=workflows', '#/home?settings=general', '#/home?settings=general'],
   );
   expect(plain(parseHash('#/work?settings=server'))).toEqual({ kind: 'legacyProject', screen: 'work', params: '', settings: { section: 'server', tab: null } });
 });
@@ -58,7 +61,7 @@ test('aliases and partial hashes resolve to their place and name the canonical h
   expect(canonical('#/p/p1/project-settings')).toBe('#/p/p1/settings');
   expect(canonical('#/p/p1/work?tab=releases&x=1')).toBe('#/p/p1/releases?x=1');
   expect(canonical('#/p/p1/inbox?tab=done')).toBe('#/p/p1/lead?panel=inbox');
-  expect(SETTINGS_NAV.map((item) => item.label)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
+  expect(SETTINGS_NAV.map((item) => item.label)).toEqual(['General', 'Accounts & Connections', 'Workers', 'Workflows', 'Server & Updates']);
 });
 
 test('every old settings route is replaced by the overlay on the project it came from (Lead), else Home', () => {
@@ -66,12 +69,12 @@ test('every old settings route is replaced by the overlay on the project it came
     [
       '#/settings', '#/settings?from=p1', '#/settings/server', '#/settings/server?from=p1', '#/settings/nope?from=p1',
       '#/settings/subscriptions?tab=usage', '#/settings/subscriptions?from=p1&tab=usage', '#/subscriptions', '#/subscriptions?tab=usage',
-      '#/integrations', '#/settings/integrations?from=p1', '#/workflows', '#/agents', '#/settings/agents?from=p1', '#/system-settings',
+      '#/integrations', '#/settings/integrations?from=p1', '#/connections', '#/settings/connections?tab=tools', '#/settings/server?tab=workers', '#/workflows', '#/agents', '#/settings/agents?from=p1', '#/system-settings',
     ].map(canonical),
   ).toEqual([
     '#/home?settings=general', '#/p/p1/lead?settings=general', '#/home?settings=server', '#/p/p1/lead?settings=server', '#/p/p1/lead?settings=general',
     '#/home?settings=subscriptions.usage', '#/p/p1/lead?settings=subscriptions.usage', '#/home?settings=subscriptions', '#/home?settings=subscriptions.usage',
-    '#/home?settings=connections', '#/p/p1/lead?settings=connections', '#/home?settings=workflows', '#/home?settings=workflows', '#/p/p1/lead?settings=workflows', '#/home?settings=general',
+    '#/home?settings=subscriptions.registries', '#/p/p1/lead?settings=subscriptions.registries', '#/home?settings=subscriptions.registries', '#/home?settings=subscriptions.tools', '#/home?settings=workers', '#/home?settings=workflows', '#/home?settings=workflows', '#/p/p1/lead?settings=workflows', '#/home?settings=general',
   ]);
 });
 

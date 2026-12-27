@@ -14,13 +14,15 @@ const TAB_LABEL: Readonly<Record<string, string>> = {
   appearance: 'Appearance', lead: 'Lead', notifications: 'Notifications', rules: 'House rules',
   accounts: 'Accounts', usage: 'Usage & burn',
   registries: 'Registries', tools: 'Agent tools',
-  host: 'Host', workers: 'Workers', access: 'Access & Network', updates: 'Updates', resources: 'Resources', upkeep: 'Upkeep',
+  access: 'Access & Network', updates: 'Updates', resources: 'Resources', upkeep: 'Upkeep',
 };
 
 /** Short labels for `<768px` touch tab strips so every tab fits at 390px without horizontal scroll. */
 const TAB_SHORT_LABEL: Readonly<Record<string, string>> = {
   notifications: 'Alerts',
   rules: 'Rules',
+  usage: 'Usage',
+  tools: 'Tools',
   access: 'Access',
   resources: 'Load',
 };

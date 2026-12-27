@@ -38,7 +38,7 @@ type Editing = { readonly connection: IntegrationConnection | null; readonly foc
 type ConnectionsTab = 'registries' | 'tools';
 
 /**
- * Connections (`?settings=connections[.tools]`): container registries and agent tool servers, one tab each, with one Add
+ * Connections (`?settings=subscriptions.registries` / `.tools`): container registries and agent tool servers, one tab each, with one Add
  * connection button for both. `tab` is for a screen's own test; the modal gives it through the location.
  */
 export function Integrations({ tab }: { readonly tab?: string | undefined }) {

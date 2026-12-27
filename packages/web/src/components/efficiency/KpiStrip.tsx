@@ -57,7 +57,7 @@ const CATEGORY_LABEL: Readonly<Record<Report['spend']['categories'][number]['cat
 };
 
 const LABELS = ['Total spend', 'Median slice time', 'First-pass rate', 'Rework & wait tax'] as const;
-// Preserved for `UsageBurnPanel` (System Settings → Subscriptions → Usage & burn).
+// Preserved for `UsageBurnPanel` (System Settings → Accounts & Connections → Usage & burn).
 export const KPI_GRID = 'grid shrink-0 grid-cols-2 gap-px overflow-hidden rounded-lg border border-edge bg-hairline tabular-nums md:grid-cols-4';
 
 export function KpiCell({ label, value, sub }: { readonly label: string; readonly value: ReactNode; readonly sub: ReactNode }) {

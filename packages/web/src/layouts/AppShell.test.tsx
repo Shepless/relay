@@ -184,11 +184,11 @@ test('mobile NavDrawer hides ⌘K on quick switcher, keeps drawer close and sear
 
   const dock = drawer.querySelector<HTMLElement>('[role="toolbar"][aria-label="System settings"]')!;
   const dockButtons = Array.from(dock.querySelectorAll<HTMLButtonElement>('button[data-settings-section]'));
-  expect(dockButtons.map((btn) => btn.textContent?.trim())).toEqual(['General', 'Accounts', 'Connections', 'Workflows', 'Server']);
+  expect(dockButtons.map((btn) => btn.textContent?.trim())).toEqual(['General', 'Accounts', 'Workers', 'Workflows', 'Server']);
   expect(dockButtons.map((btn) => btn.getAttribute('aria-label'))).toEqual([
     'General',
-    'Subscriptions',
-    'Connections',
+    'Accounts & Connections',
+    'Workers',
     'Workflows',
     'Server & Updates',
   ]);
@@ -457,7 +457,7 @@ test('desktop Home drops the sidebar for the command bar: settings links, connec
   renderShell(<p>Home body</p>, { location: HOME_LOC, onOpenQuickSwitcher: () => { searches += 1; } });
   expect(document.querySelector('[data-desktop-sidebar]')).toBeNull();
   const links = () => Array.from(topBar().querySelectorAll<HTMLButtonElement>('button[data-settings-section]'));
-  expect(links().map((link) => link.textContent)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
+  expect(links().map((link) => link.textContent)).toEqual(['General', 'Accounts & Connections', 'Workers', 'Workflows', 'Server & Updates']);
   expect(topBar().textContent).toContain('Connected · v3.40.0');
   expect(topBar().querySelector('[aria-label="Update available"]')).toBeNull();
   clickButton(buttonsByLabel('Search projects and commands')[0]);

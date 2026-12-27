@@ -458,7 +458,7 @@ function ConnectionsStep({ onBack, onLead, onOpen, dockerInstalled }: Connection
             <span>Connections</span>
             <span className="text-[13px] leading-[18px] font-normal text-muted-foreground">Optional</span>
           </h2>
-          <Text variant="small" muted>Link the services your projects use. You can do this any time from Settings → Connections.</Text>
+          <Text variant="small" muted>Link the services your projects use. You can do this any time from Settings → Accounts &amp; Connections.</Text>
         </Column>
         <FlatList aria-label="Connections" className="max-md:-mx-4">
           {TEASERS.map((teaser) => {

@@ -70,8 +70,6 @@ const radios = (group: string) =>
   Array.from(document.querySelectorAll<HTMLInputElement>(`fieldset[aria-label="${group}"] input[type="radio"]`)).map((radio) => `${radio.closest('label')?.textContent}${radio.checked ? '*' : ''}`);
 /** The settings section whose accessible name matches `title`. */
 const region = (title: string) => Array.from(document.querySelectorAll<HTMLElement>('section')).find((each) => each.getAttribute('aria-label') === title) ?? null;
-/** A KPI or telemetry figure, by the label just before it. */
-const stat = (label: string) => Array.from(document.querySelectorAll('span')).find((each) => each.textContent === label)?.nextElementSibling?.textContent;
 const chrome = () => document.querySelector('[data-slot="settings-chrome-fallback"]')?.textContent;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const setValue = (input: HTMLInputElement, text: string) => {
@@ -311,34 +309,10 @@ test('an Upkeep action keeps running while its tab is away, and its outcome is t
   const screen = renderSettings('server', 'upkeep');
   await screen.show('server', STATUS);
   click('Take backup');
-  screen.showTab('host');
-  expect(region('Worker machines')).toBeNull(); // workers have a tab of their own
-  screen.showTab('workers');
-  expect(region('Worker machines')).not.toBeNull();
+  screen.showTab('updates');
   screen.showTab('upkeep');
   expect(button('Taking backup…').getAttribute('aria-busy')).toBe('true');
   await screen.answer('global.server.act', { ok: true });
-});
-test('Server & Updates follows the server view live: CPU line and memory and disk donuts, with no polling call of its own', async () => {
-  const screen = renderSettings('server');
-  await screen.show('server', {
-    version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
-    cpu: { percent: 23.4, load1m: 1.5, cores: 4 }, memory: { usedBytes: 12e9, totalBytes: 16e9, rssBytes: 2e8 },
-    disk: { freeBytes: 20e9, totalBytes: 200e9, usedBytes: 180e9 }, engines: { active: 1, total: 3 },
-  });
-  expect(['Version', 'Uptime', 'Active engines'].map(stat)).toEqual(['3.0.1', '1m', '1 of 3']);
-  const meter = (label: string) => document.querySelector(`[role="group"][aria-label="${label}"]`);
-  const chart = (name: string) => meter(name)?.querySelector('svg[role="img"]');
-  expect(['CPU usage', 'Memory usage', 'Free disk'].map((label) => chart(label)?.getAttribute('aria-label'))).toEqual([
-    'CPU usage over the last 1 readings', 'Memory usage: 75% used', 'Disk: 90% used',
-  ]);
-  expect(chart('CPU usage')?.querySelector('polyline')).toBeNull();
-  expect(chart('Memory usage')?.querySelectorAll('circle')[1]?.getAttribute('stroke-dasharray')).toBe('75 25');
-  await screen.show('server', { version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9, cpu: { percent: 80, load1m: 3, cores: 4 } });
-  expect(meter('CPU usage')?.textContent).toContain('80%');
-  expect(chart('CPU usage')?.getAttribute('aria-label')).toBe('CPU usage over the last 2 readings');
-  expect(chart('CPU usage')?.querySelector('polyline')?.getAttribute('points')).toBe('0.0,27.6 120.0,7.2');
-  expect(screen.calls('global.server.status')).toEqual([]);
 });
 test('the governor\'s partition is tuned in place: a count or Auto saves, re-asks the live status at once, and a refused save says so', async () => {
   const screen = renderSettings('server', 'resources');
@@ -364,8 +338,8 @@ test('the governor\'s partition is tuned in place: a count or Auto saves, re-ask
   act(() => void parallel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(screen.calls('global.settings.set').at(-1)).toEqual({ changes: { governorMaxParallelSlices: 10 } });
 });
-test('Host unreachable renders a retryable error EmptyState, and Resources renders lease meters, Project load rows without a table, and Media tools', async () => {
-  const hostScreen = renderSettings('server', 'host');
+test('an unreachable server renders a retryable error EmptyState, and Resources renders lease meters, Project load rows without a table, and Media tools', async () => {
+  const hostScreen = renderSettings('server', 'resources');
   await hostScreen.endView('server', 'socket closed');
   const alert = document.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain('Host status unavailable');
@@ -381,7 +355,6 @@ test('Host unreachable renders a retryable error EmptyState, and Resources rende
     },
     mediaTools: { ffmpeg: true, ffprobe: true, transcriber: null },
   });
-  hostScreen.showTab('resources');
   expect(document.querySelector('table')).toBeNull();
   expect(region('Resource governor')?.querySelectorAll('[aria-label="Leases"] [role="listitem"]')).toHaveLength(2);
   expect(region('Resource governor')?.querySelectorAll('[role="progressbar"]')).toHaveLength(2);
