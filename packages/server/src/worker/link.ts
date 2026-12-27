@@ -137,6 +137,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
   const signedInListeners = new Set<(workerId: string, version: string | undefined) => void>();
   /** The provisioning under way for each worker, and the connection it was asked over. */
   const provisions = new Map<string, { readonly connection: Connection; readonly asked: string; readonly done: Promise<Provisioned> }>();
+  const provisionEndedListeners = new Set<(workerId: string) => void>();
   let pending = 0;
 
   // no socket survives a restart, so a worker still marked online is left over from one that ended uncleanly
@@ -278,8 +279,12 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     if (!connection) return done;
     const entry = { connection, asked, done };
     provisions.set(workerId, entry);
+    // The answer's capabilities write is announced before this runs, while the worker still reads as provisioning,
+    // and a timeout writes nothing; so its end is announced here, for placement to offer it waiting work.
     const forget = (): void => {
-      if (provisions.get(workerId) === entry) provisions.delete(workerId);
+      if (provisions.get(workerId) !== entry) return;
+      provisions.delete(workerId);
+      for (const hear of [...provisionEndedListeners]) hear(workerId);
     };
     void done.then(forget, forget);
     return done;
@@ -318,6 +323,11 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     onSignedIn(hear: (workerId: string, version: string | undefined) => void): () => void {
       signedInListeners.add(hear);
       return () => void signedInListeners.delete(hear);
+    },
+    /** Hears each worker whose provisioning ended, however it ended; returns the call that stops. */
+    onProvisioningEnded(hear: (workerId: string) => void): () => void {
+      provisionEndedListeners.add(hear);
+      return () => void provisionEndedListeners.delete(hear);
     },
     /** A worker's latest daemon log lines. */
     async logs(workerId: string, lines: number = WORKER_LIMITS.logLines): Promise<{ lines: readonly string[]; truncated: boolean }> {

@@ -186,7 +186,10 @@ test('a re-probe stores what the worker found, its log comes back, and neither w
 });
 
 test('a worker missing tools is provisioned once per connection unless paused, and requests share the run', async () => {
-  const { signedIn, connect, link, store, conn } = await host();
+  const { signedIn, connect, link, store, conn, fire } = await host();
+  // placement is told once each run ends, by then reading the worker as free
+  const ended: boolean[] = [];
+  link.onProvisioningEnded((workerId) => ended.push(workerId === id && !link.isProvisioning(id)));
   const able = { ...capabilities, provision: true };
   type Sent = { type: string; requestId: string };
   const provisionsSent = (worker: { received: unknown[] }) => (worker.received as Sent[]).filter((frame) => frame.type === 'provision');
@@ -217,10 +220,16 @@ test('a worker missing tools is provisioned once per connection unless paused, a
   const results = [{ tool: 'git', status: 'failed', error: 'no package manager' }];
   worker.send({ type: 'provision_result', requestId, ok: false, results, capabilities: { ...able, cpuCores: 16 } });
   expect(await joined).toEqual({ ok: false, results });
-  expect([store.workers.list()[0]?.capabilities?.cpuCores, link.isProvisioning(id)]).toEqual([16, false]);
+  expect([store.workers.list()[0]?.capabilities?.cpuCores, link.isProvisioning(id), ended]).toEqual([16, false, [true]]);
   // still missing tools, but not asked again on this connection
   await handled(worker, 1);
   expect(provisionsSent(worker)).toHaveLength(1);
+
+  // a run that times out writes nothing, yet still ends
+  const timedOut = expect(link.provision(id)).rejects.toThrow('in time');
+  fire(15 * 60_000);
+  await timedOut;
+  expect([link.isProvisioning(id), ended]).toEqual([false, [true, true]]);
 
   const narrow = expect(link.provision(id, ['git'])).rejects.toThrow('disconnected');
   await expect(link.provision(id)).rejects.toMatchObject({ code: 'conflict' });

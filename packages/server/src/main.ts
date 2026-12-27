@@ -504,6 +504,8 @@ const readUpdate = (): void => {
   void hostInfo({ waitForUpdate: true }).catch(logNotifyFailure);
 };
 const workerLink = createWorkerLink({ workers: store.workers });
+// a worker leaves placement while it provisions; when that ends nothing may be written, so placement is told directly
+workerLink.onProvisioningEnded(() => leases.workersChanged());
 const workerSignIns = createWorkerSignIns({ link: workerLink });
 const MB = 1024 ** 2;
 const localHost = createLocalHost({
