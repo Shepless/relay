@@ -76,6 +76,17 @@ export function runnerLaunch(
   return { launch, ...providerAndBridge(runner, subscription) };
 }
 
+/**
+ * `wanted` PATH with this machine's own folders first. The AI tool and the interpreter it starts with (`#!/usr/bin/env
+ * node`) are found there, so a project pinning an old Node cannot break it; the project's tools sit underneath, still
+ * found by the commands the tool runs.
+ */
+function machinePathFirst(machine: string | undefined, wanted: string): string {
+  const own = (machine ?? '').split(delimiter).filter(Boolean);
+  const rest = wanted.split(delimiter).filter((folder) => folder !== '' && !own.includes(folder));
+  return [...own, ...rest].join(delimiter);
+}
+
 /** How long a runner process group gets after SIGTERM before SIGKILL escalation. */
 const KILL_GRACE_MS = 2_000;
 
@@ -90,7 +101,7 @@ export function spawnRunner(
 ): RunnerProcess {
   const problems = launchConfigProblems({ command, args, env });
   if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
-  const merged: NodeJS.ProcessEnv = { ...process.env, ...env };
+  const merged: NodeJS.ProcessEnv = { ...process.env, ...env, ...(env.PATH === undefined ? {} : { PATH: machinePathFirst(process.env.PATH, env.PATH) }) };
   const run = budget === undefined
     ? { file: command, args, env: merged, cgroup: null }
     : contain(command, args, merged, budget, containment);

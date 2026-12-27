@@ -27,8 +27,11 @@ export interface AgentOutcome {
 export interface AgentTurn {
   /** Takes the job's input and tool answers, from the moment the job is known; input waits for the tool to start. */
   receive(frame: AgentFrame): void;
-  /** Runs the tool in `dir` until it exits or `signal` aborts, which ends its whole process group. */
-  run(dir: string, signal: AbortSignal): Promise<AgentOutcome>;
+  /**
+   * Runs the tool in `dir` until it exits or `signal` aborts, which ends its whole process group. `projectEnv` is the
+   * project's prepared tools: the commands the tool runs see them, the tool itself still starts on this machine's own.
+   */
+  run(dir: string, signal: AbortSignal, projectEnv?: Readonly<Record<string, string>>): Promise<AgentOutcome>;
 }
 
 interface AgentTurnInput {
@@ -115,7 +118,7 @@ export function createWorkerAgents({ mcpCommand, lapsed, report = console.error,
     let feed: (chunk: string) => void = () => undefined;
     let forward: ToolForward | undefined;
 
-    const execute = async (dir: string, signal: AbortSignal): Promise<AgentOutcome> => {
+    const execute = async (dir: string, signal: AbortSignal, projectEnv: Readonly<Record<string, string>> = {}): Promise<AgentOutcome> => {
       const failed = (error: string): AgentOutcome => ({ status: 'failed', exitCode: null, error });
       if (signedOut.has(runner)) return failed(problem(runner));
       const found = runnerLaunch(runner, null);
@@ -128,7 +131,7 @@ export function createWorkerAgents({ mcpCommand, lapsed, report = console.error,
         // checked here, with nothing awaited before the tool starts, as input past the bound was dropped
         if (heldSize > MAX_HELD) throw new Error('too much input arrived before the AI tool started');
         const { command, args, env } = found.launch;
-        child = spawn(command, args, dir, env, wholeMachineBudget());
+        child = spawn(command, args, dir, { ...projectEnv, ...env }, wholeMachineBudget());
       } catch (error) {
         tools.close();
         return signal.aborted ? { status: 'cancelled', exitCode: null } : failed(error instanceof Error ? error.message : String(error));

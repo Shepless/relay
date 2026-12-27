@@ -67,7 +67,7 @@ export function createAgentJobs({ home, jobs, agents, report = console.error, ..
       return await jobs.run(
         { jobId, runId, inputCommit, recipe: input.recipe, bundle: { file: bundle }, stagedFilesDir },
         { signal },
-        async ({ dir }, stopped) => {
+        async ({ dir, env }, stopped) => {
           const inputs = join(dir, '..', 'inputs');
           await rm(inputs, { recursive: true, force: true });
           await mkdir(inputs, { mode: 0o700 });
@@ -93,7 +93,7 @@ export function createAgentJobs({ home, jobs, agents, report = console.error, ..
               .finally(() => shooting.delete(shot));
             shooting.add(shot);
           };
-          const outcome = await turn.run(dir, ending).finally(async () => {
+          const outcome = await turn.run(dir, ending, env).finally(async () => {
             job.capture = undefined;
             turnOver.abort();
             await Promise.all(shooting);
