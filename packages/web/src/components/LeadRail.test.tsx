@@ -105,6 +105,25 @@ test('Open on a waiting or failed playbook opens it over Lead, its chat open or 
   expect(told).toEqual(['open: false', runs[0]]);
 });
 
+test('older items page in place, and a moved boundary drops the page it was read from', async () => {
+  const wire = mountRail();
+  const press = (label: string) => act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === label)!.click());
+  const older = { source: 'completion', at: 9, id: '9' };
+  const listed = () => document.querySelector('[aria-label="Older"]')?.textContent ?? '';
+  await wire.show('inbox', { ...inbox, items: [], more: [older, { source: 'archived', at: 1, id: '1' }] });
+  expect(document.body.textContent).not.toContain('Show older items marked done'); // those belong under Done
+  press('Show older finished work');
+  await wire.show('inbox', { ...inbox, items: [report('Long ago', {})], more: [{ ...older, at: 5 }] }); // the page just subscribed to
+  expect(listed()).toContain('Long ago');
+  press('Next');
+  expect(listed()).not.toContain('Long ago');
+  press('Previous');
+  await wire.show('inbox', { ...inbox, items: [report('Long ago', {})], more: [] });
+  expect(listed()).toContain('Long ago');
+  press('Previous');
+  expect(listed()).toBe('');
+});
+
 test('the phone sheet subscribes only once opened, on the tab the address names', () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   window.location.hash = '#/p/p/lead?panel=agents';

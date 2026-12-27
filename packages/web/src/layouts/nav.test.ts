@@ -57,6 +57,7 @@ test('aliases and partial hashes resolve to their place and name the canonical h
   expect(canonical('#/p/p1/knowledge')).toBe('#/p/p1/documents');
   expect(canonical('#/p/p1/project-settings')).toBe('#/p/p1/settings');
   expect(canonical('#/p/p1/work?tab=releases&x=1')).toBe('#/p/p1/releases?x=1');
+  expect(canonical('#/p/p1/inbox?tab=done')).toBe('#/p/p1/lead?panel=inbox');
   expect(SETTINGS_NAV.map((item) => item.label)).toEqual(['General', 'Subscriptions', 'Connections', 'Workflows', 'Server & Updates']);
 });
 

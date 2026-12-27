@@ -26,6 +26,7 @@ interface ShellOptions {
   projectChoices?: ComponentProps<typeof AppShell>['projectChoices'];
   onOpenQuickSwitcher?: (() => void) | undefined;
   updateTo?: string | null;
+  attention?: ComponentProps<typeof AppShell>['attention'];
   onReload?: (() => void) | null;
   offline?: boolean;
   version?: string | null;
@@ -46,6 +47,7 @@ function renderShell(children: ReactNode, extra: ShellOptions = {}) {
         onOpenQuickSwitcher={hasQuickSwitcher ? extra.onOpenQuickSwitcher : () => undefined}
         version={extra.version === undefined ? '3.40.0' : extra.version}
         updateTo={extra.updateTo ?? null}
+        attention={extra.attention}
         onReload={extra.onReload ?? null}
         offline={extra.offline ?? false}
       >
@@ -311,7 +313,8 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
     error: null,
   };
 
-  renderShell(<PageHeader title="Work" />, { projectChoices, onOpenQuickSwitcher: () => { quickSwitcherCalls += 1; } });
+  const attention = new Map([['p1', { high: 3, stale: false, unknown: false }], ['p2', { high: 0, stale: false, unknown: false }]]);
+  renderShell(<PageHeader title="Work" />, { attention, projectChoices, onOpenQuickSwitcher: () => { quickSwitcherCalls += 1; } });
   const strip = document.querySelector<HTMLElement>('[data-desktop-sidebar] [data-slot="context-switcher-strip"]')!;
   expect(strip).not.toBeNull();
 
@@ -332,7 +335,7 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
   expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(2);
 
   const rows = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-  expect(rows.map((row) => row.textContent?.trim())).toEqual(['Home', 'RRelay v33', 'Docs Site2', 'IIdle App', 'Add project']);
+  expect(rows.map((row) => row.textContent?.trim())).toEqual(['Home', 'RRelay v33 high priority', 'Docs Site2', 'IIdle App', 'Add project']);
   const icon = rows[2]!.querySelector('img')!;
   expect(icon.getAttribute('src')).toBe('/api/projects/p2/icon?v=a');
   // an image that fails to load gives way to the initial
@@ -343,9 +346,8 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
 
   const activeCheck = rows[1]!.querySelector('svg.lucide-check')!;
   const activeTile = rows[1]!.querySelector('[aria-hidden]:not(svg)')!;
-  const waitingBadge = rows[1]!.querySelector('[aria-label="3 waiting"]')!;
+  const waitingBadge = Array.from(rows[1]!.querySelectorAll('span')).find((each) => each.textContent === '3 high priority')!;
   expect(activeCheck).not.toBeNull();
-  expect(waitingBadge.querySelector('[data-tone="needs_user"]')).not.toBeNull();
   expect(activeCheck.compareDocumentPosition(activeTile) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(activeCheck.compareDocumentPosition(waitingBadge) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
@@ -426,7 +428,7 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
 
 /** The sidebar's rows in order, with each divider as `---`. */
 const navRows = () => Array.from(document.querySelectorAll('nav button, nav hr')).map((el) => (el.tagName === 'HR' ? '---' : el.textContent));
-const BEFORE_CODE = ['Inbox', 'Lead', 'Work'];
+const BEFORE_CODE = ['Lead', 'Work'];
 const AFTER_CODE = ['Releases', 'Preview', '---', 'Documents', 'Triggers', 'Efficiency', '---', 'Project settings'];
 
 test('sidebar and drawer group the project pages between dividers, with Code in every project', () => {

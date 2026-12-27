@@ -28,9 +28,10 @@ test('items: Home, projects, Add project, System settings and an offered Update,
   ];
   expect(labels(HOME, null)).toEqual(places);
   expect(labels(LEAD, '3.21.0')).toEqual([...places, 'Update/Update to v3.21.0']);
-  const inside = buildQuickSwitcherItems({ projects: PROJECTS, location: LEAD, updateTo: '3.21.0' });
+  const attention = new Map([['p1', { high: 2, stale: false, unknown: false }]]);
+  const inside = buildQuickSwitcherItems({ projects: PROJECTS, attention, location: LEAD, updateTo: '3.21.0' });
   expect(inside.find((item) => item.id === 'update')).toMatchObject({ href: '#/p/p1/lead?chat=c1&settings=server.updates' });
-  expect(inside.find((item) => item.id === 'project:p1')?.needsYou).toBe(true);
+  expect(inside.find((item) => item.id === 'project:p1')?.attention).toBe(attention.get('p1'));
 });
 test('items: Settings links open over the current page, keeping its parameters', () => {
   const href = (location: typeof LEAD) => buildQuickSwitcherItems({ projects: PROJECTS, location, updateTo: null }).find((item) => item.id === 'settings:subscriptions')?.href;

@@ -3,13 +3,14 @@ import { homeHref, navigate, projectHref } from '../layouts/nav';
 import type { ViewValue } from '../transport/ws';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '../ui/popover';
-import { ProjectIconImage } from './relay/Badge';
+import { AttentionCount, ProjectIconImage, type Attention } from './relay/Badge';
 import { Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { StatusDot } from './relay/Status';
 
 interface Props {
   readonly choices: { readonly projects: ViewValue<'projects'>['projects'] | null; readonly error: string | null } | undefined;
+  readonly attention?: ReadonlyMap<string, Attention> | undefined;
   readonly projectId: string | null;
   readonly title: string;
   readonly onNavigate: () => void;
@@ -44,16 +45,14 @@ function Tile({ tone, active = false, children }: { readonly tone: TileTone; rea
   );
 }
 
-function ActivityCount({ waiting, active }: { readonly waiting: number; readonly active: number }) {
-  const count = waiting || active;
-  if (count <= 0) return null;
+/** The project's High count, else how much is running. */
+function ActivityCount({ attention, active }: { readonly attention: Attention | undefined; readonly active: number }) {
+  if (attention && (attention.high > 0 || attention.stale || (attention.unknown && active === 0))) return <AttentionCount attention={attention} />;
+  if (active <= 0) return null;
   return (
-    <span
-      className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground tabular-nums"
-      aria-label={`${count} ${waiting > 0 ? 'waiting' : 'active'}`}
-    >
-      <StatusDot tone={waiting > 0 ? 'needs_user' : 'building'} />
-      {count}
+    <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground tabular-nums" aria-label={`${active} active`}>
+      <StatusDot tone="building" />
+      {active}
     </span>
   );
 }
@@ -95,12 +94,13 @@ function MenuRow({ active = false, phone, tile, label, trailing, onClick }: Menu
 
 interface ProjectListProps {
   readonly choices: Props['choices'];
+  readonly attention: Props['attention'];
   readonly projectId: string | null;
   readonly phone: boolean;
   readonly onPick: (id: string) => void;
 }
 
-function ProjectList({ choices, projectId, phone, onPick }: ProjectListProps) {
+function ProjectList({ choices, attention, projectId, phone, onPick }: ProjectListProps) {
   if (choices?.error) {
     return (
       <div role="alert" className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 px-2 py-[7px] text-muted-foreground">
@@ -146,7 +146,7 @@ function ProjectList({ choices, projectId, phone, onPick }: ProjectListProps) {
             phone={phone}
             tile={<Tile tone={active ? 'active' : 'inactive'}><ProjectIconImage iconUrl={iconUrl} fallback={name[0]?.toUpperCase()} /></Tile>}
             label={name}
-            trailing={<ActivityCount waiting={summary.needs + summary.releaseReady} active={summary.active} />}
+            trailing={<ActivityCount attention={attention?.get(id)} active={summary.active} />}
             onClick={() => onPick(id)}
           />
         );
@@ -209,7 +209,7 @@ function TriggerTile({ choices, projectId, title }: Pick<Props, 'choices' | 'pro
   );
 }
 
-export function ContextSwitcher({ choices, projectId, title, onNavigate, onOpenQuickSwitcher, phone = false }: Props) {
+export function ContextSwitcher({ choices, attention, projectId, title, onNavigate, onOpenQuickSwitcher, phone = false }: Props) {
   const [open, setOpen] = useState(false);
   const go = (href: string) => {
     setOpen(false);
@@ -282,7 +282,7 @@ export function ContextSwitcher({ choices, projectId, title, onNavigate, onOpenQ
           onClick={() => go(homeHref())}
         />
         <div role="separator" className="-mx-[5px] my-[5px] h-px bg-edge" />
-        <ProjectList choices={choices} projectId={projectId} phone={phone} onPick={(id) => go(projectHref(id, 'lead'))} />
+        <ProjectList choices={choices} attention={attention} projectId={projectId} phone={phone} onPick={(id) => go(projectHref(id, 'lead'))} />
         <div role="separator" className="-mx-[5px] my-[5px] h-px bg-edge" />
         <MenuRow
           phone={phone}

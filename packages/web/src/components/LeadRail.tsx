@@ -7,9 +7,11 @@ import { useLastReady, useRetryView, useView } from '../transport/react';
 import { useMediaQuery, XL_UP } from '../ui/use-media-query';
 import { ActiveWork, QueuedWork, useRailWork, type RailWork } from './LeadRailWork';
 import { useInboxActions, type InboxActions } from './inbox-actions';
+import { OlderItems } from './InboxOlder';
+import { HighCount } from './relay/Badge';
 import { InboxPanel, type InboxView } from './InboxPanel';
 import type { InboxRowData } from './InboxRow';
-import { messageTargetOf, olderOf, priorityOf } from './inbox-model';
+import { messageTargetOf, priorityOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState } from './relay/Panel';
 import { StatusDot } from './relay/Status';
@@ -246,15 +248,6 @@ function useRailInbox(projectId: string) {
   return { inbox, high, error: entry.status === 'error' ? entry.message : null, retry: useRetryView(view) };
 }
 
-function HighCount({ count }: { readonly count: number }) {
-  if (count === 0) return null;
-  return (
-    <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-warning px-1 text-[11px] font-bold tabular-nums text-background">
-      {count}<span className="sr-only"> high priority</span>
-    </span>
-  );
-}
-
 function RunningCount({ count }: { readonly count: number }) {
   if (count === 0) return null;
   return (
@@ -309,12 +302,9 @@ function useRailView(props: LeadRailProps) {
   };
 }
 
-const olderTab = (more: readonly InboxCursor[], view: InboxView): 'needs' | 'activity' | 'done' | null => {
-  if (view === 'done') return olderOf(more, 'done').length ? 'done' : null;
-  const sources = more.filter(({ source }) => (source === 'snoozed') === (view === 'snoozed'));
-  if (olderOf(sources, 'needs').length) return 'needs';
-  return olderOf(sources, 'activity').length ? 'activity' : null;
-};
+/** The sources that hold the older items of one of the panel's views. */
+const olderCursors = (more: readonly InboxCursor[], view: InboxView): readonly InboxCursor[] =>
+  more.filter(({ source }) => (source === 'snoozed' ? 'snoozed' : source === 'archived' ? 'done' : 'todo') === view);
 
 /** `actions` with a playbook opened in its slide-over over Lead: its address is Lead's own, so going there would show nothing. */
 function withPlaybooks(actions: InboxActions, onOpenPlaybook: LeadRailProps['onOpenPlaybook']): InboxActions {
@@ -346,17 +336,11 @@ function Inbox({ projectId, leadChats, questions, onOpenMessage, onOpenPlaybook,
     if (target === null || !leadChats.some((chat) => chat.sessionId === target.sessionId)) return undefined;
     return () => onOpenMessage(target.sessionId, target.ordinal);
   };
-  const older = (view: InboxView) => {
-    const tab = inbox === null ? null : olderTab(inbox.more, view);
-    if (tab === null) return null;
-    return (
-      <Button variant="ghost" size="sm" iconRight="arrow-right" className="self-start"
-        onClick={() => navigate(projectHref(projectId, 'inbox', tab === 'needs' ? undefined : { tab }))}>See older items</Button>
-    );
-  };
+  const shown = withPlaybooks(actions, onOpenPlaybook);
+  const older = (view: InboxView) => <OlderItems projectId={projectId} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} />;
   return (
     <div className="p-1">
-      <InboxPanel {...lists} actions={withPlaybooks(actions, onOpenPlaybook)} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
+      <InboxPanel {...lists} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
     </div>
   );
 }

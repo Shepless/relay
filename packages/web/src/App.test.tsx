@@ -397,23 +397,25 @@ test('direct load onto a known project screen seeds Home and Lead parents withou
   act(() => leadApp.root.unmount());
 });
 
-test('Releases unread dot follows the projects view\'s releaseReady without subscribing to releases', async () => {
-  const app = renderApp('#/p/p1/lead');
-  const ready = (releaseReady: number) =>
-    app.patch('projects', { projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'p1', active: 0, queued: 0, needs: 0, releaseReady, updatedAt: 1 } }] });
-  const dot = () => Array.from(document.querySelectorAll('nav button'))
-    .find((button) => button.textContent?.includes('Releases'))
-    ?.querySelector('[aria-label="Unread"]') ?? null;
-  await ready(0);
-  await settle();
-  expect(dot()).toBeNull();
-  await ready(1);
-  expect(dot()).not.toBeNull();
-  await ready(0);
-  expect(dot()).toBeNull();
-  expect(app.sent.some((message) => message.view?.name === 'releases')).toBe(false);
+test('Lead alone carries the High count, the same one both switchers show, and an old Inbox link opens Lead\'s Inbox', async () => {
+  const app = renderApp('#/p/p1/inbox');
+  await app.projects('p1', 'p2');
+  expect(window.location.hash).toBe('#/p/p1/lead?panel=inbox');
+  await act(async () => navigate('#/p/p1/releases'));
+  const head = (projectId: string, high: number, stale = false) => ({ projectId, syncedAt: 1, stale, counts: { needs: high, ready: 0, unread: 0, high }, items: [] });
+  await app.patch('globalInbox', { projects: [head('p1', 4), head('p2', 2, true)] });
+  const marked = Array.from(document.querySelectorAll('nav button'), (each) => each.textContent).filter((text) => text?.includes('high priority'));
+  expect(marked).toEqual(['Lead4 high priority']);
+  const expected = ['p14 high priority', 'p22 high priority, may be out of date'];
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Switch project: p1"]')!.click());
+  expect(Array.from(document.querySelectorAll('[role="menuitem"]'), (each) => each.textContent).slice(1, 3)).toEqual(expected.map((text) => `P${text}`));
+  await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true })));
+  expect(Array.from(document.querySelectorAll('[role="option"]'), (each) => each.textContent).slice(1, 3)).toEqual(expected.map((text) => `P${text}`));
+  expect(app.sent.some((message) => ['inbox', 'chats', 'triggers'].includes(message.view?.name ?? ''))).toBe(false);
   act(() => app.root.unmount());
 });
+
 test('the preview host shows the launcher at its root and at #/previews, without the shell, and still opens the workspace', async () => {
   const hosted = { ...EXISTING_HOST, previewDomain: 'example.test', relayHost: 'relay.example.test' };
   const app = renderApp('#', { host: false, hostname: 'preview.example.test' });

@@ -14,7 +14,6 @@ interface NavItem<Id extends string> {
 
 /** The chosen project's workspace, in the sidebar's order. */
 export const PROJECT_NAV = [
-  { id: 'inbox', label: 'Inbox' },
   { id: 'lead', label: 'Lead' },
   { id: 'work', label: 'Work' },
   { id: 'architecture', label: 'Code' },
@@ -103,6 +102,13 @@ function screenOf(name: string, params: URLSearchParams): { readonly screen: Pro
     const rest = new URLSearchParams(params);
     rest.delete('tab');
     return { screen: 'releases', params: rest };
+  }
+  // The retired Inbox page, still in bookmarks, is Lead's Inbox panel.
+  if (name === 'inbox') {
+    const rest = new URLSearchParams(params);
+    rest.delete('tab');
+    rest.set('panel', 'inbox');
+    return { screen: 'lead', params: rest };
   }
   const screen = SCREEN_ALIASES[name] ?? name;
   return isScreen(screen) ? { screen, params } : null;

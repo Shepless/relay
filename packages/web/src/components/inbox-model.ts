@@ -1,10 +1,6 @@
 import { compareInboxItems, inboxDestination, type InboxCursor, type InboxItem, type InboxPriority } from '@relay-v3/contract';
 import { homeHref, parseHash, projectHref, settingsOverlayHref, type SettingsSection } from '../layouts/nav';
 
-export type InboxTab = 'needs' | 'activity' | 'done';
-
-export const inboxTab = (value: string | null): InboxTab => (value === 'activity' || value === 'done' ? value : 'needs');
-
 /** 9:00 AM on the next calendar day in the owner's own time zone; `Date` settles month ends and clock changes. */
 export function tomorrow9am(now: number): number {
   const day = new Date(now);
@@ -40,41 +36,6 @@ export function byPriority<T>(rows: readonly T[], itemOf: (row: T) => InboxItem)
   return { high: of('high'), normal: of('normal'), low: of('low') };
 }
 
-/** `ready_to_land` waits on the owner as much as `needs_you` does. */
-export const needsOf = (items: readonly InboxItem[]): InboxItem[] => items.filter((item) => item.bucket !== 'activity');
-export const activityOf = (items: readonly InboxItem[]): InboxItem[] => items.filter((item) => item.bucket === 'activity');
-
-/** A finished build of a milestone with nothing left to do: these are counted together rather than listed one by one. */
-const isRoutine = (item: InboxItem): boolean =>
-  item.kind === 'completion' && !item.subtitle.startsWith('Quick task') && !item.subtitle.endsWith('Pull request open');
-
-export type ActivityEntry =
-  | { readonly type: 'item'; readonly item: InboxItem }
-  | { readonly type: 'group'; readonly key: string; readonly title: string; readonly items: readonly InboxItem[]; readonly occurredAt: number };
-
-/** `items` newest first, the routine finishes of one milestone folded into one entry where the newest of them stood. */
-export function grouped(items: readonly InboxItem[]): ActivityEntry[] {
-  const newest = [...items].sort((a, b) => b.occurredAt - a.occurredAt);
-  const places = new Map<string, InboxItem[]>();
-  for (const item of newest.filter(isRoutine)) places.set(item.subtitle, [...(places.get(item.subtitle) ?? []), item]);
-  return newest.flatMap((item): ActivityEntry[] => {
-    const together = isRoutine(item) ? places.get(item.subtitle)! : [item];
-    if (together.length === 1) return [{ type: 'item', item }];
-    if (together[0] !== item) return [];
-    return [{ type: 'group', key: item.subtitle, title: `${item.subtitle}: ${together.length} builds finished`, items: together, occurredAt: item.occurredAt }];
-  });
-}
-
-/** Activity under Today and Earlier, without a heading that has nothing under it. */
-export function activitySections(items: readonly InboxItem[], now: number): { readonly label: string; readonly entries: readonly ActivityEntry[] }[] {
-  const midnight = new Date(now).setHours(0, 0, 0, 0);
-  const activity = activityOf(items);
-  return [
-    { label: 'Today', entries: grouped(activity.filter((item) => item.occurredAt >= midnight)) },
-    { label: 'Earlier', entries: grouped(activity.filter((item) => item.occurredAt < midnight)) },
-  ].filter((section) => section.entries.length > 0);
-}
-
 /** Where opening an item leads. A host item (no project) opens over the page the owner is on, or Home. */
 export function inboxHref(projectId: string | null, item: InboxItem): string {
   const to = inboxDestination(item);
@@ -97,27 +58,23 @@ export function inboxHref(projectId: string | null, item: InboxItem): string {
 export const backAt = (until: number): string =>
   `Back ${new Date(until).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`;
 
-type Source = InboxCursor['source'];
-/** The tab each source's items are listed under, and what they are called when older ones are offered. */
-const SOURCES: Readonly<Record<Source, { readonly tab: InboxTab; readonly label: string }>> = {
-  question: { tab: 'needs', label: 'questions' },
-  slice: { tab: 'needs', label: 'builds on hold' },
-  parkedPlaybook: { tab: 'needs', label: 'playbook approvals' },
-  release: { tab: 'needs', label: 'releases' },
-  failedPlaybook: { tab: 'activity', label: 'failed playbooks' },
-  completion: { tab: 'activity', label: 'finished work' },
-  shipped: { tab: 'activity', label: 'shipped releases' },
-  finishedPlaybook: { tab: 'activity', label: 'finished playbooks' },
-  comparison: { tab: 'activity', label: 'model comparisons' },
-  urgentChat: { tab: 'activity', label: 'urgent replies' },
-  mainCheck: { tab: 'activity', label: 'main check failures' },
-  chat: { tab: 'activity', label: 'replies' },
-  archived: { tab: 'done', label: 'items marked done' },
-  snoozed: { tab: 'needs', label: 'snoozed items' },
-  trigger: { tab: 'activity', label: 'triggered runs' },
-  checks: { tab: 'needs', label: 'check alerts' },
+/** What each source's items are called when older ones are offered. */
+const SOURCE_LABEL: Readonly<Record<InboxCursor['source'], string>> = {
+  question: 'questions',
+  slice: 'builds on hold',
+  parkedPlaybook: 'playbook approvals',
+  release: 'releases',
+  failedPlaybook: 'failed playbooks',
+  completion: 'finished work',
+  shipped: 'shipped releases',
+  finishedPlaybook: 'finished playbooks',
+  comparison: 'model comparisons',
+  urgentChat: 'urgent replies',
+  mainCheck: 'main check failures',
+  chat: 'replies',
+  archived: 'items marked done',
+  snoozed: 'snoozed items',
+  trigger: 'triggered runs',
+  checks: 'check alerts',
 };
-export const olderLabel = (source: Source): string => `Show ${source === 'snoozed' ? 'more' : 'older'} ${SOURCES[source].label}`;
-
-/** Where `tab`'s own sources carry on: another tab's say nothing about this one. */
-export const olderOf = (more: readonly InboxCursor[], tab: InboxTab): InboxCursor[] => more.filter(({ source }) => SOURCES[source].tab === tab);
+export const olderLabel = (source: InboxCursor['source']): string => `Show ${source === 'snoozed' ? 'more' : 'older'} ${SOURCE_LABEL[source]}`;

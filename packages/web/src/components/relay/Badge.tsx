@@ -16,6 +16,35 @@ export function Badge({ variant = 'neutral', className, ...rest }: BadgeProps) {
   );
 }
 
+/** A project's High count, and how far it can be trusted: `stale` may be out of date, `unknown` was never reported. */
+export interface Attention {
+  readonly high: number;
+  readonly stale: boolean;
+  readonly unknown: boolean;
+}
+
+/** The one High-priority count pill; nothing at zero. */
+export function HighCount({ count, stale = false }: { readonly count: number; readonly stale?: boolean }) {
+  if (count === 0) return null;
+  return (
+    <span className={cn('inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-warning px-1 text-[11px] font-bold tabular-nums text-background', stale && 'opacity-60')}>
+      {count}<span className="sr-only"> high priority{stale && ', may be out of date'}</span>
+    </span>
+  );
+}
+
+/** {@link HighCount}, or a muted mark where zero cannot be trusted. */
+export function AttentionCount({ attention: { high, stale, unknown } }: { readonly attention: Attention }) {
+  if (high > 0) return <HighCount count={high} stale={stale} />;
+  if (!stale && !unknown) return null;
+  const why = stale ? 'High priority count may be out of date' : 'High priority count not known yet';
+  return (
+    <span title={why} className="shrink-0 text-xs text-muted-foreground">
+      <span aria-hidden>{stale ? '?' : '–'}</span><span className="sr-only">{why}</span>
+    </span>
+  );
+}
+
 /** High-contrast plan tier pill (`Ultra`, `Max 20x`, `Pro`, `API`…) shown beside a signed-in subscription title. */
 export function PlanBadge({ plan, className }: { readonly plan: string | null | undefined; readonly className?: string }) {
   const tier = normalizePlanTier(plan);

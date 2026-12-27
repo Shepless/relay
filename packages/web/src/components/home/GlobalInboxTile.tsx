@@ -86,7 +86,7 @@ function Elsewhere({ view, model, scope }: { readonly view: InboxView; readonly 
   return (
     <>
       {model.more.map(({ projectId, project, count }) => (
-        <Button key={projectId} variant="ghost" size="sm" iconRight="arrow-right" className="max-w-full min-w-0 self-start" onClick={() => navigate(projectHref(projectId, 'inbox'))}>
+        <Button key={projectId} variant="ghost" size="sm" iconRight="arrow-right" className="max-w-full min-w-0 self-start" onClick={() => navigate(projectHref(projectId, 'lead', { panel: 'inbox' }))}>
           <span className="truncate">{count} more in {project}</span>
         </Button>
       ))}

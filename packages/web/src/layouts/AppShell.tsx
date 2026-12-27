@@ -4,6 +4,7 @@ import { Icon } from '../components/relay/Icon';
 import { NavDrawer, NavGroups, NavRail, TopBar } from '../components/relay/Shell';
 import { AppShell as ShellFrame } from '../components/relay/Templates';
 import { ContextSwitcher } from '../components/ContextSwitcher';
+import type { Attention } from '../components/relay/Badge';
 import { SettingsDock } from '../components/SettingsDock';
 import { cn } from '../ui/cn';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
@@ -18,8 +19,8 @@ interface AppShellProps {
   readonly projectChoices?: ComponentProps<typeof ContextSwitcher>['choices'];
   readonly projectTitle?: string | null;
   readonly onOpenQuickSwitcher?: ComponentProps<typeof ContextSwitcher>['onOpenQuickSwitcher'];
-  /** The project screens with news the owner has not read, each marked with a dot; given by the app, like the switcher. */
-  readonly unreadScreens?: ReadonlySet<ProjectScreen>;
+  /** Each project's High count, marked on Lead and in the switcher; given by the app, like the switcher's choices. */
+  readonly attention?: ReadonlyMap<string, Attention> | undefined;
   /** The running Relay's version, once the `host` view has it. */
   readonly version: string | null;
   /** The newer version the owner can update to, if any. */
@@ -33,11 +34,9 @@ interface AppShellProps {
 
 type NavItem = ComponentProps<typeof NavRail>['groups'][number][number];
 
-const NONE: ReadonlySet<ProjectScreen> = new Set();
-
 /** The sidebar's groups, each ruled off from the next: building the software, its supporting pages, then its settings. */
 const PROJECT_NAV_GROUPS: readonly (readonly ProjectScreen[])[] = [
-  ['inbox', 'lead', 'work', 'architecture', 'releases', 'preview'],
+  ['lead', 'work', 'architecture', 'releases', 'preview'],
   ['documents', 'triggers', 'efficiency'],
   ['settings'],
 ];
@@ -56,16 +55,17 @@ interface NavigationProps extends Omit<AppShellProps, 'children'> {
   setDrawerOpen: (open: boolean) => void;
 }
 
-function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onOpenQuickSwitcher, unreadScreens = NONE, version, updateTo, onReload = null, offline, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
+function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onOpenQuickSwitcher, attention, version, updateTo, onReload = null, offline, phone, drawerOpen, setDrawerOpen }: NavigationProps) {
   const close = () => setDrawerOpen(false);
   const project = location.kind === 'project' ? location : null;
   const groups = PROJECT_NAV_GROUPS.map((ids) => PROJECT_NAV.filter((item) => ids.includes(item.id)).map((item): NavItem => ({
-    id: item.id, label: item.label, icon: NAV_ICON[item.id], unread: unreadScreens.has(item.id),
+    id: item.id, label: item.label, icon: NAV_ICON[item.id], attention: project && item.id === 'lead' ? attention?.get(project.projectId) : undefined,
   }))).filter((items) => items.length > 0);
   const sidebar = {
     header: sidebarHeader ?? (
       <ContextSwitcher
         choices={projectChoices}
+        attention={attention}
         projectId={project?.projectId ?? null}
         title={project ? projectTitle ?? project.projectId : 'Home'}
         onNavigate={close}
@@ -110,18 +110,18 @@ export function AppShell({ children, offline = false, projectTitle = null, ...pr
 type ShellTopBarProps = Omit<NavigationProps, 'setDrawerOpen'> & { readonly onMenu: () => void };
 
 /** Home brings its own bar (the command bar on desktop, the brand header on a phone, neither with a menu); project screens get the slot bar. */
-function ShellTopBar({ location, unreadScreens = NONE, updateTo, version, onReload = null, offline, onOpenQuickSwitcher, phone, drawerOpen, onMenu }: ShellTopBarProps) {
+function ShellTopBar({ location, attention, updateTo, version, onReload = null, offline, onOpenQuickSwitcher, phone, drawerOpen, onMenu }: ShellTopBarProps) {
   if (location.kind === 'home') {
     const bar = { version, updateTo, offline, onReload, onOpenQuickSwitcher };
     return phone ? <TopBar><HomePhoneHeader {...bar} /></TopBar> : <HomeCommandBar location={location} {...bar} />;
   }
-  const leading = phone ? <PhoneLeading menuDot={hasNews(location, unreadScreens, updateTo)} drawerOpen={drawerOpen} onMenu={onMenu} /> : undefined;
+  const leading = phone ? <PhoneLeading menuDot={hasNews(location, attention, updateTo)} drawerOpen={drawerOpen} onMenu={onMenu} /> : undefined;
   return <TopBar leading={leading}><HeaderSlotOutlet /></TopBar>;
 }
 
-/** Whether anything outside the open page wants the owner: an update, or news on another project page. */
-const hasNews = (location: AppLocation, unreadScreens: ReadonlySet<ProjectScreen>, updateTo: string | null): boolean =>
-  updateTo !== null || [...unreadScreens].some((screen) => !(location.kind === 'project' && location.screen === screen));
+/** Whether anything outside the open page wants the owner: an update, or High items while away from Lead. */
+const hasNews = (location: AppLocation, attention: AppShellProps['attention'], updateTo: string | null): boolean =>
+  updateTo !== null || (location.kind === 'project' && location.screen !== 'lead' && (attention?.get(location.projectId)?.high ?? 0) > 0);
 
 interface RailProps {
   readonly location: AppLocation;

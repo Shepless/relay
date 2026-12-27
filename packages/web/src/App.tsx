@@ -1,13 +1,13 @@
 import type { ServerLifecycle } from '@relay-v3/contract';
-import { Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { BUNDLE_VERSION, bundleIsBehind } from './build-version';
 import { FirstRunWizard } from './components/FirstRunWizard';
+import { attentionByProject } from './components/home/global-inbox-model';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { Button } from './components/relay/Button';
 import { Skeleton } from './components/relay/Extras';
 import { EmptyState } from './components/relay/Panel';
 import { ToastRegion } from './components/relay/ToastRegion';
-import { needsOf } from './components/inbox-model';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { homeHref, navigate, projectHref, seedProjectHierarchy, settingsOverlayHref, useLocation, type AppLocation, type ProjectScreen, type SettingsSection } from './layouts/nav';
@@ -21,7 +21,6 @@ import type { RelaySocket, ViewValue } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 
 // Each screen is its own chunk: the shell paints without any screen's code, and the rest are fetched once the browser is idle.
-const Inbox = lazyScreen(() => import('./screens/Inbox').then((module) => module.Inbox));
 const Home = lazyScreen(() => import('./screens/Home').then((module) => module.Home));
 const LeadChat = lazyScreen(() => import('./screens/LeadChat').then((module) => module.LeadChat));
 const Work = lazyScreen(() => import('./screens/Work').then((module) => module.Work));
@@ -38,7 +37,7 @@ const Triggers = lazyScreen(() => import('./screens/Triggers').then((module) => 
 const Efficiency = lazyScreen(() => import('./screens/Efficiency').then((module) => module.Efficiency));
 const PreviewLauncher = lazyScreen(() => import('./screens/PreviewLauncher').then((module) => module.PreviewLauncher));
 /** Preload order: the pages an owner opens most come first. */
-const SCREENS = [Home, Inbox, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workflows, PreviewLauncher];
+const SCREENS = [Home, LeadChat, Work, Releases, Preview, Documents, Architecture, Triggers, Efficiency, ProjectSettings, SystemSettings, Subscriptions, Integrations, Workflows, PreviewLauncher];
 
 // Module-scoped so its identity is stable: the sign-out effect depends on it and must not re-run on every render.
 const reloadPage = () => window.location.reload();
@@ -85,7 +84,7 @@ export function App({ socket, themePreference, reload = reloadPage, bundleVersio
 
 const PROJECTS_VIEW = { name: 'projects' } as const;
 const HOST_VIEW = { name: 'host' } as const;
-const NONE_UNREAD: ReadonlySet<ProjectScreen> = new Set();
+const GLOBAL_INBOX_VIEW = { name: 'globalInbox' } as const;
 const whole = <T,>(state: T): T => state;
 
 /** Home with `location`'s settings still open over it: where a page that is gone leaves the owner. */
@@ -150,15 +149,20 @@ function Launcher({ host, relayHref, offline }: { readonly host: ViewValue<'host
 }
 
 /** The title of the project `projectId` in the host's list (its id while it has none), or null while either is unknown. */
-function projectMetaOf(
-  projects: { readonly projects: readonly { readonly projectId: string; readonly summary: { readonly title: string; readonly releaseReady: number } }[] } | null,
-  projectId: string | null,
-): { readonly title: string | null; readonly releaseReady: boolean } {
+function projectTitleOf(projects: ViewValue<'projects'> | null, projectId: string | null): string | null {
   const project = projects?.projects.find((each) => each.projectId === projectId);
-  return {
-    title: project === undefined ? null : project.summary.title || project.projectId,
-    releaseReady: (project?.summary.releaseReady ?? 0) > 0,
-  };
+  return project === undefined ? null : project.summary.title || project.projectId;
+}
+
+/** Every project's High count, the number Home shows too; it reads the host's cache, so no engine wakes for it. */
+function useAttention(projects: ViewValue<'projects'> | null) {
+  const entry = useView(GLOBAL_INBOX_VIEW);
+  const inbox = useLastReady(entry);
+  const outdated = entry.status === 'error';
+  return useMemo(
+    () => (inbox === null || projects === null ? undefined : attentionByProject(inbox, projects.projects, outdated)),
+    [inbox, projects, outdated],
+  );
 }
 
 /** Loading shimmer shared by the initial host wait and lazy page chunks. */
@@ -216,7 +220,7 @@ function Workspace({ themePreference, offline, bundleVersion, reload, hostname }
   useEffect(() => {
     if (target === null && location.kind === 'project' && projectId !== null) seedProjectHierarchy(location);
   }, [target, location, projectId]);
-  const [unreadScreens, markUnread] = useUnreadScreens();
+  const attention = useAttention(projects);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   // Here rather than in `App`, so it stops with the workspace: the update splash has no server to fetch from.
   useEffect(() => preloadWhenIdle(SCREENS), []);
@@ -224,17 +228,16 @@ function Workspace({ themePreference, offline, bundleVersion, reload, hostname }
   if (host === null) return <HostPending entry={hostView} onRetry={retryHost} />;
   const updateTo = host.updateAvailable;
   const version = host.version;
-  const { title: projectTitle, releaseReady } = projectMetaOf(projects, projectId);
+  const projectTitle = projectTitleOf(projects, projectId);
   if (launcher) return <Launcher host={host} relayHref={relayHref} offline={offline} />;
   return (
     <FirstRunGate host={host}>
-      {projectId !== null && <UnreadWatchers key={projectId} projectId={projectId} releaseReady={releaseReady} onChange={markUnread} />}
       <AppShell
         location={location}
         projectTitle={projectTitle}
         projectChoices={{ projects: projects?.projects ?? null, error: projectsView.status === 'error' ? projectsView.message : null }}
         onOpenQuickSwitcher={() => setSwitcherOpen(true)}
-        unreadScreens={unreadScreens}
+        attention={attention}
         version={version}
         updateTo={updateTo}
         onReload={bundleIsBehind(bundleVersion, version) ? reload : null}
@@ -248,6 +251,7 @@ function Workspace({ themePreference, offline, bundleVersion, reload, hostname }
         open={switcherOpen}
         onOpenChange={setSwitcherOpen}
         projects={projects?.projects ?? []}
+        attention={attention}
         unreadProjects={projects === null ? projectsView : null}
         location={location}
         updateTo={updateTo}
@@ -277,65 +281,6 @@ function FirstRunGate({ host, children }: FirstRunGateProps) {
     setDismissed(true);
   };
   return <FirstRunWizard initialPath={host.onboarding?.initialPath ?? null} projectsDir={host.projectsDir} dockerInstalled={host.capabilities?.docker.installed ?? false} onClose={close} />;
-}
-
-type MarkUnread = (screen: ProjectScreen, unread: boolean) => void;
-
-/** The project screens with news the owner has not read, as the watchers below report them. */
-function useUnreadScreens(): readonly [ReadonlySet<ProjectScreen>, MarkUnread] {
-  const [unreadScreens, setUnreadScreens] = useState<ReadonlySet<ProjectScreen>>(NONE_UNREAD);
-  const markUnread = useCallback((screen: ProjectScreen, unread: boolean) => {
-    setUnreadScreens((current) => {
-      if (current.has(screen) === unread) return current;
-      const next = new Set(current);
-      if (unread) next.add(screen);
-      else next.delete(screen);
-      return next;
-    });
-  }, []);
-  return [unreadScreens, markUnread];
-}
-interface UnreadWatchProps {
-  readonly projectId: string;
-  readonly onChange: MarkUnread;
-}
-
-/** The open project's unread watchers, remounted per project so none carries state across projects. */
-function UnreadWatchers({ projectId, releaseReady, onChange }: UnreadWatchProps & { readonly releaseReady: boolean }) {
-  return (
-    <>
-      <InboxUnread projectId={projectId} onChange={onChange} />
-      <LeadUnread projectId={projectId} onChange={onChange} />
-      <TriggersUnread projectId={projectId} onChange={onChange} />
-      {/* No subscription of its own: the engine counts, in the `projects` view, the releases that wait on the owner or failed to publish. */}
-      <UnreadMark screen="releases" unread={releaseReady} onChange={onChange} />
-    </>
-  );
-}
-
-/** Marks Inbox while something in the project waits on the owner, from the `inbox` view the Inbox screen shares. */
-function InboxUnread({ projectId, onChange }: UnreadWatchProps) {
-  const inbox = useLastReady(useView({ name: 'inbox', projectId }));
-  return <UnreadMark screen="inbox" unread={needsOf(inbox?.items ?? []).length > 0} onChange={onChange} />;
-}
-
-/** Says whether any of the project's Lead chats has news the owner has not read, from the `chats` view the Lead screen shares. */
-function LeadUnread({ projectId, onChange }: UnreadWatchProps) {
-  const chats = useLastReady(useView({ name: 'chats', projectId }));
-  return <UnreadMark screen="lead" unread={chats?.chats.some((chat) => chat.role === 'lead' && chat.unread === true) ?? false} onChange={onChange} />;
-}
-
-/** Says whether any trigger run is unread, from the `triggers` view the Triggers screen shares; it clears live as the owner reads. */
-function TriggersUnread({ projectId, onChange }: UnreadWatchProps) {
-  const triggers = useLastReady(useView({ name: 'triggers', projectId }));
-  return <UnreadMark screen="triggers" unread={(triggers?.unreadCount ?? 0) > 0} onChange={onChange} />;
-}
-
-/** Reports one screen's unread flag to the app, and clears it when the watcher goes away. */
-function UnreadMark({ screen, unread, onChange }: { readonly screen: ProjectScreen; readonly unread: boolean; readonly onChange: MarkUnread }) {
-  useEffect(() => onChange(screen, unread), [onChange, screen, unread]);
-  useEffect(() => () => onChange(screen, false), [onChange, screen]);
-  return null;
 }
 
 interface PageProps {
@@ -385,7 +330,6 @@ interface ProjectPageProps {
 
 /** Each project screen, given the project the location names. */
 const PROJECT_PAGES: Record<ProjectScreen, (props: ProjectPageProps) => ReactNode> = {
-  inbox: ({ projectId }) => <Inbox key={projectId} projectId={projectId} />,
   lead: ({ projectId }) => <LeadChat projectId={projectId} />,
   work: ({ projectId }) => <Work projectId={projectId} />,
   releases: ({ projectId }) => <Releases projectId={projectId} />,

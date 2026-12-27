@@ -1,6 +1,7 @@
 import type { GlobalInbox, InboxItem } from '@relay-v3/contract';
 import type { ViewValue } from '../../transport/ws';
 import { priorityOf } from '../inbox-model';
+import type { Attention } from '../relay/Badge';
 
 /** The pure side of Home's Inbox: every project's last reported items, in the order the owner reads them. */
 
@@ -96,3 +97,12 @@ export function homeInbox(inbox: GlobalInbox, projects: readonly Project[], scop
 /** The one number every attention badge shows. */
 export const highBadge = (inbox: GlobalInbox, projects: readonly Project[], scope?: HomeScope): number =>
   homeInbox(inbox, projects, scope).high;
+
+/** {@link highBadge} for each project, with how far it can be trusted; `outdated`: the view itself is no longer kept up to date. */
+export function attentionByProject(inbox: GlobalInbox, projects: readonly Project[], outdated: boolean): ReadonlyMap<string, Attention> {
+  const heads = headsByProject(inbox);
+  return new Map(projects.map(({ projectId }): [string, Attention] => {
+    const head = heads.get(projectId);
+    return [projectId, { high: highBadge(inbox, projects, { projectId }), stale: outdated || head?.stale === true, unknown: head?.syncedAt == null }];
+  }));
+}

@@ -4,17 +4,15 @@ import { cn } from '../../ui/cn';
 import { useHeaderSlot } from '../../layouts/header-slot';
 import { useBackDismiss } from '../../layouts/nav';
 import { Sheet as UiSheet, SheetClose, SheetContent, SheetTitle, useSheetSwipe } from '../../ui/sheet';
+import { AttentionCount, type Attention } from './Badge';
 import { IconButton } from './Button';
 import { Icon, type IconName } from './Icon';
-import { StatusDot } from './Status';
 
 interface NavItemDef {
   readonly id: string;
   readonly label: string;
   readonly icon: IconName;
-  readonly unread?: boolean;
-  /** Names the unread dot for assistive tech; "Unread" by default. */
-  readonly unreadLabel?: string;
+  readonly attention?: Attention | undefined;
 }
 
 const FOCUS_INSET = 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary';
@@ -60,7 +58,7 @@ export function NavGroups({ groups, headings, activeId, onSelect, emptyBody, com
               >
                 <Icon name={item.icon} size={18} className={on ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground'} />
                 <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                {item.unread && !on ? <StatusDot tone="primary" label={item.unreadLabel ?? 'Unread'} /> : null}
+                {item.attention && !on ? <AttentionCount attention={item.attention} /> : null}
                 {touch && !compact && !headings && on ? <Icon name="check" className="text-primary" /> : null}
               </button>
             );

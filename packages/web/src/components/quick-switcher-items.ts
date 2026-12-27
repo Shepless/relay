@@ -1,5 +1,6 @@
 import { NAV_ICON, shownVersion } from '../layouts/nav-labels';
 import { homeHref, projectHref, SETTINGS_NAV, settingsOverlayHref, type AppLocation } from '../layouts/nav';
+import type { Attention } from './relay/Badge';
 import type { IconName } from './relay/Icon';
 
 export interface QuickSwitcherItem {
@@ -10,26 +11,27 @@ export interface QuickSwitcherItem {
   /** Set on a project's place: its tile (custom icon, else initial) stands in for `icon`. */
   readonly project?: { readonly iconUrl: string | null | undefined };
   readonly href: string;
-  /** Shown as the "Needs you" badge. */
-  readonly needsYou?: boolean;
+  /** A project's High count. */
+  readonly attention?: Attention | undefined;
 }
 
 export interface QuickSwitcherSource {
   readonly projects: readonly {
     readonly projectId: string;
     readonly iconUrl?: string | null | undefined;
-    readonly summary: { readonly title: string; readonly needs: number };
+    readonly summary: { readonly title: string };
   }[];
+  readonly attention?: ReadonlyMap<string, Attention> | undefined;
   /** Where the owner is: Settings links open over this page. */
   readonly location: AppLocation;
   readonly updateTo: string | null;
 }
 
 /** Every place the switcher can jump to, grouped in display order. Navigation only: no item acts. */
-export function buildQuickSwitcherItems({ projects, location, updateTo }: QuickSwitcherSource): QuickSwitcherItem[] {
+export function buildQuickSwitcherItems({ projects, attention, location, updateTo }: QuickSwitcherSource): QuickSwitcherItem[] {
   const items: QuickSwitcherItem[] = [{ id: 'home', group: 'Go to', label: 'Home', icon: 'house', href: homeHref() }];
   for (const project of projects) {
-    items.push({ id: `project:${project.projectId}`, group: 'Go to', label: project.summary.title || project.projectId, icon: 'layers', project: { iconUrl: project.iconUrl }, href: projectHref(project.projectId, 'lead'), needsYou: project.summary.needs > 0 });
+    items.push({ id: `project:${project.projectId}`, group: 'Go to', label: project.summary.title || project.projectId, icon: 'layers', project: { iconUrl: project.iconUrl }, href: projectHref(project.projectId, 'lead'), attention: attention?.get(project.projectId) });
   }
   items.push({ id: 'add-project', group: 'Go to', label: 'Add project', icon: 'plus', href: homeHref({ add: '1' }) });
   for (const section of SETTINGS_NAV) items.push({ id: `settings:${section.id}`, group: 'System settings', label: section.label, icon: NAV_ICON[section.id], href: settingsOverlayHref(location, section.id) });
