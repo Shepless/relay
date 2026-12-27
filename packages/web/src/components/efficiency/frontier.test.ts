@@ -1,5 +1,9 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
+import { BreakdownSection } from './BreakdownSection';
 import { modelVisualOf, niceAxisMax } from './EditorialBarRow';
+import { ModelFrontierSection } from './ModelFrontierSection';
 import { buildFrontier, buildRoutesTable, computeFrontierDomain, stepRoleCounts, type RankingRow } from './frontier';
 import { groupAndRankSuggestions, type Suggestion } from './recommendations-rank';
 
@@ -97,6 +101,25 @@ test('buildRoutesTable splits rework segments across cost/time/tokens and folds 
 
   const byTokens = buildRoutesTable(rows, 'all', 'with_rework', 'tokens');
   expect(byTokens.primary[0]).toMatchObject({ solidValue: 10_000, reworkValue: 2_500, totalCostUsd: 12.5, totalActiveMs: 720_000 });
+});
+
+test('frontier and breakdown charts state the estimate basis once, with plain dollars and unpriced entries marked', () => {
+  const routes = renderToStaticMarkup(createElement(ModelFrontierSection, {
+    rows: [row({ costSource: 'estimated' }), row({ model: 'unmetered', costSource: 'unknown', effectiveCostUsd: null })],
+  }));
+  for (const text of ['Est. API value', '$1.00', '$12.50', 'No price']) expect(routes).toContain(text);
+  expect(routes).not.toContain('~');
+
+  const spend = (costSource: 'mixed' | 'unknown') => renderToStaticMarkup(createElement(BreakdownSection, {
+    spend: {
+      totalCostUsd: 4.5, reportedCostUsd: 2, estimatedCostUsd: 2.5, costSource, uncostedTurns: 0, categories: [],
+      phases: [{ phase: 'build', dispatches: 4, costUsd: 4.5, reportedCostUsd: 2, estimatedCostUsd: 2.5, costSource, activeMs: 60_000 }],
+    },
+    timeSplit: { initialCheckMs: 0, baselineCheckMs: 0, mergeRetestMs: 0, checkLeaseWaitMs: 0, queueWaitMs: 0, holdWaitMs: 0, llmWaitMs: 0, llmActiveMs: 60_000 },
+  }));
+  expect(spend('mixed')).toContain('Est. API value · total $4.50');
+  expect(spend('mixed')).not.toContain('~');
+  expect(spend('unknown')).toContain('Est. API value · total No price');
 });
 
 test('advisor ranks window savings, then time, without treating prices, active time or percentages as savings', () => {

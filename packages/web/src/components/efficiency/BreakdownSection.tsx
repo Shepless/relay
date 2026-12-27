@@ -4,7 +4,7 @@ import { followLink, settingsOverlayHref, useLocation } from '../../layouts/nav'
 import { Skeleton } from '../relay/Extras';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { EditorialBar, EditorialBarHeader, EditorialBarRow, hatchStyle, niceAxisMax, type BarSegment } from './EditorialBarRow';
-import { clockSpan, costText, DASH, dollars } from './format';
+import { API_VALUE_LABEL, clockSpan, costText, DASH, dollars } from './format';
 import { EditorialKpi } from './KpiStrip';
 
 type Report = RpcOutput<'efficiency.report'>;
@@ -31,15 +31,10 @@ interface FusedPhaseItem {
   readonly taxMs: number;
   readonly totalMs: number;
   readonly costUsd: number | null;
-  readonly estimated: boolean;
   readonly taxCost: boolean;
 }
 
-const formatCost = (item: FusedPhaseItem): string => {
-  if (item.costUsd === null) return DASH;
-  const text = dollars(item.costUsd);
-  return item.estimated ? `~${text}` : text;
-};
+const formatCost = (item: FusedPhaseItem): string => (item.costUsd === null ? DASH : dollars(item.costUsd));
 
 const formatShare = (costUsd: number | null, totalCostUsd: number): string => {
   if (costUsd === null || totalCostUsd <= 0 || costUsd <= 0) return DASH;
@@ -58,19 +53,17 @@ function phaseEntry(byPhase: ReadonlyMap<PhaseRow['phase'], PhaseRow>, phase: Ph
   return {
     activeMs: row?.activeMs ?? 0,
     costUsd: row !== undefined && row.costSource !== 'unknown' ? row.costUsd : null,
-    estimated: row !== undefined && (row.costSource === 'estimated' || row.costSource === 'mixed'),
     present: row !== undefined && (row.dispatches > 0 || row.costUsd > 0 || row.activeMs > 0),
   };
 }
 
 function leadChatFallback(spend: Spend, key: PhaseRow['phase']) {
   const cat = key === 'lead_chat' ? spend.categories.find((c) => c.category === 'lead_chat') : undefined;
-  if (cat === undefined) return { present: false, activeMs: 0, costUsd: null, estimated: false };
+  if (cat === undefined) return { present: false, activeMs: 0, costUsd: null };
   return {
     present: cat.turns > 0 || cat.costUsd > 0 || cat.activeMs > 0,
     activeMs: cat.activeMs,
     costUsd: cat.costSource === 'unknown' ? null : cat.costUsd,
-    estimated: cat.costSource === 'estimated' || cat.costSource === 'mixed',
   };
 }
 
@@ -92,7 +85,6 @@ function simplePhaseItem(
     taxMs: taxCost ? activeMs : 0,
     totalMs: activeMs,
     costUsd: p.costUsd ?? fb.costUsd,
-    estimated: p.estimated || fb.estimated,
     taxCost,
   };
 }
@@ -116,7 +108,6 @@ function checksPhaseItem(byPhase: ReadonlyMap<PhaseRow['phase'], PhaseRow>, time
     taxMs: retestMs,
     totalMs: checksTotalMs > 0 ? checksTotalMs : testPhase.activeMs,
     costUsd: testPhase.costUsd,
-    estimated: testPhase.estimated,
     taxCost: false,
   };
 }
@@ -138,7 +129,6 @@ function waitsPhaseItem(timeSplit: TimeSplit): FusedPhaseItem | null {
     taxMs: waitMs,
     totalMs: waitMs,
     costUsd: null,
-    estimated: false,
     taxCost: true,
   };
 }
@@ -403,7 +393,7 @@ export function BreakdownSection({ spend, timeSplit }: { readonly spend: Spend; 
             </span>
           </span>
           <span className="tabular-nums">
-            {`Total ${costText(spend.totalCostUsd, spend.costSource)}`}
+            {`${API_VALUE_LABEL} · total ${costText(spend.totalCostUsd, spend.costSource)}`}
             {spend.uncostedTurns > 0 ? ` · ${spend.uncostedTurns} uncosted turns` : ''}
           </span>
         </div>

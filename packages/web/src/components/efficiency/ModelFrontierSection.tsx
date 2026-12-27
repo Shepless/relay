@@ -5,7 +5,7 @@ import { Icon } from '../relay/Icon';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { formatModelName } from '../relay/StepRunner';
 import { EditorialBarHeader, EditorialBarRow, hatchStyle, ModelGlyph, type ModelGlyphShape } from './EditorialBarRow';
-import { clockSpan, costText, dollars, percent } from './format';
+import { API_VALUE_LABEL, clockSpan, costText, dollars, percent } from './format';
 import {
   buildFrontier,
   buildRoutesTable,
@@ -177,7 +177,6 @@ function FrontierLeaderboard({ points, mean }: {
           <span>Rework tax</span>
         </li>
         {points.map((p) => {
-          const tilde = p.costSource === 'estimated' || p.costSource === 'mixed' ? '~' : '';
           const meta = [p.runner, p.effort].filter((part) => part !== null).join(' · ');
           return (
             <li key={p.key} className="border-b border-edge py-3">
@@ -193,8 +192,8 @@ function FrontierLeaderboard({ points, mean }: {
               </div>
               <div className="mt-1 flex items-center justify-between gap-2.5 font-mono text-[12.5px] text-muted-foreground tabular-nums">
                 <span>
-                  {`${tilde}${dollars(p.firstPassCostUsd)} → `}
-                  <strong className="font-medium text-foreground">{`${tilde}${dollars(p.effectiveCostUsd)}`}</strong>
+                  {`${dollars(p.firstPassCostUsd)} → `}
+                  <strong className="font-medium text-foreground">{dollars(p.effectiveCostUsd)}</strong>
                 </span>
                 <span>
                   {`${percent(p.firstPassRate)} → `}
@@ -231,9 +230,7 @@ function renderRouteRow(item: RouteBarItem, axisMax: number, mode: RoutesCountMo
     : measure === 'tokens'
       ? `${compactTokens(item.solidValue)} first pass${mode === 'with_rework' ? `, ${compactTokens(item.reworkValue)} rework` : ''}`
       : `${dollars(item.solidValue)} first pass${mode === 'with_rework' ? `, ${dollars(item.reworkValue)} rework` : ''}`;
-  const costVal = row.costSource === 'unknown'
-    ? costText(null, row.costSource)
-    : `${item.estimated ? '~' : ''}${dollars(item.totalCostUsd)}`;
+  const costVal = costText(item.totalCostUsd, row.costSource);
   const subParts = [row.stepName, row.runner, row.effort, row.speed].filter((part) => part !== null);
   return (
     <EditorialBarRow
@@ -291,7 +288,7 @@ function RoutesFooter({ totalDispatches, totalCostUsd }: { readonly totalDispatc
         </span>
       </span>
       <span>
-        {`~ estimated from Relay's price list · ${totalDispatches} ${totalDispatches === 1 ? 'dispatch' : 'dispatches'} · ${dollars(totalCostUsd)}`}
+        {`${API_VALUE_LABEL} · ${totalDispatches} ${totalDispatches === 1 ? 'dispatch' : 'dispatches'} · ${dollars(totalCostUsd)}`}
       </span>
     </div>
   );

@@ -50,7 +50,6 @@ export interface FrontierPoint {
   readonly effort: string | null;
   readonly speed: string | null;
   readonly firstAttempts: number;
-  readonly costSource: RankingRow['costSource'];
   readonly shape: ModelGlyphShape;
   readonly color: string;
   readonly firstPassCostUsd: number;
@@ -98,8 +97,6 @@ export function buildFrontier(rows: readonly RankingRow[], role: StepRoleFilter)
     effort: string | null;
     speed: string | null;
     firstAttempts: number;
-    reported: boolean;
-    estimated: boolean;
     fpCostSum: number;
     effCostSum: number;
     fpRateSum: number;
@@ -117,16 +114,12 @@ export function buildFrontier(rows: readonly RankingRow[], role: StepRoleFilter)
       effort: row.effort,
       speed: row.speed,
       firstAttempts: 0,
-      reported: false,
-      estimated: false,
       fpCostSum: 0,
       effCostSum: 0,
       fpRateSum: 0,
       finalRateSum: 0,
     };
     bucket.firstAttempts += weight;
-    bucket.reported = bucket.reported || row.costSource === 'reported' || row.costSource === 'mixed';
-    bucket.estimated = bucket.estimated || row.costSource === 'estimated' || row.costSource === 'mixed';
     bucket.fpCostSum += row.firstAttemptCostUsd;
     bucket.effCostSum += row.effectiveCostUsd * weight;
     bucket.fpRateSum += row.firstPassRate * weight;
@@ -141,7 +134,6 @@ export function buildFrontier(rows: readonly RankingRow[], role: StepRoleFilter)
       const firstPassRate = b.fpRateSum / b.firstAttempts;
       const finalPassRate = Math.max(firstPassRate, b.finalRateSum / b.firstAttempts);
       const visual = modelVisualOf(b.runner, b.model);
-      const costSource: RankingRow['costSource'] = b.reported && b.estimated ? 'mixed' : b.estimated ? 'estimated' : 'reported';
       return {
         key,
         runner: b.runner,
@@ -150,7 +142,6 @@ export function buildFrontier(rows: readonly RankingRow[], role: StepRoleFilter)
         effort: b.effort,
         speed: b.speed,
         firstAttempts: b.firstAttempts,
-        costSource,
         shape: visual.shape,
         color: visual.color,
         firstPassCostUsd,
@@ -203,7 +194,6 @@ export interface RouteBarItem {
   readonly totalCostUsd: number;
   readonly totalActiveMs: number;
   readonly totalTokens: number;
-  readonly estimated: boolean;
 }
 
 export interface RoutesTableData {
@@ -257,7 +247,6 @@ export function buildRoutesTable(
         totalCostUsd: measures.cost.total,
         totalActiveMs: measures.time.total,
         totalTokens: measures.tokens.total,
-        estimated: row.costSource === 'estimated' || row.costSource === 'mixed',
       };
     })
     .sort((a, b) => b.totalValue - a.totalValue || b.row.dispatches - a.row.dispatches || a.key.localeCompare(b.key));
