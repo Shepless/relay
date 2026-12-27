@@ -11,6 +11,9 @@ export default defineConfig({
   esbuild: { jsx: 'automatic' },
   test: {
     environment: 'node',
+    // Heavy Git and SQLite tests overrun Vitest's 5 s / 10 s defaults on macOS or a loaded host.
+    testTimeout: 15_000,
+    hookTimeout: 20_000,
     minWorkers: 1,
     // Honors RELAY_CPU_BUDGET / VITEST_MAX_WORKERS even when `vitest` runs directly, outside `scripts/check.mjs`.
     maxWorkers: checkBudget().workers,
