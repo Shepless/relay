@@ -130,14 +130,14 @@ test('a Registry agent is added, probed and opens the sign-in sheet when it need
   expect(inputOf(app.calls('global.subscriptions.probe')[0])).toEqual({ id: 'goose' });
   await app.answer('global.subscriptions.probe', { models: [], subscriptions: [subscription('goose', 'acp', 'Goose')] });
 });
-test('an added agent is listed with its own Sign in, and native Antigravity points to its own site', async () => {
+test('an added agent is listed with its own Sign in, and a missing Antigravity installs in one click', async () => {
   const app = await ready({ ...CAPABILITIES, agy: tool('missing') });
   await app.subscriptions([subscription('goose', 'acp', 'Goose')]);
   expect(lines().some((row) => row.startsWith('Goose') && row.includes('Needs sign-in'))).toBe(true);
   openDropdown();
   pick('Antigravity');
-  click('Check again');
-  expect(inputOf(app.calls('global.host.environment').at(-1))).toEqual({ op: 'probe', refresh: true, autoAdd: true });
+  click('Install & connect');
+  expect(inputOf(app.calls('global.host.environment').at(-1))).toEqual({ op: 'installCli', clis: ['agy'] });
 });
 test('Sign in on a needs-sign-in AI CLI adds its subscription, opens the sheet and re-probes when closed', async () => {
   const app = render(null);

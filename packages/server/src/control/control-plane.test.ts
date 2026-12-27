@@ -896,6 +896,13 @@ test("the owner's installCli installs each CLI into the tools prefix one after a
   expect(changed).toHaveBeenCalledTimes(1);
 });
 
+test('installCli installs Antigravity from its downloaded script into the tools bin folder', async () => {
+  const run = vi.fn<RunCommand>(async () => ({ code: 0, output: '' }));
+  const install = cliInstallerOf({ run, toolsDir: '/t/tools', mkdir: async () => undefined, download: async () => undefined });
+  expect(await install(['agy'])).toEqual([{ cli: 'agy', ok: true, error: null }]);
+  expect(run.mock.calls.map(([cmd, args]) => [cmd, args[1], args[2]])).toEqual([['bash', '--dir', '/t/tools/bin']]);
+});
+
 test('a second installCli while one runs is rejected with conflict, and installs are allowed again afterwards', async () => {
   let finish: (() => void) | undefined;
   const run = vi.fn<RunCommand>(() => new Promise((resolve) => { finish = () => resolve({ code: 0, output: '' }); }));

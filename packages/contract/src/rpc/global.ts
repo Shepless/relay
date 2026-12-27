@@ -7,7 +7,7 @@ import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
 
 export const USAGE_ROLES = ['lead', 'delivery', 'playbook', 'other'] as const;
-const INSTALLABLE_AI_CLIS = ['claude', 'codex', 'copilot'] as const;
+const INSTALLABLE_AI_CLIS = ['claude', 'codex', 'copilot', 'agy'] as const;
 const usageRole = oneOf(USAGE_ROLES);
 // `oneOf` takes strings only, so the three windows are checked by value.
 const usageDays = refine(

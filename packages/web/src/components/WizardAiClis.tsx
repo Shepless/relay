@@ -24,12 +24,12 @@ const TONE: Record<Tool['state'], { readonly tone: StatusTone; readonly word: st
   not_running: { tone: 'held', word: 'Not running' },
   missing: { tone: 'planned', word: 'Not found' },
 };
-/** Every AI CLI Relay ships support for. `install` marks those Relay can fetch itself; Antigravity comes from its own site. */
+/** Every AI CLI Relay ships support for. `install` marks those Relay can fetch itself. */
 const AI_CLIS = [
   { key: 'claude', label: 'Claude Code', install: true },
   { key: 'copilot', label: 'GitHub Copilot', install: true },
   { key: 'codex', label: 'Codex', install: true },
-  { key: 'agy', label: 'Antigravity', install: false },
+  { key: 'agy', label: 'Antigravity', install: true },
 ] as const;
 type AiCliKey = (typeof AI_CLIS)[number]['key'];
 const isBuiltIn = (value: string): value is AiCliKey => AI_CLIS.some((cli) => cli.key === value);

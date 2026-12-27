@@ -1050,9 +1050,9 @@ test('global.workers takes each op and answers no credential', () => {
 
 test('global.host.environment takes a probe or the wizard dismissal and answers every tool, the service and onboarding', () => {
   const { input, output } = RPC_CATALOG['global.host.environment'];
-  for (const value of [{ op: 'probe' }, { op: 'probe', refresh: true, autoAdd: true }, { op: 'dismissOnboarding' }, { op: 'installCli', clis: ['claude', 'codex', 'copilot'] }]) expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
+  for (const value of [{ op: 'probe' }, { op: 'probe', refresh: true, autoAdd: true }, { op: 'dismissOnboarding' }, { op: 'installCli', clis: ['claude', 'codex', 'copilot', 'agy'] }]) expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
   expect(input.safeParse({ op: 'forget' })).toMatchObject({ ok: false });
-  for (const clis of [[], ['agy']]) expect(input.safeParse({ op: 'installCli', clis }), JSON.stringify(clis)).toMatchObject({ ok: false });
+  for (const clis of [[], ['gemini']]) expect(input.safeParse({ op: 'installCli', clis }), JSON.stringify(clis)).toMatchObject({ ok: false });
   const tool = { installed: true, state: 'ready', version: '1.0', detail: null };
   const capabilities = { claude: tool, codex: tool, agy: { ...tool, autoAdded: true }, git: tool, gh: tool, docker: { ...tool, daemonRunning: true, composeAvailable: true, viaSidecar: false } };
   const answer = { probedAt: 1, capabilities, installMode: 'native-systemd', service: { mode: 'native-systemd', installed: true, enabled: true, running: true, unitName: 'relay.service' }, onboarding: { required: false, dismissedAt: 2, initialPath: null } };

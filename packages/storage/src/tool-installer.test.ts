@@ -1,0 +1,20 @@
+import { existsSync } from 'node:fs';
+import { expect, test } from 'vitest';
+import { installAiCli } from './tool-installer';
+
+test('npm CLIs install into the tools prefix with no admin rights', async () => {
+  const calls: string[] = [];
+  for (const cli of ['claude', 'codex', 'copilot'] as const) await installAiCli(cli, { toolsDir: '/t', run: async (c, a, ms) => void calls.push(`${c} ${a.join(' ')} ${ms}`) });
+  expect(calls).toEqual(['@anthropic-ai/claude-code', '@openai/codex', '@github/copilot'].map((pkg) => `npm install --global --prefix /t --no-audit --no-fund ${pkg} 120000`));
+});
+
+test('agy runs the downloaded official script into <tools>/bin and removes its temp file, even when it fails', async () => {
+  const files: string[] = [];
+  const downloads: string[] = [];
+  const download = async (url: string, file: string) => void (downloads.push(url), files.push(file));
+  await installAiCli('agy', { toolsDir: '/t', download, run: async (c, a) => void expect([c, a[0], ...a.slice(1)]).toEqual(['bash', files[0], '--dir', '/t/bin']) });
+  expect(downloads).toEqual(['https://antigravity.google/cli/install.sh']);
+  expect(existsSync(files[0]!)).toBe(false);
+  await expect(installAiCli('agy', { toolsDir: '/t', download, run: async () => Promise.reject(new Error('boom')) })).rejects.toThrow('boom');
+  expect(existsSync(files[1]!)).toBe(false);
+});

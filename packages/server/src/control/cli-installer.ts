@@ -1,6 +1,7 @@
 // Installs AI CLIs into Relay's own tools prefix (`~/.relay/tools`), so no `sudo` or Node-version-specific global
 // folder is involved; `main.ts` puts `<prefix>/bin` on `PATH`, which is how the host probe then finds them.
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
+import { installAiCli, type DownloadScript } from '@relay-v3/storage/tool-installer';
 import type { RunCommand } from '../updater/commands';
 import { CodedError } from '../ws/project-served';
 
@@ -8,18 +9,29 @@ type InstallInput = Extract<RpcInput<'global.host.environment'>, { op: 'installC
 export type InstallableCli = InstallInput['clis'][number];
 export type InstallResult = NonNullable<RpcOutput<'global.host.environment'>['installResults']>[number];
 
-const PACKAGES: Readonly<Record<InstallableCli, string>> = {
-  claude: '@anthropic-ai/claude-code',
-  codex: '@openai/codex',
-  copilot: '@github/copilot',
-};
-const INSTALL_MS = 120_000;
 const MAX_ERROR = 500;
 
 export interface CliInstallerDeps {
   readonly run: RunCommand;
   readonly toolsDir: string;
+  readonly download?: DownloadScript;
   readonly mkdir: (dir: string) => Promise<unknown>;
+}
+
+async function installOne(deps: CliInstallerDeps, cli: InstallableCli): Promise<InstallResult> {
+  try {
+    await installAiCli(cli, {
+      toolsDir: deps.toolsDir,
+      ...(deps.download ? { download: deps.download } : {}),
+      run: async (command, args, timeoutMs) => {
+        const { code, output } = await deps.run(command, args, timeoutMs);
+        if (code !== 0) throw new Error(output.trim() || `${command} exited with code ${code}`);
+      },
+    });
+    return { cli, ok: true, error: null };
+  } catch (error) {
+    return { cli, ok: false, error: (error instanceof Error ? error.message : String(error)).slice(-MAX_ERROR) };
+  }
 }
 
 /**
@@ -35,8 +47,7 @@ export function cliInstallerOf(deps: CliInstallerDeps): (clis: readonly Installa
       await deps.mkdir(deps.toolsDir);
       const results: InstallResult[] = [];
       for (const cli of new Set(clis)) {
-        const { code, output } = await deps.run('npm', ['install', '--global', '--prefix', deps.toolsDir, '--no-audit', '--no-fund', PACKAGES[cli]], INSTALL_MS);
-        results.push({ cli, ok: code === 0, error: code === 0 ? null : output.trim().slice(-MAX_ERROR) || `npm exited with code ${code}` });
+        results.push(await installOne(deps, cli));
       }
       return results;
     } finally {

@@ -5,23 +5,20 @@ import {
   WORKER_PROVISIONABLE_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerProvisionableTool,
 } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
+import { downloadScript, installAiCli, type DownloadScript } from '@relay-v3/storage/tool-installer';
 import { TOOLS_FOLDER } from './credential';
 import type { WorkerSession } from './link';
 import { scrub } from './log-ring';
 import type { Capabilities } from './probe';
 import type { Supervise } from './supervision';
 
-const PACKAGES = { claude: '@anthropic-ai/claude-code', codex: '@openai/codex' } as const;
-const AGY_INSTALLER_URL = 'https://antigravity.google/cli/install.sh';
 const RUSTUP_INSTALLER_URL = 'https://sh.rustup.rs';
 /** Per command: an AI CLI stays within the server's wait for `tool_installed`; packages, a compiler or a browser get longer. */
 const INSTALL_TIMEOUT_MS = 120_000;
 const LONG_INSTALL_TIMEOUT_MS = 600_000;
-const DOWNLOAD_TIMEOUT_MS = 60_000;
-const MAX_SCRIPT_BYTES = 2_000_000;
 /** How much of a program's error output is kept while it runs, and sent back when it fails. */
 const KEPT_CHARS = 4_000;
 const ERROR_CHARS = 500;
@@ -42,14 +39,12 @@ interface RunOptions {
 
 /** Runs `command`; resolves with the end of what it printed, rejects with what went wrong. */
 type Run = (command: string, args: readonly string[], options: RunOptions) => Promise<string>;
-/** Saves the text at `url` to `file`. */
-type Download = (url: string, file: string) => Promise<void>;
 
 export interface ToolInstallOptions {
   readonly home: string;
   readonly capabilities: Capabilities;
   readonly run?: Run;
-  readonly download?: Download;
+  readonly download?: DownloadScript;
   readonly platform?: NodeJS.Platform;
   /** 0 is root, which needs no `sudo`. */
   readonly uid?: number;
@@ -95,14 +90,6 @@ const runCommand: Run = (command, args, { cwd, env: extra = {}, supervise, timeo
     end(code === 0 ? null : `${command} failed (exit ${code ?? 'none'}): ${errors.trim() || printed.trim()}`);
   });
 });
-
-const downloadScript: Download = async (url, file) => {
-  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-  const body = Buffer.from(await response.arrayBuffer());
-  if (body.length > MAX_SCRIPT_BYTES) throw new Error(`${url} is larger than expected`);
-  await writeFile(file, body, { mode: 0o600 });
-};
 
 const osIdFromFile = async (): Promise<string> =>
   /^ID=("?)([\w.-]+)\1$/m.exec(await readFile('/etc/os-release', 'utf8').catch(() => ''))?.[2] ?? '';
@@ -188,10 +175,8 @@ async function nativeInstall(host: Host, packages: { readonly apt: readonly stri
   throw new Error(`installing this is not supported on ${host.platform}`);
 }
 
-async function installNpmTool(host: Host, tool: keyof typeof PACKAGES): Promise<void> {
-  const prefix = toolsOf(host);
-  await exec(host, 'npm', ['install', '--global', '--prefix', prefix, '--no-audit', '--no-fund', PACKAGES[tool]]);
-}
+const installAi = (host: Host, tool: 'claude' | 'codex' | 'agy'): Promise<void> =>
+  installAiCli(tool, { toolsDir: toolsOf(host), download: host.download, run: (command, args, timeoutMs) => exec(host, command, args, undefined, timeoutMs) });
 
 /** Runs a system install that the tool can do without; why it could not run is kept as the caveat. */
 const optionalSystemInstall = (host: Host, what: string, packages: Parameters<typeof systemInstall>[1]): Promise<Caveat> =>
@@ -252,9 +237,9 @@ const RECIPES: Readonly<Record<WorkerProvisionableTool, (host: Host) => Promise<
   cargo: installCargo,
   openscad: installOpenscad,
   browser: installBrowser,
-  claude: (host) => nothingLeft(installNpmTool(host, 'claude')),
-  codex: (host) => nothingLeft(installNpmTool(host, 'codex')),
-  agy: (host) => nothingLeft(runInstaller(host, AGY_INSTALLER_URL, 'bash', ['--dir', binOf(host)])),
+  claude: (host) => nothingLeft(installAi(host, 'claude')),
+  codex: (host) => nothingLeft(installAi(host, 'codex')),
+  agy: (host) => nothingLeft(installAi(host, 'agy')),
 };
 
 const isReady = (found: WorkerCapabilities, tool: WorkerProvisionableTool): boolean =>
