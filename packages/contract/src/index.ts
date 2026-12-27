@@ -21,7 +21,7 @@ export { INTEGRATION_AREAS, INTEGRATION_CATALOG, integrationByKey, integrationsF
 export { ABTEST_MAX_SLICES, type AbTestArm, type AbTestCandidate, type AbTestCard, type AbTestTrial } from './abtest';
 export { SchemaError } from './schema';
 export { AI_DOC_FILES, type LegacyRelay, type LegacyRelayMode } from './rpc/project';
-export type { ProjectSetupInput } from './rpc/global';
+export type { InspectedEnvironment, ProjectSetupInput } from './rpc/global';
 export { ANNOTATE_LIMITS } from './rpc/preview';
 export { deepOptionsProblem, findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays } from './rpc/architecture';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';

@@ -66,6 +66,32 @@ test('inspect reports branches, gitignored .env files, AI docs and legacy .relay
   expect(await handlers['global.projects.browse']({ op: 'list', path: root })).toMatchObject({ alreadyAdded: true, hasLegacyRelay: true });
 });
 
+test('inspect reads the environment file without running its setup, and checks are tried only where the project can run', async () => {
+  const { store, home } = setup();
+  const governor = { withHostTestSlot: <T>(run: (budget: never) => Promise<T>) => run(undefined as never) };
+  const handlers = addProjectHandlers({ store, home, governor, machine: { os: 'linux', arch: 'x64' } });
+  const ran = join(dir, 'ran');
+  const root = repo('ios', { 'package.json': `{"scripts":{"test":"touch '${ran}'"}}`, 'setup.sh': `touch '${ran}'` });
+  const inspect = async () => (await handlers['global.projects.browse']({ op: 'inspect', path: root })).inspection;
+  const declare = (value: object) => writeFileSync(join(root, 'relay.environment.json'), JSON.stringify({ version: 1, ...value }));
+  expect((await inspect())?.environment).toBeUndefined();
+
+  for (const elsewhere of [{ os: ['darwin'] }, { os: ['linux'], arch: ['arm64'] }]) {
+    declare({ ...elsewhere, setup: 'setup.sh' });
+    const found = await inspect();
+    expect(found?.environment).toEqual({ status: 'valid', ...elsewhere, setup: 'setup.sh' });
+    expect(await handlers['global.projects.browse']({ op: 'trial', path: root, checks: found?.detectedChecks ?? [] })).toMatchObject({ trials: [] });
+  }
+  expect(existsSync(ran)).toBe(false);
+
+  declare({ os: ['plan9'] });
+  expect((await inspect())?.environment).toMatchObject({ status: 'invalid', reason: expect.stringContaining('os') });
+  rmSync(join(root, 'relay.environment.json'));
+  writeFileSync(join(dir, 'outside.json'), '{"version":1,"os":["linux"]}');
+  symlinkSync(join(dir, 'outside.json'), join(root, 'relay.environment.json'));
+  expect((await inspect())?.environment).toEqual({ status: 'invalid', reason: 'relay.environment.json must be a regular file' });
+});
+
 test('add expands ~ and writes the reviewed setup into the new project before answering', async () => {
   const { handlers, home, store } = setup();
   const saved = process.env['HOME'];

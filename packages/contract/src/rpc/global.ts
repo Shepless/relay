@@ -1,5 +1,6 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
+import { environmentArch, environmentOs } from '../environment';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
@@ -209,6 +210,14 @@ const projectSetup = object({
 });
 export type ProjectSetupInput = Infer<typeof projectSetup>;
 
+/** What a repository's `relay.environment.json` asks for, or why it cannot be used. */
+const inspectedEnvironment = discriminated(
+  'status',
+  object({ status: literal('valid'), os: array(environmentOs), arch: optional(array(environmentArch)), requires: optional(array(name)), setup: optional(name) }),
+  object({ status: literal('invalid'), reason: name }),
+);
+export type InspectedEnvironment = Infer<typeof inspectedEnvironment>;
+
 /** Where a workflow is defined: `global` for the host's own, `project` for one project's override of it. */
 const scope = { projectId: optional(name) };
 
@@ -257,7 +266,8 @@ export const GLOBAL_PROCEDURES = {
    * The folder picker: lists or makes a folder, inspects a repository, clones one into the projects folder without
    * adding it (`clone`, answered with its inspection), or deletes such a clone again (`discardClone`). `trial` runs
    * each check the repository suggests once, in place, and answers how each ended; `checks` is the list the owner
-   * reviewed, and nothing runs (`conflict`) unless the repository still suggests exactly that.
+   * reviewed, and nothing runs (`conflict`) unless the repository still suggests exactly that. On a computer the
+   * environment file's `os`/`arch` rule out, nothing runs and `trials` is empty.
    */
   'global.projects.browse': procedure(
     discriminated(
@@ -295,6 +305,8 @@ export const GLOBAL_PROCEDURES = {
           /** Which of the AI tool instruction files it has at its root. */
           aiDocFiles: array(oneOf(AI_DOC_FILES)),
           legacyRelay: nullable(legacyRelaySchema),
+          /** Absent when the repository has no environment file; its setup script is never run here. */
+          environment: optional(inspectedEnvironment),
         }),
       ),
       /** Only for `trial`: how each detected check ended. */

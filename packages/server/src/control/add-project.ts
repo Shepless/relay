@@ -1,7 +1,7 @@
 // Adding a project: the folder picker, staged clones, and `global.projects.add`, which registers a repository in
 // `global.db` and, when the wizard reviewed a setup, first writes it into the new project's `project.db` (no engine of
 // it exists yet, so nothing else has the file open).
-import { normalizeProjectChecks, type CheckTrial, type ProjectCheck, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { matchMachine, normalizeProjectChecks, type CheckTrial, type MachineFacts, type ProjectCheck, type ProjectSetupInput, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { openProjectDatabase, writeProjectSetup, type GlobalStore, type ProjectSetup } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
@@ -26,6 +26,8 @@ export interface AddProjectPlane {
   readonly home?: string | undefined;
   /** The host's test slots, which suggested checks are tried on; without it none is tried. */
   readonly governor?: Pick<LeaseArbiter, 'withHostTestSlot'> | undefined;
+  /** This computer, which checks are tried on; defaults to the server process's own. */
+  readonly machine?: MachineFacts;
   readonly now?: () => number;
 }
 
@@ -95,7 +97,7 @@ async function resolveSetup(top: string, input: ProjectSetupInput): Promise<Proj
   };
 }
 
-export function addProjectHandlers({ store, projectsDir, home, governor, now = Date.now }: AddProjectPlane): AddHandlers {
+export function addProjectHandlers({ store, projectsDir, home, governor, machine = { os: process.platform, arch: process.arch }, now = Date.now }: AddProjectPlane): AddHandlers {
   const projectPaths = (): Set<string> => new Set(store.projects.list().map((project) => project.path));
   const staged: StagedClones | undefined = home === undefined ? undefined : stagedClones(home, (path) => projectPaths().has(path), now);
   // abandoned clones of an earlier run go at start; a failure only leaves them for the next clone's sweep
@@ -173,8 +175,10 @@ export function addProjectHandlers({ store, projectsDir, home, governor, now = D
     if (running === undefined) {
       const trials = governor.withHostTestSlot(async (budget) => {
         // read only once the slot is held: the files may change while it is waited for
-        const { detectedChecks } = await inspectFolder(top);
+        const { detectedChecks, environment } = await inspectFolder(top);
         if (planOf(detectedChecks) !== plan) throw new CodedError('conflict', 'The checks in this repository changed since you reviewed them, so none were run. Go back to the first step to review them again.');
+        // a check that fails only because this is the wrong kind of computer would be dropped from the project
+        if (environment?.status === 'valid' && !matchMachine({ os: environment.os, ...(environment.arch === undefined ? {} : { arch: environment.arch }) }, machine).ok) return [];
         return trialChecks(top, detectedChecks, { budget });
       }).finally(() => trying.delete(top));
       running = { plan, trials };

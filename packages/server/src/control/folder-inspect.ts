@@ -1,12 +1,15 @@
 // What the add-project wizard shows of a folder before it is added: whether it is a git repository, its name, branches
-// and checks as its manifests declare them, its local `.env*` and AI instruction files and any legacy `.relay/`.
-// Read-only, and async so a slow disk never stalls the server.
-import { readdir, readFile, stat } from 'node:fs/promises';
+// and checks as its manifests declare them, its local `.env*` and AI instruction files, any legacy `.relay/` and its
+// environment file. Read-only (the file's setup script is never run), and async so a slow disk never stalls the server.
+import { createReadStream } from 'node:fs';
+import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { text } from 'node:stream/consumers';
 import {
-  AI_DOC_FILES, CONVENTIONAL_FOLDERS, DETECTION_TEXT_FILES, detectDirectory, findSubfolders, isDetectionMarker, planProjectChecks, subfolderSearch,
-  type DirectoryFiles, type FolderSearch, type FoundFolders, type LegacyRelay, type ProjectCheck,
+  AI_DOC_FILES, CONVENTIONAL_FOLDERS, DETECTION_TEXT_FILES, detectDirectory, ENVIRONMENT_FILE, ENVIRONMENT_LIMITS, findSubfolders, isDetectionMarker,
+  parseEnvironment, planProjectChecks, subfolderSearch,
+  type DirectoryFiles, type FolderSearch, type FoundFolders, type InspectedEnvironment, type LegacyRelay, type ProjectCheck,
 } from '@relay-v3/contract';
 import { readLegacyRelay } from '@relay-v3/storage';
 import { checkRepository, git } from './projects';
@@ -21,6 +24,8 @@ export interface FolderInspection {
   readonly envFiles: readonly string[];
   readonly aiDocFiles: readonly (typeof AI_DOC_FILES)[number][];
   readonly legacyRelay: LegacyRelay | null;
+  /** Absent when the repository has no environment file. */
+  readonly environment?: InspectedEnvironment;
 }
 
 const MAX_BRANCHES = 200;
@@ -94,6 +99,25 @@ async function aiDocFiles(top: string): Promise<(typeof AI_DOC_FILES)[number][]>
   return AI_DOC_FILES.filter((_, index) => present[index]);
 }
 
+/** The environment file as written; a link or other non-file is refused rather than followed out of the repository. */
+async function readEnvironment(top: string): Promise<InspectedEnvironment | undefined> {
+  const path = join(top, ENVIRONMENT_FILE);
+  try {
+    if (!(await lstat(path)).isFile()) return { status: 'invalid', reason: `${ENVIRONMENT_FILE} must be a regular file` };
+    // one byte past the limit is enough for the parser to refuse an oversized file
+    const parsed = parseEnvironment(await text(createReadStream(path, { end: ENVIRONMENT_LIMITS.bytes })));
+    if (!parsed.ok) return { status: 'invalid', reason: parsed.reason };
+    const { os, arch, requires, setup } = parsed.value;
+    return {
+      status: 'valid', os: [...os],
+      ...(arch === undefined ? {} : { arch: [...arch] }), ...(requires === undefined ? {} : { requires: [...requires] }), ...(setup === undefined ? {} : { setup }),
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    return { status: 'invalid', reason: `${ENVIRONMENT_FILE} could not be read` };
+  }
+}
+
 /** The local branches by name, up to the cap; the checked-out one leads the list when the cap would have cut it. */
 async function localBranches(top: string, current: string | null): Promise<string[]> {
   const listed = await git(top, 'for-each-ref', `--count=${MAX_BRANCHES}`, '--format=%(refname:lstrip=2)', 'refs/heads');
@@ -110,9 +134,11 @@ export async function inspectFolder(path: string, home?: string): Promise<Folder
   const root = await readDirectory(top);
   const conventional = await projectFolders(top, CONVENTIONAL_FOLDERS);
   const detectedChecks = await detectChecks(top, root, conventional);
-  const [branches, env, aiDocs, legacyRelay] = await Promise.all([localBranches(top, branch), envFiles(top, conventional.folders), aiDocFiles(top), readLegacyRelay(top)]);
+  const [branches, env, aiDocs, legacyRelay, environment] = await Promise.all([
+    localBranches(top, branch), envFiles(top, conventional.folders), aiDocFiles(top), readLegacyRelay(top), readEnvironment(top),
+  ]);
   return {
     path: top, name: detectDirectory(root).name ?? basename(top), branch, detectedChecks,
-    branches, envFiles: env, aiDocFiles: aiDocs, legacyRelay,
+    branches, envFiles: env, aiDocFiles: aiDocs, legacyRelay, ...(environment === undefined ? {} : { environment }),
   };
 }

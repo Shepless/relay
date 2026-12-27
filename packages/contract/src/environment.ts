@@ -3,7 +3,7 @@ import { launchConfigProblems } from './subscriptions';
 import { toolName } from './worker';
 
 /** The repository-root file that tells Relay which machines and tools a project needs. */
-const ENVIRONMENT_FILE = 'relay.environment.json';
+export const ENVIRONMENT_FILE = 'relay.environment.json';
 export const ENVIRONMENT_LIMITS = { bytes: 16 * 1024, os: 3, requires: 16, setupInputs: 32, path: 16, env: 16, installInputs: 64, pathLength: 260 } as const;
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
@@ -34,10 +34,13 @@ const envName = refine(string(1), (name) => {
 const nonEmpty = <T>(schema: ReturnType<typeof limited<T>>, what: string) =>
   refine(schema, (items) => (items.length === 0 ? `${what} may not be empty` : null));
 
+export const environmentOs = oneOf(['linux', 'darwin', 'win32'] as const);
+export const environmentArch = oneOf(['x64', 'arm64'] as const);
+
 const environmentSchema = object({
   version: oneOf(['1'] as const),
-  os: nonEmpty(limited(oneOf(['linux', 'darwin', 'win32'] as const), ENVIRONMENT_LIMITS.os), 'os'),
-  arch: optional(limited(oneOf(['x64', 'arm64'] as const), 2)),
+  os: nonEmpty(limited(environmentOs, ENVIRONMENT_LIMITS.os), 'os'),
+  arch: optional(limited(environmentArch, 2)),
   requires: optional(limited(toolName, ENVIRONMENT_LIMITS.requires)),
   setup: optional(relativePath),
   setupInputs: optional(limited(relativePath, ENVIRONMENT_LIMITS.setupInputs)),
