@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { serverToClient } from './ipc';
 import {
   AI_TOOL_LABELS, ARCH_LABELS, CAPABILITY_CHIP_LABELS, CHECK_OUTCOME_LABELS, CHECK_PHASE_LABELS, EFFORT_LABELS, OS_LABELS,
-  RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS, modelLabel, ownerLabel, plainLabel,
+  RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS, modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, toolLabel,
 } from './owner-labels';
 import { PROBLEM_REASONS, ProblemError, describeProblem, problem, problemPayload } from './owner-problems';
 
@@ -23,6 +23,16 @@ test('every label map reads as plain English, and unknown stored values fall bac
   expect(ownerLabel('step', 'rebase_repair')).toBe('Rebase repair');
   expect(ownerLabel('aiTool', 'toString')).toBe('To string');
   expect([modelLabel('claude/claude-haiku-4-5@low'), modelLabel('claude-opus-5-6'), modelLabel('mystery_model')]).toEqual(['Haiku 4.5', 'Opus 5.6', 'Mystery model']);
+});
+
+test('machines, tools and projects are named for the owner, never by their stored keys or IDs', () => {
+  expect([platformLabel('darwin', 'arm64'), platformLabel('linux', 'x64'), platformLabel('linux', 'arm64')])
+    .toEqual(['macOS · Apple silicon', 'Linux · Intel/AMD', 'Linux · ARM']);
+  expect(['python3', 'agy', 'webgl'].map(toolLabel)).toEqual(['Python', 'Gemini', '3D graphics']);
+  expect([readinessLabel({ ready: true }), readinessLabel({ ready: false, problem: 'not installed' }), readinessLabel({ ready: false, problem: 'failed (exit 1)' })])
+    .toEqual([null, 'not installed', 'needs attention']);
+  expect([projectDisplayName('Shop', '/code/shop-api'), projectDisplayName('', '/code/shop-api/'), projectDisplayName('', 'C:\\code\\shop'), projectDisplayName('')])
+    .toEqual(['Shop', 'shop-api', 'shop', 'Untitled project']);
 });
 
 test('every problem reason gives a plain sentence, with or without its values, and raw text only in details', () => {

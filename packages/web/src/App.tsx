@@ -1,4 +1,4 @@
-import type { ServerLifecycle } from '@relay-v3/contract';
+import { projectDisplayName, type ServerLifecycle } from '@relay-v3/contract';
 import { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { BUNDLE_VERSION, bundleIsBehind } from './build-version';
 import { FirstRunWizard } from './components/FirstRunWizard';
@@ -149,10 +149,10 @@ function Launcher({ host, relayHref, offline }: { readonly host: ViewValue<'host
   );
 }
 
-/** The title of the project `projectId` in the host's list (its id while it has none), or null while either is unknown. */
+/** The title of the project `projectId` in the host's list (its folder's name while it has none), or null while either is unknown. */
 function projectTitleOf(projects: ViewValue<'projects'> | null, projectId: string | null): string | null {
   const project = projects?.projects.find((each) => each.projectId === projectId);
-  return project === undefined ? null : project.summary.title || project.projectId;
+  return project === undefined ? null : projectDisplayName(project.summary.title, project.path);
 }
 
 /** Every project's High count, the number Home shows too; it reads the host's cache, so no engine wakes for it. */

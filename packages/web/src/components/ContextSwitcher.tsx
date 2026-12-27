@@ -1,3 +1,4 @@
+import { projectDisplayName } from '@relay-v3/contract';
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { homeHref, navigate, projectHref } from '../layouts/nav';
 import type { ViewValue } from '../transport/ws';
@@ -136,8 +137,8 @@ function ProjectList({ choices, attention, projectId, phone, onPick }: ProjectLi
   }
   return (
     <div className="space-y-0.5">
-      {choices.projects.map(({ projectId: id, summary, iconUrl }) => {
-        const name = summary.title || id;
+      {choices.projects.map(({ projectId: id, path, summary, iconUrl }) => {
+        const name = projectDisplayName(summary.title, path);
         const active = id === projectId;
         return (
           <MenuRow

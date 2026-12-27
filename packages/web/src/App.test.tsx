@@ -484,6 +484,18 @@ test('one scenario gives the same High count and items on Home, the project rows
   vi.unstubAllGlobals();
 });
 
+test('an untitled project is named by its folder, else "Untitled project", never by its ID', async () => {
+  const noop = () => undefined;
+  const summary = { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 };
+  const projects = [{ projectId: 'id-1', path: '/code/shop-api', engine: 'cold' as const, summary }, { projectId: 'id-2', engine: 'cold' as const, summary }];
+  renderOnWire(<ProjectsTile projects={projects} error={null} onRetry={noop} onRemove={noop} setup={null} />);
+  const list = document.querySelector('ul[aria-label="Projects"]')!;
+  expect(list.textContent).toContain('shop-api');
+  expect(list.textContent).toContain('Untitled project');
+  expect(list.textContent).not.toContain('id-');
+  unmountPages();
+});
+
 test('the preview host shows the launcher at its root and at #/previews, without the shell, and still opens the workspace', async () => {
   const hosted = { ...EXISTING_HOST, previewDomain: 'example.test', relayHost: 'relay.example.test' };
   const app = renderApp('#', { host: false, hostname: 'preview.example.test' });

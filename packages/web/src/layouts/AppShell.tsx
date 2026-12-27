@@ -67,7 +67,7 @@ function Navigation({ location, sidebarHeader, projectTitle, projectChoices, onO
         choices={projectChoices}
         attention={attention}
         projectId={project?.projectId ?? null}
-        title={project ? projectTitle ?? project.projectId : 'Home'}
+        title={project ? projectTitle ?? 'Project' : 'Home'}
         onNavigate={close}
         onOpenQuickSwitcher={onOpenQuickSwitcher}
         phone={phone}

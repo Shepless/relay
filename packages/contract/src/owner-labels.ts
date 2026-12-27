@@ -95,15 +95,38 @@ export const OPERATING_SYSTEMS = ['linux', 'darwin', 'win32'] as const;
 export const OS_LABELS: Labels<(typeof OPERATING_SYSTEMS)[number]> = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' };
 
 export const CPU_ARCHITECTURES = ['x64', 'arm64'] as const;
-export const ARCH_LABELS: Labels<(typeof CPU_ARCHITECTURES)[number]> = { x64: 'Intel / AMD (64-bit)', arm64: 'Apple Silicon / ARM (64-bit)' };
+export const ARCH_LABELS: Labels<(typeof CPU_ARCHITECTURES)[number]> = { x64: 'Intel/AMD', arm64: 'ARM' };
 
-export const CAPABILITY_CHIPS = ['browser', 'webgl', 'git', 'docker'] as const;
+export const CAPABILITY_CHIPS = ['browser', 'webgl', 'git', 'docker', 'python3', 'cargo', 'openscad'] as const;
 export const CAPABILITY_CHIP_LABELS: Labels<(typeof CAPABILITY_CHIPS)[number]> = {
   browser: 'Browser',
   webgl: '3D graphics',
   git: 'Git',
   docker: 'Docker',
+  python3: 'Python',
+  cargo: 'Rust (Cargo)',
+  openscad: 'OpenSCAD',
 };
+
+/** A machine's system and processor, such as "macOS · Apple silicon"; only a Mac's ARM chip is Apple's. */
+export function platformLabel(os: string, arch: string): string {
+  const processor = os === 'darwin' && arch === 'arm64' ? 'Apple silicon' : labelFrom(ARCH_LABELS, arch);
+  return `${labelFrom(OS_LABELS, os)} · ${processor}`;
+}
+
+/** The owner's name for a tool or capability a machine was probed for. */
+export const toolLabel = (name: string): string => labelFrom({ ...CAPABILITY_CHIP_LABELS, ...AI_TOOL_LABELS }, name);
+
+/** What is wrong with a probed tool or capability, or null when it is ready; the probe says `not installed` for a missing program. */
+export function readinessLabel({ ready, problem }: { readonly ready: boolean; readonly problem?: string | undefined }): string | null {
+  if (ready) return null;
+  return problem === 'not installed' ? 'not installed' : 'needs attention';
+}
+
+/** A project's name: its title, else its folder's name. Never its ID. */
+export function projectDisplayName(title: string | null | undefined, path?: string | null): string {
+  return title || path?.split(/[\\/]/).filter(Boolean).at(-1) || 'Untitled project';
+}
 
 const LABEL_MAPS = {
   step: RESERVED_STEP_LABELS,

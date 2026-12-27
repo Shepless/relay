@@ -1,4 +1,4 @@
-import { compareSemver, missingInstallableTools, parseSemver, WORKER_BASE_PROVISION_TOOLS, WORKER_RUNNABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
+import { compareSemver, missingInstallableTools, parseSemver, platformLabel, readinessLabel, toolLabel, WORKER_BASE_PROVISION_TOOLS, WORKER_RUNNABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -12,7 +12,7 @@ import { Chip, Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { EmptyState, FlatGroup } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
-import { AI_TOOL_LABELS, LocalAiTools, WorkerAiTools } from './WorkerSignIn';
+import { LocalAiTools, WorkerAiTools } from './WorkerSignIn';
 import { duration } from './SliceStepTrack';
 import { formatBytes } from './files-grouping';
 import { ago } from './work-index';
@@ -161,7 +161,7 @@ function loadFacts(telemetry: Worker['telemetry']): string[] {
 
 function hardwareFacts(capabilities: Worker['capabilities']): string[] {
   if (!capabilities) return [];
-  const facts = [`${capabilities.os} ${capabilities.arch}`, `${capabilities.cpuCores} cores`, `${Math.round(capabilities.memoryMb / 1024)} GB`];
+  const facts = [platformLabel(capabilities.os, capabilities.arch), `${capabilities.cpuCores} cores`, `${Math.round(capabilities.memoryMb / 1024)} GB`];
   if (capabilities.version) facts.push(capabilities.version.startsWith('v') ? capabilities.version : `v${capabilities.version}`);
   return facts;
 }
@@ -204,8 +204,6 @@ function canUpdate(worker: Worker, serverVersion: string): boolean {
   return running !== null && latest !== null && compareSemver(running, latest) < 0;
 }
 
-const TOOL_LABELS: Partial<Record<WorkerProvisionableTool, string>> = AI_TOOL_LABELS;
-
 /** The base tools a machine lacks: what "Install all missing" asks for, by name, so nothing ready is upgraded. */
 const missingBaseTools = (found: Worker['capabilities']): readonly WorkerProvisionableTool[] => (found ? missingInstallableTools(found, WORKER_BASE_PROVISION_TOOLS) : []);
 
@@ -229,7 +227,7 @@ function useProvision(input: RpcInput<'global.workers'>, provisioning: boolean |
         if (!result) return;
         const reasons = result.results
           .filter((each) => each.status === 'failed')
-          .map((each) => `Could not install ${TOOL_LABELS[each.tool] ?? each.tool}: ${each.error ?? 'the worker gave no reason'}`);
+          .map((each) => `Could not install ${toolLabel(each.tool)}: ${each.error ?? 'the worker gave no reason'}`);
         if (reasons.length > 0) setErrors(reasons);
         else if (!result.ok) failed('the worker gave no reason');
       }, (failure: unknown) => failed(messageOf(failure)))
@@ -369,13 +367,16 @@ function Capabilities({ capabilities, hideCopilot = false }: { readonly capabili
   const probes = [...(hideCopilot ? tools.filter((tool) => tool.name !== 'copilot') : tools), { name: 'browser', version: undefined, ...browser }, { name: 'webgl', version: undefined, ...webgl }];
   return (
     <div className="flex min-w-0 flex-wrap gap-1.5">
-      {probes.map((probe) => (
-        <span key={probe.name} title={probe.ready ? undefined : probe.problem} className="inline-flex max-w-full">
-          <Chip icon={probe.ready ? 'check' : 'x'}>
-            {probe.name}{probe.version === undefined ? '' : ` ${probe.version}`}{probe.ready ? '' : ' (not ready)'}
-          </Chip>
-        </span>
-      ))}
+      {probes.map((probe) => {
+        const wrong = readinessLabel(probe);
+        return (
+          <span key={probe.name} title={probe.ready ? undefined : probe.problem} className="inline-flex max-w-full">
+            <Chip icon={probe.ready ? 'check' : 'x'}>
+              {toolLabel(probe.name)}{probe.version === undefined ? '' : ` ${probe.version}`}{wrong === null ? '' : ` · ${wrong}`}
+            </Chip>
+          </span>
+        );
+      })}
     </div>
   );
 }

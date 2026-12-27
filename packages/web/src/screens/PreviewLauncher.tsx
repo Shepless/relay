@@ -1,3 +1,4 @@
+import { projectDisplayName } from '@relay-v3/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LAUNCHER_GRID, LauncherCard, LauncherCardSkeleton, LauncherColumn, LinkButton } from '../components/preview/LauncherCard';
 import { isLive, type Status } from '../components/preview/preview-state';
@@ -90,12 +91,12 @@ interface CardProps {
 
 /** Follows one project's `preview` view, which the server serves itself: no engine wakes for it. */
 function ProjectCard({ project, stopping, stopped, control, onSettled, onRunning, ...card }: CardProps) {
-  const { projectId, iconUrl, summary } = project;
+  const { projectId, path, iconUrl, summary } = project;
   const ref = { name: 'preview', projectId } as const;
   const view = useView(ref);
   const retry = useRetryView(ref);
   const status = useLastReady(view);
-  const title = summary.title || projectId;
+  const title = projectDisplayName(summary.title, path);
   const running = status?.state === 'running';
   const settling = stopped !== undefined && status !== null && showsStoppedRun(status, stopped);
   useEffect(() => {

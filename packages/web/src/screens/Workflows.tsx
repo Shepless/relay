@@ -1,4 +1,4 @@
-import { isModelStepType, replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { isModelStepType, projectDisplayName, replaceSlotModel, workflowProblemDetails, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ComponentProps, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useProviders } from '../components/lead-chat-state';
 import { Button, ButtonGroup, IconButton } from '../components/relay/Button';
@@ -174,13 +174,15 @@ export function Workflows({ projectId }: { readonly projectId: string | null }) 
   const projects = useLastReady(view)?.projects;
   const options = useMemo(() => [
     { value: 'global', label: scopeOption('globe', 'Global (all projects)') },
-    ...(projects ?? []).map(({ projectId: id, summary }) => ({ value: 'project:' + id, label: scopeOption('folder', summary.title || id) })),
+    ...(projects ?? []).map(({ projectId: id, path, summary }) => ({ value: 'project:' + id, label: scopeOption('folder', projectDisplayName(summary.title, path)) })),
   ], [projects]);
   const scope = selected === null ? 'global' : 'project';
   const value = selected === null ? 'global' : 'project:' + selected;
-  const scopeLabel = useMemo(() => (
-    selected === null ? 'Global' : (projects?.find((each) => each.projectId === selected)?.summary.title || selected)
-  ), [projects, selected]);
+  const scopeLabel = useMemo(() => {
+    if (selected === null) return 'Global';
+    const project = projects?.find((each) => each.projectId === selected);
+    return projectDisplayName(project?.summary.title, project?.path);
+  }, [projects, selected]);
   const scopeControl = (
     <Select
       aria-label="Workflow scope"

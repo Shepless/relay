@@ -1,4 +1,4 @@
-import { formatCheckLabel, MAX_PROJECT_CHECKS, previewHostUrl, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { formatCheckLabel, MAX_PROJECT_CHECKS, previewHostUrl, projectDisplayName, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { Fragment, useRef, useState, type ReactNode } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
@@ -69,7 +69,7 @@ export function ProjectSettings({ projectId }: { readonly projectId: string }) {
 /** Says these settings are this one project's, named from the host's projects view once it has arrived. */
 function useProjectScope(projectId: string): string {
   const project = useLastReady(useView({ name: 'projects' }))?.projects.find((entry) => entry.projectId === projectId);
-  return `Applies to ${project === undefined ? 'this project' : project.summary.title || project.projectId} only`;
+  return `Applies to ${project === undefined ? 'this project' : projectDisplayName(project.summary.title, project.path)} only`;
 }
 
 /** One static icon-led hairline row inside a `FlatList`: control sits inline on desktop and drops full-width below md when `stack`. */
@@ -140,7 +140,8 @@ function useProjectNaming(projectId: string) {
   const projects = useLastReady(useView({ name: 'projects' }))?.projects;
   const domain = useLastReady(useView({ name: 'host' }))?.previewDomain;
   const named = projects?.map((entry) => ({ id: entry.projectId, name: entry.summary.title || entry.projectId }));
-  const saved = named?.find((entry) => entry.id === projectId)?.name;
+  // the address falls back to the ID as the server's does; the name field never shows it
+  const saved = projects?.find((entry) => entry.projectId === projectId)?.summary.title;
   const addressOf = (name: string) => (domain === undefined || named === undefined || name === ''
     ? null
     : previewHostUrl(named.map((entry) => (entry.id === projectId ? { ...entry, name } : entry)), projectId, domain));
@@ -237,7 +238,7 @@ function ProjectIconRow({ projectId }: { readonly projectId: string }) {
       label="Project icon"
       description="Shown beside the project’s name. PNG, SVG, WebP, JPEG or ICO, up to 256 KB"
       control={<div className="flex flex-wrap items-center gap-2">
-        <Monogram name={project?.summary.title || projectId} iconUrl={iconUrl} size="lg" />
+        <Monogram name={projectDisplayName(project?.summary.title, project?.path)} iconUrl={iconUrl} size="lg" />
         <input
           ref={picker}
           type="file"

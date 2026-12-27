@@ -1,4 +1,4 @@
-import type { GlobalInbox, InboxItem } from '@relay-v3/contract';
+import { projectDisplayName, type GlobalInbox, type InboxItem } from '@relay-v3/contract';
 import type { ViewValue } from '../../transport/ws';
 import type { Attention } from '../relay/Badge';
 
@@ -6,10 +6,10 @@ import type { Attention } from '../relay/Badge';
 
 type Project = ViewValue<'projects'>['projects'][number];
 /** What naming a project's rows needs of it. */
-type Named = Pick<Project, 'projectId' | 'iconUrl'> & { readonly summary: Pick<Project['summary'], 'title'> };
+type Named = Pick<Project, 'projectId' | 'iconUrl' | 'path'> & { readonly summary: Pick<Project['summary'], 'title'> };
 type Head = GlobalInbox['projects'][number];
 
-export const titleOf = ({ projectId, summary }: Named): string => summary.title || projectId;
+export const titleOf = ({ path, summary }: Named): string => projectDisplayName(summary.title, path);
 
 export const headsByProject = (inbox: GlobalInbox | null): ReadonlyMap<string, Head> =>
   new Map(inbox?.projects.map((head) => [head.projectId, head]));

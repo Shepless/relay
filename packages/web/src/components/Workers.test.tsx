@@ -60,8 +60,8 @@ test('join requests are decided at the top, and a card is one headline until ope
   const signedIn = [{ name: 'git', version: '2.45', ready: true }, { name: 'codex', ready: true, signedIn: true }, { name: 'copilot', ready: true }];
   await screen.answer({ ...state, requests: [], workers: [{ ...state.workers[0], capabilities: { ...state.workers[0]!.capabilities, tools: signedIn } }] });
 
-  for (const fact of ['Online', '1 / 4 jobs', 'CPU 12%', 'RAM 2.0 / 8.0 GB', 'linux x64', '16 cores', '32 GB']) expect(named('box').textContent).toContain(fact);
-  expect(named('box').textContent).not.toContain('git');
+  for (const fact of ['Online', '1 / 4 jobs', 'CPU 12%', 'RAM 2.0 / 8.0 GB', 'Linux · Intel/AMD', '16 cores', '32 GB']) expect(named('box').textContent).toContain(fact);
+  expect(named('box').textContent).not.toContain('Git');
   expect(button('Revoke')).toBeUndefined();
 
   // the panel reads again on its own, so status and load stay current
@@ -69,9 +69,10 @@ test('join requests are decided at the top, and a card is one headline until ope
   expect(screen.inputs().at(-1)).toEqual({ op: 'list' });
 
   await expand();
-  expect(named('box').textContent).toContain('git 2.45');
-  expect(named('box').textContent).not.toContain('copilot');
-  expect(named('box').textContent).toContain('browser (not ready)');
+  expect(named('box').textContent).toContain('Git 2.45');
+  expect(named('box').textContent).not.toContain('Copilot');
+  expect(named('box').textContent).toContain('Browser · needs attention');
+  expect(named('box').textContent).toContain('3D graphics');
   expect(document.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
   expect(document.body.textContent).not.toContain('Where work runs');
 
@@ -256,11 +257,11 @@ test('the main host heads the list like a worker card, and offers re-probing and
   await screen.answer(state);
   const card = named('mac');
   expect(card.compareDocumentPosition(named('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  for (const fact of ['macMain', '2 / 8 jobs', 'CPU 40%', 'RAM 4.0 / 16.0 GB', 'linux x64', '16 cores', 'v3.93.0']) expect(card.textContent).toContain(fact);
-  expect(card.textContent).not.toContain('git');
+  for (const fact of ['macMain', '2 / 8 jobs', 'CPU 40%', 'RAM 4.0 / 16.0 GB', 'Linux · Intel/AMD', '16 cores', 'v3.93.0']) expect(card.textContent).toContain(fact);
+  expect(card.textContent).not.toContain('Git');
 
   await click(card.querySelector('button[aria-expanded]') as HTMLElement);
-  expect(card.textContent).toContain('git 2.45');
+  expect(card.textContent).toContain('Git 2.45');
   for (const fact of ['Uptime1d', 'Active engines2 / 5', 'Free disk50 GB of 200 GB']) expect(card.textContent).toContain(fact);
   await click(button('Install all missing'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal', tools: ['browser', 'claude', 'agy'] });
@@ -274,7 +275,7 @@ test('the main host heads the list like a worker card, and offers re-probing and
   await click(button('Re-probe'));
   await screen.answer({ ...state, localHost: { ...localHost, capabilities: complete } });
   expect(button('Install all missing')).toBeUndefined();
-  expect(named('mac').textContent).toContain('copilot');
+  expect(named('mac').textContent).toContain('GitHub Copilot');
 
   await click(button('Re-probe'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });

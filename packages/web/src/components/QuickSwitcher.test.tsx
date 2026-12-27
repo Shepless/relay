@@ -23,7 +23,7 @@ afterEach(() => { unmountPages(); window.history.replaceState(null, '', '#'); })
 test('items: Home, projects, Add project, System settings and an offered Update, never project screens', () => {
   const labels = (location: typeof LEAD, updateTo: string | null) => buildQuickSwitcherItems({ projects: PROJECTS, location, updateTo }).map((item) => `${item.group}/${item.label}`);
   const places = [
-    'Go to/Home', 'Go to/Alpha', 'Go to/p2', 'Go to/Add project',
+    'Go to/Home', 'Go to/Alpha', 'Go to/Untitled project', 'Go to/Add project',
     'System settings/General', 'System settings/Accounts & Connections', 'System settings/Workers', 'System settings/Workflows', 'System settings/Server & Updates',
   ];
   expect(labels(HOME, null)).toEqual(places);

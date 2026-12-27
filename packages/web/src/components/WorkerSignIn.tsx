@@ -1,6 +1,6 @@
 // A worker's AI tools: installing a missing one, whether each is signed in there, and the sheet that signs one in with the same steps a
 // subscription on this computer uses. The sign-in runs on the worker, which keeps its own credential.
-import { compareSemver, parseSemver, providerAuthSpec, WORKER_RUNNABLE_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
+import { AI_TOOL_LABELS, compareSemver, parseSemver, providerAuthSpec, WORKER_RUNNABLE_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -15,8 +15,6 @@ import { ActiveInteractionStep, buildInteractionFooter, FlowSpinnerBox, isActive
 type State = RpcOutput<'global.workers'>;
 type Worker = State['workers'][number];
 type SignInInput = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' }>;
-
-export const AI_TOOL_LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini', copilot: 'Copilot' };
 
 /** Whether the installed tool reports a version older than the newest known one (unreadable versions never offer an update). */
 function isBehind(installed: string | undefined, available: State['availableVersions'], tool: WorkerAiTool): boolean {

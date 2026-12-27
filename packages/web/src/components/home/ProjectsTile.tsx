@@ -1,3 +1,4 @@
+import { projectDisplayName } from '@relay-v3/contract';
 import type { ReactNode } from 'react';
 import { homeHref, navigate, projectHref, type ProjectScreen } from '../../layouts/nav';
 import { messageOf } from '../../transport/error';
@@ -108,7 +109,7 @@ interface ProjectRowProps {
 function ProjectRow({ project, high, stale, onRemove }: ProjectRowProps) {
   const socket = useTransport();
   const { projectId, path, summary, iconUrl } = project;
-  const title = summary.title || projectId;
+  const title = projectDisplayName(summary.title, path);
   const status = statusOf(project, stale);
   const restart = () => {
     socket.call('global.projects.restartEngine', { projectId }).then(
@@ -140,7 +141,7 @@ function ProjectRow({ project, high, stale, onRemove }: ProjectRowProps) {
           className="relative z-10"
           items={[
             { id: 'restart', label: 'Restart engine', icon: 'refresh-cw', onSelect: restart },
-            { id: 'remove', label: 'Remove project…', icon: 'trash-2', destructive: true, onSelect: () => onRemove({ projectId, title: summary.title || null, path: path ?? null }) },
+            { id: 'remove', label: 'Remove project…', icon: 'trash-2', destructive: true, onSelect: () => onRemove({ projectId, title, path: path ?? null }) },
           ]}
         />
       </div>

@@ -1,3 +1,4 @@
+import { projectDisplayName } from '@relay-v3/contract';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { enqueueLeadDraftHandoff } from './architecture/lead-draft-handoff';
@@ -23,11 +24,11 @@ export interface SendTargets {
  */
 function SendTargetsReader({ projectId, onRead }: { readonly projectId: string; readonly onRead: (targets: SendTargets | null) => void }) {
   const projects = useLastReady(useView(PROJECTS_VIEW))?.projects ?? [];
-  const key = JSON.stringify(projects.map((project) => ({ projectId: project.projectId, title: project.summary.title || project.projectId })));
+  const key = JSON.stringify(projects.map((project) => ({ projectId: project.projectId, title: projectDisplayName(project.summary.title, project.path) })));
   const targets = useMemo<SendTargets | null>(() => {
     const names = JSON.parse(key) as ProjectName[];
     const others = names.filter((each) => each.projectId !== projectId);
-    return others.length === 0 ? null : { sourceTitle: names.find((each) => each.projectId === projectId)?.title ?? projectId, others };
+    return others.length === 0 ? null : { sourceTitle: names.find((each) => each.projectId === projectId)?.title ?? projectDisplayName(null), others };
   }, [key, projectId]);
   useEffect(() => {
     onRead(targets);
