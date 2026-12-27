@@ -2,6 +2,7 @@
 // in the head's own build worktree (whose installs and caches are warm), so one check covers them all and the branch moves
 // once. The stack is detached, so no branch moves until then. Git refs alone say what a crash interrupted: no table does.
 import { writeLanded, type LandedRange, type SqlConnection } from '@relay-v3/storage';
+import { isDependencyFile } from '../execution/workspace-setup';
 import { readSliceDelivery, type DeliveryTarget } from '../pipeline/delivery-target';
 import { pendingResolution } from '../pipeline/resolve-conflict';
 import {
@@ -98,22 +99,11 @@ function followers(conn: SqlConnection, head: BatchSlice, alone: (runId: string)
   return (end === -1 ? rest : rest.slice(0, end)).map(({ sliceId, runId }) => ({ sliceId, runId }));
 }
 
-/** Manifests and lockfiles: a slice changing one needs installs the head's worktree does not have. */
-const DEPENDENCY_FILES: ReadonlySet<string> = new Set([
-  'package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb',
-  'pyproject.toml', 'poetry.lock', 'uv.lock', 'Pipfile', 'Pipfile.lock', 'setup.py', 'setup.cfg', 'environment.yml',
-  'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum', 'go.work', 'go.work.sum', 'Gemfile', 'Gemfile.lock', 'composer.json', 'composer.lock',
-  'pubspec.yaml', 'pubspec.lock', 'mix.exs', 'mix.lock', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle',
-  'settings.gradle.kts', 'gradle.properties', 'gradle.lockfile', 'libs.versions.toml', 'packages.config', 'packages.lock.json',
-  'Directory.Packages.props', 'Directory.Build.props', 'Package.swift', 'Package.resolved', 'Podfile', 'Podfile.lock',
-]);
-const DEPENDENCY_PATTERN = /(^|\/)(requirements|constraints)[^/]*\.(txt|in)$|(^|\/)requirements\/[^/]+\.(txt|in)$|\.(gemspec|csproj|fsproj|vbproj)$/;
-
 /** Whether any of `paths` is a manifest or lockfile, or is (in) a file or folder the build recipe copies or links into a worktree. */
 function changesSetup(conn: SqlConnection, paths: readonly string[]): boolean {
   const recipe = readBuildRecipe(conn);
   const provided = [...recipe.copy, ...recipe.link].map((path) => path.replace(/^(\.\/)+|\/+$/g, ''));
-  return paths.some((path) => DEPENDENCY_FILES.has(path.slice(path.lastIndexOf('/') + 1)) || DEPENDENCY_PATTERN.test(path)
+  return paths.some((path) => isDependencyFile(path)
     || provided.some((each) => path === each || path.startsWith(`${each}/`) || each.startsWith(`${path}/`)));
 }
 

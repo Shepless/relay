@@ -48,18 +48,27 @@ export class WorktreeSetupError extends Error {
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 const LOCKFILES: ReadonlySet<string> = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
 /** Files whose content decides what the recipe's installs would do, besides the lockfiles. */
-const MANIFESTS = new Set([
+const MANIFESTS: ReadonlySet<string> = new Set([
   'package.json', 'npm-shrinkwrap.json', 'pnpm-workspace.yaml', '.npmrc', '.yarnrc', '.yarnrc.yml',
-  'pyproject.toml', 'uv.lock', 'poetry.lock', 'Pipfile', 'Pipfile.lock', 'setup.py', 'setup.cfg',
-  'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum', 'Gemfile', 'Gemfile.lock',
+  'pyproject.toml', 'uv.lock', 'poetry.lock', 'Pipfile', 'Pipfile.lock', 'setup.py', 'setup.cfg', 'environment.yml',
+  'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum', 'go.work', 'go.work.sum', 'Gemfile', 'Gemfile.lock', 'composer.json', 'composer.lock',
+  'pubspec.yaml', 'pubspec.lock', 'mix.exs', 'mix.lock', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle',
+  'settings.gradle.kts', 'gradle.properties', 'gradle.lockfile', 'libs.versions.toml', 'packages.config', 'packages.lock.json',
+  'Directory.Packages.props', 'Directory.Build.props', 'Package.swift', 'Package.resolved', 'Podfile', 'Podfile.lock',
 ]);
-/** pip's lists go by many names: `requirements-dev.txt`, `test-requirements.in`, `requirements/base.txt`. */
-const REQUIREMENTS = /requirements[^/]*(?:\/[^/]+)?\.(?:txt|in)$/;
+/**
+ * pip's lists go by many names: `requirements-dev.txt`, `test-requirements.in`, `requirements/base.txt`, `constraints.txt`.
+ * Ruby and .NET name their manifests after the project.
+ */
+const DEPENDENCY_PATTERN = /requirements[^/]*(?:\/[^/]+)?\.(?:txt|in)$|(?:^|\/)constraints[^/]*\.(?:txt|in)$|\.(?:gemspec|csproj|fsproj|vbproj)$/;
 
-/** Whether a tracked file's content decides what the recipe's installs would do: once one changes, they are owed again. */
+/**
+ * Whether a tracked file's content decides what the recipe's installs would do: once one changes, they are owed again,
+ * and its slice cannot be checked in another slice's worktree.
+ */
 export function isDependencyFile(path: string): boolean {
   const name = posix.basename(path);
-  return MANIFESTS.has(name) || LOCKFILES.has(name) || REQUIREMENTS.test(path);
+  return MANIFESTS.has(name) || LOCKFILES.has(name) || DEPENDENCY_PATTERN.test(path);
 }
 
 const TAIL_CHARS = 4000;

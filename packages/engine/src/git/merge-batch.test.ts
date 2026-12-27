@@ -84,7 +84,7 @@ test('leaves out a conflicting or already-applied follower and lands the rest', 
 
 test('leaves out followers that need other installs, hold uncommitted or untested work, and never passes a held one or a pull request', async () => {
   const { conn, builds, stack } = await queued(
-    [{ 'a.txt': 'a' }], [{ 'api/requirements-dev.txt': 'x' }], [{ 'config/local.json': '{}' }], [{ 'd.txt': 'd' }],
+    [{ 'a.txt': 'a' }], [{ 'android/build.gradle': 'x' }], [{ 'config/local.json': '{}' }], [{ 'd.txt': 'd' }],
   );
   new RecipeStore(conn).save('build', { copy: ['config'] }, 1);
   const { path, runId, branch } = builds[3]!;

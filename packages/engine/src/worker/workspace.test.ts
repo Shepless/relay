@@ -38,8 +38,22 @@ test('checks out the exact commit, keeps the folder warm, and installs again onl
   await step(3, third, second);
   expect(read(dir, 'cache.log')).toBe('x\nx\n');
 
+  let tip = third;
+  let n = 4;
+  for (const file of ['app/build.gradle.kts', 'Package.resolved', 'src/App.csproj']) {
+    const next = commit(repo, { [file]: 'changed' });
+    await step(n++, next, tip);
+    tip = next;
+  }
+  expect(read(dir, 'cache.log')).toBe('x\n'.repeat(5));
+
+  // The lockfiles are unchanged, so the warm install stands.
+  const sourceOnly = commit(repo, { 'a.txt': 'three' });
+  await step(n++, sourceOnly, tip);
+  expect(read(dir, 'cache.log')).toBe('x\n'.repeat(5));
+
   rmSync(join(dir, 'cache.log'));
   rmSync(join(staged, '.env'));
-  await step(4, commit(repo, { 'a.txt': 'four' }), third);
+  await step(n, commit(repo, { 'a.txt': 'four' }), sourceOnly);
   expect([read(dir, 'cache.log'), read(dir, '.env')]).toEqual(['x\n', null]);
 });
