@@ -631,6 +631,7 @@ test.each([1, 2])('remote-merge-retest-binding: a worker pass for %s slice(s) la
   const tested: string[] = [];
   const remoteJobs: RemoteJobs = {
     repoDir: repo.repo, jobsDir, workersOnly: () => Promise.resolve(true), receive: () => undefined,
+    open: () => { throw new Error('no AI turn here'); },
     run: ({ start }) => {
       const build = worktrees.buildFor(start.runId)!.path;
       // the build moves under the first run only
