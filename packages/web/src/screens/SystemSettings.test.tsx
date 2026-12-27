@@ -69,7 +69,7 @@ const pick = (name: string) => act(() => Array.from(document.querySelectorAll('l
 const radios = (group: string) =>
   Array.from(document.querySelectorAll<HTMLInputElement>(`fieldset[aria-label="${group}"] input[type="radio"]`)).map((radio) => `${radio.closest('label')?.textContent}${radio.checked ? '*' : ''}`);
 /** The settings section whose accessible name matches `title`. */
-const region = (title: string) => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
+const region = (title: string) => Array.from(document.querySelectorAll<HTMLElement>('section')).find((each) => each.getAttribute('aria-label') === title) ?? null;
 /** A KPI or telemetry figure, by the label just before it. */
 const stat = (label: string) => Array.from(document.querySelectorAll('span')).find((each) => each.textContent === label)?.nextElementSibling?.textContent;
 const chrome = () => document.querySelector('[data-slot="settings-chrome-fallback"]')?.textContent;

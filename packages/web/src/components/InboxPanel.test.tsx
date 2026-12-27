@@ -28,7 +28,7 @@ const all = () => Array.from(document.querySelectorAll('button'));
 const press = (label: string) => act(async () => all().find((each) => (each.getAttribute('aria-label') ?? each.textContent) === label)!.click());
 const tabs = () => Array.from(document.querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent);
 const titles = () => Array.from(document.querySelectorAll('h4'), (each) => each.textContent);
-const bar = (label: string) => document.querySelector<HTMLButtonElement>(`section[aria-label="${label}"] [aria-expanded]`)!;
+const bar = (label: string) => Array.from(document.querySelectorAll('section')).find((each) => each.getAttribute('aria-label') === label)!.querySelector<HTMLButtonElement>('[aria-expanded]')!;
 const toggle = (label: string) => act(async () => bar(label).click());
 const sections = () => Array.from(document.querySelectorAll('section'), (each) => [each.getAttribute('aria-label'), bar(each.getAttribute('aria-label')!).getAttribute('aria-expanded')]);
 
