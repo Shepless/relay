@@ -1,4 +1,4 @@
-// The git half of a slice's merge recoveries (its one merge-conflict resolution and its rebase repairs): its build
+// The git half of a slice's merge recoveries (its merge-conflict resolutions and its rebase repairs): its build
 // squashed to a single commit and replayed onto a fresh target commit (`main`, or its milestone branch's tip; conflicts left in the worktree for the Coder), then
 // checked for leftover conflicts and committed.
 // Before anything moves, the branch tip and the worktree's base are kept as refs, so any failure (here, in the Coder's

@@ -1211,10 +1211,10 @@ describe('onFailure policies', () => {
   });
 
   test.each([
-    { name: 'a second conflict', script: { merge: ['c', 'c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test', 'merge'] },
-    { name: 'a resolution that fails', script: { merge: ['c'], resolve_conflict: ['c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict'] },
-    { name: 'a check that fails on the resolution', script: { merge: ['c'], test: ['ok', 'c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test'] },
-  ])('$name holds as merge_failed at the merge, and a retry grants a fresh resolution', async ({ script, calls: expected }) => {
+    { name: 'a fourth conflict', spent: 3, script: { merge: ['c', 'c', 'c', 'c'] }, calls: ['build', 'test', 'review', 'merge', ...Array.from({ length: 3 }, () => ['resolve_conflict', 'test', 'merge']).flat()] },
+    { name: 'a resolution that fails', spent: 1, script: { merge: ['c'], resolve_conflict: ['c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict'] },
+    { name: 'a check that fails on the resolution', spent: 1, script: { merge: ['c'], test: ['ok', 'c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test'] },
+  ])('$name holds as merge_failed at the merge, and a retry grants a fresh resolution', async ({ spent, script, calls: expected }) => {
     const conn = testProject();
     const conflict = { outcome: 'failed' as const, summary: 'Conflicts with main', failureKind: 'merge_conflict' as const };
     const answers = Object.fromEntries(Object.entries(script).map(([step, list]) => [step, list.map((each) => (each === 'c' ? conflict : each as 'ok'))]));
@@ -1227,7 +1227,7 @@ describe('onFailure policies', () => {
     expect(calls).toEqual(expected);
     expect(calls).not.toContain('repair');
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
-    expect(runtimeRow(conn, 's1')).toMatchObject({ conflict_resolutions: 1, merge_queue_seq: null });
+    expect(runtimeRow(conn, 's1')).toMatchObject({ conflict_resolutions: spent, merge_queue_seq: null });
   });
 
   test.each([

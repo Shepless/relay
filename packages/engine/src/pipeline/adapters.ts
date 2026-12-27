@@ -565,7 +565,7 @@ const abortKind = ({ step }: Pick<StepContext, 'step'>, kind: 'no_verdict' | 'ru
   (step.step_type === 'review' ? kind : undefined);
 
 /**
- * The one merge-conflict resolution: the build squashed and replayed onto its fresh target (main, or its milestone branch), the Coder's turn on what
+ * A merge-conflict resolution: the build squashed and replayed onto its fresh target (main, or its milestone branch), the Coder's turn on what
  * conflicted (none when it replays cleanly), then the result checked and committed. Any failure rolls the build back
  * to its tip before the resolution and fails as `merge_conflict`, which the runner holds as `merge_failed`.
  */

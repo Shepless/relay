@@ -9,7 +9,7 @@ export type FailureAction =
   | { readonly kind: 'retry'; readonly immediate?: true }
   /** A review its runner could not run (no verdict): its route is marked failed and the next reviewer runs at once. */
   | { readonly kind: 'switch' }
-  /** A merge that conflicted with main: the slice gives up its queue place and a Coder resolves it, once. */
+  /** A merge that conflicted with main: the slice gives up its queue place and a Coder resolves it, a bounded number of times. */
   | { readonly kind: 'resolve_conflict'; readonly step: WorkflowStep }
   /** A rebased build that fails its tests: the slice gives up its queue place and a Coder repairs it on that build, a bounded number of times. */
   | { readonly kind: 'rebase_repair'; readonly step: WorkflowStep }
@@ -27,7 +27,7 @@ export type FailureKind = StepFailureKind;
 /** The step name a merge-conflict resolution runs under: the Coder's repair, on the slice's rebased build. */
 export const RESOLVE_CONFLICT = RESERVED_STEP_NAMES[0];
 /** Conflict resolutions a slice gets per owner retry. */
-const CONFLICT_RESOLUTIONS = 1;
+const CONFLICT_RESOLUTIONS = 3;
 /** The step name a post-rebase repair runs under: the Coder's repair, on the rebased build whose tests failed. */
 export const REBASE_REPAIR = RESERVED_STEP_NAMES[1];
 /** The current step the one replan runs as, so a restart mid-replan replans again rather than losing it. */
@@ -111,7 +111,8 @@ function rebaseRepairStep(workflow: Workflow): WorkflowStep | undefined {
  * The action for `failure`, in order: a `needs_decision` verdict always goes straight to the owner; a review that ended
  * with no verdict at all never repairs or replans: a runner abort switches to the next reviewer at once, anything else
  * retries while it may and then holds; a check that did not run or timed out goes straight to the owner, with no retry
- * and no paid repair; a merge conflict is resolved once and then holds, as an empty build does at once; a rebased build
+ * and no paid repair; a merge conflict is resolved up to three times (sibling merges can outrace a resolution) and then
+ * holds; an empty build holds at once; a rebased build
  * whose tests fail (at the merge, or on the check after a merge recovery) or a rebase repair that failed is repaired on
  * that build at once, up to twice, then holds, never blindly retried; tests that
  * failed rerun once at once, and no more; any other failed dispatch (not a verdict) retries while its step has retries
@@ -151,8 +152,9 @@ function unrun(failure: Failure): FailureAction | null {
 }
 
 /**
- * A check that never ran or timed out, or a merge that cannot land: no retry or repair can fix it. A conflict gets its
- * one resolution first; an empty build, a spent resolution or a workflow with no Coder to resolve it holds.
+ * A check that never ran or timed out, or a merge that cannot land: no retry or repair can fix it. A conflict gets a
+ * resolution while any are left; an empty build, a failed resolution, spent resolutions or a workflow with no Coder to
+ * resolve it holds.
  */
 function faultHold(failure: Failure): FailureAction | null {
   const { failureKind, step, error, workflow } = failure;

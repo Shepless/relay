@@ -30,10 +30,13 @@ test('a review verdict asking for changes still goes to repair: only execution f
   expect(onFailure(failure('review', { verdict: 'changes_needed', failureKind: 'no_verdict' }))).toMatchObject({ kind: 'repair' });
 });
 
-test('a merge conflict is resolved once on the Coder\'s repair step; a second, or one with no Coder, holds as merge_failed', () => {
+test('a merge conflict is resolved up to three times on the Coder\'s repair step; a fourth, or one with no Coder, holds as merge_failed', () => {
   const resolve = onFailure(failure('merge', { failureKind: 'merge_conflict', files: ['a.ts'] }));
   expect(resolve).toEqual({ kind: 'resolve_conflict', step: { ...stepOf('repair'), step_name: RESOLVE_CONFLICT, step_type: 'repair' } });
-  expect(onFailure(failure('merge', { failureKind: 'merge_conflict', files: ['a.ts'], conflictResolutionsUsed: 1 })))
+  for (const conflictResolutionsUsed of [1, 2]) {
+    expect(onFailure(failure('merge', { failureKind: 'merge_conflict', conflictResolutionsUsed }))).toMatchObject({ kind: 'resolve_conflict' });
+  }
+  expect(onFailure(failure('merge', { failureKind: 'merge_conflict', files: ['a.ts'], conflictResolutionsUsed: 3 })))
     .toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', detail: { files: ['a.ts'] } } });
   const noCoder = workflow('feature', {}, { build: { enabled: false }, repair: { enabled: false } });
   expect(onFailure({ ...failure('merge', { failureKind: 'merge_conflict' }), workflow: noCoder })).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
