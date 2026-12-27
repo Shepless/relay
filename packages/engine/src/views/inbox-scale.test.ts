@@ -36,13 +36,14 @@ const allowScans = { json_each: 'the at most 50 ids of one set-aside page', w: '
 const read = <T>(maxQueries: number, work: (db: DatabaseSync) => T) => withinBudget(engine.conn.db, { maxQueries, allowScans }, work);
 
 test('the Project Inbox over 12,000 finished tasks and 12,000 failed runs reads a bounded page of each list by index', async () => {
-  // fourteen sources, three more pages past the done and shipped tasks, two set-aside pages with a lookup each, and the answered questions
-  const inbox = await read(22, (db) => inboxSource(db, () => 13000).load());
+  // fourteen sources, three more pages past the done and shipped tasks, two set-aside pages with a lookup each, the answered questions, and one count each for the held builds, failed runs and done tasks
+  const inbox = await read(25, (db) => inboxSource(db, () => 13000).load());
   const finished = inbox.items.filter((item) => item.kind === 'completion');
   expect([finished.length, finished[0]?.entityId]).toEqual([50, 'f11799']);
   expect(inbox.items.filter((item) => item.kind === 'slice')).toHaveLength(50);
   expect(inbox.items.filter((item) => item.kind === 'playbook')).toHaveLength(50);
   expect([inbox.done.length, inbox.snoozed.length]).toEqual([25, 25]); // the shipped half of each page has no card to restore
+  expect(inbox.counts.high).toBe(12060);
 
   const cursor = (source: InboxCursor['source']) => inbox.more.find((more) => more.source === source)!;
   const older = await read(2, (db) => inboxSource(db, () => 13000, cursor('completion')).load());
@@ -52,8 +53,8 @@ test('the Project Inbox over 12,000 finished tasks and 12,000 failed runs reads 
 });
 
 test('the head the host keeps is read within the same bounds, and counts every High item exactly', async () => {
-  // the fourteen source pages, three more past the done and shipped tasks, and one count each for the held builds and failed runs
-  const head = await read(19, (db) => inboxHeadSource(db, () => 13000).load());
+  // the fourteen source pages, three more past the done and shipped tasks, and one count each for the held builds, failed runs and done tasks
+  const head = await read(20, (db) => inboxHeadSource(db, () => 13000).load());
   expect(head.counts).toMatchObject({ high: 12060 });
   expect(head.items.filter((item) => item.priority === 'high')).toHaveLength(100);
 });

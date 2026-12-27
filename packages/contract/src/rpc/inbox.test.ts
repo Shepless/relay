@@ -8,7 +8,7 @@ const item = {
   ...listed, priority: 'high', badge: 'Question', canDismiss: false, canSnooze: true, alertKey: 'highQuestion',
   actions: [{ verb: 'answer', label: 'Answer', cardId: 4, choices: ['Teal', 'Purple'] }, { verb: 'open', label: 'Close' }],
 };
-const head = (items: readonly object[]) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'inbox', value: { items, counts: { high: 1 }, more: [], done: [], snoozed: [] } } });
+const head = (items: readonly object[]) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'inbox', value: { items, counts: { high: 1, normal: 0, low: 0 }, more: [], done: [], snoozed: [] } } });
 const accepts = (value: object): boolean => viewPatch.safeParse(head([value])).ok;
 
 test('an item declares its priority, badge, what it allows and one or two buttons, all together, with at most one thing to view', () => {
@@ -54,6 +54,8 @@ test('Home lists host and preview items and triages them by the version it liste
   }
   expect(triage.safeParse({ op: 'archive', kind: 'sign_in', entityId: 'claude' }).ok).toBe(false);
   expect(RPC_CATALOG['chat.inbox'].input.safeParse({ op: 'markRead', ...ref, upToOrdinal: 12 }).ok).toBe(true);
+  const clears = (priority: string) => RPC_CATALOG['chat.inbox'].input.safeParse({ op: 'archivePriority', priority }).ok;
+  expect([clears('normal'), clears('low'), clears('high')]).toEqual([true, true, false]);
 
   const followed = { type: 'view.sub', subId: 's', view: { name: 'workRail', projectId: 'p1', runId: RUN } };
   expect(viewSub.parse(followed)).toEqual(followed);

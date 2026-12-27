@@ -142,8 +142,8 @@ const releaseItem = (row: ReleaseRow): Candidate => {
 };
 
 export const WAIT_SOURCES = {
-  question: sourceOf('question', QUESTIONS, questionItem, { kinds: ['question', 'approval'], tables: [QUESTION_CARDS, 'sessions'], counted: true }),
-  slice: sourceOf('slice', HELD, heldItem, { kinds: ['slice'], tables: ['slices'], folds: true, counted: true }),
-  parkedPlaybook: sourceOf('parkedPlaybook', PARKED, parkedItem, { kinds: ['playbook'], tables: ['runs'], folds: true, counted: true }),
-  release: sourceOf('release', RELEASES, releaseItem, { kinds: ['release'], tables: ['releases', 'milestones', 'step_dispatches'], folds: true, counted: true }),
+  question: sourceOf('question', QUESTIONS, questionItem, { kinds: ['question', 'approval'], tables: [QUESTION_CARDS, 'sessions'] }),
+  slice: sourceOf('slice', HELD, heldItem, { kinds: ['slice'], tables: ['slices'], folds: true }),
+  parkedPlaybook: sourceOf('parkedPlaybook', PARKED, parkedItem, { kinds: ['playbook'], tables: ['runs'], folds: true }),
+  release: sourceOf('release', RELEASES, releaseItem, { kinds: ['release'], tables: ['releases', 'milestones', 'step_dispatches'], folds: true }),
 } satisfies Record<string, Source>;

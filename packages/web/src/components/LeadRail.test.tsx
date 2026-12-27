@@ -50,7 +50,7 @@ const report = (entityId: string, over: object) => ({
   kind: 'chat', entityId, occurrence: '7', title: entityId, subtitle: 'Lead', occurredAt: 1, readAt: null, sessionId: CHAT,
   priority: 'high', badge: 'Reminder', canDismiss: true, canSnooze: true, alertKey: 'highReminder', actions: [{ verb: 'open', label: 'Open chat' }], ...over,
 });
-const inbox = { items: [report('Check the deploy', {}), report('Elsewhere', { sessionId: '99999999-2222-4333-8444-555555555555' })], counts: { high: 2 }, more: [], done: [], snoozed: [] };
+const inbox = { items: [report('Check the deploy', {}), report('Elsewhere', { sessionId: '99999999-2222-4333-8444-555555555555' })], counts: { high: 2, normal: 0, low: 0 }, more: [], done: [], snoozed: [] };
 
 test('the panel opens on Inbox, keeps its tab in the address and has no Source tab', async () => {
   const wire = mountRail();

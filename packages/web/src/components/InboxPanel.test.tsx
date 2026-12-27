@@ -67,3 +67,19 @@ test('a snoozed item is back in To do once the server lists the same occurrence 
   expect(tabs()).toEqual(['To do2', 'Snoozed', 'Done']);
   expect(titles()).toEqual(['Any day?', 'Weekly']);
 });
+
+test('counts past what is carried decrement by one, a capped Done shows a plus, and only Normal and Low clear at once', async () => {
+  const cleared: string[] = [];
+  function Capped() {
+    return <InboxPanel rows={ROWS} snoozed={[]} done={[{ projectId: 'p1', item: item('Old'), at: 1, how: 'done' }]} doneHasMore
+      totals={{ high: 1, normal: 60, low: 0 }} onClearPriority={(priority) => cleared.push(priority)} actions={useInboxActions()} />;
+  }
+  renderOnWire(<Capped />);
+  expect(tabs()).toEqual(['To do61', 'Snoozed', 'Done1+']);
+  expect(all().filter((each) => each.textContent === 'Clear all').map((each) => each.getAttribute('aria-label'))).toEqual(['Clear all Normal']);
+  await press('Clear all Normal');
+  expect(cleared).toEqual(['normal']);
+  await press('Dismiss');
+  expect(tabs()).toEqual(['To do60', 'Snoozed', 'Done1+']);
+  expect(document.body.textContent).toContain('Normal · 59');
+});

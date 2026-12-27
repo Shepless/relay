@@ -1,7 +1,7 @@
 // Chat changes the owner makes, each in one `BEGIN IMMEDIATE` transaction that announces the sessions, turns and items
 // it wrote so the `chats` view and the `chat` stream follow. A message the owner sends is kept in the chat's
 // queue (`ChatQueue`): the agent runtime takes it from there, and until then it can be edited, removed or taken back.
-import { cleanPlainText, RUNNERS, type RpcInput, type SessionId } from '@relay-v3/contract';
+import { canDismiss, cleanPlainText, RUNNERS, type RpcInput, type SessionId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { addModelSwitch, messageOf, payloadOf, SHOWN_KINDS, type ReadBlob } from './chat-items';
@@ -9,7 +9,7 @@ import { settleWakeClaims } from '../acp/wakes';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 import { assertChatOpenToChange, assertHandoverDeletable, cancelPendingHandover, dropHandoverAttempts } from './handover-cutover';
 import { deferHandoverSuggestion } from './handover-health';
-import { inboxStanding } from './inbox';
+import { inboxStanding, openItems } from './inbox';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
 type Open = RpcInput<'chat.open'>;
@@ -558,6 +558,23 @@ export class ChatWrites {
       this.conn.prepare(DROP_STALE_STATE).run(kind, entityId, occurrence);
       this.conn.prepare(INBOX_WRITES[write]).run(kind, entityId, occurrence, at);
       this.conn.changed('inbox_state', `${kind}:${entityId}`);
+    });
+  }
+
+  /**
+   * Marks Done every open item of `priority` that may be dismissed, on every page, in one transaction; a snoozed item or a
+   * live blocker is left as it is. Answers how many.
+   */
+  archivePriority(priority: 'normal' | 'low'): number {
+    return this.conn.transaction(() => {
+      const now = this.now();
+      const cleared = openItems(this.conn, now).filter((item) => item.priority === priority && canDismiss(item));
+      for (const { kind, entityId, occurrence } of cleared) {
+        this.conn.prepare(DROP_STALE_STATE).run(kind, entityId, occurrence);
+        this.conn.prepare(INBOX_WRITES.archive).run(kind, entityId, occurrence, now);
+      }
+      if (cleared.length > 0) this.conn.changed('inbox_state', priority);
+      return cleared.length;
     });
   }
 

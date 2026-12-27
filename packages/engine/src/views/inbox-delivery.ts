@@ -3,12 +3,15 @@
 // release has none, for the release's own card stands for it.
 import { NO_OPEN_RELEASE, readySlice, workFinished } from '../release/store';
 import {
-  capabilities, openAction, plain, sourceOf, statementsOf, type Candidate, type MilestoneRef, type SliceRef, type Source,
+  capabilities, LOW_WINDOW_DAYS, openAction, plain, sourceOf, statementsOf, within, type Candidate, type MilestoneRef, type SliceRef, type Source,
 } from './inbox-source';
 
-/** Whether slice `s` or any other slice of its milestone meets `condition`, a condition on alias `o`. */
+/**
+ * Whether slice `s` or any other slice of its milestone meets `condition`, a condition on alias `o`. The index is named:
+ * left to itself SQLite may seek by state, visiting every finished slice for each one counted.
+ */
 const member = (condition: (alias: string) => string): string => `(EXISTS (
-    SELECT 1 FROM slices AS o WHERE o.milestone_id = s.milestone_id AND ${condition('o')}) OR (${condition('s')}))`;
+    SELECT 1 FROM slices AS o INDEXED BY slices_milestone WHERE o.milestone_id = s.milestone_id AND ${condition('o')}) OR (${condition('s')}))`;
 
 /** Finished work stands for its unit through its newest finished slice. */
 const NEWEST_OF_UNIT = `(s.milestone_id IS NULL OR NOT EXISTS (SELECT 1 FROM slices AS n WHERE n.milestone_id = s.milestone_id
@@ -40,7 +43,10 @@ const UNITS = statementsOf({
   table: 'slices AS s', index: 'slices_completed_recent', joins: 'LEFT JOIN milestones AS m ON m.id = s.milestone_id',
   where: "s.state IN ('completed', 'released')", at: 's.completed_at', id: 's.id', kind: UNIT_KIND, entityId: 'coalesce(s.milestone_id, s.id)',
   occurrence: UNIT_OCCURRENCE, window: true,
-  eligible: `s.state = 'completed' AND s.release_id IS NULL AND ${workFinished('s')} AND ${NEWEST_OF_UNIT} AND NOT ${IN_OPEN_RELEASE}`,
+  // A unit that is only done is Low history, so it leaves sooner than one still to ship or merge.
+  eligible: `s.state = 'completed' AND s.release_id IS NULL AND ${workFinished('s')} AND ${NEWEST_OF_UNIT} AND NOT ${IN_OPEN_RELEASE}
+    AND ((${PHASE}) <> 'done' OR ${within('s.completed_at', LOW_WINDOW_DAYS)})`,
+  normal: `(${PHASE}) <> 'done'`, low: `(${PHASE}) = 'done'`,
   // Ids are of slices (quick tasks) or milestones; each is found through its own key.
   match: `s.id IN (WITH w(v) AS (SELECT value FROM json_each(?))
     SELECT id FROM slices WHERE id IN w UNION ALL SELECT id FROM slices WHERE milestone_id IN w)`,
@@ -79,7 +85,7 @@ const SHIPPED = statementsOf({
   columns: "r.id AS releaseId, coalesce(m.title, r.title) AS title, nullif(r.version, '') AS version",
   table: 'releases AS r', index: 'releases_recent', joins: 'LEFT JOIN milestones AS m ON m.id = r.milestone_id',
   where: 'r.released_at IS NOT NULL', at: 'r.released_at', id: 'r.id', kind: "'release'", entityId: 'r.id',
-  occurrence: "'shipped:' || r.released_at", window: true,
+  occurrence: "'shipped:' || r.released_at", window: true, windowDays: LOW_WINDOW_DAYS, low: '1',
 });
 
 const shippedItem = (row: { releaseId: string; occurrence: string; title: string; version: string | null; at: number }): Candidate => ({

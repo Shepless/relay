@@ -3,14 +3,14 @@
 // `inbox-source.ts` says. Nothing here writes: state kept for an earlier occurrence of an item is simply ignored.
 // `inboxStanding` answers from the same sources which occurrence of one item is current, and whether it still stops work.
 import {
-  compareInboxItems, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, isBlockingAlert, type InboxCursor, type InboxHead, type InboxItem, type InboxPriority,
+  compareInboxItems, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, INBOX_PRIORITIES, isBlockingAlert, type InboxCursor, type InboxHead, type InboxItem,
   type ProjectInbox,
 } from '@relay-v3/contract';
 import { QUESTION_CARDS } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
 import { DELIVERY_SOURCES } from './inbox-delivery';
 import { RESULT_SOURCES } from './inbox-results';
-import { card, LISTED, plain, TITLE_CHARS, type Conn, type Part, type Source, type SourceName } from './inbox-source';
+import { card, LISTED, plain, TITLE_CHARS, type Conn, type Part, type Source, type SourceName, type Totals } from './inbox-source';
 import { QUESTION_COLUMNS, QUESTION_OCCURRENCE, questionItem, WAIT_SOURCES, type QuestionRow } from './inbox-waits';
 import type { Changes, ViewSource } from './hub';
 
@@ -34,9 +34,14 @@ export function inboxStanding(conn: Conn, kind: string, entityId: string, now: n
   return null;
 }
 
-/** What `parts` hold: a part's own total where it has one, else what it lists. */
-function countsOf(parts: readonly Part[]): InboxHead['counts'] {
-  return { high: parts.reduce((high, { items, totals }) => high + (totals?.high ?? items.filter((item) => item.priority === 'high').length), 0) };
+/** What `parts` hold: a part's own totals where it has them, else what it lists. */
+function countsOf(parts: readonly Part[]): Totals {
+  const counts = { high: 0, normal: 0, low: 0 };
+  for (const { items, totals } of parts) {
+    if (totals === undefined) for (const item of items) counts[item.priority] += 1;
+    else for (const priority of INBOX_PRIORITIES) counts[priority] += totals[priority];
+  }
+  return counts;
 }
 
 function combined(parts: readonly Part[]): ProjectInbox {
@@ -53,13 +58,13 @@ function headOf(parts: readonly Part[]): InboxHead {
     ...parts.flatMap((part) => part.snoozed),
   ].sort(compareInboxItems);
   const high = items.filter((item) => item.priority === 'high');
-  return { items: [...high.slice(0, INBOX_HEAD_HIGH_CAP), ...items.slice(high.length, high.length + INBOX_HEAD_CAP)], counts: countsOf(parts) };
+  return { items: [...high.slice(0, INBOX_HEAD_HIGH_CAP), ...items.slice(high.length, high.length + INBOX_HEAD_CAP)], counts: { high: countsOf(parts).high } };
 }
 
 /** The newest `source` lists, with its total when it was not read to its end: one that was has listed all it counts. */
 function readCounted(source: Source, conn: Conn, now: number): Part {
   const part = source.read(conn, now);
-  return source.counted && part.more ? { ...part, totals: source.totals(conn, now) } : part;
+  return part.more ? { ...part, totals: source.totals(conn, now) } : part;
 }
 
 /** Whether `changes` can alter what `source` lists; `cardsMoved`: whether the open cards that may stand for its items changed. */
@@ -69,7 +74,7 @@ const altered = ({ tables, folds }: Source, changes: Changes, cardsMoved: boolea
 /**
  * The newest of every source, or the one page `after` names, as `draw` puts it together. It keeps what each source last
  * listed, so a commit reads again only the sources it can alter, and answers a new value only when that value differs.
- * With `totals`, it also counts what is High past what is listed.
+ * With `totals`, it also counts what is held past what is listed.
  */
 function projection<V>(
   conn: Conn, now: () => number, draw: (parts: readonly Part[]) => V, { after, totals = false }: { readonly after?: InboxCursor | undefined; readonly totals?: boolean } = {},
@@ -172,7 +177,8 @@ export const earliestSnooze = (conn: Conn, now: number): number | null =>
 
 /** The `inbox` view: the newest of every source and what the owner set aside, or the one page `after` names. */
 export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> {
-  const open = projection(conn, now, combined, { after });
+  // A page further on counts only what it lists.
+  const open = projection(conn, now, combined, { after, totals: after === undefined });
   if (after && !isAside(after.source)) return open;
   let listed: ProjectInbox;
   const value = (): ProjectInbox => setAside(conn, now(), listed, after);
@@ -190,23 +196,24 @@ export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor):
   };
 }
 
-/**
- * The `inbox` view as Lead reads it: the owner's first page, with exact High, Normal and Low counts of what is open and
- * not snoozed. The view counts only what it lists, so each source's older pages are read to their end.
- */
-export function priorityInbox(conn: Conn, now: () => number) {
-  const inbox = inboxSource(conn, now).load();
-  const open = [...inbox.items];
-  const older = inbox.more.filter((cursor) => !isAside(cursor.source));
-  // Grows while it is walked: a page not read to its source's end adds the next one.
-  for (const cursor of older) {
-    const page = inboxSource(conn, now, cursor).load();
-    open.push(...page.items);
-    older.push(...page.more);
+/** Every open item that is not snoozed: each source read to its end, however many pages it fills. */
+export function openItems(conn: Conn, now: number): InboxItem[] {
+  const items: InboxItem[] = [];
+  for (const source of Object.values(SOURCES)) {
+    let part = source.read(conn, now);
+    items.push(...part.items);
+    while (part.more) {
+      part = source.read(conn, now, part.more);
+      items.push(...part.items);
+    }
   }
-  const counts: Record<InboxPriority, number> = { high: 0, normal: 0, low: 0 };
-  for (const item of open) counts[item.priority] += 1;
-  return { inbox: { ...inbox, counts }, high: open.filter((item) => item.priority === 'high').sort(compareInboxItems) };
+  return items;
+}
+
+/** The `inbox` view as Lead reads it: the owner's first page with its exact counts, and every open High item. */
+export function priorityInbox(conn: Conn, now: () => number) {
+  const high = openItems(conn, now()).filter((item) => item.priority === 'high').sort(compareInboxItems);
+  return { inbox: inboxSource(conn, now).load(), high };
 }
 
 /**

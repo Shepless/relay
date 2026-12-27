@@ -321,7 +321,8 @@ export const CHAT_PROCEDURES = {
    * `archive` (Done), and `unsnooze` or `unarchive` to take either back. Each names the item's `occurrence` as the
    * `inbox` view listed it and is refused once the item has changed; none answers or settles it. `markRead` of a chat's
    * reply covers only the messages up to `upToOrdinal`, so one not yet received stays unread. The `inbox` view shows what
-   * each did.
+   * each did. `archivePriority` marks Done every open item of one priority that may be dismissed, however many pages
+   * they fill, and answers how many (`archived`); High is never cleared this way.
    *
    * The Check Health alert has its own three: `fixChecks` creates and starts a reviewed speed-up build (answering its
    * `sliceId`; `sessionId` is the Lead chat that asked), `snoozeChecks` dismisses the findings it shows (new or worse ones raise it again), and
@@ -336,11 +337,12 @@ export const CHAT_PROCEDURES = {
       object({ op: literal('unsnooze'), ...inboxRef }),
       object({ op: literal('archive'), ...inboxRef }),
       object({ op: literal('unarchive'), ...inboxRef }),
+      object({ op: literal('archivePriority'), priority: oneOf(['normal', 'low']) }),
       object({ op: literal('fixChecks'), sessionId: optional(sessionId) }),
       object({ op: literal('snoozeChecks') }),
       object({ op: literal('askChecks'), sessionId }),
     ),
-    object({ sliceId: optional(sliceId) }),
+    object({ sliceId: optional(sliceId), archived: optional(count) }),
   ),
   'chat.open': procedure(
     discriminated(

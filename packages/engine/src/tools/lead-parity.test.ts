@@ -75,7 +75,8 @@ const MCP_CREDENTIAL_OWNER_ONLY = 'Raw credentials are owner-only: a header valu
 /** Why the owner alone reads, snoozes and finishes Inbox items. */
 const INBOX_OWNER_ONLY = 'The owner\'s own Inbox triage, like their read mark: Lead reading, snoozing or finishing an item would hide it from them.';
 const inboxTriage = Object.fromEntries(Object.entries({ markRead: ['.read', '.upToOrdinal'], snooze: ['.until'], unsnooze: [], archive: [], unarchive: [] }).flatMap(([op, own]) =>
-  ['', '.kind', '.entityId', '.occurrence', ...own].map((field) => [`chat.inbox#op=${op}${field}`, INBOX_OWNER_ONLY])));
+  ['', '.kind', '.entityId', '.occurrence', ...own].map((field) => [`chat.inbox#op=${op}${field}`, INBOX_OWNER_ONLY]))
+  .concat(['', '.priority'].map((field) => [`chat.inbox#op=archivePriority${field}`, INBOX_OWNER_ONLY])));
 
 /**
  * Branches and fields of RPCs Lead's tools reach (`rpc#op=branch.field`, as `surface` names them) that no Lead call

@@ -52,6 +52,8 @@ const capabilityProblem = (item: { readonly canDismiss: boolean; readonly alertK
 const inboxItem = refine(object(itemFields), capabilityProblem);
 /** `high` counts every unsnoozed High item, exactly. */
 const inboxCounts = object({ high: count });
+/** Every open item of a project at each priority, exactly. The head a host keeps carries only High (`inboxCounts`). */
+const projectInboxCounts = object({ high: count, normal: count, low: count });
 
 const asideDone = object({ item: inboxItem, at: timestamp, how: oneOf(['done', 'answered']), answer: optional(string()) });
 const asideSnoozed = object({ item: inboxItem, until: timestamp });
@@ -67,15 +69,15 @@ export const inboxCursor = object({
 
 /**
  * The project's Inbox: the newest of each source, without what is snoozed or done, High first and newest first
- * within a priority. An approval card asking about a held build, a parked playbook or a waiting release stands for it, so
+ * within a priority, and `counts` every open item at each, listed or not. An approval card asking about a held build, a parked playbook or a waiting release stands for it, so
  * the two are one item. `more` names each source not read to its end: it may hold older items, which the `inbox` view
- * lists given that entry as `after`. The count covers the listed items only, so it is a minimum while `more` has any.
+ * lists given that entry as `after`; the counts of such a page cover only what it lists.
  * `done` (newest first) is what the owner marked done, which can be brought back, and the cards they answered; `snoozed`
  * (soonest first) comes back at `until`. Archives and snoozes page independently of the latest answers.
  */
 export const projectInbox = object({
   items: array(inboxItem),
-  counts: inboxCounts,
+  counts: projectInboxCounts,
   more: array(inboxCursor),
   done: array(asideDone),
   snoozed: array(asideSnoozed),

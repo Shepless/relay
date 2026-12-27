@@ -16,18 +16,22 @@ const json = (column: string, path: string): string => `CASE WHEN json_valid(${c
 const PLAYBOOK_TITLE = json('r.pipeline_json', '$.title');
 const startedBy = (path: string): string => `coalesce(${json('r.pipeline_json', path)}, '')`;
 
-/** Whether a finished turn has carried run `r`'s final report to Lead, so Lead's reply now stands for the run. */
-const REPORTED = `EXISTS (SELECT 1 FROM agent_mail AS m INDEXED BY agent_mail_run CROSS JOIN turns AS t ON t.id = m.wake_turn_id
-    WHERE m.run_id = r.id AND m.kind = 'report' AND m.created_at >= r.ended_at AND t.state = 'done' AND coalesce(t.stop_reason, '') <> 'cancelled')`;
+/**
+ * Whether Lead has had run `r`'s final report, so Lead's reply now stands for the run: a finished turn carried it, or it
+ * was read before reports were tied to the turn that carried them.
+ */
+const REPORTED = `EXISTS (SELECT 1 FROM agent_mail AS m INDEXED BY agent_mail_run LEFT JOIN turns AS t ON t.id = m.wake_turn_id
+    WHERE m.run_id = r.id AND m.kind = 'report' AND m.created_at >= r.ended_at
+      AND ((t.state = 'done' AND coalesce(t.stop_reason, '') <> 'cancelled') OR (m.wake_turn_id IS NULL AND m.read_at IS NOT NULL)))`;
 
 const leadReported = (path: string): string => `(${startedBy(path)} = 'lead' AND ${REPORTED})`;
 
 const PLAYBOOK_COLUMNS = `r.id AS runId, r.lead_session_id AS sessionId, ${PLAYBOOK_TITLE} AS title, substr(r.objective, 1, 200) AS objective`;
-const playbooks = (state: 'failed' | 'completed', label: string, more: { columns?: string; eligible?: string; high?: string }): Statements => statementsOf({
+const playbooks = (state: 'failed' | 'completed', label: string, more: { columns?: string; eligible?: string; high?: string; normal?: string }): Statements => statementsOf({
   columns: `${PLAYBOOK_COLUMNS}${more.columns ?? ''}`,
   table: 'runs AS r', index: 'runs_thinking_recent', where: `r.slice_id IS NULL AND r.workflow_kind = 'thinking' AND r.state = '${state}'`,
   at: 'r.updated_at', id: 'r.id', kind: "'playbook'", entityId: 'r.id', occurrence: `'${label}:' || r.updated_at`, window: true,
-  ...(more.eligible ? { eligible: more.eligible } : {}), ...(more.high ? { high: more.high } : {}),
+  ...(more.eligible ? { eligible: more.eligible } : {}), ...(more.high ? { high: more.high } : {}), ...(more.normal ? { normal: more.normal } : {}),
 });
 
 interface PlaybookRow { runId: RunRef; occurrence: string; at: number; sessionId: SessionRef | null; title: string | null; objective: string }
@@ -54,7 +58,7 @@ const finishedItem = (row: PlaybookRow & { kept: string | null }): Candidate => 
 const COMPARISONS = statementsOf({
   columns: `r.id AS runId, r.lead_session_id AS sessionId, r.state, ${json('r.pipeline_json', '$.card.workflowTitle')} AS title`,
   table: 'runs AS r', index: 'runs_comparison_recent', where: "r.slice_id IS NULL AND r.release_id IS NULL AND r.workflow_kind = 'delivery'",
-  at: 'r.updated_at', id: 'r.id', kind: "'comparison'", entityId: 'r.id', occurrence: "r.state || ':' || r.updated_at", window: true,
+  at: 'r.updated_at', id: 'r.id', kind: "'comparison'", entityId: 'r.id', occurrence: "r.state || ':' || r.updated_at", window: true, normal: '1',
   eligible: `r.state IN ('completed', 'failed') AND ${json('r.pipeline_json', '$.card.runId')} IS NOT NULL
     AND NOT ${leadReported('$.card.initiatedBy')}`,
 });
@@ -111,7 +115,7 @@ const ORDINARY_REPLY = `EXISTS (SELECT 1 FROM items AS i CROSS JOIN turns AS t O
  * replies only report live blockers, is still listed here for an ordinary reply unread beside them.
  */
 const UNREAD = statementsOf({
-  ...CHAT_READ, index: 'sessions_unread', columns: CHAT_COLUMNS,
+  ...CHAT_READ, index: 'sessions_unread', columns: CHAT_COLUMNS, normal: '1',
   where: `${OPEN_CHAT} AND c.last_notify_ordinal > c.last_read_ordinal`,
   eligible: `(c.last_urgent_ordinal <= c.last_read_ordinal OR (${ONLY_BLOCKERS} AND ${ORDINARY_REPLY})) AND NOT ${openCardIn('')}`,
 });
@@ -134,7 +138,7 @@ const TRIGGERS = statementsOf({
   joins: `CROSS JOIN runs AS r ON r.id =
     (SELECT n.id FROM runs AS n WHERE n.trigger_id = t.id AND n.ended_at IS NOT NULL ORDER BY n.created_at DESC LIMIT 1)`,
   where: 't.last_result_at > coalesce(t.last_read_at, 0)', at: 't.last_result_at', id: 't.id', kind: "'trigger'", entityId: 't.id', occurrence: 'r.id',
-  eligible: "NOT (r.state = 'failed' AND r.workflow_kind = 'thinking' AND r.slice_id IS NULL)", window: true,
+  eligible: "NOT (r.state = 'failed' AND r.workflow_kind = 'thinking' AND r.slice_id IS NULL)", window: true, normal: '1',
 });
 
 interface TriggerRow { triggerId: string; occurrence: string; title: string; runId: RunRef; state: string; at: number; kept: string | null }
@@ -151,7 +155,7 @@ const FIRST_FAILING = `(SELECT f.commit_id FROM baselines AS f WHERE f.id <= b.i
 const MAIN_CHECK = statementsOf({
   columns: 'b.commit_id AS commitId', table: 'baselines AS b', where: "b.id = (SELECT max(id) FROM baselines) AND b.outcome = 'failed'",
   at: 'b.created_at', id: 'b.id', kind: "'main_check'", entityId: "'main'", occurrence: FIRST_FAILING,
-  match: "'main' IN (SELECT value FROM json_each(?))",
+  match: "'main' IN (SELECT value FROM json_each(?))", normal: '1',
 });
 
 const mainCheckItem = (row: { commitId: string; occurrence: string; at: number }): Candidate => ({
@@ -164,7 +168,7 @@ const found = (kind: string): string => `CASE WHEN json_valid(h.value) THEN json
 const CHECKS = statementsOf({
   columns: `${found('waits')}, ${found('slowdowns')}, ${found('flakes')}`,
   table: 'standing_consents AS h', index: 'sqlite_autoindex_standing_consents_1', where: `h.key = '${CHECK_ALERT_KEY}'`,
-  at: 'h.created_at', id: 'h.key', kind: "'checks'", entityId: 'h.key', occurrence: 'CAST(h.created_at AS TEXT)',
+  at: 'h.created_at', id: 'h.key', kind: "'checks'", entityId: 'h.key', occurrence: 'CAST(h.created_at AS TEXT)', normal: '1',
 });
 
 /** The counts are null when the alert was too long to keep whole. */
@@ -189,14 +193,15 @@ const CHAT_TABLES = ['sessions', 'agent_mail', QUESTION_CARDS, 'runs', 'slices',
 
 export const RESULT_SOURCES = {
   failedPlaybook: sourceOf('failedPlaybook', playbooks('failed', 'Failed', { high: '1', eligible: `NOT ${leadReported('$.initiatedBy')}` }), failedItem, {
-    kinds: ['playbook'], tables: RUN_TABLES, counted: true,
+    kinds: ['playbook'], tables: RUN_TABLES,
   }),
   finishedPlaybook: sourceOf('finishedPlaybook', playbooks('completed', 'Finished', {
     columns: `, ${keptBy('r.id')} AS kept`,
     eligible: `r.trigger_id IS NULL AND ${startedBy('$.initiatedBy')} <> 'trigger' AND NOT ${leadReported('$.initiatedBy')}`,
+    normal: '1',
   }), finishedItem, { kinds: ['playbook'], tables: RUN_TABLES }),
   comparison: sourceOf('comparison', COMPARISONS, comparisonItem, { kinds: ['comparison'], tables: RUN_TABLES }),
-  urgentChat: sourceOf('urgentChat', URGENT, urgentItem, { kinds: ['chat'], tables: CHAT_TABLES, counted: true }),
+  urgentChat: sourceOf('urgentChat', URGENT, urgentItem, { kinds: ['chat'], tables: CHAT_TABLES }),
   chat: sourceOf('chat', UNREAD, chatItem, { kinds: ['chat'], tables: CHAT_TABLES }),
   trigger: sourceOf('trigger', TRIGGERS, triggerItem, { kinds: ['trigger'], tables: ['workflow_triggers', 'runs'] }),
   mainCheck: sourceOf('mainCheck', MAIN_CHECK, mainCheckItem, { kinds: ['main_check'], tables: ['baselines'] }),

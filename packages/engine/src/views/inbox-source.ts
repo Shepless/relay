@@ -2,10 +2,10 @@
 // `inbox_state` by primary key and reads only inline columns (never `blobs/`). Rows not to be listed (snoozed, done, or
 // ineligible in a way no index can tell) are passed over a page at a time, up to a bound; a source that stops there or
 // fills its share says where, so the next read carries on from that place. Finished and failed work leaves the Inbox
-// after `WINDOW_MS`; what still stops work never does. For the host's total, SQL alone counts what a source holds past
-// what it lists.
+// after its window of days; what still stops work never does. For the exact totals, SQL alone counts what a source holds
+// past what it lists.
 import {
-  cleanPlainText, INBOX_TYPES, isRecordPath, type InboxCursor, type InboxHead, type InboxItem,
+  cleanPlainText, INBOX_TYPES, isRecordPath, type InboxCursor, type InboxItem, type ProjectInbox,
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 
@@ -26,8 +26,13 @@ export const LISTED = 50;
 const PAGE = 100;
 const PAGES = 5;
 export const TITLE_CHARS = 200;
-/** How long finished and failed work stays listed. */
-const WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+/** How many days finished and failed work stays listed, unless its source says less. */
+const WINDOW_DAYS = 30;
+/** How many days Low history stays listed. */
+export const LOW_WINDOW_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Whether time `at` (an SQL expression) is within the last `days`. */
+export const within = (at: string, days: number): string => `${at} >= $now - ${days * DAY_MS}`;
 /** Before every row: a first page starts here. */
 const NEWEST = { at: Number.MAX_SAFE_INTEGER, id: '' };
 
@@ -80,23 +85,26 @@ interface Read {
   readonly eligible?: string;
   /** How rows are found for entity ids `?` (one JSON array); by `id` when left out. */
   readonly match?: string;
-  /** Whether it is finished or failed work, which leaves after `WINDOW_MS`. */
+  /** Whether it is finished or failed work, which leaves after `windowDays`. */
   readonly window?: true;
-  /** Of the listed rows, which count as High; none when left out. */
+  readonly windowDays?: number;
+  /** Of the listed rows, which count at each priority; none when left out. */
   readonly high?: string;
+  readonly normal?: string;
+  readonly low?: string;
 }
 
 export interface Statements {
   readonly page: string;
   readonly rows: string;
-  /** How many High rows are listed in all: the page's own conditions, with no row read out. */
+  /** How many rows are listed in all at each priority: the page's own conditions, with no row read out. */
   readonly totals: string;
 }
 
 export function statementsOf(read: Read): Statements {
-  const { columns, table, index, joins = '', at, id, kind, entityId, occurrence, eligible = '1', high = '0' } = read;
+  const { columns, table, index, joins = '', at, id, kind, entityId, occurrence, eligible = '1', high = '0', normal = '0', low = '0' } = read;
   const { match = `${id} IN (SELECT value FROM json_each(?))` } = read;
-  const where = read.window ? `${read.where} AND ${at} >= $since` : read.where;
+  const where = read.window ? `${read.where} AND ${within(at, read.windowDays ?? WINDOW_DAYS)}` : read.where;
   const select = `SELECT ${columns}, ${at} AS at, ${id} AS cursorId, ${occurrence} AS occurrence, coalesce(${eligible}, 0) AS eligible`;
   const from = `FROM ${table}${index ? ` INDEXED BY ${index}` : ''} ${joins} LEFT JOIN inbox_state AS x ON x.kind = ${kind} AND x.entity_id = ${entityId}`;
   const same = `x.occurrence = ${occurrence}`;
@@ -106,16 +114,13 @@ export function statementsOf(read: Read): Statements {
   ${from}
   WHERE ${where} AND (${at}, ${id}) < (?, ?) ORDER BY ${at} DESC, ${id} DESC LIMIT ${PAGE}`,
     rows: `${select} FROM ${table} ${joins} WHERE ${where} AND ${match}`,
-    totals: `SELECT count(*) FILTER (WHERE ${high}) AS high
+    totals: `SELECT count(*) FILTER (WHERE ${high}) AS high, count(*) FILTER (WHERE ${normal}) AS normal, count(*) FILTER (WHERE ${low}) AS low
   ${from} WHERE ${where} AND ${at} < ${NEWEST.at} AND (${eligible}) AND NOT ${hidden}`,
   };
 }
 
 /** The named values `sql` asks for, and no other: SQLite refuses one it does not name. */
-const named = (sql: string, now: number): Record<string, number> => ({
-  ...(sql.includes('$now') ? { $now: now } : {}),
-  ...(sql.includes('$since') ? { $since: now - WINDOW_MS } : {}),
-});
+const named = (sql: string, now: number): Record<string, number> => (sql.includes('$now') ? { $now: now } : {});
 
 interface PageRow {
   readonly at: number;
@@ -131,7 +136,7 @@ interface PageRow {
 type SnoozedItem = InboxItem & { readonly snoozedUntil: number };
 
 /** What a source holds in all, however few are listed. */
-type Totals = InboxHead['counts'];
+export type Totals = ProjectInbox['counts'];
 
 /** What one source lists, and where its next page starts when it was not read to its end. */
 export interface Part {
@@ -150,8 +155,6 @@ export interface Source {
   readonly tables: readonly string[];
   /** Whether an open card can stand for one of its items, so a change to the open cards alters it too. */
   readonly folds?: true;
-  /** Whether what it holds past its page is worth counting: it waits on the owner, or is High. */
-  readonly counted?: true;
   read(conn: Conn, now: number, after?: InboxCursor): Part;
   totals(conn: Conn, now: number): Totals;
   /** The kinds of the items it lists. */
@@ -166,7 +169,7 @@ const snoozedOf = (row: PageRow, item: Candidate): SnoozedItem[] =>
 
 /** The source `name` whose rows are `sql`'s pages, each drawn by `itemOf`. */
 export function sourceOf<Row extends object>(
-  name: SourceName, sql: Statements, itemOf: (row: Row) => Candidate, listens: Pick<Source, 'tables' | 'folds' | 'counted' | 'kinds'>,
+  name: SourceName, sql: Statements, itemOf: (row: Row) => Candidate, listens: Pick<Source, 'tables' | 'folds' | 'kinds'>,
 ): Source {
   const read = (conn: Conn, now: number, after: Pick<InboxCursor, 'at' | 'id'> = NEWEST): Part => {
     const items: InboxItem[] = [];

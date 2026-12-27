@@ -88,6 +88,7 @@ export function chatHandlers(
         if (input.op === 'snoozeChecks') checks.dismiss();
         else writes.addToDraft(input.sessionId, checks.question());
       } else if (input.op === 'dismiss') writes.dismiss(input.sessionId);
+      else if (input.op === 'archivePriority') return { archived: writes.archivePriority(input.priority) };
       else writes.markInbox(input);
       return {};
     },

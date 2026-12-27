@@ -1,4 +1,4 @@
-import type { InboxCursor, InboxItem, ProjectInbox, RpcOutput, RunId, SessionId, SliceId } from '@relay-v3/contract';
+import { canDismiss, type InboxCursor, type InboxItem, type ProjectInbox, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
@@ -12,7 +12,7 @@ import { HighCount } from './relay/Badge';
 import { InboxPanel, type InboxView } from './InboxPanel';
 import type { InboxRowData } from './InboxRow';
 import { projectFromHost } from './home/global-inbox-model';
-import { messageTargetOf } from './inbox-model';
+import { byPriority, messageTargetOf } from './inbox-model';
 import type { RunningAgent } from './lead-chat-state';
 import { EmptyState } from './relay/Panel';
 import { StatusDot } from './relay/Status';
@@ -347,7 +347,15 @@ function listsOf(projectId: string, inbox: RailInbox['inbox'], host: RailInbox['
   };
 }
 
-function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, host, high, error, retry }, actions }: InboxTabProps) {
+/** The panel's exact totals: the project's own counts, from the same read as its rows, and the host's items beside them. */
+function totalsOf(inbox: RailInbox['inbox'], host: RailInbox['host']) {
+  if (inbox === null) return undefined;
+  const hosted = byPriority((host ?? NO_HOST).rows, (row) => row.item);
+  const { high, normal, low } = inbox.counts;
+  return { high: high + hosted.high.length, normal: normal + hosted.normal.length, low: low + hosted.low.length };
+}
+
+function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, host, error, retry }, actions }: InboxTabProps) {
   const lists = useMemo(() => listsOf(projectId, inbox, host), [projectId, inbox, host]);
   const jumpOf = ({ item }: InboxRowData) => {
     const target = messageTargetOf(item);
@@ -356,9 +364,13 @@ function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { i
   };
   const shown = withPlaybooks(actions, onOpenPlaybook);
   const older = (view: InboxView) => <OlderItems projectId={projectId} cursors={olderCursors(inbox?.more ?? [], view)} actions={shown} />;
+  const clear = (priority: 'normal' | 'low') => {
+    const hosted = (host ?? NO_HOST).rows.map(({ item }) => item).filter((item) => item.priority === priority && canDismiss(item));
+    actions.clear(priority, inbox && inbox.counts[priority] > 0 ? [projectId] : [], hosted);
+  };
   return (
     <div className="p-1">
-      <InboxPanel {...lists} highTotal={high} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
+      <InboxPanel {...lists} totals={totalsOf(inbox, host)} doneHasMore={inbox?.more.some(({ source }) => source === 'archived') ?? false} onClearPriority={clear} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
     </div>
   );
 }

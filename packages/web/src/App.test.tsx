@@ -464,7 +464,7 @@ test('one scenario gives the same High count and items on Home, the project rows
     const lead = renderOnWire(<LeadRail projectId={projectId} runningAgents={[]} leadChats={[]} onOpenSlice={noop} onViewCode={noop} onOpenAgent={noop} onOpenMessage={noop} onOpenPlaybook={noop} />);
     // the project's own view holds only what its engine knows of
     const own = PARITY_VIEW.projects.find((head) => head.projectId === projectId)!.items;
-    await lead.show('inbox', { items: own, counts: { high: own.filter((item) => item.priority === 'high').length }, more: [], done: [], snoozed: [] });
+    await lead.show('inbox', { items: own, counts: { high: own.filter((item) => item.priority === 'high').length, normal: 0, low: 0 }, more: [], done: [], snoozed: [] });
     await lead.show('globalInbox', PARITY_VIEW);
     expect(document.querySelector('[aria-label="Inspector"] button')!.textContent).toBe(`Inbox${PARITY_HIGH[projectId]} high priority`);
     expect(listedHigh(document.querySelector('aside[aria-label="Lead panel"]')!)).toEqual([`High · ${PARITY_HIGH[projectId]}`, highTitles(projectId)]);

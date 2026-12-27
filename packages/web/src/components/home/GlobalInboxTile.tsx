@@ -1,3 +1,4 @@
+import { canDismiss } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../../layouts/nav';
 import { useLastReady, useRetryView, useView } from '../../transport/react';
@@ -30,6 +31,12 @@ export function GlobalInboxTile({ projects }: { readonly projects: Projects }) {
   // every project's rows, so a move is remembered while another pill is up
   useReportedRows(actions, useMemo(() => (inbox === null ? null : homeInbox(inbox, projects).rows), [inbox, projects]));
   const model = inbox === null ? NOTHING : homeInbox(inbox, projects, scope);
+  /** Clears each shown project that has such items (it clears all its pages), and the host's shown ones. */
+  const clear = (priority: 'normal' | 'low') => {
+    const shown = model.rows.filter(({ item }) => item.priority === priority && canDismiss(item));
+    actions.clear(priority, new Set(shown.flatMap((row) => (!row.host && row.projectId !== null ? [row.projectId] : []))),
+      shown.filter((row) => row.host).map((row) => row.item));
+  };
   return (
     <HomeTile title="Inbox">
       {model.stale.length > 0 && (
@@ -41,7 +48,8 @@ export function GlobalInboxTile({ projects }: { readonly projects: Projects }) {
         rows={model.rows}
         snoozed={model.snoozed}
         done={model.done}
-        highTotal={model.high}
+        totals={{ high: model.high }}
+        onClearPriority={clear}
         actions={actions}
         loading={inbox === null}
         error={entry.status === 'error' ? entry.message : null}

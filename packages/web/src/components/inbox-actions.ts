@@ -132,6 +132,13 @@ export function useInboxActions() {
       run(() => triage(target, item, 'archive'), () => offerUndo('Marked done', item.title, () => restore(target, item, 'unarchive')),
         { key: moveKey(target, item), to: { to: 'done', at: Date.now(), how: 'done' } });
     },
+    /** Marks every dismissible item of a priority done: each project's on all its pages, and the listed host ones. */
+    clear(priority: 'normal' | 'low', projectIds: Iterable<string>, hosted: readonly InboxItem[]) {
+      run(() => Promise.all([
+        ...[...projectIds].map((projectId) => socket.call('chat.inbox', { op: 'archivePriority', priority }, projectId)),
+        ...hosted.map((item) => triage({ projectId: null, host: true }, item, 'archive')),
+      ]));
+    },
     snooze(target: InboxTarget, item: InboxItem) {
       const until = tomorrow9am(Date.now());
       run(() => triage(target, item, 'snooze', until), () => offerUndo('Snoozed', backAt(until), () => restore(target, item, 'unsnooze')),

@@ -5,7 +5,7 @@ import { ToggleGroup, ToggleGroupItem } from '../../ui/toggle-group';
 interface SegmentedControlItem {
   readonly value: string;
   readonly label: ReactNode;
-  readonly count?: number;
+  readonly count?: number | string;
   readonly disabled?: boolean;
 }
 
