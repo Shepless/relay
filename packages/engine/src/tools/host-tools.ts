@@ -2,7 +2,7 @@
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), and the host's AI tools and
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
 import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type LegacyRelayMode, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { findListedPath, type SqlConnection } from '@relay-v3/storage';
 import { validateRecipePaths } from '../execution/workspace-setup';
 import { RecipeStore } from '../recipes/store';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
@@ -132,8 +132,8 @@ function hostAccessInput(args: Args): HostInput<'global.host.access'> {
 }
 
 /** The preview target a `preview` `target` names, by its branch or its folder. */
-function targetOf(status: PreviewStatus, target: string): { branch: string | null; path: string } {
-  const found = status.targets.find((each) => each.branch === target || each.path === target);
+async function targetOf(status: PreviewStatus, target: string): Promise<{ branch: string | null; path: string }> {
+  const found = status.targets.find((each) => each.branch === target) ?? await findListedPath(status.targets, target);
   if (!found) throw new Error(`"${target}" cannot be run. What can: ${status.targets.map((each) => each.branch ?? each.path).join(', ') || 'nothing yet'}`);
   return found;
 }
@@ -171,7 +171,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
   const run = (action: 'start' | 'restart' | 'rebuild'): ToolHandler => async (args) => {
     const target = optionalString(args, 'target');
     return bridge.preview('control', {
-      action, ...(target === undefined ? {} : { target: targetOf(await status(), target) }), ...(action === 'rebuild' || args.args === undefined ? {} : { args: args.args }),
+      action, ...(target === undefined ? {} : { target: await targetOf(await status(), target) }), ...(action === 'rebuild' || args.args === undefined ? {} : { args: args.args }),
     });
   };
 

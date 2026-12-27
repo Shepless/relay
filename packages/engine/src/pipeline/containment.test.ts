@@ -71,11 +71,21 @@ describe('the wrapper line', () => {
     expect(run.args).toEqual(['-c', '--', '0-1', '/usr/bin/ionice', '-c', '2', '-t', '--', 'agy', 'acp']);
   });
 
-  test('RELAY_CONTAINMENT=off runs the program untouched; off Linux only the hints apply', () => {
+  test('RELAY_CONTAINMENT=off runs the program untouched; off Linux and macOS only the hints apply', () => {
     const off = contain('sh', ['-c', 'x'], { A: '1' }, BUDGET, { ...LINUX, env: { RELAY_CONTAINMENT: 'off' } });
     expect(off).toEqual({ file: 'sh', args: ['-c', 'x'], env: { A: '1' }, layers: [], cgroup: null });
-    const mac = contain('sh', ['-c', 'x'], {}, BUDGET, { ...LINUX, platform: 'darwin' });
-    expect([mac.file, mac.layers, mac.env.RELAY_CPU_BUDGET]).toEqual(['sh', [], '2']);
+    const windows = contain('sh', ['-c', 'x'], {}, BUDGET, { ...LINUX, platform: 'win32' });
+    expect([windows.file, windows.layers, windows.env.RELAY_CPU_BUDGET]).toEqual(['sh', [], '2']);
+  });
+
+  test('macOS lowers priority with nice alone, never a Linux wrapper or cgroup; priority zero or no nice leaves only the hints', () => {
+    delegate(dir);
+    const mac = { ...LINUX, platform: 'darwin' as const, env: { RELAY_CGROUP_ROOT: dir }, cgroupFs: dir };
+    const niced = contain('sh', ['-c', 'x'], {}, BUDGET, mac);
+    expect([niced.file, niced.args, niced.layers, niced.cgroup]).toEqual(['/usr/bin/nice', ['-n', '10', '--', 'sh', '-c', 'x'], ['nice'], null]);
+    for (const run of [contain('sh', ['-c', 'x'], {}, { ...BUDGET, nice: 0 }, mac), contain('sh', ['-c', 'x'], {}, BUDGET, { ...mac, resolve: () => null })]) {
+      expect([run.file, run.args, run.layers, run.env.RELAY_CPU_BUDGET]).toEqual(['sh', ['-c', 'x'], [], '2']);
+    }
   });
 });
 

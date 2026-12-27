@@ -1,6 +1,6 @@
 // Gives a fresh build worktree the project's dependencies before anyone builds in it, the same for the main computer and
-// a remote worker: the recipe's files are copied and linked in, each package's `node_modules` is reflinked
-// (copy-on-write) from a seed repository when the filesystem can, else copied in full (`cp -a`), when its lockfile there
+// a remote worker: the recipe's files are copied and linked in, each package's `node_modules` is cloned
+// (copy-on-write: a reflink, or an APFS clone on macOS) from a seed repository when the filesystem can, else copied in full (`cp -a`), when its lockfile there
 // is the same, and the recipe's install commands run only when one could not be, each under a `test` lease (when one is
 // given), contained by its budget and stopped at a timeout. Nothing here keeps state; a failure throws
 // `WorktreeSetupError` for the caller to clean up.
@@ -78,6 +78,8 @@ export interface WorkspaceOptions extends InstallOptions {
   readonly seedRepoDir?: string | undefined;
   /** A folder of the recipe's `copy` and `link` files transferred from elsewhere; both are copied from it, not from the seed. */
   readonly stagedFilesDir?: string | undefined;
+  /** Which `cp` clone flag applies; this host's when absent (tests replace it). */
+  readonly platform?: NodeJS.Platform | undefined;
 }
 
 /**
@@ -87,7 +89,7 @@ export interface WorkspaceOptions extends InstallOptions {
 export async function prepareWorkspace(worktreePath: string, recipe: BuildRecipe, options: WorkspaceOptions = {}): Promise<void> {
   const { signal, seedRepoDir } = options;
   await placeRecipeFiles(worktreePath, recipe, options);
-  const allLinked = seedRepoDir !== undefined && await hardlinkDependencies(seedRepoDir, worktreePath, signal);
+  const allLinked = seedRepoDir !== undefined && await hardlinkDependencies(seedRepoDir, worktreePath, options);
   for (const command of recipe.install) {
     signal?.throwIfAborted();
     if (allLinked && PACKAGE_INSTALL.test(command.trim())) continue;
@@ -114,7 +116,7 @@ async function placeRecipeFiles(worktreePath: string, recipe: BuildRecipe, { sig
  * Hard-links `node_modules` from the repository into every tracked package whose lockfile there matches the
  * worktree's; true when every lockfile's packages were linked (so a package-manager install is not needed).
  */
-async function hardlinkDependencies(repoDir: string, worktreePath: string, signal?: AbortSignal): Promise<boolean> {
+async function hardlinkDependencies(repoDir: string, worktreePath: string, { signal, platform = process.platform }: WorkspaceOptions): Promise<boolean> {
   const tracked = (await runGit(worktreePath, ['ls-files', '-z', '--', '*package.json', ...[...LOCKFILES].map((name) => `*${name}`)]))
     .split('\0').filter(Boolean);
   const lockDirs = await matchLockfiles(repoDir, worktreePath, tracked);
@@ -125,7 +127,7 @@ async function hardlinkDependencies(repoDir: string, worktreePath: string, signa
     signal?.throwIfAborted();
     const owner = owningLockDir(dir, lockDirs);
     if (owner !== undefined && !lockDirs.get(owner)) continue;
-    const linked = await linkModules(repoDir, worktreePath, dir, owner === undefined);
+    const linked = await linkModules(repoDir, worktreePath, dir, { lockless: owner === undefined, platform });
     if (linked === undefined) continue;
     if (owner !== undefined) lockDirs.set(owner, linked);
     else if (linked) lockless += 1;
@@ -151,11 +153,13 @@ async function matchLockfiles(repoDir: string, worktreePath: string, tracked: re
  * when it changed, or when it declares dependencies the repository never installed, false (not undefined) so the
  * install commands still run for that folder.
  */
-async function linkModules(repoDir: string, worktreePath: string, dir: string, lockless: boolean): Promise<boolean | undefined> {
+async function linkModules(
+  repoDir: string, worktreePath: string, dir: string, { lockless, platform }: { lockless: boolean; platform: NodeJS.Platform },
+): Promise<boolean | undefined> {
   const source = join(repoDir, dir, 'node_modules');
   if (!(await isRealDir(source))) return lockless && (await declaresDependencies(join(worktreePath, dir, 'package.json'))) ? false : undefined;
   if (lockless && !(await sameFile(join(repoDir, dir, 'package.json'), join(worktreePath, dir, 'package.json')))) return false;
-  return hardlinkCopy(source, join(worktreePath, dir, 'node_modules'));
+  return hardlinkCopy(source, join(worktreePath, dir, 'node_modules'), platform);
 }
 
 /** Whether the `package.json` at `file` lists any dependency of any kind; one that is missing or unreadable declares none. */
@@ -285,16 +289,18 @@ async function sameFile(a: string, b: string): Promise<boolean> {
 
 /**
  * Gives `target` the repository's `source` folder without letting a build write back into the repository:
- * 1. Reflink (`cp -a --reflink=always`) whenever the filesystem supports copy-on-write (independent inode, instant).
- * 2. Full copy (`cp -a`) when reflinks are unavailable, so writes in the worktree never mutate the repository's `node_modules`.
+ * 1. Clone (`cp -a --reflink=always`, or `cp -a -c` for APFS on macOS) whenever the filesystem supports copy-on-write
+ *    (independent inode, instant).
+ * 2. Full copy (`cp -a`) when cloning is unavailable or fails, so writes in the worktree never mutate the repository's `node_modules`.
  * Any failure removes the partial copy and returns false, so the recipe's install runs instead.
  */
-async function hardlinkCopy(source: string, target: string): Promise<boolean> {
+async function hardlinkCopy(source: string, target: string, platform: NodeJS.Platform): Promise<boolean> {
+  const clone = platform === 'darwin' ? '-c' : '--reflink=always';
   await mkdir(dirname(target), { recursive: true });
   // A worktree set up again already has the folder, and `cp -a` would nest the copy inside it.
   await rm(target, { recursive: true, force: true });
-  if (await canReflink(source, dirname(target))) {
-    if ((await run('cp', ['-a', '--reflink=always', source, target], dirname(target), process.env)).code === 0) return true;
+  if (await canClone(source, dirname(target), clone)) {
+    if ((await run('cp', ['-a', clone, source, target], dirname(target), process.env)).code === 0) return true;
     await rm(target, { recursive: true, force: true });
   }
   if ((await run('cp', ['-a', source, target], dirname(target), process.env)).code === 0) return true;
@@ -302,13 +308,13 @@ async function hardlinkCopy(source: string, target: string): Promise<boolean> {
   return false;
 }
 
-/** Whether a file next to `source` (its package's `package.json`) reflinks into `targetDir`; the probe is removed. */
-async function canReflink(source: string, targetDir: string): Promise<boolean> {
+/** Whether a file next to `source` (its package's `package.json`) clones into `targetDir`; the probe is removed. */
+async function canClone(source: string, targetDir: string, clone: string): Promise<boolean> {
   const probeSource = join(dirname(source), 'package.json');
   if (!(await lstat(probeSource).catch(() => null))?.isFile()) return false;
-  const probe = join(targetDir, `.relay-reflink-probe-${randomUUID()}`);
+  const probe = join(targetDir, `.relay-clone-probe-${randomUUID()}`);
   try {
-    return (await run('cp', ['--reflink=always', probeSource, probe], targetDir, process.env)).code === 0;
+    return (await run('cp', [clone, probeSource, probe], targetDir, process.env)).code === 0;
   } finally {
     await rm(probe, { force: true });
   }

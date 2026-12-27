@@ -1,4 +1,7 @@
-import { expect, test } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, onTestFinished, test } from 'vitest';
 import { controlStore } from '../control/fixture';
 import { PreviewManager } from './manager';
 
@@ -49,4 +52,31 @@ test('a health check reads four previews at once, so a stalled one holds up no o
 
   await answer('p-1');
   await check;
+});
+
+test('a target spelled through a symlink starts the listed worktree; an unlisted, missing or relative path is refused', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-alias-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['real/checkout', 'real/worktree', 'real/outside']) mkdirSync(join(root, dir), { recursive: true });
+  symlinkSync(join(root, 'real'), join(root, 'alias'));
+  const listed = [{ branch: 'main', path: join(root, 'real/checkout') }, { branch: 'x', path: join(root, 'real/worktree') }];
+  const store = controlStore({ now: 1 });
+  const folders: string[] = [];
+  const adapter = {
+    kind: 'console',
+    surface: 'console',
+    capabilities: { httpProxy: false, worktrees: true },
+    start: async (_: string, request: { folder: string }) => (folders.push(request.folder), running),
+    stop: async (): Promise<Read> => ({ state: 'stopped', services: [] }),
+  } as unknown as Adapter;
+  const manager = new PreviewManager({ store, adapters: [adapter], targets: async () => listed, headCommit: async () => null, domain: null, idleMs: 60_000, now: () => 1 });
+  store.projects.add({ id: 'p-1', name: 'p', path: listed[0]!.path, position: 10 });
+  manager.configure('p-1', { kind: 'console', name: 'job', command: 'node' });
+  const start = (path: string) => manager.control('p-1', { action: 'start', target: { branch: null, path } });
+
+  await start(join(root, 'alias/worktree'));
+  for (const path of [join(root, 'alias/outside'), join(root, 'alias/missing'), 'real/worktree']) {
+    await expect(start(path)).rejects.toThrow('is not a worktree of this project');
+  }
+  expect(folders).toEqual([listed[1]!.path]);
 });

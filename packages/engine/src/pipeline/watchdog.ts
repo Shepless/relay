@@ -96,8 +96,12 @@ export function sweepStaleDispatches(conn: SqlConnection, now: number): Reaped[]
   return reaped;
 }
 
-/** Whether `pid` is a Linux zombie waiting to be reaped (its leader has exited, though group children may remain). */
+/**
+ * Whether `pid` is a Linux zombie waiting to be reaped (its leader has exited, though group children may remain). A
+ * shortcut read from procfs: elsewhere (macOS) it is always false, and the group is signalled and escalated as usual.
+ */
 function isPidZombie(pid: number): boolean {
+  if (process.platform !== 'linux') return false;
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
     const end = stat.lastIndexOf(')');

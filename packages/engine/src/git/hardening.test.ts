@@ -3,7 +3,8 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { prepareWorkspace } from '../execution/workspace-setup';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
@@ -12,6 +13,7 @@ import { gitStatus, gitTest, revParse, runGit, UntrustedGitDirError, withNoExtDi
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
 afterEach(() => {
+  vi.unstubAllEnvs();
   // Hard-linked files are left read-only: give the folders back their write bits so cleanup can always remove them.
   execFileSync('chmod', ['-R', 'u+w', repo.root]);
   repo.cleanup();
@@ -196,5 +198,41 @@ test('a build worktree copies or reflinks node_modules so writes never mutate th
   expect(statSync(repoFile).mode & 0o200).toBe(0o200);
   chmodSync(wtFile, 0o644);
   writeFileSync(wtFile, 'poisoned');
+  expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
+});
+
+/** A `cp` on PATH that logs each call; a `-c` clone works as a plain copy, or (`broken`) leaves half a folder and fails. */
+function fakeMacCp(broken: boolean): string {
+  const bin = join(repo.root, 'bin');
+  const log = join(repo.root, 'cp.log');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'cp'), `#!/bin/sh
+echo "$*" | cut -d' ' -f1,2 >> '${log}'
+case "$*" in
+  "-a -c "*) ${broken ? 'mkdir -p "$4" && echo half > "$4/partial"; exit 1' : 'exec /bin/cp -a "$3" "$4"'} ;;
+  "-c "*) exec /bin/cp "$2" "$3" ;;
+  *) exec /bin/cp "$@" ;;
+esac
+`);
+  chmodSync(join(bin, 'cp'), 0o755);
+  vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+  return log;
+}
+
+test.each([
+  { name: 'an APFS clone', broken: false, calls: ['-a -c'] },
+  { name: 'a plain copy when the clone fails part way', broken: true, calls: ['-a -c', `-a`] },
+])('on macOS dependencies are seeded by $name, leaving the seed folder alone', async ({ broken, calls }) => {
+  const repoFile = repoWithNodeModules();
+  const { wt } = linkedWorktree();
+  const log = fakeMacCp(broken);
+  await prepareWorkspace(wt, { install: [], link: [], copy: [] }, { seedRepoDir: repo.repo, platform: 'darwin' });
+
+  const [probe, ...copies] = readFileSync(log, 'utf8').trim().split('\n');
+  expect(probe).toMatch(/^-c /);
+  expect(copies.map((line) => line.split(' ').filter((arg) => arg.startsWith('-')).join(' '))).toEqual(calls);
+  expect(readFileSync(join(wt, 'node_modules/dep/index.js'), 'utf8')).toBe('module.exports = 1;');
+  expect(existsSync(join(wt, 'node_modules/partial'))).toBe(false);
+  expect(statSync(join(wt, 'node_modules/dep/index.js')).ino).not.toBe(statSync(repoFile).ino);
   expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
 });

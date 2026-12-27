@@ -3,7 +3,7 @@
 // and branch/worktree each was started with, stops the idle ones unless pinned, and answers the engines' forwarded
 // `preview_*` tool calls.
 import { isDnsLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewLabelsOf, type EngineToServer, type PreviewAdapter, type PreviewAdapterKind, type PreviewConfig, type PreviewStart, type PreviewTarget, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
-import type { GlobalStore } from '@relay-v3/storage';
+import { findListedPath, type GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { json, type RouteContext } from '../http/router';
@@ -809,9 +809,9 @@ export class PreviewManager {
   private async targetOf(projectId: string, asked: PreviewTarget | null): Promise<PreviewTarget | null> {
     if (asked === null) return null;
     const targets = await this.options.targets(this.folderOf(projectId));
-    const index = targets.findIndex((target) => target.path === asked.path);
-    if (index === -1) throw new PreviewError('notFound', `${asked.path} is not a worktree of this project`);
-    return index === 0 ? null : (targets[index] ?? null);
+    const found = await findListedPath(targets, asked.path);
+    if (found === undefined) throw new PreviewError('notFound', `${asked.path} is not a worktree of this project`);
+    return found === targets[0] ? null : found;
   }
 
   /** The folder a preview on `target` runs in: the worktree's, else the project's own checkout. */

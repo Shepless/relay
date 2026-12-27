@@ -1,6 +1,6 @@
 import type { EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -66,7 +66,7 @@ const DEV = { kind: 'web-process', services: [{ name: 'web', command: 'npm run d
 const CONSOLE = { kind: 'console', name: 'job', command: 'node', args: ['job.js'] } as const;
 
 /** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
-function lead(repoDir?: string) {
+function lead(repoDir?: string, previewStatus: unknown = STATUS) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-host-tools-'));
   dirs.push(dir);
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -74,7 +74,7 @@ function lead(repoDir?: string) {
   const bridge: HostBridge = new HostBridge((message) => {
     sent.push(message);
     if (message.type === 'preview.command') {
-      const output = message.command.tool === 'status' ? STATUS : message.command.tool === 'logs' ? { lines: ['ready'] } : { ok: true };
+      const output = message.command.tool === 'status' ? previewStatus : message.command.tool === 'logs' ? { lines: ['ready'] } : { ok: true };
       queueMicrotask(() => bridge.receive({ type: 'preview.answer', callId: message.callId, answer: { tool: message.command.tool, output } as never }));
     } else if (message.type === 'host.call') {
       queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: hostOutput(message.call.name) } as never }));
@@ -439,4 +439,18 @@ test('recipe build refuses copy and link entries that escape the worktree or lin
   await expect(call('recipe', { action: 'build', copy: ['../secret'] })).rejects.toThrow('copy ../secret');
   await expect(call('recipe', { action: 'build', link: ['web/node_modules'] })).rejects.toThrow('never linked');
   expect(conn.prepare("SELECT value FROM standing_consents WHERE key = 'recipe:build'").get()).toEqual({ value: JSON.stringify({ copy: ['.env'], link: ['data'] }) });
+});
+
+test('preview takes a listed folder by any symlinked spelling, sends the listed path, and refuses an unlisted folder', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-host-alias-'));
+  dirs.push(root);
+  mkdirSync(join(root, 'real/worktree'), { recursive: true });
+  mkdirSync(join(root, 'real/outside'));
+  symlinkSync(join(root, 'real'), join(root, 'alias'));
+  const path = join(root, 'real/worktree');
+  const { call } = lead(undefined, { ...STATUS, targets: [{ branch: 'slice/7', path }] });
+
+  const { sent } = await call('preview', { action: 'start', target: join(root, 'alias/worktree') });
+  expect(sent.at(-1)).toEqual({ tool: 'control', input: { action: 'start', target: { branch: 'slice/7', path } } });
+  await expect(call('preview', { action: 'start', target: join(root, 'alias/outside') })).rejects.toThrow('cannot be run');
 });

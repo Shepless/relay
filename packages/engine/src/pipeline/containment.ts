@@ -3,7 +3,8 @@
 // looked up only in fixed system folders (never PATH) and left out when absent, plus the concurrency hints common test
 // runners, compilers and math libraries read, and an optional delegated cgroup v2 (`RELAY_CGROUP_ROOT`). Every budget
 // field is checked here, whatever the IPC check let through: a field that does not validate is dropped, so nothing in
-// a budget can reach an argument other than as a checked number or CPU list. `RELAY_CONTAINMENT=off` turns it all off.
+// a budget can reach an argument other than as a checked number or CPU list. macOS gets `nice` and the hints only: it has
+// no `taskset`, `ionice` or cgroup, so CPU and memory limits are advisory there. `RELAY_CONTAINMENT=off` turns it all off.
 import { concurrencyHints, type ServerToEngine } from '@relay-v3/contract';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
@@ -136,13 +137,18 @@ export function contain(file: string, args: readonly string[], env: NodeJS.Proce
   const checked = checkBudget(budget);
   const cores = checked.cpuCores ?? intIn(Number(own.RELAY_CPU_BUDGET), 1, MAX_CORES);
   const hinted = cores === undefined ? env : { ...env, ...concurrencyHints(cores, checked.memoryMb, env) };
-  if ((where.platform ?? process.platform) !== 'linux') return { file, args, env: hinted, layers: [], cgroup: null };
-  const { prefix, layers } = wrappers(checked, where);
-  const cgroup = Cgroup.open(own.RELAY_CGROUP_ROOT, checked, where.cgroupFs);
+  const platform = where.platform ?? process.platform;
+  if (platform !== 'linux' && platform !== 'darwin') return { file, args, env: hinted, layers: [], cgroup: null };
+  const linux = platform === 'linux';
+  const { prefix, layers } = wrappers(linux ? checked : priorityOnly(checked), where);
+  const cgroup = linux ? Cgroup.open(own.RELAY_CGROUP_ROOT, checked, where.cgroupFs) : null;
   const [wrapper, ...flags] = prefix;
   if (wrapper === undefined) return { file, args, env: hinted, layers, cgroup };
   return { file: wrapper, args: [...flags, ...endOfOptions(layers), file, ...args], env: hinted, layers, cgroup };
 }
+
+/** The one budget field macOS can enforce without Linux-only wrappers. */
+const priorityOnly = ({ nice }: CheckedBudget): CheckedBudget => (nice === undefined ? {} : { nice });
 
 /**
  * What ends the innermost wrapper's options, so a `file` starting with `-` is never read as a wrapper flag: `--` right
