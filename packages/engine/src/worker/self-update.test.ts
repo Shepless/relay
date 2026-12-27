@@ -42,10 +42,10 @@ const unpacksWorker = (missing?: string): SelfUpdateOptions['extract'] => async 
   for (const file of RELEASE) if (file !== missing) await writeFile(join(folder, 'dist', file), 'new');
 };
 
-test('a verified release is unpacked beside the running one, current is swapped, and a restart is asked for', async () => {
+test('a verified release, named with or without a v, is unpacked beside the running one, current is swapped, and a restart is asked for', async () => {
   const restart = vi.fn();
   const asked: string[] = [];
-  expect(await selfUpdate('3.93.0', { script, fetch: github({}, asked), extract: unpacksWorker(), restart, env: { RELAY_REPO: 'o/r' } })).toEqual({ ok: true, error: null });
+  expect(await selfUpdate('v3.93.0', { script, fetch: github({}, asked), extract: unpacksWorker(), restart, env: { RELAY_REPO: 'o/r' } })).toEqual({ ok: true, error: null });
   expect(restart).toHaveBeenCalledOnce();
   expect(asked.sort()).toEqual(['SHA256SUMS.txt', 'relay-v3.93.0.tar.gz'].map((file) => `https://github.com/o/r/releases/download/v3.93.0/${file}`));
   expect(readlinkSync(join(install, 'current'))).toBe(join(install, 'versions', '3.93.0'));

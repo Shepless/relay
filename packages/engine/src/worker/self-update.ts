@@ -2,7 +2,7 @@
 // release, prove its SHA-256 before a byte is unpacked, unpack beside the running version and swap the `current`
 // symlink in one rename. It then asks to be restarted with a code the service manager treats as a failure to retry, so
 // the new version starts. A worker run from source (no `~/.relay/versions/<v>/dist/` layout) is refused, never touched.
-import { compareSemver, parseSemver } from '@relay-v3/contract';
+import { compareSemver, formatSemver, parseSemver } from '@relay-v3/contract';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
@@ -182,11 +182,13 @@ export async function selfUpdate(version: string, options: SelfUpdateOptions): P
   try {
     const target = parseSemver(version);
     if (!target) throw new Refused(`${version} is not a release version`);
+    // file names, URLs and the version folder all take the number without its `v`
+    const release = formatSemver(target).slice(1);
     const { install, running, runningDir } = await installOf(options.script);
     const have = parseSemver(running);
     if (have && compareSemver(target, have) === 0) return { ok: true, error: null };
-    if (have && compareSemver(target, have) < 0) throw new Refused(`Relay ${version} is older than the running ${running}`);
-    const staged = await stage(version, install, options);
+    if (have && compareSemver(target, have) < 0) throw new Refused(`Relay ${release} is older than the running ${running}`);
+    const staged = await stage(release, install, options);
     const busy = options.busy ?? (() => false);
     if (busy()) throw new Unavailable(BUSY);
     await swapCurrent(install, staged);

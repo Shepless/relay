@@ -110,6 +110,8 @@ export function createWorkerControl({
   /** SSH setups, oldest first. */
   const setups = new Map<string, Setup>();
   const stopping = new AbortController();
+  /** What an update frame asks for: workers put their own `v` before it in release URLs, and installed ones do not strip one. */
+  const release = version.replace(/^v+/, '');
   /** Cancels the automatic update still waiting to be tried for each worker. */
   const updating = new Map<string, () => void>();
 
@@ -211,7 +213,7 @@ export function createWorkerControl({
   /** Has a worker switch to this server's release now; only a release build reports a version and can. */
   const updateNow = async (worker: ReturnType<typeof find>, reaches: NonNullable<typeof link>): Promise<MachineAnswer> => {
     if (worker.capabilities?.version === undefined) throw new CodedError('conflict', `${worker.name} runs a build that cannot update itself; reinstall it by hand`);
-    const { ok, error } = await reaches.update(worker.id, version);
+    const { ok, error } = await reaches.update(worker.id, release);
     return { updateResult: { workerId: worker.id, ok, error } };
   };
 
@@ -300,7 +302,7 @@ export function createWorkerControl({
         deadline += UPDATE_RETRY_MS;
         return retry();
       }
-      link.update(workerId, version).then(
+      link.update(workerId, release).then(
         (answer) => (answer.ok || !answer.retryable ? stop() : retry()),
         () => stop(), // the worker left, or did not answer: its next connection tries again
       );

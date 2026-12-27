@@ -137,7 +137,7 @@ test('re-probe and logs reach only an online worker that answers them, and an en
       channel: () => null,
       onSignedIn: () => () => undefined,
     },
-    version: '3.93.0',
+    version: 'v3.93.0',
   });
   const manage = control.handlers['global.workers'];
   const { code } = (await manage({ op: 'pair' })).pairing!;
@@ -172,7 +172,7 @@ test('re-probe and logs reach only an online worker that answers them, and an en
   const update = { op: 'update', workerId } as const;
   await expect(manage(update)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('by hand') });
   store.workers.setCapabilities(workerId, { ...capabilities(false), version: '3.92.0' });
-  expect(await manage(update)).toMatchObject({ serverVersion: '3.93.0', updateResult: { workerId, ok: true, error: null } });
+  expect(await manage(update)).toMatchObject({ serverVersion: 'v3.93.0', updateResult: { workerId, ok: true, error: null } });
   expect(asked).toEqual([['reprobe', workerId], ['logs', workerId, 200], ['installTool', workerId, 'claude'], ['provision', workerId, ['git']], ['update', workerId, '3.93.0']]);
 
   await manage({ op: 'revoke', workerId });
@@ -190,7 +190,7 @@ test('an older worker is updated once idle, again while its release is unpublish
   const gone = new AbortController();
   let signedIn: (id: string, version: string | undefined) => void = () => undefined;
   const control = createWorkerControl({
-    workers: store.workers, version: '3.93.0', load: () => load, now: () => clock.now,
+    workers: store.workers, version: 'v3.93.0', load: () => load, now: () => clock.now,
     schedule: (run, ms) => {
       const timer = { run, ms };
       timers.push(timer);
