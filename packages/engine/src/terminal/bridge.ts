@@ -93,7 +93,11 @@ def discover(groups, leader):
             continue
     return True
 
-process_ids()  # Refuse to start a session we cannot enumerate at teardown.
+try:
+    process_ids()  # Refuse to start a session we cannot enumerate at teardown.
+except (OSError, subprocess.SubprocessError) as error:
+    os.write(2, b"\x02" + f"cannot list running processes ({error})".encode()[:300])
+    sys.exit(1)
 resize(int(sys.argv[1]), int(sys.argv[2]))
 shell = subprocess.Popen([sys.argv[3], "-i"], stdin=slave, stdout=slave,
                          stderr=slave, preexec_fn=controlling_terminal)
@@ -122,6 +126,8 @@ finally:
                 os.killpg(group, sig)
             except ProcessLookupError:
                 groups.discard(group)
+            except PermissionError:
+                pass  # Darwin's answer for a group of zombies: keep it until it is gone or the deadline fails.
     notify(signal.SIGHUP)
     try:
         shell.wait(timeout=0.2)

@@ -110,5 +110,6 @@ test('a scoped check run through the slot pool never holds more than the budget,
   }));
   assert.equal(peak, budget);
   assert.deepEqual(report.results.map((result) => result.script), phases.flat().map((gate) => gate.script));
-  assert.equal(report.results.filter((result) => result.script === 'test').length, 1);
+  // the pooled run, then the latency benchmark on its own
+  assert.equal(report.results.filter((result) => result.script === 'test').length, 2);
 });

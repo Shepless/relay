@@ -84,9 +84,10 @@ test.skipIf(process.platform === 'win32')('a project PTY replays its byte tail a
     vi.unstubAllEnvs();
     rmSync(repoDir, { recursive: true, force: true });
   }
-});
+  // Three shell launches and 1 MiB of output outlast the default deadline on a loaded Mac.
+}, 20_000);
 
-test.skipIf(process.platform === 'win32')('losing process discovery rejects restart and prevents another shell launch', async () => {
+test.skipIf(process.platform === 'win32')('a missing Python 3 or lost process discovery is named, rejects restart and prevents another shell launch', async () => {
   const repoDir = mkdtempSync(join(tmpdir(), 'relay-pty-'));
   vi.stubEnv('SHELL', 'sh');
   const session = new EngineSession({
@@ -101,10 +102,14 @@ sys.addaudithook(restrict)
 ${source.bridge}`;
   vi.spyOn(source, 'bridge', 'get').mockReturnValue(restricted);
   try {
+    const path = process.env['PATH'];
+    vi.stubEnv('PATH', repoDir);
+    await expect(session.answer('terminal.open', {})).rejects.toThrow(/Python 3 \(python3\) was not found/);
+    vi.stubEnv('PATH', path);
     await session.answer('terminal.open', {});
     writeFileSync(join(repoDir, 'restricted'), '');
     await expect(session.answer('terminal.restart', {})).rejects.toThrow(/terminal session cleanup/);
-    await expect(session.answer('terminal.open', {})).rejects.toThrow(/Could not start/);
+    await expect(session.answer('terminal.open', {})).rejects.toThrow(/Could not start the project shell: cannot list running processes/);
   } finally {
     vi.restoreAllMocks();
     await session.drain();

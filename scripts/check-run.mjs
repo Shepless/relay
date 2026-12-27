@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BENCH_TEST } from './check-budget.mjs';
 import { checkScope, DOC_FILE, LEAF_FILE, MAX_LEAF_FILES } from './check-scope.mjs';
 
 const SCOPE_PACKAGES = ['contract', 'storage', 'engine', 'server', 'web'];
@@ -77,7 +78,10 @@ function leafPhases(scope, workers, nodeTestWidth, withTests) {
   return [gates];
 }
 
-/** Scoped phases: the selected packages' lint, one pooled Vitest run over them, and the fitness gates. */
+/** The latency benchmark's own last phase: nothing else of this check runs beside it. */
+const BENCH_PHASE = [{ script: 'test', weight: 1, args: ['--project=bench'] }];
+
+/** Scoped phases: the selected packages' lint, one pooled Vitest run over them, the fitness gates, then the benchmark. */
 function scopedPhases(scope, workers, nodeTestWidth, withTests) {
   if (scope.leaf) return leafPhases(scope, workers, nodeTestWidth, withTests);
   const dirs = scope.packages.map((pkg) => `packages/${pkg}`);
@@ -95,9 +99,10 @@ function scopedPhases(scope, workers, nodeTestWidth, withTests) {
   const slow = [{ script: 'check:fitness', weight: nodeTestWidth, args: [] }];
   if (withTests) {
     const guards = scope.guards.filter((guard) => !dirs.some((dir) => guard.startsWith(`${dir}/`)));
-    slow.unshift({ script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1', ...dirs, ...guards] });
+    slow.unshift({ script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, '--minWorkers=1', ...dirs, ...guards] });
   }
-  return [fast, slow];
+  const bench = withTests && [...dirs, ...scope.guards].some((path) => BENCH_TEST === path || BENCH_TEST.startsWith(`${path}/`));
+  return bench ? [fast, slow, BENCH_PHASE] : [fast, slow];
 }
 
 export function checkPhases(argv, workers, nodeTestWidth) {
@@ -108,9 +113,9 @@ export function checkPhases(argv, workers, nodeTestWidth) {
   const fast = ['build', 'typecheck', 'lint', 'knip'].map((script) => ({ script, weight: 1, args: [] }));
   const slow = ['check:fitness', 'check:scripts'].map((script) => ({ script, weight: nodeTestWidth, args: [] }));
   if (withTests) {
-    slow.unshift({ script: 'test', weight: workers, args: [`--maxWorkers=${workers}`, '--minWorkers=1'] });
+    slow.unshift({ script: 'test', weight: workers, args: ['--project=unit', `--maxWorkers=${workers}`, '--minWorkers=1'] });
   }
-  return [fast, slow];
+  return withTests ? [fast, slow, BENCH_PHASE] : [fast, slow];
 }
 
 /** True unless Vitest's JSON report at `file` counts some tests: a missing or unreadable report proves nothing ran. */

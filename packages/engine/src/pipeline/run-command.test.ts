@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Leased } from './containment';
 import { runCheck } from '../execution/check-execution';
+import { processState } from './process-state.fixture';
 import { runCommand } from './run-command';
 import { CARGO_FAILED, GO_FAILED, NO_ENVIRONMENT, PYTEST_FAILED, PYTEST_NO_MODULE, TAP_FAILED, VITEST_FAILED, VITEST_REPORT } from './run-command.fixture';
 
@@ -16,15 +17,6 @@ afterEach(() => {
   vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
-
-/** A process is gone when /proc no longer has it or it is a zombie waiting to be reaped. */
-function alive(pid: number): boolean {
-  try {
-    return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return false;
-  }
-}
 
 /** Verbatim vitest 3.2.7 summaries, captured from real runs (the coloured one with FORCE_COLOR=1). */
 const VITEST_FAILED_COLOUR = '\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[1m\u001b[32m2 passed\u001b[39m\u001b[22m\u001b[90m (3)\u001b[39m\n';
@@ -42,19 +34,24 @@ describe('process group', () => {
   test('aborting kills the whole group, background children included', async () => {
     const controller = new AbortController();
     let background = 0;
+    let before = '';
     const result = await runCommand({
       command: "sh -c 'sleep 30 & echo $!; wait'; sleep 30",
       cwd: dir,
       signal: controller.signal,
       onOutput: (chunk) => {
-        if (background === 0) background = Number(chunk.trim());
+        if (background === 0) {
+          background = Number(chunk.trim());
+          before = processState(background);
+        }
         controller.abort();
       },
     });
-    expect(background).toBeGreaterThan(0);
+    expect(before).toBe('live');
     expect(result.classification).toBe('did_not_run');
     expect(result.passed).toBe(false);
-    expect(alive(background)).toBe(false);
+    // the signal reaches the whole group at once, but a macOS process may take a moment to leave the table
+    await vi.waitFor(() => expect(processState(background)).not.toBe('live'));
   });
 });
 

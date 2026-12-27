@@ -1,5 +1,5 @@
-import { defineConfig } from 'vitest/config';
-import { checkBudget } from './scripts/check-budget.mjs';
+import { configDefaults, defineConfig } from 'vitest/config';
+import { BENCH_TEST, checkBudget } from './scripts/check-budget.mjs';
 
 // Tests always run as `test`: a host or container that exports NODE_ENV=production would otherwise resolve React and
 // Node built-ins for production under jsdom (no `act`, empty `node:path`), failing every web test. Relay's own build
@@ -10,10 +10,14 @@ process.env.NODE_ENV = 'test';
 export default defineConfig({
   esbuild: { jsx: 'automatic' },
   test: {
-    include: ['packages/*/src/**/*.test.{ts,tsx}'],
     environment: 'node',
     minWorkers: 1,
     // Honors RELAY_CPU_BUDGET / VITEST_MAX_WORKERS even when `vitest` runs directly, outside `scripts/check.mjs`.
     maxWorkers: checkBudget().workers,
+    // `bench` is a later group, so it starts only once every other test file has ended (see BENCH_TEST).
+    projects: [
+      { extends: true, test: { name: 'unit', include: ['packages/*/src/**/*.test.{ts,tsx}'], exclude: [...configDefaults.exclude, BENCH_TEST] } },
+      { extends: true, test: { name: 'bench', include: [BENCH_TEST], sequence: { groupOrder: 1 } } },
+    ],
   },
 });

@@ -8,6 +8,12 @@
 // them: in Relay, the server's LeaseArbiter `test` leases (M43), which also set RELAY_CPU_BUDGET for each run.
 import { availableParallelism } from 'node:os';
 
+/**
+ * The event-loop latency benchmark. Parallel test workers saturate the host and show up in its p99, so it runs alone: a
+ * Vitest project of its own (vitest.config.ts) and the check's last phase (check-run.mjs).
+ */
+export const BENCH_TEST = 'packages/server/src/control/m43-governor-bench.test.ts';
+
 const MIN_DEFAULT = 2;
 const MAX_DEFAULT = 8;
 const MAX_DEFAULT_WORKERS = 4;

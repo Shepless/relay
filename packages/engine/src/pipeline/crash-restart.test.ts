@@ -10,6 +10,7 @@ import { MergeQueue, reconcileAfterRestart, sweepStaleDispatches, Worktrees, typ
 import { subscription } from '../routing/fixture';
 import { PipelineCoordinator } from './coordinator';
 import { addSlice, drive, MINUTE, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
+import { processState } from './process-state.fixture';
 import { acquireProjectLock } from './watchdog';
 
 let folder: string;
@@ -166,13 +167,7 @@ test('a merge that fails and restarts keeps its queue position ahead of a later 
 });
 
 /** True while `pid` exists and is not a zombie waiting to be reaped. */
-function isAlive(pid: number): boolean {
-  try {
-    return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return false;
-  }
-}
+const isAlive = (pid: number): boolean => processState(pid) === 'live';
 
 async function waitUntil(done: () => boolean, timeoutMs = 4_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -308,6 +303,7 @@ test('spawnRunner kills detached process groups with SIGKILL escalation and coor
   // 1. A runner that ignores SIGTERM is still killed via SIGKILL escalation along with its background grandchild.
   const trapped = await spawnGroupWithChild(true);
   const exited = new Promise<void>((resolve) => trapped.child.once('exit', () => resolve()));
+  expect(isAlive(trapped.grandchildPid)).toBe(true);
   trapped.child.kill();
   await exited;
   await waitUntil(() => !isAlive(trapped.grandchildPid));
@@ -318,6 +314,8 @@ test('spawnRunner kills detached process groups with SIGKILL escalation and coor
   //    paused until recover() completes so orphaned dispatches are marked interrupted rather than timed_out.
   const leaderTraps = await spawnOrphanGroup('leader_traps');
   const grandchildTraps = await spawnOrphanGroup('grandchild_traps');
+  const orphans = [leaderTraps.pid, leaderTraps.grandchildPid, grandchildTraps.pid, grandchildTraps.grandchildPid];
+  expect(orphans.map(isAlive)).toEqual([true, true, true, true]);
   const conn = testProject();
   addSlice(conn, 's1', 'active');
   conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at)
@@ -344,9 +342,7 @@ test('spawnRunner kills detached process groups with SIGKILL escalation and coor
   expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-orphan'").get()).toEqual({ outcome: null });
 
   await coordinator.recover();
-  await waitUntil(() =>
-    !isAlive(leaderTraps.pid) && !isAlive(leaderTraps.grandchildPid) &&
-    !isAlive(grandchildTraps.pid) && !isAlive(grandchildTraps.grandchildPid));
+  await waitUntil(() => !orphans.some(isAlive));
   expect(conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
   expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-orphan'").get()).toEqual({ outcome: 'interrupted' });
   await coordinator.close();

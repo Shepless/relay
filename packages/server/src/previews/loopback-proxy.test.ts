@@ -1,5 +1,5 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { createServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
+import { Agent, createServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,10 +16,19 @@ import { WebComposeAdapter } from './web-compose';
 const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 type Answer = { status: number; headers: IncomingHttpHeaders; body: string };
 
+/** Every probe opens its own connection: a pooled socket to a released port fails with a reset on macOS, not a refusal. */
+const agent = new Agent({ keepAlive: false });
+/** Sockets the probes upgraded, which no server or agent closes for them. */
+const upgraded = new Set<Duplex>();
+afterEach(() => {
+  for (const socket of upgraded) socket.destroy();
+  upgraded.clear();
+});
+
 /** A GET to `127.0.0.1:port`; `headers` may replace the `Host` the client would send. */
 const get = (port: number, path: string, headers: Record<string, string> = {}): Promise<Answer> =>
   new Promise((resolve, reject) => {
-    request({ host: '127.0.0.1', port, path, headers }, (res) => {
+    request({ host: '127.0.0.1', port, path, headers, agent }, (res) => {
       let body = '';
       res.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
@@ -31,8 +40,13 @@ const get = (port: number, path: string, headers: Record<string, string> = {}): 
 /** A WebSocket upgrade request: its status, and the open socket once the answer is 101. */
 const upgrade = (port: number, path: string, headers: Record<string, string> = {}): Promise<{ status: number; socket: Duplex | null }> =>
   new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers } });
-    req.on('upgrade', (res, socket) => resolve({ status: res.statusCode ?? 0, socket }));
+    const req = request({ host: '127.0.0.1', port, path, agent, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', ...headers } });
+    req.on('upgrade', (res, socket) => {
+      upgraded.add(socket);
+      // the far end going away is what several tests do; macOS may report it as ECONNRESET, and `close` still follows
+      socket.on('error', () => socket.destroy());
+      resolve({ status: res.statusCode ?? 0, socket });
+    });
     req.on('response', (res) => {
       res.resume();
       resolve({ status: res.statusCode ?? 0, socket: null });
@@ -43,7 +57,19 @@ const upgrade = (port: number, path: string, headers: Record<string, string> = {
 
 const closed = (socket: Duplex): Promise<void> => new Promise((resolve) => (socket.destroyed ? resolve() : socket.once('close', () => resolve())));
 const echoed = (socket: Duplex): Promise<string> => new Promise((resolve) => socket.once('data', (chunk: Buffer) => resolve(chunk.toString('utf8'))));
-const refused = (port: number): Promise<unknown> => get(port, '/').then(() => 'answered', (error: NodeJS.ErrnoException) => error.code);
+/** 'closed' when a fresh connection to `port` is not served: refused, or on macOS reset as the listener goes away. */
+const probe = (port: number): Promise<unknown> =>
+  get(port, '/').then(() => 'answered', (error: NodeJS.ErrnoException) => (error.code === 'ECONNREFUSED' || error.code === 'ECONNRESET' ? 'closed' : error.code));
+/** A listener holding `port`, or null when something else already does. */
+const occupy = (port: number): Promise<Server | null> =>
+  new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', (error: NodeJS.ErrnoException) => (error.code === 'EADDRINUSE' ? resolve(null) : reject(error)));
+    server.listen(port, '127.0.0.1', () => resolve(server));
+  });
+const shut = (server: Server | null): Promise<unknown> => new Promise((resolve) => (server ? server.close(resolve) : resolve(null)));
+/** How many ports past `from` the port `to` is, wrapping within 4200–4999. */
+const stepsPast = (from: number, to: number): number => (to - from + 800) % 800;
 const inRange = (port: number): boolean => port >= 4200 && port <= 4999;
 
 test('Relay’s local origins are its loopback names on its port, and ::1 only when it is bound there', () => {
@@ -72,7 +98,7 @@ describe('the pool', () => {
 
     pool.release('p-a');
     expect(pool.portOf('p-a')).toBeNull();
-    expect(await refused(first)).toBe('ECONNREFUSED');
+    expect(await probe(first)).toBe('closed');
     // the same project lands on the same port, so its origin (and the storage under it) survives a restart
     expect(await pool.ensure('p-a')).toBe(first);
   });
@@ -81,15 +107,19 @@ describe('the pool', () => {
     const preferred = await pool.ensure('p-a');
     pool.release('p-a');
 
-    expect(await pool.ensure('p-a', new Set([preferred]))).toBe(preferred + 1 > 4999 ? 4200 : preferred + 1);
+    // other test workers bind in this range too, so which later port is free is not known: only that it walks forward
+    const excluded = await pool.ensure('p-a', new Set([preferred]));
+    expect(inRange(excluded)).toBe(true);
+    expect(stepsPast(preferred, excluded)).toBeGreaterThan(0);
+    expect(stepsPast(preferred, excluded)).toBeLessThan(32);
     pool.release('p-a');
 
-    const busy = createServer();
-    await new Promise<void>((resolve) => busy.listen(preferred, '127.0.0.1', resolve));
+    const next = 4200 + ((preferred - 4200 + 1) % 800);
+    const busy = await Promise.all([occupy(preferred), occupy(next)]);
     try {
-      expect(await pool.ensure('p-a')).not.toBe(preferred);
+      expect([preferred, next]).not.toContain(await pool.ensure('p-a'));
     } finally {
-      await new Promise((resolve) => busy.close(resolve));
+      await Promise.all(busy.map(shut));
     }
     pool.release('p-a');
 
@@ -146,7 +176,7 @@ describe('the pool', () => {
     const moved = await pool.ensure('p-a', new Set([held]));
     expect(moved).not.toBe(held);
     expect(pool.portOf('p-a')).toBe(moved);
-    expect(await refused(held)).toBe('ECONNREFUSED');
+    expect(await probe(held)).toBe('closed');
   });
 
   test('an ensure after a release that overtook a bind starts a fresh bind, and closeAll waits for the cancelled one to close', async () => {
@@ -206,7 +236,7 @@ describe('the pool', () => {
 
     await pool.closeAll();
     await closed(socketB.socket as Duplex);
-    expect(await refused(b)).toBe('ECONNREFUSED');
+    expect(await probe(b)).toBe('closed');
   });
 });
 
@@ -286,7 +316,7 @@ describe('the manager', () => {
     const send = (headers: Record<string, string>): Promise<Answer> =>
       new Promise((resolve, reject) => {
         const base = { 'content-type': 'application/json', 'x-relay-bridge': '1', origin: `http://127.0.0.1:${port}`, ...headers };
-        request({ host: '127.0.0.1', port, path: '/__relay_dev_bridge/annotate', method: 'POST', headers: base }, (res) => {
+        request({ host: '127.0.0.1', port, path: '/__relay_dev_bridge/annotate', method: 'POST', headers: base, agent }, (res) => {
           let body = '';
           res.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
           res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
@@ -338,18 +368,18 @@ describe('the manager', () => {
 
     await host.manager.control('p-a', { action: 'stop' });
     await closed(socket as Duplex);
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
     expect(host.store.previews.get('p-a')?.url).toBeNull();
 
     await host.manager.control('p-a', { action: 'start' });
     host.clock.now += IDLE_MS + 1;
     expect(await host.manager.stopIdle()).toEqual(['p-a']);
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
 
     await host.manager.control('p-a', { action: 'start' });
     host.sidecar.failing.add('p-a');
     await host.manager.checkActive();
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
     expect(host.store.previews.get('p-a')).toMatchObject({ state: 'failed', url: null });
   });
 
@@ -362,7 +392,7 @@ describe('the manager', () => {
 
     host.manager.configure('w1', { kind: 'console', name: 'job', command: SILENT });
     await host.manager.control('w1', { action: 'start' });
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
   });
 
   test('a running preview whose refresh crashes gives up its port', async () => {
@@ -371,7 +401,7 @@ describe('the manager', () => {
     vi.spyOn(WebComposeAdapter.prototype, 'refresh').mockRejectedValue(new PreviewError('failed', 'the reload crashed'));
     await expect(host.manager.control('p-a', { action: 'refresh' })).rejects.toMatchObject({ code: 'failed' });
     expect(host.store.previews.get('p-a')).toMatchObject({ state: 'failed', url: null });
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
   });
 
   test('a preview that outlived a restart of the server is bound and re-addressed when the host enters local mode', async () => {
@@ -391,7 +421,7 @@ describe('the manager', () => {
     host.manager.configure('w1', { kind: 'web-process', services: [{ name: 'web', command: `${NODE} "process.exit(1)"`, port: 'auto', entry: true }] });
     const ensure = vi.spyOn(LoopbackProxyPool.prototype, 'ensure');
     await expect(host.manager.control('w1', { action: 'start' })).rejects.toMatchObject({ code: 'failed' });
-    expect(await refused(await (ensure.mock.results[0]?.value as Promise<number>))).toBe('ECONNREFUSED');
+    expect(await probe(await (ensure.mock.results[0]?.value as Promise<number>))).toBe('closed');
     expect(host.store.previews.get('w1')).toMatchObject({ state: 'failed', url: null });
   });
 
@@ -401,13 +431,13 @@ describe('the manager', () => {
     const { socket } = await upgrade(port, '/hmr');
     await host.manager.removeProject('p-a');
     await closed(socket as Duplex);
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
     expect(host.store.previews.get('p-a')?.state).toBe('stopped');
 
     await host.manager.control('p-a', { action: 'start' });
     const again = portOf(await urlOf());
     await host.manager.closeAll();
-    expect(await refused(again)).toBe('ECONNREFUSED');
+    expect(await probe(again)).toBe('closed');
   });
 
   test('leaving local mode, or setting a preview domain, closes every port and moves the address at once', async () => {
@@ -417,14 +447,14 @@ describe('the manager', () => {
 
     await host.manager.setNetwork({ ...LOCAL, listenMode: 'network' });
     await closed(socket as Duplex);
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
     expect(host.store.previews.get('p-a')?.url).toBe('/preview/p-a/');
 
     await host.manager.setNetwork(LOCAL);
     expect(portOf(await urlOf())).toBe(port);
 
     await host.manager.setNetwork({ ...LOCAL, previewDomain: 'example.test' });
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
     expect(host.store.previews.get('p-a')?.url).toBe('https://preview-a.example.test/');
   });
 
@@ -458,7 +488,7 @@ describe('the manager', () => {
     expect(await host.manager.vacatePort(port + 1)).toBe(false);
     expect(close).not.toHaveBeenCalled();
     expect(await host.manager.vacatePort(port)).toBe(true);
-    expect(await refused(port)).toBe('ECONNREFUSED');
+    expect(await probe(port)).toBe('closed');
     // its Preview Browser was on the vacated port, which a later network change can no longer tell it moved from
     expect(close).toHaveBeenCalledExactlyOnceWith('p-a');
 

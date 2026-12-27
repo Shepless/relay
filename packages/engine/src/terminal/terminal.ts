@@ -122,6 +122,7 @@ export class ProjectTerminal {
     const control = child.stdio[3] as Writable;
     this.history = new Scrollback();
     let started = false;
+    let unmet: string | undefined;
     const closed = new Promise<void>(resolve => child.once('close', (code, signal) => {
       if (code !== 0 && (started || this.stopping)) {
         this.cleanupError = new Error(`Could not confirm terminal session cleanup (bridge exited with ${signal ?? code})`);
@@ -138,12 +139,16 @@ export class ProjectTerminal {
         stopOnError();
         reject(new Error('Terminal startup timed out'));
       }, 5000);
-      child.on('error', reject);
+      // `close` follows a failed spawn and rejects there, once this launch is no longer the live one.
+      child.on('error', (error: NodeJS.ErrnoException) => {
+        unmet = error.code === 'ENOENT' ? 'Python 3 (python3) was not found on PATH' : error.message;
+      });
       for (const pipe of [child.stdin, child.stdout, child.stderr, control]) {
         pipe.on('error', stopOnError);
       }
-      // A single byte cannot be split across stream reads.
+      // A single byte cannot be split across stream reads; a 2 and its bounded reason arrive in one atomic write.
       child.stderr.once('data', (data: Buffer) => {
+        if (data[0] === 2) unmet = data.subarray(1, 301).toString();
         if (data[0] !== 1) return;
         started = true;
         clearTimeout(timeout);
@@ -151,7 +156,7 @@ export class ProjectTerminal {
       });
       void closed.then(() => {
         clearTimeout(timeout);
-        reject(new Error('Could not start the project shell'));
+        reject(new Error(`Could not start the project shell: ${unmet ?? 'check that Python 3 runs on this host'}`));
       });
     });
     this.live = { child, control, closed, ready };

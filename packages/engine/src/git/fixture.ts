@@ -1,7 +1,7 @@
 // Test-only: never imported by a program. A throwaway git repository on `main` and helpers to commit into it.
 import type { SqlConnection } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worktrees } from '../index';
@@ -24,9 +24,29 @@ export function commit(dir: string, files: Record<string, string>, message = 'ch
 export const read = (dir: string, name: string): string | null =>
   existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : null;
 
-/** A folder holding `repo/` (a repository on `main` with one commit) and `worktrees/`; `cleanup` deletes it all. */
+/**
+ * Points git at no user or system config (Apple Git ships its own), for this process and every git it or the engine
+ * spawns, until the returned restore.
+ */
+function isolateGitConfig(): () => void {
+  const saved = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'].map((key) => [key, process.env[key]] as const);
+  for (const [key] of saved) process.env[key] = '/dev/null';
+  return () => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+}
+
+/**
+ * A folder holding `repo/` (a repository on `main` with one commit) and `worktrees/`, with git's inherited config shut
+ * out; `cleanup` deletes it all and restores the environment.
+ */
 export function tempRepo(): { root: string; repo: string; cleanup: () => void } {
-  const root = mkdtempSync(join(tmpdir(), 'relay-git-'));
+  const restore = isolateGitConfig();
+  // canonical, as git reports worktree paths: macOS's temp folder is behind a link
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'relay-git-')));
   const repo = join(root, 'repo');
   mkdirSync(repo);
   sh(repo, 'init', '--quiet', '-b', 'main');
@@ -34,7 +54,11 @@ export function tempRepo(): { root: string; repo: string; cleanup: () => void } 
   sh(repo, 'config', 'user.email', 'test@relay.invalid');
   sh(repo, 'config', 'commit.gpgsign', 'false');
   commit(repo, { 'shared.txt': 'one\ntwo\nthree\n' }, 'initial');
-  return { root, repo, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  const cleanup = (): void => {
+    rmSync(root, { recursive: true, force: true });
+    restore();
+  };
+  return { root, repo, cleanup };
 }
 
 export function testWorktrees(conn: SqlConnection, root: string, repo: string, install: InstallOptions = {}): Worktrees {

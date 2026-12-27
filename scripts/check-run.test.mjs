@@ -12,16 +12,22 @@ const fakeRun = (failing, ran) => async ({ script }) => {
 };
 
 test('--static omits only Vitest and preserves both phases and their CPU weights', () => {
-  const [fast, slow] = checkPhases([], 3, 2);
+  const [fast, slow, bench] = checkPhases([], 3, 2);
   assert.deepEqual(fast.map(({ script, weight }) => [script, weight]), [
     ['build', 1], ['typecheck', 1], ['lint', 1], ['knip', 1],
   ]);
   assert.deepEqual(slow, [
-    { script: 'test', weight: 3, args: ['--maxWorkers=3', '--minWorkers=1'] },
+    { script: 'test', weight: 3, args: ['--project=unit', '--maxWorkers=3', '--minWorkers=1'] },
     { script: 'check:fitness', weight: 2, args: [] },
     { script: 'check:scripts', weight: 2, args: [] },
   ]);
+  // the latency benchmark is left out of the pooled run and runs once, alone, after it
+  assert.deepEqual(bench, [{ script: 'test', weight: 1, args: ['--project=bench'] }]);
   assert.deepEqual(checkPhases(['--static'], 3, 2), [fast, slow.slice(1)]);
+  // a scoped run has that phase only when it selects the benchmark's package
+  const phasesFor = (pkg) => checkPhases([scope({ packages: [pkg], guards: [] })], 3, 2);
+  assert.deepEqual(phasesFor('server')[2], bench);
+  assert.equal(phasesFor('engine').length, 2);
 });
 
 test('a failed fast gate lets its phase finish but skips the slow phase', async () => {
@@ -64,14 +70,14 @@ test('a scoped check lints the selected packages and runs them in one pooled Vit
     ['typecheck', 1, []], ['lint:paths', 1, ['packages/web', 'packages/web/src/styles/tokens.test.ts']], ['knip', 1, []],
   ]);
   // Fitness runs even for web-only: its typed status scan over packages/web/src is the sliceStatusOf guard.
-  assert.deepEqual(shape(slow), [['test', 3, ['--maxWorkers=3', '--minWorkers=1', 'packages/web']], ['check:fitness', 2, []]]);
+  assert.deepEqual(shape(slow), [['test', 3, ['--project=unit', '--maxWorkers=3', '--minWorkers=1', 'packages/web']], ['check:fitness', 2, []]]);
 });
 
 test('a guard outside the selected packages is added to the same Vitest run', () => {
   const parity = 'packages/engine/src/tools/lead-parity.test.ts';
   const [, slow] = checkPhases([scope({ packages: ['contract'], guards: [parity] })], 4, 2);
   assert.deepEqual(shape(slow), [
-    ['test', 4, ['--maxWorkers=4', '--minWorkers=1', 'packages/contract', parity]], ['check:fitness', 2, []],
+    ['test', 4, ['--project=unit', '--maxWorkers=4', '--minWorkers=1', 'packages/contract', parity]], ['check:fitness', 2, []],
   ]);
 });
 
@@ -219,7 +225,7 @@ test('the scope mode names what ran and why, and its line is printed from the mo
 
 test('a release verify (no changed list) runs the clean, unscoped full check, and a list never overrides --static', () => {
   const full = checkPhases([], 3, 2);
-  assert.equal(full[1].length, 3);
+  assert.deepEqual(full.map((phase) => phase.length), [4, 3, 1]);
   assert.deepEqual(checkPhases(withChangedScope([], () => '', present).argv, 3, 2), full);
   // The same project command with RELAY_CHANGED_FILES unset, as a release verify runs it: `--changed-list=` and no file.
   const unset = (file) => { if (file === '') throw new Error('ENOENT'); return NUL(WEB('a.ts')); };

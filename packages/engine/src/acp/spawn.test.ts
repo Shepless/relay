@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
+import { processState } from '../pipeline/process-state.fixture';
 import { spawnRunner } from './spawn';
 
-const LINUX = process.platform === 'linux';
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
@@ -14,16 +14,6 @@ function finished(child: ReturnType<typeof spawnRunner>): Promise<{ out: string;
   let out = '';
   child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
   return new Promise((resolve) => child.once('exit', ((code: number | null) => resolve({ out, code })) as () => void));
-}
-
-/** Whether `pid` has gone, or is only a zombie left for its new parent to reap. */
-function goneOrZombie(pid: number): boolean {
-  try {
-    const text = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return text.slice(text.lastIndexOf(')') + 2).startsWith('Z');
-  } catch {
-    return true;
-  }
 }
 
 test('an unsafe launch is refused before spawn', () => {
@@ -46,15 +36,18 @@ test('spawnRunner composes under M43 containment: wrappers outermost, concurrenc
   expect(readFileSync(join(fake, 'argv'), 'utf8').startsWith(`-n 5 -- ${process.execPath} -e`)).toBe(true);
 });
 
-test.runIf(LINUX)('kill() tears a detached runner\'s whole process group down via signalProcessGroup', async () => {
+test.skipIf(process.platform === 'win32')('kill() tears a detached runner\'s whole process group down via signalProcessGroup', async () => {
   const work = mkdtempSync(join(tmpdir(), 'relay-spawn-group-'));
   dirs.push(work);
   mkdirSync(join(work, 'x'));
   const child = spawnRunner('sh', ['-c', `sleep 30 & echo $! > '${join(work, 'x', 'stray')}'; wait`], work);
   await vi.waitFor(() => expect(existsSync(join(work, 'x', 'stray'))).toBe(true));
+  // the file exists before the shell has written the id into it
+  await vi.waitFor(() => expect(readFileSync(join(work, 'x', 'stray'), 'utf8')).toMatch(/^\d+\n/));
   const stray = Number(readFileSync(join(work, 'x', 'stray'), 'utf8'));
+  expect(processState(stray)).toBe('live');
   const exit = finished(child);
   expect(child.kill('SIGTERM')).toBe(true);
   await exit;
-  await vi.waitFor(() => expect(goneOrZombie(stray)).toBe(true));
+  await vi.waitFor(() => expect(processState(stray)).not.toBe('live'));
 });
