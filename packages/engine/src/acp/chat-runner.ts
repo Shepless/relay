@@ -8,7 +8,7 @@
 // reply kept and marked "Interrupted", and the steer runs next. A chat the owner stopped keeps its queue until they write again. A move shows as a pending switch until
 // a turn runs on it; compacting runs `/compact`, else a fresh-session hand-over.
 import { createHash } from 'node:crypto';
-import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+import { describeProblem, EFFORTS, problem, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { addCompacting, compactPrompt, completeCompacted, discardCompacting, handoffBlob, handoffSummaryWithMeta, hasPendingSwitch, markSwitched, payloadOf, prepareHandoff, withHandOver, type HandoffSource } from '../views/chat-items';
@@ -19,6 +19,7 @@ import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { settleQuestions } from '../tools/lead-tools';
 import { findReply, recordReply, replyPreview, replyText, type Reply } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
+import { LeaseError } from '../pipeline/containment';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
 import { externalFor, type ExternalMcp } from './external-mcp';
 import type { TurnEnd } from './records';
@@ -270,7 +271,7 @@ export class ChatRunner {
     const { conn } = this.options;
     try {
       const chat = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
-      if (!chat) throw new Error(`No chat ${sessionId}`);
+      if (!chat) throw problem('chat_gone');
       const route = routeOf(this.withDefaultRoute(sessionId, chat));
       if (typeof route === 'string') throw new Error(route);
       await this.withChatLease(sessionId, async () => {
@@ -292,7 +293,7 @@ export class ChatRunner {
         await this.settleTurn(sessionId, turnId, acp, end, brief, handoffSource(turnId, summary, docs.attached));
       });
     } catch (error) {
-      this.fail(sessionId, turnId, reasonOf(error));
+      this.fail(sessionId, turnId, reasonOf(error), error instanceof LeaseError);
     } finally {
       this.idle(sessionId, turnId);
     }
@@ -370,7 +371,7 @@ export class ChatRunner {
     const { conn } = this.options;
     if (this.busy(sessionId) || conn.prepare(BUSY).get(sessionId)) throw new Error('Wait until this chat has finished replying and its queue is empty');
     const row = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
-    if (!row) throw new Error(`No chat ${sessionId}`);
+    if (!row) throw problem('chat_gone');
     assertChatOpenToChange(conn, sessionId);
     if (!conn.prepare(STILL_OPEN).get(sessionId)) throw new Error(HALTED);
     // Compacting before the brief has reached a thread would keep a conversation that never heard it.
@@ -412,7 +413,7 @@ export class ChatRunner {
         else if (end.state === 'done' && this.compacted(sessionId, turnId, ready)) unsaved = null;
       });
     } catch (error) {
-      this.fail(sessionId, turnId, reasonOf(error));
+      this.fail(sessionId, turnId, reasonOf(error), error instanceof LeaseError);
     } finally {
       this.inFlight.delete(sessionId);
       if (unsaved) await this.retire(sessionId, unsaved);
@@ -521,8 +522,11 @@ export class ChatRunner {
     if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId);
     acp.kill(); await acp.exited;
   }
-  private fail(sessionId: string, turnId: number, reason: string): void {
-    this.queue.end(sessionId, turnId, { state: 'failed', reason, noticeKind: 'error', text: `This turn could not finish: ${reason}` });
+  /** `busy`: no slot came free for the turn (or it was lost), told in the shared plain sentence; `reason` stays the raw record. */
+  private fail(sessionId: string, turnId: number, reason: string, busy = false): void {
+    const { title, body, nextStep } = describeProblem('chat_busy');
+    const text = busy ? `${title}. ${body} ${nextStep ?? ''}`.trim() : `This turn could not finish: ${reason}`;
+    this.queue.end(sessionId, turnId, { state: 'failed', reason, noticeKind: 'error', text });
   }
   private setState(sql: string, sessionId: string, at: number): void {
     if (Number(this.options.conn.prepare(sql).run(at, sessionId).changes) > 0) this.options.conn.changed('sessions', sessionId);

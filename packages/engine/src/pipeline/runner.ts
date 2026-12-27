@@ -1,10 +1,10 @@
 // The flat step-table workflow runner: one workflow row after another, each step type handled by an injected
 // adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
-import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
+import { describeProblem, type DispatchId, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { approves, DUAL_REVIEWERS, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewRound } from './dual-review';
-import { commitMoves, holdOf, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
+import { commitMoves, holdOf, stepLabel, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { RemoteJobError } from './remote-jobs';
 import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
@@ -91,7 +91,7 @@ export type Advance =
 
 /** The loss of a worker link at which a run stops running again by itself. */
 const WORKER_LOSSES_HELD = 2;
-const WORKER_LOST_HOLD = 'The link to a worker was lost twice. Check that the worker is online, then retry.';
+const WORKER_LOST_HOLD = 'Relay lost contact with the computer doing this work twice. Check that it’s online, then retry.';
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
 const UNRULED_CHECKS = "SELECT group_concat(text, '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
@@ -287,7 +287,7 @@ export class WorkflowRunner {
         if (!next || next.step_type === 'merge') this.ruleOwnerChecks(sliceId, at);
         this.moveOn(rt, { ...rt, retryCount: 0 }, rt.currentStep, at);
       }
-      else this.write({ sliceId, event: 'gate_refused', runId: rt.runId, at, hold: { code: 'owner_requested', reason: note ?? 'The gate was refused' } });
+      else this.write({ sliceId, event: 'gate_refused', runId: rt.runId, at, hold: { code: 'owner_requested', reason: note ?? describeProblem('approval_declined').title } });
     });
   }
 
@@ -384,7 +384,7 @@ export class WorkflowRunner {
   /** Holds the slice, still active, until the owner answers at the gate. */
   private enterGate(rt: SliceRuntime, step: WorkflowStep): Advance {
     const at = this.now();
-    const hold: UnifiedHold = { code: 'waiting_owner', reason: `Waiting for approval at ${step.step_name}` };
+    const hold: UnifiedHold = { code: 'waiting_owner', reason: describeProblem('waiting_for_approval', { step: stepLabel(step.step_name) }).body };
     this.commit(() => this.write({ sliceId: rt.sliceId, event: 'gate', runId: rt.runId, at, hold, data: { step: step.step_name } }));
     return { status: 'held' };
   }

@@ -1,6 +1,6 @@
 // The project's roadmap, pipeline and efficiency procedures and its `slice` and `releases` views, answered from `project.db`
 // through indexed, bounded reads.
-import { formatCheckLabel, type DispatchId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
+import { formatCheckLabel, ownerLabel, type DispatchId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, readEffectiveAttachments, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { MOST_LOOK_CLOSELY, type LookClosely } from '../pipeline/dual-review';
 import { efficiencyReport } from '../efficiency/report';
@@ -59,7 +59,7 @@ const untilText = (until: unknown): string | null => {
 
 /** The step an event is about, with its attempt after the first. */
 const stepText = ({ step, attempt }: EventData): string | null => {
-  const name = text(step);
+  const name = text(step) && ownerLabel('step', text(step) as string);
   return name && typeof attempt === 'number' && attempt > 1 ? `${name} (attempt ${attempt})` : name;
 };
 
@@ -71,8 +71,8 @@ function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): str
   const parts = [
     text(d.text),
     stepText(d),
-    text(d.restartAt) && `restarts at ${text(d.restartAt)}`,
-    text(d.workflow) && `workflow ${text(d.workflow)}`,
+    text(d.restartAt) && `restarts at ${ownerLabel('step', text(d.restartAt) as string)}`,
+    text(d.workflow) && `workflow “${text(d.workflow)}”`,
     text(d.reason),
     holdText(d),
     untilText(d.until),

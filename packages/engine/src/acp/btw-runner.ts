@@ -4,7 +4,7 @@
 // told only the chat's latest messages (`handoffSummary`) and what a turn Lead is running has called (`activeTurnSummary`), both bounded. It streams through the `chat` stream of its own id
 // under a `chat` lease, beside any turn the Lead chat is running, and is ended by the owner's stop, a timeout or the drain.
 import { randomUUID } from 'node:crypto';
-import { OWNER_VOICE_RULE, type SessionId, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+import { describeProblem, OWNER_VOICE_RULE, problem, type SessionId, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { activeTurnSummary, handoffSummary } from '../views/chat-items';
@@ -54,7 +54,8 @@ const STOPPED: Ending = { ...INTERRUPTED, reason: 'stopped' };
 const DRAINED: Ending = { ...INTERRUPTED, reason: 'the engine stopped' };
 const failed = (error: unknown): Ending => {
   const reason = error instanceof Error ? error.message : String(error);
-  return { state: 'failed', reason, noticeKind: 'error', text: `This side question could not finish: ${reason}` };
+  const { title, body, nextStep } = describeProblem('side_question_failed');
+  return { state: 'failed', reason, noticeKind: 'error', text: `${title}. ${body} ${nextStep ?? ''}`.trim() };
 };
 
 export class BtwRunner {
@@ -77,7 +78,7 @@ export class BtwRunner {
     if (text === '') throw new Error('Write a side question after /btw');
     const { conn, blobs } = this.options;
     const chat = conn.prepare(LEAD_CHAT).get(leadSessionId) as ChatRoute | undefined;
-    if (!chat || !isLead(chat)) throw new Error(`No open Lead chat ${leadSessionId}`);
+    if (!chat || !isLead(chat)) throw problem('chat_gone');
     const route = routeOf(chat);
     if (typeof route === 'string') throw new Error(route);
     // Read before the write lock, as the prompt is made: only what the chat has said so far, never its runner's thread.

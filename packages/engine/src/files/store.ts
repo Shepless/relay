@@ -1,7 +1,7 @@
 // The project's files as one list (`files.list`) and their deletion (`files.delete`). The five kinds live in five flat
 // folders; what is attached to them and what made them is read from `project.db` in a few indexed statements, however
 // long the project's history, so a listing costs what the files cost.
-import { FILES_DELETE_MAX, isRecordPath, RECORD_FOLDER_KIND, RECORD_FOLDERS, recordKindOf, recordTitleOf, type RecordKind, type RpcOutput, type RunId, type TriggerId } from '@relay-v3/contract';
+import { FILES_DELETE_MAX, isRecordPath, problem, RECORD_FOLDER_KIND, RECORD_FOLDERS, recordKindOf, recordTitleOf, type RecordKind, type RpcOutput, type RunId, type TriggerId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { lstat, open, readdir, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -101,7 +101,8 @@ async function scanFolder(recordsDir: string, folder: (typeof RECORD_FOLDERS)[nu
   const dir = folderOf(recordsDir, folder);
   const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
     if (noEntry(error)) return [];
-    throw error;
+    // The system's own text (it names the folder) stays in the details, not the sentence the owner reads.
+    throw problem('files_unreadable', undefined, error instanceof Error ? error.message : String(error));
   });
   const names = entries.filter((entry) => entry.isFile() && recordKindOf(`${folder}/${entry.name}`) !== undefined).map((entry) => entry.name);
   const files = await Promise.all(names.map(async (name) => {

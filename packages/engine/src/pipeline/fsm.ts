@@ -1,6 +1,6 @@
 // The one way a slice's lifecycle row changes: the contract's transition allowlist, checked inside the caller's
 // `BEGIN IMMEDIATE`, with its audit event written in the same transaction.
-import { assertTransition, type HoldCode, type LifecycleState, type RpcOutput } from '@relay-v3/contract';
+import { assertTransition, describeProblem, ownerLabel, type HoldCode, type LifecycleState, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 
 /** A hold's structured detail, keyed by its unified code, for a screen to act on. */
@@ -42,27 +42,35 @@ const UPDATE_SLICE = `UPDATE slices SET state = ?, current_step = ?, hold_code =
 const INSERT_EVENT = `INSERT INTO pipeline_events (slice_id, run_id, dispatch_id, kind, from_state, to_state, data_json, at)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
 
-/** The one plain sentence each structured hold is told to the owner in. */
+/** A step's name as the owner reads it: "Plan review", never `plan-review`. */
+export const stepLabel = (stepName: string): string => ownerLabel('step', stepName);
+
+const toolName = (runner: string): string => ownerLabel('aiTool', runner);
+
+const stepNameOf = (detail: HoldDetail): string => ('stepName' in detail ? detail.stepName : '');
+
+/** The one plain sentence each structured hold is told to the owner in; no step slug, family or runner key appears raw. */
 function sentenceOf(detail: HoldDetail): string {
+  const step = stepLabel(stepNameOf(detail));
   switch (detail.code) {
     case 'no_model':
       return detail.missingSlots.length === 0
-        ? `No model is listed for the ${detail.stepName} step`
-        : `None of the models listed for the ${detail.stepName} step can run now`;
+        ? describeProblem('step_needs_model', { step }).body
+        : `None of the AI models chosen for the “${step}” step can run right now.`;
     case 'no_reviewer':
-      return `Every reviewer listed for the ${detail.stepName} step is from the builder's own family (${detail.builderFamily})`;
+      return `Every reviewer chosen for the “${step}” step comes from the same AI family as the builder (${toolName(detail.builderFamily)}), so none can give an independent review.`;
     case 'quota':
-      return `Every runner that can do this step is out of quota (${detail.runners.join(', ')})`;
+      return `Every AI tool that can do this step has hit its usage limit (${detail.runners.map(toolName).join(', ')}).`;
     case 'needs_decision':
-      return detail.summary.trim() || 'A decision is needed before the slice can go on';
+      return detail.summary.trim() || 'A decision is needed before the slice can go on.';
     case 'escalation_exhausted':
-      return `The ${detail.stepName} step failed after ${detail.attempts} attempts`;
+      return describeProblem('step_failed_repeatedly', { step, attempts: detail.attempts }).body;
     case 'baseline_failing':
-      return detail.summary.trim() || 'The main branch fails its checks';
+      return detail.summary.trim() || 'The main branch fails its checks, so new work can’t be checked against it.';
     case 'check_did_not_run':
-      return `The check for the ${detail.stepName} step did not run`;
+      return `The check for the “${step}” step didn’t run.`;
     case 'merge_failed':
-      return 'The slice could not be merged';
+      return describeProblem('merge_clash').body;
   }
 }
 

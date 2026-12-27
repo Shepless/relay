@@ -1,7 +1,7 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { isId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { describeProblem, isId, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
@@ -184,8 +184,8 @@ function replanStepOf(snapshots: Snapshots): WorkflowStep | null {
 
 /** Why a queued slice cannot start on `workflow`: none by that name, no step it would run, or no slot to run it now; null when it can. */
 function startHold(workflow: Workflow | undefined, slug: string, availability: Availability): UnifiedHold | null {
-  if (!workflow) return { code: 'owner_requested', reason: `This project has no workflow "${slug}" to build the slice with` };
-  if (nextStep(workflow, null) === undefined) return { code: 'owner_requested', reason: `Workflow "${slug}" has no enabled step to build the slice with` };
+  if (!workflow) return { code: 'owner_requested', reason: describeProblem('workflow_missing', { workflow: slug }).body };
+  if (nextStep(workflow, null) === undefined) return { code: 'owner_requested', reason: `The “${slug}” workflow has no step turned on, so there’s nothing to build the slice with.` };
   return preflight(workflow, availability);
 }
 

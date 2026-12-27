@@ -1,5 +1,6 @@
 import type { DispatchId, WorkflowStep } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
+import { holdOf, type HoldDetail } from './fsm';
 import { workflow } from './fixture';
 import { conflictStep, onFailure, REBASE_REPAIR, repairsLeft, RESOLVE_CONFLICT, stepNamed, type Failure } from './policy';
 
@@ -62,7 +63,7 @@ test('failing tests on a rebased build are repaired on it at once, up to twice, 
 
   const spent = onFailure(failure('test', { ...testsFailed, inMergeRecovery: true, rebaseRepairsUsed: 2 }));
   expect(spent).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', detail: { lastError: '1 test failed' } } });
-  expect(spent.kind === 'owner' && spent.hold.reason).toBe("The rebased build still fails after 2 rebase repairs (1 test failed): fix it on the slice's branch, then retry the merge");
+  expect(spent.kind === 'owner' && spent.hold.reason).toBe('The build still fails its tests after 2 automatic repairs. Fix it on the slice’s branch, then retry the merge.');
   expect(onFailure({ ...failure('merge', { rebaseRepairsUsed: 2 }), step: repairer })).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
 });
 
@@ -118,4 +119,24 @@ test('each lane has 1 + the repair step\'s max_retries repairs, check and review
   const repair = stepOf('repair');
   const spent = { checkRepairs: repair.max_retries + 1, reviewRepairs: repair.max_retries };
   expect([repairsLeft(repair, 'check', spent), repairsLeft(repair, 'review', spent)]).toEqual([false, true]);
+});
+
+test('every hold tells its step by display name and its tools by product name, never a slug, key or id', () => {
+  const details: HoldDetail[] = [
+    { code: 'no_model', workflowSlug: 'feature', stepName: 'plan-review', stepType: 'agent', missingSlots: [] },
+    { code: 'no_model', workflowSlug: 'feature', stepName: 'plan-review', stepType: 'agent', missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'over_quota' }] },
+    { code: 'no_reviewer', workflowSlug: 'feature', stepName: 'plan-review', builderFamily: 'agy', configuredCount: 1 },
+    { code: 'quota', runners: ['agy', 'codex'], earliestResetAt: 10 },
+    { code: 'needs_decision', dispatchId: '22222222-3333-4444-8555-666666666666' as DispatchId, summary: '', findings: [] },
+    { code: 'escalation_exhausted', stepName: 'plan-review', attempts: 3, lastError: 'tests_failed' },
+    { code: 'baseline_failing', commitId: 'abc1234def', summary: '' },
+    { code: 'check_did_not_run', stepName: 'plan-review', lastError: 'command not found' },
+    { code: 'merge_failed', files: ['a.ts'], lastError: 'CONFLICT (content): a.ts' },
+  ];
+  for (const detail of details) {
+    const { reason } = holdOf(detail);
+    expect(reason, detail.code).not.toMatch(/plan-review|_|\bagy\b|abc1234|[0-9a-f]{8}-|CONFLICT|a\.ts/u);
+  }
+  expect(holdOf(details[5] as HoldDetail).reason).toBe('The “Plan review” step failed 3 times in a row.');
+  expect(holdOf(details[3] as HoldDetail).reason).toContain('Gemini, Codex');
 });

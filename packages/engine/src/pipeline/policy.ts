@@ -183,8 +183,8 @@ function rebaseRepair(failure: Failure): FailureAction | null {
   const repairer = workflow.onFailure === 'pause_owner' ? undefined : rebaseRepairStep(workflow);
   if (!repairer) return mergeFailed(failure);
   if ((failure.rebaseRepairsUsed ?? 0) < MAX_REBASE_REPAIRS) return { kind: 'rebase_repair', step: repairer };
-  const why = failure.error.trim() || 'its tests still fail';
-  return mergeFailed(failure, `The rebased build still fails after ${MAX_REBASE_REPAIRS} rebase repairs (${why}): fix it on the slice's branch, then retry the merge`);
+  // The raw test output rides in the hold's detail (`lastError`), never in the sentence.
+  return mergeFailed(failure, `The build still fails its tests after ${MAX_REBASE_REPAIRS} automatic repairs. Fix it on the slice’s branch, then retry the merge.`);
 }
 
 /**
@@ -216,7 +216,7 @@ function exhausted(failure: Failure): FailureAction {
   return owner({ code: 'escalation_exhausted', stepName: step.step_name, attempts: attempt, lastError: error });
 }
 
-/** Holds on a failed merge, told in `reason` (else the merge's own error) and conflicted paths so the owner sees why it did not land. */
+/** Holds on a failed merge, told in `reason` (else the merge's own error, which Relay words itself when it can) and conflicted paths so the owner sees why it did not land. */
 function mergeFailed({ error, files = [] }: Failure, reason?: string): FailureAction {
   const hold = holdOf({ code: 'merge_failed', files: [...files], lastError: error });
   return { kind: 'owner', hold: { ...hold, reason: reason ?? (error.trim() || hold.reason) } };

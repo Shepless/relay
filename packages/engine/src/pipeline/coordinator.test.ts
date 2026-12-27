@@ -356,7 +356,7 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => state(e, 's1') === 'completed' && state(e, 's3') === 'completed');
 
     expect(e.conn.prepare('SELECT slice_id AS id FROM runs ORDER BY rowid').all()).toEqual([{ id: ids.s3 }, { id: ids.s1 }]);
-    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: 'Workflow "empty" has no enabled step to build the slice with' } });
+    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: 'The “empty” workflow has no step turned on, so there’s nothing to build the slice with.' } });
   });
 
   test('stop holds a building slice and retry carries it on; unqueue and put back return slices to planned', async () => {

@@ -211,3 +211,12 @@ test('Living Docs are saved from a title without ever replacing another, changed
   await expect(readLivingDoc(p.recordsDir, 'reports/x.md')).rejects.toThrow('not a Living Doc');
   await expect(readLivingDoc(p.recordsDir, 'docs/missing.md')).rejects.toThrow('no saved record at docs/missing.md');
 });
+
+test('a records folder that cannot be opened is a plain "couldn\'t read this project\'s files" with the system text only in the details', async () => {
+  const p = project();
+  p.write({ 'reports/a.md': '# A' });
+  writeFileSync(join(p.recordsDir, 'docs'), 'not a folder');
+  const failure = await listProjectFiles(p.conn, p.recordsDir).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ name: 'ProblemError', payload: { reason: 'files_unreadable' } });
+  expect((failure as Error).message).toBe('Relay couldn’t read this project’s files. The folder that holds them couldn’t be opened.');
+});

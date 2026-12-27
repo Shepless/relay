@@ -195,8 +195,8 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
   const detail = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 11 });
 
   // A hold tells why once; a time out of range tells the state, never throws.
-  expect(detail.events.map((event) => event.detail)).toEqual(['active', 'Waiting on M1', 'No slot is free', 'active', 'Imported from v2', 'restarts at build · Uncommitted work',
-    'until 1970-01-01T00:00:00.000Z', 'review (attempt 2)', 'workflow feature', 'active', 'queued']);
+  expect(detail.events.map((event) => event.detail)).toEqual(['active', 'Waiting on M1', 'No slot is free', 'active', 'Imported from v2', 'restarts at Build · Uncommitted work',
+    'until 1970-01-01T00:00:00.000Z', 'Review (attempt 2)', 'workflow “feature”', 'active', 'queued']);
   expect(detail.evidence[0]).toMatchObject({ kind: 'review', text: 'review: approved\nReads work; writes are missing.', findings: ['[high] src/chats.ts:4 No write path'] });
   expect(detail.checks).toEqual([
     { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 21 },

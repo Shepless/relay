@@ -455,6 +455,8 @@ const workerIdsOf = (runs: readonly Run[] | null) => (runs ?? []).flatMap((run) 
 const isPlaced = (step: RunStep, waitingFor: string | null | undefined): boolean =>
   step.dispatchId != null && !(step.status === 'running' && step.workerId == null && waitingFor != null);
 
+/** An event's detail with the instant the engine records ("until 2026-12-27T23:00:00.000Z") shown as a local time. */
+const readableTimes = (detail: string): string => detail.replace(/until (\d{4}-\d\d-\d\dT[\d:.]+Z)/, (_, iso: string) => `until ${when(Date.parse(iso))}`);
 const cap = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
 /** A step's summary as its one-line outcome, and the whole of it when there is more than that line. */
@@ -568,7 +570,7 @@ function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }
   const rows = events.map((event, index) => ({
     at: event.at, row: <li key={`event-${index}`} className="flex gap-3 py-2 text-xs tabular-nums">
       <time className="shrink-0 text-muted-foreground">{when(event.at)}</time>
-      <span className="wrap-anywhere">{cap(event.kind)} · {plainTitle(event.detail)}</span>
+      <span className="wrap-anywhere">{ownerLabel('timelineEvent', event.kind)} · {readableTimes(plainTitle(event.detail))}</span>
     </li>,
   }));
   for (const [index, run] of [...runs].reverse().entries()) {

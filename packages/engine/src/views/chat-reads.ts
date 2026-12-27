@@ -2,7 +2,7 @@
 // stream. A chat is a top-level session (not a worker's, not a helper's); its transcript is its visible items, numbered
 // by ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`. A message still queued
 // is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
-import { OWNER_HOLD_CODES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { OWNER_HOLD_CODES, problem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { blobText, chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
@@ -259,7 +259,7 @@ export class ChatReads {
   item(sessionId: string): RpcOutput<'chat.item'> {
     const row = this.conn.prepare(ONE).get(sessionId) as
       (SummaryRow & { runner: string; model: string | null; effort: string | null; draftText: string; draftRevision: number }) | undefined;
-    if (!row) throw new Error(`No chat ${sessionId}`);
+    if (!row) throw problem('chat_gone');
     const { runner, model, effort, draftText, draftRevision, ...chat } = row;
     const options: Record<string, string> = { runner };
     if (model !== null) options['model'] = model;
