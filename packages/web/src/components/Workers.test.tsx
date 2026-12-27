@@ -147,7 +147,7 @@ test('everything missing is installed with one click where the worker can, showi
       capabilities: { ...STATE.workers[0]!.capabilities, provision: true, browser: { ready: true }, tools: names.map((name) => ({ name, ready: true })) },
     }],
   });
-  const all = ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy'];
+  const all = ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'copilot', 'agy'];
   await screen.answer(reporting(all.slice(0, -1)));
   await expand();
   expect(named('Install Gemini on box')).not.toBeNull();
