@@ -45,7 +45,7 @@ test('this machine only needs no sign-in; choosing Network offers the token, and
   press('Save & apply');
   expect(screen.calls().at(-1)).toEqual({ op: 'set', listenMode: 'network', authMode: 'token', previewDomain: 'relay.example' });
   await screen.fail('port busy');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Not saved: port busy');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
   press('Discard');
   expect(radio('This machine only').getAttribute('aria-checked')).toBe('true');
 });
@@ -164,7 +164,7 @@ test('a route test that cannot be asked reports why, and an environment-set doma
   expect(button('Use shepless.uk')).toBeUndefined();
   press('Test route');
   await screen.fail('host unreachable');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('host unreachable');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
 });
 test('the suggested preview domain is the parent, never an address, a private name or a public suffix', () => {
   const cases: ReadonlyArray<readonly [string, string | null]> = [

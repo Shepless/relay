@@ -96,7 +96,7 @@ test('the section lists own records with detach, inherited ones marked with thei
   expect(screen.calls('roadmap.detach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'designs/drawer-chips.html' }]);
   expect(button('Detach Drawer chips').disabled).toBe(true);
   await screen.fail('roadmap.detach', 'the slice changed');
-  expect(document.querySelector('[role=alert]')?.textContent).toBe("Couldn't detach Drawer chips: the slice changed");
+  expect(document.querySelector('[role=alert]')?.textContent).toBe("Couldn't detach Drawer chips: Relay couldn’t do that. Something went wrong on Relay’s side.");
   expect(button('Detach Drawer chips').disabled).toBe(false);
 });
 test('inherited viewer is read-only and missing files detach through a popover', async () => {
@@ -126,7 +126,7 @@ test('a viewer detach names the file, closes and reports failure inline', async 
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(button('M60 architect').disabled).toBe(true);
   await screen.fail('roadmap.detach', 'denied');
-  expect(document.querySelector('[role=alert]')?.textContent).toContain('denied');
+  expect(document.querySelector('[role=alert]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
 });
 test('measured overflow reserves more, expands and collapses', async () => {
   const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(345);
@@ -195,7 +195,7 @@ test('the picker filters by name, greys out attached records, and attaches the c
   await act(() => attach().click());
   expect(screen.calls('roadmap.attach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'docs/arch.md', note: 'Concept B' }]);
   await screen.fail('roadmap.attach', 'record not found');
-  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('record not found');
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
   await act(() => attach().click());
   await screen.answer('roadmap.attach');
   expect(document.querySelector('[role="dialog"]')).toBeNull();

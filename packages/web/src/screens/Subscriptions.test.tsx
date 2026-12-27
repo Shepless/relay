@@ -290,7 +290,7 @@ test('a view that cannot be read says so with a Retry that subscribes again, and
   const screen = renderSubscriptions({ inModal: true });
   screen.fail('The host did not answer');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn\'t read subscriptions');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('The host did not answer');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   expect(screen.subscribed()).toBe(1);
   click(document, 'Retry');
   expect(screen.subscribed()).toBe(2);

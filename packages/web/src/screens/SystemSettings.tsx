@@ -13,6 +13,7 @@ import { Icon, type IconName } from '../components/relay/Icon';
 import { EmptyState, FlatGroup, SettingRow } from '../components/relay/Panel';
 import { StatusIcon, type StatusTone } from '../components/relay/Status';
 import { useDraft, useRemote } from '../components/SettingsPanel';
+import { ErrorNote } from '../components/relay/ErrorNote';
 import { ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
 import { SettingsModalChrome } from '../layouts/SettingsModal';
@@ -338,7 +339,7 @@ function GlobalHouseRules() {
           onChange={(event) => setContent(event.currentTarget.value)}
         />
       )}
-      {rules.error !== null && <p role="alert" className="small text-destructive">{rules.error}</p>}
+      {rules.failed !== null && <ErrorNote {...rules.failed} />}
       <div className="flex items-center justify-end gap-2 pt-0.5">
         {rules.value !== null && (
           <span className="caption mr-auto text-muted-foreground tabular-nums">

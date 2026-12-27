@@ -147,7 +147,7 @@ test('phone uses compact 1-line jump links, offers Show 30 days on empty window,
   await screen.fail('efficiency.report', 'engine waking');
   const alert = document.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain("Couldn't read the efficiency report");
-  expect(alert?.textContent).toContain('engine waking');
+  expect(alert?.textContent).toContain('Something went wrong on Relay’s side.');
   expect(section('Key metrics')).toBeUndefined();
   click(button('Try again'));
   expect(screen.calls('efficiency.report')).toHaveLength(2);

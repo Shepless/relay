@@ -117,7 +117,7 @@ test('MCP Test is reported on its card only, and Sign in opens a tab in the clic
   expect(screen.calls('integrations.mcp')).toEqual([{ op: 'test', id: 'a' }]);
   expect(button('Testing…', mcpCard('a')).disabled).toBe(true);
   await screen.fail('integrations.mcp', 'refused');
-  expect(find('[role="alert"]', mcpCard('a')).textContent).toBe('Test failed: refused');
+  expect(find('[role="alert"]', mcpCard('a')).textContent).toBe('Test failed: Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(mcpCard('b').querySelector('[role="alert"]')).toBeNull();
   click('Sign in', mcpCard('notion'));
   expect(window.open).toHaveBeenCalledWith('', '_blank');
@@ -128,7 +128,7 @@ test('MCP Test is reported on its card only, and Sign in opens a tab in the clic
   click('Sign in', mcpCard('notion'));
   await screen.fail('integrations.mcp', 'no metadata');
   expect(tab.close).toHaveBeenCalledOnce();
-  expect(find('[role="alert"]', mcpCard('notion')).textContent).toBe('Sign-in failed: no metadata');
+  expect(find('[role="alert"]', mcpCard('notion')).textContent).toBe('Sign-in failed: Relay couldn’t do that. Something went wrong on Relay’s side.');
 });
 test('MCP Test reports a failure the server answered but did not record, and stays quiet when the card already shows it', async () => {
   const screen = renderIntegrations('tools');
@@ -174,7 +174,7 @@ test('Remove asks first, warning about deploying projects and, when it is the up
   click('Remove', dialog() as HTMLElement);
   expect(screen.calls('integrations.connections')).toEqual([{ op: 'remove', id: 'hub' }]);
   await screen.fail('integrations.connections', 'gone already');
-  expect(find('[role="alert"]', dialog() as HTMLElement).textContent).toBe('Not removed: gone already');
+  expect(find('[role="alert"]', dialog() as HTMLElement).textContent).toBe('Not removed: Relay couldn’t do that. Something went wrong on Relay’s side.');
   click('Remove', dialog() as HTMLElement);
   await screen.answer('integrations.connections', listing);
   expect(dialog()).toBeNull();
@@ -234,7 +234,7 @@ test('the modal has exactly the picker, host, label, username and token: Add sta
   click('Save');
   expect(screen.calls('integrations.connections').at(-1)).toEqual({ op: 'edit', id: 'hub', label: 'Docker Hub · shepless', config: { registry: 'docker.io', username: 'shepless' }, secret: null });
   await screen.fail('integrations.connections', 'disk full');
-  expect(find('[role="alert"]', dialog() as HTMLElement).textContent).toBe('Not saved: disk full');
+  expect(find('[role="alert"]', dialog() as HTMLElement).textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
 });
 test('a passed Test is recorded on the new connection, and a failing follow-up test never blocks the save', async () => {
   const screen = renderIntegrations();

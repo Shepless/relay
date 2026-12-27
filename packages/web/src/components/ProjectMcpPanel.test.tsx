@@ -37,7 +37,7 @@ test('servers start off with a count; switching on sends enabled, shows the defa
   expect(screen.calls().at(-1)).toEqual({ op: 'set', serverId: 'linear', enabled: true });
   expect([toggle('linear').getAttribute('aria-checked'), scopes('linear')]).toEqual(['true', ['All agents']]);
   await screen.fail('host down');
-  expect([toggle('linear').getAttribute('aria-checked'), scopes('linear'), alert(), toggle('pg').getAttribute('aria-checked')]).toEqual(['false', [], 'Not saved: host down', 'true']);
+  expect([toggle('linear').getAttribute('aria-checked'), scopes('linear'), alert(), toggle('pg').getAttribute('aria-checked')]).toEqual(['false', [], 'Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.', 'true']);
   act(() => toggle('linear').click());
   await screen.answer([{ serverId: 'pg', scope: 'lead_and_playbooks' }, { serverId: 'linear', scope: 'all_agents' }]);
   expect([document.querySelector('header')?.textContent, alert()]).toEqual(['4Agent ToolsConnections whose tools this project’s agents may call. Off by default.2 of 2 onManage connections', undefined]);

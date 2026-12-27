@@ -99,7 +99,7 @@ test('auto-push-ui-setting: Auto-push to remote is on by default, explains each 
 test('a failed release.settings read offers another try, and without a status gh reads as not connected', async () => {
   const screen = render();
   await screen.fail('release.settings', 'engine asleep');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not read: engine asleep');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Could not read: Relay couldn’t do that. Something went wrong on Relay’s side.');
   act(() => button('Try again').click());
   await screen.answer('release.settings', { settings: {} });
   expect([radio('Delivery mode', 'Pull request').disabled, radio('Delivery mode', 'Pull request').textContent]).toEqual([true, expect.stringContaining('gh not connected')]);

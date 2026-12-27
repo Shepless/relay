@@ -73,7 +73,7 @@ test('a bucket with nothing in it starts unchosen; a failed read says why and Re
   const screen = renderSheet();
   await screen.fail('files.cleanup', 'engine asleep');
   expect(sheet().querySelector('[role="alert"]')?.textContent).toContain("Couldn't preview cleanup");
-  expect(sheet().querySelector('[role="alert"]')?.textContent).toContain('Could not read: engine asleep');
+  expect(sheet().querySelector('[role="alert"]')?.textContent).toContain('Could not read: Relay couldn’t do that. Something went wrong on Relay’s side.');
   click('Retry');
   expect(screen.calls('files.cleanup')).toEqual([{ op: 'preview' }, { op: 'preview' }]);
   await screen.answer('files.cleanup', { ...PREVIEW, buckets: { ...PREVIEW.buckets, unlinkedScreenshots: { count: 0, bytes: 0 } } });
@@ -89,7 +89,7 @@ test('Delete runs only the chosen buckets, then reloads the files and closes; a 
   click('Delete selected');
   expect(screen.calls('files.cleanup').at(-1)).toEqual({ op: 'run', buckets: ['unlinkedScreenshots', 'unlinkedUploads14d', 'unlinkedReportsDesigns'] });
   await screen.fail('files.cleanup', 'disk busy');
-  expect(sheet().querySelector('[role="alert"]')?.textContent).toBe('Not deleted: disk busy');
+  expect(sheet().querySelector('[role="alert"]')?.textContent).toBe('Not deleted: Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(screen.onCleaned).not.toHaveBeenCalled();
   click('Delete selected');
   await screen.answer('files.cleanup', { ...PREVIEW, deleted: 73, freedBytes: 6_605_827 });

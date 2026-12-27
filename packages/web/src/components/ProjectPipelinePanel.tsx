@@ -15,6 +15,7 @@ import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { ghHint, useHostTools } from './host-tools';
 import { filled, useDraft, useRemote } from './SettingsPanel';
+import { ErrorNote } from './relay/ErrorNote';
 
 type Answer = RpcOutput<'release.settings'>;
 type Settings = Answer['settings'];
@@ -38,7 +39,7 @@ export function ProjectPipelinePanel({ projectId }: { readonly projectId: string
         {answer === null ? <ReadingRow error={remote.error} onRetry={() => void remote.run(read, 'Could not read')} /> : (
           <CodeAndPrs answer={answer} target={target} busy={remote.busy} set={set} />
         )}
-        {answer !== null && remote.error !== null && <StageRow><p role="alert" className="small break-words text-destructive">{remote.error}</p></StageRow>}
+        {answer !== null && remote.failed !== null && <StageRow><ErrorNote {...remote.failed} /></StageRow>}
       </PipelineStage>
       <PipelinePublishStage projectId={projectId} target={target} policy={answer?.settings.releasePolicy ?? 'manual'} ready={answer !== null} busy={remote.busy} set={set} />
       <PipelinePreviewStage projectId={projectId} />

@@ -58,7 +58,7 @@ test('a milestone without a branch reads no release settings, and an unreadable 
   document.body.innerHTML = '';
   await show(milestone({ branchName: 'relay/milestone-m6' }), false, new Error('Settings unavailable'));
   expect(landButton()).toBeUndefined();
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Settings unavailable');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
 });
 
 test.each([['desktop', false], ['390px phone', true]])('a milestone branch on a %s shows its pill and Preview link and merges to the target, refusals inline and a failed push as a toast', async (_name, phone) => {
@@ -66,7 +66,7 @@ test.each([['desktop', false], ['390px phone', true]])('a milestone branch on a 
   act(() => (landButton() as HTMLElement).click());
   expect(reply.calls('release.landMilestone')).toEqual([{ milestoneId: MILESTONE }]);
   await reply.fail('release.landMilestone', 'Slices are still unfinished');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Slices are still unfinished');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
 
   act(() => (landButton() as HTMLElement).click());
   const warning = 'Warning: merged locally, but main could not be pushed to origin (offline)';
@@ -121,7 +121,7 @@ test.each([['desktop', false], ['390px phone', true]])('a serial chain on a %s w
   expect(text(document.body)).toContain('4 waves · Serial');
   await press('Ask Lead to parallelize');
   await reply.fail('chat.open', 'Lead is unavailable');
-  expect(text(document.querySelector('[role="alert"]'))).toBe('Lead is unavailable');
+  expect(text(document.querySelector('[role="alert"]'))).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
   await press('Ask Lead to parallelize');
   await reply.answer('chat.open', { sessionId: '00000000-0000-4000-8000-000000000300' });
   await reply.answer('chat.send', { ok: true });

@@ -148,7 +148,7 @@ test('a planned slice is deleted only after a confirmation, then the drawer clos
   click('Delete slice');
   expect(screen.calls('roadmap.remove')).toEqual([{ target: 'slice', sliceId: SLICE }]);
   await screen.fail('roadmap.remove', 'Slice has history');
-  expect([document.querySelector('[role="alert"]')?.textContent, screen.closed()]).toEqual(['Slice has history', 0]);
+  expect([document.querySelector('[role="alert"]')?.textContent, screen.closed()]).toEqual(['Relay couldn’t do that. Something went wrong on Relay’s side.', 0]);
   choose('Delete slice');
   click('Delete slice');
   await screen.answer('roadmap.remove', { ok: true });
@@ -222,7 +222,7 @@ test('drawer-line: Overview lists attached records and only own records can be d
   await act(async () => line?.querySelector<HTMLButtonElement>('button[aria-label="Detach Slide over 390"]')?.click());
   expect(screen.calls('roadmap.detach')).toEqual([{ target: 'slice', sliceId: SLICE, path: 'qa/slide-over-390.png' }]);
   await screen.fail('roadmap.detach', 'not attached');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe("Couldn't detach Slide over 390: not attached");
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe("Couldn't detach Slide over 390: Relay couldn’t do that. Something went wrong on Relay’s side.");
   tab('Plan');
   expect(document.querySelector('[aria-label="Attached records"]')).toBeNull();
 });

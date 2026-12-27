@@ -372,7 +372,7 @@ test('initial read failure shows a retryable error EmptyState with Scope still r
   screen.failView('projectWorkflows', 'Engine timed out', 'p1');
   expect(rail().contains(byLabel('Workflow scope'))).toBe(true);
   expect(document.body.textContent).toContain('Couldn’t load workflows');
-  expect(document.body.textContent).toContain('Engine timed out');
+  expect(document.body.textContent).toContain('Something went wrong on Relay’s side.');
   const before = screen.views('projectWorkflows').length;
   click(byText('Retry'));
   expect(screen.views('projectWorkflows').length).toBe(before + 1);
@@ -383,7 +383,7 @@ test('initial read failure shows a retryable error EmptyState with Scope still r
   click(byText('Save'));
   await screen.failCall('global.workflows.change', 'slug is locked');
   const toast = document.querySelector<HTMLElement>('div[role="alert"]');
-  expect(toast?.textContent).toContain('slug is locked');
+  expect(toast?.textContent).toContain('Something went wrong on Relay’s side.');
 });
 test('a step renamed in the drawer keeps the drawer open on it, and Move later is undone from inside the drawer', () => {
   renderWorkflows([FEATURE]);

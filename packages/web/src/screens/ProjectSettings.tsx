@@ -16,6 +16,7 @@ import { Page } from '../components/relay/Templates';
 import { Skeleton, TextLink } from '../components/relay/Extras';
 import { Text } from '../components/relay/Layout';
 import { useDraft, useRemote } from '../components/SettingsPanel';
+import { ErrorNote } from '../components/relay/ErrorNote';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
@@ -121,7 +122,7 @@ function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) 
         control={view === null
           ? (architecture.busy ? <Skeleton className="h-5 w-9 rounded-full" /> : null)
           : toggle('Architecture map', view.enabled, 'setEnabled')}
-        note={architecture.error !== null ? <p role="alert" className="small px-4 pb-2.5 text-destructive md:px-3">{architecture.error}</p> : null}
+        note={architecture.failed !== null ? <div className="px-4 pb-2.5 md:px-3"><ErrorNote {...architecture.failed} /></div> : null}
       />
       {view?.enabled && (
         <FlatSettingRow
@@ -300,7 +301,7 @@ function ProjectDefaults({ projectId }: { readonly projectId: string }) {
           control={retention.value === null
             ? (retention.busy ? <Skeleton className="h-8 w-36" /> : null)
             : <RetentionSelect projectId={projectId} days={retention.value.retentionDays} offLabel="Off" onSaved={(retentionDays) => void retention.run(() => Promise.resolve({ retentionDays }))} />}
-          note={retention.error !== null ? <p role="alert" className="small px-4 pb-2.5 text-destructive md:px-3">{retention.error}</p> : null}
+          note={retention.failed !== null ? <div className="px-4 pb-2.5 md:px-3"><ErrorNote {...retention.failed} /></div> : null}
         />
         <ArchitectureDefaultRows projectId={projectId} />
       </FlatList>
@@ -475,7 +476,7 @@ function ChecksBody({ tests, editor, saving, saved, detected, onSave }: {
         <CheckList editor={editor} placeholder={tests.value.detectedCommand ?? 'npm run check'} busy={tests.busy} saving={saving} onSave={() => onSave(editor.draft)} />
       )}
       {detected.length > 0 && !sameChecks(detected, saved) && <DetectedChecks detected={detected} busy={tests.busy} onUse={() => onSave(detected)} />}
-      {tests.error !== null && <p role="alert" className="small mt-2 text-destructive max-md:px-4">{tests.error}</p>}
+      {tests.failed !== null && <div className="mt-2 max-md:px-4"><ErrorNote {...tests.failed} /></div>}
     </>
   );
 }
@@ -562,7 +563,7 @@ function Backups({ projectId }: { readonly projectId: string }) {
             ))}
           </FlatList>
         )}
-        {backups.error !== null && <p role="alert" className="small mt-2 text-destructive max-md:px-4">{backups.error}</p>}
+        {backups.failed !== null && <div className="mt-2 max-md:px-4"><ErrorNote {...backups.failed} /></div>}
       </FlatGroup>
       <ConfirmModal
         open={restoring !== null}

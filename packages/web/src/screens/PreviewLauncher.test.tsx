@@ -99,7 +99,7 @@ test('Start and Stop call preview.control for the project, show as pending, and 
   expect(app.controls().at(-1)).toMatchObject({ projectId: 'idle', call: { input: { action: 'start' } } });
   expect(button('Start idle').getAttribute('aria-busy')).toBe('true');
   await act(async () => app.say({ type: 'rpc.error', callId: app.controls().at(-1)?.callId, error: { code: 'failed', message: 'Port 5173 is already in use.' } }));
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t start idlePort 5173 is already in use.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t start idleRelay couldn’t do that. Something went wrong on Relay’s side.');
   act(() => button('Dismiss').click());
   expect(document.querySelector('[role="alert"]')).toBeNull();
 

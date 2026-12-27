@@ -147,7 +147,7 @@ test('drill views render retryable EmptyState on read error', async () => {
   await view.fail('efficiency.sliceWaterfall', 'slice gone');
   const alert = document.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain("Couldn't read this slice");
-  expect(alert?.textContent).toContain('slice gone');
+  expect(alert?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   click(button('Try again'));
   expect(view.calls('efficiency.sliceWaterfall')).toHaveLength(2);
 });

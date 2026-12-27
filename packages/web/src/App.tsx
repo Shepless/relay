@@ -1,10 +1,11 @@
 import { projectDisplayName, type ServerLifecycle } from '@relay-v3/contract';
-import { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Component, Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { BUNDLE_VERSION, bundleIsBehind } from './build-version';
 import { FirstRunWizard } from './components/FirstRunWizard';
 import { attentionByProject } from './components/home/global-inbox-model';
 import { QuickSwitcher } from './components/QuickSwitcher';
 import { Button } from './components/relay/Button';
+import { ErrorNote } from './components/relay/ErrorNote';
 import { Skeleton } from './components/relay/Extras';
 import { EmptyState } from './components/relay/Panel';
 import { ToastRegion } from './components/relay/ToastRegion';
@@ -54,11 +55,42 @@ interface AppProps {
   readonly hostname?: string;
 }
 
+/** Catches an unexpected render crash so the owner sees a way back instead of a blank page. */
+export class CrashBoundary extends Component<{ readonly reload: () => void; readonly children: ReactNode }, { readonly crash: { readonly error: unknown } | null }> {
+  override state: { readonly crash: { readonly error: unknown } | null } = { crash: null };
+  static getDerivedStateFromError(error: unknown) {
+    return { crash: { error } };
+  }
+  override componentDidCatch(error: unknown): void {
+    console.error('relay: the page crashed', error);
+  }
+  override render() {
+    if (this.state.crash === null) return this.props.children;
+    return (
+      <main className="flex min-h-dvh min-w-0 flex-col bg-background">
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center">
+          <span className="title">Relay hit a problem</span>
+          <div className="max-w-90"><ErrorNote failure={this.state.crash.error} /></div>
+          <Button variant="primary" size="sm" icon="rotate-cw" onClick={this.props.reload}>Reload</Button>
+        </div>
+      </main>
+    );
+  }
+}
+
 /**
  * The web app: the shell around the place the location hash names. Once the server announces an update or restart,
  * the update splash replaces all of it, so no half-empty shell paints while the server is away.
  */
-export function App({ socket, themePreference, reload = reloadPage, bundleVersion = BUNDLE_VERSION, hostname = window.location.hostname }: AppProps) {
+export function App(props: AppProps) {
+  return (
+    <CrashBoundary reload={props.reload ?? reloadPage}>
+      <Shell {...props} />
+    </CrashBoundary>
+  );
+}
+
+function Shell({ socket, themePreference, reload = reloadPage, bundleVersion = BUNDLE_VERSION, hostname = window.location.hostname }: AppProps) {
   const lifecycle = useStore(socket.lifecycle, whole);
   const connection = useStore(socket.connection, whole);
   const toasts = useStore(socket.toasts, whole);

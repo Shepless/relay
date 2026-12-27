@@ -153,7 +153,7 @@ test('a signed-in tool is signed out from its row, and a failure is shown', asyn
   await click(named('Sign out of Codex on box'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'signOut', workerId: BOX, tool: 'codex' });
   await screen.fail('still signed in');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('still signed in');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 });
 
 test('everything missing is installed with one click where the worker can, showing progress and each failure', async () => {
@@ -185,7 +185,7 @@ test('everything missing is installed with one click where the worker can, showi
   await click(button('Install all missing'));
   expect(document.querySelector('[role="alert"]')).toBeNull();
   await screen.fail('worker went away');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('worker went away');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 
   // a run started elsewhere, such as on joining, is shown from what the server reports
   await act(async () => vi.advanceTimersByTimeAsync(5000));
@@ -240,7 +240,7 @@ test('a worker shows its version and offers Update only while behind the server,
   await click(button('Update'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'update', workerId: BOX });
   await screen.fail('worker is busy');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('worker is busy');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 
   await click(button('Update'));
   expect(document.querySelector('[role="alert"]')).toBeNull();
@@ -267,7 +267,7 @@ test('the main host heads the list like a worker card, and offers re-probing and
   expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal', tools: ['browser', 'claude', 'agy'] });
   expect(card.textContent).toContain('Installing tools…');
   await screen.fail('docker missing');
-  expect(card.querySelector('[role="alert"]')?.textContent).toContain('docker missing');
+  expect(card.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 
   // an unprobed WebGL alone is not installable, so nothing is left to "install all"; Copilot stays listed here
   const ready = (name: string) => ({ name, ready: true, signedIn: true });

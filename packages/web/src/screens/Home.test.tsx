@@ -208,7 +208,7 @@ test('the primary Quick task builds in the project picked, which holds still unt
   expect(wire.calledIn('pipeline.build')).toEqual(['p2']);
   expect(picker().disabled).toBe(true);
   await wire.fail('pipeline.build', 'Disk full');
-  expect(document.body.textContent).toContain('Disk full');
+  expect(document.body.textContent).toContain('Something went wrong on Relay’s side.');
   expect(line.value).toBe('Fix the date');
 
   await pick('Ledger');
@@ -276,7 +276,7 @@ test('projects view error shows EmptyState alert and Try again resubscribes even
   await act(async () => events?.message(JSON.stringify({ type: 'sub.error', subId, error: { code: 'failed', message: 'Timed out' } })));
   const alert = document.querySelector('[role="alert"]');
   expect(alert?.textContent).toContain('Couldn’t load projects');
-  expect(alert?.textContent).toContain('Timed out');
+  expect(alert?.textContent).toContain('Something went wrong on Relay’s side.');
 
   const before = sent.filter((message) => message.view?.name === 'projects').length;
   click('Try again');
@@ -300,7 +300,7 @@ test('the row menu restarts the engine; Remove project… asks first, keeps file
   click('Remove');
   expect(wire.calls('global.projects.remove')).toEqual([{ projectId: 'p3', deleteFiles: false }]);
   await wire.fail('global.projects.remove', 'Folder is busy');
-  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Folder is busy');
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   act(() => (dialog.querySelector('[role="checkbox"]') as HTMLElement).click());
   click('Remove and delete files');
   expect(wire.calls('global.projects.remove').at(-1)).toEqual({ projectId: 'p3', deleteFiles: true });
@@ -341,7 +341,7 @@ test('Usage switches range, offers 30 days when 7 are empty, splits cost by proj
   click('90d');
   await wire.fail('global.usage.summary', 'Ledger busy');
   expect(wire.calls('global.usage.summary')).toEqual([{ days: 7 }, { days: 30 }, { days: 90 }]);
-  expect(tile('Usage').querySelector('[role="alert"]')?.textContent).toContain('Ledger busy');
+  expect(tile('Usage').querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   click('Retry');
   expect(wire.calls('global.usage.summary')).toHaveLength(4);
   click('Usage');

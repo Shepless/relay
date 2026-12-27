@@ -122,7 +122,7 @@ test('retry resubscribes, device controls resize the sandbox and stopping disabl
   expect(find('main [role="status"]').getAttribute('aria-label')).toBe('Reading the preview');
   expect(find('main').textContent).not.toContain('Reading the preview…');
   screen.say({ type: 'sub.error', subId: screen.subOf('preview'), error: { code: 'failed', message: 'The project engine stopped' } });
-  expect(textOf('main [role="alert"]')).toContain('The project engine stopped');
+  expect(textOf('main [role="alert"]')).toContain('Something went wrong on Relay’s side.');
   const failedSub = screen.subOf('preview');
   click(control('Try again'));
   expect(screen.subOf('preview')).not.toBe(failedSub);
@@ -144,7 +144,7 @@ test.each([[false], [true]])('first run (phone: %s): detects the stack, then Aut
   screen.show(status('stopped'), 1);
   if (!phone) expect(find('header button[disabled]').textContent).toBe('Start');
   await act(async () => screen.say({ type: 'rpc.error', callId: screen.calls('preview.detect').at(-1)?.callId, error: { code: 'failed', message: 'scan failed' } }));
-  expect(textOf('[aria-label="Detected stack"] [role="alert"]')).toContain('scan failed');
+  expect(textOf('[aria-label="Detected stack"] [role="alert"]')).toContain('Something went wrong on Relay’s side.');
   click(control('Retry'));
   expect(screen.calls('preview.detect')).toHaveLength(2);
   await screen.answer('preview.detect', DETECTION);
@@ -341,7 +341,7 @@ test('target switching, Keep running, start/stop/restart/reload call preview.con
   screen.show(web('starting', { target: FEATURE }), 4);
   expect(control('Stop').hasAttribute('disabled')).toBe(false);
   await act(async () => screen.say({ type: 'rpc.error', callId: screen.calls('preview.control').at(-1)?.callId, error: { code: 'failed', message: 'port in use' } }));
-  expect(textOf('main [role="alert"]')).toBe('port in use');
+  expect(textOf('main [role="alert"]')).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
   click(control('Dismiss error'));
   expect(document.querySelector('main [role="alert"]')).toBeNull();
   expect(screen.sent.some((message) => message.type === 'stream.sub')).toBe(false);

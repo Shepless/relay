@@ -80,7 +80,7 @@ const change = (field: HTMLElement, value: string) => act(() => {
 test('a failed first read offers Try again, which subscribes the releases view afresh', async () => {
   const screen = render();
   await screen.failView('releases', 'engine unavailable');
-  expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('engine unavailable');
+  expect(document.querySelector('[data-empty-state="page"][role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   await click(button('Try again'));
   expect(document.querySelector('[role="status"][aria-busy="true"]')).not.toBeNull();
   await screen.show('releases', { releases: [release()] });
@@ -130,7 +130,7 @@ test('the gate goes, holds back with a note, or dismisses from the menu, and a f
   await click(menuItem('Dismiss 3.6.0') as Element);
   expect(button('Release 3.6.0').disabled).toBe(true);
   await screen.fail('release.decide', 'already dismissed');
-  expect([document.querySelector('[role="alert"]')?.textContent, button('Release 3.6.0').disabled]).toEqual(['already dismissed', false]);
+  expect([document.querySelector('[role="alert"]')?.textContent, button('Release 3.6.0').disabled]).toEqual(['Relay couldn’t do that. Something went wrong on Relay’s side.', false]);
   await click(button('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([
     { milestoneId: M6, decision: 'go' },
@@ -169,7 +169,7 @@ test('a train ready to cut auto-selects when nothing is prepared, lists its slic
   expect(button('Custom').disabled).toBe(true);
   expect(screen.calls('release.cut')).toEqual([{ title: 'v3.6.0' }]);
   await screen.fail('release.cut', 'a release is already open');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('a release is already open');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
   await click(button('Patch v3.5.1'));
   await click(button('Major v4.0.0'));
   await click(button('Custom'));
@@ -224,7 +224,7 @@ test('Overview hosts the notes editor, contributing milestones and icon-only SHA
   await tab('Slices');
   expect(button('Release 3.6.0').disabled).toBe(true);
   await screen.fail('release.editNotes', 'release already published');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('release already published');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(button('Release 3.6.0').disabled).toBe(false);
   await tab('Overview');
   expect(button('Save notes').disabled).toBe(false);
@@ -246,7 +246,7 @@ test('the version is bumped from the latest, or typed, with a bad or refused one
   await click(button('Minor'));
   expect(screen.calls('release.setVersion')).toEqual([{ releaseId: 'rel-6', version: 'v3.6.0' }]);
   await screen.fail('release.setVersion', 'Version v3.6.0 is already taken');
-  expect(Array.from(document.querySelectorAll('[role="alert"]'), (each) => each.textContent)).toEqual(['Version v3.6.0 is already taken']);
+  expect(Array.from(document.querySelectorAll('[role="alert"]'), (each) => each.textContent)).toEqual(['Relay couldn’t do that. Something went wrong on Relay’s side.']);
   await click(button('Custom'));
   const field = () => document.querySelector('input[aria-label="Custom version"]') as HTMLInputElement;
   change(field(), '4');
@@ -274,7 +274,7 @@ test('Slices distinguishes a pending or failed plan from a successful lookup', a
   await tab('Slices');
   expect(document.querySelector('[role="status"][aria-label="Loading slices"][aria-busy="true"]')).not.toBeNull();
   await screen.failView('plan', 'Plan unavailable');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Plan unavailable');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 });
 
 test('an unpinned milestone release counts and lists only completed slices still available to publish', async () => {
@@ -395,9 +395,9 @@ test('the primary image is locked, companions can be toggled and failed probes r
   await tab('Slices');
   expect(button('Release 3.6.0').disabled).toBe(true);
   await screen.fail('release.decide', 'Image selection refused');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Image selection refused');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
   await tab('Overview');
-  expect(document.body.textContent).toContain('Image selection refused');
+  expect(document.body.textContent).toContain('Something went wrong on Relay’s side.');
   await click(button('Not yet'));
   const reason = () => document.querySelector<HTMLTextAreaElement>('textarea')!;
   change(reason(), 'Check registry');

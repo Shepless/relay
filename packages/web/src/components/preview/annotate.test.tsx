@@ -194,7 +194,7 @@ test('without a Dev Bridge clicks drop point pins immediately; Feedback is off u
     pins: [{ n: 1, mode: 'box', rect: { width: 28, height: 28 } }, { n: 2, mode: 'box', rect: { x: 0, y: 0, width: 50, height: 40 } }],
   });
   await screen.fail('preview.annotate', 'Lead is busy');
-  expect(el('[role="alert"]').textContent).toBe('Lead is busy');
+  expect(el('[role="alert"]').textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
   click(control('Exit feedback')); // a failed send does not follow the owner into the next session
   click(control('Feedback'));
   expect(document.querySelector('[role="alert"]')).toBeNull();

@@ -1,2 +1,38 @@
-/** What to tell the owner about a failure of unknown type: an Error's message, else the value as text. */
-export const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
+import { ProblemError, describeProblem, type ProblemPayload, type ProblemReason } from '@relay-v3/contract';
+import { RpcFailure } from './rpc';
+
+/** The sentence for a failure that names no reason, by its category. */
+const BY_CODE: Readonly<Record<RpcFailure['code'], ProblemReason>> = {
+  invalid: 'page_out_of_date',
+  notFound: 'not_available_here',
+  conflict: 'something_went_wrong',
+  failed: 'something_went_wrong',
+};
+
+/** What to tell the owner: the plain sentence, what to do next, and the raw system text for a collapsed "Technical details" line. */
+export interface FailureNote {
+  readonly message: string;
+  readonly nextStep?: string;
+  readonly details?: string;
+}
+
+/** Words a failure by its structured reason, else by its category, else a safe fallback; raw text rides only in `details`. */
+export function describeFailure(failure: unknown): FailureNote {
+  const raw = failure instanceof Error ? failure.message : String(failure);
+  const { reason, params, detail } = problemOf(failure);
+  const code = failure instanceof RpcFailure ? failure.code : 'failed';
+  const found = describeProblem(reason ?? BY_CODE[code], params, detail ?? (raw === '' ? undefined : raw));
+  return { message: `${found.title}. ${found.body}`, ...(found.nextStep === undefined ? {} : { nextStep: found.nextStep }), ...(found.details === undefined ? {} : { details: found.details }) };
+}
+
+const problemOf = (failure: unknown): Partial<ProblemPayload> =>
+  failure instanceof ProblemError ? failure.payload : failure instanceof RpcFailure && failure.problem !== undefined ? failure.problem : {};
+
+/**
+ * Only a plain `Error` a screen threw on purpose carries the owner's own words. Its subclasses are system text
+ * (a `TypeError` from a dropped fetch, a `SyntaxError` from bad JSON, an `RpcFailure` from the wire) and are worded here.
+ */
+const ownWords = (failure: unknown): failure is Error => failure instanceof Error && Object.getPrototypeOf(failure) === Error.prototype;
+
+/** What to tell the owner about a failure as one sentence, by reason or category, or a screen's own plain message as it is. */
+export const messageOf = (failure: unknown): string => (ownWords(failure) ? failure.message : describeFailure(failure).message);

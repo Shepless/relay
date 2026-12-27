@@ -3,7 +3,7 @@ import { PARITY_HIGH, PARITY_VIEW } from '@relay-v3/contract/testing';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { App } from './App';
+import { App, CrashBoundary } from './App';
 import { GlobalInboxTile } from './components/home/GlobalInboxTile';
 import { ProjectsTile } from './components/home/ProjectsTile';
 import { LeadRail } from './components/LeadRail';
@@ -325,7 +325,7 @@ test('when the first host read is loading, a skeleton renders and neither Home n
 test('when the first host read fails, an error state with Retry renders and Retry resubscribes or reconnects', async () => {
   const app = renderApp('#/home', { host: false });
   app.subError('host', 'Server refused the read');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Server refused the read');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(document.querySelector('header')).toBeNull();
   expect(document.querySelector('[aria-label="First-run setup"]')).toBeNull();
 
@@ -520,4 +520,20 @@ test('#/previews opens the launcher from any host, and the root of another host 
   expect(window.location.hash).toBe('#/home');
   expect(document.body.textContent).toContain('Home page');
   act(() => app.root.unmount());
+});
+
+test('an unexpected render crash shows a recovery screen with Reload and folded technical details, never a blank page', () => {
+  const reload = vi.fn();
+  const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const Broken = (): never => {
+    throw new Error('Cannot read properties of undefined');
+  };
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root.render(<CrashBoundary reload={reload}><Broken /></CrashBoundary>));
+  expect(document.body.textContent).toContain('Relay hit a problem');
+  expect(document.body.textContent).not.toContain('Cannot read properties');
+  act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent === 'Reload')?.click());
+  expect(reload).toHaveBeenCalledOnce();
+  act(() => root.unmount());
+  quiet.mockRestore();
 });

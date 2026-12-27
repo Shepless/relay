@@ -228,7 +228,7 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   const box = type('Keep this');
   await press(box);
   expect(box.value).toBe('Keep this');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('The connection to Relay was lost');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay can’t be reached. This page lost its connection to Relay.');
   screen.reopen();
   expect(subs()).toHaveLength(2);
   expect(subs()[1]?.stream?.after).toBe(0); // just before the owner's latest message, whose turn a retry or edit revises
@@ -738,7 +738,7 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   expect(document.querySelector('[data-thread-usage]')).toBeNull();
   await act(async () => void screen.say({ type: 'rpc.error', callId: screen.callOf('chat.compact')?.callId, error: { code: 'failed', message: 'no slot' } }));
   expect(dividers()).toEqual([]);
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('no slot');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   act(() => (meter() as HTMLButtonElement).click());
   act(() => compact().click());
   await screen.answer('chat.compact', { turnId: 2 });
@@ -1621,7 +1621,7 @@ test('arriving from the wizard with ?onboard=1 sends the onboarding brief once, 
   const { root, sent, callOf, answer } = screen;
   await openChat(screen, true);
   await act(async () => void screen.say({ type: 'rpc.error', callId: callOf('project.onboarding')?.callId, error: { code: 'failed', message: 'The project is starting.' } }));
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('The project is starting.');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   await act(async () => textButton('Try again').click());
   await answer('project.onboarding', { branch: 'main', checksCount: 0, worktreeEnv: false, livingDocsCount: 0, legacyRelay: null, migrationPending: false, pending: true, mode: 'paused', dismissedAt: null });
   expect(window.location.hash).toBe('#/p/p-a/lead');

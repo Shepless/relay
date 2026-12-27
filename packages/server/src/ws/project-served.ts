@@ -1,4 +1,4 @@
-import type { RpcInput, RpcName, RpcOutput, ServerToEngine, StreamDelta, ViewPatch } from '@relay-v3/contract';
+import type { ProblemPayload, RpcInput, RpcName, RpcOutput, ServerToEngine, StreamDelta, ViewPatch } from '@relay-v3/contract';
 
 type ViewRef = Extract<ServerToEngine, { type: 'view.sub' }>['view'];
 type StreamRef = Extract<ServerToEngine, { type: 'stream.sub' }>['stream'];
@@ -14,6 +14,8 @@ export class CodedError extends Error {
   constructor(
     readonly code: 'invalid' | 'notFound' | 'conflict' | 'failed',
     message: string,
+    /** The reason the page words itself; `message` stays for older pages. */
+    readonly problem?: ProblemPayload,
   ) {
     super(message);
   }

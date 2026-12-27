@@ -88,7 +88,7 @@ test('shows an empty state when no turns were recorded and lets a 7d window jump
 test('shows an error alert on failure and retries the same range', async () => {
   const { sent, fail, answer } = renderPanel();
   await fail();
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('ledger down');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('This page is out of date. Relay couldn’t understand what this page sent.');
   act(() => buttonNamed('Retry').click());
   expect(sent.length).toBe(2);
   expect(sent.at(-1)?.call?.input).toEqual({ days: 30 });

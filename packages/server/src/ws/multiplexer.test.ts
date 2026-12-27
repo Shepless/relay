@@ -167,6 +167,11 @@ test('a call the server makes itself holds the engine until it answers, resolves
   engine('p-a', { type: 'rpc.error', callId: call().callId, error: { code: 'invalid', message: 'No pins' } });
   await expect(refused).rejects.toMatchObject({ code: 'invalid', message: 'No pins' });
 
+  const reasoned = mux.callEngine('p-a', 'preview.annotate', input);
+  await settle();
+  engine('p-a', { type: 'rpc.error', callId: call().callId, error: { code: 'failed', message: 'x', reason: 'step_needs_model', params: { step: 'Build' }, detail: 'raw' } });
+  await expect(reasoned).rejects.toMatchObject({ code: 'failed', problem: { reason: 'step_needs_model', params: { step: 'Build' }, detail: 'raw' } });
+
   const stopped = mux.callEngine('p-a', 'preview.annotate', input);
   await settle();
   mux.engineStopped('p-a');
@@ -185,7 +190,7 @@ test('a call the server makes itself is rejected and released when it cannot be 
   link.up = true;
   vi.useFakeTimers();
   try {
-    const unanswered = expect(mux.callEngine('p-a', 'preview.annotate', input)).rejects.toMatchObject({ code: 'failed', message: 'The project engine did not answer preview.annotate in time' });
+    const unanswered = expect(mux.callEngine('p-a', 'preview.annotate', input)).rejects.toMatchObject({ code: 'failed', message: 'The project engine did not answer preview.annotate in time', problem: { reason: 'project_slow' } });
     await vi.advanceTimersByTimeAsync(60_000);
     await unanswered;
     expect(holds.held).toBe(0);
@@ -202,7 +207,7 @@ test('a tab’s call that cannot be sent is answered with an error and released'
   a.say({ type: 'rpc.call', callId: 7, projectId: 'p-a', call: { name: 'roadmap.get', input: {} } });
   await settle();
 
-  const error = { code: 'failed', message: 'roadmap.get could not be sent to the project engine' };
+  const error = { code: 'failed', message: 'roadmap.get could not be sent to the project engine', reason: 'project_restarting' };
   expect(a.got).toEqual([{ type: 'rpc.error', callId: 7, error }]);
   expect(holds.held).toBe(0);
   // nothing is left pending: a late answer under the server's call id reaches nobody
@@ -218,7 +223,7 @@ test('a subscription that cannot be sent to the engine ends with sub.error and l
   a.say({ type: 'stream.sub', subId: 'chat', stream: { name: 'chat', projectId: 'p-a', sessionId: SESSION } });
   await settle();
 
-  const error = { code: 'failed', message: 'stream.sub could not be sent to the project engine' };
+  const error = { code: 'failed', message: 'stream.sub could not be sent to the project engine', reason: 'project_restarting' };
   expect(a.got).toEqual([{ type: 'sub.error', subId: 'chat', error }]);
   expect(holds.held).toBe(0);
   engine('p-a', chatDelta((sent[0]?.[1] as { subId: string }).subId, 1));
@@ -241,7 +246,7 @@ test('when an engine stops, its pending call is answered, its subscription ended
   mux.engineStopped('p-a');
   await settle();
 
-  const error = { code: 'failed', message: 'The project engine stopped' };
+  const error = { code: 'failed', message: 'The project engine stopped', reason: 'project_restarting' };
   expect(a.got.slice(1)).toEqual([
     { type: 'rpc.error', callId: 1, error },
     { type: 'sub.error', subId: 'chat', error },

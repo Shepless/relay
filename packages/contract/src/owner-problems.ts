@@ -20,6 +20,7 @@ const PROBLEMS = {
   page_out_of_date: (): ProblemText => ({ title: 'This page is out of date', body: 'Relay couldn’t understand what this page sent.', nextStep: RELOAD }),
   answer_mismatch: (): ProblemText => ({ title: 'Relay and this page are out of step', body: 'Relay answered something this page didn’t ask.', nextStep: RELOAD }),
   not_available_here: (): ProblemText => ({ title: 'Not available in this version', body: 'This version of Relay can’t do that yet.', nextStep: 'Update Relay, then try again.' }),
+  relay_unreachable: (): ProblemText => ({ title: 'Relay can’t be reached', body: 'This page lost its connection to Relay.', nextStep: 'Check your connection; Relay reconnects on its own.' }),
   project_restarting: (): ProblemText => ({ title: 'This project is restarting', body: 'Relay couldn’t reach the project just now.', nextStep: RETRY }),
   project_slow: (): ProblemText => ({ title: 'This project took too long to answer', body: 'Relay stopped waiting for the project.', nextStep: 'Try again; if it keeps happening, restart the project from Home.' }),
   something_went_wrong: (): ProblemText => ({ title: 'Relay couldn’t do that', body: 'Something went wrong on Relay’s side.', nextStep: 'Try again.' }),

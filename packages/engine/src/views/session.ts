@@ -1,6 +1,6 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { effectiveProviderKey, isId, serverToEngine, type MachineNeed, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
+import { effectiveProviderKey, isId, ProblemError, serverToEngine, type MachineNeed, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
@@ -759,14 +759,14 @@ export class EngineSession {
   private async call({ callId, call }: RpcCall): Promise<void> {
     const handler = this.handlers[call.name] as ((input: unknown) => Promise<unknown>) | undefined;
     if (!handler) {
-      this.options.send({ type: 'rpc.error', callId, error: { code: 'notFound', message: `This engine does not answer ${call.name}` } });
+      this.options.send({ type: 'rpc.error', callId, error: { code: 'notFound', message: `This engine does not answer ${call.name}`, reason: 'not_available_here' } });
       return;
     }
     try {
       const output = await handler(call.input);
       this.options.send({ type: 'rpc.answer', callId, answer: { name: call.name, output } as RpcAnswer });
     } catch (error) {
-      this.options.send({ type: 'rpc.error', callId, error: { code: 'failed', message: error instanceof Error ? error.message : String(error) } });
+      this.options.send({ type: 'rpc.error', callId, error: error instanceof ProblemError ? { code: 'failed', message: error.message, ...error.payload } : { code: 'failed', message: error instanceof Error ? error.message : String(error) } });
     }
   }
 }

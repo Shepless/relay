@@ -1,4 +1,4 @@
-import { SchemaError, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToast, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
+import { ProblemError, SchemaError, type ProblemPayload, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToast, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
 import { CodedError, ProjectScope, type ProjectServices } from './project-served';
 import { parseClient, safeJson, WatchPresence, type ClientMessage } from './client';
 import type { Peer } from './socket';
@@ -174,7 +174,7 @@ export class Multiplexer {
     const owed = this.owed.get(projectId);
     if (!owed) return;
     this.owed.delete(projectId);
-    const error = { code: 'failed' as const, message: 'The project engine stopped' };
+    const error = errorOf(new CodedError('failed', 'The project engine stopped', { reason: 'project_restarting' }));
     for (const engineCallId of owed.calls) {
       const pending = this.settle(engineCallId);
       pending?.release();
@@ -215,7 +215,7 @@ export class Multiplexer {
     const served = projectId === undefined ? undefined : this.scope.rpc(call.name);
     if (served && projectId !== undefined) return this.answer(conn, callId, call.name, () => served(projectId, call.input));
     if (projectId === undefined) {
-      this.send(conn, { type: 'rpc.error', callId, error: { code: 'notFound', message: `${call.name} is not served yet` } });
+      this.send(conn, { type: 'rpc.error', callId, error: errorOf(new CodedError('notFound', `${call.name} is not served yet`, { reason: 'not_available_here' })) });
       return;
     }
     let release: () => void;
@@ -234,7 +234,7 @@ export class Multiplexer {
     const failure = this.sendFailure(projectId, { type: 'rpc.call', callId: engineCallId, call }, call.name);
     if (failure === undefined) return;
     this.settle(engineCallId)?.release();
-    this.send(conn, { type: 'rpc.error', callId, error: { code: 'failed', message: failure } });
+    this.send(conn, { type: 'rpc.error', callId, error: errorOf(new CodedError('failed', failure, { reason: 'project_restarting' })) });
   }
 
   /**
@@ -245,12 +245,12 @@ export class Multiplexer {
     const release = await this.options.engines.hold(projectId);
     const engineCallId = this.nextCall++;
     return new Promise((resolve, reject) => {
-      const fail = (reason: string): void => {
+      const fail = (reason: string, timedOut = false): void => {
         this.settle(engineCallId)?.release();
         clearTimeout(timer);
-        reject(new CodedError('failed', reason));
+        reject(new CodedError('failed', reason, { reason: timedOut ? 'project_slow' : 'project_restarting' }));
       };
-      const timer = setTimeout(() => fail(`The project engine did not answer ${name} in time`), ENGINE_CALL_TIMEOUT_MS).unref();
+      const timer = setTimeout(() => fail(`The project engine did not answer ${name} in time`, true), ENGINE_CALL_TIMEOUT_MS).unref();
       this.pending.set(engineCallId, {
         conn: null,
         projectId,
@@ -258,7 +258,7 @@ export class Multiplexer {
         reply: (message) => {
           clearTimeout(timer);
           if (message.type === 'rpc.answer') resolve(message.answer.output as RpcOutput<N>);
-          else reject(new CodedError(message.error.code, message.error.message));
+          else reject(new CodedError(message.error.code, message.error.message, problemOf(message.error)));
         },
       });
       this.owedBy(projectId).calls.add(engineCallId);
@@ -327,7 +327,7 @@ export class Multiplexer {
       return;
     }
     if (!('projectId' in ref)) {
-      this.send(conn, { type: 'sub.error', subId: message.subId, error: { code: 'notFound', message: `The ${ref.name} view is not served yet` } });
+      this.send(conn, { type: 'sub.error', subId: message.subId, error: errorOf(new CodedError('notFound', `The ${ref.name} view is not served yet`, { reason: 'not_available_here' })) });
       return;
     }
     this.subscribeProject(conn, 'view', message.subId, ref.projectId, message);
@@ -381,7 +381,7 @@ export class Multiplexer {
         if (failure === undefined) return;
         this.forget(conn, subId);
         release();
-        this.send(conn, { type: 'sub.error', subId, error: { code: 'failed', message: failure } });
+        this.send(conn, { type: 'sub.error', subId, error: errorOf(new CodedError('failed', failure, { reason: 'project_restarting' })) });
       },
       (error: unknown) => {
         if (conn.subs.get(subId) !== sub) return;
@@ -496,8 +496,14 @@ export class Multiplexer {
   }
 }
 
+/** The reason, values and detail an engine's refusal carries, if it carries a reason. */
+function problemOf({ reason, params, detail }: RpcError): ProblemPayload | undefined {
+  return reason === undefined ? undefined : { reason, ...(params ? { params } : {}), ...(detail === undefined ? {} : { detail }) };
+}
+
 function errorOf(error: unknown): RpcError {
   if (error instanceof SchemaError) return { code: 'invalid', message: error.message };
-  if (error instanceof CodedError) return { code: error.code, message: error.message };
+  if (error instanceof CodedError) return { code: error.code, message: error.message, ...error.problem };
+  if (error instanceof ProblemError) return { code: 'failed', message: error.message, ...error.payload };
   return { code: 'failed', message: error instanceof Error ? error.message : String(error) };
 }

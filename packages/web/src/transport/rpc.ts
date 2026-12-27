@@ -1,18 +1,19 @@
-import { RPC_CATALOG, type EngineToServer, type RpcInput, type RpcName, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
+import { RPC_CATALOG, type ProblemPayload, type EngineToServer, type RpcInput, type RpcName, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 
-type RpcCall = Extract<ServerToEngine, { type: 'rpc.call' }>;
 type RpcErrorCode = Extract<EngineToServer, { type: 'rpc.error' }>['error']['code'];
+type RpcCall = Extract<ServerToEngine, { type: 'rpc.call' }>;
 
 /** A call as the browser sends it on `/ws`: a project's call names the project whose engine answers it. */
 export type RpcCallMessage = RpcCall & { readonly projectId?: string };
 /** The server's reply to one call. */
 export type RpcReply = Extract<EngineToServer, { type: 'rpc.answer' | 'rpc.error' }>;
 
-/** A call the server (or the connection) refused, with the contract's error code. */
+/** A call the server (or the connection) refused: the contract's category, the readable message, and the reason the engine named, if any. */
 export class RpcFailure extends Error {
   constructor(
     readonly code: RpcErrorCode,
     message: string,
+    readonly problem?: ProblemPayload,
   ) {
     super(message);
     this.name = 'RpcFailure';
@@ -51,7 +52,7 @@ export class RpcClient {
     const pending = this.pending.get(reply.callId);
     if (!pending) return;
     this.pending.delete(reply.callId);
-    if (reply.type === 'rpc.error') pending.reject(new RpcFailure(reply.error.code, reply.error.message));
+    if (reply.type === 'rpc.error') pending.reject(new RpcFailure(reply.error.code, reply.error.message, problemOf(reply.error)));
     else if (reply.answer.name !== pending.name) pending.reject(new RpcFailure('invalid', `${pending.name} was answered as ${reply.answer.name}`));
     else pending.resolve(reply.answer.output);
   }
@@ -68,6 +69,9 @@ export class RpcClient {
     this.pending.clear();
   }
 }
+
+export const problemOf = ({ reason, params, detail }: Extract<RpcReply, { type: 'rpc.error' }>['error']) =>
+  reason === undefined ? undefined : { reason, ...(params ? { params } : {}), ...(detail === undefined ? {} : { detail }) };
 
 /** Shows a change at once, then commits it; if the commit fails the change is rolled back and the failure rethrown. */
 export async function optimistic<T>(change: { apply(): void; rollback(): void; commit(): Promise<T> }): Promise<T> {

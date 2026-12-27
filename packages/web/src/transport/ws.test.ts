@@ -552,8 +552,8 @@ test('a stream the server ends delivers the deltas already received in that fram
   const subId = sent.at(-1)?.['subId'];
   say(line(subId, 1, 'compiling'));
   say(line(subId, 2, 'engine crashed: out of memory'));
-  say({ type: 'sub.error', subId, error: { code: 'failed', message: 'the engine stopped' } });
-  expect(heard).toEqual(['delta 1', 'delta 2', 'end: the engine stopped']);
+  say({ type: 'sub.error', subId, error: { code: 'failed', message: 'the engine stopped', reason: 'project_restarting' } });
+  expect(heard).toEqual(['delta 1', 'delta 2', 'end: This project is restarting. Relay couldn’t reach the project just now.']);
 });
 
 test('a view the server ended keeps its readers, refuses a malformed sub.error, and a retry subscribes it afresh without stale revisions', () => {
@@ -567,8 +567,8 @@ test('a view the server ended keeps its readers, refuses a malformed sub.error, 
   expect(problems).toEqual([expect.stringMatching(/^\$\.error\.message /)]);
   expect(socket.views.get()[subId]).toMatchObject({ status: 'ready', rev: 3 });
 
-  say({ type: 'sub.error', subId, error: { code: 'failed', message: 'The project engine stopped' } });
-  expect(socket.views.get()[subId]).toEqual({ status: 'error', message: 'The project engine stopped' });
+  say({ type: 'sub.error', subId, error: { code: 'failed', message: 'The project engine stopped', reason: 'project_restarting' } });
+  expect(socket.views.get()[subId]).toEqual({ status: 'error', message: 'This project is restarting. Relay couldn’t reach the project just now.' });
   say({ type: 'view.patch', subId, rev: 4, view: { name: 'projects', value: { projects: [project('late')] } } });
   expect(socket.views.get()[subId]).toMatchObject({ status: 'error' });
 

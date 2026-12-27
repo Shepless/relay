@@ -64,7 +64,9 @@ test('General links house rules to Documents and saves the check command only on
   type('Check command', '  npm run check ');
   click('Save', region('Checks') as HTMLElement);
   await screen.fail('pipeline.tests', 'disk full');
-  expect(region('Checks')?.querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
+  expect(region('Checks')?.querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side. Try again.Technical details');
+  click('Technical details', region('Checks') as HTMLElement); // the raw refusal is kept behind the disclosure
+  expect(region('Checks')?.querySelector('[role="alert"] pre')?.textContent).toBe('disk full');
   expect(field('Check command').value).toBe('  npm run check '); // the edit is kept for another try
   click('Save', region('Checks') as HTMLElement);
   await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check', standing: 'unknown', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
@@ -99,7 +101,7 @@ test('General renames the project, previewing its new address, and says a refuse
   expect(defaults.textContent).toContain('https://preview-new-app.example.test/');
   click('Save', defaults);
   await screen.fail('global.projects.rename', 'A project name may be at most 80 characters');
-  expect(defaults.querySelector('[role="alert"]')?.textContent).toContain('Not saved: A project name');
+  expect(defaults.querySelector('[role="alert"]')?.textContent).toContain('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
   click('Save', defaults);
   await screen.answer('global.projects.rename', { name: 'New App', previewUrl: null });
   expect(defaults.querySelector('[role="status"]')?.textContent).toBe('Name saved');
@@ -171,7 +173,7 @@ test('Checks adds, edits and removes rows, keeps a refused edit, cancels back to
   click('Remove check', checks); // the first row
   click('Save', checks);
   await screen.fail('pipeline.tests', 'disk full');
-  expect(checks.querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
+  expect(checks.querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side. Try again.Technical details');
   expect(commands()).toEqual(['npm run lint', ' npm test ']); // the edit is kept for another try
   click('Save', checks);
   await screen.answer('pipeline.tests', answer([GAME, FETCHER]));
@@ -255,6 +257,6 @@ test('General uploads, detects and resets the project icon, refusing a file over
   expect(row().querySelector('[role="status"]')?.textContent).toBe('No new icon found in the repository');
   await act(async () => button('Reset', row()).click());
   await screen.fail('global.projects.setIcon', 'disk full');
-  expect(row().querySelector('[role="alert"]')?.textContent).toBe('Not saved: disk full');
+  expect(row().querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(screen.calls('global.projects.setIcon').slice(1)).toEqual([{ op: 'detect', projectId: 'p1' }, { op: 'clear', projectId: 'p1' }]);
 });

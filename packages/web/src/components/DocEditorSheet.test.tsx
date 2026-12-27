@@ -71,7 +71,7 @@ test('a new doc saves its title, summary, pin and body as a new Living Doc, then
   click('Save');
   expect(screen.calls('files.saveDoc')).toEqual([{ title: 'House style', summary: 'How we write', alwaysInclude: true, body: 'x'.repeat(4000) }]);
   await screen.fail('files.saveDoc', 'Name taken');
-  expect(sheet().querySelector('[role="alert"]')?.textContent).toBe('Not saved: Name taken');
+  expect(sheet().querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(screen.onClose).not.toHaveBeenCalled();
   click('Save');
   await screen.answer('files.saveDoc', { path: 'docs/house-style.md', title: 'House style', summary: 'How we write', alwaysInclude: true, bytes: 4000, mtimeMs: 2 });
@@ -84,7 +84,7 @@ test('an existing doc reads in full, previews its Markdown, and saves under its 
   expect(screen.calls('files.readDoc')).toEqual([{ path: 'docs/arch.md' }]);
   await screen.fail('files.readDoc', 'Gone');
   expect(sheet().querySelector('[role="alert"]')?.textContent).toContain("Couldn't load doc");
-  expect(sheet().querySelector('[role="alert"]')?.textContent).toContain('Gone');
+  expect(sheet().querySelector('[role="alert"]')?.textContent).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   click('Retry');
   await screen.answer('files.readDoc', READ);
   expect((sheet().querySelector('textarea') as HTMLTextAreaElement).value).toBe(READ.body);

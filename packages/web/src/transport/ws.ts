@@ -1,7 +1,8 @@
 import { SchemaError, serverToClient, type clientPing, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerLifecycle, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import { mayChange, opensExchange } from './chat-resume';
 import { animationFrames, FrameBatcher, type FrameScheduler } from './raf-batcher';
-import { RpcClient, RpcFailure, type RpcCallMessage } from './rpc';
+import { messageOf } from './error';
+import { problemOf, RpcClient, RpcFailure, type RpcCallMessage } from './rpc';
 import { Store } from './store';
 
 export type ViewRef = ViewSub['view'];
@@ -200,7 +201,7 @@ export class RelaySocket {
   }
 
   call<N extends RpcName>(name: N, input: RpcInput<N>, projectId?: string): Promise<RpcOutput<N>> {
-    if (this.wire === undefined) return Promise.reject(new RpcFailure('failed', LOST));
+    if (this.wire === undefined) return Promise.reject(new RpcFailure('failed', LOST, { reason: 'relay_unreachable', detail: LOST }));
     return this.rpc.call(name, input, projectId);
   }
 
@@ -491,7 +492,7 @@ export class RelaySocket {
 
   /** Every call fails, lingering views are forgotten and every other view becomes what `next` makes of it (in one store update); the streams `ending` picks end. */
   private endAll(next: (entry: ViewEntry) => ViewEntry, ending: (followed: FollowedStream) => boolean): void {
-    this.rpc.failAll(new RpcFailure('failed', LOST));
+    this.rpc.failAll(new RpcFailure('failed', LOST, { reason: 'relay_unreachable', detail: LOST }));
     const forgotten = this.forgetLingering();
     this.views.update((views) => Object.fromEntries(Object.entries(views).filter(([subId]) => !forgotten.has(subId)).map(([subId, entry]) => [subId, next(entry)])));
     for (const [subId, followed] of [...this.streams]) {
@@ -534,7 +535,7 @@ export class RelaySocket {
     if (message.type === 'server.pong') return; // hearing it was the point (`heard`)
     if (message.type === 'view.patch') return this.patch(message);
     if (message.type === 'stream.delta') return this.delta(message);
-    if (message.type === 'sub.error') return this.subscriptionEnded(message.subId, message.error.message);
+    if (message.type === 'sub.error') return this.subscriptionEnded(message.subId, messageOf(new RpcFailure(message.error.code, message.error.message, problemOf(message.error))));
     if (message.type === 'server.lifecycle') return this.lifecycle.update(() => message);
     if (message.type === 'server.toast') {
       this.pushToast({

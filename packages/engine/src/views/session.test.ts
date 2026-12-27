@@ -1,4 +1,4 @@
-import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type SliceId, type Subscription } from '@relay-v3/contract';
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, problem, type EngineToServer, type SessionId, type SliceId, type Subscription } from '@relay-v3/contract';
 import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { join } from 'node:path';
@@ -39,9 +39,22 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
     { type: 'lifecycle.ready', version: '3.0.0' },
     { type: 'view.patch', subId: 'v1', rev: 1, view: { name: 'plan', value: { milestones: [] } } },
     { type: 'rpc.answer', callId: 1, answer: { name: 'roadmap.get', output: { milestones: [] } } },
-    { type: 'rpc.error', callId: 2, error: { code: 'notFound', message: 'This engine does not answer global.server.status' } },
+    { type: 'rpc.error', callId: 2, error: { code: 'notFound', message: 'This engine does not answer global.server.status', reason: 'not_available_here' } },
   ]);
   await expect(session.receive({ type: 'snapshot.quota' } as never)).rejects.toThrow();
+});
+
+test('a refusal that names a reason reaches the server with its reason, values and detail; any other failure stays plain', async () => {
+  const { session, sent } = engine({
+    'roadmap.get': () => Promise.reject(problem('step_needs_model', { step: 'Build' }, 'raw text')),
+    'roadmap.search': () => Promise.reject(new Error('boom')),
+  });
+  await session.receive({ type: 'rpc.call', callId: 1, call: { name: 'roadmap.get', input: {} } });
+  await session.receive({ type: 'rpc.call', callId: 2, call: { name: 'roadmap.search', input: { query: 'x' } } });
+  expect(sent.filter((message) => message.type === 'rpc.error')).toEqual([
+    { type: 'rpc.error', callId: 1, error: expect.objectContaining({ code: 'failed', reason: 'step_needs_model', params: { step: 'Build' }, detail: 'raw text' }) },
+    { type: 'rpc.error', callId: 2, error: { code: 'failed', message: 'boom' } },
+  ]);
 });
 
 test('a wake\'s token backfill waits for the quota snapshot that names its providers, and ends the backfill even when empty', async () => {
