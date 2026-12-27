@@ -157,10 +157,6 @@ export function createWorkerControl({
     return worker;
   };
 
-  const assertProject = (projectId: string): void => {
-    if (!workers.routing(projectId)) throw new CodedError('notFound', `No project ${projectId}`);
-  };
-
   const signIn = async (input: SignInOp): Promise<void> => {
     const worker = find(input.workerId);
     if (worker.status === 'revoked') throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
@@ -191,15 +187,6 @@ export function createWorkerControl({
         return undefined;
       case 'pair':
         return issue(input.name, input.serverUrl);
-      case 'setProjectRouting':
-        assertProject(input.projectId);
-        workers.setRouting(input.projectId, { mode: input.mode, needs: input.needs });
-        return undefined;
-      case 'authorize':
-        assertProject(input.projectId);
-        if (find(input.workerId).status === 'revoked') throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
-        workers.setAllowed(input.workerId, input.projectId, input.allowed);
-        return undefined;
       case 'revoke':
         find(input.workerId);
         workers.revoke(input.workerId); // revoking one already revoked changes nothing
@@ -234,7 +221,7 @@ export function createWorkerControl({
     else if (isDiagnoseOp(input)) logs = await diagnose(input);
     else pairing = apply(input);
     return {
-      workers: listed(), projects: workers.routings(), requests: joins.waiting(), setups: [...setups.values()],
+      workers: listed(), requests: joins.waiting(), setups: [...setups.values()],
       ...(pairing ? { pairing } : {}), ...(logs ? { logs } : {}),
     };
   };

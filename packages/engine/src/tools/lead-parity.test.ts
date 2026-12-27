@@ -222,7 +222,7 @@ const STATUS = {
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.projects.setIcon': { iconUrl: null },
   'global.projects.rename': { name: 'New name', previewUrl: null },
-  'global.workers': { workers: [], requests: [{ requestId: 'req-1', name: 'box', checkCode: 'ABC234', requestedAt: 1, expiresAt: 2 }], setups: [], projects: [{ projectId: 'p1', mode: 'local', needs: ['browser'] }], pairing: { code: 'abc', expiresAt: 1, command: 'relay worker pair https://relay.example.com' } },
+  'global.workers': { workers: [], requests: [{ requestId: 'req-1', name: 'box', checkCode: 'ABC234', requestedAt: 1, expiresAt: 2 }], setups: [], pairing: { code: 'abc', expiresAt: 1, command: 'relay worker pair https://relay.example.com' } },
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.subscriptions.signIn': { status: 'waiting', flow: null, command: null, message: 'ok' },
@@ -716,8 +716,7 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'remote_workers',
     calls: () => [
-      { action: 'list' }, { action: 'set_routing', mode: 'prefer_remote', needs: ['git'] }, { action: 'set_routing', mode: 'remote_only' },
-      { action: 'authorize', workerId: WORKER_MACHINE, allowed: true }, { action: 'revoke', workerId: WORKER_MACHINE },
+      { action: 'list' }, { action: 'revoke', workerId: WORKER_MACHINE },
       { action: 'deny_join', requestId: 'req-1' }, { action: 'approve_join', requestId: 'req-1' },
       { action: 'setup_over_ssh', host: 'dev@box', name: 'box', serverUrl: 'https://relay.example.com' },
       { action: 'sign_in', workerId: WORKER_MACHINE, aiTool: 'claude', methodId: 'claudeai' }, { action: 'cancel_sign_in', workerId: WORKER_MACHINE, aiTool: 'claude' },
@@ -726,9 +725,8 @@ const PLAN: readonly Plan[] = [
     ],
     proves: () => {
       const sent = reached.filter(({ name }) => name === 'global.workers').map(({ input }) => input);
-      // needs left out keep what the project had; each change is about this project alone; pairing waits for the card
-      expect(sent).toContainEqual({ op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: ['browser'] });
-      expect(sent).toContainEqual({ op: 'authorize', workerId: WORKER_MACHINE, projectId: 'p1', allowed: true });
+      // pairing waits for the card
+      expect(sent).toContainEqual({ op: 'revoke', workerId: WORKER_MACHINE });
       expect(sent).toContainEqual({ op: 'approveJoin', requestId: 'req-1' });
       expect(sent).toContainEqual({ op: 'sshSetup', host: 'dev@box', name: 'box', serverUrl: 'https://relay.example.com' });
       expect(sent).toContainEqual({ op: 'signIn', workerId: WORKER_MACHINE, tool: 'claude', methodId: 'claudeai' });

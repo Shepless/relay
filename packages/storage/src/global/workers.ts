@@ -1,6 +1,5 @@
-import type { WorkerCapabilities, WorkerId, WorkerRouting } from '@relay-v3/contract';
+import type { WorkerCapabilities, WorkerId } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
-import { groupBy } from '../group-by';
 import type { SqlConnection } from '../migrations/runner';
 import { writeOne } from './write';
 
@@ -16,18 +15,16 @@ interface Worker {
   readonly capabilities: WorkerCapabilities | null;
   readonly createdAt: number;
   readonly lastSeenAt: number | null;
-  /** The projects it may work for. */
-  readonly projectIds: string[];
 }
 
-type WorkerRow = Omit<Worker, 'capabilities' | 'projectIds'> & { capabilitiesJson: string | null };
+type WorkerRow = Omit<Worker, 'capabilities'> & { capabilitiesJson: string | null };
 
 // A credential is a long random token, not a password, so one unsalted SHA-256 is enough and can be looked up by index.
 const hashOf = (credential: string): string => createHash('sha256').update(credential).digest('hex');
 
 /**
- * The `workers` and `worker_projects` tables, and each project's routing columns. A credential goes in as text and is
- * hashed here, so no caller can store it. A revoked worker stays listed but loses its projects and never signs in again.
+ * The `workers` table. A credential goes in as text and is hashed here, so no caller can store it. A revoked worker
+ * stays listed and never signs in again. Every worker serves every project; legacy `worker_projects` rows are only cleaned up.
  */
 export class Workers {
   constructor(
@@ -48,7 +45,7 @@ export class Workers {
     );
   }
 
-  /** Every worker, oldest first, in two queries however many there are. */
+  /** Every worker, oldest first, in one query however many there are. */
   list(): Worker[] {
     const rows = this.conn
       .prepare(
@@ -56,15 +53,9 @@ export class Workers {
         FROM workers ORDER BY created_at, id`,
       )
       .all() as unknown as WorkerRow[];
-    const links = this.conn.prepare('SELECT worker_id AS workerId, project_id AS projectId FROM worker_projects ORDER BY worker_id, project_id').all() as unknown as {
-      workerId: string;
-      projectId: string;
-    }[];
-    const byWorker = groupBy(links, (link) => link.workerId);
     return rows.map(({ capabilitiesJson, ...row }) => ({
       ...row,
       capabilities: capabilitiesJson === null ? null : (JSON.parse(capabilitiesJson) as WorkerCapabilities),
-      projectIds: (byWorker.get(row.id) ?? []).map((link) => link.projectId),
     }));
   }
 
@@ -81,37 +72,6 @@ export class Workers {
   /** Stores what the worker probed; false when there is no such worker or it is revoked. */
   setCapabilities(id: WorkerId, capabilities: WorkerCapabilities): boolean {
     return writeOne(this.conn, WORKERS, id, "UPDATE workers SET capabilities_json = ? WHERE id = ? AND status <> 'revoked'", JSON.stringify(capabilities), id);
-  }
-
-  /** Lets the worker work for the project, or stops it. True when a link changed; a revoked worker gains none. */
-  setAllowed(id: WorkerId, projectId: string, allowed: boolean): boolean {
-    const sql = allowed
-      ? "INSERT OR IGNORE INTO worker_projects (worker_id, project_id) SELECT id, ?1 FROM workers WHERE id = ?2 AND status <> 'revoked'"
-      : 'DELETE FROM worker_projects WHERE project_id = ?1 AND worker_id = ?2';
-    return writeOne(this.conn, LINKS, projectId, sql, projectId, id);
-  }
-
-  /** Where the project's work runs; undefined when there is no such project. */
-  routing(projectId: string): WorkerRouting | undefined {
-    const row = this.conn.prepare('SELECT remote_mode AS mode, remote_needs_json AS needsJson FROM projects WHERE id = ?').get(projectId) as
-      | { mode: WorkerRouting['mode']; needsJson: string }
-      | undefined;
-    return row && { mode: row.mode, needs: JSON.parse(row.needsJson) as string[] };
-  }
-
-  /** Every project's routing, in one query. */
-  routings(): (WorkerRouting & { projectId: string })[] {
-    const rows = this.conn.prepare('SELECT id AS projectId, remote_mode AS mode, remote_needs_json AS needsJson FROM projects ORDER BY position, id').all() as unknown as {
-      projectId: string;
-      mode: WorkerRouting['mode'];
-      needsJson: string;
-    }[];
-    return rows.map(({ needsJson, ...row }) => ({ ...row, needs: JSON.parse(needsJson) as string[] }));
-  }
-
-  /** True when the project exists. */
-  setRouting(projectId: string, { mode, needs }: WorkerRouting): boolean {
-    return writeOne(this.conn, 'projects', projectId, 'UPDATE projects SET remote_mode = ?, remote_needs_json = ? WHERE id = ?', mode, JSON.stringify(needs), projectId);
   }
 
   /** Ends the worker's access for good and drops its project links, together. False when there was nothing to revoke. */

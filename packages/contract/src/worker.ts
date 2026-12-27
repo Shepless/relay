@@ -16,7 +16,6 @@ export const WORKER_LIMITS = {
   chunk: 64 * 1024,
   /** Characters in a pairing code. */
   code: 64,
-  needs: 32,
   tools: 128,
   /** Characters of a sign-in's id, and of one argument of its command. */
   signIn: 64,
@@ -123,22 +122,6 @@ export const workerTelemetry = object({
   load1m: number({ min: 0 }),
 });
 export type WorkerTelemetry = Infer<typeof workerTelemetry>;
-
-/** A project's routing: `prefer_remote` falls back to the main computer, `remote_only` waits for a worker. */
-export const workerRoutingFields = {
-  mode: oneOf(['local', 'prefer_remote', 'remote_only']),
-  /** What a worker must have ready for this project: tool names, `browser` or `webgl`. Listed, never inferred. */
-  needs: refine(listOf(toolName, WORKER_LIMITS.needs), (needs) => (new Set(needs).size === needs.length ? null : 'a need is listed twice')),
-};
-export const workerRouting = object(workerRoutingFields);
-export type WorkerRouting = Infer<typeof workerRouting>;
-
-/** The needs this worker cannot meet, in the order given; none means it qualifies. */
-export function unmetWorkerNeeds(needs: readonly string[], capabilities: WorkerCapabilities): string[] {
-  const ready = new Set(capabilities.tools.filter((tool) => tool.ready).map((tool) => tool.name));
-  for (const name of FEATURES) if (capabilities[name].ready) ready.add(name);
-  return needs.filter((need) => !ready.has(need));
-}
 
 const checkFolder = branded('normalized repository-relative folder', (value: string): value is string => {
   const folder = normalizeCheckCwd(value);

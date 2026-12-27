@@ -1,5 +1,5 @@
 // Test-only: never imported by a program. A migrated in-memory `global.db` with two projects, fake engines and fake provider tools.
-import { EMPTY_CAPABILITIES, type ServerToEngine, type WorkerId, type WorkerRouting } from '@relay-v3/contract';
+import { EMPTY_CAPABILITIES, type ServerToEngine, type WorkerId } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore } from '@relay-v3/storage';
 import { vi, type Mock } from 'vitest';
 import type { ActiveEngines, ProviderTools } from '../index';
@@ -15,23 +15,18 @@ export function controlStore(clock: { now: number }): GlobalStore {
   return store;
 }
 
-/** An online worker allowed to work for `projects`, with `tools` ready on `cores` CPUs and `gb` of memory. */
+/** An online worker with `tools` ready on `cores` CPUs and `gb` of memory. */
 export function addWorker(
-  store: GlobalStore, name: string, projects: readonly string[], { cores = 4, gb = 8, tools = [] as string[] } = {},
+  store: GlobalStore, name: string, { cores = 4, gb = 8 } = {},
 ): WorkerId {
   const id = name as WorkerId;
   store.workers.create({ id, name, credential: `secret-${name}` });
   store.workers.setCapabilities(id, {
-    os: 'linux', arch: 'x64', cpuCores: cores, memoryMb: gb * 1024, tools: tools.map((tool) => ({ name: tool, ready: true })), browser: { ready: false }, webgl: { ready: false },
+    os: 'linux', arch: 'x64', cpuCores: cores, memoryMb: gb * 1024, tools: [], browser: { ready: false }, webgl: { ready: false },
   });
   store.workers.setStatus(id, 'online');
-  for (const project of projects) store.workers.setAllowed(id, project, true);
   return id;
 }
-
-export const routeProjects = (store: GlobalStore, projects: readonly string[], mode: WorkerRouting['mode'] = 'prefer_remote', needs: string[] = []): void => {
-  for (const project of projects) store.workers.setRouting(project, { mode, needs });
-};
 
 /** Engines `active` are running; whatever is sent to any of them lands in `sent`. */
 export function fakeEngines(active: string[]): ActiveEngines & { sent: [string, ServerToEngine][] } {

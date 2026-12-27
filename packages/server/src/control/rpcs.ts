@@ -667,7 +667,7 @@ async function answerAsOwnProject(routes: HostRoutes, projectId: string, call: E
     case 'global.server.status':
       return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
     case 'global.workers':
-      return { name: call.name, output: await ownWorkers(routes, projectId, call.input) };
+      return { name: call.name, output: await ownWorkers(routes, call.input) };
     case 'global.usage.summary':
       // an engine learns no other project's name or id: storage folds their rows into one
       return { name: call.name, output: routes.tokenUsage.summary(call.input.days, projectId) };
@@ -716,23 +716,12 @@ async function ownStatus(routes: HostRoutes, projectId: string, input: RpcInput<
 }
 
 /**
- * The workers as an engine sees them: machines are the host's, but of projects and their routing only its own. It may
- * change no other project's. `pair`, `sshSetup` and `approveJoin` are reached only by Lead's approval cards.
+ * The workers as an engine sees them: machines are the host's and shared by every project. `pair`, `sshSetup` and
+ * `approveJoin` are reached only by Lead's approval cards.
  */
-async function ownWorkers(routes: HostRoutes, projectId: string, input: RpcInput<'global.workers'>): Promise<RpcOutput<'global.workers'>> {
-  if ((input.op === 'setProjectRouting' || input.op === 'authorize') && input.projectId !== projectId) {
-    throw new CodedError('invalid', `An engine may only change its own project's workers, not ${input.projectId}`);
-  }
+async function ownWorkers(routes: HostRoutes, input: RpcInput<'global.workers'>): Promise<RpcOutput<'global.workers'>> {
   if (input.op === 'signInCode') throw new CodedError('invalid', 'Raw auth codes may only be submitted by the owner in Server Settings → Workers');
-  const { workers, projects, pairing, requests, setups, logs } = await routes.handlers['global.workers'](input);
-  return {
-    workers: workers.map((worker) => ({ ...worker, projectIds: worker.projectIds.filter((id) => id === projectId) })),
-    projects: projects.filter((entry) => entry.projectId === projectId),
-    requests,
-    setups,
-    ...(pairing ? { pairing } : {}),
-    ...(logs ? { logs } : {}),
-  };
+  return routes.handlers['global.workers'](input);
 }
 
 /** A host procedure that names no project, answered by its handler as the owner's screens are. */

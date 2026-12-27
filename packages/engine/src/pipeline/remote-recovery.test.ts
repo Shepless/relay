@@ -32,7 +32,7 @@ const ENGINE = `
   const conn = openProjectDatabase(join(dir, 'project.db'));
   const blobs = new BlobStore(join(dir, 'blobs'));
   const worktrees = testWorktrees(conn, dir, repo);
-  const remoteJobs = createRemoteJobs({ repoDir: repo, jobsDir, send: (message) => { if (process.connected) process.send(message); }, workersOnly: async () => false });
+  const remoteJobs = createRemoteJobs({ repoDir: repo, jobsDir, send: (message) => { if (process.connected) process.send(message); } });
   // as when the server goes: the engine stops what it is doing, then exits
   const stopping = new AbortController();
   process.on('disconnect', () => stopping.abort());

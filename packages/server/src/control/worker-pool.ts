@@ -1,6 +1,6 @@
 // Which remote worker a job may be placed on, and how full each one is. It grants nothing itself: the lease arbiter
 // keeps the queue and the fair order, and asks here where a waiting job could run.
-import { unmetWorkerNeeds, type WorkerCapabilities, type WorkerRouting, type WorkerTelemetry } from '@relay-v3/contract';
+import { type WorkerCapabilities, type WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 
 const CORES_PER_JOB = 4;
@@ -35,14 +35,13 @@ const telemetryLoad = (telemetry: WorkerTelemetry | undefined): Pick<LoadReading
   telemetry ? { cpuPercent: telemetry.cpuPercent, memUsedRatio: telemetry.memUsedMb / telemetry.memTotalMb } : {};
 
 export interface Choice {
-  readonly mode: WorkerRouting['mode'];
-  /** Whether any online, allowed worker meets the project's needs, busy or not. */
+  /** Whether any online worker has reported its capabilities, busy or not. */
   readonly qualified: boolean;
   /** The least loaded of those with room, if any; `load` is its {@link loadScore}. */
   readonly worker?: { readonly id: string; readonly slots: number; readonly load: number } | undefined;
 }
 
-type Workers = Pick<GlobalStore['workers'], 'list' | 'routing'>;
+type Workers = Pick<GlobalStore['workers'], 'list'>;
 type Listed = ReturnType<Workers['list']>[number];
 
 const online = (worker: Listed): boolean => worker.status === 'online';
@@ -57,24 +56,15 @@ export class WorkerPool {
   ) {}
 
   /**
-   * One reading for one pass over a queue: the workers are read at most once and each project's routing once. Every
-   * online worker is open to every project; only its stated needs narrow them. The load is counted live, so a choice
-   * made after `occupy` sees it.
+   * One reading for one pass over a queue: the workers are read at most once. Every online worker that has reported
+   * its capabilities is open to every project. The load is counted live, so a choice made after `occupy` sees it.
    */
-  survey(): (projectId: string) => Choice {
+  survey(): () => Choice {
     let listed: Listed[] | undefined;
-    const routings = new Map<string, WorkerRouting | undefined>();
-    return (projectId) => {
-      if (!routings.has(projectId)) routings.set(projectId, this.workers.routing(projectId));
-      const routing = routings.get(projectId);
-      const needs = routing?.needs ?? [];
+    return () => {
       listed ??= this.workers.list();
-      const fit = listed.flatMap((worker) =>
-        online(worker) && worker.capabilities && unmetWorkerNeeds(needs, worker.capabilities).length === 0
-          ? [{ id: worker.id, slots: workerSlots(worker.capabilities) }]
-          : [],
-      );
-      return { mode: routing?.mode ?? 'local', qualified: fit.length > 0, worker: this.leastLoaded(fit) };
+      const fit = listed.flatMap((worker) => (online(worker) && worker.capabilities ? [{ id: worker.id, slots: workerSlots(worker.capabilities) }] : []));
+      return { qualified: fit.length > 0, worker: this.leastLoaded(fit) };
     };
   }
 

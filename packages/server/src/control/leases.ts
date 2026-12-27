@@ -292,7 +292,7 @@ export class LeaseArbiter {
     // a chat is a person waiting on this computer: it is never placed elsewhere
     const remote = asker.remote && kind !== 'chat';
     // a disk past its floor does not ease on its own: the request is refused, not queued, unless a worker can take it
-    if (this.options.governor.floor() === 'disk' && !(remote && this.pool.survey()(projectId).qualified)) {
+    if (this.options.governor.floor() === 'disk' && !(remote && this.pool.survey()().qualified)) {
       return this.answer(asker, { type: 'lease.deny', requestId, reason: 'disk' });
     }
     // one project cannot grow the queues without bound, nor wait twice under one request id
@@ -382,7 +382,7 @@ export class LeaseArbiter {
 
   private refuseForDisk(kind: LeaseKind, survey: Survey | undefined): void {
     this.waiters[kind] = this.waiters[kind].filter((waiter) => {
-      if (waiter.remote && survey?.(waiter.projectId).qualified) return true;
+      if (waiter.remote && survey?.().qualified) return true;
       this.answer(waiter, { type: 'lease.deny', requestId: waiter.requestId, reason: 'disk' });
       return false;
     });
@@ -489,15 +489,13 @@ export class LeaseArbiter {
 
 /**
  * Where a job that can run remotely goes: whichever of the best worker and this computer has more live headroom (a
- * tie goes to the worker), and the one that has room if only one does; a `remote_only` project only ever waits for a
- * worker. `localLoad` is undefined while this computer has no free slot. A saturated worker is never offered, but a
+ * tie goes to the worker), and the one that has room if only one does. `localLoad` is undefined while this computer has no free slot. A saturated worker is never offered, but a
  * saturated computer (`localLoad` Infinity) still takes the job when no worker can: its own pressure already shrinks
  * its slots through the governor's `capFor`, so it is throttled rather than refused.
  */
 function placementFor(waiter: Waiter, survey: Survey | undefined, localLoad: number | undefined): Placement | undefined {
-  const choice = waiter.remote ? survey?.(waiter.projectId) : undefined;
+  const choice = waiter.remote ? survey?.() : undefined;
   if (choice?.worker && (localLoad === undefined || choice.worker.load <= localLoad)) return { worker: choice.worker };
-  if (choice?.mode === 'remote_only') return undefined;
   return localLoad === undefined ? undefined : {};
 }
 

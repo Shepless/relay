@@ -10,10 +10,9 @@ type Sent = { readonly subId?: string; readonly callId?: number; readonly call?:
 const BOX = '00000000-0000-4000-8000-0000000000aa';
 const STATE = {
   workers: [{
-    id: BOX, name: 'box', status: 'online', createdAt: 1, lastSeenAt: 1, projectIds: [], running: 1, slots: 4, signIns: [],
+    id: BOX, name: 'box', status: 'online', createdAt: 1, lastSeenAt: 1, telemetry: null, running: 1, slots: 4, signIns: [],
     capabilities: { os: 'linux', arch: 'x64', cpuCores: 16, memoryMb: 32_768, tools: [{ name: 'git', version: '2.45', ready: true }, { name: 'codex', ready: true, signedIn: false }], browser: { ready: false, problem: 'no Chromium' }, webgl: { ready: true } },
   }],
-  projects: [{ projectId: 'p1', mode: 'local', needs: [] }],
   requests: [], setups: [],
 };
 const expand = () => click(named('box').querySelector('button[aria-expanded]') as HTMLElement);

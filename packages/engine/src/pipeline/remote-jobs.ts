@@ -30,8 +30,6 @@ interface RemoteJobsOptions {
   readonly repoDir: string;
   readonly jobsDir: string;
   readonly send: (message: EngineToServer) => void;
-  /** Whether this project's work may only run on workers. */
-  readonly workersOnly: () => Promise<boolean>;
 }
 
 /** As `runVisualQa` answers, its screenshots written into `request.outDir`; `design` says the target is a saved record. */
@@ -51,14 +49,13 @@ export interface AgentLink extends WorkerJobLink {
 
 export type RemoteJobs = ReturnType<typeof createRemoteJobs>;
 
-export function createRemoteJobs({ repoDir, jobsDir, send, workersOnly }: RemoteJobsOptions) {
+export function createRemoteJobs({ repoDir, jobsDir, send }: RemoteJobsOptions) {
   const running = new Map<string, (frame: JobMessage['frame']) => void>();
   /** The `visual_qa` of each step now on a worker, by its dispatch. */
   const captures = new Map<string, RemoteCapture>();
   return {
     repoDir,
     jobsDir,
-    workersOnly,
     /** Offers `capture` to dispatch `dispatchId`'s tool calls until the returned function is called. */
     offerCapture(dispatchId: string, capture: RemoteCapture): () => void {
       captures.set(dispatchId, capture);

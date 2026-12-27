@@ -2,7 +2,7 @@ import type { RunId, ServerToEngine } from '@relay-v3/contract';
 import { expect, test, vi } from 'vitest';
 import { LeaseArbiter } from '../index';
 import { MAX_WAITERS_PER_PROJECT } from './leases';
-import { addWorker, controlStore, routeProjects, testGovernor } from './fixture';
+import { addWorker, controlStore, testGovernor } from './fixture';
 
 const RUN = 'run-1' as RunId;
 
@@ -409,9 +409,8 @@ const workerOf = (answer: [string, ServerToEngine] | undefined) => (answer?.[1] 
 
 test('unified-worker-pool: a main computer under pressure or out of disk never holds back a free worker slot', () => {
   const { pressure, answers, ask, askRemote, store, leases } = arbiter({ cores: 64, vars: {} });
-  routeProjects(store, ['p-a', 'p-b', 'p-c', 'p-d']);
-  addWorker(store, 'one', ['p-a', 'p-b', 'p-c', 'p-d']);
-  addWorker(store, 'two', ['p-a', 'p-b', 'p-c', 'p-d']);
+  addWorker(store, 'one');
+  addWorker(store, 'two');
   pressure.reading = { ...pressure.reading, level: 'critical' };
 
   // p-a's local-only build waits for this computer; the remote-capable ones behind it do not
@@ -438,8 +437,7 @@ test('unified-worker-pool: a main computer under pressure or out of disk never h
 
 test('headroom-balanced-placement: the least busy of this computer and the workers wins either way, and a saturated worker is skipped', () => {
   const { answers, askRemote, release, store, leases, pressure, telemetries } = arbiter({ cores: 64, vars: { RELAY_AGENT_CAP: '4' } });
-  routeProjects(store, ['p-a']);
-  addWorker(store, 'one', []);
+  addWorker(store, 'one');
   const place = (requestId: string) => {
     askRemote('p-a', requestId);
     return answers();
@@ -466,16 +464,14 @@ test('headroom-balanced-placement: the least busy of this computer and the worke
   expect(leases.status().leases[0]).toMatchObject({ kind: 'agent', active: 1 });
 });
 
-test('lease-arbiter-remote-integration: a full or unfit pool falls back to this computer, except for a remote_only project', () => {
+test('lease-arbiter-remote-integration: a job that can run remotely falls back to this computer until a worker appears', () => {
   const { answers, ask, askRemote, store, leases } = arbiter();
-  routeProjects(store, ['p-a', 'p-b']);
-  routeProjects(store, ['p-c'], 'remote_only');
-  askRemote('p-c', 'c1'); // no worker yet
-  askRemote('p-a', 'a1');
+  askRemote('p-a', 'a1'); // no worker yet
   expect(answers()).toEqual([granted('p-a', 'a1')]); // here, as before
 
-  addWorker(store, 'one', ['p-a', 'p-b', 'p-c']);
+  addWorker(store, 'one');
   leases.workersChanged();
+  askRemote('p-c', 'c1');
   const [grantC] = answers();
   expect(grantC).toEqual(granted('p-c', 'c1'));
   expect(workerOf(grantC)).toBe('one');
@@ -489,11 +485,9 @@ test('lease-arbiter-remote-integration: a full or unfit pool falls back to this 
 
 test('lease-arbiter-remote-integration: a disconnected worker cancels its leases without moving them here or raising the local cap', () => {
   const { answers, ask, askRemote, store, leases, placementsEnded } = arbiter();
-  routeProjects(store, ['p-a', 'p-b'], 'remote_only');
-  const one = addWorker(store, 'one', ['p-a', 'p-b']);
+  const one = addWorker(store, 'one');
   ask('p-b', 'local');
   askRemote('p-a', 'a1');
-  askRemote('p-b', 'b1');
   const [, grantA] = answers();
   const leaseId = leaseOf(grantA);
   expect([leases.placementOf('p-a', leaseId), leases.placementOf('p-b', leaseId)]).toEqual([one, undefined]);
@@ -511,7 +505,7 @@ test('lease-arbiter-remote-integration: a disconnected worker cancels its leases
   leases.workersChanged();
   expect(answers()).toEqual([['p-a', { type: 'lease.cancel', leaseId }]]);
   expect(placementsEnded).toEqual([leaseId]);
-  expect(leases.status().leases[0]).toEqual({ kind: 'agent', active: 1, waiting: 1, cap: 1 });
+  expect(leases.status().leases[0]).toEqual({ kind: 'agent', active: 1, waiting: 0, cap: 1 });
   leases.receive('p-a', { type: 'lease.renew', requestId: 'r2', leaseId, kind: 'agent' });
   expect(answers()).toEqual([['p-a', { type: 'lease.deny', requestId: 'r2', reason: 'expired' }]]);
 });

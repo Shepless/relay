@@ -93,7 +93,7 @@ test('a pairing code works once, for ten minutes, and no answer ever carries the
   }
 });
 
-test('routing and authorization change one project, revoking ends both, and an engine reaches only its own project', async () => {
+test('an engine shares the host\'s workers, revoking ends one, and a raw sign-in code is the owner\'s alone', async () => {
   const { store, load, control, manage, redeem, issue } = setup();
   const { workerId } = await redeem((await issue()).code);
   // load is what the arbiter holds; slots come from what the worker reported (none yet, so no room is claimed)
@@ -102,29 +102,15 @@ test('routing and authorization change one project, revoking ends both, and an e
   store.workers.setCapabilities(workerId, { os: 'linux', arch: 'x64', cpuCores: 8, memoryMb: 16_384, tools: [], browser: { ready: false }, webgl: { ready: false } });
   expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ slots: 2 });
 
-  await manage({ op: 'authorize', workerId, projectId: 'p-a', allowed: true });
-  await manage({ op: 'authorize', workerId, projectId: 'p-b', allowed: true });
-  expect(await manage({ op: 'setProjectRouting', projectId: 'p-a', mode: 'prefer_remote', needs: ['git'] })).toMatchObject({
-    workers: [{ projectIds: ['p-a', 'p-b'] }],
-    projects: [{ projectId: 'p-a', mode: 'prefer_remote', needs: ['git'] }, { projectId: 'p-b', mode: 'local', needs: [] }],
-  });
-  await expect(manage({ op: 'authorize', workerId, projectId: 'nope', allowed: true })).rejects.toMatchObject({ code: 'notFound' });
-
   const routes = { handlers: control.handlers } as unknown as HostRoutes;
   const engine = (input: unknown) =>
     answerHostCall(routes, 'p-a', engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'global.workers', input } }) as Extract<EngineToServer, { type: 'host.call' }>);
-  for (const input of [{ op: 'authorize', workerId, projectId: 'p-b', allowed: false }, { op: 'setProjectRouting', projectId: 'p-b', mode: 'remote_only', needs: [] }]) {
-    expect(await engine(input)).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
-  }
-  const seen = await engine({ op: 'list' });
-  expect(seen).toMatchObject({ answer: { output: { workers: [{ projectIds: ['p-a'] }], projects: [{ projectId: 'p-a' }] } } });
-  expect(JSON.stringify(seen)).not.toContain('p-b');
+  expect(await engine({ op: 'signInCode', workerId, tool: 'claude', code: 'abc' })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect(await engine({ op: 'list' })).toMatchObject({ answer: { output: { workers: [{ id: workerId }] } } });
   // Lead's approval card issues a code through the same call
   expect(await engine({ op: 'pair' })).toMatchObject({ answer: { output: { pairing: { command: 'relay worker pair <server-url>' } } } });
 
-  expect(await manage({ op: 'revoke', workerId })).toMatchObject({ workers: [{ status: 'revoked', projectIds: [] }] });
-  expect(store.workers.routing('p-a')).toEqual({ mode: 'prefer_remote', needs: ['git'] });
-  await expect(manage({ op: 'authorize', workerId, projectId: 'p-a', allowed: true })).rejects.toMatchObject({ code: 'conflict' });
+  expect(await manage({ op: 'revoke', workerId })).toMatchObject({ workers: [{ status: 'revoked' }] });
   await expect(manage({ op: 'revoke', workerId })).resolves.toBeDefined();
 });
 

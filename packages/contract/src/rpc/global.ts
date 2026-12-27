@@ -1,7 +1,7 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
-import { WORKER_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerRoutingFields, workerName, workerTelemetry } from '../worker';
+import { WORKER_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerName, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -400,8 +400,7 @@ export const GLOBAL_PROCEDURES = {
     }),
   ),
   /**
-   * The remote worker machines and where each project's work runs: list them, issue a pairing code, change a project's
-   * routing, let a worker work for a project or stop it, revoke one, set a Linux or macOS machine up over SSH, approve or deny
+   * The remote worker machines, shared by every project and balanced automatically: list them, issue a pairing code, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
    * `signInCancel`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
    * server started); `pairing` comes back only from `pair`, `logs` only from `logs`. No answer ever holds a worker's credential.
@@ -412,8 +411,6 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('list') }),
       /** `serverUrl` is the address the worker machine reaches this server at, to complete the join command. */
       object({ op: literal('pair'), name: optional(workerName), serverUrl: optional(name) }),
-      object({ op: literal('setProjectRouting'), projectId: name, ...workerRoutingFields }),
-      object({ op: literal('authorize'), workerId, projectId: name, allowed: boolean() }),
       object({ op: literal('revoke'), workerId }),
       /** `host` is `user@host` or an SSH alias known to the server's computer; setup runs in the background. */
       object({ op: literal('sshSetup'), host: name, name: optional(workerName), serverUrl: name }),
@@ -431,18 +428,16 @@ export const GLOBAL_PROCEDURES = {
         name,
         status: oneOf(['offline', 'online', 'revoked']),
         capabilities: nullable(workerCapabilities),
-        /** The latest heartbeat's live load; null or absent until the worker has reported one. */
-        telemetry: optional(nullable(workerTelemetry)),
+        /** The latest heartbeat's live load; null until the worker has reported one. */
+        telemetry: nullable(workerTelemetry),
         createdAt: timestamp,
         lastSeenAt: nullable(timestamp),
-        projectIds: array(name),
         /** Jobs it is running now, and how many it runs at once (0 until it has reported its capabilities). */
         running: count,
         slots: count,
         /** Sign-ins under way or just ended on this worker. */
         signIns: array(object({ tool: oneOf(WORKER_AI_TOOLS), flow: subscriptionAuthFlowSchema })),
       })),
-      projects: array(object({ projectId: name, ...workerRoutingFields })),
       requests: array(object({ requestId: name, name, checkCode: name, requestedAt: timestamp, expiresAt: timestamp })),
       setups: array(object({
         id: name,

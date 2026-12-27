@@ -670,9 +670,6 @@ const ACTION_SETS = {
   remote_workers: {
     fields: {
       workerId: text('The worker machine, as "list" answers it.'),
-      mode: choice(['local', 'prefer_remote', 'remote_only'], 'Where this project\'s work runs: on the main computer, on a worker when one is free (else here), or only on workers.'),
-      needs: { ...texts('What a worker must have ready for this project: tool names, "browser" or "webgl" ([] for nothing). Left out: unchanged.'), maxItems: WORKER_LIMITS.needs },
-      allowed: bool('Whether the worker may run this project\'s work.'),
       name: text('The new machine\'s display name, at most 64 characters.'),
       host: text('Where to reach a new Linux or macOS machine over SSH from this computer: user@host or an SSH alias.'),
       requestId: text('A machine asking to join, as "list" answers it under requests.'),
@@ -682,9 +679,7 @@ const ACTION_SETS = {
       lines: int(`How many of the latest log lines to read, 1 to ${WORKER_LIMITS.logLines} (default 200).`, 1),
     },
     actions: {
-      list: { does: 'List the paired worker machines (status, what each probed, jobs running, whether it may work for this project) and where this project\'s work runs.' },
-      set_routing: { does: 'Set where this project\'s work runs.', needs: ['mode'], takes: ['needs'] },
-      authorize: { does: 'Let a worker run this project\'s work, or stop it.', needs: ['workerId', 'allowed'] },
+      list: { does: 'List the paired worker machines (status, what each probed, jobs running); every project shares them and jobs are balanced automatically.' },
       revoke: { does: 'Cut a worker off for good, for every project; the machine must be paired again to return.', needs: ['workerId'] },
       sign_in: { does: 'Start signing an AI tool on a worker in; the owner finishes it in Server Settings → Workers.', needs: ['workerId', 'aiTool'], takes: ['methodId'] },
       cancel_sign_in: { does: 'Cancel a sign-in running on a worker.', needs: ['workerId', 'aiTool'] },
@@ -797,7 +792,7 @@ export const TOOL_SCHEMAS = {
   }),
   chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, fix or put off the Check Health alert, rename, archive or unarchive chats, ask to delete them, or hand the Lead chat over to a fresh one.', ACTION_SETS.chat),
   reminder: actionTool('Reminder', 'Schedule durable one-shot or recurring reminders that persist across restarts and wake this chat when due, list them, cancel one, or clear the sent ones.', ACTION_SETS.reminder),
-  remote_workers: actionTool('Worker machines', 'See the remote worker machines, choose where this project\'s work runs, let a worker run it, sign its AI tools in, re-probe it or read its logs, revoke one, set one up over SSH, approve or deny one asking to join, or ask the owner to issue a pairing code.', ACTION_SETS.remote_workers),
+  remote_workers: actionTool('Worker machines', 'See the remote worker machines (shared by all projects; jobs are balanced across them and this computer automatically), sign its AI tools in, re-probe it or read its logs, revoke one, set one up over SSH, approve or deny one asking to join, or ask the owner to issue a pairing code.', ACTION_SETS.remote_workers),
   files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases

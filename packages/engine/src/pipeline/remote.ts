@@ -130,8 +130,6 @@ export async function placedChecks(
       console.error('relay-engine: a check on a worker brought no result:', problem);
     }
   }
-  // "Workers only" is never overridden: the runner sends a lost check to a worker again, or holds the slice.
-  if (await remote.workersOnly()) throw problem;
   // The rerun takes a lease of its own: a worker's slot never stands in for one here. A loss made good here is deliberately
   // not counted towards the runner's hold: the check still gets its result, so there is nothing for the owner to do.
   return lease(false)(local, options.signal);

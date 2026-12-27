@@ -36,7 +36,7 @@ function joined(name: string, shot: Buffer, before: (end: (frame: WorkerFrame) =
     uploadFile: (file: string, path: string) => copyFile(path, join(jobDir, file)),
   };
   const jobs = createRemoteJobs({
-    repoDir: at, jobsDir: at, workersOnly: () => Promise.resolve(false),
+    repoDir: at, jobsDir: at,
     send: (message) => {
       if (message.type !== 'worker.job') return;
       const read = parseServerFrame(JSON.stringify(message.frame));

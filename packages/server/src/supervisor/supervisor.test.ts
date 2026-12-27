@@ -1,7 +1,7 @@
 import { serverToEngine, type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { addWorker, controlStore, fakeTools, routeProjects, testGovernor } from '../control/fixture';
+import { addWorker, controlStore, fakeTools, testGovernor } from '../control/fixture';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
 
 const IDLE_MS = 60_000;
@@ -301,12 +301,12 @@ test('unexpectedly crashed engines restart with bounded backoff while active wor
 
 test('a worker\'s slot goes back when its engine exits, and a cancelled one lets the engine idle without waking a sleeping one', async () => {
   const { store, leases, spawn, supervisor, engine, holdReady } = host();
-  routeProjects(store, ['p-a', 'p-b'], 'remote_only');
-  const one = addWorker(store, 'one', ['p-a', 'p-b']);
+  const one = addWorker(store, 'one');
   const ask = (projectId: string, requestId: string) => engine(projectId).say({ type: 'lease.request', requestId, kind: 'agent', runId: RUN, remote: true });
   const releaseA = await holdReady('p-a');
   const releaseB = await holdReady('p-b');
   ask('p-a', 'a1');
+  engine('p-a').say({ type: 'lease.request', requestId: 'l1', kind: 'agent', runId: RUN }); // this computer's only slot is taken, so b1 waits for the worker
   ask('p-b', 'b1');
   engine('p-a').exit();
   expect(engine('p-b').sent.at(-1)).toMatchObject({ type: 'lease.grant', requestId: 'b1', workerId: one });

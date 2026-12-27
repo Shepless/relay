@@ -598,7 +598,6 @@ async function withoutResult(
     return { outcome: 'requeue', route, workerLost: true };
   }
   if (!(error instanceof NotSentError)) throw error;
-  if (await deps.remoteJobs?.workersOnly()) return failed(error.message, route, 'did_not_run');
   console.error('relay-engine: a turn could not start on its worker, so it runs here:', error);
   setWorker(deps, context.dispatchId, null);
   return here();
@@ -606,19 +605,13 @@ async function withoutResult(
 
 /**
  * The step's turn where its `agent` lease places it: on a worker, else here. A lost worker ends it `requeue` (an
- * interruption, never a failure); a turn that could not be sent, or follows such a loss, runs here, unless the project
- * runs only on workers.
+ * interruption, never a failure); a turn that could not be sent, or follows such a loss, runs here.
  */
 async function placedTurn(deps: LiveDeps, context: StepContext, routed: Routed): Promise<StepResult> {
   const here = (): Promise<StepResult> => agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget), context.signal);
   const remote = deps.remoteJobs;
   if (!remote || !canTravel(deps, context, routed.source)) return here();
-  if (context.lostWorker && !(await remote.workersOnly())) return here();
-  const unreachable = await staysHere(deps, routed);
-  if (unreachable !== null) {
-    if (await remote.workersOnly()) return failed(`This project runs only on workers, but ${unreachable}`, routed.route, 'did_not_run');
-    return here();
-  }
+  if (context.lostWorker || (await staysHere(deps, routed)) !== null) return here();
   let lost: AbortSignal | undefined;
   /** The turn's result once its work is in hand: a worker lost after that changes nothing. */
   let settled: StepResult | undefined;

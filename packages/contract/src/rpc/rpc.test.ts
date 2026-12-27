@@ -1031,20 +1031,20 @@ test('global.host.access takes each op and answers the access with a token only 
   expect(input.safeParse({ op: 'testPreviewRoute' })).toMatchObject({ ok: false });
 });
 
-test('global.workers takes each op, bounds routing needs, and answers no credential', () => {
+test('global.workers takes each op and answers no credential', () => {
   const { input, output } = RPC_CATALOG['global.workers'];
   const workerId = RUN;
-  for (const value of [{ op: 'list' }, { op: 'pair' }, { op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' }, { op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: ['git', 'webgl'] }, { op: 'authorize', workerId, projectId: 'p1', allowed: false }, { op: 'revoke', workerId }]) {
+  for (const value of [{ op: 'list' }, { op: 'pair' }, { op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' }, { op: 'revoke', workerId }]) {
     expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
   }
-  for (const value of [{ op: 'revoke', workerId: 'box' }, { op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: ['git', 'git'] }, { op: 'pair', name: 'x'.repeat(65) }]) {
+  for (const value of [{ op: 'revoke', workerId: 'box' }, { op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: [] }, { op: 'authorize', workerId, projectId: 'p1', allowed: false }, { op: 'pair', name: 'x'.repeat(65) }]) {
     expect(input.safeParse(value), JSON.stringify(value)).toMatchObject({ ok: false });
   }
-  const worker = { id: workerId, name: 'box', status: 'offline', capabilities: null, createdAt: 1, lastSeenAt: null, projectIds: ['p1'], running: 0, slots: 0, signIns: [] };
-  expect(output.safeParse({ workers: [worker], requests: [], setups: [], projects: [{ projectId: 'p1', mode: 'local', needs: [] }], pairing: { code: 'abc', expiresAt: 2, command: 'relay worker pair <server-url>' } })).toMatchObject({ ok: true });
+  const worker = { id: workerId, name: 'box', status: 'offline', capabilities: null, createdAt: 1, lastSeenAt: null, telemetry: null, running: 0, slots: 0, signIns: [] };
+  expect(output.safeParse({ workers: [worker], requests: [], setups: [], pairing: { code: 'abc', expiresAt: 2, command: 'relay worker pair <server-url>' } })).toMatchObject({ ok: true });
   const telemetry = { cpuPercent: 3, memUsedMb: 100, memTotalMb: 200, load1m: 0.1 };
-  for (const extra of [{ telemetry }, { telemetry: null }]) expect(output.safeParse({ workers: [{ ...worker, ...extra }], requests: [], setups: [], projects: [] })).toMatchObject({ ok: true });
-  expect(output.safeParse({ workers: [{ ...worker, credential: 'secret' }], projects: [], requests: [], setups: [] })).toMatchObject({ ok: false });
+  for (const extra of [{ telemetry }, { telemetry: null }]) expect(output.safeParse({ workers: [{ ...worker, ...extra }], requests: [], setups: [] })).toMatchObject({ ok: true });
+  expect(output.safeParse({ workers: [{ ...worker, credential: 'secret' }], requests: [], setups: [] })).toMatchObject({ ok: false });
 });
 
 test('global.host.environment takes a probe or the wizard dismissal and answers every tool, the service and onboarding', () => {

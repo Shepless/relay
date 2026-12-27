@@ -117,8 +117,8 @@ async function slice() {
   return { repo, dir, conn, blobs, leases, worktrees, runId, lost, asked, released, check, worktree, close: () => { conn.db.close(); cleanup(); } };
 }
 
-const jobsFor = (repoDir: string, workersOnly = false): RemoteJobs => {
-  const jobs = createRemoteJobs({ repoDir, jobsDir, send: (message) => void server.send(message), workersOnly: async () => workersOnly });
+const jobsFor = (repoDir: string): RemoteJobs => {
+  const jobs = createRemoteJobs({ repoDir, jobsDir, send: (message) => void server.send(message) });
   server.on('message', (message: ServerToEngine) => {
     if (message.type === 'worker.job') jobs.receive(message);
   });
@@ -156,14 +156,14 @@ test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-ch
 }, 20_000);
 
 /** The slice's model steps as the live adapters run them, on the worker; one that runs here fails, saying so. */
-function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<ReturnType<typeof slice>>, cut: () => void, workersOnly = false) {
+function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<ReturnType<typeof slice>>, cut: () => void) {
   conn.db.exec(`UPDATE runs SET workflow_slug = 'feature', workflow_kind = 'delivery', pipeline_json = '{"usesWorktree":true,"steps":[]}';
     UPDATE slices SET spec_markdown = 'Build the thing.';`);
   writeFileSync(join(repo, '.git/info/exclude'), '.env\nconfig\n'); // the recipe's files are never part of a build
   const catalog = [{ runner: 'claude', model: 'opus', available: true }];
   const tools = new ToolServer({ verdict: verdictTool(conn), task_done: cut });
   const adapters = liveAdapters({
-    conn, blobs, worktrees, leases, remoteJobs: jobsFor(repo, workersOnly), recordsDir: join(dir, 'records'), now: Date.now,
+    conn, blobs, worktrees, leases, remoteJobs: jobsFor(repo), recordsDir: join(dir, 'records'), now: Date.now,
     deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -206,10 +206,9 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
     expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);
     expect(sh(worktree.path, 'status', '--porcelain')).toBe('');
 
-    // the attempt after a lost worker runs here; where only workers may run it, it is sent again
+    // the attempt after a lost worker runs here
     expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'requeue', workerLost: true });
     expect(await run('repair', '[cut]', true)).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
-    expect(await turns(built, () => void worker.kill('SIGKILL'), true)('repair', '[cut]', true)).toMatchObject({ outcome: 'requeue', workerLost: true });
     expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);
     expect(readdirSync(jobsDir)).toEqual([]);
   } finally {
@@ -217,29 +216,19 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
   }
 }, 20_000);
 
-test('a build that cannot be sent runs here, and a workers-only project never does', async () => {
+test('a build that cannot be sent runs here', async () => {
   const built = await slice();
-  const { repo, asked, released, lost, check, worktree, close } = built;
+  const { repo, asked, check, worktree, close } = built;
   try {
     symlinkSync(tmpdir(), join(repo, 'config/outside'));
     expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('local') });
     expect(asked).toEqual([true, false]);
-    await expect(check(jobsFor(repo, true))).rejects.toThrow('could not be sent to a worker');
-    expect(asked).toEqual([true, false, true]);
 
     rmSync(join(repo, 'config/outside'));
     writeFileSync(join(worktree.path, 'left-over.txt'), '');
-    await expect(check(jobsFor(repo, true))).rejects.toThrow('uncommitted files');
-    expect(asked).toHaveLength(3);
+    expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('local') });
+    expect(asked).toEqual([true, false, false]); // the dirty build is not even offered to a worker
     expect(await turns(built, () => undefined)('repair', 'Fix it')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
-    expect(await turns(built, () => undefined, true)('review', 'Read it')).toMatchObject({ failureKind: 'did_not_run', summary: expect.stringContaining('uncommitted files') });
-
-    // as in a real disconnect, the job's lease is cancelled under it: still a lost worker, for the runner to run again or hold
-    rmSync(join(worktree.path, 'left-over.txt'), { force: true });
-    asked.length = released.length = 0;
-    const cut = createRemoteJobs({ repoDir: repo, jobsDir, send: () => queueMicrotask(() => lost.abort()), workersOnly: async () => true });
-    await expect(check(cut)).rejects.toMatchObject({ name: 'RemoteJobError', lost: true });
-    expect(asked).toEqual([true]);
   } finally {
     close();
   }

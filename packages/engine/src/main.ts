@@ -86,7 +86,6 @@ const leases: LeaseClient = {
 const jobsDir = join(projectDir, WORKER_JOBS_FOLDER);
 const remoteJobs = createRemoteJobs({
   repoDir, jobsDir, send,
-  workersOnly: async () => (await bridge.host('global.workers', { op: 'list' })).projects.some(({ projectId, mode }) => projectId === basename(projectDir) && mode === 'remote_only'),
 });
 const onAuthFailed = (subscriptionId: string, reason: string): void => {
   send({ type: 'subscription.authFailed', subscriptionId, reason });

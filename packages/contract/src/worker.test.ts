@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import {
-  parseServerFrame, parseWorkerFrame, unmetWorkerNeeds, WORKER_LIMITS, workerRouting,
-  type JobId, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerId, type WorkerRouting,
+  parseServerFrame, parseWorkerFrame, WORKER_LIMITS,
+  type JobId, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerId,
 } from './index';
 
 const workerId = '11111111-1111-4111-8111-111111111111' as WorkerId;
@@ -63,21 +63,10 @@ test('unknown frames, bad IDs, bad commit hashes and oversized frames are refuse
   expect(refused).toEqual({ ok: false, reason: '$.workerId: expected worker id' });
 });
 
-test('needs are met only by what the worker probed as ready', () => {
-  expect(unmetWorkerNeeds(['git', 'browser'], capabilities)).toEqual([]);
-  expect(unmetWorkerNeeds(['webgl', 'openscad', 'cargo', 'git'], capabilities)).toEqual(['webgl', 'openscad', 'cargo']);
-});
-
-test('capability profiles and routing choices are strict', () => {
+test('capability profiles are strict', () => {
   const tool = { name: 'git', ready: true };
   for (const bad of [
     { ...capabilities, cloud: 'some-vendor' }, { ...capabilities, tools: [tool, tool] }, { ...capabilities, tools: [{ ...tool, name: 'webgl' }] },
     { ...capabilities, browser: undefined },
   ]) expect(fromWorker({ ...auth, capabilities: bad }).ok, JSON.stringify(bad)).toBe(false);
-  const routing: WorkerRouting = { mode: 'prefer_remote', needs: ['git', 'webgl'] };
-  expect(workerRouting.parse(routing)).toEqual(routing);
-  for (const mode of ['local', 'remote_only']) expect(workerRouting.safeParse({ mode, needs: [] }).ok).toBe(true);
-  for (const bad of [{ mode: 'auto', needs: [] }, { mode: 'local' }, { mode: 'local', needs: ['Git Hub'] }, { mode: 'local', needs: ['git', 'git'] }]) {
-    expect(workerRouting.safeParse(bad).ok, JSON.stringify(bad)).toBe(false);
-  }
 });
