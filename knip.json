@@ -2,6 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "includeEntryExports": true,
   "ignore": ["fitness/fixtures/**"],
+  "ignoreBinaries": ["vm_stat"],
   "workspaces": {
     ".": {
       "entry": ["scripts/*.mjs", "fitness/*.test.mjs"],

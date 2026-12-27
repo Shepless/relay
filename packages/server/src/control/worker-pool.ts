@@ -31,7 +31,7 @@ export function loadScore({ jobs, slots, cpuPercent = 0, memUsedRatio = 0 }: Loa
   return Math.max(share, cpuPercent / 100, memUsedRatio);
 }
 
-export const telemetryLoad = (telemetry: WorkerTelemetry | undefined): Pick<LoadReading, 'cpuPercent' | 'memUsedRatio'> =>
+const telemetryLoad = (telemetry: WorkerTelemetry | undefined): Pick<LoadReading, 'cpuPercent' | 'memUsedRatio'> =>
   telemetry ? { cpuPercent: telemetry.cpuPercent, memUsedRatio: telemetry.memUsedMb / telemetry.memTotalMb } : {};
 
 export interface Choice {
