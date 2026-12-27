@@ -1,4 +1,4 @@
-import { compareSemver, parseSemver, WORKER_PROVISIONABLE_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
+import { compareSemver, missingInstallableTools, parseSemver, WORKER_PROVISIONABLE_TOOLS, WORKER_REMOTE_PROVISIONABLE_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -199,14 +199,11 @@ function canUpdate(worker: Worker, serverVersion: string): boolean {
 
 const TOOL_LABELS: Partial<Record<WorkerProvisionableTool, string>> = AI_TOOL_LABELS;
 
-/** Whether anything a worker is expected to have is not ready on it. */
-function lacksCapabilities({ tools, browser, webgl }: NonNullable<Worker['capabilities']>): boolean {
-  if (!browser.ready || !webgl.ready) return true;
-  return WORKER_PROVISIONABLE_TOOLS.some((name) => name !== 'browser' && !tools.some((tool) => tool.name === name && tool.ready));
-}
+/** Whether a remote worker lacks a tool Relay can install on it. */
+const lacksRemoteTools = (found: NonNullable<Worker['capabilities']>): boolean => missingInstallableTools(found, WORKER_REMOTE_PROVISIONABLE_TOOLS).length > 0;
 
 function canProvision({ status, capabilities }: Worker): boolean {
-  return status === 'online' && capabilities?.provision === true && lacksCapabilities(capabilities);
+  return status === 'online' && capabilities?.provision === true && lacksRemoteTools(capabilities);
 }
 
 /** Has the worker install everything it is missing, keeping why any of it failed. */
@@ -391,7 +388,7 @@ function LocalCard({ host, onState }: { readonly host: NonNullable<State['localH
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
           <HostStats host={host} />
           <Capabilities capabilities={host.capabilities} />
-          <InstallMissing offered={host.capabilities !== null && lacksCapabilities(host.capabilities)} provision={provision} />
+          <InstallMissing offered={host.capabilities !== null && missingInstallableTools(host.capabilities, WORKER_PROVISIONABLE_TOOLS).length > 0} provision={provision} />
           <ButtonGroup>
             <Button size="sm" variant="ghost" icon="refresh-cw" loading={probing} onClick={reprobe}>Re-probe</Button>
           </ButtonGroup>

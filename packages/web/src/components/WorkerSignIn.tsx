@@ -1,6 +1,6 @@
 // A worker's AI tools: installing a missing one, whether each is signed in there, and the sheet that signs one in with the same steps a
 // subscription on this computer uses. The sign-in runs on the worker, which keeps its own credential.
-import { compareSemver, parseSemver, providerAuthSpec, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
+import { compareSemver, parseSemver, providerAuthSpec, WORKER_RUNNABLE_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
 import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -89,7 +89,7 @@ export function WorkerAiTools({ worker, availableVersions, provisioning, onState
 
   return (
     <div className="flex min-w-0 flex-col border-t border-hairline pt-1">
-      {WORKER_AI_TOOLS.map((tool) => (
+      {WORKER_RUNNABLE_AI_TOOLS.map((tool) => (
         <div key={tool} className="flex min-h-11 min-w-0 items-center gap-3 md:min-h-8">
           <span className="small min-w-0 flex-1 truncate">{AI_TOOL_LABELS[tool]}</span>
           {controls(tool)}

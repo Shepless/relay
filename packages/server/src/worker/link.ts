@@ -2,7 +2,7 @@
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
 import {
-  parseWorkerFrame, WORKER_LIMITS, WORKER_PROVISIONABLE_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame,
+  parseWorkerFrame, WORKER_LIMITS, missingInstallableTools, WORKER_REMOTE_PROVISIONABLE_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame,
   type WorkerInstallableAiTool, type WorkerJobFrame, type WorkerProvisionableTool, type WorkerTelemetry,
 } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
@@ -95,8 +95,7 @@ interface Session {
 type Provisioned = Pick<Extract<WorkerFrame, { type: 'provision_result' }>, 'ok' | 'results'>;
 
 /** Whether any tool a worker can provision is not ready on it. */
-const lacksTools = ({ tools, browser }: WorkerCapabilities): boolean =>
-  WORKER_PROVISIONABLE_TOOLS.some((name) => !(name === 'browser' ? browser.ready : tools.some((tool) => tool.name === name && tool.ready)));
+const lacksTools = (found: WorkerCapabilities): boolean => missingInstallableTools(found, WORKER_REMOTE_PROVISIONABLE_TOOLS).length > 0;
 
 /** What a frame says a fresh scan of the machine found, for the frames that carry one. */
 const scanOf = (frame: WorkerFrame): WorkerCapabilities | undefined =>

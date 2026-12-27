@@ -42,6 +42,9 @@ export type WorkerInstallableAiTool = (typeof WORKER_INSTALLABLE_AI_TOOLS)[numbe
 export const WORKER_PROVISIONABLE_TOOLS = ['git', 'python3', 'cargo', 'openscad', 'browser', 'claude', 'codex', 'agy', 'copilot'] as const;
 export type WorkerProvisionableTool = (typeof WORKER_PROVISIONABLE_TOOLS)[number];
 
+/** What a remote worker is offered to install: everything but Copilot, which a worker cannot run a turn with. */
+export const WORKER_REMOTE_PROVISIONABLE_TOOLS = WORKER_PROVISIONABLE_TOOLS.filter((tool) => tool !== 'copilot');
+
 /** The only programs a worker runs for a sign-in, argument for argument: the server can ask for nothing else. */
 export const WORKER_SIGN_IN_COMMANDS: Readonly<Record<WorkerAiTool, readonly (readonly string[])[]>> = {
   claude: [['auth', 'login', '--claudeai'], ['auth', 'login', '--console'], ['auth', 'login', '--sso'], ['auth', 'status']],
@@ -132,6 +135,14 @@ export const workerCapabilities = object({
   version: optional(text(32)),
 });
 export type WorkerCapabilities = Infer<typeof workerCapabilities>;
+
+/** Whether `tool` passed its probe on the worker (`browser` is a capability, any other name a probed tool). */
+export const isWorkerToolReady = (found: WorkerCapabilities, tool: WorkerProvisionableTool): boolean =>
+  (tool === 'browser' ? found.browser.ready : found.tools.some((each) => each.name === tool && each.ready));
+
+/** The tools of `allowed` that did not pass their probe: the one rule for what "Install all missing" would install. */
+export const missingInstallableTools = (found: WorkerCapabilities, allowed: readonly WorkerProvisionableTool[]): readonly WorkerProvisionableTool[] =>
+  allowed.filter((tool) => !isWorkerToolReady(found, tool));
 
 /** Live load a worker reports on each heartbeat; optional on the wire so older workers stay valid. */
 export const workerTelemetry = object({

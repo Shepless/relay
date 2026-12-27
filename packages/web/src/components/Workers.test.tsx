@@ -252,13 +252,21 @@ test('This computer heads the list like a worker card, and offers re-probing and
   await screen.fail('docker missing');
   expect(card.querySelector('[role="alert"]')?.textContent).toContain('docker missing');
 
+  // an unprobed WebGL alone is not installable, so nothing is left to "install all"; Copilot stays listed here
+  const ready = (name: string) => ({ name, ready: true, signedIn: true });
+  const complete = { ...capabilities, tools: ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy', 'copilot'].map(ready), browser: { ready: true }, webgl: { ready: false } };
+  await click(button('Re-probe'));
+  await screen.answer({ ...state, localHost: { ...localHost, capabilities: complete } });
+  expect(button('Install all missing')).toBeUndefined();
+  expect(named('mac').textContent).toContain('copilot');
+
   await click(button('Re-probe'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });
   await screen.answer({ ...state, localHost: { ...localHost, capabilities: { ...capabilities, cpuCores: 24 } } });
   expect(card.textContent).toContain('24 cores');
 });
 
-test('remote workers list Copilot and offer an AI tool Update only while behind the newest version', async () => {
+test('remote workers hide Copilot and offer an AI tool Update only while behind the newest version', async () => {
   vi.useFakeTimers();
   const screen = await render();
   const reporting = (version: string, availableVersions: object[]) => ({
@@ -267,7 +275,7 @@ test('remote workers list Copilot and offer an AI tool Update only while behind 
   });
   await screen.answer(reporting('2.1.0', [{ tool: 'claude', version: '2.1.0' }]));
   await expand();
-  expect(named('box').textContent).toContain('Copilot');
+  expect(named('box').textContent).not.toContain('Copilot');
   expect(named('Update Claude on box')).toBeNull();
 
   await act(async () => vi.advanceTimersByTimeAsync(5000));

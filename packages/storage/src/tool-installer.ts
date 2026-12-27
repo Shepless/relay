@@ -7,7 +7,7 @@ import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 
-const AI_CLI_PACKAGES = {
+export const AI_CLI_PACKAGES = {
   claude: '@anthropic-ai/claude-code',
   codex: '@openai/codex',
   copilot: '@github/copilot',

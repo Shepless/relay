@@ -1,7 +1,7 @@
 // "This computer" as a worker: its live load, what it can run (the same probe a remote worker runs, cached), and
 // one-click installs of the standard tools into Relay's own tools folder. Installs are single-flight: two in one
 // folder would break each other.
-import { WORKER_INSTALLABLE_AI_TOOLS, WORKER_PROVISIONABLE_TOOLS, type WorkerCapabilities, type WorkerProvisionableTool, type WorkerTelemetry } from '@relay-v3/contract';
+import { isWorkerToolReady, missingInstallableTools, WORKER_INSTALLABLE_AI_TOOLS, WORKER_PROVISIONABLE_TOOLS, type WorkerCapabilities, type WorkerProvisionableTool, type WorkerTelemetry } from '@relay-v3/contract';
 import { findChromiumBinary } from '@relay-v3/storage/cdp';
 import { probeMachineCapabilities, notReady, type BrowserProbe } from '@relay-v3/storage/machine-probe';
 import { installTool, osIdFromFile, pathExists, downloadScript, type DownloadScript, type ToolInstallHost } from '@relay-v3/storage/tool-installer';
@@ -35,9 +35,6 @@ export interface LocalHostOptions {
 }
 
 const isAiTool = (tool: WorkerProvisionableTool): boolean => (WORKER_INSTALLABLE_AI_TOOLS as readonly string[]).includes(tool);
-
-const isReady = (found: WorkerCapabilities, name: WorkerProvisionableTool): boolean =>
-  name === 'browser' ? found.browser.ready : found.tools.some((tool) => tool.name === name && tool.ready);
 
 async function probeBrowser(): Promise<BrowserProbe> {
   const { path, reason } = findChromiumBinary();
@@ -81,7 +78,7 @@ export function createLocalHost({
   /** The provisionable tools that did not pass their probe. */
   const missing = async (): Promise<readonly WorkerProvisionableTool[]> => {
     const found = last?.found ?? (await refresh());
-    return WORKER_PROVISIONABLE_TOOLS.filter((name) => !isReady(found, name));
+    return missingInstallableTools(found, WORKER_PROVISIONABLE_TOOLS);
   };
 
   return {
@@ -121,7 +118,7 @@ export function createLocalHost({
       try {
         const results = await work;
         const after = await refresh().catch(() => null);
-        return results.map((each) => (each.error !== null || after === null || isReady(after, each.tool) ? each : { tool: each.tool, error: 'installed but not usable' }));
+        return results.map((each) => (each.error !== null || after === null || isWorkerToolReady(after, each.tool) ? each : { tool: each.tool, error: 'installed but not usable' }));
       } finally {
         provisioning = undefined;
         changed();

@@ -1,7 +1,7 @@
 // Installing tools on this worker: the shared installer (`@relay-v3/storage/tool-installer`) holds every recipe; this
 // file queues the jobs, runs commands in a supervised, scrubbed process group, and reports back to the server.
 import {
-  WORKER_PROVISIONABLE_TOOLS, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerProvisionableTool,
+  isWorkerToolReady, WORKER_PROVISIONABLE_TOOLS, type ServerFrame, type WorkerFrame, type WorkerProvisionableTool,
 } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
@@ -89,9 +89,6 @@ function shortError(error: unknown): string {
   return (text.length > ERROR_CHARS ? `…${text.slice(1 - ERROR_CHARS)}` : text) || 'the install failed';
 }
 
-const isReady = (found: WorkerCapabilities, tool: WorkerProvisionableTool): boolean =>
-  (tool === 'browser' ? found.browser.ready : found.tools.some((each) => each.name === tool && each.ready));
-
 export function createToolInstalls({
   home, capabilities, run = runCommand, download = downloadScript, platform = process.platform, uid = process.getuid?.() ?? 1,
   osId = osIdFromFile, exists = pathExists, installed = () => undefined, supervise, log = () => undefined,
@@ -145,7 +142,7 @@ export function createToolInstalls({
       const results: Mutable<Extract<WorkerFrame, { type: 'provision_result' }>['results']> = [];
       const left = new Map<WorkerProvisionableTool, Caveat>();
       for (const tool of wanted) {
-        if (isReady(before, tool)) results.push({ tool, status: 'already_ready', error: null });
+        if (isWorkerToolReady(before, tool)) results.push({ tool, status: 'already_ready', error: null });
         else {
           const { error, caveat } = await install(tool);
           results.push({ tool, status: error === null ? 'installed' : 'failed', error });
@@ -156,7 +153,7 @@ export function createToolInstalls({
     });
     const after = await rescan();
     // an install that ran cleanly but left the tool unusable is a failure, with what it lacks
-    const results = done.map((each) => (each.status !== 'installed' || isReady(after, each.tool) ? each
+    const results = done.map((each) => (each.status !== 'installed' || isWorkerToolReady(after, each.tool) ? each
       : { tool: each.tool, status: 'failed' as const, error: shortError(`installed but not usable${caveats.get(each.tool) ? `: it ${caveats.get(each.tool)}` : ''}`) }));
     session.send({ type: 'provision_result', requestId, ok: results.every((each) => each.status !== 'failed'), results, capabilities: after });
   };

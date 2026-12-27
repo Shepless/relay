@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  parseServerFrame, parseWorkerFrame, WORKER_LIMITS,
+  missingInstallableTools, parseServerFrame, WORKER_PROVISIONABLE_TOOLS, WORKER_REMOTE_PROVISIONABLE_TOOLS, parseWorkerFrame, WORKER_LIMITS,
   type JobId, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerId,
 } from './index';
 
@@ -74,4 +74,11 @@ test('capability profiles are strict', () => {
     { ...capabilities, cloud: 'some-vendor' }, { ...capabilities, tools: [tool, tool] }, { ...capabilities, tools: [{ ...tool, name: 'webgl' }] },
     { ...capabilities, browser: undefined },
   ]) expect(fromWorker({ ...auth, capabilities: bad }).ok, JSON.stringify(bad)).toBe(false);
+});
+
+test('what is missing counts only the allowed tools that failed their probe', () => {
+  expect(missingInstallableTools(capabilities, ['git', 'browser', 'openscad', 'copilot'])).toEqual(['openscad', 'copilot']);
+  // webgl is a capability nobody installs, so it never counts
+  expect(missingInstallableTools({ ...capabilities, tools: [] }, WORKER_PROVISIONABLE_TOOLS)).not.toContain('webgl');
+  expect(WORKER_REMOTE_PROVISIONABLE_TOOLS).not.toContain('copilot');
 });

@@ -408,19 +408,15 @@ test('This computer is listed with live load and capabilities, installs one at a
   });
   const telemetry = { cpuPercent: 3, memUsedMb: 1024, memTotalMb: 8192, load1m: 0.2 };
   const localHost = createLocalHost({ toolsDir, run, telemetry: () => telemetry, load: () => ({ running: 1, slots: 4 }), probe, platform: 'linux', uid: 0 });
-  const version = (current: string | null, available: string | null) => ({ current, available, packageName: null, updateKind: 'own' as const, trying: null, note: null });
   const control = createWorkerControl({
     workers: store.workers, localHost, version: '3.93.0', sshPublicKey: async () => 'ssh-ed25519 AAAA relay',
     hostStats: () => ({ uptimeMs: 7, activeEngines: 1, totalEngines: 2, disk: { freeBytes: 10, totalBytes: 20 } }),
-    subscriptions: () => [
-      { providerKey: 'claude', version: version('2.1.0', '2.2.0') }, { providerKey: 'codex', version: version('0.9.0', null) },
-      { providerKey: 'copilot', version: version(null, null) }, { providerKey: 'acp', version: version('1', '2') },
-    ],
+    cliVersions: () => [{ tool: 'claude', version: '2.1.353' }, { tool: 'codex', version: '0.179.0' }],
   });
   const manage = control.handlers['global.workers'];
 
   const first = await manage({ op: 'list' });
-  expect(first.availableVersions).toEqual([{ tool: 'claude', version: '2.2.0' }, { tool: 'codex', version: '0.9.0' }]);
+  expect(first.availableVersions).toEqual([{ tool: 'claude', version: '2.1.353' }, { tool: 'codex', version: '0.179.0' }]);
   expect(first.localHost).toMatchObject({ name: 'This computer', running: 1, slots: 4, telemetry, capabilities: null, provisioning: false, uptimeMs: 7, activeEngines: 1, totalEngines: 2, disk: { freeBytes: 10, totalBytes: 20 } });
   expect(first.sshPublicKey).toBe('ssh-ed25519 AAAA relay');
   await manage({ op: 'reprobeLocal' });

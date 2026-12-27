@@ -67,6 +67,7 @@ import { createJobRelay } from './worker/jobs';
 import { createWorkerLink } from './worker/link';
 import { ensureRelaySshPublicKey } from './worker/ssh-key';
 import { createLocalHost } from './control/local-host';
+import { createCliVersions } from './control/cli-versions';
 import { createWorkerControl } from './control/workers';
 import { createWorkerFiles } from './http/worker-files';
 import { systemViews, viewOfTable } from './ws/system-views';
@@ -524,11 +525,12 @@ const localHost = createLocalHost({
   },
   changed: () => hostView.changed(),
 });
+const cliVersions = createCliVersions(nodeProviderTools(), Date.now, () => hostView.changed());
 const workerControl = createWorkerControl({
   link: workerLink, localHost, sshPublicKey: () => ensureRelaySshPublicKey(),
   hostStats: () => ({
     uptimeMs: Math.floor(process.uptime() * 1000), activeEngines: supervisor.active().length, totalEngines: store.projects.list().length, disk: diskSpace(),
-  }), subscriptions: () => subscriptions.list(),
+  }), cliVersions,
   workers: store.workers, load: () => leases.workerLoad(), signIns: workerSignIns, version: env.version, onJoinRequests: () => sweepInbox(),
 });
 const handlers = {

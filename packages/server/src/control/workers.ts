@@ -1,7 +1,7 @@
 // Worker machines as the owner manages them (`global.workers`), and the ways a new machine joins: a pairing code, a join
 // request the owner approves, or setup over SSH. Codes, requests and setups live only in this process's memory: a
 // restart simply voids them.
-import { compareSemver, isLoopbackUrl, parseSemver, WORKER_INSTALLABLE_AI_TOOLS, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type Subscription, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
+import { compareSemver, isLoopbackUrl, parseSemver, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
@@ -10,6 +10,7 @@ import type { WorkerLink } from '../worker/link';
 import { bootstrapOverSsh, normalizeSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
 import { CodedError } from '../ws/project-served';
 import type { createLocalHost } from './local-host';
+import type { CliVersions } from './cli-versions';
 import { createJoinRequests } from './worker-joins';
 import { workerSlots } from './worker-pool';
 
@@ -49,8 +50,8 @@ interface WorkerControlOptions {
   readonly sshPublicKey?: () => Promise<string | null>;
   /** This server's uptime, its awake and total project engines, and its disk. */
   readonly hostStats?: () => Pick<NonNullable<RpcOutput<'global.workers'>['localHost']>, 'uptimeMs' | 'activeEngines' | 'totalEngines' | 'disk'>;
-  /** The AI tools the host tracks, to report the newest version of each. */
-  readonly subscriptions?: () => readonly Pick<Subscription, 'providerKey' | 'version'>[];
+  /** The newest published version of each AI CLI workers install. */
+  readonly cliVersions?: CliVersions;
   /** The machines waiting to join changed. */
   readonly onJoinRequests?: () => void;
 }
@@ -102,7 +103,7 @@ const joinCommand = (serverUrl: string | undefined): string => `relay worker pai
 
 export function createWorkerControl({
   workers, load = () => new Map<string, number>(), signIns, link, now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
-  version = '', localHost, sshPublicKey, hostStats, subscriptions, onJoinRequests = () => undefined,
+  version = '', localHost, sshPublicKey, hostStats, cliVersions, onJoinRequests = () => undefined,
 }: WorkerControlOptions) {
   /** Unredeemed codes, oldest first. */
   const codes = new Map<string, { readonly name: string; readonly expiresAt: number; readonly redeemed?: (workerId: WorkerId) => void }>();
@@ -310,15 +311,7 @@ export function createWorkerControl({
     if (isBehind(workerVersion, version)) autoUpdate(workerId);
   });
 
-  /** The newest version known of each AI tool: what its subscription says is available, else what is installed. */
-  const availableVersions = (): NonNullable<RpcOutput<'global.workers'>['availableVersions']> => {
-    const newest = new Map<string, string>();
-    for (const { providerKey, version: found } of subscriptions?.() ?? []) {
-      const latest = found.available ?? found.current;
-      if (latest && !newest.has(providerKey)) newest.set(providerKey, latest.slice(0, 100));
-    }
-    return WORKER_INSTALLABLE_AI_TOOLS.flatMap((tool) => (newest.has(tool) ? [{ tool, version: newest.get(tool)! }] : []));
-  };
+  const availableVersions = (): NonNullable<RpcOutput<'global.workers'>['availableVersions']> => cliVersions?.() ?? [];
 
   const localView = (): RpcOutput<'global.workers'>['localHost'] => {
     if (!localHost) return undefined;
