@@ -1,7 +1,7 @@
-// The Inbox items no project engine owns: lapsed AI sign-ins, broken connections, sustained load, a Relay update and
-// crashed previews. Each is read from whatever already records it; `host_inbox_state` keeps only what the owner did with
+// The Inbox items no project engine owns: lapsed AI sign-ins, broken connections, sustained load, a Relay update,
+// crashed previews and machines asking to join as workers. Each is read from whatever already records it; `host_inbox_state` keeps only what the owner did with
 // one and whether it was sent. It also wakes the alerts of project items whose snooze ran out while nothing reported.
-import { canDismiss, compareInboxItems, INBOX_HEAD_CAP, INBOX_TYPES, type GlobalInbox, type InboxItem, type McpServer, type RpcInput } from '@relay-v3/contract';
+import { canDismiss, compareInboxItems, INBOX_HEAD_CAP, INBOX_TYPES, type GlobalInbox, type InboxItem, type McpServer, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { CodedError } from '../ws/project-served';
@@ -38,10 +38,12 @@ interface HostInboxOptions {
   readonly updateAvailable?: () => string | null;
   /** The load the host is under; null when it is under none, undefined until it has been sampled. */
   readonly sustainedLoad?: () => SustainedLoad | null | undefined;
+  /** The machines asking to join, as `global.workers` lists them. */
+  readonly joinRequests?: () => RpcOutput<'global.workers'>['requests'];
 }
 
 interface ItemFacts {
-  readonly kind: keyof typeof INBOX_TYPES | 'connection';
+  readonly kind: keyof typeof INBOX_TYPES | 'connection' | 'worker_join';
   readonly entityId: string;
   readonly occurrence: string;
   readonly title: string;
@@ -52,7 +54,10 @@ interface ItemFacts {
 
 /** A broken connection is an expired sign-in's equal: High, alerting with it, and never put away while it lasts. */
 function itemOf({ kind, ...facts }: ItemFacts): InboxItem {
-  const rule = kind === 'connection' ? { ...INBOX_TYPES.sign_in, badge: 'Connection broken' } : INBOX_TYPES[kind];
+  // a waiting machine is an approval of the host's own
+  const rule = kind === 'connection'
+    ? { ...INBOX_TYPES.sign_in, badge: 'Connection broken' }
+    : kind === 'worker_join' ? { ...INBOX_TYPES.approval, badge: 'Worker request' } : INBOX_TYPES[kind];
   const { priority, badge, blocker, alertKey } = rule;
   return { kind, ...facts, readAt: null, priority, badge, alertKey, canDismiss: !blocker, canSnooze: true };
 }
@@ -202,7 +207,7 @@ export class HostInbox {
   }
 
   private entries(): Entry[] {
-    return [...this.signIns(), ...this.connections(), ...this.previews(), ...this.host()];
+    return [...this.signIns(), ...this.connections(), ...this.previews(), ...this.workerJoins(), ...this.host()];
   }
 
   private signIns(): Entry[] {
@@ -240,6 +245,16 @@ export class HostInbox {
         kind: 'preview_down', entityId: projectId, occurrence: String(lastActiveAt ?? 0), title: 'Preview stopped working',
         subtitle: 'Restart it, or open it to see why', occurredAt: lastActiveAt ?? 0,
         actions: [action('restart_preview', 'Restart'), action('open', 'Open preview')],
+      }),
+    }));
+  }
+
+  private workerJoins(): Entry[] {
+    return (this.options.joinRequests?.() ?? []).map(({ requestId, name, checkCode, requestedAt }) => ({
+      item: itemOf({
+        kind: 'worker_join', entityId: requestId, occurrence: requestId, title: `${name} wants to join as a worker`,
+        subtitle: `Approve only if it shows the check code ${checkCode}`, occurredAt: requestedAt,
+        actions: [action('approve', 'Approve'), action('deny', 'Deny')],
       }),
     }));
   }

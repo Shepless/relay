@@ -67,7 +67,7 @@ export const compareInboxItems = (a: Ordered, b: Ordered): number =>
 /** Where opening an item leads, for each surface to turn into its own link. */
 export type InboxDestination =
   | { readonly to: 'efficiency' | 'preview' | 'lead' }
-  | { readonly to: 'settings'; readonly section: 'subscriptions' | 'connections' | 'server.updates' | 'server.resources' }
+  | { readonly to: 'settings'; readonly section: 'subscriptions' | 'connections' | 'server.host' | 'server.updates' | 'server.resources' }
   | { readonly to: 'triggers'; readonly triggerId: string; readonly runId?: string }
   | { readonly to: 'releases'; readonly releaseId?: string }
   | { readonly to: 'chat'; readonly sessionId: string }
@@ -90,6 +90,7 @@ const FIXED: Readonly<Record<string, InboxDestination>> = {
   preview_down: { to: 'preview' },
   sign_in: { to: 'settings', section: 'subscriptions' },
   connection: { to: 'settings', section: 'connections' },
+  worker_join: { to: 'settings', section: 'server.host' },
   host_update: { to: 'settings', section: 'server.updates' },
   high_load: { to: 'settings', section: 'server.resources' },
 };

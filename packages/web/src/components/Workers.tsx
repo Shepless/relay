@@ -23,6 +23,8 @@ interface Project {
 
 /** How long after one reading the next is asked for, while the panel is shown: load and status change on their own. */
 const POLL_MS = 5000;
+/** The same while an SSH setup runs, so its steps keep up. */
+const SETUP_POLL_MS = 1000;
 const PROJECTS_VIEW = { name: 'projects' } as const;
 const MODES = [
   { value: 'local', label: 'This computer' },
@@ -48,13 +50,17 @@ function useWorkers() {
     ),
     [socket],
   );
+  const settingUp = state?.setups.some((setup) => setup.status === 'running') === true;
+  useEffect(() => void refresh(), [refresh]);
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = (): void => void refresh().finally(() => { if (live) timer = setTimeout(poll, POLL_MS); });
-    poll();
+    const wait = (): void => {
+      timer = setTimeout(() => void refresh().finally(() => { if (live) wait(); }), settingUp ? SETUP_POLL_MS : POLL_MS);
+    };
+    wait();
     return () => { live = false; clearTimeout(timer); };
-  }, [refresh]);
+  }, [refresh, settingUp]);
   const change = useCallback(
     (input: Change) => {
       setFailure(null);
@@ -65,7 +71,7 @@ function useWorkers() {
   return { state, loadError, failure, change, refresh, show: setState };
 }
 
-/** Server Settings' remote worker machines: pair, watch, choose which projects each may work for, and revoke. */
+/** Server Settings' remote worker machines: add, watch, choose which projects each may work for, and revoke. */
 export function Workers() {
   const { state, loadError, failure, change, refresh, show } = useWorkers();
   const views = useLastReady(useView(PROJECTS_VIEW))?.projects;
@@ -78,7 +84,7 @@ export function Workers() {
       <FlatGroup
         label="Worker machines"
         count={state?.workers.length}
-        actions={<Button size="sm" icon="plus" disabled={state === null} onClick={() => setPairing(({ round }) => ({ open: true, round: round + 1 }))}>Pair a worker</Button>}
+        actions={<Button size="sm" icon="plus" disabled={state === null} onClick={() => setPairing(({ round }) => ({ open: true, round: round + 1 }))}>Add worker</Button>}
       >
         {failure !== null && <p role="alert" className="small py-2 text-destructive max-md:px-4">{failure}</p>}
         {state !== null && loadError !== null && <p role="alert" className="small py-2 text-destructive max-md:px-4">Could not refresh: {loadError}</p>}
@@ -93,7 +99,7 @@ export function Workers() {
           </div>
         </FlatGroup>
       )}
-      <PairWorker key={pairing.round} open={pairing.open} onClose={() => setPairing((current) => ({ ...current, open: false }))} onPaired={show} />
+      <PairWorker key={pairing.round} open={pairing.open} onClose={() => setPairing((current) => ({ ...current, open: false }))} state={state} onState={show} />
     </div>
   );
 }
@@ -106,7 +112,7 @@ function WorkerList({ state, loadError, projects, onRetry, onChange }: {
     if (loadError === null) return <div aria-busy="true" className="max-md:px-4"><Skeleton className="h-24 w-full rounded-lg" /></div>;
     return <EmptyState tone="error" size="panel" icon="circle-alert" title="Couldn't read workers" description={loadError} action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>} />;
   }
-  if (state.workers.length === 0) return <EmptyState size="panel" icon="server" description="No worker machines yet. Pair a Linux machine to run builds and checks on it." />;
+  if (state.workers.length === 0) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux machine to run builds and checks on it." />;
   return (
     <ul aria-label="Workers" className="flex min-w-0 flex-col gap-3 max-md:px-4">
       {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} projects={projects} onChange={onChange} />)}

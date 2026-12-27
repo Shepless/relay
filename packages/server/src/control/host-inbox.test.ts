@@ -175,3 +175,18 @@ test('an item put away and restored is not sent again, even across a restart, wh
   expect(restarted.receiveHead('p-a', headOf(failed('1')))).toEqual([]);
   expect(restarted.receiveHead('p-a', headOf(failed('2')))).toHaveLength(1);
 });
+
+test('a machine asking to join is a High item with its check code, sent once and gone once decided', () => {
+  const { store, clock } = host();
+  let waiting = [{ requestId: 'r1', name: 'box', checkCode: 'ABC234', requestedAt: 5, expiresAt: 600_000 }];
+  const inbox = new HostInbox({ store, now: () => clock.now, joinRequests: () => waiting });
+
+  expect(sent(inbox.sweep())).toEqual(['host:worker_join:highApproval']);
+  expect(inbox.sweep()).toEqual([]);
+  const { item } = inbox.view().items[0]!;
+  expect(item).toMatchObject({ priority: 'high', canDismiss: false, actions: [{ verb: 'approve' }, { verb: 'deny' }] });
+  expect(item.subtitle).toContain('ABC234');
+
+  waiting = [];
+  expect(inbox.view().items).toEqual([]);
+});

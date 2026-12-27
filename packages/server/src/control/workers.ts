@@ -1,47 +1,75 @@
-// Worker machines as the owner manages them (`global.workers`), and the one exchange a new machine makes to join. A
-// pairing code is single use, lives ten minutes and only in this process's memory: a restart simply voids it.
-import { WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerId } from '@relay-v3/contract';
+// Worker machines as the owner manages them (`global.workers`), and the ways a new machine joins: a pairing code, a join
+// request the owner approves, or setup over SSH. Codes, requests and setups live only in this process's memory: a
+// restart simply voids them.
+import { isLoopbackUrl, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOutput, type WorkerId } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
+import { bootstrapOverSsh, isSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
 import { CodedError } from '../ws/project-served';
+import { createJoinRequests } from './worker-joins';
 import { workerSlots } from './worker-pool';
 
 const CODE_TTL_MS = 10 * 60_000;
 /** Codes that may be waiting at once; issuing past this voids the oldest. */
 const MAX_CODES = 8;
 const DEFAULT_NAME = 'Linux worker';
-/** The join command is pasted into a shell, so only an address with nothing a shell would read into it goes in. */
-const SHELL_SAFE_ORIGIN = /^https?:\/\/[A-Za-z0-9.\-_[\]:]+$/;
+/** SSH setups running at once, and how many finished or running ones are kept to show. */
+const MAX_RUNNING_SETUPS = 4;
+const MAX_SETUPS = 8;
 
 type Pairing = NonNullable<RpcOutput<'global.workers'>['pairing']>;
+type Setup = RpcOutput<'global.workers'>['setups'][number];
+type SshSetup = Extract<RpcInput<'global.workers'>, { op: 'sshSetup' }>;
 
 interface WorkerControlOptions {
   readonly workers: GlobalStore['workers'];
   /** The jobs each worker is running now, as the lease arbiter holds them. */
   readonly load?: () => ReadonlyMap<string, number>;
   readonly now?: () => number;
+  /** Runs `run` once after `ms`; returns the call that cancels it. */
+  readonly schedule?: (run: () => void, ms: number) => () => void;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly ssh?: RunSsh;
+  /** This server's release, which an SSH setup installs on the worker. */
+  readonly version?: string;
+  /** The machines waiting to join changed. */
+  readonly onJoinRequests?: () => void;
 }
 
-function joinCommand(serverUrl: string | undefined): string {
-  if (serverUrl === undefined) return 'relay worker pair <server-url>';
-  const origin = URL.canParse(serverUrl) ? new URL(serverUrl).origin : '';
-  if (!SHELL_SAFE_ORIGIN.test(origin)) throw new CodedError('invalid', 'The server address must be an http:// or https:// address');
-  return `relay worker pair ${origin}`;
+const scheduleTimeout = (run: () => void, ms: number): (() => void) => {
+  const timer = setTimeout(run, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+};
+const sleepFor = (ms: number): Promise<void> => new Promise((done) => void setTimeout(done, ms).unref());
+
+function originOf(serverUrl: string): string {
+  const origin = workerOrigin(serverUrl);
+  if (origin === null) throw new CodedError('invalid', 'The server address must be an http:// or https:// address');
+  return origin;
 }
 
-export function createWorkerControl({ workers, load = () => new Map<string, number>(), now = Date.now }: WorkerControlOptions) {
+const joinCommand = (serverUrl: string | undefined): string => `relay worker pair ${serverUrl === undefined ? '<server-url>' : originOf(serverUrl)}`;
+
+export function createWorkerControl({
+  workers, load = () => new Map<string, number>(), now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
+  version = '', onJoinRequests = () => undefined,
+}: WorkerControlOptions) {
   /** Unredeemed codes, oldest first. */
-  const codes = new Map<string, { readonly name: string; readonly expiresAt: number }>();
+  const codes = new Map<string, { readonly name: string; readonly expiresAt: number; readonly redeemed?: (workerId: WorkerId) => void }>();
+  /** SSH setups, oldest first. */
+  const setups = new Map<string, Setup>();
+  const stopping = new AbortController();
 
-  const issue = (name = DEFAULT_NAME, serverUrl?: string): Pairing => {
+  const issue = (name = DEFAULT_NAME, serverUrl?: string, redeemed?: (workerId: WorkerId) => void): Pairing => {
     const command = joinCommand(serverUrl);
     for (const [code, pending] of codes) if (pending.expiresAt <= now()) codes.delete(code);
     const oldest = codes.keys().next().value;
     if (codes.size >= MAX_CODES && oldest !== undefined) codes.delete(oldest);
     const code = randomBytes(12).toString('base64url');
     const expiresAt = now() + CODE_TTL_MS;
-    codes.set(code, { name, expiresAt });
+    codes.set(code, { name, expiresAt, ...(redeemed ? { redeemed } : {}) });
     return { code, expiresAt, command };
   };
 
@@ -50,10 +78,64 @@ export function createWorkerControl({ workers, load = () => new Map<string, numb
     const pending = codes.get(code);
     codes.delete(code);
     if (!pending || pending.expiresAt <= now()) throw new HttpError(401, 'That pairing code is wrong, used or expired');
+    const identity = admit(pending.name);
+    pending.redeemed?.(identity.workerId);
+    return identity;
+  };
+
+  const admit = (name: string): { workerId: WorkerId; credential: string } => {
     const workerId = randomUUID() as WorkerId;
     const credential = randomBytes(32).toString('base64url');
-    workers.create({ id: workerId, name: pending.name, credential });
+    workers.create({ id: workerId, name, credential });
     return { workerId, credential };
+  };
+
+  const joins = createJoinRequests({ admit, now, schedule, onChange: onJoinRequests });
+
+  /** Starts a setup and returns at once; its steps are read back from `list`. */
+  const startSetup = ({ host, name, serverUrl }: SshSetup): void => {
+    const origin = originOf(serverUrl);
+    if (isLoopbackUrl(origin)) throw new CodedError('invalid', 'That server address only works on the Relay computer itself; give one the new machine can reach');
+    if (!isSshTarget(host)) throw new CodedError('invalid', 'Give the machine as user@host or an SSH alias');
+    const running = [...setups.values()].filter((setup) => setup.status === 'running');
+    if (running.some((setup) => setup.host === host)) throw new CodedError('conflict', `${host} is already being set up`);
+    if (running.length >= MAX_RUNNING_SETUPS) throw new CodedError('conflict', 'Too many machines are being set up; wait for one to finish');
+    const finished = [...setups.values()].find((setup) => setup.status !== 'running');
+    if (setups.size >= MAX_SETUPS && finished) setups.delete(finished.id);
+
+    const id = randomUUID();
+    let at = 0;
+    const save = (status: Setup['status'], error: string | null): void => {
+      const stepStatus = (index: number): Setup['steps'][number]['status'] => {
+        if (status === 'ready' || index < at) return 'done';
+        if (index > at) return 'pending';
+        return status === 'failed' ? 'failed' : 'running';
+      };
+      setups.set(id, { id, host, status, error, steps: SSH_STEPS.map((label, index) => ({ label, status: stepStatus(index) })) });
+    };
+    save('running', null);
+    let workerId: WorkerId | undefined;
+    let code: string | undefined;
+    const pairing = () => {
+      ({ code } = issue(name ?? host.slice(host.indexOf('@') + 1).slice(0, 64), undefined, (id) => void (workerId = id)));
+      return { code, online: () => workers.list().some((worker) => worker.id === workerId && worker.status === 'online') };
+    };
+    /** Undoes this attempt's pairing, so a retry leaves no second worker behind. */
+    const unpair = (): void => {
+      if (stopping.signal.aborted) return; // shutting down: codes go with the process, and the store may be closed
+      if (code !== undefined) codes.delete(code);
+      if (workerId !== undefined) workers.revoke(workerId);
+    };
+    void bootstrapOverSsh({
+      host, origin, version, pairing, run: ssh, sleep, signal: stopping.signal,
+      onStep: (index) => { at = index; save('running', null); },
+    }).then(
+      () => save('ready', null),
+      (error: unknown) => {
+        save('failed', error instanceof Error ? error.message : String(error));
+        unpair();
+      },
+    );
   };
 
   const find = (workerId: WorkerId) => {
@@ -86,6 +168,15 @@ export function createWorkerControl({ workers, load = () => new Map<string, numb
         find(input.workerId);
         workers.revoke(input.workerId); // revoking one already revoked changes nothing
         return undefined;
+      case 'sshSetup':
+        startSetup(input);
+        return undefined;
+      case 'approveJoin':
+        joins.decide(input.requestId, 'approved');
+        return undefined;
+      case 'denyJoin':
+        joins.decide(input.requestId, 'denied');
+        return undefined;
     }
   };
 
@@ -96,11 +187,21 @@ export function createWorkerControl({ workers, load = () => new Map<string, numb
 
   const manage: RpcHandler<'global.workers'> = async (input) => {
     const pairing = apply(input);
-    return { workers: listed(), projects: workers.routings(), ...(pairing ? { pairing } : {}) };
+    return { workers: listed(), projects: workers.routings(), requests: joins.waiting(), setups: [...setups.values()], ...(pairing ? { pairing } : {}) };
   };
 
   return {
     handlers: { 'global.workers': manage },
-    routes: { [WORKER_PATHS.pair]: async ({ code }) => redeem(code) } satisfies RouteHandlers,
+    routes: {
+      [WORKER_PATHS.pair]: async ({ code }) => redeem(code),
+      [WORKER_PATHS.join]: async (input) => joins.answer(input),
+    } satisfies RouteHandlers,
+    /** The machines waiting for the owner, for the host's Inbox. */
+    joinRequests: () => joins.waiting(),
+    /** Kills running SSH setups and forgets join requests; run at shutdown. */
+    close(): void {
+      stopping.abort();
+      joins.close();
+    },
   };
 }

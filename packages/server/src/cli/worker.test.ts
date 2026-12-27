@@ -36,6 +36,11 @@ test('the service is installed only on a paired machine, where the daemon can st
   const paired = cli();
   expect(await workerCommand(['service', 'install'], paired.deps)).toBe(0);
   expect(paired.installs).toEqual(['install']);
+  // one command: approved, then running in the background
+  const joined = cli();
+  expect(await workerCommand(['join', 'https://relay.example'], joined.deps)).toBe(0);
+  expect(joined.runs).toEqual([[['join', 'https://relay.example']]]);
+  expect(joined.installs).toEqual(['install']);
 });
 
 test('the prompt never echoes what is typed', async () => {

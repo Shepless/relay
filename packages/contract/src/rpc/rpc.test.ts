@@ -1041,8 +1041,8 @@ test('global.workers takes each op, bounds routing needs, and answers no credent
     expect(input.safeParse(value), JSON.stringify(value)).toMatchObject({ ok: false });
   }
   const worker = { id: workerId, name: 'box', status: 'offline', capabilities: null, createdAt: 1, lastSeenAt: null, projectIds: ['p1'], running: 0, slots: 0 };
-  expect(output.safeParse({ workers: [worker], projects: [{ projectId: 'p1', mode: 'local', needs: [] }], pairing: { code: 'abc', expiresAt: 2, command: 'relay worker pair <server-url>' } })).toMatchObject({ ok: true });
-  expect(output.safeParse({ workers: [{ ...worker, credential: 'secret' }], projects: [] })).toMatchObject({ ok: false });
+  expect(output.safeParse({ workers: [worker], requests: [], setups: [], projects: [{ projectId: 'p1', mode: 'local', needs: [] }], pairing: { code: 'abc', expiresAt: 2, command: 'relay worker pair <server-url>' } })).toMatchObject({ ok: true });
+  expect(output.safeParse({ workers: [{ ...worker, credential: 'secret' }], projects: [], requests: [], setups: [] })).toMatchObject({ ok: false });
 });
 
 test('global.host.environment takes a probe or the wizard dismissal and answers every tool, the service and onboarding', () => {

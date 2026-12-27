@@ -117,23 +117,24 @@ const PUBLIC_PWA_PATHS = new Set([
 const isPublicPwaAsset = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
   (req.method === 'GET' || req.method === 'HEAD') && (PUBLIC_PWA_PATHS.has(path) || MONOGRAM_PATH.test(path) || assets.isProjectIcon?.(path) === true) && !assets.isPreviewHost(req.headers.host);
 
+const isWorkerEntry = (path: string): boolean => path === WORKER_PATHS.pair || path === WORKER_PATHS.join;
 const isWorkerPairing = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
-  req.method === 'POST' && path === WORKER_PATHS.pair && !assets.isPreviewHost(req.headers.host);
+  req.method === 'POST' && isWorkerEntry(path) && !assets.isPreviewHost(req.headers.host);
 
 /** A worker has no user sign-in: its job-file route checks the worker's own credential and transport. */
 const isWorkerFile = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
   WORKER_FILE_PATH.test(path) && !assets.isPreviewHost(req.headers.host);
 
 /**
- * What is served ahead of sign-in: the PWA files, a worker machine's pairing, whose single-use code is its way in, and a
- * worker's job files.
+ * What is served ahead of sign-in: the PWA files, a worker machine's pairing (by single-use code) or knock-to-join (inert
+ * until the owner approves), and a worker's job files.
  */
 const isPublicRoute = (assets: PublicAssets, req: IncomingMessage, path: string): boolean =>
   isPublicPwaAsset(assets, req, path) || isWorkerPairing(assets, req, path) || isWorkerFile(assets, req, path);
 
 /** A pairing code and the credential it buys are taken only over a transport safe to carry them. */
 function servePublic(assets: PublicAssets, req: IncomingMessage, res: ServerResponse, path: string): void | Promise<void> {
-  if (path === WORKER_PATHS.pair && !workerTransportAllowed(req.headers, req.socket.remoteAddress)) {
+  if (isWorkerEntry(path) && !workerTransportAllowed(req.headers, req.socket.remoteAddress)) {
     return json(res, 403, { error: 'Pair over HTTPS, a private network or Tailscale' });
   }
   return assets.serve(req, res);

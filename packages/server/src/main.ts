@@ -348,7 +348,9 @@ pressure.onSample(() => {
   loadWatch.sample(pressure.current());
 });
 pressure.onStop(loadWatch.clear);
-const hostInbox = new HostInbox({ store, updateAvailable: () => updateAvailable, sustainedLoad: loadWatch.current });
+const hostInbox = new HostInbox({
+  store, updateAvailable: () => updateAvailable, sustainedLoad: loadWatch.current, joinRequests: () => workerControl.joinRequests(),
+});
 
 const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');
 const supervisor: EngineSupervisor = new EngineSupervisor({
@@ -504,7 +506,9 @@ const readUpdate = (): void => {
     sweepInbox();
   }).catch(logNotifyFailure);
 };
-const workerControl = createWorkerControl({ workers: store.workers, load: () => leases.workerLoad() });
+const workerControl = createWorkerControl({
+  workers: store.workers, load: () => leases.workerLoad(), version: env.version, onJoinRequests: () => sweepInbox(),
+});
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir, home }),
   ...serverHandlers({
@@ -710,6 +714,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   stopUpdateChecks();
   stopUsageRefresh();
   snoozes.close();
+  workerControl.close();
   workerLink.close();
   await server.close();
   // one teardown failing never keeps the others, or the database, from being closed

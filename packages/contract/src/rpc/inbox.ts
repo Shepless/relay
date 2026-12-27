@@ -9,7 +9,7 @@ import { count, done, milestoneId, name, procedure, runId, sessionId, sliceId, t
  */
 const inboxAction = object({
   verb: oneOf([
-    'open', 'answer', 'approve', 'request_changes', 'retry', 'start_release', 'restart_preview', 'update', 'sign_in', 'fix_checks', 'ask_checks',
+    'open', 'answer', 'approve', 'deny', 'request_changes', 'retry', 'start_release', 'restart_preview', 'update', 'sign_in', 'fix_checks', 'ask_checks',
   ]),
   label: name,
   cardId: optional(count),

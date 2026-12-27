@@ -1,4 +1,4 @@
-import { engineToServer, WORKER_PATHS, type EngineToServer, type RpcInput } from '@relay-v3/contract';
+import { engineToServer, WORKER_PATHS, type EngineToServer, type RpcInput, type WorkerJoinAnswer, type WorkerJoinRequest } from '@relay-v3/contract';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, test } from 'vitest';
@@ -13,11 +13,21 @@ function setup() {
   const clock = { now: 1_000 };
   const store = controlStore(clock);
   const load = new Map<string, number>();
-  const control = createWorkerControl({ workers: store.workers, load: () => load, now: () => clock.now });
+  const changed = { joins: 0 };
+  const control = createWorkerControl({
+    workers: store.workers, load: () => load, now: () => clock.now, schedule: () => () => undefined,
+    sleep: async () => undefined,
+    // a machine that pairs with the code it is given but never connects
+    ssh: async (_args, { input }) => {
+      if (input !== undefined) await redeem(input.trim());
+      return { code: 0, output: '' };
+    },
+    onJoinRequests: () => void (changed.joins += 1),
+  });
   const manage = (input: RpcInput<'global.workers'>) => control.handlers['global.workers'](input);
   const redeem = (code: string) => control.routes[WORKER_PATHS.pair]({ code });
   const issue = async () => (await manage({ op: 'pair', name: 'box' })).pairing!;
-  return { clock, store, load, control, manage, redeem, issue };
+  return { clock, store, load, control, changed, manage, redeem, issue };
 }
 
 test('a pairing code works once, for ten minutes, and no answer ever carries the credential', async () => {
@@ -107,4 +117,53 @@ test('a machine redeems its code over HTTP with no user sign-in, only over a saf
   } finally {
     server.close();
   }
+});
+
+test('a machine that knocks joins only once the owner approves it, collects its identity once, and can be denied or expire', async () => {
+  const { clock, store, control, changed, manage } = setup();
+  const join = (input: WorkerJoinRequest) => control.routes[WORKER_PATHS.join](input);
+  const knock = async (name: string) => (await join({ op: 'request', name })) as Extract<WorkerJoinAnswer, { status: 'waiting' }>;
+
+  const { requestId, secret, checkCode } = await knock('box\u0007');
+  expect(checkCode).toMatch(/^[A-Z2-9]{6}$/);
+  expect((await manage({ op: 'list' })).requests).toEqual([expect.objectContaining({ requestId, name: 'box', checkCode })]);
+  expect(await join({ op: 'poll', requestId, secret })).toEqual({ status: 'pending' });
+  expect(store.workers.list()).toEqual([]);
+
+  expect((await manage({ op: 'approveJoin', requestId })).requests).toEqual([]);
+  expect(await join({ op: 'poll', requestId, secret: 'guessed' })).toEqual({ status: 'expired' });
+  const approved = (await join({ op: 'poll', requestId, secret })) as Extract<WorkerJoinAnswer, { status: 'approved' }>;
+  expect(store.workers.authenticate(approved.workerId, approved.credential)).toBe(true);
+  expect(await join({ op: 'poll', requestId, secret })).toEqual({ status: 'expired' });
+
+  const unwanted = await knock('other');
+  await manage({ op: 'denyJoin', requestId: unwanted.requestId });
+  expect(await join({ op: 'poll', requestId: unwanted.requestId, secret: unwanted.secret })).toEqual({ status: 'denied' });
+  const stale = await knock('late');
+  clock.now = stale.expiresAt;
+  await expect(manage({ op: 'approveJoin', requestId: stale.requestId })).rejects.toMatchObject({ code: 'conflict' });
+
+  // a flood is refused rather than pushing out what already waits
+  for (let n = 0; n < 8; n += 1) await knock(`m${n}`);
+  await expect(join({ op: 'request' })).rejects.toMatchObject({ status: 429 });
+  // denying makes room even when the machines have gone and never collect the answer
+  for (const { requestId: id } of (await manage({ op: 'list' })).requests) await manage({ op: 'denyJoin', requestId: id });
+  const genuine = await knock('genuine');
+  await manage({ op: 'approveJoin', requestId: genuine.requestId });
+  expect(await join({ op: 'poll', requestId: genuine.requestId, secret: genuine.secret })).toMatchObject({ status: 'approved' });
+  expect(changed.joins).toBeGreaterThan(0);
+  expect(store.workers.list()).toHaveLength(2);
+});
+
+test('an SSH setup runs in the background and reports each step', async () => {
+  const { manage } = setup();
+  await expect(manage({ op: 'sshSetup', host: '-bad', serverUrl: 'https://relay.example.com' })).rejects.toMatchObject({ code: 'invalid' });
+  await expect(manage({ op: 'sshSetup', host: 'me@box', serverUrl: 'http://localhost:4000' })).rejects.toMatchObject({ code: 'invalid' });
+  const started = await manage({ op: 'sshSetup', host: 'me@box', serverUrl: 'https://relay.example.com' });
+  expect(started.setups).toMatchObject([{ host: 'me@box', status: 'running' }]);
+  await expect(manage({ op: 'sshSetup', host: 'me@box', serverUrl: 'https://relay.example.com' })).rejects.toMatchObject({ code: 'conflict' });
+  // it ends at the last step, and the worker it had paired is revoked so a retry leaves only one
+  await expect.poll(async () => (await manage({ op: 'list' })).setups[0]?.status, { interval: 1 }).toBe('failed');
+  expect((await manage({ op: 'list' })).setups[0]!.steps.map((step) => step.status)).toEqual(['done', 'done', 'done', 'done', 'failed']);
+  expect((await manage({ op: 'list' })).workers).toMatchObject([{ name: 'box', status: 'revoked' }]);
 });

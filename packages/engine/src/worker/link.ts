@@ -1,8 +1,8 @@
 // The worker's side of the wire. Every connection is opened from here (the worker listens on nothing). The socket is
 // the session: when it closes its signal aborts, so whatever that session was asked to do is dropped, never resumed.
 import {
-  parseServerFrame, WORKER_PATHS, workerIdentity, workerPairRequest, type ServerFrame, type WorkerCapabilities,
-  type WorkerFrame, type WorkerIdentity,
+  parseServerFrame, WORKER_PATHS, workerIdentity, workerJoinAnswer, workerJoinRequest, workerPairRequest, type ServerFrame,
+  type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest,
 } from '@relay-v3/contract';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
@@ -38,6 +38,19 @@ async function serverUrl(server: string, path: string, lookup: Lookup): Promise<
   const addresses = isIP(host) ? [host] : await lookup(host);
   if (addresses.length > 0 && addresses.every((address) => PRIVATE.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4'))) return url;
   throw new Error(`Plain HTTP is only allowed to a private or Tailscale address; use https:// for ${url.host}`);
+}
+
+/** One step of knock-to-join: asking to join, or asking how the owner answered. */
+export async function askToJoin(
+  server: string, request: WorkerJoinRequest, fetchFn: typeof fetch = fetch, lookup: Lookup = resolveHost,
+): Promise<WorkerJoinAnswer> {
+  const url = await serverUrl(server, WORKER_PATHS.join, lookup);
+  const answer = await fetchFn(url, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(HANDSHAKE_MS),
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(workerJoinRequest.parse(request)),
+  });
+  if (!answer.ok) throw new Error(`The server refused the join request (HTTP ${answer.status})`);
+  return workerJoinAnswer.parse(await answer.json());
 }
 
 /** Trades a single-use pairing code for this worker's identity. Redirects are refused so the code goes nowhere else. */
@@ -120,7 +133,7 @@ function connect(url: string, capabilities: WorkerCapabilities, options: LinkOpt
   });
 }
 
-function pause(ms: number, signal: AbortSignal): Promise<void> {
+export function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((done) => {
     if (signal.aborted) return done();
     const wake = (): void => {

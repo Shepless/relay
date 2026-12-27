@@ -138,7 +138,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   integration: destroy(LEAD, ['integrations.connections', 'integrations.bindings', 'integrations.mcp', 'integrations.mcpBindings'], OUTSIDE, { remove: OWNER, mcp_remove: OWNER }),
   command_run: card(LEAD, [], true, OUTSIDE),
   // Remote worker machines
-  remote_workers: destroy(LEAD, ['global.workers'], {}, { pair: OWNER }),
+  remote_workers: destroy(LEAD, ['global.workers'], {}, { pair: OWNER, setup_over_ssh: OWNER, approve_join: OWNER }),
   // Git, health and efficiency
   git_status: look(ANY, ['release.pullRequests', 'git.diff']),
   git_tidy: destroy(LEAD),

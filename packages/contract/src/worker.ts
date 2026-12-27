@@ -31,7 +31,7 @@ const jobId = branded('job id', (value: string): value is JobId => isId('job', v
 const commitSha = branded('40-character commit hash', (value: string): value is string => /^[0-9a-f]{40}$/.test(value));
 
 /** Where a worker reaches the server: it redeems a pairing code once over HTTP, then opens its WebSocket. */
-export const WORKER_PATHS = { pair: '/api/worker/pair', link: '/api/worker/link' } as const;
+export const WORKER_PATHS = { pair: '/api/worker/pair', join: '/api/worker/join', link: '/api/worker/link' } as const;
 
 /** Where a worker keeps its pairing on its own machine: `folder` in the user's home unless `variable` names another place. */
 export const WORKER_HOME = { variable: 'RELAY_WORKER_HOME', folder: '.relay-worker', pairing: 'credential.json' } as const;
@@ -40,6 +40,29 @@ export const WORKER_HOME = { variable: 'RELAY_WORKER_HOME', folder: '.relay-work
 export const workerPairRequest = object({ code: text(WORKER_LIMITS.code) });
 export const workerIdentity = object({ workerId, credential: text(256) });
 export type WorkerIdentity = Infer<typeof workerIdentity>;
+
+/** A display name for a worker machine, as its owner lists it. */
+export const workerName = refine(string(1), (value) => (value.length <= 64 ? null : 'expected at most 64 characters'));
+
+/**
+ * The knock-to-join exchange, for a machine nobody has a code for: it asks to join (`request`), shows the check code, then
+ * asks again (`poll`, with the secret only it was given) until the owner approves or denies it in Relay.
+ */
+export const workerJoinRequest = discriminated(
+  'op',
+  object({ op: literal('request'), name: optional(workerName) }),
+  object({ op: literal('poll'), requestId: text(64), secret: text(256) }),
+);
+export const workerJoinAnswer = discriminated(
+  'status',
+  object({ status: literal('waiting'), requestId: text(64), secret: text(256), checkCode: text(16), expiresAt: number({ integer: true, min: 0 }) }),
+  object({ status: literal('pending') }),
+  object({ status: literal('denied') }),
+  object({ status: literal('expired') }),
+  object({ status: literal('approved'), workerId, credential: text(256) }),
+);
+export type WorkerJoinRequest = Infer<typeof workerJoinRequest>;
+export type WorkerJoinAnswer = Infer<typeof workerJoinAnswer>;
 
 /** A probed tool's or need's name, such as `git` or `openscad`. */
 const toolName = branded('tool name', (value: string): value is string => /^[a-z0-9][a-z0-9._+-]{0,63}$/.test(value));

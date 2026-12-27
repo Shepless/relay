@@ -118,6 +118,12 @@ export function useInboxActions() {
     report,
     open,
     act(target: InboxTarget, item: InboxItem, { verb }: InboxButton) {
+      // a machine asking to join is the host's, answered where it is listed
+      if (item.kind === 'worker_join' && (verb === 'approve' || verb === 'deny')) {
+        const op = verb === 'approve' ? 'approveJoin' : 'denyJoin';
+        return run(() => socket.call('global.workers', { op, requestId: item.entityId }), undefined,
+          { key: moveKey(target, item), to: { to: 'done', at: Date.now(), how: 'answered', answer: verb === 'approve' ? 'Approved' : 'Denied' } });
+      }
       const handler = press[verb];
       if (handler && target.projectId !== null) handler({ ...target, projectId: target.projectId }, item);
       else open(target, item);

@@ -715,16 +715,18 @@ async function ownStatus(routes: HostRoutes, projectId: string, input: RpcInput<
 
 /**
  * The workers as an engine sees them: machines are the host's, but of projects and their routing only its own. It may
- * change no other project's. `pair` is reached only by Lead's approval card, which runs at most once per owner click.
+ * change no other project's. `pair`, `sshSetup` and `approveJoin` are reached only by Lead's approval cards.
  */
 async function ownWorkers(routes: HostRoutes, projectId: string, input: RpcInput<'global.workers'>): Promise<RpcOutput<'global.workers'>> {
   if ((input.op === 'setProjectRouting' || input.op === 'authorize') && input.projectId !== projectId) {
     throw new CodedError('invalid', `An engine may only change its own project's workers, not ${input.projectId}`);
   }
-  const { workers, projects, pairing } = await routes.handlers['global.workers'](input);
+  const { workers, projects, pairing, requests, setups } = await routes.handlers['global.workers'](input);
   return {
     workers: workers.map((worker) => ({ ...worker, projectIds: worker.projectIds.filter((id) => id === projectId) })),
     projects: projects.filter((entry) => entry.projectId === projectId),
+    requests,
+    setups,
     ...(pairing ? { pairing } : {}),
   };
 }

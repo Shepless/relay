@@ -14,6 +14,7 @@ const STATE = {
     capabilities: { os: 'linux', arch: 'x64', cpuCores: 16, memoryMb: 32_768, tools: [{ name: 'git', version: '2.45', ready: true }], browser: { ready: false, problem: 'no Chromium' }, webgl: { ready: true } },
   }],
   projects: [{ projectId: 'p1', mode: 'local', needs: [] }],
+  requests: [], setups: [],
 };
 
 afterEach(() => { unmountPages(); vi.useRealTimers(); });
@@ -33,7 +34,7 @@ const named = (label: string) => document.querySelector<HTMLElement>(`[aria-labe
 const button = (text: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
 const click = (element: HTMLElement) => act(async () => element.click());
 
-test('a worker shows its load and probes, and allowing a project, revoking and pairing send their own calls', async () => {
+test('a worker shows its load and probes, and allowing a project and revoking send their own calls', async () => {
   vi.useFakeTimers();
   const screen = await render();
   await screen.answer(STATE);
@@ -62,10 +63,4 @@ test('a worker shows its load and probes, and allowing a project, revoking and p
   await click(button('Revoke worker'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'revoke', workerId: BOX });
 
-  await click(button('Pair a worker'));
-  await click(button('Create code'));
-  expect(screen.inputs().at(-1)).toEqual({ op: 'pair', serverUrl: window.location.origin });
-  await screen.answer({ ...STATE, pairing: { code: 'CODE123', expiresAt: 600_000, command: 'relay worker pair http://relay.test' } });
-  expect(named('Pairing code').textContent).toBe('CODE123');
-  expect(named('Join command').textContent).toBe('relay worker pair http://relay.test');
 });

@@ -3,7 +3,7 @@
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
 
-const USAGE = 'usage: relay worker pair <server-url> | run | service install|status|uninstall';
+const USAGE = 'usage: relay worker join <server-url> | pair <server-url> | run | service install|status|uninstall';
 
 export interface WorkerCliDeps {
   readonly out: (line: string) => void;
@@ -48,6 +48,12 @@ async function pair(server: string, deps: WorkerCliDeps): Promise<number> {
   return status;
 }
 
+/** Waits for the owner's approval, then starts the background service, so one command leaves a working helper. */
+async function join(server: string, deps: WorkerCliDeps): Promise<number> {
+  const status = await deps.run(['join', server]);
+  return status === 0 ? service('install', deps) : status;
+}
+
 async function service(action: string | undefined, deps: WorkerCliDeps): Promise<number> {
   if (action === 'install') {
     // unpaired, the daemon would only exit and be restarted for ever
@@ -72,6 +78,7 @@ export async function workerCommand(argv: readonly string[], deps: WorkerCliDeps
   const [command, argument, ...extra] = argv;
   // an extra argument may well be the pairing code: refuse it, and never repeat it back
   if (extra.length > 0) return deps.out(`${USAGE}\nThe pairing code is typed at the prompt, never on the command line.`), 1;
+  if (command === 'join' && argument !== undefined) return join(argument, deps);
   if (command === 'pair' && argument !== undefined) return pair(argument, deps);
   if (command === 'run' && argument === undefined) return deps.run(['run']);
   if (command === 'service') return service(argument, deps);

@@ -178,6 +178,11 @@ function pairingInput({ name, serverUrl }: Args): Extract<HostInput<'global.work
   return RPC_CATALOG['global.workers'].input.parse({ op: 'pair', ...(name === undefined ? {} : { name }), ...(serverUrl === undefined ? {} : { serverUrl }) }) as Extract<HostInput<'global.workers'>, { op: 'pair' }>;
 }
 
+/** `remote_workers` `setup_over_ssh`'s arguments as the procedure takes them; refused before the owner is asked. */
+function sshSetupInput({ host, name, serverUrl }: Args): Extract<HostInput<'global.workers'>, { op: 'sshSetup' }> {
+  return RPC_CATALOG['global.workers'].input.parse({ op: 'sshSetup', host, serverUrl, ...(name === undefined ? {} : { name }) }) as Extract<HostInput<'global.workers'>, { op: 'sshSetup' }>;
+}
+
 /** `args[key]` as a slice id, or as a milestone id. */
 function sliceIdOf(args: Args, key = 'sliceId'): SliceId {
   const value = text(args, key);
@@ -648,6 +653,29 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         if (!pairing) throw new Error('No pairing code was issued');
         return `pairing code \`${pairing.code}\` (single use, expires ${new Date(pairing.expiresAt).toISOString()}). On the new machine run \`${pairing.command}\` and enter the code when asked`;
       },
+    },
+    'remote_workers.setup_over_ssh': {
+      card: (args) => {
+        const { host, serverUrl } = sshSetupInput(args);
+        return {
+          title: `Set up ${host} as a Relay worker over SSH? Relay installs it there, pairs it with ${serverUrl} and starts it.`,
+          approveLabel: 'Set up worker',
+        };
+      },
+      run: async (args) => (await bridge.host('global.workers', sshSetupInput(args)), 'Setup started; "list" shows its progress under setups'),
+    },
+    'remote_workers.approve_join': {
+      card: async (args) => {
+        const requestId = text(args, 'requestId');
+        const { requests } = await bridge.host('global.workers', { op: 'list' });
+        const request = requests.find((each) => each.requestId === requestId);
+        if (!request) throw new Error('No machine is waiting with that request');
+        return {
+          title: `Let "${request.name}" join Relay as a worker? Only approve if it shows the check code ${request.checkCode}.`,
+          approveLabel: 'Approve machine',
+        };
+      },
+      run: async (args) => (await bridge.host('global.workers', { op: 'approveJoin', requestId: text(args, 'requestId') }), 'approved'),
     },
     // Lead's "Fix it": it starts paid work, so only the owner's click does; the alert is checked again as it runs
     'chat.fix_checks': {

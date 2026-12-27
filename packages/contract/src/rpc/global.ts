@@ -1,7 +1,7 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
-import { WORKER_LIMITS, workerCapabilities, workerId, workerRoutingFields } from '../worker';
+import { WORKER_LIMITS, workerCapabilities, workerId, workerRoutingFields, workerName } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -14,8 +14,6 @@ const usageDays = refine(
   number({ integer: true }),
   (v): string | null => (v === 7 || v === 30 || v === 90 ? null : 'expected 7, 30 or 90'),
 ) as Schema<7 | 30 | 90>;
-
-const workerName = refine(name, (value) => (value.length <= 64 ? null : 'expected at most 64 characters'));
 
 const usageCounters = {
   turns: count,
@@ -401,8 +399,9 @@ export const GLOBAL_PROCEDURES = {
   ),
   /**
    * The remote worker machines and where each project's work runs: list them, issue a pairing code, change a project's
-   * routing, let a worker work for a project or stop it, or revoke one. Every op answers the state as it now stands;
-   * `pairing` comes back only from `pair`. No answer ever holds a worker's credential.
+   * routing, let a worker work for a project or stop it, revoke one, set a Linux machine up over SSH, or approve or deny
+   * one asking to join. Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
+   * server started); `pairing` comes back only from `pair`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
     discriminated(
@@ -413,6 +412,10 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('setProjectRouting'), projectId: name, ...workerRoutingFields }),
       object({ op: literal('authorize'), workerId, projectId: name, allowed: boolean() }),
       object({ op: literal('revoke'), workerId }),
+      /** `host` is `user@host` or an SSH alias known to the server's computer; setup runs in the background. */
+      object({ op: literal('sshSetup'), host: name, name: optional(workerName), serverUrl: name }),
+      object({ op: literal('approveJoin'), requestId: name }),
+      object({ op: literal('denyJoin'), requestId: name }),
     ),
     object({
       workers: array(object({
@@ -428,6 +431,14 @@ export const GLOBAL_PROCEDURES = {
         slots: count,
       })),
       projects: array(object({ projectId: name, ...workerRoutingFields })),
+      requests: array(object({ requestId: name, name, checkCode: name, requestedAt: timestamp, expiresAt: timestamp })),
+      setups: array(object({
+        id: name,
+        host: name,
+        status: oneOf(['running', 'ready', 'failed']),
+        steps: array(object({ label: name, status: oneOf(['pending', 'running', 'done', 'failed']) })),
+        error: nullable(string()),
+      })),
       /** A single-use code, when it stops working, and the command to run on the worker machine (it then asks for the code). */
       pairing: optional(object({ code: refine(name, (code) => (code.length <= WORKER_LIMITS.code ? null : 'too long')), expiresAt: timestamp, command: name })),
     }),

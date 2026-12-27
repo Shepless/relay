@@ -2,12 +2,15 @@
 // pairing file, a folder for job files and one outbound connection. `relay worker` is the way people run it.
 import { WORKER_LIMITS, type ServerFrame, type WorkerCapabilities } from '@relay-v3/contract';
 import { realpathSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { claimHome, prepareHome, readPairing, resetJobs, savePairing, workerHome } from './credential';
-import { redeemPairingCode, runLink, type LinkOptions, type WorkerSession } from './link';
+import { askToJoin, pause, redeemPairingCode, runLink, type LinkOptions, type WorkerSession } from './link';
 import { freshCapabilities, probeCapabilities } from './probe';
 
-const USAGE = 'usage: relay-worker run | pair <server-url> (the pairing code is read from standard input)';
+const USAGE = 'usage: relay-worker run | join <server-url> | pair <server-url> (the pairing code is read from standard input)';
+/** How often a waiting join request asks for the owner's answer. */
+const JOIN_POLL_MS = 3000;
 
 export interface WorkerDeps {
   readonly home: string;
@@ -18,6 +21,8 @@ export interface WorkerDeps {
   readonly fetch?: typeof fetch;
   readonly open?: LinkOptions['open'];
   readonly lookup?: LinkOptions['lookup'];
+  readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly hostname?: () => string;
 }
 
 async function readCode(stdin: WorkerDeps['stdin']): Promise<string> {
@@ -39,6 +44,33 @@ async function pair(server: string, deps: WorkerDeps): Promise<number> {
   await savePairing(deps.home, { ...identity, server });
   deps.out(`Paired with ${server}.`);
   return 0;
+}
+
+/** Asks to join with no code, then waits for the owner to approve this machine in Relay's Inbox. */
+async function join(server: string, deps: WorkerDeps): Promise<number> {
+  await prepareHome(deps.home); // first, so an unusable folder is found before the owner is asked
+  const ask = (request: Parameters<typeof askToJoin>[1]) => askToJoin(server, request, deps.fetch, deps.lookup);
+  const asked = await ask({ op: 'request', name: (deps.hostname ?? hostname)().slice(0, 64) });
+  if (asked.status !== 'waiting') throw new Error('The server did not register the join request');
+  deps.out(`Check code: ${asked.checkCode}`);
+  deps.out('In Relay, open the Inbox and approve this machine if it shows the same code. Waiting...');
+  while (!deps.signal.aborted) {
+    await (deps.pause ?? pause)(JOIN_POLL_MS, deps.signal);
+    if (deps.signal.aborted) break;
+    const answer = await ask({ op: 'poll', requestId: asked.requestId, secret: asked.secret }).catch((error: unknown) => {
+      if (Date.now() >= asked.expiresAt) throw error;
+      return { status: 'pending' } as const; // a brief outage must not strand a request the owner may still approve
+    });
+    if (answer.status === 'pending') continue;
+    if (answer.status === 'approved') {
+      await savePairing(deps.home, { workerId: answer.workerId, credential: answer.credential, server });
+      deps.out(`Approved. Paired with ${server}.`);
+      return 0;
+    }
+    deps.out(answer.status === 'denied' ? 'The request was denied.' : 'The request expired before anyone approved it.');
+    return 1;
+  }
+  return 1;
 }
 
 /** This version runs no jobs yet, and says so rather than leaving the server waiting. */
@@ -71,6 +103,7 @@ export async function runWorker(argv: readonly string[], deps: WorkerDeps): Prom
   const [command = 'run', server, ...extra] = argv;
   if (command === 'run' && server === undefined) return run(deps);
   if (command === 'pair' && server !== undefined && extra.length === 0) return pair(server, deps);
+  if (command === 'join' && server !== undefined && extra.length === 0) return join(server, deps);
   return deps.out(USAGE), 1;
 }
 

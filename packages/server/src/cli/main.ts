@@ -24,7 +24,7 @@ import { readSecret, workerCommand } from './worker';
 declare const __RELAY_BUILD_VERSION__: string | undefined;
 const VERSION = typeof __RELAY_BUILD_VERSION__ === 'string' ? __RELAY_BUILD_VERSION__ : '0.0.0-dev';
 const SCRIPT = fileURLToPath(import.meta.url);
-const HELP = `relay [start] [path] [--no-open] | serve | service install [--no-open]|status|uninstall | uninstall [--purge] [--yes] | update [--check] [--version <v>] | auth token|reset | worker pair <server-url>|run|service install|status|uninstall | --version`;
+const HELP = `relay [start] [path] [--no-open] | serve | service install [--no-open]|status|uninstall | uninstall [--purge] [--yes] | update [--check] [--version <v>] | auth token|reset | worker join <server-url>|pair <server-url>|run|service install|status|uninstall | --version`;
 const env = process.env;
 const layout = layoutOf(env);
 const globalDbPath = join(layout.dataHome, layout.globalDbName);

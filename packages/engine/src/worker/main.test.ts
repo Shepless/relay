@@ -77,3 +77,31 @@ test('the daemon bundle carries no engine, no project store and no SQLite', asyn
   expect(inputs.filter((path) => /packages\/(storage\/src\/(?!cdp\/)|server\/)|engine\/src\/(?!worker\/|visual-qa\/)/.test(path))).toEqual([]);
   expect(Object.values(metafile.inputs).flatMap((input) => input.imports).filter((from) => from.path.includes('sqlite'))).toEqual([]);
 });
+
+test('join shows the check code, waits for the owner, and saves the pairing only once approved', async () => {
+  const home = join(root, 'joined');
+  const answers = [
+    { status: 'waiting', requestId: 'r1', secret: 's1', checkCode: 'ABC234', expiresAt: Date.now() + 600_000 }, { status: 'pending' }, null,
+    { status: 'approved', workerId, credential: 'secret' },
+    { status: 'waiting', requestId: 'r2', secret: 's2', checkCode: 'XYZ789', expiresAt: 9 }, { status: 'denied' },
+    { status: 'waiting', requestId: 'r3', secret: 's3', checkCode: 'QRS567', expiresAt: 9 }, null,
+  ];
+  const asked: unknown[] = [];
+  const lines: string[] = [];
+  /** `null` is a server that is briefly down. */
+  const reply = (answer: unknown) => (answer === null ? new Response('', { status: 502 }) : Response.json(answer));
+  const deps: WorkerDeps = {
+    home, out: (line) => void lines.push(line), signal: new AbortController().signal, stdin: (async function* () {})(),
+    hostname: () => 'box', pause: async () => undefined,
+    fetch: (async (_url: URL, init: RequestInit) => (asked.push(JSON.parse(String(init.body))), reply(answers.shift()))) as unknown as typeof fetch,
+  };
+  expect(await runWorker(['join', 'https://relay.example'], deps)).toBe(0);
+  const poll = { op: 'poll', requestId: 'r1', secret: 's1' };
+  expect(asked).toEqual([{ op: 'request', name: 'box' }, poll, poll, poll]);
+  expect(lines).toContain('Check code: ABC234');
+  expect(existsSync(join(home, 'credential.json'))).toBe(true);
+  expect(await runWorker(['join', 'https://relay.example'], { ...deps, home: join(root, 'denied') })).toBe(1);
+  expect(existsSync(join(root, 'denied', 'credential.json'))).toBe(false);
+  // still down once the request has expired: it stops
+  await expect(runWorker(['join', 'https://relay.example'], { ...deps, home: join(root, 'down') })).rejects.toThrow('HTTP 502');
+});
