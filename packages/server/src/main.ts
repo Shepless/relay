@@ -62,6 +62,7 @@ import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
 import type { ProjectServices } from './ws/project-served';
 import { PolledViewService } from './ws/server-view';
+import { createWorkerSignIns } from './worker/auth';
 import { createWorkerLink } from './worker/link';
 import { createWorkerControl } from './control/workers';
 import { createWorkerFiles } from './http/worker-files';
@@ -506,8 +507,10 @@ const readUpdate = (): void => {
     sweepInbox();
   }).catch(logNotifyFailure);
 };
+const workerLink = createWorkerLink({ workers: store.workers });
+const workerSignIns = createWorkerSignIns({ link: workerLink });
 const workerControl = createWorkerControl({
-  workers: store.workers, load: () => leases.workerLoad(), version: env.version, onJoinRequests: () => sweepInbox(),
+  workers: store.workers, load: () => leases.workerLoad(), signIns: workerSignIns, version: env.version, onJoinRequests: () => sweepInbox(),
 });
 const handlers = {
   ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases, projectsDir: env.projectsDir, home }),
@@ -584,7 +587,6 @@ const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 // quotas stay current without anyone pressing Refresh; a read still running when the next tick comes is joined, not repeated
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
-const workerLink = createWorkerLink({ workers: store.workers });
 const workerFiles = createWorkerFiles({ workers: store.workers });
 const PLACEMENT_TABLES: ReadonlySet<string> = new Set(['workers', 'worker_projects', 'projects']);
 const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
@@ -715,6 +717,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   stopUsageRefresh();
   snoozes.close();
   workerControl.close();
+  await workerSignIns.close();
   workerLink.close();
   await server.close();
   // one teardown failing never keeps the others, or the database, from being closed

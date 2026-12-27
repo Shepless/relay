@@ -10,8 +10,8 @@ type Sent = { readonly subId?: string; readonly callId?: number; readonly call?:
 const BOX = '00000000-0000-4000-8000-0000000000aa';
 const STATE = {
   workers: [{
-    id: BOX, name: 'box', status: 'online', createdAt: 1, lastSeenAt: 1, projectIds: [], running: 1, slots: 4,
-    capabilities: { os: 'linux', arch: 'x64', cpuCores: 16, memoryMb: 32_768, tools: [{ name: 'git', version: '2.45', ready: true }], browser: { ready: false, problem: 'no Chromium' }, webgl: { ready: true } },
+    id: BOX, name: 'box', status: 'online', createdAt: 1, lastSeenAt: 1, projectIds: [], running: 1, slots: 4, signIns: [],
+    capabilities: { os: 'linux', arch: 'x64', cpuCores: 16, memoryMb: 32_768, tools: [{ name: 'git', version: '2.45', ready: true }, { name: 'codex', ready: true, signedIn: false }], browser: { ready: false, problem: 'no Chromium' }, webgl: { ready: true } },
   }],
   projects: [{ projectId: 'p1', mode: 'local', needs: [] }],
   requests: [], setups: [],
@@ -27,7 +27,7 @@ async function render() {
   const calls = () => sent.filter((message) => message.call?.name === 'global.workers');
   return {
     inputs: () => calls().map((message) => message.call?.input),
-    answer: (output: object) => say({ type: 'rpc.answer', callId: calls().at(-1)?.callId, answer: { name: 'global.workers', output } }),
+    answer: (output: object, call = -1) => say({ type: 'rpc.answer', callId: calls().at(call)?.callId, answer: { name: 'global.workers', output } }),
   };
 }
 const named = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`) as HTMLElement;
@@ -63,4 +63,31 @@ test('a worker shows its load and probes, and allowing a project and revoking se
   await click(button('Revoke worker'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'revoke', workerId: BOX });
 
+});
+
+test('signing a worker\'s tool in shows the device code the worker was given, and cancels at any point', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  await screen.answer(STATE);
+  expect(named('box').textContent).toContain('Signed out');
+
+  await click(named('Sign in to Codex on box'));
+  await click(Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('ChatGPT Device Code')) as HTMLButtonElement);
+  expect(screen.inputs().at(-1)).toEqual({ op: 'signIn', workerId: BOX, tool: 'codex', methodId: 'device' });
+
+  // no link yet: the start is still unanswered, and cancelling does not wait for it
+  await click(button('Cancel'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'signInCancel', workerId: BOX, tool: 'codex' });
+  await screen.answer(STATE, -2);
+  await screen.answer(STATE);
+  await click(Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('ChatGPT Device Code')) as HTMLButtonElement);
+
+  const flow = {
+    phase: 'waiting', methodId: 'device', message: null, startedAt: 1, expiresAt: 900_000,
+    interaction: { kind: 'device_code', url: 'https://auth.openai.com/codex/device', code: 'ABCD-12345', prompt: 'Enter the code.', expiresAt: 900_000 },
+  };
+  await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], signIns: [{ tool: 'codex', flow }] }] });
+  expect(document.body.textContent).toContain('ABCD-12345');
+  await click(button('Cancel'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'signInCancel', workerId: BOX, tool: 'codex' });
 });

@@ -104,6 +104,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'chat.send#kind=steer.mentions': 'Mentions are the owner\'s `@` picks in the message box, above.',
   'global.subscriptions.change#op=add.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
   'global.subscriptions.change#op=edit.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
+  ...Object.fromEntries(['', '.workerId', '.tool', '.code'].map((field) => [`global.workers#op=signInCode${field}`, SUBSCRIPTION_SECRET_OWNER_ONLY])),
   'global.subscriptions.signIn#op=submit': SUBSCRIPTION_SECRET_OWNER_ONLY,
   'global.subscriptions.signIn#op=submit.id': SUBSCRIPTION_SECRET_OWNER_ONLY,
   'global.subscriptions.signIn#op=submit.code': SUBSCRIPTION_SECRET_OWNER_ONLY,
@@ -713,6 +714,7 @@ const PLAN: readonly Plan[] = [
       { action: 'authorize', workerId: WORKER_MACHINE, allowed: true }, { action: 'revoke', workerId: WORKER_MACHINE },
       { action: 'deny_join', requestId: 'req-1' }, { action: 'approve_join', requestId: 'req-1' },
       { action: 'setup_over_ssh', host: 'dev@box', name: 'box', serverUrl: 'https://relay.example.com' },
+      { action: 'sign_in', workerId: WORKER_MACHINE, aiTool: 'claude', methodId: 'claudeai' }, { action: 'cancel_sign_in', workerId: WORKER_MACHINE, aiTool: 'claude' },
       { action: 'pair', name: 'box', serverUrl: 'https://relay.example.com' },
     ],
     proves: () => {
@@ -722,6 +724,8 @@ const PLAN: readonly Plan[] = [
       expect(sent).toContainEqual({ op: 'authorize', workerId: WORKER_MACHINE, projectId: 'p1', allowed: true });
       expect(sent).toContainEqual({ op: 'approveJoin', requestId: 'req-1' });
       expect(sent).toContainEqual({ op: 'sshSetup', host: 'dev@box', name: 'box', serverUrl: 'https://relay.example.com' });
+      expect(sent).toContainEqual({ op: 'signIn', workerId: WORKER_MACHINE, tool: 'claude', methodId: 'claudeai' });
+      expect(sent).toContainEqual({ op: 'signInCancel', workerId: WORKER_MACHINE, tool: 'claude' });
       expect(sent.at(-1)).toEqual({ op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' });
     },
   },

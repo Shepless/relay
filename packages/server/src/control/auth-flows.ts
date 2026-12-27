@@ -177,7 +177,7 @@ export class AuthFlowManager {
   }
 
   /** Starts a new interactive sign-in flow for `ctx.subscription`, replacing any prior active flow for that subscription. */
-  start(ctx: Omit<AuthDriverContext, 'spawnAuth'>): Promise<SignInOutput> {
+  start(ctx: Omit<AuthDriverContext, 'spawnAuth'> & { readonly spawnAuth?: AuthProcessSpawner }): Promise<SignInOutput> {
     return this.serialized(ctx.subscription.id, () => this.startNow(ctx));
   }
 
@@ -200,7 +200,13 @@ export class AuthFlowManager {
   }
 
   /** Cancels any active flow for `subscriptionId` and tears down its process group; idempotent when idle. */
-  cancel(subscriptionId: string): Promise<SignInOutput> {
+  async cancel(subscriptionId: string): Promise<SignInOutput> {
+    // not queued: a start holds the queue until its first prompt, and cancelling is what ends that wait
+    const running = this.flows.get(subscriptionId);
+    if (running?.active) {
+      await this.cancelEntry(running, 'Sign-in cancelled.');
+      return outputOf(running);
+    }
     return this.serialized(subscriptionId, async () => {
       const entry = this.flows.get(subscriptionId);
       if (!entry || !entry.active) {
@@ -225,7 +231,7 @@ export class AuthFlowManager {
     this.flows.clear();
   }
 
-  private async startNow(ctx: Omit<AuthDriverContext, 'spawnAuth'>): Promise<SignInOutput> {
+  private async startNow(ctx: Parameters<AuthFlowManager['start']>[0]): Promise<SignInOutput> {
     const id = ctx.subscription.id;
     const existing = this.flows.get(id);
     if (existing?.active) await this.cancelEntry(existing, 'Replaced by a new sign-in attempt.');
@@ -248,7 +254,7 @@ export class AuthFlowManager {
 
     const driver = this.driverFor(ctx.subscription.providerKey);
     const hooks = this.hooksFor(entry);
-    const fullCtx: AuthDriverContext = { ...ctx, spawnAuth: this.spawnAuth };
+    const fullCtx: AuthDriverContext = { ...ctx, spawnAuth: ctx.spawnAuth ?? this.spawnAuth };
     void Promise.resolve()
       .then(() => driver.start(fullCtx, hooks))
       .then((handle) => this.attachHandle(entry, handle))

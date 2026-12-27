@@ -1,7 +1,7 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
-import { WORKER_LIMITS, workerCapabilities, workerId, workerRoutingFields, workerName } from '../worker';
+import { WORKER_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerRoutingFields, workerName } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -399,8 +399,9 @@ export const GLOBAL_PROCEDURES = {
   ),
   /**
    * The remote worker machines and where each project's work runs: list them, issue a pairing code, change a project's
-   * routing, let a worker work for a project or stop it, revoke one, set a Linux machine up over SSH, or approve or deny
-   * one asking to join. Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
+   * routing, let a worker work for a project or stop it, revoke one, set a Linux machine up over SSH, approve or deny
+   * one asking to join, or sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
+   * `signInCancel`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
    * server started); `pairing` comes back only from `pair`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
@@ -416,6 +417,9 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('sshSetup'), host: name, name: optional(workerName), serverUrl: name }),
       object({ op: literal('approveJoin'), requestId: name }),
       object({ op: literal('denyJoin'), requestId: name }),
+      object({ op: literal('signIn'), workerId, tool: oneOf(WORKER_AI_TOOLS), methodId: optional(name) }),
+      object({ op: literal('signInCode'), workerId, tool: oneOf(WORKER_AI_TOOLS), code: name }),
+      object({ op: literal('signInCancel'), workerId, tool: oneOf(WORKER_AI_TOOLS) }),
     ),
     object({
       workers: array(object({
@@ -429,6 +433,8 @@ export const GLOBAL_PROCEDURES = {
         /** Jobs it is running now, and how many it runs at once (0 until it has reported its capabilities). */
         running: count,
         slots: count,
+        /** Sign-ins under way or just ended on this worker. */
+        signIns: array(object({ tool: oneOf(WORKER_AI_TOOLS), flow: subscriptionAuthFlowSchema })),
       })),
       projects: array(object({ projectId: name, ...workerRoutingFields })),
       requests: array(object({ requestId: name, name, checkCode: name, requestedAt: timestamp, expiresAt: timestamp })),

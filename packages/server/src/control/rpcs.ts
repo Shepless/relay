@@ -721,6 +721,7 @@ async function ownWorkers(routes: HostRoutes, projectId: string, input: RpcInput
   if ((input.op === 'setProjectRouting' || input.op === 'authorize') && input.projectId !== projectId) {
     throw new CodedError('invalid', `An engine may only change its own project's workers, not ${input.projectId}`);
   }
+  if (input.op === 'signInCode') throw new CodedError('invalid', 'Raw auth codes may only be submitted by the owner in Server Settings → Workers');
   const { workers, projects, pairing, requests, setups } = await routes.handlers['global.workers'](input);
   return {
     workers: workers.map((worker) => ({ ...worker, projectIds: worker.projectIds.filter((id) => id === projectId) })),

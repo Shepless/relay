@@ -1040,7 +1040,7 @@ test('global.workers takes each op, bounds routing needs, and answers no credent
   for (const value of [{ op: 'revoke', workerId: 'box' }, { op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: ['git', 'git'] }, { op: 'pair', name: 'x'.repeat(65) }]) {
     expect(input.safeParse(value), JSON.stringify(value)).toMatchObject({ ok: false });
   }
-  const worker = { id: workerId, name: 'box', status: 'offline', capabilities: null, createdAt: 1, lastSeenAt: null, projectIds: ['p1'], running: 0, slots: 0 };
+  const worker = { id: workerId, name: 'box', status: 'offline', capabilities: null, createdAt: 1, lastSeenAt: null, projectIds: ['p1'], running: 0, slots: 0, signIns: [] };
   expect(output.safeParse({ workers: [worker], requests: [], setups: [], projects: [{ projectId: 'p1', mode: 'local', needs: [] }], pairing: { code: 'abc', expiresAt: 2, command: 'relay worker pair <server-url>' } })).toMatchObject({ ok: true });
   expect(output.safeParse({ workers: [{ ...worker, credential: 'secret' }], projects: [], requests: [], setups: [] })).toMatchObject({ ok: false });
 });

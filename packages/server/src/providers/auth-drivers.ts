@@ -25,7 +25,7 @@ const ALREADY_LOGGED_OUT_PATTERN = /not\s+logged\s+in|already\s+logged\s+out|no\
 
 const AGY_NO_SUBSCRIPTION_MESSAGE = 'Google account signed in, but no active Antigravity subscription was found.';
 const CODEX_DEVICE_DISABLED_MESSAGE =
-  'Device code login is disabled for this ChatGPT account. Enable "Device code login for Codex" in ChatGPT Security Settings, or sign in with an OpenAI API Key instead.';
+  'Device code login is disabled for this ChatGPT account. Enable "Device code login for Codex" in ChatGPT Security Settings';
 
 const CLAUDE_METHOD_FLAGS: Readonly<Record<string, string>> = {
   claudeai: '--claudeai',
@@ -51,14 +51,19 @@ export interface AuthDriverHandle {
   readonly process?: AuthProcess;
 }
 
+/** What a driver reads of the account it signs in; a remote worker's tool is one too. */
+type AuthSubject = Pick<Subscription, 'id' | 'label' | 'providerKey' | 'launch'> & { readonly auth: Pick<Subscription['auth'], 'authMethods'> };
+
 export interface AuthDriverContext {
-  readonly subscription: Subscription;
+  readonly subscription: AuthSubject;
   readonly methodId?: string;
   readonly env: Readonly<Record<string, string>>;
   readonly spawnAuth: AuthProcessSpawner;
   readonly runProgram: ProviderTools['run'];
   readonly probeAcp: (methodId?: string) => Promise<AcpProbe>;
   readonly signInCommand: string | null;
+  /** False where an API key cannot be given instead, so a failure does not suggest one. */
+  readonly acceptsApiKey?: boolean;
 }
 
 export interface AuthDriver {
@@ -389,7 +394,7 @@ export class CodexAuthDriver implements AuthDriver {
         stopped = true;
         const rawTail = watcher.tail();
         if (CODEX_DEVICE_DISABLED_PATTERN.test(rawTail)) {
-          hooks.fail(CODEX_DEVICE_DISABLED_MESSAGE);
+          hooks.fail(`${CODEX_DEVICE_DISABLED_MESSAGE}${ctx.acceptsApiKey === false ? '' : ', or sign in with an OpenAI API Key instead'}.`);
           return;
         }
         const detail = redactAuthOutput(rawTail).trim();

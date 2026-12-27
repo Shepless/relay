@@ -18,7 +18,20 @@ export const WORKER_LIMITS = {
   code: 64,
   needs: 32,
   tools: 128,
+  /** Characters of a sign-in's id, and of one argument of its command. */
+  signIn: 64,
 } as const;
+
+/** The AI tools a worker can be signed in to. */
+export const WORKER_AI_TOOLS = ['claude', 'codex', 'agy'] as const;
+export type WorkerAiTool = (typeof WORKER_AI_TOOLS)[number];
+
+/** The only programs a worker runs for a sign-in, argument for argument: the server can ask for nothing else. */
+export const WORKER_SIGN_IN_COMMANDS: Readonly<Record<WorkerAiTool, readonly (readonly string[])[]>> = {
+  claude: [['auth', 'login', '--claudeai'], ['auth', 'login', '--console'], ['auth', 'login', '--sso'], ['auth', 'status']],
+  codex: [['login', '--device-auth']],
+  agy: [['acp', '--login']],
+};
 
 /** A non-empty string of at most `max` characters. */
 const text = (max: number): Schema<string> => refine(string(1), (value) => (value.length <= max ? null : `expected at most ${max} characters`));
@@ -72,7 +85,8 @@ const FEATURES = ['browser', 'webgl'] as const;
 /** Whether something passed its probe on the worker (being on PATH alone does not), and if not, why. */
 const readiness = { ready: boolean(), problem: optional(text(500)) };
 const feature = object(readiness);
-const probedTool = object({ name: toolName, version: optional(text(100)), ...readiness });
+/** `signedIn` is reported for the AI tools alone, by a worker that can sign in to them. */
+const probedTool = object({ name: toolName, version: optional(text(100)), ...readiness, signedIn: optional(boolean()) });
 
 const tools = refine(listOf(probedTool, WORKER_LIMITS.tools), (list) => {
   const names = list.map((tool) => tool.name);
@@ -127,6 +141,8 @@ const work = discriminated(
 );
 
 const chunk = text(WORKER_LIMITS.chunk);
+const signInId = text(WORKER_LIMITS.signIn);
+const aiTool = oneOf(WORKER_AI_TOOLS);
 
 /** Sent by the worker. `auth` is the first frame of a connection: the credential never rides the URL. */
 const workerFrame = discriminated(
@@ -144,6 +160,10 @@ const workerFrame = discriminated(
     exitCode: nullable(number({ integer: true })),
     error: optional(text(2000)),
   }),
+  object({ type: literal('signin.output'), signInId, stream: oneOf(['stdout', 'stderr']), chunk }),
+  object({ type: literal('signin.exit'), signInId, code: nullable(number({ integer: true })) }),
+  /** Answers `signin.check` with everything the worker now knows about itself. */
+  object({ type: literal('signin.checked'), signInId, capabilities: workerCapabilities }),
 );
 export type WorkerFrame = Infer<typeof workerFrame>;
 
@@ -155,6 +175,12 @@ const serverFrame = discriminated(
   object({ type: literal('job.start'), jobId, runId, inputCommit: commitSha, work }),
   object({ type: literal('job.input'), jobId, chunk }),
   object({ type: literal('job.cancel'), jobId }),
+  /** One of `WORKER_SIGN_IN_COMMANDS`, run for as long as this connection lasts. */
+  object({ type: literal('signin.run'), signInId, tool: aiTool, args: listOf(text(WORKER_LIMITS.signIn), 8) }),
+  object({ type: literal('signin.input'), signInId, chunk }),
+  object({ type: literal('signin.cancel'), signInId }),
+  /** Asks whether the tool is signed in now. */
+  object({ type: literal('signin.check'), signInId, tool: aiTool }),
 );
 export type ServerFrame = Infer<typeof serverFrame>;
 

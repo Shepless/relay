@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 import { expect, test, vi } from 'vitest';
 import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
-import { AuthFlowManager, killAuthProcess, redactAuthOutput, type AuthDriver, type AuthProcess } from './auth-flows';
+import { AuthFlowManager, killAuthProcess, redactAuthOutput, type AuthDriver, type AuthDriverContext, type AuthProcess } from './auth-flows';
 import { fakeEngines, fakeTools, probeAnswer } from './fixture';
 import { globalHandlers } from './rpcs';
 import { SecretBox } from './secret-box';
@@ -41,7 +41,7 @@ function fakeProcess(options: { readonly ignoreTerm?: boolean } = {}) {
 }
 
 /** A waiting browser_code driver that records submitted codes and process teardown. */
-function waitingDriver(onSpawn: (sub: Subscription) => ReturnType<typeof fakeProcess>, key = 'claude'): AuthDriver {
+function waitingDriver(onSpawn: (sub: AuthDriverContext['subscription']) => ReturnType<typeof fakeProcess>, key = 'claude'): AuthDriver {
   return {
     key,
     async start(ctx, hooks) {

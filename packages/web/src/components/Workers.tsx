@@ -10,6 +10,7 @@ import { Input, Select, Switch } from './relay/Form';
 import { EmptyState, FlatGroup } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
 import { useDraft } from './SettingsPanel';
+import { WorkerAiTools } from './WorkerSignIn';
 import { ago } from './work-index';
 
 type State = RpcOutput<'global.workers'>;
@@ -88,7 +89,7 @@ export function Workers() {
       >
         {failure !== null && <p role="alert" className="small py-2 text-destructive max-md:px-4">{failure}</p>}
         {state !== null && loadError !== null && <p role="alert" className="small py-2 text-destructive max-md:px-4">Could not refresh: {loadError}</p>}
-        <WorkerList state={state} loadError={loadError} projects={projects} onRetry={() => void refresh()} onChange={change} />
+        <WorkerList state={state} loadError={loadError} projects={projects} onRetry={() => void refresh()} onChange={change} onState={show} />
       </FlatGroup>
       {state !== null && state.workers.some((worker) => worker.status !== 'revoked') && (
         <FlatGroup label="Where work runs">
@@ -104,9 +105,9 @@ export function Workers() {
   );
 }
 
-function WorkerList({ state, loadError, projects, onRetry, onChange }: {
+function WorkerList({ state, loadError, projects, onRetry, onChange, onState }: {
   readonly state: State | null; readonly loadError: string | null; readonly projects: readonly Project[];
-  readonly onRetry: () => void; readonly onChange: (change: Change) => void;
+  readonly onRetry: () => void; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
 }) {
   if (state === null) {
     if (loadError === null) return <div aria-busy="true" className="max-md:px-4"><Skeleton className="h-24 w-full rounded-lg" /></div>;
@@ -115,7 +116,7 @@ function WorkerList({ state, loadError, projects, onRetry, onChange }: {
   if (state.workers.length === 0) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux machine to run builds and checks on it." />;
   return (
     <ul aria-label="Workers" className="flex min-w-0 flex-col gap-3 max-md:px-4">
-      {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} projects={projects} onChange={onChange} />)}
+      {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} projects={projects} onChange={onChange} onState={onState} />)}
     </ul>
   );
 }
@@ -126,7 +127,9 @@ function summaryOf(worker: Worker): string {
   return `Running ${worker.running} of ${worker.slots} ${worker.slots === 1 ? 'job' : 'jobs'}`;
 }
 
-function WorkerCard({ worker, projects, onChange }: { readonly worker: Worker; readonly projects: readonly Project[]; readonly onChange: (change: Change) => void }) {
+function WorkerCard({ worker, projects, onChange, onState }: {
+  readonly worker: Worker; readonly projects: readonly Project[]; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
+}) {
   const [revoking, setRevoking] = useState(false);
   const status = STATUS[worker.status];
   const revoked = worker.status === 'revoked';
@@ -144,6 +147,7 @@ function WorkerCard({ worker, projects, onChange }: { readonly worker: Worker; r
         {!revoked && <Button size="sm" variant="danger" onClick={() => setRevoking(true)}>Revoke</Button>}
       </div>
       {!revoked && <Capabilities capabilities={worker.capabilities} />}
+      {!revoked && <WorkerAiTools worker={worker} onState={onState} />}
       {!revoked && projects.length > 0 && (
         <div className="flex min-w-0 flex-col border-t border-hairline pt-1">
           {projects.map((project) => (

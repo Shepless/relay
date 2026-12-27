@@ -5,6 +5,7 @@ import { realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { claimHome, prepareHome, readPairing, resetJobs, savePairing, workerHome } from './credential';
+import { createSignInHost, type SignInHostOptions } from './auth';
 import { askToJoin, pause, redeemPairingCode, runLink, type LinkOptions, type WorkerSession } from './link';
 import { freshCapabilities, probeCapabilities } from './probe';
 
@@ -23,6 +24,7 @@ export interface WorkerDeps {
   readonly lookup?: LinkOptions['lookup'];
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly hostname?: () => string;
+  readonly signIn?: Omit<SignInHostOptions, 'capabilities'>;
 }
 
 async function readCode(stdin: WorkerDeps['stdin']): Promise<string> {
@@ -74,7 +76,7 @@ async function join(server: string, deps: WorkerDeps): Promise<number> {
 }
 
 /** This version runs no jobs yet, and says so rather than leaving the server waiting. */
-function onFrame(frame: ServerFrame, session: WorkerSession): void {
+function refuseJob(frame: ServerFrame, session: WorkerSession): void {
   if (frame.type !== 'job.start') return;
   session.send({
     type: 'job.done', jobId: frame.jobId, status: 'failed', inputCommit: frame.inputCommit, resultCommit: null, exitCode: null,
@@ -89,8 +91,13 @@ async function run(deps: WorkerDeps): Promise<number> {
   if (!claim) return deps.out('A Relay worker is already running on this machine.'), 1;
   try {
     await resetJobs(deps.home);
+    const capabilities = freshCapabilities(deps.probe ?? probeCapabilities);
+    const signIns = createSignInHost({ ...deps.signIn, capabilities });
+    const onFrame = (frame: ServerFrame, session: WorkerSession): void => {
+      if (!signIns.handle(frame, session)) refuseJob(frame, session);
+    };
     await runLink({
-      pairing, capabilities: freshCapabilities(deps.probe ?? probeCapabilities), onFrame, log: deps.out, signal: deps.signal,
+      pairing, capabilities, onFrame, log: deps.out, signal: deps.signal,
       ...(deps.open ? { open: deps.open } : {}), ...(deps.lookup ? { lookup: deps.lookup } : {}),
     });
     return 0;

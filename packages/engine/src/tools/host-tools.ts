@@ -544,6 +544,8 @@ function workerActions(bridge: HostBridge, projectId: string): Record<string, To
     authorize: (args) => call({ op: 'authorize', workerId: args.workerId, projectId, allowed: args.allowed }),
     revoke: (args) => call({ op: 'revoke', workerId: args.workerId }),
     deny_join: (args) => call({ op: 'denyJoin', requestId: args.requestId }),
+    sign_in: (args) => call({ op: 'signIn', workerId: args.workerId, tool: args.aiTool, methodId: args.methodId }),
+    cancel_sign_in: (args) => call({ op: 'signInCancel', workerId: args.workerId, tool: args.aiTool }),
   };
 }
 

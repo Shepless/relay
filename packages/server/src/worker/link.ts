@@ -1,7 +1,7 @@
 // Where remote worker daemons connect. A worker opens one WebSocket outward to this server, signs in with its own
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
-import { parseWorkerFrame, type WorkerFrame } from '@relay-v3/contract';
+import { parseWorkerFrame, type ServerFrame, type WorkerFrame } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
@@ -52,6 +52,16 @@ export function workerTransportAllowed(headers: IncomingHttpHeaders, remoteAddre
 }
 
 type AuthFrame = Extract<WorkerFrame, { type: 'auth' }>;
+type SignInReply = Extract<WorkerFrame, { type: `signin.${string}` }>;
+
+/** One signed-in worker's connection, as whatever asks it to do something sees it. */
+export interface WorkerChannel {
+  /** Aborts when this connection ends: nothing asked over it is answered after that. */
+  readonly signal: AbortSignal;
+  send(frame: ServerFrame): void;
+  /** Hears the worker's sign-in frames; returns the call that stops. */
+  listen(hear: (frame: SignInReply) => void): () => void;
+}
 
 interface Session {
   readonly peer: Peer;
@@ -67,6 +77,8 @@ interface Connection {
   readonly socket: Duplex;
   session?: Session;
   cancelTimer: () => void;
+  readonly gone: AbortController;
+  readonly listeners: Set<(frame: SignInReply) => void>;
 }
 
 interface WorkerLinkOptions {
@@ -96,6 +108,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
   const ended = (connection: Connection): void => {
     if (!connections.delete(connection)) return;
     connection.cancelTimer();
+    connection.gone.abort();
     const { session } = connection;
     if (!session) pending -= 1;
     else if (sessions.get(session.id) === connection) {
@@ -138,10 +151,14 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     if (parsed.frame.type === 'auth') return signIn(connection, parsed.frame);
     // heartbeats only need to be heard; job frames have no reader until jobs are sent
     armSilence(connection);
+    const { frame } = parsed;
+    if (frame.type !== 'signin.output' && frame.type !== 'signin.exit' && frame.type !== 'signin.checked') return;
+    if (frame.type === 'signin.checked' && connection.session) workers.setCapabilities(connection.session.id, frame.capabilities);
+    for (const hear of [...connection.listeners]) hear(frame);
   };
 
   const open = (peer: Peer, socket: Duplex) => {
-    const connection: Connection = { peer, socket, cancelTimer: () => undefined };
+    const connection: Connection = { peer, socket, cancelTimer: () => undefined, gone: new AbortController(), listeners: new Set() };
     connections.add(connection);
     pending += 1;
     connection.cancelTimer = schedule(() => drop(connection, CLOSE.silent, 'Did not sign in in time'), AUTH_MS);
@@ -165,6 +182,21 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
       if (!workerTransportAllowed(req.headers, req.socket.remoteAddress)) return refuseUpgrade(socket, 403);
       if (pending >= MAX_PENDING) return refuseUpgrade(socket, 503);
       acceptWebSocket(req, socket, head, (peer) => open(peer, socket));
+    },
+    /** The live connection of a signed-in worker; null while it is offline. */
+    channel(workerId: string): WorkerChannel | null {
+      const connection = sessions.get(workerId);
+      if (!connection) return null;
+      return {
+        signal: connection.gone.signal,
+        send: (frame) => {
+          if (!connection.gone.signal.aborted) connection.peer.send(JSON.stringify(frame));
+        },
+        listen: (hear) => {
+          connection.listeners.add(hear);
+          return () => void connection.listeners.delete(hear);
+        },
+      };
     },
     /** Called when a worker's row changes: one revoked or removed is disconnected at once. */
     recheck(workerId: string): void {

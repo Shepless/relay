@@ -5,6 +5,7 @@ import { isLoopbackUrl, WORKER_PATHS, type RpcHandler, type RpcInput, type RpcOu
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
+import type { WorkerSignIns } from '../worker/auth';
 import { bootstrapOverSsh, isSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
 import { CodedError } from '../ws/project-served';
 import { createJoinRequests } from './worker-joins';
@@ -26,6 +27,7 @@ interface WorkerControlOptions {
   readonly workers: GlobalStore['workers'];
   /** The jobs each worker is running now, as the lease arbiter holds them. */
   readonly load?: () => ReadonlyMap<string, number>;
+  readonly signIns?: WorkerSignIns;
   readonly now?: () => number;
   /** Runs `run` once after `ms`; returns the call that cancels it. */
   readonly schedule?: (run: () => void, ms: number) => () => void;
@@ -36,6 +38,10 @@ interface WorkerControlOptions {
   /** The machines waiting to join changed. */
   readonly onJoinRequests?: () => void;
 }
+
+type SignInOp = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' }>;
+const isSignInOp = (input: RpcInput<'global.workers'>): input is SignInOp =>
+  input.op === 'signIn' || input.op === 'signInCode' || input.op === 'signInCancel';
 
 const scheduleTimeout = (run: () => void, ms: number): (() => void) => {
   const timer = setTimeout(run, ms);
@@ -53,7 +59,7 @@ function originOf(serverUrl: string): string {
 const joinCommand = (serverUrl: string | undefined): string => `relay worker pair ${serverUrl === undefined ? '<server-url>' : originOf(serverUrl)}`;
 
 export function createWorkerControl({
-  workers, load = () => new Map<string, number>(), now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
+  workers, load = () => new Map<string, number>(), signIns, now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
   version = '', onJoinRequests = () => undefined,
 }: WorkerControlOptions) {
   /** Unredeemed codes, oldest first. */
@@ -148,8 +154,20 @@ export function createWorkerControl({
     if (!workers.routing(projectId)) throw new CodedError('notFound', `No project ${projectId}`);
   };
 
+  const signIn = async (input: SignInOp): Promise<void> => {
+    const worker = find(input.workerId);
+    if (worker.status === 'revoked') throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
+    if (!signIns) throw new CodedError('notFound', 'This server cannot sign workers in');
+    if (input.op === 'signInCode') return signIns.submit(worker.id, input.tool, input.code);
+    if (input.op === 'signInCancel') return signIns.cancel(worker.id, input.tool);
+    const probed = worker.capabilities?.tools.find((each) => each.name === input.tool);
+    if (!probed?.ready) throw new CodedError('conflict', `${input.tool} is not ready on ${worker.name}`);
+    if (probed.signedIn === undefined) throw new CodedError('conflict', `Update ${worker.name} before signing it in from here`);
+    return signIns.start(worker, input.tool, input.methodId);
+  };
+
   /** Applies a change; a revoked worker's socket is then closed by the server's watch on the `workers` table. */
-  const apply = (input: RpcInput<'global.workers'>): Pairing | undefined => {
+  const apply = (input: Exclude<RpcInput<'global.workers'>, SignInOp>): Pairing | undefined => {
     switch (input.op) {
       case 'list':
         return undefined;
@@ -182,11 +200,18 @@ export function createWorkerControl({
 
   const listed = () => {
     const running = load();
-    return workers.list().map((worker) => ({ ...worker, running: running.get(worker.id) ?? 0, slots: worker.capabilities ? workerSlots(worker.capabilities) : 0 }));
+    return workers.list().map((worker) => ({
+      ...worker,
+      running: running.get(worker.id) ?? 0,
+      slots: worker.capabilities ? workerSlots(worker.capabilities) : 0,
+      signIns: signIns?.list(worker.id) ?? [],
+    }));
   };
 
   const manage: RpcHandler<'global.workers'> = async (input) => {
-    const pairing = apply(input);
+    let pairing: Pairing | undefined;
+    if (isSignInOp(input)) await signIn(input);
+    else pairing = apply(input);
     return { workers: listed(), projects: workers.routings(), requests: joins.waiting(), setups: [...setups.values()], ...(pairing ? { pairing } : {}) };
   };
 

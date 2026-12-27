@@ -1,6 +1,6 @@
 // What this machine can really do. A tool counts only once it has run and produced something, and the browser only
 // once it has drawn a page: a program on PATH that cannot start is reported as not ready, with the reason.
-import type { WorkerCapabilities } from '@relay-v3/contract';
+import { WORKER_AI_TOOLS, type WorkerAiTool, type WorkerCapabilities } from '@relay-v3/contract';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { arch, availableParallelism, platform, tmpdir, totalmem } from 'node:os';
@@ -10,6 +10,7 @@ import type { BrowserDriver, BrowserPage } from '../visual-qa/types';
 
 const TOOL_TIMEOUT_MS = 60_000;
 const BROWSER_TIMEOUT_MS = 60_000;
+const SIGNED_IN_TIMEOUT_MS = 20_000;
 const MAX_PROBLEM_CHARS = 300;
 /** Old enough to probe again at the next connection, so a new tool or a one-off failure is noticed. */
 const PROBE_MAX_AGE_MS = 60 * 60 * 1_000;
@@ -20,12 +21,26 @@ interface Ran {
   readonly output: string;
 }
 
-export type ProbeRun = (command: string, args: readonly string[], cwd: string) => Promise<Ran>;
+interface RunLimits {
+  readonly timeoutMs?: number;
+  /** Text on stderr that already answers the question with a no: the program is ended there and counts as failed. */
+  readonly failsOn?: string | undefined;
+}
 
-const execProbe: ProbeRun = (command, args, cwd) => new Promise((done) => {
-  execFile(command, [...args], { cwd, timeout: TOOL_TIMEOUT_MS, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
+export type ProbeRun = (command: string, args: readonly string[], cwd: string, limits?: RunLimits) => Promise<Ran>;
+
+const execProbe: ProbeRun = (command, args, cwd, { timeoutMs = TOOL_TIMEOUT_MS, failsOn } = {}) => new Promise((done) => {
+  const answered = new AbortController();
+  const child = execFile(command, [...args], { cwd, timeout: timeoutMs, killSignal: 'SIGKILL', signal: answered.signal }, (error, stdout, stderr) => {
     const code = !error ? 0 : typeof error.code === 'number' ? error.code : error.code === 'ENOENT' ? 127 : 1;
     done({ code, output: `${stdout}${stderr}` });
+  });
+  if (failsOn === undefined) return;
+  let seen = '';
+  child.stderr?.on('data', (text: string) => {
+    seen += text;
+    if (seen.includes(failsOn)) answered.abort();
+    seen = seen.slice(-failsOn.length);
   });
 });
 
@@ -53,11 +68,34 @@ const TOOLS: readonly ToolProbe[] = [
     version: ['cargo', '--version'],
   },
   { name: 'openscad', files: { 'cube.scad': 'cube(1);\n' }, work: ['openscad', '-o', 'cube.stl', 'cube.scad'], makes: 'cube.stl', version: ['openscad', '--version'] },
-  // whether an AI tool is signed in only shows when a session starts
   { name: 'claude', version: ['claude', '--version'] },
   { name: 'codex', version: ['codex', '--version'] },
   { name: 'agy', version: ['agy', '--version'] },
 ];
+
+/** A command of each AI tool that exits 0 only when it is signed in, without calling a model. */
+const SIGNED_IN: Readonly<Record<WorkerAiTool, readonly string[]>> = {
+  claude: ['auth', 'status'],
+  codex: ['login', 'status'],
+  agy: ['-p', '/usage'],
+};
+/** A signed-out `agy` says so at once, then waits a minute for someone to sign in. */
+const SIGNED_OUT_TEXT: Partial<Readonly<Record<WorkerAiTool, string>>> = { agy: 'Authentication required' };
+const isAiTool = (name: string): name is WorkerAiTool => (WORKER_AI_TOOLS as readonly string[]).includes(name);
+
+async function signedInIn(tool: WorkerAiTool, folder: string, run: ProbeRun): Promise<boolean> {
+  return (await run(tool, SIGNED_IN[tool], folder, { timeoutMs: SIGNED_IN_TIMEOUT_MS, failsOn: SIGNED_OUT_TEXT[tool] })).code === 0;
+}
+
+/** Asks one AI tool, in a throwaway folder, whether it is signed in now. */
+export async function probeSignedIn(tool: WorkerAiTool, run: ProbeRun = execProbe): Promise<boolean> {
+  const folder = await mkdtemp(join(tmpdir(), 'relay-probe-'));
+  try {
+    return await signedInIn(tool, folder, run);
+  } finally {
+    await rm(folder, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
 
 function problemOf({ code, output }: Ran): string {
   if (code === 127) return 'not installed';
@@ -85,7 +123,7 @@ async function probeTool(tool: ToolProbe, root: string, run: ProbeRun): Promise<
   if (tool.makes !== undefined && !(await stat(join(folder, tool.makes)).then((made) => made.size > 0, () => false))) {
     return { ...known, ready: false, problem: 'ran but produced nothing' };
   }
-  return { ...known, ready: true };
+  return { ...known, ready: true, ...(isAiTool(name) ? { signedIn: await signedInIn(name, folder, run) } : {}) };
 }
 
 const MARKER = 'relay-probe';
@@ -148,11 +186,26 @@ export async function probeCapabilities({ run = execProbe, browser = cdpBrowserD
   }
 }
 
+export interface Capabilities {
+  (): Promise<WorkerCapabilities>;
+  /** Records a newer answer about one AI tool without probing the whole machine again. */
+  setSignedIn(tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities>;
+}
+
 /** Probes on first use, then again only once the last answer is old. */
-export function freshCapabilities(probe: () => Promise<WorkerCapabilities>, now: () => number = () => performance.now()): () => Promise<WorkerCapabilities> {
+export function freshCapabilities(probe: () => Promise<WorkerCapabilities>, now: () => number = () => performance.now()): Capabilities {
   let last: { readonly at: number; readonly found: WorkerCapabilities } | undefined;
-  return async () => {
+  const current = async (): Promise<WorkerCapabilities> => {
     if (!last || now() - last.at > PROBE_MAX_AGE_MS) last = { found: await probe(), at: now() };
     return last.found;
   };
+  return Object.assign(current, {
+    async setSignedIn(tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities> {
+      if (!last) await current();
+      // whatever its age: the owner is waiting on this answer, and an old probe is redone at the next connection
+      const { found, at } = last!;
+      last = { found: { ...found, tools: found.tools.map((each) => (each.name === tool ? { ...each, signedIn } : each)) }, at };
+      return last.found;
+    },
+  });
 }

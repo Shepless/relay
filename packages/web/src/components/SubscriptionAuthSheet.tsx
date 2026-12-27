@@ -281,23 +281,23 @@ interface FooterParams {
   readonly onClose: () => void;
 }
 
-function buildInteractionFooter(
+export function buildInteractionFooter(
   interaction: SubscriptionAuthInteraction,
   verifying: boolean,
-  { pending, codeReady, onCancelFlow, onProbe, onClose }: Pick<FooterParams, 'pending' | 'codeReady' | 'onCancelFlow' | 'onProbe' | 'onClose'>,
+  { pending, cancelDisabled = pending, codeReady, onCancelFlow, onProbe, onClose }: Pick<FooterParams, 'pending' | 'codeReady' | 'onCancelFlow' | 'onProbe' | 'onClose'> & { readonly cancelDisabled?: boolean },
 ): ReactNode {
   switch (interaction.kind) {
     case 'browser_code':
       return (
         <>
-          <Button className="max-md:flex-1 md:first:ml-auto" disabled={pending} onClick={onCancelFlow}>Cancel</Button>
+          <Button className="max-md:flex-1 md:first:ml-auto" disabled={cancelDisabled} onClick={onCancelFlow}>Cancel</Button>
           <Button variant="primary" type="submit" form={CODE_FORM} className="max-md:flex-1" loading={verifying} disabled={pending || verifying || !codeReady}>
             {verifying ? 'Verifying…' : 'Complete sign-in'}
           </Button>
         </>
       );
     case 'device_code':
-      return <Button className="max-md:flex-1 md:ml-auto" disabled={pending} onClick={onCancelFlow}>Cancel</Button>;
+      return <Button className="max-md:flex-1 md:ml-auto" disabled={cancelDisabled} onClick={onCancelFlow}>Cancel</Button>;
     case 'command':
       return (
         <>
@@ -348,7 +348,7 @@ interface ActiveInteractionStepProps {
   readonly onSubmitCode: () => void;
 }
 
-function ActiveInteractionStep({ providerKey, interaction, verifying, pending, code, onCodeChange, onSubmitCode }: ActiveInteractionStepProps) {
+export function ActiveInteractionStep({ providerKey, interaction, verifying, pending, code, onCodeChange, onSubmitCode }: ActiveInteractionStepProps) {
   switch (interaction.kind) {
     case 'browser_code':
       return (
@@ -369,7 +369,7 @@ function ActiveInteractionStep({ providerKey, interaction, verifying, pending, c
   }
 }
 
-function FlowSpinnerBox({ verifying }: { readonly verifying: boolean }) {
+export function FlowSpinnerBox({ verifying, where = 'this host' }: { readonly verifying: boolean; readonly where?: string }) {
   return (
     <Row gap={3} className="rounded-md bg-card p-3">
       <Spinner className="text-info" />
@@ -378,7 +378,7 @@ function FlowSpinnerBox({ verifying }: { readonly verifying: boolean }) {
           <span role="status">{verifying ? 'Verifying sign-in…' : 'Starting sign-in…'}</span>
         </Text>
         <Text variant="small" muted>
-          {verifying ? 'Checking credentials with the provider on this host.' : 'Launching the provider auth flow on this host.'}
+          {verifying ? `Checking credentials with the provider on ${where}.` : `Launching the provider auth flow on ${where}.`}
         </Text>
       </Column>
     </Row>
@@ -415,7 +415,10 @@ function InteractiveBody({ subscription, methods, flow, pending, code, onCodeCha
   );
 }
 
-function TerminalFlowCallout({ subscription, flow, onSwitchToSecret }: { readonly subscription: Subscription; readonly flow: SubscriptionAuthFlow | null; readonly onSwitchToSecret: () => void }) {
+/** What the method list and its outcome need of the account: a subscription, or a tool on a worker. */
+type AuthSubject = Pick<Subscription, 'label' | 'providerKey'>;
+
+function TerminalFlowCallout({ subscription, flow, onSwitchToSecret }: { readonly subscription: AuthSubject; readonly flow: SubscriptionAuthFlow | null; readonly onSwitchToSecret?: (() => void) | undefined }) {
   if (flow === null || isActiveAuthFlow(flow)) return null;
   if (flow.phase === 'succeeded') {
     return (
@@ -439,30 +442,31 @@ function TerminalFlowCallout({ subscription, flow, onSwitchToSecret }: { readonl
         icon="octagon-x"
         title={deviceDisabled ? 'Enable device code login in ChatGPT security settings' : 'Sign-in failed'}
         description={flow.message ?? 'Authentication did not complete.'}
-        actions={deviceDisabled ? <Button variant="primary" size="sm" onClick={onSwitchToSecret}>Switch to OpenAI API Key</Button> : undefined}
+        actions={deviceDisabled && onSwitchToSecret !== undefined ? <Button variant="primary" size="sm" onClick={onSwitchToSecret}>Switch to OpenAI API Key</Button> : undefined}
       />
     </div>
   );
 }
 
 interface MethodPickerProps {
-  readonly subscription: Subscription;
+  readonly subscription: AuthSubject;
   readonly methods: readonly MethodChoice[];
   readonly flow: SubscriptionAuthFlow | null;
   readonly pending: boolean;
   readonly onStart: (methodId: string) => void;
-  readonly onSwitchToSecret: () => void;
+  readonly onSwitchToSecret?: () => void;
+  readonly where?: string;
 }
 
 function methodIcon(methodId: string): 'terminal' | 'globe' {
   return /device|cli|command|code/i.test(methodId) ? 'terminal' : 'globe';
 }
 
-function MethodPicker({ subscription, methods, flow, pending, onStart, onSwitchToSecret }: MethodPickerProps) {
+export function MethodPicker({ subscription, methods, flow, pending, onStart, onSwitchToSecret, where = 'this host' }: MethodPickerProps) {
   return (
     <Column gap={3}>
       <TerminalFlowCallout subscription={subscription} flow={flow} onSwitchToSecret={onSwitchToSecret} />
-      <Text variant="small" muted as="p">Choose how Relay authenticates with {subscription.label} on this host.</Text>
+      <Text variant="small" muted as="p">Choose how Relay authenticates with {subscription.label} on {where}.</Text>
       <FlatList className="max-md:-mx-4" aria-label={`${subscription.label} sign-in methods`}>
         {methods.map((method, index) => (
           <FlatListRow key={method.id} className="before:left-[3.25rem] md:before:left-12">
