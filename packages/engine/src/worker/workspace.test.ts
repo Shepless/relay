@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { afterAll, expect, test } from 'vitest';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { commit, read, sh, tempRepo } from '../git/fixture';
+import { runWorkerChecks } from './checks';
 import { prepareRunWorkspace, type WorkspaceInput } from './workspace';
 
 const { root, repo, cleanup } = tempRepo();
@@ -56,4 +58,57 @@ test('checks out the exact commit, keeps the folder warm, and installs again onl
   rmSync(join(staged, '.env'));
   await step(n, commit(repo, { 'a.txt': 'four' }), sourceOnly);
   expect([read(dir, 'cache.log'), read(dir, '.env')]).toEqual(['x\n', null]);
+});
+
+test('prepares the declared tools before installing, shows them to installs and checks, and keeps them across restarts', async () => {
+  const project = tempRepo();
+  try {
+    const home = join(project.root, 'home');
+    const machine = { platform: 'linux', arch: 'x64' };
+    const declaration = (installInputs: string[]): string => JSON.stringify({ version: 1, os: ['linux'], setup: 'tools.sh', path: ['bin'], installInputs });
+    // The setup notes each build beside the tools folder; the tool it makes is what the install and the check run.
+    const setup = 'mkdir -p "$RELAY_TOOLS/bin" && printf \'#!/bin/sh\\necho tool-ran\\n\' > "$RELAY_TOOLS/bin/mytool" && chmod +x "$RELAY_TOOLS/bin/mytool" && echo built >> "$RELAY_TOOLS.builds"\n';
+    const recipe = { install: ['mytool >> install.log'], copy: [], link: [] };
+    let n = 0;
+    const step = async (tip: string, base?: string) => {
+      n += 1;
+      const file = join(project.root, `${n}.bundle`);
+      await createBundle(project.repo, { file, ref: JOB_REF(jobId(n)), tip, base });
+      return prepareRunWorkspace(home, { runId, jobId: jobId(n), inputCommit: tip, recipe, bundle: { file, base } }, machine);
+    };
+    const builds = (): string[] => readdirSync(join(home, 'environments')).filter((name) => name.endsWith('.builds'));
+
+    const first = commit(project.repo, {
+      '.gitignore': 'install.log\n', 'relay.environment.json': declaration(['gen/schema.txt']), 'tools.sh': setup, 'gen/schema.txt': 'v1',
+    });
+    const workspace = await step(first);
+    expect(read(workspace.dir, 'install.log')).toBe('tool-ran\n');
+    const { ran } = await runWorkerChecks({
+      checks: [{ cwd: '.', command: 'mytool' }], dir: workspace.dir, logDir: workspace.logDir, env: workspace.env,
+      timeoutMs: 30_000, signal: new AbortController().signal, parallel: false,
+    });
+    expect(ran[0]!.result.output).toContain('tool-ran');
+
+    // A restart clears `jobs/` only: the cached tools stay and are not built again.
+    rmSync(join(home, 'jobs'), { recursive: true });
+    await step(first);
+    expect(readFileSync(join(home, 'environments', builds()[0]!), 'utf8')).toBe('built\n');
+    expect(read(workspace.dir, 'install.log')).toBe('tool-ran\n');
+
+    // A declared install input changes: the install runs again, and an unrelated file does not.
+    const second = commit(project.repo, { 'gen/schema.txt': 'v2' });
+    await step(second, first);
+    expect(read(workspace.dir, 'install.log')).toBe('tool-ran\ntool-ran\n');
+    // The declared list replaces the built-in one, so a dependency file it leaves out does not count either.
+    const third = commit(project.repo, { 'other.txt': 'x', 'package.json': '{}' });
+    await step(third, second);
+    expect(read(workspace.dir, 'install.log')).toBe('tool-ran\ntool-ran\n');
+
+    // Only the tools change: what was installed with the old ones is installed again with the new.
+    await step(commit(project.repo, { 'tools.sh': setup.replace('tool-ran', 'new-tool-ran') }), third);
+    expect(read(workspace.dir, 'install.log')).toBe('tool-ran\ntool-ran\nnew-tool-ran\n');
+  } finally {
+    execFileSync('chmod', ['-R', 'u+w', project.root]); // the cached tools are read-only
+    project.cleanup();
+  }
 });

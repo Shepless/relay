@@ -81,6 +81,8 @@ interface RunChecksOptions {
   readonly logDir?: string | undefined;
   /** The slice's changed paths (base to HEAD, both sides of a rename, deletions); only a check that names `CHANGED_FILES_ENV` is given them. */
   readonly changedFiles?: readonly string[] | undefined;
+  /** The project's prepared tools (`PATH` and the like), added to every check's environment. */
+  readonly env?: Readonly<Record<string, string>> | undefined;
 }
 
 /** A check opts in to the changed-file list by naming this variable in its command; it holds the path of a file of NUL-separated repository paths. */
@@ -331,7 +333,7 @@ async function runOne(
       return () => { apart?.(); over?.(); };
     },
     ...logAt(options.logDir, index, probe),
-    ...listEnv(check, listFile),
+    env: { ...options.env, ...listEnv(check, listFile).env },
     ...limitsOf(remaining, idleTimeoutMs, onOutput),
   });
   return { result, last: result.classification === 'timed_out' && deadline !== undefined && now() >= deadline };

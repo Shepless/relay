@@ -1,9 +1,11 @@
 // A run's one working folder on the worker: the step's exact input commit, set up by the shared workspace module. The
 // folder outlives each job, so dependencies and build output stay warm; it goes when the worker next starts (`jobs/`).
+// The project's declared tools are cached in `environments/`, beside `jobs/`, so a restart never rebuilds them.
 import { isId, type JobId, type RunId } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { prepareEnvironment, type PreparedEnvironment } from '../execution/environment';
 import { isDependencyFile, prepareWorkspace, validateRecipePaths, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
 import { JOB_REF, unpackBundle } from '../git/bundle';
 import { runGit } from '../git/git';
@@ -35,20 +37,29 @@ export interface RunWorkspace {
   readonly logDir: string;
   /** Notes a process group started for the job. */
   readonly supervise?: Supervise | undefined;
+  /** The project's prepared tools, for the job's commands. */
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/** This machine's facts, replaceable so the tool cache's routing is testable. */
+export interface WorkspaceOptions extends InstallOptions {
+  readonly platform?: string | undefined;
+  readonly arch?: string | undefined;
 }
 
 /**
  * Brings the run's folder to `inputCommit` (tracked changes and untracked files dropped, ignored ones kept) and sets it
  * up. The recipe's files are replaced every time, so one no longer supplied is gone; its installs run again only when
- * they or a dependency file changed, or something they left there is missing.
+ * they, the tools or a file that decides them changed, or something they left there is missing.
  * One job at a time per run (`jobs`). A failure or abort throws, and the next call installs again.
  */
 export async function prepareRunWorkspace(
-  home: string, input: WorkspaceInput, options: InstallOptions = {},
+  home: string, input: WorkspaceInput, options: WorkspaceOptions = {},
 ): Promise<RunWorkspace> {
   const { runId, jobId, inputCommit, recipe, bundle, stagedFilesDir } = input;
   if (!isId('run', runId) || !isId('job', jobId)) throw new Error('Not a run or job ID');
-  const { signal } = options;
+  const { platform, arch, ...install } = options;
+  const { signal } = install;
   const run = join(home, 'jobs', 'runs', runId);
   const dir = join(run, 'tree');
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -66,17 +77,20 @@ export async function prepareRunWorkspace(
   const supplied = await suppliedFiles(recipe, stagedFilesDir);
   // Saved before any is placed, so a job stopped midway still has its files cleared by the next.
   await writeFile(stateFile, JSON.stringify({ placed: supplied, installed } satisfies WarmState));
-  await prepareWorkspace(dir, { ...recipe, install: [] }, { ...options, stagedFilesDir });
+  await prepareWorkspace(dir, { ...recipe, install: [] }, { ...install, stagedFilesDir });
 
-  const fingerprint = await installFingerprint(dir, recipe, signal);
+  // Before any install: the tools may be what installs need (a compiler, a package manager).
+  const tools = await prepareTools(dir, home, { ...install, platform, arch });
+  const env = tools?.env ?? {};
+  const fingerprint = await installFingerprint(dir, recipe, tools, signal);
   if (installed?.fingerprint !== fingerprint || !(await allExist(dir, installed.outputs))) {
     await writeFile(stateFile, JSON.stringify({ placed: supplied } satisfies WarmState));
-    await prepareWorkspace(dir, { install: recipe.install, copy: [], link: [] }, options);
+    await prepareWorkspace(dir, { install: recipe.install, copy: [], link: [] }, { ...install, env });
     // A folder with nothing tracked in it (`node_modules/`) is listed as one path.
     const outputs = (await runGit(dir, ['ls-files', '--others', '--directory', '-z'], signal)).split('\0').filter(Boolean);
     await writeFile(stateFile, JSON.stringify({ placed: supplied, installed: { fingerprint, outputs } } satisfies WarmState));
   }
-  return { dir, logDir: join(run, 'logs') };
+  return { dir, logDir: join(run, 'logs'), env };
 }
 
 /** The saved state; none yet, or one cut short by a crash, means installing again. */
@@ -103,9 +117,23 @@ async function suppliedFiles({ copy, link }: BuildRecipe, stagedFilesDir: string
   return paths.filter((_, index) => held[index]);
 }
 
-/** The install commands and the content of every tracked dependency file, as one hash. */
-async function installFingerprint(dir: string, recipe: BuildRecipe, signal: AbortSignal | undefined): Promise<string> {
+/** The project's declared tools, built or found in the worker's cache; null when it declares none. */
+function prepareTools(
+  dir: string, home: string, { platform = process.platform, arch = process.arch, signal, onOutput, onLaunch }: WorkspaceOptions,
+): Promise<PreparedEnvironment | null> {
+  return prepareEnvironment(dir, { toolsRoot: join(home, 'environments'), platform, arch, signal, onOutput, onLaunch });
+}
+
+/**
+ * The install commands, the tools they run with and the content of every tracked file that decides them, as one hash.
+ * A project's `installInputs` replace the built-in dependency-file list, so it can narrow its triggers as well as add some.
+ */
+async function installFingerprint(
+  dir: string, recipe: BuildRecipe, tools: PreparedEnvironment | null, signal: AbortSignal | undefined,
+): Promise<string> {
+  const inputs = tools?.installInputs;
+  const decides = inputs ? (path: string): boolean => inputs.some((input) => path === input || path.startsWith(`${input}/`)) : isDependencyFile;
   const tracked = (await runGit(dir, ['ls-tree', '-r', '-z', '--full-tree', 'HEAD'], signal)).split('\0')
-    .filter((line) => isDependencyFile(line.slice(line.indexOf('\t') + 1)));
-  return createHash('sha256').update(JSON.stringify([recipe.install, tracked])).digest('hex');
+    .filter((line) => decides(line.slice(line.indexOf('\t') + 1)));
+  return createHash('sha256').update(JSON.stringify([recipe.install, tools?.key, tracked])).digest('hex');
 }

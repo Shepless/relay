@@ -38,6 +38,14 @@ export interface PrepareOptions {
   readonly now?: (() => number) | undefined;
 }
 
+export interface PreparedEnvironment {
+  readonly env: Record<string, string>;
+  /** Identifies the tools: changes with anything that decides them, unlike `env`, which carries the machine's own PATH. */
+  readonly key: string;
+  /** The tracked files or folders the project says decide its installs; absent = the built-in dependency files. */
+  readonly installInputs?: readonly string[] | undefined;
+}
+
 /** Builds in flight in this process by key: a second caller for the same key waits for the first. */
 const building = new Map<string, Promise<void>>();
 
@@ -187,7 +195,7 @@ async function ensureBuilt(checkoutDir: string, file: EnvironmentV1, key: string
  * Prepares the tools the project at `checkoutDir` declares: null when it declares none, else the environment to run
  * its installs, checks and AI tool with. A cache hit does no work; concurrent callers for one key share one build.
  */
-export async function prepareEnvironment(checkoutDir: string, options: PrepareOptions): Promise<{ readonly env: Record<string, string> } | null> {
+export async function prepareEnvironment(checkoutDir: string, options: PrepareOptions): Promise<PreparedEnvironment | null> {
   const { toolsRoot, platform, arch, signal } = options;
   const now = options.now ?? Date.now;
   const declared = await loadDeclaration(checkoutDir, platform, arch);
@@ -215,5 +223,7 @@ export async function prepareEnvironment(checkoutDir: string, options: PrepareOp
       ...Object.fromEntries(Object.entries(file.env ?? {}).map(([name, path]) => [name, under(path)])),
       PATH: [...(file.path ?? []).map(under), ...(inherited ? [inherited] : [])].join(delimiter),
     },
+    key,
+    installInputs: file.installInputs,
   };
 }
