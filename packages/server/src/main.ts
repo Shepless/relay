@@ -6,7 +6,6 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
-import { commandRunner } from './updater/commands';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +25,7 @@ import { McpServersService } from './control/mcp-servers';
 import { McpOAuth } from './mcp/oauth-flows';
 import { resolveForProject } from './mcp/resolve';
 import { SecretBox, loadIntegrationKey } from './control/secret-box';
+import { dockerEndpointOf, endpointRunner } from './control/docker-endpoint';
 import { LocalDockerReleases } from './control/local-docker-releases';
 import { NativeSelfUpdater, type HostUpdater } from './control/native-updater';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
@@ -45,7 +45,7 @@ import { router } from './http/router';
 import { spaFallback, spaRoutes } from './http/spa';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
-import { LocalComposeBackend, dockerRunner } from './previews/local-compose';
+import { LocalComposeBackend, dockerEnvOf } from './previews/local-compose';
 import { PreviewBrowserManager } from './previews/browser';
 import { ConsoleAdapter } from './previews/console';
 import { ExternalAdapter } from './previews/external';
@@ -293,6 +293,9 @@ const installMode = detectInstallMode(realProbe(cliPath));
 const installLayout = layoutOf(process.env, homedir());
 // before any runner below copies the environment, so every child (probes, engines, workers) finds the CLIs Relay installs
 process.env['PATH'] = [installLayout.toolsBinDir, process.env['PATH']].filter(Boolean).join(delimiter);
+// one source of the daemon every Docker command below talks to; it follows a Docker context activated while Relay runs
+const dockerEndpoint = dockerEndpointOf(process.env);
+const dockerRun = endpointRunner(dockerEndpoint, dockerEnvOf);
 const updater: HostUpdater =
   sidecar ??
   new NativeSelfUpdater({
@@ -305,12 +308,12 @@ const updater: HostUpdater =
     fetchFn: fetch,
     exec: execRun,
     now: Date.now,
+    docker: dockerRun,
   });
-const dockerRun = dockerRunner();
 /** Compose previews start only where Docker has Compose installed and its daemon answers (`compose version` alone passes with the daemon stopped). */
 const composeReady = async (): Promise<boolean> =>
   (await dockerRun('docker', ['compose', 'version', '--short'], 5_000)).code === 0 && (await dockerRun('docker', ['info', '--format', '{{.ServerVersion}}'], 5_000)).code === 0;
-const releases = sidecar ?? (await LocalDockerReleases.boot({ projectPath, worktreesRoot }));
+const releases = sidecar ?? (await LocalDockerReleases.boot({ projectPath, worktreesRoot, endpoint: dockerEndpoint }));
 // integration and subscription secrets are sealed with this host-local key, which backups never copy
 const hostKey = await loadIntegrationKey(home);
 const integrations = new IntegrationsService(store, new SecretBox(hostKey));
@@ -431,7 +434,7 @@ const previews = new PreviewManager({
   adapters: [
     sidecar
       ? new WebComposeAdapter({ baseUrl: updaterUrl, token: updaterToken })
-      : new WebComposeAdapter({ mode: 'local', backend: new LocalComposeBackend({ projectPath, worktreesRoot, isReady: composeReady }) }),
+      : new WebComposeAdapter({ mode: 'local', backend: new LocalComposeBackend({ projectPath, worktreesRoot, isReady: composeReady, run: dockerRun }) }),
     webProcesses,
     consoles,
     new ExternalAdapter(store),
@@ -460,7 +463,7 @@ let notifySubscriptions = (): void => undefined;
 const authFlows = new AuthFlowManager({ now: Date.now, onChange: () => notifySubscriptions() });
 const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools(), Date.now, subscriptionSecrets, authFlows, () => leases.holdIdleWork());
 /** One shared, cached scan of the host's tools: the `host` view, `global.server.status` and `global.host.environment` all read it. */
-const probeRun = commandRunner(probeEnvOf(process.env));
+const probeRun = endpointRunner(dockerEndpoint, probeEnvOf);
 const hostProbe = new HostProbe({
   run: probeRun,
   subscriptions,

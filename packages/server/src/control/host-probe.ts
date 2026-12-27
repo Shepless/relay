@@ -19,7 +19,7 @@ const CACHE_MS = 60_000;
 const QUICK_MS = 3_000;
 // a cold macOS AI CLI (Gatekeeper scan, first node start) can take several seconds to answer `--version`
 const AI_CLI_MS = 10_000;
-const PROBE_ENV_KEYS = ['PATH', 'HOME', 'USER', 'TMPDIR', 'DOCKER_HOST', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'] as const;
+const PROBE_ENV_KEYS = ['PATH', 'HOME', 'USER', 'TMPDIR', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'] as const;
 const DAEMON_DOWN = "Docker is installed, but the daemon isn't running. Start Docker Desktop or the docker service.";
 const SLOW_MS = 5_000;
 const MAX_DETAIL = 200;

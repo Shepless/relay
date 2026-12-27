@@ -49,8 +49,8 @@ test('AI CLI version probes get 10s for a cold start while git and gh keep 3s, a
   const timeoutOf = (cmd: string) => run.mock.calls.find(([name, args]) => name === cmd && args[0] === '--version')?.[2];
   expect(['claude', 'codex', 'agy', 'copilot'].map(timeoutOf)).toEqual([10_000, 10_000, 10_000, 10_000]);
   expect([timeoutOf('git'), timeoutOf('docker')]).toEqual([3_000, 3_000]);
-  const env = { PATH: '/bin', HOME: '/h', USER: 'u', TMPDIR: '/t', DOCKER_HOST: 'd', RELAY_ACCESS_TOKEN: 's', NODE_OPTIONS: 'x' };
-  expect(probeEnvOf(env)).toEqual({ PATH: '/bin', HOME: '/h', USER: 'u', TMPDIR: '/t', DOCKER_HOST: 'd' });
+  const env = { PATH: '/bin', HOME: '/h', USER: 'u', TMPDIR: '/t', DOCKER_HOST: 'd', DOCKER_CONTEXT: 'c', RELAY_ACCESS_TOKEN: 's', NODE_OPTIONS: 'x' };
+  expect(probeEnvOf(env)).toEqual({ PATH: '/bin', HOME: '/h', USER: 'u', TMPDIR: '/t', DOCKER_HOST: 'd', DOCKER_CONTEXT: 'c' });
 });
 
 test('each tool reads as missing, needing sign-in or ready from what it answered', async () => {

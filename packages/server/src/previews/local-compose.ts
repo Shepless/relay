@@ -7,7 +7,7 @@ import { Refusal } from '../updater/workspace';
 import { PreviewError } from './errors';
 
 /** The only variables Docker and Compose see: Relay's own secrets (`RELAY_*`) never reach a recipe or Dockerfile. */
-const DOCKER_ENV_KEYS = ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'] as const;
+const DOCKER_ENV_KEYS = ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'] as const;
 
 /** The environment Docker and Compose see: `env` less everything but {@link DOCKER_ENV_KEYS}. */
 export function dockerEnvOf(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {

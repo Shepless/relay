@@ -1,4 +1,6 @@
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -285,4 +287,33 @@ test('stopping ends what a service started even when the service itself had exit
 
   await adapter.stop('p');
   expect([alive(grandchild), alive(web)]).toEqual([false, false]);
+});
+
+/** Answers on `host` at `$PORT`. */
+const serving = (host: string) => `${NODE} "require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT, '${host}')"`;
+
+test('an entry or named-port service that listens only on IPv6 loopback fails the start saying how to fix it', async () => {
+  const noGrace = new WebProcessAdapter(0);
+  const failure = (name: string) => ({ code: 'failed', message: expect.stringMatching(new RegExp(`${name} service listens only on IPv6 loopback.*127\\.0\\.0\\.1`)) });
+  await expect(noGrace.start('p', run(services({ name: 'web', command: serving('::1') })))).rejects.toMatchObject(failure('web'));
+  expect((await noGrace.status('p')).services?.[0]?.state).toBe('failed');
+
+  const [port] = await freePorts(1, new Set());
+  await expect(noGrace.start('p', run(services({ name: 'web', command: serving('127.0.0.1') }, { name: 'api', command: serving('::1'), port })))).rejects.toMatchObject(failure('api'));
+  await noGrace.stopAll();
+});
+
+test('another program already on the port\'s IPv6 loopback is not taken for the service', async () => {
+  const noGrace = new WebProcessAdapter(0);
+  const [port = 0] = await freePorts(1, new Set());
+  const other = createServer().listen(port, '::1');
+  await once(other, 'listening');
+  try {
+    // the service binds only once it has been probed, so `::1` alone answers at first
+    const late = `${NODE} "setTimeout(() => require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT, '127.0.0.1'), 300)"`;
+    await expect(noGrace.start('p', run(services({ name: 'web', command: late, port })))).resolves.toMatchObject({ state: 'running' });
+  } finally {
+    await noGrace.stopAll();
+    other.close();
+  }
 });

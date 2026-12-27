@@ -23,6 +23,8 @@ const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 /** How long started services have to answer on their ports before they are reported still starting. */
 const START_MS = 60_000;
 const PROBE_MS = 100;
+/** How long a service may answer on `::1` alone, in case it binds IPv4 just after, before that is reported. */
+const IPV6_GRACE_MS = 3_000;
 
 /** What is known of a service before it runs: its config and the real folder it runs in. */
 interface Spec {
@@ -50,6 +52,12 @@ interface Service extends Spec {
   stopping: boolean;
   /** How long after it started it was first ready, undefined until then. */
   readyMs: number | undefined;
+  /** Whether another program already listened on `::1` at this port before the service was spawned: `::1` then says nothing of it. */
+  readonly ipv6Taken: boolean;
+  /** When it was first seen listening on IPv6 loopback but not IPv4. */
+  ipv6Since?: number;
+  /** Set once that has lasted: Relay cannot reach it, so it has failed though its process runs. */
+  ipv6Only?: boolean;
 }
 
 /** One project's preview: its services, what it was started with and the output of all of them. */
@@ -71,6 +79,8 @@ export class WebProcessAdapter implements PreviewAdapter {
   private readonly processes = new Map<string, Run>();
   private readonly lanes = new Lanes();
 
+  constructor(private readonly ipv6GraceMs: number = IPV6_GRACE_MS) {}
+
   /** Where the project's entry service answers, or null when it is not running. */
   async upstream(projectId: string): Promise<string | null> {
     const run = this.processes.get(projectId);
@@ -91,7 +101,7 @@ export class WebProcessAdapter implements PreviewAdapter {
       this.processes.set(projectId, launched);
       return launched;
     });
-    await waitReady(run, run.services);
+    await waitReady(run, run.services, this.ipv6GraceMs);
     const crashed = run.services.find((service) => crashedIn(run, service));
     if (crashed) throw await abandon(run, crashed);
     return this.status(projectId);
@@ -139,11 +149,11 @@ export class WebProcessAdapter implements PreviewAdapter {
       if (previous === undefined) throw new PreviewError('notFound', `The preview has no service ${name}`);
       if (this.processes.get(projectId) !== run || run.halted) throw new PreviewError('conflict', 'The preview changed while the service was restarting');
       await endService(previous);
-      const next = spawnService(run, previous, previous.port, previous.logs);
+      const next = spawnService(run, previous, { port: previous.port, ipv6Taken: await listening(previous.port, '::1') }, previous.logs);
       run.services[index] = next;
       return next;
     });
-    await waitReady(run, [spawned]);
+    await waitReady(run, [spawned], this.ipv6GraceMs);
     if (crashedIn(run, spawned)) throw new PreviewError('failed', describeFailure(spawned));
     return this.status(projectId);
   }
@@ -230,12 +240,13 @@ async function launch(planned: { services: Planned[]; entry: string }, request: 
   const named = new Set(planned.services.flatMap((service) => (service.port === null ? [] : [service.port])));
   const free = await freePorts(planned.services.length - named.size, named);
   const run: Run = { request, entry: planned.entry, services: [], merged: new Ring(LOG_LINES), startedAt: Date.now(), halted: false };
+  const slots = await Promise.all(planned.services.map(async (service) => {
+    const port = service.port ?? free.shift();
+    if (port === undefined) throw new PreviewError('failed', 'No free port was found for the preview');
+    return { service, slot: { port, ipv6Taken: await listening(port, '::1') } };
+  }));
   try {
-    for (const service of planned.services) {
-      const port = service.port ?? free.shift();
-      if (port === undefined) throw new PreviewError('failed', 'No free port was found for the preview');
-      run.services.push(spawnService(run, service, port, new Ring(LOG_LINES)));
-    }
+    for (const { service, slot } of slots) run.services.push(spawnService(run, service, slot, new Ring(LOG_LINES)));
   } catch (error) {
     await endAll(run);
     throw error;
@@ -244,7 +255,7 @@ async function launch(planned: { services: Planned[]; entry: string }, request: 
 }
 
 /** Spawns one service as its own process group, on loopback port `port` given as `$PORT`. */
-function spawnService(run: Run, { config, cwd }: Spec, port: number, logs: Ring): Service {
+function spawnService(run: Run, { config, cwd }: Spec, { port, ipv6Taken }: Pick<Service, 'port' | 'ipv6Taken'>, logs: Ring): Service {
   const child = spawn(config.command, {
     cwd,
     shell: true,
@@ -253,7 +264,7 @@ function spawnService(run: Run, { config, cwd }: Spec, port: number, logs: Ring)
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...productEnv(), ...config.env, PORT: String(port), HOST: '127.0.0.1' },
   });
-  const service: Service = { name: config.name, config, cwd, port, child, startedAt: Date.now(), logs, exited: exitOf(child), exit: undefined, stopping: false, readyMs: undefined };
+  const service: Service = { name: config.name, config, cwd, port, ipv6Taken, child, startedAt: Date.now(), logs, exited: exitOf(child), exit: undefined, stopping: false, readyMs: undefined };
   void service.exited.then((exit) => (service.exit = exit));
   collectLines(child, (line) => {
     logs.push(line);
@@ -266,7 +277,7 @@ const upstreamOf = (service: Service): string => `http://127.0.0.1:${service.por
 
 /** Whether the service has exited of itself and that is a failure: its entry exiting at all, any other exiting non-zero. */
 const crashedIn = (run: Run, service: Service): boolean =>
-  service.exit !== undefined && !service.stopping && (service.name === run.entry || service.exit.code !== 0);
+  service.ipv6Only === true || (service.exit !== undefined && !service.stopping && (service.name === run.entry || service.exit.code !== 0));
 
 /** Whether the service is up: the entry answers HTTP, one with a named port accepts connections, any other is up while it runs. */
 async function isReady(run: Run, service: Service): Promise<boolean> {
@@ -276,7 +287,8 @@ async function isReady(run: Run, service: Service): Promise<boolean> {
 
 async function stateOf(run: Run, service: Service): Promise<RunState> {
   if (service.exit !== undefined) return crashedIn(run, service) ? 'failed' : 'stopped';
-  if (!(await isReady(run, service))) return 'starting';
+  if (!(await isReady(run, service))) return service.ipv6Only ? 'failed' : 'starting';
+  service.ipv6Only = false;
   service.readyMs ??= Date.now() - service.startedAt;
   return 'running';
 }
@@ -289,14 +301,17 @@ const overall = (states: readonly RunState[]): RunState => {
 /** The startup steps: the folder, then each service until it is ready. */
 function stepsOf(run: Run): NonNullable<Status['steps']> {
   const services = run.services.map((service) => {
-    const state = service.readyMs !== undefined ? ('done' as const) : service.exit !== undefined && !service.stopping ? ('failed' as const) : ('running' as const);
+    const state = service.readyMs !== undefined ? ('done' as const) : crashedIn(run, service) ? ('failed' as const) : ('running' as const);
     return { label: `${service.name} ${service.readyMs === undefined ? 'starting' : 'listening'}`, state, durationMs: service.readyMs ?? null };
   });
   return [{ label: 'Worktree ready', state: 'done' }, ...services];
 }
 
 /** Why a service failed, in words, with its last output. */
-const describeFailure = (service: Service): string => `The ${service.name} service ${failureText(service.exit?.reason ?? 'failed', service.logs.tail())}`;
+const describeFailure = (service: Service): string => `The ${service.name} service ${failureText(service.ipv6Only ? ipv6Reason(service.port) : (service.exit?.reason ?? 'failed'), service.logs.tail())}`;
+
+const ipv6Reason = (port: number): string =>
+  `listens only on IPv6 loopback ([::1]:${port}), but the preview connects over IPv4. Make it listen on 127.0.0.1 (use $HOST, or a flag such as --host 127.0.0.1), then start the preview again`;
 
 /** Ends what a failed start left running, keeps the run to read, and returns the failure to report. */
 async function abandon(run: Run, crashed: Service): Promise<PreviewError> {
@@ -307,12 +322,14 @@ async function abandon(run: Run, crashed: Service): Promise<PreviewError> {
 }
 
 /** Resolves once every target is ready or has exited, as soon as one has crashed, or after `START_MS`. */
-async function waitReady(run: Run, targets: readonly Service[]): Promise<void> {
+async function waitReady(run: Run, targets: readonly Service[], ipv6GraceMs: number): Promise<void> {
   const deadline = Date.now() + START_MS;
   for (;;) {
     await Promise.all(
       targets.map(async (service) => {
-        if (service.exit === undefined && service.readyMs === undefined && (await isReady(run, service))) service.readyMs = Date.now() - service.startedAt;
+        if (service.exit !== undefined || service.readyMs !== undefined) return;
+        if (await isReady(run, service)) service.readyMs = Date.now() - service.startedAt;
+        else if (!service.ipv6Taken) await watchIpv6(service, ipv6GraceMs);
       }),
     );
     const settled = targets.every((service) => service.exit !== undefined || service.readyMs !== undefined);
@@ -320,6 +337,16 @@ async function waitReady(run: Run, targets: readonly Service[]): Promise<void> {
     // Only still-running services: an exited one's promise is already settled and would spin this loop.
     await Promise.race([...targets.filter((service) => service.exit === undefined).map((service) => service.exited), sleep(PROBE_MS)]);
   }
+}
+
+/** Marks a service that has been listening on `::1` but not `127.0.0.1` for `graceMs`. */
+async function watchIpv6(service: Service, graceMs: number): Promise<void> {
+  if ((await listening(service.port)) || !(await listening(service.port, '::1'))) {
+    delete service.ipv6Since;
+    return;
+  }
+  service.ipv6Since ??= Date.now();
+  service.ipv6Only = Date.now() - service.ipv6Since >= graceMs;
 }
 
 /** Whether anything answers HTTP at `upstream`: any status counts, a redirect is not followed. */
@@ -334,9 +361,9 @@ async function answers(upstream: string): Promise<boolean> {
 }
 
 /** Whether something accepts connections on loopback `port`. */
-function listening(port: number): Promise<boolean> {
+function listening(port: number, host = '127.0.0.1'): Promise<boolean> {
   return new Promise((done) => {
-    const socket = connect({ port, host: '127.0.0.1' });
+    const socket = connect({ port, host });
     const finish = (up: boolean): void => {
       socket.destroy();
       done(up);

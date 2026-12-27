@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,6 +41,32 @@ test('a job runs Docker with the minimal environment and is answered as a Releas
   const environment = readFileSync(seen, 'utf8');
   expect(environment).toContain('HOME=/home/x');
   expect(environment).not.toContain('RELAY_TOOL_TOKEN');
+});
+
+test('authenticated jobs reach the resolved daemon through a private config, and are refused for a remote context', async () => {
+  const { path, seen } = fakeDocker();
+  const env = { PATH: `${path}:/usr/bin:/bin` };
+  // the context changes while Relay runs: each job asks again
+  const endpoint = vi.fn(async () => ({ env, remote: 'ssh://build-box' as string | null }));
+  const auth = { username: 'u', password: 'p' };
+  const options = { projectPath: () => dir, worktreesRoot: () => dir, env, endpoint };
+  // a build needs a committed source: the last Docker command is then the authenticated `docker build`
+  const git = (...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
+  writeFileSync(join(dir, 'Dockerfile'), 'FROM scratch\n');
+  git('init', '-q');
+  git('add', 'Dockerfile');
+  git('commit', '-qm', 'source');
+
+  const local = await LocalDockerReleases.boot(options);
+  await expect(local.startReleaseJob('p-1', { ...REQUEST, auth })).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('ssh://build-box') });
+  endpoint.mockResolvedValue({ env: { ...env, DOCKER_HOST: 'unix:///desktop.sock' }, remote: null });
+  const started = await local.startReleaseJob('p-1', { ...REQUEST, phase: 'build', commitId: git('rev-parse', 'HEAD'), auth });
+  await vi.waitFor(async () => expect((await local.pollReleaseJob('p-1', started.jobId)).status).toBe('failed'));
+  const environment = readFileSync(seen, 'utf8');
+  expect(environment).toContain('DOCKER_HOST=unix:///desktop.sock');
+  expect(environment).toMatch(/^DOCKER_CONFIG=.*relay-docker-cfg-/m);
+  // one look-up per job: its image query and its build used the same daemon
+  expect(endpoint).toHaveBeenCalledTimes(2);
 });
 
 test('refusals keep their meaning', async () => {

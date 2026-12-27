@@ -41,9 +41,9 @@ describe('LocalComposeBackend', () => {
   });
 
   it('passes only the minimal Docker environment', async () => {
-    const run = dockerRunner({ PATH: process.env.PATH, HOME: '/home/x', DOCKER_HOST: 'unix:///d.sock', RELAY_TOOL_TOKEN: 'secret', OTHER: '1' });
+    const run = dockerRunner({ PATH: process.env.PATH, HOME: '/home/x', DOCKER_HOST: 'unix:///d.sock', DOCKER_CONTEXT: 'desktop-linux', RELAY_TOOL_TOKEN: 'secret', OTHER: '1' });
     const { output } = await run('env', [], 5_000);
-    expect(output.split('\n').filter(Boolean).map((line) => line.split('=')[0]).sort()).toEqual(['DOCKER_HOST', 'HOME', 'PATH']);
+    expect(output.split('\n').filter(Boolean).map((line) => line.split('=')[0]).sort()).toEqual(['DOCKER_CONTEXT', 'DOCKER_HOST', 'HOME', 'PATH']);
   });
 });
 

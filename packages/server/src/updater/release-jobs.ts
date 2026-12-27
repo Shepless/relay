@@ -66,6 +66,7 @@ interface ReleaseRequest {
 interface Job {
   view: ReleaseJobView;
   readonly request: ReleaseRequest;
+  readonly commands: JobCommands;
   cancelled: boolean;
   current: SpawnedCommand | null;
   log: string;
@@ -73,11 +74,15 @@ interface Job {
   scrub: (text: string) => string;
 }
 
-export interface ReleaseJobDeps {
+/** How a job's commands are run: held for its whole life, so every one of them reaches the same Docker daemon. */
+export interface JobCommands {
   /** Short Docker queries (`image inspect`, `image ls`, `rmi`). */
   readonly run: RunCommand;
   /** The long, cancellable `build`, `verify` and `push`, each in its own process group. */
   readonly spawn: SpawnCommand;
+}
+
+export interface ReleaseJobDeps extends JobCommands {
   readonly projectPath: ProjectPath;
   readonly worktreesRoot: WorktreesRoot;
   readonly now?: () => number;
@@ -330,8 +335,9 @@ export class ReleaseJobs {
    * or cancelled job with the same id runs again, and so does a succeeded build (see `admit`). Refused with 409 while another release job of the same project is
    * running or being prepared. `auth` is used by this run's Docker commands only, through a private `DOCKER_CONFIG`; the
    * job never holds it. A `verify` job runs the owner's own command, so it refuses `auth` outright rather than ignore it.
+   * `commands` runs a newly started job instead of the service's own.
    */
-  async start(projectId: string, body: Record<string, unknown>, auth?: RegistryAuth): Promise<{ status: 200 | 202; job: ReleaseJobView }> {
+  async start(projectId: string, body: Record<string, unknown>, auth?: RegistryAuth, commands: JobCommands = this.deps): Promise<{ status: 200 | 202; job: ReleaseJobView }> {
     if (this.stopped) throw new Refusal(409, 'The release service is shutting down');
     const request = releaseRequestOf(body);
     if (request.phase === 'verify' && auth !== undefined) throw new Refusal(400, 'A verify job never takes registry credentials');
@@ -345,7 +351,7 @@ export class ReleaseJobs {
     const attached = this.admit(projectId, id);
     if (attached) return attached;
     // Reserved before the first await, so a second start or a shutdown sees this preparation however long it takes.
-    const reservation = { id, ready: this.prepare(projectId, id, request, checkout, auth) };
+    const reservation = { id, ready: this.prepare(projectId, id, request, checkout, auth, commands) };
     this.reservations.set(projectId, reservation);
     const clear = (): void => {
       if (this.reservations.get(projectId) === reservation) this.reservations.delete(projectId);
@@ -358,13 +364,13 @@ export class ReleaseJobs {
    * Prepares the source and launches the job. Settles only once a source that was not handed to the job is gone, which
    * is what `shutdown` waits on. A start that finds the service stopped meanwhile launches nothing.
    */
-  private async prepare(projectId: string, id: string, request: ReleaseRequest, checkout: string, auth: RegistryAuth | undefined): Promise<ReleaseJobView> {
+  private async prepare(projectId: string, id: string, request: ReleaseRequest, checkout: string, auth: RegistryAuth | undefined, commands: JobCommands): Promise<ReleaseJobView> {
     let source: BuildSource | null = null;
     try {
       if (request.phase !== 'push') source = await this.sourceOf(projectId, checkout, request);
       if (this.stopped) throw new Refusal(409, 'The release service is shutting down');
       const workspace = source && { dir: source.dir, dockerfile: insideCheckout(source.dir, request.dockerfile), context: contextInsideCheckout(source.dir, request.context) };
-      const launched = this.launch(projectId, id, request, workspace, source, auth);
+      const launched = this.launch(projectId, id, request, workspace, source, auth, commands);
       source = null; // the job's life releases it now
       return launched;
     } finally {
@@ -423,7 +429,7 @@ export class ReleaseJobs {
 
   private launch(
     projectId: string, id: string, request: ReleaseRequest, workspace: Workspace | null,
-    source: BuildSource | null, auth: RegistryAuth | undefined,
+    source: BuildSource | null, auth: RegistryAuth | undefined, commands: JobCommands,
   ): ReleaseJobView {
     const job: Job = {
       view: {
@@ -431,7 +437,7 @@ export class ReleaseJobs {
         commitId: request.commitId, idempotencyKey: request.idempotencyKey, skipped: false, digest: null, message: null, output: '',
         startedAt: this.now(), finishedAt: null,
       },
-      request, cancelled: false, current: null, log: '', scrub: (text) => redactSecret(text, auth),
+      request, commands, cancelled: false, current: null, log: '', scrub: (text) => redactSecret(text, auth),
     };
     this.jobs.delete(id);
     this.jobs.set(id, job);
@@ -532,7 +538,7 @@ export class ReleaseJobs {
   private async step(job: Job, command: StepCommand): Promise<void> {
     if (job.cancelled) throw new Error('Cancelled');
     const { cmd, args, label, ...options } = command;
-    const running = this.deps.spawn(cmd, args, options);
+    const running = job.commands.spawn(cmd, args, options);
     job.current = running;
     const result = await running.done;
     job.current = null;
@@ -547,8 +553,8 @@ export class ReleaseJobs {
   }
 
   /** The local image's labels, or null when there is no such image. */
-  private async labelsOf(image: string): Promise<Record<string, string> | null> {
-    const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{json .Config.Labels}}', image], QUERY_MS);
+  private async labelsOf({ commands }: Job, image: string): Promise<Record<string, string> | null> {
+    const { code, output } = await commands.run('docker', ['image', 'inspect', '--format', '{{json .Config.Labels}}', image], QUERY_MS);
     if (code !== 0) return null;
     try {
       const labels = JSON.parse(output.trim()) as unknown;
@@ -559,8 +565,8 @@ export class ReleaseJobs {
   }
 
   /** The local image's ID, or null when there is no such image. */
-  private async idOf(image: string): Promise<string | null> {
-    const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{.Id}}', image], QUERY_MS);
+  private async idOf({ commands }: Job, image: string): Promise<string | null> {
+    const { code, output } = await commands.run('docker', ['image', 'inspect', '--format', '{{.Id}}', image], QUERY_MS);
     return code === 0 ? output.trim() || null : null;
   }
 
@@ -572,10 +578,10 @@ export class ReleaseJobs {
     const { request } = job;
     const base = baseOf(request);
     const [primary = '', ...others] = request.tags;
-    if (this.matches(await this.labelsOf(`${base}:${primary}`), request)) {
+    if (this.matches(await this.labelsOf(job, `${base}:${primary}`), request)) {
       // A later release may have moved the other tags (`latest`) since; re-point them at this image (cheap, idempotent).
       for (const tag of others) {
-        const tagged = await this.deps.run('docker', ['tag', `${base}:${primary}`, `${base}:${tag}`], QUERY_MS);
+        const tagged = await job.commands.run('docker', ['tag', `${base}:${primary}`, `${base}:${tag}`], QUERY_MS);
         if (tagged.code !== 0) throw new Error(`docker tag failed (${tagged.code})`);
       }
       return { skipped: true };
@@ -606,7 +612,7 @@ export class ReleaseJobs {
   private async verify(job: Job, dir: string): Promise<Record<string, never>> {
     const { request } = job;
     const image = primaryRefOf(request);
-    if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
+    if (!this.matches(await this.labelsOf(job, image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
     await this.step(job, {
       cmd: 'sh', args: ['-c', expandVerifyCommand(request.verifyCommand!, image)], label: 'verify command', timeoutMs: VERIFY_MS, cwd: dir,
       omitEnv: ['DOCKER_CONFIG', 'NODE_ENV'],
@@ -621,10 +627,10 @@ export class ReleaseJobs {
     const { request } = job;
     const base = baseOf(request);
     const image = primaryRefOf(request);
-    if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
-    const id = await this.idOf(image);
+    if (!this.matches(await this.labelsOf(job, image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
+    const id = await this.idOf(job, image);
     const requireSameImage = async (ref: string): Promise<void> => {
-      if (id === null || (await this.idOf(ref)) !== id) throw new Error(`${ref} is not the image built for this release; build it first`);
+      if (id === null || (await this.idOf(job, ref)) !== id) throw new Error(`${ref} is not the image built for this release; build it first`);
     };
     // Another build may have moved a shared tag (`latest`) since: every tag must still name the verified image before any
     // is pushed, and again right before its own push, as the pushes before it can take minutes.
@@ -634,13 +640,13 @@ export class ReleaseJobs {
       await requireSameImage(ref);
       await this.step(job, this.docker(['push', ref], PUSH_MS, env));
     }
-    const digest = await this.digestOf(image, request);
-    if (request.pruneOldTags) await this.cleanUp(base, request);
+    const digest = await this.digestOf(job, image);
+    if (request.pruneOldTags) await this.cleanUp(job, base);
     return { digest };
   }
 
-  private async digestOf(image: string, { registry, image: name }: ReleaseRequest): Promise<string | null> {
-    const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{json .RepoDigests}}', image], QUERY_MS);
+  private async digestOf({ commands, request: { registry, image: name } }: Job, image: string): Promise<string | null> {
+    const { code, output } = await commands.run('docker', ['image', 'inspect', '--format', '{{json .RepoDigests}}', image], QUERY_MS);
     if (code !== 0) return null;
     try {
       const digests = JSON.parse(output.trim()) as unknown;
@@ -654,13 +660,14 @@ export class ReleaseJobs {
    * Best effort: removes this repository's semver tags but the newest three (the one just pushed always kept). A tag built
    * for this release's own key stays too: a fixed-tag image of the same repository may be built and not yet pushed.
    */
-  private async cleanUp(base: string, request: ReleaseRequest): Promise<void> {
+  private async cleanUp(job: Job, base: string): Promise<void> {
+    const { commands, request } = job;
     try {
-      const { code, output } = await this.deps.run('docker', ['image', 'ls', '--format', '{{.Tag}}', base], QUERY_MS);
+      const { code, output } = await commands.run('docker', ['image', 'ls', '--format', '{{.Tag}}', base], QUERY_MS);
       if (code !== 0) return;
       for (const tag of tagsToRemove(output.split('\n').map((line) => line.trim()), request.tags[0]!)) {
-        if ((await this.labelsOf(`${base}:${tag}`))?.[KEY_LABEL] === request.idempotencyKey) continue;
-        await this.deps.run('docker', ['rmi', `${base}:${tag}`], QUERY_MS);
+        if ((await this.labelsOf(job, `${base}:${tag}`))?.[KEY_LABEL] === request.idempotencyKey) continue;
+        await commands.run('docker', ['rmi', `${base}:${tag}`], QUERY_MS);
       }
     } catch {
       // Best-effort cleanup never fails a completed push.
