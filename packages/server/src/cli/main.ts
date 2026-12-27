@@ -9,9 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { WORKER_HOME } from '@relay-v3/contract';
-import { backupRelay, restoreDatabases } from '../updater/backup';
 import { realClock } from '../updater/health';
-import { noDataMessage, readToken, resetAccess, storedPort } from './auth-cli';
 import { commandOf, installRelayService, launchArgsOf, startRelay } from './launch';
 import { releasePidFile } from './pid-file';
 import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, pidAlive, portOf, detectInstallMode, realProbe, workerPairingFile, type InstallMode } from './runtime';
@@ -31,8 +29,17 @@ const globalDbPath = join(layout.dataHome, layout.globalDbName);
 const out = (line: string): void => void process.stdout.write(`${line}\n`);
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 const mode = (): InstallMode => detectInstallMode(realProbe(SCRIPT));
-/** Read when a command needs it, not at load: the UI can move the port (saved in the host database) at any time. */
-const localPort = (): number => portOf(env, () => storedPort(layout.dataHome, globalDbPath));
+/**
+ * Read when a command needs it, not at load: the UI can move the port (saved in the host database) at any time. The
+ * database helpers (`node:sqlite`) are imported only when no port variable answers first.
+ */
+async function localPort(): Promise<number> {
+  let needsStored = false;
+  const fromEnv = portOf(env, () => ((needsStored = true), null));
+  if (!needsStored) return fromEnv;
+  const { storedPort } = await import('./auth-cli');
+  return portOf(env, () => storedPort(layout.dataHome, globalDbPath));
+}
 
 const serviceContext = () => serviceContextOf(layout, SCRIPT);
 
@@ -72,14 +79,14 @@ async function serve(extraEnv: Readonly<Record<string, string>>, onListening?: (
 }
 
 /** What the launch flows need, wired to this host; the port is read now because the UI can move it at any time. */
-function launchDeps() {
-  const port = localPort();
+async function launchDeps() {
+  const port = await localPort();
   return { port, out, openBrowser, waitHealthy: (ms: number) => waitHealthy(port, ms) };
 }
 
-function start(rest: readonly string[]): Promise<number> {
+async function start(rest: readonly string[]): Promise<number> {
   const ctx = serviceContext();
-  const base = launchDeps();
+  const base = await launchDeps();
   const deps = {
     ...base,
     healthy: async () => (await fetchHealth(base.port))?.ok === true,
@@ -93,7 +100,7 @@ function start(rest: readonly string[]): Promise<number> {
 async function service(action: string | undefined, rest: readonly string[]): Promise<number> {
   const ctx = serviceContext();
   if (action === 'install') {
-    return installRelayService({ ...launchDeps(), install: () => installService(ctx) }, launchArgsOf(rest).open);
+    return installRelayService({ ...(await launchDeps()), install: () => installService(ctx) }, launchArgsOf(rest).open);
   } else if (action === 'status') {
     const status = await serviceStatus(ctx);
     out(`installed: ${status.installed}\nenabled: ${status.enabled}\nactive: ${status.active}`);
@@ -157,7 +164,7 @@ async function update(argv: readonly string[]): Promise<number> {
   if (release.version === VERSION || (!found.newer && !values.version)) return out(`Relay v${VERSION} is up to date.`), 0;
   if (!existsSync(layout.currentLink)) return out(`Relay is not installed under ${layout.installDir}; reinstall with install.sh to enable updates.`), 1;
   await stageRelease({ fetchFn: fetch, run: execRun, layout }, release);
-  await spawnApply(process.execPath, SCRIPT, { from: VERSION, to: release.version, port: localPort(), mode: current });
+  await spawnApply(process.execPath, SCRIPT, { from: VERSION, to: release.version, port: await localPort(), mode: current });
   out(`Updating to v${release.version} in the background; it backs up first and rolls back if the new version is unhealthy. See ${layout.stateFile}.`);
   return 0;
 }
@@ -179,6 +186,7 @@ function directOps(): DirectOps {
 
 async function applyDetached(argv: readonly string[]): Promise<number> {
   const plan = parseApplyArgs(argv);
+  const { backupRelay, restoreDatabases } = await import('../updater/backup');
   const status = await applyUpdate(
     { layout, clock: realClock, health: (p) => fetchHealth(p), backup: (home, dir, keep) => backupRelay(home, dir, keep, undefined, layout.globalDbName), restore: (backup, home) => restoreDatabases(backup, home, undefined, layout.globalDbName), server: serverControlFor(plan.mode, serviceContext(), directOps(), realClock), pidAlive },
     plan,
@@ -187,6 +195,7 @@ async function applyDetached(argv: readonly string[]): Promise<number> {
 }
 
 async function auth(action: string | undefined): Promise<number> {
+  const { noDataMessage, readToken, resetAccess } = await import('./auth-cli');
   if (action === 'token') {
     const result = await readToken(layout.dataHome, globalDbPath);
     out('token' in result ? result.token : result.message);

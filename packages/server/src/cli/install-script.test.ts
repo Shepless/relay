@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, expect, test } from 'vitest';
+import { afterAll, expect, onTestFinished, test } from 'vitest';
 
 const INSTALL_SH = join(__dirname, '..', '..', '..', '..', 'install.sh');
 /** A hang fails its test: `spawnSync` blocks the event loop, so Vitest's own timeout cannot end one. */
@@ -12,9 +12,15 @@ const CHILD = { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' } as co
 const BOUNDED = /--connect-timeout \d+ --max-time \d+/;
 const linesOf = (text: string) => text.trim().split('\n');
 
+function installDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 /** Runs install.sh against a fake curl: the redirect lookup answers `effectiveUrl`, the API answers v9.9.9, any download fails (ending the run). */
 function resolveVersion(effectiveUrl: string) {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const dir = installDir();
   const log = join(dir, 'curl.log');
   const curl = join(dir, 'curl');
   writeFileSync(curl, `#!/bin/sh
@@ -75,7 +81,7 @@ function releaseOf(version: string, omit: string): string {
 }
 
 /** Runs install.sh end to end against a local release (fake curl copies it) whose `relay` logs the arguments it is run with. */
-function install(nodeVersion: string, args: readonly string[], dir = mkdtempSync(join(tmpdir(), 'relay-install-')), serviceExit = 0, omit = '', version = '1.2.3') {
+function install(nodeVersion: string, args: readonly string[], dir = installDir(), serviceExit = 0, omit = '', version = '1.2.3') {
   fakeNode(dir, nodeVersion);
   const release = releaseOf(version, omit);
   const relayLog = join(dir, 'relay.log');
@@ -106,7 +112,7 @@ test('install.sh accepts Node 22.20 and forwards --no-open to `relay service ins
 });
 
 test('install.sh keeps the active version directory in place when re-run for that version', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const dir = installDir();
   install('22.20.0', [], dir);
   const marker = join(dir, 'home', 'versions', '1.2.3', 'in-use');
   writeFileSync(marker, '');
@@ -119,7 +125,7 @@ test('install.sh keeps the active version directory in place when re-run for tha
 
 // one test per file: each is three installs, which together would outlast the default timeout on a loaded machine
 test.each([...RUNTIME_FILES, 'relay-worker.mjs'])('install.sh refuses a release missing %s, and replaces an active version that is missing it', (file) => {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const dir = installDir();
   const run = (omit = '') => install('22.20.0', [], dir, 0, omit, '3.92.0');
   expect(run(file).stderr).toContain('the release is missing its dist files');
   expect(existsSync(join(dir, 'home', 'versions', '3.92.0'))).toBe(false);
@@ -131,7 +137,7 @@ test.each([...RUNTIME_FILES, 'relay-worker.mjs'])('install.sh refuses a release 
 });
 
 test('install.sh takes the self-updater\'s update.lock: a live holder blocks it, a dead one does not, and it is released', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const dir = installDir();
   const lock = join(dir, 'home', 'update.lock');
   mkdirSync(join(dir, 'home'));
   writeFileSync(lock, String(process.pid));
@@ -152,7 +158,7 @@ test('install.sh takes the self-updater\'s update.lock: a live holder blocks it,
 
 /** Runs install.sh over an empty update.lock, with a `sleep` that returns at once after running `during`. */
 function installOverEmptyLock(during: string) {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const dir = installDir();
   const lock = join(dir, 'home', 'update.lock');
   mkdirSync(join(dir, 'home'));
   writeFileSync(lock, '');

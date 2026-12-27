@@ -1,3 +1,7 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { expect, test } from 'vitest';
 import { readSecret, workerCommand, type WorkerCliDeps } from './worker';
@@ -52,4 +56,34 @@ test('the prompt never echoes what is typed', async () => {
   input.write('secret-code\r');
   expect(await answer).toBe('secret-code');
   expect(shown).toBe('Pairing code: \n');
+});
+
+const ROOT = join(__dirname, '..', '..', '..', '..');
+const BLOCK_SQLITE = `data:text/javascript,${encodeURIComponent(`
+  import { registerHooks } from 'node:module';
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === 'node:sqlite') throw new Error('node:sqlite was loaded');
+      return next(specifier, context);
+    }
+  });
+`)}`;
+
+test('worker commands never load node:sqlite, while commands that read the database still do', ({ onTestFinished }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-cli-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync(process.execPath, [join(ROOT, 'scripts/build.mjs'), '--cli-only', dir], { timeout: 5_000 });
+  const runCli = (args: string[], blocked: boolean) =>
+    spawnSync(process.execPath, [...(blocked ? ['--import', BLOCK_SQLITE] : []), join(dir, 'relay-cli.mjs'), ...args], {
+      cwd: dir, encoding: 'utf8', timeout: 5_000, env: { HOME: dir, RELAY_WORKER_HOME: join(dir, 'worker'), RELAY_GLOBAL_DB: join(dir, 'data', 'global.db') },
+    });
+
+  const worker = runCli(['worker', 'join'], true);
+  expect(worker.status).toBe(1);
+  expect(worker.stdout).toContain('usage: relay worker join');
+  expect(worker.stderr).not.toMatch(/sqlite/i);
+  expect(runCli(['--version'], true).status).toBe(0);
+  const unblocked = runCli(['auth', 'token'], false);
+  expect(unblocked.stdout).toContain('No Relay data found');
+  expect(runCli(['auth', 'token'], true).stderr).toContain('node:sqlite was loaded');
 });

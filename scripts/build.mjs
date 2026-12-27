@@ -37,14 +37,22 @@ const nodeBuild = (programs, extra = {}) =>
     logLevel: 'warning',
     ...extra,
   });
-await Promise.all([
-  nodeBuild(NODE_PROGRAMS),
-  // the `relay` command is run directly (package.json `bin`), so it carries its own shebang and is executable
-  nodeBuild(CLI_PROGRAM, { banner: { js: '#!/usr/bin/env node' } }),
-  // Loaded only when needed, so a `--node` build skips Vite entirely.
-  ...(nodeOnly ? [] : [import('vite').then(({ build: vite }) =>
-    vite({ configFile: join(ROOT, 'packages/web/vite.config.ts'), define: { __RELAY_BUILD_VERSION__: JSON.stringify(version) } }))]),
-]);
-normalizePermissions(DIST);
-const seconds = ((performance.now() - started) / 1000).toFixed(2);
-console.log(`Built ${Object.keys({ ...NODE_PROGRAMS, ...CLI_PROGRAM }).join(', ')}${nodeOnly ? '' : ' and web'} into dist/ (v${version}) in ${seconds}s`);
+// Splitting keeps SQLite out of worker startup. The CLI test builds this same entry in an empty directory.
+const buildCli = (outdir = DIST) => nodeBuild(CLI_PROGRAM, {
+  outdir, banner: { js: '#!/usr/bin/env node' }, splitting: true, chunkNames: 'relay-cli-[hash]',
+});
+
+if (process.argv[2] === '--cli-only') {
+  await buildCli(process.argv[3]);
+} else {
+  await Promise.all([
+    nodeBuild(NODE_PROGRAMS),
+    buildCli(),
+    // Loaded only when needed, so a `--node` build skips Vite entirely.
+    ...(nodeOnly ? [] : [import('vite').then(({ build: vite }) =>
+      vite({ configFile: join(ROOT, 'packages/web/vite.config.ts'), define: { __RELAY_BUILD_VERSION__: JSON.stringify(version) } }))]),
+  ]);
+  normalizePermissions(DIST);
+  const seconds = ((performance.now() - started) / 1000).toFixed(2);
+  console.log(`Built ${Object.keys({ ...NODE_PROGRAMS, ...CLI_PROGRAM }).join(', ')}${nodeOnly ? '' : ' and web'} into dist/ (v${version}) in ${seconds}s`);
+}

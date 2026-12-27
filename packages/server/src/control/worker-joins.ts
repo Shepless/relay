@@ -45,6 +45,11 @@ export function createJoinRequests({ admit, now, schedule, onChange }: JoinReque
     if (requests.delete(requestId)) onChange();
   };
 
+  /** Drops the requests still awaiting the owner from this machine; answered ones stay for it to collect. */
+  const forgetPending = (name: string): void => {
+    for (const [requestId, each] of [...requests]) if (each.decision === 'pending' && each.name === name) forget(requestId);
+  };
+
   const live = (requestId: string): Waiting | undefined => {
     const found = requests.get(requestId);
     if (found && found.expiresAt <= now()) return void forget(requestId);
@@ -53,6 +58,9 @@ export function createJoinRequests({ admit, now, schedule, onChange }: JoinReque
 
   const request = (name: string): WorkerJoinAnswer => {
     for (const requestId of [...requests.keys()]) live(requestId);
+    const machine = name.replace(/\p{C}/gu, '').trim() || 'Remote worker';
+    // a machine that asks again replaces its earlier knock, so retries never pile up
+    forgetPending(machine);
     // refused, not evicted: a flood must not push out the request the owner is about to approve
     if ([...requests.values()].filter((each) => each.decision === 'pending').length >= MAX_PENDING) throw new HttpError(429, 'Too many machines are waiting to join; approve or deny some first');
     const requestId = randomUUID();
@@ -60,8 +68,7 @@ export function createJoinRequests({ admit, now, schedule, onChange }: JoinReque
     const checkCode = Array.from({ length: 6 }, () => CHECK_ALPHABET[randomInt(CHECK_ALPHABET.length)]).join('');
     const expiresAt = now() + REQUEST_TTL_MS;
     requests.set(requestId, {
-      // shown on a card and pasted nowhere, but control characters would still garble it
-      name: name.replace(/\p{C}/gu, '').trim() || 'Linux worker',
+      name: machine,
       secret, checkCode, expiresAt, requestedAt: now(), decision: 'pending',
       cancel: schedule(() => forget(requestId), REQUEST_TTL_MS),
     });
@@ -88,6 +95,7 @@ export function createJoinRequests({ admit, now, schedule, onChange }: JoinReque
       const dropped = decided.find(([, each]) => each.decision === 'denied') ?? decided[0];
       if (decided.length >= MAX_DECIDED && dropped) forget(dropped[0]);
       found.decision = decision;
+      if (decision === 'approved') forgetPending(found.name);
       onChange();
     },
     /** The requests still awaiting the owner, oldest first. */
