@@ -419,13 +419,24 @@ export class Worktrees {
     for (const clone of this.live('look', 'removing')) await this.remove(clone);
     for (const detached of this.conn.prepare(LIVE_DETACHED).all() as unknown as Worktree[]) await this.remove(detached);
     for (const milestone of this.live('build', 'ready').filter((each) => each.id.startsWith(MILESTONE_PREFIX))) await this.reattachMilestone(milestone);
-    for (const adoption of await pendingAdoptions(this.project.repoDir)) {
-      // One that cannot finish keeps its ref, for `setUpIfPending` to try again; it must not stop the engine starting.
+    await this.recoverAdoptions();
+    this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
+    await this.sweepOrphans();
+  }
+
+  /**
+   * Lands what a dead engine was landing. Whatever fails here, a repository git cannot read included, keeps its refs for
+   * `setUpIfPending` to try again (and `commitPending` to refuse meanwhile); it must not stop the engine starting.
+   */
+  private async recoverAdoptions(): Promise<void> {
+    const pending = await pendingAdoptions(this.project.repoDir).catch((error: unknown) => {
+      console.error('relay-engine: listing returned work still landing:', error);
+      return [];
+    });
+    for (const adoption of pending) {
       await this.finish(adoptTarget(this.buildFor(adoption.runId)), adoption)
         .catch((error: unknown) => console.error(`relay-engine: landing the returned work of ${adoption.runId}:`, error));
     }
-    this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
-    await this.sweepOrphans();
   }
 
   /**
