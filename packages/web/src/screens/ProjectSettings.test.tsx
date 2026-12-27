@@ -43,7 +43,7 @@ const tabs = () => Array.from(document.querySelectorAll('[role="tab"]')).map((ta
 // Radix tabs activate on mousedown, not click
 const openTab = (label: string) => act(() => void Array.from(document.querySelectorAll('[role="tab"]')).find((tab) => tab.textContent === label)?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })));
 /** The FlatGroup whose `aria-label` matches `title`. */
-const region = (title: string) => document.querySelector<HTMLElement>(`section[aria-label="${title}"]`);
+const region = (title: string) => Array.from(document.querySelectorAll<HTMLElement>('section')).find((each) => each.getAttribute('aria-label') === title) ?? null;
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 const field = (label: string) => document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[aria-label="${label}"], textarea[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement;
 const type = (label: string, text: string, at = 0) =>

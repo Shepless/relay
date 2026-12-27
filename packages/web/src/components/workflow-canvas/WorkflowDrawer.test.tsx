@@ -76,7 +76,7 @@ const click = (element: Element | null | undefined) => act(() => void element?.d
 
 /** The fold trigger whose text starts with `title`. */
 const fold = (title: string) => Array.from(sheet()?.querySelectorAll('[data-slot="collapsible-trigger"]') ?? []).find((each) => each.textContent?.startsWith(title));
-const nameInput = () => sheet()?.querySelector<HTMLInputElement>('input#' + CSS.escape(sheet()?.querySelector('label')?.getAttribute('for') ?? ''));
+const nameInput = () => sheet()?.querySelector('label')?.control as HTMLInputElement | null | undefined;
 const blur = (input: HTMLElement | null | undefined) => act(() => void input?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
 test('Step name checks as it is typed, renames to its slug on blur and tells the screen, and refuses blank, duplicate and reserved names', () => {
   const two = workflow('feature', [step('build', []), step('polish', [])]);
@@ -153,9 +153,9 @@ test('a review step toggles Parallel reviewers between 1 (left out of the save) 
   const review: WorkflowDefinition = { ...FEATURE, steps: [{ ...step('review', [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }]), step_type: 'review', role: 'reviewer' }] };
   const drawer = renderDrawer({ kind: 'step', step: 'review', label: 'Review' }, PROVIDERS, review);
   const parallel = () => Array.from(sheet()?.querySelectorAll<HTMLLabelElement>('label') ?? []).find((label) => label.textContent === 'Parallel reviewers (1 / 2)');
-  click(sheet()?.querySelector(`#${CSS.escape(parallel()?.htmlFor ?? '')}`));
+  click(parallel()?.control);
   expect(drawer.drafts.at(-1)?.steps[0]?.parallelReviewers).toBe(2);
-  click(sheet()?.querySelector(`#${CSS.escape(parallel()?.htmlFor ?? '')}`));
+  click(parallel()?.control);
   expect(drawer.drafts.at(-1)?.steps[0]).not.toHaveProperty('parallelReviewers');
   reset();
   renderDrawer({ kind: 'step', step: 'build', label: 'Build' });

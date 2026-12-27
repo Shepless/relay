@@ -23,16 +23,19 @@ function setPhone(matches: boolean) {
 }
 
 const byLabel = (label: string, scope: ParentNode = document) =>
-  scope.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.getAttribute('aria-label') === label) ?? null;
 
 beforeEach(() => {
-  window.location.hash = '#/p/p1/work';
+  window.history.replaceState(null, '', '#/p/p1/work');
   setPhone(false);
 });
 
-afterEach(() => {
+afterEach(async () => {
   unmountPages();
-  window.location.hash = '';
+  // A history step the test left in flight takes two of jsdom's tasks; let it land here, not in the next test as a Back nobody took.
+  for (let task = 0; task < 2; task += 1) await new Promise((resolve) => setTimeout(resolve, 0));
+  // Not `location.hash =`, which would queue another popstate.
+  window.history.replaceState(null, '', '#');
   delete (window as Partial<Window>).matchMedia;
 });
 
@@ -457,7 +460,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
       dispatchPointer(header(), 'pointerdown', 100);
       dispatchPointer(header(), 'pointermove', 80);
     });
-    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 0px, 0)');
     expect(content().style.transition).toBe('none');
     expect(overlay().style.opacity).toBe('1');
 
@@ -467,14 +470,14 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
     });
     expect(sheetFinish).toHaveBeenCalledTimes(1);
     expect(scrimFinish).toHaveBeenCalledTimes(1);
-    expect(content().style.transform).toBe('translate3d(0px, 48px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 48px, 0)');
     expect(overlay().style.opacity).toBe('0.88');
 
     act(() => {
       dispatchPointer(header(), 'pointerup', 148);
     });
     expect(onOpenChange).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 0, 0)');
     expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
     expect(overlay().style.opacity).toBe('1');
     expect(overlay().style.transition).toBe('opacity var(--overlay-open) var(--ease-drawer-open)');
@@ -505,7 +508,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
       dispatchPointer(handle(), 'pointerup', 300);
     });
     expect(onOpenChange).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(0px, 400px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 400px, 0)');
     expect(content().style.transition).toBe('transform 110ms var(--ease-drawer-close)');
     expect(overlay().style.opacity).toBe('0');
     act(() => {
@@ -522,7 +525,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
       vi.advanceTimersToNextFrame();
     });
     expect(content().style.animation).toBe('');
-    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 0, 0)');
     expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
     expect(overlay().style.opacity).toBe('1');
 
@@ -534,7 +537,7 @@ test('mobile bottom Sheet tracks drag, dismisses past threshold, snaps back unde
       dispatchPointer(handle(), 'pointerup', 130);
     });
     expect(onOpenChange).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 0, 0)');
 
     // Unmount mid-snap-back clears inline styles on both sheet and overlay
     act(() => {
@@ -652,14 +655,14 @@ test('mobile bottom Sheet pulls to dismiss from non-header content only at scrol
       vi.advanceTimersByTime(500);
       dispatchPointer(pickBtn(), 'pointermove', 400);
     });
-    expect(content().style.transform).toBe('translate3d(0px, 200px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 200px, 0)');
     expect(overlay().style.opacity).toBe('0.5');
 
     act(() => {
       dispatchPointer(pickBtn(), 'pointerup', 400);
     });
     expect(onOpenChange).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(0px, 400px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 400px, 0)');
     expect(overlay().style.opacity).toBe('0');
     act(() => {
       vi.advanceTimersByTime(150);
@@ -729,7 +732,7 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
       dispatchPointer(nav(), 'pointerdown', 120, 1, 150);
       dispatchPointer(nav(), 'pointermove', 120, 1, 190);
     });
-    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0px, 0, 0)');
     expect(content().style.transition).toBe('none');
     expect(overlay().style.opacity).toBe('1');
 
@@ -737,14 +740,14 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
       vi.advanceTimersByTime(400);
       dispatchPointer(nav(), 'pointermove', 120, 1, 102);
     });
-    expect(content().style.transform).toBe('translate3d(-48px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(-48px, 0, 0)');
     expect(overlay().style.opacity).toBe('0.85');
 
     act(() => {
       dispatchPointer(nav(), 'pointerup', 120, 1, 102);
     });
     expect(onOpenChange).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(0, 0, 0)');
     expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
     expect(overlay().style.opacity).toBe('1');
     expect(overlay().style.transition).toBe('opacity var(--overlay-open) var(--ease-drawer-open)');
@@ -765,13 +768,13 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
       vi.advanceTimersByTime(500);
       dispatchPointer(navBtn, 'pointermove', 120, 1, 104);
     });
-    expect(content().style.transform).toBe('translate3d(-96px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(-96px, 0, 0)');
     expect(overlay().style.opacity).toBe('0.7');
     act(() => {
       dispatchPointer(navBtn, 'pointerup', 120, 1, 104);
     });
     expect(onSelect).not.toHaveBeenCalled();
-    expect(content().style.transform).toBe('translate3d(-320px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(-320px, 0, 0)');
     expect(overlay().style.opacity).toBe('0');
     act(() => {
       vi.advanceTimersByTime(200);
@@ -787,7 +790,7 @@ test('mobile left NavDrawer swipes left from nav rows without selecting them, ke
       dispatchPointer(nav(), 'pointermove', 120, 1, 170);
       dispatchPointer(nav(), 'pointerup', 120, 1, 170);
     });
-    expect(content().style.transform).toBe('translate3d(-320px, 0px, 0px)');
+    expect(content().style.transform).toBe('translate3d(-320px, 0, 0)');
     expect(overlay().style.opacity).toBe('0');
     act(() => {
       vi.advanceTimersByTime(240);

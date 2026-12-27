@@ -225,6 +225,8 @@ test('three tabs follow the URL, count open issues and never show a coverage not
 });
 
 test('phones label the tabs briefly, list the parts by layer and open one in a bottom sheet', async () => {
+  // Stands in for the stylesheet, read live as a browser does: Radix keeps a closing dialog only while a close animation runs.
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((el) => ({ get animationName() { return el.getAttribute('data-state') === 'closed' ? 'sheet-out' : 'none'; }, display: 'block', getPropertyValue: () => '' }) as unknown as CSSStyleDeclaration);
   const screen = renderPage(true);
   await screen.answer('architecture.get', sampleView());
 
@@ -236,8 +238,6 @@ test('phones label the tabs briefly, list the parts by layer and open one in a b
   const sheet = () => document.body.querySelector<HTMLElement>('[role="dialog"]');
   expect(sheet()?.textContent).toContain('Connects to');
 
-  // Stands in for the stylesheet: Radix keeps a closing dialog only while a close animation runs.
-  document.body.appendChild(document.createElement('style')).textContent = '[role="dialog"][data-state="closed"] { animation-name: sheet-out; }';
   act(() => void sheet()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   await act(() => vi.waitFor(() => expect(window.location.hash).toBe('#/p/p-a/architecture')));
   // Still mounted, playing its exit.

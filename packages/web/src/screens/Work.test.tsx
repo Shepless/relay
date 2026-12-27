@@ -333,7 +333,8 @@ test('filter-sheet: at 390px the Roadmap lists its milestones, a milestone drill
     const milestoneRow = (text: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.includes(text)) as HTMLElement;
 
     await click(milestoneRow('Work screen'));
-    expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`);
+    // Held until the closed Filter sheet's own history step lands.
+    await act(() => vi.waitFor(() => expect(window.location.hash).toBe(`#/p/p1/work?milestone=${M1}`)));
     expect(document.querySelector('h1')?.textContent).toBe('M6');
     expect(Array.from(document.querySelectorAll('h2')).map((each) => each.textContent)).toEqual(['Work screen']);
     expect(document.querySelector('[data-slot="flat-list"]')?.parentElement?.className).not.toMatch(/(?:^|\s)p-4(?:\s|$)/);

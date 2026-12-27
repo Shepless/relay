@@ -18,8 +18,8 @@ test('the graph places slices in a column per wave and a row in roadmap order, w
   act(() => root.render(<RoadmapGraph milestone={milestone} onOpen={() => undefined} />));
   const at = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.style.transform;
   expect(Object.fromEntries(slices.map(({ sliceId }) => [sliceId, at(sliceId)]))).toEqual({
-    a: 'translate(0px)', x: 'translate(0px, 60px)', y: 'translate(0px, 120px)',
-    b: 'translate(264px)', c: 'translate(264px, 60px)', d: 'translate(528px)',
+    a: 'translate(0px,0px)', x: 'translate(0px,60px)', y: 'translate(0px,120px)',
+    b: 'translate(264px,0px)', c: 'translate(264px,60px)', d: 'translate(528px,0px)',
   });
   act(() => root.unmount());
   vi.unstubAllGlobals();

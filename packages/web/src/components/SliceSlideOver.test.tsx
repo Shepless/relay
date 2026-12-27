@@ -76,6 +76,7 @@ async function open(plan = PLAN) {
   return screen;
 }
 const buttons = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).map((each) => each.textContent?.trim() ?? '');
+const hrefs = () => Array.from(document.querySelectorAll('a'), (each) => each.getAttribute('href'));
 const button = (text: string) => {
   const found = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text);
   if (found === undefined) throw new Error(`no button ${text}`);
@@ -176,14 +177,14 @@ test('a gate needs a note to send back, and each owner hold resolves through its
   await screen.show(detail({
     ...held('no_model', 'No model is available for review', { code: 'no_model', workflowSlug: 'delivery', stepName: 'review', stepType: 'review', missingSlots: [{ runner: 'codex', model: 'gpt-5.5', reason: 'signed_out' }] }),
   }));
-  expect(document.querySelector('a[href="#/p/p1/work?tab=board&settings=subscriptions"]')).not.toBeNull();
+  expect(hrefs()).toContain('#/p/p1/work?tab=board&settings=subscriptions');
   await screen.answer('pipeline.resolve', { ok: true });
   click('Resume');
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
   await screen.answer('pipeline.retry', { ok: true });
   await screen.show(detail({ ...held('no_reviewer', 'No reviewer outside the claude family for review', { code: 'no_reviewer', workflowSlug: 'delivery', stepName: 'review', builderFamily: 'claude', configuredCount: 2 }) }));
   expect(card('No reviewer outside the claude family for review')?.textContent).toContain('2 configured, all from the claude family.');
-  expect(document.querySelector('a[href="#/p/p1/work?tab=board&settings=workflows"]')).not.toBeNull();
+  expect(hrefs()).toContain('#/p/p1/work?tab=board&settings=workflows');
 });
 test('failure holds offer recovery through the control that moves it on; retrying announces the scheduled attempt', async () => {
   const screen = await open();

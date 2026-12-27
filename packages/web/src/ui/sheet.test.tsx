@@ -118,7 +118,7 @@ test('a slow bottom-sheet drag needs >= 50% of rendered height (a flick under 32
     pointer(head(), 'pointerup', { clientY: 130 });
   });
   expect(onOpenChange).not.toHaveBeenCalled();
-  expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+  expect(content().style.transform).toBe('translate3d(0, 0, 0)');
   expect(content().style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
 
   // 199px of 400px (just under 50%) snaps back
@@ -129,7 +129,7 @@ test('a slow bottom-sheet drag needs >= 50% of rendered height (a flick under 32
     pointer(head(), 'pointerup', { clientY: 299 });
   });
   expect(onOpenChange).not.toHaveBeenCalled();
-  expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+  expect(content().style.transform).toBe('translate3d(0, 0, 0)');
 
   // Zero-height fallback uses FALLBACK_SHEET_EXTENT_PX * 0.5 = 160px
   stubRect(content(), 0, 0);
@@ -140,7 +140,7 @@ test('a slow bottom-sheet drag needs >= 50% of rendered height (a flick under 32
     pointer(head(), 'pointerup', { clientY: 259 });
   });
   expect(onOpenChange).not.toHaveBeenCalled();
-  expect(content().style.transform).toBe('translate3d(0px, 0px, 0px)');
+  expect(content().style.transform).toBe('translate3d(0, 0, 0)');
 
   act(() => {
     pointer(head(), 'pointerdown', { clientY: 100 });
@@ -150,7 +150,7 @@ test('a slow bottom-sheet drag needs >= 50% of rendered height (a flick under 32
   });
   expect(onOpenChange).not.toHaveBeenCalled();
   expect(content().style.transition).toBe('transform 110ms var(--ease-drawer-close)');
-  expect(content().style.transform).toBe('translate3d(0px, 320px, 0px)');
+  expect(content().style.transform).toBe('translate3d(0, 320px, 0)');
   expect(overlay().style.transition).toBe('opacity 110ms var(--ease-drawer-close)');
   expect(overlay().style.opacity).toBe('0');
 
@@ -308,7 +308,7 @@ test('left drawer keeps responsive horizontal flick dismiss and glides from rele
   });
   expect(onOpenChange).not.toHaveBeenCalled();
   expect(el.style.transition).toBe('transform 198ms var(--ease-drawer-close)');
-  expect(el.style.transform).toBe('translate3d(-320px, 0px, 0px)');
+  expect(el.style.transform).toBe('translate3d(-320px, 0, 0)');
   expect(scrim.style.transition).toBe('opacity 198ms var(--ease-drawer-close)');
   expect(scrim.style.opacity).toBe('0');
 
@@ -350,7 +350,7 @@ test('controlled parent refusing close restores animations and snaps sheet and s
   expect(finishScrim).toHaveBeenCalled();
   // The restored keyframes are finished before the glide, so the open slide never replays.
   expect(nameAtFinish.at(-1)).toBe('');
-  expect(el.style.transform).toBe('translate3d(0px, 0px, 0px)');
+  expect(el.style.transform).toBe('translate3d(0, 0, 0)');
   expect(el.style.transition).toBe('transform var(--overlay-open) var(--ease-drawer-open)');
   expect(scrim.style.opacity).toBe('1');
   expect([el.style.visibility, el.style.opacity, scrim.style.visibility]).toEqual(['', '', '']);
@@ -384,7 +384,7 @@ test('reduced motion (--overlay-close: 0ms and prefers-reduced-motion: reduce) c
   expect(onOpenChange).toHaveBeenCalledTimes(1);
   expect(onOpenChange).toHaveBeenLastCalledWith(false);
   expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
-  expect(el1.style.transform).toBe('translate3d(0px, 400px, 0px)');
+  expect(el1.style.transform).toBe('translate3d(0, 400px, 0)');
   expectHidden(el1, scrim1);
   // Only Radix's own 0ms focus-return timer may run; useSheetSwipe schedules no exit timer and cancels its guard rAF on unmount.
   expect(setTimeoutSpy.mock.calls.filter(([, delay]) => (delay ?? 0) > 0)).toEqual([]);
@@ -447,7 +447,7 @@ test('with WAAPI, release glides run from the dragged offset without layout read
   expect(reads).not.toHaveBeenCalled();
   act(() => vi.advanceTimersByTime(500));
   act(() => pointer(head(), 'pointerup', { clientY: 200 }));
-  expect(sheetCalls[0]!.frames).toEqual([{ transform: 'translate3d(0px, 100px, 0px)' }, { transform: 'translate3d(0, 0, 0)' }]);
+  expect(sheetCalls[0]!.frames).toEqual([{ transform: 'translate3d(0, 100px, 0)' }, { transform: 'translate3d(0, 0, 0)' }]);
   expect(sheetCalls[0]!.options).toMatchObject({ duration: 260, fill: 'forwards' });
   act(() => sheetCalls[0]!.handle.onfinish?.());
   expect(sheetCalls[0]!.handle.cancel).toHaveBeenCalled();
@@ -459,7 +459,7 @@ test('with WAAPI, release glides run from the dragged offset without layout read
     pointer(head(), 'pointermove', { clientY: 340 });
     pointer(head(), 'pointerup', { clientY: 340 });
   });
-  expect(sheetCalls[1]!.frames).toEqual([{ transform: 'translate3d(0px, 240px, 0px)' }, { transform: 'translate3d(0, 400px, 0)' }]);
+  expect(sheetCalls[1]!.frames).toEqual([{ transform: 'translate3d(0, 240px, 0)' }, { transform: 'translate3d(0, 400px, 0)' }]);
   expect(sheetCalls[1]!.options).toEqual({ duration: 88, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' });
   expect(scrimCalls[1]!.frames).toEqual([{ opacity: '0.4' }, { opacity: '0' }]);
   act(() => sheetCalls[1]!.handle.onfinish?.());

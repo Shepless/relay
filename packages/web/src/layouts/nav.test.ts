@@ -698,7 +698,8 @@ async function hideOverIframeEntries(overlay: ReturnType<typeof overlayHarness>,
     expect(go).toHaveBeenCalledTimes(1);
     act(during);
     await overlay.traversal(() => {
-      vi.advanceTimersByTime(silent * 250);
+      // The step that lands is queued on these same fake timers, so run it out before they are dropped.
+      vi.advanceTimersByTime(silent * 250 + 10);
       vi.useRealTimers();
     });
   } finally {

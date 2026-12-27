@@ -1,9 +1,9 @@
 import type { RunId } from '@relay-v3/contract';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { getPriority, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { addProjectHandlers } from './add-project';
 import { trialChecks } from './check-trial';
 import { controlStore, testGovernor } from './fixture';
@@ -11,7 +11,10 @@ import { expandHome, inspectFolder } from './folder-inspect';
 import { LeaseArbiter } from './leases';
 
 let dir = '';
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 /** A git repository named `repo` on `main` holding `files`. */
 function repo(files: Record<string, string>): string {
@@ -111,8 +114,10 @@ test('a trial is bounded: a slow check is stopped, and none starts once the shar
 
 test('a trial is held to its slot\'s budget: worker hints in its environment, and a lower priority', async () => {
   const root = repo({});
+  // A host that opts out of containment would run the trial un-niced; this proves the lowering itself.
+  vi.stubEnv('RELAY_CONTAINMENT', '');
   const budget = { cpuCores: 3, nice: 5, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' as const };
-  const trials = await trialChecks(root, [{ cwd: '.', command: 'test "$VITEST_MAX_WORKERS" = 3 && test "$(nice)" -ge 5' }], { budget });
+  const trials = await trialChecks(root, [{ cwd: '.', command: `test "$VITEST_MAX_WORKERS" = 3 && node -e "process.exit(require('node:os').getPriority() >= ${Math.min(19, getPriority() + budget.nice)} ? 0 : 1)"` }], { budget });
   expect(trials.map(({ outcome }) => outcome)).toEqual(['passed']);
 });
 

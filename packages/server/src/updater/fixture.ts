@@ -1,6 +1,6 @@
 // Test-only: never imported by a program. A scripted Docker, a fake clock, a config, and a Relay home with real
 // SQLite databases, blobs and records, so the updater's tests run without Docker, sleeps or network.
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -79,7 +79,7 @@ export function scriptedSpawn(auto?: (args: readonly string[]) => { code: number
 }
 
 export function scratch(): string {
-  return mkdtempSync(join(tmpdir(), 'relay-updater-test-'));
+  return realpathSync(mkdtempSync(join(tmpdir(), 'relay-updater-test-')));
 }
 
 /** A config for `home` with a 10 s soak of two checks 2 s apart. */
