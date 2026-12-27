@@ -99,6 +99,8 @@ export interface Statements {
   readonly rows: string;
   /** How many rows are listed in all at each priority: the page's own conditions, with no row read out. */
   readonly totals: string;
+  /** Whether any of its rows can count as High. */
+  readonly holdsHigh: boolean;
 }
 
 export function statementsOf(read: Read): Statements {
@@ -110,6 +112,7 @@ export function statementsOf(read: Read): Statements {
   const same = `x.occurrence = ${occurrence}`;
   const hidden = `coalesce(${same} AND (x.archived_at IS NOT NULL OR x.snoozed_until > $now), 0)`;
   return {
+    holdsHigh: read.high !== undefined,
     page: `${select}, ${hidden} AS hidden, CASE WHEN ${same} THEN x.read_at END AS readAt, x.snoozed_until AS snoozedUntil, x.archived_at AS archivedAt
   ${from}
   WHERE ${where} AND (${at}, ${id}) < (?, ?) ORDER BY ${at} DESC, ${id} DESC LIMIT ${PAGE}`,
@@ -157,6 +160,8 @@ export interface Source {
   readonly folds?: true;
   read(conn: Conn, now: number, after?: InboxCursor): Part;
   totals(conn: Conn, now: number): Totals;
+  /** Whether it can list a High item. */
+  readonly holdsHigh: boolean;
   /** The kinds of the items it lists. */
   readonly kinds: readonly string[];
   /** Its items among `entityIds` as they now stand, hidden by the owner or not, without those it would not list. */
@@ -198,5 +203,5 @@ export function sourceOf<Row extends object>(
   const find = (conn: Conn, entityIds: readonly string[], now: number): Candidate[] =>
     (conn.prepare(sql.rows).all(named(sql.rows, now), JSON.stringify(entityIds)) as unknown as (Row & PageRow)[]).filter((row) => row.eligible).map(itemOf);
   const totals = (conn: Conn, now: number): Totals => conn.prepare(sql.totals).get(named(sql.totals, now)) as unknown as Totals;
-  return { ...listens, read, find, totals };
+  return { ...listens, holdsHigh: sql.holdsHigh, read, find, totals };
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { RunId, SessionId } from '@relay-v3/contract';
+import { INBOX_ANSWERED_CAP, type RunId, type SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { renderOnWire, unmountPages } from '../transport/fake-wire';
@@ -122,6 +122,24 @@ test('older items page in place, and a moved boundary drops the page it was read
   expect(listed()).toContain('Long ago');
   press('Previous');
   expect(listed()).toBe('');
+});
+
+test('a full list of answered cards marks Done as capped with no older archives, and clearing Normal says how many went', async () => {
+  const wire = mountRail();
+  const done = Array.from({ length: INBOX_ANSWERED_CAP }, (_, n) => ({ item: report(`Asked ${n}`, {}), at: n, how: 'answered' }));
+  const doneTab = () => Array.from(document.querySelectorAll('[aria-label="Show"] button')).at(-1)!.textContent;
+  await wire.show('inbox', { ...inbox, done: done.slice(1), more: [] });
+  expect(doneTab()).toBe('Done49');
+  await wire.show('inbox', { ...inbox, items: [report('Weekly', { priority: 'normal', canDismiss: true })], counts: { high: 0, normal: 312, low: 0 }, done, more: [] });
+  expect(doneTab()).toBe('Done50+');
+  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Dismiss"]')!.click());
+  expect(doneTab()).toBe('Done50+');
+  await wire.answer('chat.inbox', {});
+
+  act(() => document.querySelector<HTMLButtonElement>('[aria-label="Clear all Normal"]')!.click());
+  await wire.answer('chat.inbox', { archived: 311 });
+  expect(wire.calls('chat.inbox').at(-1)).toEqual({ op: 'archivePriority', priority: 'normal' });
+  expect(wire.socket.toasts.get().at(-1)).toMatchObject({ title: 'Marked 311 done' });
 });
 
 test('the phone sheet subscribes only once opened, on the tab the address names', () => {

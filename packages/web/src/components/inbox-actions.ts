@@ -134,10 +134,16 @@ export function useInboxActions() {
     },
     /** Marks every dismissible item of a priority done: each project's on all its pages, and the listed host ones. */
     clear(priority: 'normal' | 'low', projectIds: Iterable<string>, hosted: readonly InboxItem[]) {
-      run(() => Promise.all([
-        ...[...projectIds].map((projectId) => socket.call('chat.inbox', { op: 'archivePriority', priority }, projectId)),
-        ...hosted.map((item) => triage({ projectId: null, host: true }, item, 'archive')),
-      ]));
+      let cleared = hosted.length;
+      run(async () => {
+        const [answers] = await Promise.all([
+          Promise.all([...projectIds].map((projectId) => socket.call('chat.inbox', { op: 'archivePriority', priority }, projectId))),
+          Promise.all(hosted.map((item) => triage({ projectId: null, host: true }, item, 'archive'))),
+        ]);
+        for (const { archived = 0 } of answers) cleared += archived;
+      }, () => {
+        if (cleared > 0) socket.pushToast({ tone: 'success', title: `Marked ${cleared} done`, body: `Every ${priority === 'low' ? 'Low' : 'Normal'} item that can be dismissed.` });
+      });
     },
     snooze(target: InboxTarget, item: InboxItem) {
       const until = tomorrow9am(Date.now());

@@ -18,11 +18,12 @@ const startedBy = (path: string): string => `coalesce(${json('r.pipeline_json', 
 
 /**
  * Whether Lead has had run `r`'s final report, so Lead's reply now stands for the run: a finished turn carried it, or it
- * was read before reports were tied to the turn that carried them.
+ * was read before reports were tied to the turn that carried them. One a worker sent with no such turn was dropped as
+ * late (`WakeScheduler`), never shown to Lead.
  */
 const REPORTED = `EXISTS (SELECT 1 FROM agent_mail AS m INDEXED BY agent_mail_run LEFT JOIN turns AS t ON t.id = m.wake_turn_id
     WHERE m.run_id = r.id AND m.kind = 'report' AND m.created_at >= r.ended_at
-      AND ((t.state = 'done' AND coalesce(t.stop_reason, '') <> 'cancelled') OR (m.wake_turn_id IS NULL AND m.read_at IS NOT NULL)))`;
+      AND ((t.state = 'done' AND coalesce(t.stop_reason, '') <> 'cancelled') OR (m.wake_turn_id IS NULL AND m.read_at IS NOT NULL AND m.sender_session_id IS NULL)))`;
 
 const leadReported = (path: string): string => `(${startedBy(path)} = 'lead' AND ${REPORTED})`;
 

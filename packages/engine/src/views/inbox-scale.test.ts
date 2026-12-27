@@ -53,8 +53,8 @@ test('the Project Inbox over 12,000 finished tasks and 12,000 failed runs reads 
 });
 
 test('the head the host keeps is read within the same bounds, and counts every High item exactly', async () => {
-  // the fourteen source pages, three more past the done and shipped tasks, and one count each for the held builds, failed runs and done tasks
-  const head = await read(20, (db) => inboxHeadSource(db, () => 13000).load());
+  // the fourteen source pages, three more past the done and shipped tasks, and one count each for the held builds and failed runs
+  const head = await read(19, (db) => inboxHeadSource(db, () => 13000).load());
   expect(head.counts).toMatchObject({ high: 12060 });
   expect(head.items.filter((item) => item.priority === 'high')).toHaveLength(100);
 });

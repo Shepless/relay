@@ -1,4 +1,4 @@
-import { canDismiss, type InboxCursor, type InboxItem, type ProjectInbox, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
+import { canDismiss, INBOX_ANSWERED_CAP, type InboxCursor, type InboxItem, type ProjectInbox, type RpcOutput, type RunId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { lazy, Suspense, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightRailSlot } from '../layouts/header-slot';
@@ -355,6 +355,10 @@ function totalsOf(inbox: RailInbox['inbox'], host: RailInbox['host']) {
   return { high: high + hosted.high.length, normal: normal + hosted.normal.length, low: low + hosted.low.length };
 }
 
+/** Whether Done leaves out older items: archives have a further page, or the answered cards fill their share. */
+const doneCapped = ({ more, done }: ProjectInbox): boolean =>
+  more.some(({ source }) => source === 'archived') || done.filter(({ how }) => how === 'answered').length >= INBOX_ANSWERED_CAP;
+
 function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, host, error, retry }, actions }: InboxTabProps) {
   const lists = useMemo(() => listsOf(projectId, inbox, host), [projectId, inbox, host]);
   const jumpOf = ({ item }: InboxRowData) => {
@@ -370,7 +374,7 @@ function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { i
   };
   return (
     <div className="p-1">
-      <InboxPanel {...lists} totals={totalsOf(inbox, host)} doneHasMore={inbox?.more.some(({ source }) => source === 'archived') ?? false} onClearPriority={clear} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
+      <InboxPanel {...lists} totals={totalsOf(inbox, host)} doneHasMore={inbox !== null && doneCapped(inbox)} onClearPriority={clear} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
     </div>
   );
 }

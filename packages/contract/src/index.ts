@@ -29,7 +29,7 @@ export { CARD_BINDING_KINDS, RELEASE_OUTCOMES, type CardBinding, type ReleaseOut
 export type { DispatchHandoffKind } from './rpc/pipeline';
 export { TINTS, normalizeTint, PROJECT_ICON_MIMES } from './rpc/global';
 export { DIFF_LIMITS } from './rpc/git';
-export { INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP } from './rpc/inbox';
+export { INBOX_ANSWERED_CAP, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP } from './rpc/inbox';
 export {
   canDismiss, compareInboxItems, INBOX_ALERT_KEYS, INBOX_PRIORITIES, INBOX_TYPES, inboxDestination, isBlockingAlert,
   type InboxAlertKey, type InboxDestination, type InboxPriority,

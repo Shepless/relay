@@ -3,7 +3,7 @@
 // `inbox-source.ts` says. Nothing here writes: state kept for an earlier occurrence of an item is simply ignored.
 // `inboxStanding` answers from the same sources which occurrence of one item is current, and whether it still stops work.
 import {
-  compareInboxItems, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, INBOX_PRIORITIES, isBlockingAlert, type InboxCursor, type InboxHead, type InboxItem,
+  compareInboxItems, INBOX_ANSWERED_CAP, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, INBOX_PRIORITIES, isBlockingAlert, type InboxCursor, type InboxHead, type InboxItem,
   type ProjectInbox,
 } from '@relay-v3/contract';
 import { QUESTION_CARDS } from '@relay-v3/storage';
@@ -61,10 +61,13 @@ function headOf(parts: readonly Part[]): InboxHead {
   return { items: [...high.slice(0, INBOX_HEAD_HIGH_CAP), ...items.slice(high.length, high.length + INBOX_HEAD_CAP)], counts: { high: countsOf(parts).high } };
 }
 
+/** Which priorities a reader counts past what is listed: all of them, or only High, which most sources never hold. */
+type Counted = 'all' | 'high';
+
 /** The newest `source` lists, with its total when it was not read to its end: one that was has listed all it counts. */
-function readCounted(source: Source, conn: Conn, now: number): Part {
+function readCounted(source: Source, conn: Conn, now: number, counted: Counted): Part {
   const part = source.read(conn, now);
-  return part.more ? { ...part, totals: source.totals(conn, now) } : part;
+  return part.more && (counted === 'all' || source.holdsHigh) ? { ...part, totals: source.totals(conn, now) } : part;
 }
 
 /** Whether `changes` can alter what `source` lists; `cardsMoved`: whether the open cards that may stand for its items changed. */
@@ -74,10 +77,10 @@ const altered = ({ tables, folds }: Source, changes: Changes, cardsMoved: boolea
 /**
  * The newest of every source, or the one page `after` names, as `draw` puts it together. It keeps what each source last
  * listed, so a commit reads again only the sources it can alter, and answers a new value only when that value differs.
- * With `totals`, it also counts what is held past what is listed.
+ * With `counted`, it also counts what is held at those priorities past what is listed.
  */
 function projection<V>(
-  conn: Conn, now: () => number, draw: (parts: readonly Part[]) => V, { after, totals = false }: { readonly after?: InboxCursor | undefined; readonly totals?: boolean } = {},
+  conn: Conn, now: () => number, draw: (parts: readonly Part[]) => V, { after, counted }: { readonly after?: InboxCursor | undefined; readonly counted?: Counted | undefined } = {},
 ): ViewSource<V> {
   // Set-aside pages can include any source. Watch all their tables without reading their open lists.
   const names = after === undefined ? NAMES : isAside(after.source) ? [] : [after.source];
@@ -85,7 +88,7 @@ function projection<V>(
   /** Reads `name` again; answers whether what it lists changed, and whether what it could list did. */
   const refresh = (name: SourceName): { readonly listed: boolean; readonly eligible: boolean } => {
     const before = parts.get(name);
-    const next = totals ? readCounted(SOURCES[name], conn, now()) : SOURCES[name].read(conn, now(), after);
+    const next = counted ? readCounted(SOURCES[name], conn, now(), counted) : SOURCES[name].read(conn, now(), after);
     parts.set(name, next);
     return {
       listed: !isDeepStrictEqual([next.items, next.snoozed, next.more, next.totals], [before?.items, before?.snoozed, before?.more, before?.totals]), eligible: !isDeepStrictEqual(next.eligible, before?.eligible),
@@ -141,7 +144,7 @@ function asidePage(conn: Conn, source: AsideSource, now: number, after?: InboxCu
 }
 const ANSWERED = `SELECT ${QUESTION_COLUMNS}, i.updated_at AS at, ${QUESTION_OCCURRENCE} AS occurrence, substr(${card('$.answer')}, 1, ${TITLE_CHARS}) AS answer
   FROM items AS i INDEXED BY items_answered_recent CROSS JOIN sessions AS c ON c.id = i.session_id
-  WHERE i.kind = 'question' AND ${card('$.state')} = 'answered' AND i.updated_at >= 0 AND i.hidden = 0 ORDER BY i.updated_at DESC, i.id DESC LIMIT ${LISTED}`;
+  WHERE i.kind = 'question' AND ${card('$.state')} = 'answered' AND i.updated_at >= 0 AND i.hidden = 0 ORDER BY i.updated_at DESC, i.id DESC LIMIT ${INBOX_ANSWERED_CAP}`;
 
 /** The items `states` still hold for, in their order: one that changed or went since is no longer set aside. One lookup a source. */
 function heldAside(conn: Conn, states: readonly SetAside[], now: number): { readonly item: InboxItem; readonly at: number }[] {
@@ -178,7 +181,7 @@ export const earliestSnooze = (conn: Conn, now: number): number | null =>
 /** The `inbox` view: the newest of every source and what the owner set aside, or the one page `after` names. */
 export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor): ViewSource<ProjectInbox> {
   // A page further on counts only what it lists.
-  const open = projection(conn, now, combined, { after, totals: after === undefined });
+  const open = projection(conn, now, combined, { after, counted: after === undefined ? 'all' : undefined });
   if (after && !isAside(after.source)) return open;
   let listed: ProjectInbox;
   const value = (): ProjectInbox => setAside(conn, now(), listed, after);
@@ -245,4 +248,4 @@ export function latestSender<T>(send: (value: T) => Promise<void>): { offer(valu
 }
 
 /** The head the engine reports to the host, kept up to date the same way as the view. */
-export const inboxHeadSource = (conn: Conn, now: () => number): ViewSource<InboxHead> => projection(conn, now, headOf, { totals: true });
+export const inboxHeadSource = (conn: Conn, now: () => number): ViewSource<InboxHead> => projection(conn, now, headOf, { counted: 'high' });

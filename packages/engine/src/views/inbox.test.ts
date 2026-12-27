@@ -157,6 +157,9 @@ test('a run Lead started is one card until Lead reports it, and a deleted trigge
   expect(audit()).toHaveLength(1);
   db.exec('UPDATE agent_mail SET read_at = 30');
   expect(audit()).toEqual([]);
+  db.exec(`UPDATE agent_mail SET sender_session_id = '${ASKING}'`); // a worker's late report, dropped without Lead seeing it
+  expect(audit()).toHaveLength(1);
+  db.exec('UPDATE agent_mail SET sender_session_id = NULL');
 
   db.exec(`DELETE FROM workflow_triggers`);
   expect(load(engine).items.filter((item) => item.kind === 'trigger' || item.kind === 'playbook' && item.priority === 'normal')).toEqual([]);
@@ -669,7 +672,7 @@ test('counts Normal and Low exactly past the page, and clears one of them on eve
   expect(source().counts.low).toBe(60);
   await rpc(engine, 'chat.inbox', { op: 'snooze', until: 5000, kind: second!.kind, entityId: second!.entityId, occurrence: second!.occurrence });
 
-  await rpc(engine, 'chat.inbox', { op: 'archivePriority', priority: 'low' });
+  expect(await rpc(engine, 'chat.inbox', { op: 'archivePriority', priority: 'low' })).toMatchObject({ archived: 59 });
   const cleared = load(engine);
   expect(cleared.counts).toEqual({ ...before.counts, low: 0 });
   expect(cleared.snoozed.map(({ item }) => item.entityId)).toEqual([second!.entityId]);
