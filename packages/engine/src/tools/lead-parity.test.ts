@@ -675,7 +675,7 @@ const PLAN: readonly Plan[] = [
     tool: 'chat',
     calls: () => [...acts('list', {}, { includeArchived: true }), ...acts('read', { chatIds: [LEAD] }), ...acts('send', { chatIds: [LEAD], text: 'Go on' }), ...acts('steer', { chatIds: [LEAD], text: 'Hi' }), ...acts('stop', { chatIds: [LEAD] })],
   },
-  { tool: 'chat', calls: one({ action: 'inbox' }), proves: ([inbox]) => expect(inbox).toMatchObject({ items: expect.any(Array), counts: { needs: expect.any(Number) } }) },
+  { tool: 'chat', calls: one({ action: 'inbox' }), proves: ([inbox]) => expect(inbox).toMatchObject({ items: expect.any(Array), counts: { high: expect.any(Number), normal: expect.any(Number), low: expect.any(Number) } }) },
   { tool: 'chat', calls: one({ action: 'dismiss_need', chatIds: [LEAD] }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
   {
     tool: 'chat',

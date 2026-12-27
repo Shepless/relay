@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { currentBranch, gitTest, runGit } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import { DEFAULT_IDLE_TIMEOUT_MS, effectiveDeadlines, findExpiredDispatches, isPidAlive } from '../pipeline/watchdog';
+import { priorityInbox } from '../views/inbox';
 import { projectHandlers } from '../views/project-handlers';
 import { readActiveDispatches } from './active-dispatches';
 import { optionalId, optionalText, text, type HostCall } from './pipeline-tools';
@@ -160,7 +161,9 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
     const mediaTools = server !== null && typeof server === 'object' && 'mediaTools' in server && server.mediaTools !== undefined
       ? server.mediaTools
       : null;
+    const { inbox, high } = priorityInbox(conn, now);
     return {
+      inbox: { counts: inbox.counts, high },
       stuckDispatches: findExpiredDispatches(conn, at),
       orphanedProcesses,
       stuckTurns: findStuckTurns(conn, liveProcessSessions, at),

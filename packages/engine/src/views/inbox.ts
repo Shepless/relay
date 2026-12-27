@@ -3,7 +3,8 @@
 // `inbox-source.ts` says. Nothing here writes: state kept for an earlier occurrence of an item is simply ignored.
 // `inboxStanding` answers from the same sources which occurrence of one item is current, and whether it still stops work.
 import {
-  compareInboxItems, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, isBlockingAlert, type InboxCursor, type InboxHead, type InboxItem, type ProjectInbox,
+  compareInboxItems, INBOX_HEAD_CAP, INBOX_HEAD_HIGH_CAP, isBlockingAlert, type InboxCursor, type InboxHead, type InboxItem, type InboxPriority,
+  type ProjectInbox,
 } from '@relay-v3/contract';
 import { QUESTION_CARDS } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
@@ -198,6 +199,25 @@ export function inboxSource(conn: Conn, now: () => number, after?: InboxCursor):
       return isDeepStrictEqual(next, current) ? current : next;
     },
   };
+}
+
+/**
+ * The `inbox` view as Lead reads it: the owner's first page, with exact High, Normal and Low counts of what is open and
+ * not snoozed. The view counts only what it lists, so each source's older pages are read to their end.
+ */
+export function priorityInbox(conn: Conn, now: () => number) {
+  const inbox = inboxSource(conn, now).load();
+  const open = [...inbox.items];
+  const older = inbox.more.filter((cursor) => !isAside(cursor.source));
+  // Grows while it is walked: a page not read to its source's end adds the next one.
+  for (const cursor of older) {
+    const page = inboxSource(conn, now, cursor).load();
+    open.push(...page.items);
+    older.push(...page.more);
+  }
+  const counts: Record<InboxPriority, number> = { high: 0, normal: 0, low: 0 };
+  for (const item of open) counts[item.priority ?? 'low'] += 1;
+  return { inbox: { ...inbox, counts }, high: open.filter((item) => item.priority === 'high').sort(order) };
 }
 
 /**

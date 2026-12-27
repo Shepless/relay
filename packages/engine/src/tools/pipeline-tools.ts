@@ -10,7 +10,7 @@ import { checkRepository, insertCheckRun, parallelOf, runChecks, type CheckBlobs
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { askingTurn, type HandoverStart } from '../views/handover-cutover';
-import { inboxSource } from '../views/inbox';
+import { priorityInbox } from '../views/inbox';
 import { leasedBy, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolParts } from './actions';
@@ -317,7 +317,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       ...handoverActs(conn, chats, places.handovers),
       snooze_checks: () => chats['chat.inbox']({ op: 'snoozeChecks' }),
       /** The same read as the owner's Inbox view: nothing is marked read or put away. */
-      inbox: () => Promise.resolve(inboxSource(conn, now).load()),
+      inbox: () => Promise.resolve(priorityInbox(conn, now).inbox),
       dismiss_need: async (args) => {
         const named = chatIdsOf(args);
         const question = optionalText(args, 'question');

@@ -15,6 +15,7 @@ import { projectHandlers } from '../views/project-handlers';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatReads } from '../views/chat-reads';
 import { ChatWrites } from '../views/chat-writes';
+import { inboxHeadSource } from '../views/inbox';
 import type { LeaseClient } from '../views/session';
 import { composeTools } from './actions';
 import { readActiveDispatches } from './active-dispatches';
@@ -223,6 +224,17 @@ test('the ops tools read and tidy real git, advise from the rollups and report R
   });
   await call(tools, 'relay_health', { dismiss: true });
   expect(await call(tools, 'relay_health')).toMatchObject({ dismissedAt: 100 * day });
+
+  // Health reads the owner's Inbox, counted past the first page each source lists, as the engine's own head counts it.
+  const counted = async () => ((await call(tools, 'relay_health')) as { inbox: { counts: { high: number; normal: number; low: number }; high: unknown[] } }).inbox;
+  const before = await counted();
+  conn.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+    INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, hold_code, hold_message, hold_since, created_at, updated_at)
+    SELECT printf('00000000-0000-4000-8000-%012d', 100 + i), '${M1}', 'Held', 100 + i, 'docs', 'docs', 'owner_requested', 'Held', i, 1, 1 FROM n`);
+  const after = await counted();
+  expect(after.counts).toEqual({ ...before.counts, high: before.counts.high + 60 });
+  expect(after.high).toHaveLength(after.counts.high);
+  expect(inboxHeadSource(conn, () => 100 * day).load().counts.high).toBe(after.counts.high);
 });
 
 test('chat reads a pipeline step\'s session as a chat, and refuses to send to, steer or stop it, never waking it as a chat', async () => {
