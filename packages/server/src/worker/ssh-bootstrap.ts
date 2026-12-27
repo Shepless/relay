@@ -62,7 +62,12 @@ const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 const remote = (script: string): string =>
   `sh -lc ${quote(`set -e\nPATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"\n[ "$(uname -s)" != Linux ] || export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"\n${script}`)}`;
 
-const CHECK = `case "$(uname -s)" in Linux|Darwin) ;; *) echo "A Relay worker runs on Linux or macOS only" >&2; exit 1 ;; esac`;
+/** A Mac's LaunchAgent can only load into a graphical login session, so that is checked before a pairing code is spent. */
+const CHECK = `case "$(uname -s)" in Linux|Darwin) ;; *) echo "A Relay worker runs on Linux or macOS only" >&2; exit 1 ;; esac
+if [ "$(uname -s)" = Darwin ] && ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+  echo "No one is logged in to that Mac's desktop. Log in there as this SSH user (on screen or by Screen Sharing), then try again" >&2
+  exit 1
+fi`;
 const RELAY = '"$HOME/.relay/bin/relay"';
 
 /** Installs the server's own release when it is one, else the latest. */

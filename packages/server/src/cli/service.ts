@@ -1,7 +1,7 @@
 // The `relay service` commands: a `systemd --user` unit on Linux and a `launchd` LaunchAgent on macOS, each written
 // from a pure renderer and driven through an injected command runner so tests never touch the real service manager.
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -37,6 +37,8 @@ export interface ServiceContext {
   readonly envPath: string;
   /** Relay's own tools `bin` (`layout.toolsBinDir`), where `relay` installs the AI CLIs; on the service's `PATH`. */
   readonly toolsBinDir: string;
+  /** The install root when it is not the default `~/.relay`; a LaunchAgent gets no shell variables, so it is written into it. */
+  readonly customInstallDir?: string;
   /** The `relay-cli.mjs` the service runs `serve` from; the `current` symlink path so an update takes effect on restart. */
   readonly entry: string;
   readonly run: RunCommand;
@@ -57,7 +59,7 @@ interface ServiceStatus {
 /** The context for the installed user service; services run `current/` so an update takes effect on restart, a run outside an install uses `script` itself. */
 export function serviceContextOf(layout: Layout, script: string): ServiceContext {
   const current = join(layout.currentLink, 'dist', 'relay-cli.mjs');
-  return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, envPath: process.env.PATH ?? '', toolsBinDir: layout.toolsBinDir, entry: existsSync(current) ? current : script, run: execRun, sleep: realClock.sleep };
+  return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, envPath: process.env.PATH ?? '', toolsBinDir: layout.toolsBinDir, ...(layout.installDir === join(homedir(), '.relay') ? {} : { customInstallDir: layout.installDir }), entry: existsSync(current) ? current : script, run: execRun, sleep: realClock.sleep };
 }
 
 const guiTarget = (ctx: ServiceContext, label: string): string => `gui/${ctx.uid}/${label}`;
@@ -79,6 +81,7 @@ function servicePathOf(ctx: ServiceContext): string {
     join(home, '.npm-global', 'bin'),
     join(home, '.relay', 'bin'),
     toolsBinDir,
+    join(home, '.docker', 'bin'),
     ...(platform === 'darwin' ? ['/Applications/Docker.app/Contents/Resources/bin'] : []),
     '/usr/local/sbin',
     '/usr/bin',
@@ -87,6 +90,26 @@ function servicePathOf(ctx: ServiceContext): string {
     '/sbin',
   ];
   return [...new Set([...envPath.split(':'), dirname(nodePath), ...standard].filter(Boolean))].join(':');
+}
+
+function sameFile(left: string, right: string): boolean {
+  try {
+    return realpathSync(left) === realpathSync(right);
+  } catch {
+    return false; // a link that is missing or dangling is not an alias
+  }
+}
+
+/**
+ * `process.execPath` of a Homebrew Node names its versioned Cellar folder, which an upgrade removes. The prefix's `bin`
+ * link (or, for a keg-only formula such as `node@22`, its `opt` link) survives; used only while it is this same binary.
+ */
+function stableNodePath(nodePath: string): string {
+  const cellar = /^(.*)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(nodePath);
+  if (!cellar) return nodePath;
+  const [, prefix = '', formula = ''] = cellar;
+  const aliases = [join(prefix, 'bin', 'node'), join(prefix, 'opt', formula, 'bin', 'node')];
+  return aliases.find((alias) => sameFile(alias, nodePath)) ?? nodePath;
 }
 
 export function renderSystemdUnit(nodePath: string, entry: string, path: string): string {
@@ -170,14 +193,28 @@ ${env}
 `;
 }
 
-export function renderLaunchdPlist(nodePath: string, entry: string, home: string, path: string): string {
-  return renderPlist(home, { label: LAUNCHD_LABEL, args: [nodePath, entry, 'serve'], log: 'relay', env: { NODE_ENV: 'production', PATH: path } });
+/** The only installer variable an agent keeps besides `PATH`; the rest of the environment may hold secrets. */
+const installDirEnv = (installDir: string | undefined): Record<string, string> => (installDir ? { RELAY_INSTALL_DIR: installDir } : {});
+
+export function renderLaunchdPlist(nodePath: string, entry: string, home: string, path: string, installDir?: string): string {
+  const env = { NODE_ENV: 'production', PATH: path, ...installDirEnv(installDir) };
+  return renderPlist(home, { label: LAUNCHD_LABEL, args: [nodePath, entry, 'serve'], log: 'relay', env });
 }
 
 /** The worker's agent. launchd kills the job's process group when the daemon stops or dies, taking its jobs with it. */
-function renderWorkerLaunchdPlist(nodePath: string, entry: string, home: string, path: string, workerHome?: string): string {
-  const env = { PATH: path, ...(workerHome ? { [WORKER_HOME.variable]: workerHome } : {}) };
+function renderWorkerLaunchdPlist(nodePath: string, entry: string, home: string, path: string, installDir?: string, workerHome?: string): string {
+  const env = { PATH: path, ...installDirEnv(installDir), ...(workerHome ? { [WORKER_HOME.variable]: workerHome } : {}) };
   return renderPlist(home, { label: WORKER_LAUNCHD_LABEL, args: [nodePath, entry, 'run'], log: 'relay-worker', env });
+}
+
+function installServerAgent(ctx: ServiceContext): Promise<null> {
+  const stable = { ...ctx, nodePath: stableNodePath(ctx.nodePath) };
+  return installLaunchd(ctx, LAUNCHD_LABEL, renderLaunchdPlist(stable.nodePath, ctx.entry, ctx.home, servicePathOf(stable), ctx.customInstallDir));
+}
+
+function installWorkerAgent(ctx: ServiceContext, entry: string, workerHome?: string): Promise<null> {
+  const stable = { ...ctx, nodePath: stableNodePath(ctx.nodePath) };
+  return installLaunchd(ctx, WORKER_LAUNCHD_LABEL, renderWorkerLaunchdPlist(stable.nodePath, entry, ctx.home, servicePathOf(stable), ctx.customInstallDir, workerHome));
 }
 
 function unsupported(ctx: ServiceContext): Error {
@@ -225,9 +262,11 @@ async function installLaunchd(ctx: ServiceContext, label: string, plist: string)
 }
 
 async function launchdStatus(ctx: ServiceContext, label: string): Promise<ServiceStatus> {
+  const print = await ctx.run('launchctl', ['print', guiTarget(ctx, label)]);
   // a job can stay loaded after its plist is deleted by hand; it still counts as installed so uninstall boots it out
-  const active = (await ctx.run('launchctl', ['print', guiTarget(ctx, label)])).code === 0;
-  const installed = active || (await readFile(plistPath(ctx.home, label)).then(() => true, () => false));
+  const installed = print.code === 0 || (await readFile(plistPath(ctx.home, label)).then(() => true, () => false));
+  // loaded is not running: a job that exited stays listed, with no pid
+  const active = print.code === 0 && /^\s*(?:state = running|pid = \d+)$/m.test(print.stdout);
   return { installed, enabled: installed, active };
 }
 
@@ -259,7 +298,7 @@ export function workerService(ctx: ServiceContext, workerHome?: string) {
     install: (): Promise<string | null> =>
       onPlatform(
         () => installUnit(ctx, WORKER_UNIT, renderWorkerUnit(ctx.nodePath, entry, servicePathOf(ctx), workerHome)),
-        () => installLaunchd(ctx, WORKER_LAUNCHD_LABEL, renderWorkerLaunchdPlist(ctx.nodePath, entry, ctx.home, servicePathOf(ctx), workerHome)),
+        () => installWorkerAgent(ctx, entry, workerHome),
       ),
     status: (): Promise<ServiceStatus> => onPlatform(() => unitStatus(ctx, WORKER_UNIT), () => launchdStatus(ctx, WORKER_LAUNCHD_LABEL)),
     uninstall: (): Promise<void> => onPlatform(() => uninstallUnit(ctx, WORKER_UNIT), () => uninstallLaunchd(ctx, WORKER_LAUNCHD_LABEL)),
@@ -269,7 +308,7 @@ export function workerService(ctx: ServiceContext, workerHome?: string) {
 /** Writes the unit or agent and starts it; returns a non-fatal warning (e.g. linger refused) when there is one. */
 export async function installService(ctx: ServiceContext): Promise<string | null> {
   if (ctx.platform === 'linux') return installUnit(ctx, SERVICE_UNIT, renderSystemdUnit(ctx.nodePath, ctx.entry, servicePathOf(ctx)));
-  if (ctx.platform === 'darwin') return installLaunchd(ctx, LAUNCHD_LABEL, renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home, servicePathOf(ctx)));
+  if (ctx.platform === 'darwin') return installServerAgent(ctx);
   throw unsupported(ctx);
 }
 

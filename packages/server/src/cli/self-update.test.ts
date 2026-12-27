@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { fakeClock } from '../updater/fixture';
-import { layoutOf, type HealthSample, type Layout } from './runtime';
+import { layoutOf, plistPath, type HealthSample, type Layout } from './runtime';
 import { applyArgs, applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type ApplyDeps, type DirectOps, type ReleaseInfo } from './self-update';
-import type { ServiceContext } from './service';
+import { installService, serviceContextOf, workerService, type ServiceContext } from './service';
 
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status });
 const run = async (cmd: string, args: readonly string[]) => {
@@ -281,6 +281,31 @@ test('a helper that cannot start is reported to the caller instead of crashing t
   const child = Object.assign(new EventEmitter(), { unref: () => undefined });
   const launch = (() => (queueMicrotask(() => child.emit('error', new Error('spawn /node ENOENT'))), child)) as never;
   await expect(spawnApply('/node', '/cli.mjs', plan, undefined, launch)).rejects.toThrow('ENOENT');
+});
+
+test('LaunchAgents keep a custom install root, and no other variable, across an update restart', async () => {
+  const layout = installDir(['3.32.0'], '3.32.0');
+  const home = mkdtempSync(join(tmpdir(), 'relay-home-'));
+  const service: ServiceContext = { ...serviceContextOf(layout, '/x/relay-cli.mjs'), platform: 'darwin', home, run: async (_cmd, args) => ({ code: args[0] === 'print' ? 1 : 0, stdout: '' }) };
+  process.env['RELAY_ACCESS_TOKEN'] = 'do-not-copy';
+  try {
+    await installService(service);
+    await workerService(service).install();
+  } finally {
+    delete process.env['RELAY_ACCESS_TOKEN'];
+  }
+  const read = () => [plistPath(home), plistPath(home, 'dev.relay.worker')].map((file) => readFileSync(file, 'utf8'));
+  const installed = read();
+  for (const plist of installed) {
+    expect(plist).toContain(`<key>RELAY_INSTALL_DIR</key>\n    <string>${layout.installDir}</string>`);
+    expect(plist).not.toContain('do-not-copy');
+  }
+  const direct = { readPid: async () => null, releasePid: async () => undefined } as unknown as DirectOps;
+  const control = serverControlFor('native-launchd', service, direct, fakeClock());
+  await control.stop();
+  await control.start();
+  expect(read()).toEqual(installed);
+  expect(serviceContextOf(layoutOf({}), '/x/relay-cli.mjs')).not.toHaveProperty('customInstallDir');
 });
 
 test('a service install stops and starts through the service manager; a direct one stops the old pid and starts the new server', async () => {

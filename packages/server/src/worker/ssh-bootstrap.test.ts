@@ -39,6 +39,11 @@ test('stops at the first failure or when the worker never connects, and refuses 
   await expect(bootstrapOverSsh(broken.options)).rejects.toThrow(`${SSH_STEPS[2]} failed: it broke`);
   expect(broken.calls).toHaveLength(3);
   await expect(bootstrapOverSsh(setup(undefined, false).options)).rejects.toThrow(SSH_STEPS[4]);
+  // the session preflight is part of the first step, so a failure there never issues a pairing code
+  const headless = setup('launchctl print');
+  let issued = 0;
+  await expect(bootstrapOverSsh({ ...headless.options, pairing: () => (issued++, { code: 'x', online: () => true }) })).rejects.toThrow(SSH_STEPS[0]);
+  expect(issued).toBe(0);
 
   for (const host of ['-oProxyCommand=x', 'me@-x', 'a b', 'a;rm']) {
     const bad = setup();
@@ -48,7 +53,7 @@ test('stops at the first failure or when the worker never connects, and refuses 
   expect(workerOrigin('http://a;rm')).toBeNull();
 });
 
-test('accepts Linux and macOS only, and on Linux fails when the worker would stop after SSH disconnects', async () => {
+test('accepts Linux and logged-in macOS only, and on Linux fails when the worker would stop after SSH disconnects', async () => {
   const { calls, options } = setup();
   await bootstrapOverSsh(options);
   const home = mkdtempSync(join(tmpdir(), 'relay-ssh-bootstrap-'));
@@ -65,7 +70,11 @@ test('accepts Linux and macOS only, and on Linux fails when the worker would sto
       program('.local/bin/loginctl', `echo Linger=${linger}`);
       return spawnSync('sh', ['-c', calls[step]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
     };
+    program('.local/bin/launchctl', '[ "$1 $2" = "print gui/$(id -u)" ]');
     expect([remote(0, 'Linux').status, remote(0, 'Darwin').status]).toEqual([0, 0]);
+    program('.local/bin/launchctl', 'exit 113'); // a Mac nobody is logged in to
+    expect(remote(0, 'Darwin')).toMatchObject({ status: 1, stderr: expect.stringContaining('logged in') });
+    expect(remote(0, 'Linux').status).toBe(0);
     expect(remote(0, 'FreeBSD')).toMatchObject({ status: 1, stderr: expect.stringContaining('Linux or macOS only') });
     expect(remote(3, 'Darwin').status).toBe(0); // no linger on macOS
     expect(remote(3, 'Linux', 'yes').status).toBe(0);

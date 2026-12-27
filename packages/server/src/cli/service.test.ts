@@ -1,9 +1,14 @@
-import { mkdtempSync, existsSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { plistPath, unitPath } from './runtime';
 import { installService, renderLaunchdPlist, renderSystemdUnit, restartService, serviceStatus, startService, stopService, uninstallService, workerService, type ServiceContext } from './service';
+
+// `state = not running` block as posted from a real Mac (NousResearch/hermes-agent#94540); indentation and the running
+// lines follow launchctl's format but are not a capture
+const NOT_RUNNING = '\tstate = not running\n\tminimum runtime = 30\n\truns = 7\n\tlast exit code = 75: EX_TEMPFAIL\n';
+const RUNNING = '\tstate = running\n\tpid = 4242\n';
 
 function context(platform: NodeJS.Platform, fail: (line: string) => boolean = () => false, overrides: Partial<ServiceContext> = {}) {
   const calls: string[] = [];
@@ -20,7 +25,7 @@ function context(platform: NodeJS.Platform, fail: (line: string) => boolean = ()
     run: async (cmd, args) => {
       const line = [cmd, ...args].join(' ');
       calls.push(line);
-      return { code: fail(line) ? 1 : 0, stdout: '' };
+      return { code: fail(line) ? 1 : 0, stdout: line.startsWith('launchctl print') ? RUNNING : '' };
     },
     ...overrides,
   };
@@ -55,7 +60,7 @@ test('installed units bake a deduplicated PATH so Homebrew, Docker Desktop and u
   await installService(mac.ctx);
   const macPath = /<key>PATH<\/key>\s*<string>([^<]*)<\/string>/.exec(readFileSync(plistPath(mac.ctx.home), 'utf8'))?.[1]?.split(':');
   expect(macPath?.slice(0, 4)).toEqual(['/opt/homebrew/bin', '/custom/bin', '/usr/bin', '/Users/me/.nvm/bin']);
-  expect(macPath).toEqual(expect.arrayContaining(['/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, '/opt/relay/tools/bin', '/Applications/Docker.app/Contents/Resources/bin']));
+  expect(macPath).toEqual(expect.arrayContaining([`${mac.ctx.home}/.docker/bin`, '/opt/homebrew/sbin', '/usr/local/bin', `${mac.ctx.home}/.local/bin`, `${mac.ctx.home}/.npm-global/bin`, `${mac.ctx.home}/.relay/bin`, '/opt/relay/tools/bin', '/Applications/Docker.app/Contents/Resources/bin']));
   expect(new Set(macPath).size).toBe(macPath?.length);
 
   const linux = context('linux');
@@ -115,6 +120,48 @@ test('a launchd job whose plist was deleted by hand is still reported, and unins
   await uninstallService(ctx);
   expect(calls).toContain('launchctl bootout gui/501/dev.relay.server');
   expect(await serviceStatus(ctx)).toEqual({ installed: false, enabled: false, active: false });
+});
+
+test('a loaded launchd job that is not running is installed but not active', async () => {
+  const { ctx } = context('darwin', () => false, { run: async () => ({ code: 0, stdout: NOT_RUNNING }) });
+  expect(await serviceStatus(ctx)).toEqual({ installed: true, enabled: true, active: false });
+  expect(await workerService(ctx).status()).toEqual({ installed: true, enabled: true, active: false });
+});
+
+test('both LaunchAgents swap a Homebrew Cellar Node for the link that survives an upgrade', async () => {
+  const agentsFor = async (formula: string, linked: string | null) => {
+    const prefix = mkdtempSync(join(tmpdir(), 'relay-brew-'));
+    const nodeAt = (version: string): string => {
+      const bin = join(prefix, 'Cellar', formula, version, 'bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, 'node'), '');
+      return join(bin, 'node');
+    };
+    const running = nodeAt('22.20.0');
+    if (linked) {
+      mkdirSync(join(prefix, linked), { recursive: true });
+      symlinkSync(running, join(prefix, linked, 'node'));
+    }
+    // a `bin/node` of another version is not this binary, so it is never used
+    if (linked !== 'bin') {
+      mkdirSync(join(prefix, 'bin'));
+      symlinkSync(nodeAt('25.0.0'), join(prefix, 'bin', 'node'));
+    }
+    const { ctx } = context('darwin', (line) => line.startsWith('launchctl print'), { nodePath: running, envPath: '' });
+    await installService(ctx);
+    await workerService(ctx).install();
+    const plists = [plistPath(ctx.home), plistPath(ctx.home, 'dev.relay.worker')].map((file) => readFileSync(file, 'utf8'));
+    return { prefix, running, plists };
+  };
+  for (const [formula, linked] of [['node', 'bin'], ['node@22', 'opt/node@22/bin']] as const) {
+    const { prefix, plists } = await agentsFor(formula, linked);
+    for (const plist of plists) {
+      expect(plist).toContain(`<array>\n    <string>${join(prefix, linked, 'node')}</string>`);
+      expect(plist).not.toContain('22.20.0');
+    }
+  }
+  const unlinked = await agentsFor('node', null);
+  for (const plist of unlinked.plists) expect(plist).toContain(`<string>${unlinked.running}</string>`);
 });
 
 test('launchd stop waits for the agent to be gone and fails loudly when it never is', async () => {
