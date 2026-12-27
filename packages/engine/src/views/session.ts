@@ -195,9 +195,6 @@ export function placementOf(leases: LeaseClient | undefined, jobs: Partial<Check
   };
 }
 
-/** What a standalone check and the environment status may use beyond a lease, when present. */
-const placed = (placement: CheckPlacement | undefined, machines: EngineSessionOptions['machines']) => ({ ...(placement ? { placement } : {}), ...(machines ? { machines } : {}) });
-
 /** Runs work under a fresh `kind` lease from `leases` (each call its own run), or unleased when there is no client. */
 export function leasedBy(leases: LeaseClient | undefined, kind: LeaseKind): Leased {
   return (work, signal) => withLease(leases, kind, randomUUID(), work, signal);
@@ -436,8 +433,8 @@ export class EngineSession {
       ...projectHandlers(conn, this.now, options.blobs, options.recordsDir),
       ...settingsHandlers(conn, options.repoDir, undefined, {
         signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
-        ...placed(placement, options.machines),
-      }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged)),
+        ...(placement ? { placement } : {}),
+      }, process.env, options.worktrees, (merged) => options.pipeline?.pullRequestsMerged(merged), options.machines),
       ...onboardingHandlers(conn, options.repoDir, options.recordsDir, this.now),
       ...(options.repoDir ? chatFileHandlers(options.repoDir) : {}),
       ...git.handlers,

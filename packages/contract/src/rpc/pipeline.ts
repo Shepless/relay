@@ -26,7 +26,6 @@ import { environmentAsks } from './global';
 
 /** A check as set: the folder it runs in (the repository root when left out) and its command. */
 const projectCheckInput = object({ cwd: optional(nullable(string())), command: name });
-/** A check as kept: its folder relative to the repository (`.` for the root) and its command. */
 /** The project's environment file read against the machines now connected: which fit it, or why none does. */
 const projectEnvironment = discriminated(
   'status',
@@ -41,6 +40,7 @@ const projectEnvironment = discriminated(
   object({ status: literal('invalid'), reason: name }),
 );
 
+/** A check as kept: its folder relative to the repository (`.` for the root) and its command. */
 const projectCheck = object({ cwd: name, command: name });
 
 /** What a step was handed from the one before it, by the role it plays. */

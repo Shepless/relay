@@ -2,6 +2,7 @@
 import { ENVIRONMENT_FILE, matchMachine, parseEnvironment, type MachineNeed, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import { runGit } from '../git/git';
 import { declaresEnvironment } from '../git/worktree-setup';
+import type { HostBridge } from '../tools/preview';
 import { LeaseError } from './containment';
 import type { UnifiedHold } from './fsm';
 
@@ -26,7 +27,7 @@ const NO_MATCH_CAUSES: Readonly<Record<NonNullable<NoMatchDetail>['cause'], stri
   offline: 'A computer that fits is paired but offline.',
   missing_label: 'No suitable computer has every label it asks for.',
   worker_outdated: 'A paired computer has to be updated before it can take this work.',
-  unsupported_os: 'None of your computers runs a system it supports.',
+  unsupported_os: 'None of your computers runs a system or chip it supports.',
 };
 
 const describeNeed = (need: MachineNeed): string => {
@@ -57,7 +58,7 @@ export interface Machine {
 }
 
 /** The computers `global.workers` lists, as `Machine`s: this one (when it reports its capabilities) first. */
-export function machinesOf(listed: RpcOutput<'global.workers'>): Machine[] {
+function machinesOf(listed: RpcOutput<'global.workers'>): Machine[] {
   const here = listed.localHost?.capabilities;
   return [
     ...(here ? [{ name: 'This computer', where: 'this' as const, os: here.os, arch: here.arch, labels: listed.localHost?.labels ?? [], ready: !listed.localHost?.provisioning }] : []),
@@ -67,8 +68,11 @@ export function machinesOf(listed: RpcOutput<'global.workers'>): Machine[] {
   ];
 }
 
-/** Fixable causes first, as the host reports the closest one. */
-const CAUSE_ORDER: readonly NonNullable<NoMatchDetail>['cause'][] = ['missing_label', 'offline', 'none_connected', 'unsupported_os'];
+/** The machines the host lists now, read through `bridge` each time it is called: the one reader Project Settings and Lead share. */
+export const connectedMachines = (bridge: Pick<HostBridge, 'host'>) => async (): Promise<Machine[]> => machinesOf(await bridge.host('global.workers', { op: 'list' }));
+
+/** The closest cause first, as the host reports it: a machine that fits but is offline, then one only missing a label. */
+const CAUSE_ORDER: readonly NonNullable<NoMatchDetail>['cause'][] = ['offline', 'missing_label', 'none_connected', 'unsupported_os'];
 
 function whyNoneFits(need: MachineNeed, machines: readonly Machine[]): string {
   const details = machines.map((machine): NonNullable<NoMatchDetail> => {

@@ -7,6 +7,7 @@ import { validateRecipePaths } from '../execution/workspace-setup';
 import { RecipeStore } from '../recipes/store';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
 import { onboardingHandlers } from '../views/onboarding-handlers';
+import { connectedMachines } from '../pipeline/machine-need';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
 import type { HostBridge, HostInput } from './preview';
@@ -141,7 +142,7 @@ async function targetOf(status: PreviewStatus, target: string): Promise<{ branch
 export function hostTools(places: HostToolPlaces): ToolParts {
   const { conn, bridge, projectId } = places;
   const now = places.now ?? Date.now;
-  const settings = settingsHandlers(conn, places.repoDir);
+  const settings = settingsHandlers(conn, places.repoDir, undefined, undefined, undefined, undefined, undefined, connectedMachines(bridge));
   const onboarding = onboardingHandlers(conn, places.repoDir, places.recordsDir, now);
   const status = async (): Promise<PreviewStatus> => (await bridge.preview('status', {})) as PreviewStatus;
   const recipes = new RecipeStore(conn);

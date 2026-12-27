@@ -786,7 +786,7 @@ test('pipeline.tests reports where the project runs: matching machines, why none
   made.push(engine);
   const box = (over: Partial<Machine>): Machine => ({ name: 'box', where: 'worker', os: 'linux', arch: 'x64', labels: [], ready: true, ...over });
   let machines: Machine[] = [];
-  const environment = async () => (await settingsHandlers(engine.conn, repo, undefined, { blobs: engine.blobs, machines: () => Promise.resolve(machines) })['pipeline.tests']({ op: 'get' })).environment;
+  const environment = async () => (await settingsHandlers(engine.conn, repo, undefined, undefined, process.env, undefined, undefined, () => Promise.resolve(machines))['pipeline.tests']({ op: 'get' })).environment;
 
   expect(await environment()).toBeUndefined(); // no file, nothing to report
 
@@ -796,8 +796,11 @@ test('pipeline.tests reports where the project runs: matching machines, why none
 
   machines = [box({ name: 'plain' })];
   expect(await environment()).toMatchObject({ machines: [], problem: expect.stringContaining('Missing: gpu') });
-  machines = [box({ labels: ['gpu'], ready: false })];
+  // a fitting machine that is only offline is the closer cause than another one missing the label
+  machines = [box({ name: 'plain' }), box({ labels: ['gpu'], ready: false })];
   expect(await environment()).toMatchObject({ machines: [], problem: expect.stringContaining('paired but offline') });
+  machines = [box({ os: 'darwin', labels: ['gpu'] })];
+  expect(await environment()).toMatchObject({ machines: [], problem: expect.stringContaining('system or chip') });
   machines = [];
   expect(await environment()).toMatchObject({ problem: expect.stringContaining('No other computer is connected') });
 

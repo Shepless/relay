@@ -60,11 +60,13 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * output, what stops it (the session's drain), the clock its outcome is kept by, and the `test` lease it runs under
  * (contained by the lease's budget); without it, the check cannot run. `worktrees`: with them, reading the pull requests
  * also settles the open ones GitHub has merged or closed (telling `onMerged` which merged) and fast-forwards the local target.
+ * `machines`: the computers connected now; with them, `pipeline.tests` `get` reports where the project's tools file says it runs.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
-  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased; readonly placement?: CheckPlacement; readonly machines?: () => Promise<readonly Machine[]> },
-  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void): SettingsProcedures {
-  const environmentOf = async () => (repoDir === undefined || check?.machines === undefined ? undefined : environmentStatus(repoDir, check.machines));
+  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased; readonly placement?: CheckPlacement },
+  env: Readonly<Record<string, string | undefined>> = process.env, worktrees?: Worktrees, onMerged?: (merged: MergedPullRequests) => void,
+  machines?: () => Promise<readonly Machine[]>): SettingsProcedures {
+  const environmentOf = async () => (repoDir === undefined || machines === undefined ? undefined : environmentStatus(repoDir, machines));
   const writeRules = (value: string | null): void => {
     conn.prepare('UPDATE project_settings SET house_rules = ? WHERE id = 1').run(value);
   };

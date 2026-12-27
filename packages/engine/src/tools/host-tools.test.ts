@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { SessionRecords } from '../acp/records';
+import { commit, tempRepo } from '../git/fixture';
 import { LEAD_CHAT } from '../views/fixture';
 import { ProjectIntegrationsStore } from '../integrations/registry';
 import { composeTools } from './actions';
@@ -33,12 +34,29 @@ const WORKFLOWS = [
 ];
 /** The host's live settings, as `global.settings.get` answers them. */
 const SETTINGS = { theme: 'pitch', leadDefault: null, spillWatermarkPercent: 90, governorReservedCores: 1, governorTestSlots: null, governorCoresPerTest: 2 };
-/** What the host answers a call: its registry, workflows and settings, or done. */
+const CAPABILITIES = {
+  os: 'linux', arch: 'x64', cpuCores: 8, memoryMb: 16_384, browser: { ready: false }, webgl: { ready: false }, tools: [{ name: 'claude', ready: true, signedIn: true }],
+};
+const WORKER = { status: 'online', paused: false, labels: ['gpu'], capabilities: CAPABILITIES, telemetry: null, createdAt: 1, lastSeenAt: 1, running: 0, slots: 1, signIns: [] };
+/** The host's machines, as `global.workers` `list` answers: of the machines labelled gpu, only `gpu` can take work now. */
+const WORKERS = {
+  serverVersion: '3.92.0', sshPublicKey: null, requests: [], setups: [],
+  localHost: { name: 'This computer', version: '3.92.0', running: 0, slots: 1, telemetry: null, capabilities: CAPABILITIES, provisioning: true, labels: ['gpu'] },
+  workers: [
+    { ...WORKER, id: 'w1', name: 'gpu' },
+    { ...WORKER, id: 'w2', name: 'paused', paused: true },
+    { ...WORKER, id: 'w3', name: 'away', status: 'offline' },
+    { ...WORKER, id: 'w4', name: 'busy', provisioning: true },
+    { ...WORKER, id: 'w5', name: 'unprobed', capabilities: null },
+    { ...WORKER, id: 'w6', name: 'plain', labels: [] },
+  ],
+};
+/** What the host answers a call: its registry, workflows, settings and machines, or done. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'integrations.mcp': { servers: [{ id: 'm1', transport: 'http', url: 'https://a.example.com', authMode: 'none', entries: [] }, { id: 'm2', transport: 'stdio', url: null, authMode: 'none', entries: [] }, {
     id: 'm3', transport: 'http', url: 'https://h.example.com', authMode: 'headers', entries: [{ kind: 'header', key: 'Authorization' }, { kind: 'header', key: 'X-Team' }],
   }] },
-  'global.subscriptions.registry': REGISTRY, 'global.projects.setIcon': { iconUrl: null }, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS },
+  'global.subscriptions.registry': REGISTRY, 'global.projects.setIcon': { iconUrl: null }, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS }, 'global.workers': WORKERS,
   'global.subscriptions.signIn': {
     status: 'waiting',
     flow: {
@@ -129,6 +147,20 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
   await expect(status).rejects.toThrow('the engine is draining');
   await expect(bridge.host('global.server.status', {})).rejects.toThrow('the engine is draining');
   expect(sent).toHaveLength(5);
+});
+
+test('project checks reports where the committed tools file says the project runs, from the machines the host lists', async () => {
+  const { repo, cleanup } = tempRepo();
+  try {
+    const { call } = lead(repo);
+    expect((await call('project', { action: 'checks' })).sent).toEqual([]); // no tools file: the host is not asked
+    commit(repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: ['linux'], requires: ['gpu'] }) }, 'declare tools');
+    const { value, sent } = await call('project', { action: 'checks' });
+    expect(value).toMatchObject({ environment: { status: 'valid', os: ['linux'], requires: ['gpu'], machines: [{ name: 'gpu', where: 'worker' }] } });
+    expect(sent).toEqual([{ name: 'global.workers', input: { op: 'list' } }]);
+  } finally {
+    cleanup();
+  }
 });
 
 test('project checks reads and replaces every check, and the legacy check_command setting still sets or clears the one root check', async () => {
