@@ -2,7 +2,6 @@ import type { RpcOutput } from '@relay-v3/contract';
 import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Skeleton } from '../relay/Extras';
-import { CostSourceBadge } from './CostSourceBadge';
 import { EditorialMiniBar, type BarSegment } from './EditorialBarRow';
 import { clockSpan, compactHours, costText, dollars, percent } from './format';
 
@@ -126,7 +125,6 @@ function spendKpi(spend: Report['spend']) {
             <strong className="font-medium text-foreground">{costText(cat.costUsd, cat.costSource)}</strong>
           </span>
         ))}
-        <CostSourceBadge source={spend.costSource} />
         {spend.uncostedTurns > 0 && <span>{`${spend.uncostedTurns} turns without cost data`}</span>}
       </>
     ),

@@ -1,7 +1,6 @@
 import type { AbTestArm, AbTestCard as AbTestRun, AbTestTrial, CostSource, RpcInput, RunId } from '@relay-v3/contract';
 import { useState } from 'react';
 import { controlSummary } from './abtest-scorecard';
-import { CostSourceBadge } from './efficiency/CostSourceBadge';
 import { API_VALUE_LABEL, costText, span } from './efficiency/format';
 import { CardStatus, CardActions, CardError, InlineCard, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
@@ -196,10 +195,7 @@ function Scorecard({ run }: { readonly run: AbTestRun }) {
 function CostCell({ usd, source }: { readonly usd: number; readonly source: CostSource }) {
   return (
     <td className="py-1 align-top">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-        <span className={source === 'unknown' ? 'text-muted-foreground' : undefined}>{costText(usd, source)}</span>
-        <CostSourceBadge source={source} />
-      </div>
+      <span className={source === 'unknown' ? 'text-muted-foreground' : undefined}>{costText(usd, source)}</span>
     </td>
   );
 }

@@ -45,9 +45,6 @@ export function compactHours(ms: number | null): string {
 /** A 0..1 rate as a whole percent. */
 export const percent = (rate: number | null): string => (rate === null ? DASH : `${Math.round(rate * 100)}%`);
 
-const COST_SOURCE: Readonly<Record<CostSource, string>> = { reported: 'Reported', estimated: 'Estimated', mixed: 'Mixed', unknown: 'Unknown' };
-export const costSourceLabel = (source: CostSource): string => COST_SOURCE[source];
-
 /** A route as one token: `runner/model`, then `@effort` and `:speed` when set. */
 export const routeOf = (route: { readonly runner: string; readonly model: string; readonly effort: string | null; readonly speed: string | null }): string =>
   `${route.runner}/${route.model}${route.effort === null ? '' : `@${route.effort}`}${route.speed === null ? '' : `:${route.speed}`}`;

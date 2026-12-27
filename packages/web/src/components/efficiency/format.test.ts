@@ -1,6 +1,6 @@
-import { COST_SOURCES, FAILURE_KINDS, REVIEW_VERDICTS } from '@relay-v3/contract';
+import { FAILURE_KINDS, REVIEW_VERDICTS } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { checkPhaseLabel, checkRunPhaseLabel, clockSpan, compactHours, costSourceLabel, costText, dollars, failureKindLabel, failureLabel, percent, routeOf, span, storedVerdictLabel, verdictLabel } from './format';
+import { checkPhaseLabel, checkRunPhaseLabel, clockSpan, compactHours, costText, dollars, failureKindLabel, failureLabel, percent, routeOf, span, storedVerdictLabel, verdictLabel } from './format';
 
 test('dollars keeps a tenth of a cent under $1 and whole cents above', () => {
   expect([0, 0.0123, 0.9996, 1, 12.345].map(dollars)).toEqual(['$0.000', '$0.012', '$1.000', '$1.00', '$12.35']);
@@ -25,13 +25,11 @@ test('routeOf adds effort and speed only when set', () => {
 
 const distinct = (labels: readonly string[]) => new Set(labels).size === labels.length && labels.every((text) => text !== '');
 
-test('every cost source, failure kind and verdict has a distinct label', () => {
-  expect(distinct(COST_SOURCES.map(costSourceLabel))).toBe(true);
+test('every failure kind and verdict has a distinct label', () => {
   expect(distinct(FAILURE_KINDS.map(failureKindLabel))).toBe(true);
   expect(distinct(REVIEW_VERDICTS.map(verdictLabel))).toBe(true);
   expect(failureKindLabel('scope_violation')).toBe('Out of scope');
   expect(verdictLabel('needs_decision')).toBe('Needs decision');
-  expect(costSourceLabel('mixed')).toBe('Mixed');
 });
 
 test('checkPhaseLabel names each phase of a check run', () => {

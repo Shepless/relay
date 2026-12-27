@@ -8,7 +8,6 @@ import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
 import type { TurnArtifact } from './chat-exchanges';
 import { ChatMarkdown } from './ChatMarkdown';
 import { displaySubject } from './display-subject';
-import { CostSourceBadge } from './efficiency/CostSourceBadge';
 import { API_VALUE_LABEL, costText } from './efficiency/format';
 import { GateControl, playbookGateInput, playbookStepMs, RUN_STYLE, StepRow, stepAgentOf, TRACK_STATE, useAsk, type ResolveGate } from './PlaybookRunCard';
 import { OpenedRecord } from './records';
@@ -485,10 +484,7 @@ function TriggerRunHeader({ run, triggerTitle, phone, stopBusy, onStop, onBack }
             {style.word}
           </span>
           <RunDuration run={run} />
-          <span className="inline-flex items-center gap-1.5">
-            {API_VALUE_LABEL} · {costText(run.costUsd, run.costSource)}
-            <CostSourceBadge source={run.costSource} />
-          </span>
+          <span>{API_VALUE_LABEL} · {costText(run.costUsd, run.costSource)}</span>
         </>
       )}
       actions={running ? (

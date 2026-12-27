@@ -16,7 +16,6 @@ import { formatModelName } from '../relay/StepRunner';
 import { DetailHeader, Page } from '../relay/Templates';
 import { stepTranscriptOf, type TranscriptStep } from '../SliceStepTrack';
 import { CheckCommand } from './CheckTelemetry';
-import { CostSourceBadge } from './CostSourceBadge';
 import { useDrilldown } from './drilldown';
 import { EditorialBarHeader, hatchStyle, ModelGlyph, modelVisualOf } from './EditorialBarRow';
 import { checkRunPhaseLabel, clockSpan, costText, DASH, dollars, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
@@ -115,12 +114,7 @@ function StepDetails({ step, onTranscript }: { readonly step: Step; readonly onT
       <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2 md:grid-cols-3">
         <Fact label="Route">{route}</Fact>
         <Fact label="Time">{`${span(step.activeMs)} working · ${span(step.waitMs)} waiting`}</Fact>
-        <Fact label="Cost">
-          <span className="inline-flex flex-wrap items-center gap-1.5">
-            {costText(step.costUsd, step.costSource)}
-            <CostSourceBadge source={step.costSource} />
-          </span>
-        </Fact>
+        <Fact label="Cost">{costText(step.costUsd, step.costSource)}</Fact>
         <Fact label="Tokens">{`${compactTokens(step.inputTokens)} in · ${compactTokens(step.outputTokens)} out · ${compactTokens(step.cacheReadTokens)} cached`}</Fact>
         {step.verdict !== null && <Fact label="Verdict">{storedVerdictLabel(step.verdict)}</Fact>}
         {step.failureKind !== null && <Fact label="Failure">{failureLabel(step.failureKind)}</Fact>}
@@ -240,10 +234,10 @@ function Summary({ slice }: { readonly slice: Waterfall }) {
     : retries > 0
       ? `${retries} ${retries === 1 ? 'retry' : 'retries'}`
       : steps.length > 0 ? 'First pass' : 'No steps yet';
-  const totalTokens = summary.inputTokens + summary.outputTokens + summary.cacheReadTokens + summary.cacheWriteTokens + summary.thoughtTokens;
+  const totalTokens = summary.inputTokens + summary.outputTokens + summary.cacheReadTokens + summary.cacheWriteTokens;
   const items = [
     { label: 'Wall time', value: clockSpan(summary.deliveryMs), sub: `${clockSpan(workingMs)} working · ${clockSpan(waitingMs)} waiting` },
-    { label: 'Cost', value: formatStepCost(summary.costUsd, summary.costSource), sub: summary.costSource === 'unknown' ? 'No runner cost reported' : <CostSourceBadge source={summary.costSource} /> },
+    { label: 'Cost', value: formatStepCost(summary.costUsd, summary.costSource), sub: summary.costSource === 'unknown' ? 'No runner cost reported' : null },
     { label: 'Tries', value: tries, sub: triesSub },
     { label: 'Tokens', value: compactTokens(totalTokens), sub: summary.cacheHitRate === null ? 'Cache not reported' : `${percent(summary.cacheHitRate)} from cache` },
   ];

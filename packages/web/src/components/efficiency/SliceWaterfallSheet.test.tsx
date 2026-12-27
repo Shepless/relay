@@ -105,11 +105,14 @@ test('2-pane release drill orders slices costliest first and keeps rail visible 
 
 test('standalone waterfall renders frameless 4-figure summary and switches back cleanly', async () => {
   const view = render(<SliceWaterfallSheet projectId="p-a" sliceId={SLICE_A} backLabel="3.1.0" onBack={() => undefined} />);
-  await view.answer('efficiency.sliceWaterfall', waterfall({}));
+  const base = waterfall({});
+  await view.answer('efficiency.sliceWaterfall', { ...base, summary: { ...base.summary, thoughtTokens: 200 } });
   const figures = section('Slice figures')?.textContent ?? '';
   for (const label of ['Wall time', 'Cost', 'Tries', 'Tokens']) {
     expect(figures).toContain(label);
   }
+  // thinking tokens are part of output tokens: 1,200 in + 300 out + 4,000 cached, never plus the 200 thinking
+  expect(figures).toContain('Tokens5.5k');
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
