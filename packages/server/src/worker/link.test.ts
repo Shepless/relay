@@ -1,4 +1,4 @@
-import { WORKER_PATHS, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
+import { WORKER_PATHS, WORKER_REMOTE_PROVISIONABLE_TOOLS, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -191,7 +191,7 @@ test('a worker missing tools is provisioned once per connection unless paused, a
   const ended: boolean[] = [];
   link.onProvisioningEnded((workerId) => ended.push(workerId === id && !link.isProvisioning(id)));
   const able = { ...capabilities, provision: true };
-  type Sent = { type: string; requestId: string };
+  type Sent = { type: string; requestId: string; tools?: readonly string[] };
   const provisionsSent = (worker: { received: unknown[] }) => (worker.received as Sent[]).filter((frame) => frame.type === 'provision');
   /** Waits until the server has handled everything sent before it. */
   const handled = async (worker: { send(frame: unknown): void }, load1m: number) => {
@@ -215,7 +215,9 @@ test('a worker missing tools is provisioned once per connection unless paused, a
   await vi.waitFor(() => expect(provisionsSent(worker)).toHaveLength(1));
   unhear();
   expect([link.isProvisioning(id), announced]).toEqual([true, [true]]);
-  const [{ requestId }] = provisionsSent(worker) as [Sent];
+  const [{ requestId, tools }] = provisionsSent(worker) as [Sent];
+  // a remote worker is asked for only what it can run, never Copilot
+  expect(tools).toEqual(WORKER_REMOTE_PROVISIONABLE_TOOLS);
   const joined = link.provision(id, ['git']);
   const results = [{ tool: 'git', status: 'failed', error: 'no package manager' }];
   worker.send({ type: 'provision_result', requestId, ok: false, results, capabilities: { ...able, cpuCores: 16 } });

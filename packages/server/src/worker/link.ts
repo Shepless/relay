@@ -273,7 +273,9 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
       return Promise.reject(new CodedError('conflict', 'That worker is already installing other tools; try again once it has finished'));
     }
     const connection = sessions.get(workerId);
-    const done = ask(workerId, (requestId) => ({ type: 'provision', requestId, ...(tools ? { tools } : {}) }), 'provision_result', PROVISION_MS)
+    // "everything" on a remote worker is what it can run, so a worker never installs (or fails on) Copilot it won't use
+    const wanted = tools ?? WORKER_REMOTE_PROVISIONABLE_TOOLS;
+    const done = ask(workerId, (requestId) => ({ type: 'provision', requestId, tools: wanted }), 'provision_result', PROVISION_MS)
       .then(({ ok, results }) => ({ ok, results }));
     if (!connection) return done;
     const entry = { connection, asked, done };

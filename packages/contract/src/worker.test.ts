@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import {
-  missingInstallableTools, parseServerFrame, WORKER_PROVISIONABLE_TOOLS, WORKER_REMOTE_PROVISIONABLE_TOOLS, parseWorkerFrame, WORKER_LIMITS,
+  missingInstallableTools, parseServerFrame, WORKER_PROVISIONABLE_TOOLS, parseWorkerFrame, WORKER_LIMITS,
   type JobId, type ServerFrame, type WorkerCapabilities, type WorkerFrame, type WorkerId,
 } from './index';
 
@@ -78,7 +78,7 @@ test('capability profiles are strict', () => {
 
 test('what is missing counts only the allowed tools that failed their probe', () => {
   expect(missingInstallableTools(capabilities, ['git', 'browser', 'openscad', 'copilot'])).toEqual(['openscad', 'copilot']);
-  // webgl is a capability nobody installs, so it never counts
-  expect(missingInstallableTools({ ...capabilities, tools: [] }, WORKER_PROVISIONABLE_TOOLS)).not.toContain('webgl');
-  expect(WORKER_REMOTE_PROVISIONABLE_TOOLS).not.toContain('copilot');
+  // past bug: with every installable tool ready, an unready webgl alone left "Install all missing" offered as a no-op
+  const allReady = { ...capabilities, tools: WORKER_PROVISIONABLE_TOOLS.filter((tool) => tool !== 'browser').map((name) => ({ name, ready: true })) };
+  expect(missingInstallableTools(allReady, WORKER_PROVISIONABLE_TOOLS)).toEqual([]);
 });
