@@ -1,4 +1,4 @@
-import type { LegacyRelay, ProjectCheck, ProjectSetupInput } from '@relay-v3/contract';
+import type { InspectedEnvironment, LegacyRelay, ProjectCheck, ProjectSetupInput } from '@relay-v3/contract';
 import type { ReactNode, Ref } from 'react';
 import { Badge } from './relay/Badge';
 import { Button } from './relay/Button';
@@ -50,9 +50,12 @@ const sameCheck = (a: ProjectCheck, b: ProjectCheck): boolean => a.cwd === b.cwd
 /** How `check` ended its try, or undefined while there is no answer. */
 const outcomeOf = (trial: CheckTrialState, check: ProjectCheck) => (trial.status === 'done' ? trial.trials.find((each) => sameCheck(each, check))?.outcome : undefined);
 
+/** A repository with an environment file brings its own tools, so its checks cannot be tried before they are prepared and none is dropped. */
+const bringsEnvironment = (found: RepositoryInspection): boolean => found.environment !== undefined;
+
 /** The reviewed choices as `global.projects.add` writes them into the new project. */
 export function setupOf(found: RepositoryInspection, choices: ReviewChoices, trial: CheckTrialState): ProjectSetupInput {
-  const checks = found.detectedChecks.filter((check) => choices.keepUnpassed || outcomeOf(trial, check) === 'passed');
+  const checks = found.detectedChecks.filter((check) => choices.keepUnpassed || bringsEnvironment(found) || outcomeOf(trial, check) === 'passed');
   const [aiDoc] = found.aiDocFiles;
   return {
     ...(choices.targetBranch === null ? {} : { targetBranch: choices.targetBranch }),
@@ -144,19 +147,22 @@ function ReviewRow({ title, note, control }: { readonly title: ReactNode; readon
 const OUTCOME_NOTES = { passed: 'Passes', failed: 'Fails today', did_not_run: 'Could not run here', timed_out: 'Too slow to try' } as const;
 
 /** Which of the detected checks adding the project turns on, and why not the others. */
-function checksNote(trial: ReviewTrial, unpassed: number, keepUnpassed: boolean): string {
+function checksNote(trial: ReviewTrial, unpassed: number, keepUnpassed: boolean, environment: boolean): string {
+  if (environment) return 'All of them are turned on. They are not tried until the tools this project sets up are ready.';
   if (trial.state.status === 'running') return 'Trying each one once.';
   if (unpassed === 0) return 'Relay runs these after every build.';
   if (keepUnpassed) return 'All of them are turned on. One that fails blocks every build.';
   return `${trial.offered ? '' : 'A fresh clone has nothing installed to try them with. '}Only checks that pass a try are turned on; add the others in Project settings.`;
 }
 
+const NOT_TRIED = 'Not tried yet';
+
 function CheckList({ found, trial }: { readonly found: RepositoryInspection; readonly trial: CheckTrialState }) {
   return (
     <span className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 font-mono text-xs">
       {found.detectedChecks.map((check) => {
         const outcome = outcomeOf(trial, check);
-        const note = outcome !== undefined ? OUTCOME_NOTES[outcome] : trial.status === 'running' ? null : 'Not tried';
+        const note = outcome !== undefined ? OUTCOME_NOTES[outcome] : trial.status === 'running' ? null : bringsEnvironment(found) ? NOT_TRIED : 'Not tried';
         return (
           <span key={`${check.cwd}\n${check.command}`} className="contents">
             <span>{check.cwd === '.' ? 'root' : check.cwd}</span>
@@ -189,6 +195,25 @@ function TryChecks({ path, trial, disabled }: { readonly path: string; readonly 
   );
 }
 
+const OS_NAMES = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' } as const;
+
+/** Where the project runs and which script prepares its tools, or why its environment file cannot be used. */
+function EnvironmentRow({ environment }: { readonly environment: InspectedEnvironment }) {
+  if (environment.status === 'invalid') return <ReviewRow title="Environment file has a problem" note={<span role="alert" className="text-destructive wrap-anywhere">{environment.reason}</span>} />;
+  const arch = environment.arch === undefined ? '' : ` (${environment.arch.join(', ')})`;
+  return (
+    <ReviewRow
+      title="Brings its own environment"
+      note={
+        <>
+          <span>Runs on {environment.os.map((os) => OS_NAMES[os]).join(', ')}{arch}</span>
+          <span className="wrap-anywhere">{environment.setup === undefined ? 'No setup script.' : `Setup script: ${environment.setup}`}</span>
+        </>
+      }
+    />
+  );
+}
+
 function Detected({ found, choices, trial, disabled, onChange }: ChoiceProps & { readonly trial: ReviewTrial }) {
   const checks = found.detectedChecks;
   const branch = choices.targetBranch;
@@ -202,13 +227,14 @@ function Detected({ found, choices, trial, disabled, onChange }: ChoiceProps & {
         title={checks.length === 0 ? 'No checks detected' : `${checks.length} ${checks.length === 1 ? 'check' : 'checks'}`}
         note={checks.length === 0 ? 'You can add one in Project settings.' : (
           <>
-            {checksNote(trial, unpassed, choices.keepUnpassed)}
+            {checksNote(trial, unpassed, choices.keepUnpassed, bringsEnvironment(found))}
             <CheckList found={found} trial={trial.state} />
           </>
         )}
       />
-      {checks.length > 0 && trial.offered ? <TryChecks path={found.path} trial={trial} disabled={disabled} /> : null}
-      {unpassed > 0 && trial.state.status !== 'running' ? (
+      {found.environment === undefined ? null : <EnvironmentRow environment={found.environment} />}
+      {checks.length > 0 && trial.offered && !bringsEnvironment(found) ? <TryChecks path={found.path} trial={trial} disabled={disabled} /> : null}
+      {unpassed > 0 && !bringsEnvironment(found) && trial.state.status !== 'running' ? (
         <ReviewRow
           title="Turn on checks that have not passed"
           control={<Switch aria-label="Turn on checks that have not passed" disabled={disabled} checked={choices.keepUnpassed} onCheckedChange={(keepUnpassed) => onChange({ keepUnpassed })} />}
