@@ -729,7 +729,7 @@ test('a runner on a worker is refused what would not reach it or must not leave 
     { permissions: 'none' as const },
     { toolBridge: 'cli' as const },
     { dialect: dialectFor('copilot') },
-    { externalMcp: [{ slug: 'x', transport: 'http' as const, url: 'https://mcp.example', headers: {} }] },
+    { externalMcp: [{ id: '1', slug: 'x', transport: 'http' as const, url: 'https://mcp.example', headers: [] }] },
   ]) {
     await expect(AcpSession.start({ ...base, ...refused })).rejects.toThrow('cannot run on a worker');
   }

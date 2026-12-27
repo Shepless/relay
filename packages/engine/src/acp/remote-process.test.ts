@@ -107,14 +107,15 @@ test('a job the worker reports as failed fails the turn with the worker\'s reaso
 });
 
 test('losing the link fails the turn, revokes the token at once, and drops the half-received line', async () => {
-  const running = Promise.withResolvers<void>();
+  let markRunning = (): void => undefined;
+  const running = new Promise<void>((resolve) => { markRunning = resolve; });
   const { worker, conn, tools, session, items, token } = await remoteSession((agent) => {
     agent.output(message('kept'));
     agent.output(message('halved').slice(0, -10));
-    running.resolve();
+    markRunning();
   });
   const turn = session.prompt('Build it', 'step');
-  await running.promise;
+  await running;
   worker.lost.abort();
   expect(tools.has(token())).toBe(false);
   expect(await turn).toMatchObject({ state: 'failed', stopReason: 'the link to the worker was lost' });
