@@ -69,3 +69,5 @@ export {
   type ServerJobFrame, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport, type WorkerJobFrame,
 } from './worker';
 export * from './environment';
+export * from './owner-labels';
+export * from './owner-problems';

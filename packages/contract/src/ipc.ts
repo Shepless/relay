@@ -1,11 +1,12 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { INBOX_ALERT_KEYS } from './inbox-policy';
+import { PROBLEM_REASONS } from './owner-problems';
 import { inboxHead } from './rpc/inbox';
 import { count, modelAvailability, name, none, pressureLevel, runner, runId, sessionId, timestamp, workflowSchema } from './rpc/common';
 import { USAGE_ROLES } from './rpc/global';
 import { MCP_ROLE_SCOPES, resolvedMcpServer } from './mcp';
 import { previewSurface } from './preview-config';
-import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
+import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
 import { serverJobFrame, WORKER_RUNNABLE_AI_TOOLS, workerJobFrame } from './worker';
@@ -39,7 +40,14 @@ const rpcAnswer = byProcedure<RpcAnswer>(EVERY_RPC, (rpc) => object({ name: lite
 /** Pairs an RPC answer with its call. */
 const callId = count;
 
-const rpcError = object({ code: oneOf(['invalid', 'notFound', 'conflict', 'failed']), message: string() });
+/** `code` and `message` stay for older pages; a newer engine adds the reason, named values and raw detail the page words itself. */
+const rpcError = object({
+  code: oneOf(['invalid', 'notFound', 'conflict', 'failed']),
+  message: string(),
+  reason: optional(oneOf(PROBLEM_REASONS)),
+  params: optional(record(anyOf(string(), number()))),
+  detail: optional(string()),
+});
 
 /** An RPC's answer or refusal, as the engine sends it to the server and the server relays it to the tab that called. */
 const rpcAnswered = object({ type: literal('rpc.answer'), callId, answer: rpcAnswer });

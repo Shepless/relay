@@ -11,7 +11,7 @@ const costSource = oneOf(COST_SOURCES);
  * When a check ran: the first test of a slice's change (`initial`), the retest after merging main into it
  * (`merge_retest`), or a baseline of main with no step behind it.
  */
-const CHECK_PHASES = ['initial', 'merge_retest', 'baseline'] as const;
+export const CHECK_PHASES = ['initial', 'merge_retest', 'baseline'] as const;
 
 /** What one model, at one effort and speed, did on one step of one workflow: how often it passed first time, and its cost. */
 const stepModelRanking = object({
