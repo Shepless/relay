@@ -1,9 +1,9 @@
 import type { DispatchId, ServerToEngine } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
 import { build } from 'esbuild';
-import { execFileSync, fork, type ChildProcess } from 'node:child_process';
+import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, beforeAll, expect, test, vi } from 'vitest';
@@ -33,6 +33,14 @@ const workerId = randomUUID();
 let server: ChildProcess;
 let worker: ChildProcess;
 let startWorker: () => Promise<void>;
+
+/** Makes every folder under `dir` writable again, so it can be removed. */
+function writable(dir: string): void {
+  const info = lstatSync(dir, { throwIfNoEntry: false });
+  if (!info?.isDirectory()) return;
+  chmodSync(dir, info.mode | 0o700);
+  for (const name of readdirSync(dir)) writable(join(dir, name));
+}
 
 /** The first message from the server that has `key`. */
 const said = (key: string) => new Promise<Record<string, unknown>>((resolve) => {
@@ -72,8 +80,11 @@ afterAll(() => {
   worker?.kill('SIGKILL');
   server?.kill('SIGKILL');
   const installed = existsSync(join(root, 'home', TOOLS_FOLDER));
-  execFileSync('chmod', ['-R', 'u+w', root]); // the cached project tools are read-only
-  rmSync(root, { recursive: true, force: true });
+  try {
+    writable(root); // the cached project tools are read-only
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
   expect(installed, 'the test worker installed tools on this computer').toBe(false);
 });
 
@@ -209,18 +220,20 @@ function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<Ret
     spawn: () => { throw new Error(HERE); },
   });
   let attempt = 0;
-  return async (type: 'agent' | 'repair' | 'review', brief: string, lostWorker = false) => {
+  /** How many signs of life the turns have given the main computer. */
+  const beats = { count: 0 };
+  return Object.assign(async (type: 'agent' | 'repair' | 'review', brief: string, lostWorker = false) => {
     const dispatchId = randomUUID() as DispatchId;
     conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'running', 1, 1)").run(dispatchId, runId, type, type, ++attempt);
     const step = workflow('feature').steps.find((each) => each.step_type === type)!;
     const result = await adapters.steps[type].run({
       sliceId: 's1', runId, dispatchId, step: { ...step, brief, models: [{ runner: 'claude', model: 'opus' }] }, attempt: 1, triedRoutes: [], failedRoutes: [],
-      mergeQueueSeq: null, lostWorker, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+      mergeQueueSeq: null, lostWorker, decisions: [], signal: new AbortController().signal, heartbeat: () => void (beats.count += 1), routed: () => undefined,
     });
     // as the runner ends it
     if (result.outcome === 'requeue') new RuntimeStore(conn).endDispatches([dispatchId], 'interrupted', result.summary ?? '', 1);
     return { ...result, ranOn: (conn.prepare('SELECT worker_id AS id FROM step_dispatches WHERE id = ?').get(dispatchId) as { id: string | null }).id };
-  };
+  }, { beats });
 }
 
 test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
@@ -343,12 +356,14 @@ test('a project\'s tools follow it across machines: placed on a fitting worker, 
     close();
   }
 
-  // a project that declares nothing runs as before: no setup, no tools
+  // a project that declares nothing runs on the worker as before: nothing set up, no tools folder or tools on its path
+  const environments = readdirSync(join(root, 'home', 'environments'));
   const legacy = await slice();
   try {
-    expect(await legacy.check(jobsFor(legacy.repo))).toMatchObject({ passed: true });
+    const bare = [{ cwd: '.', command: 'test -f .env && test -z "$RELAY_TOOLS" && ! command -v mytool' }];
+    expect(await legacy.check(jobsFor(legacy.repo), '', undefined, bare)).toMatchObject({ passed: true });
     expect(legacy.asked).toEqual([true]);
-    expect(builds(log)).toHaveLength(3);
+    expect(readdirSync(join(root, 'home', 'environments'))).toEqual(environments);
   } finally {
     legacy.close();
   }
@@ -357,15 +372,20 @@ test('a project\'s tools follow it across machines: placed on a fitting worker, 
 test('a first-time tool setup that is still running does not fail the AI turn waiting for it', async () => {
   if (worker.killed) await startWorker();
   const log = join(root, `setups-${randomUUID()}`);
-  const gate = join(root, `gate-${randomUUID()}`);
+  const [started, gate] = [join(root, `started-${randomUUID()}`), join(root, `gate-${randomUUID()}`)];
   // the setup holds until the test opens the gate, however long that takes: no clock decides when it ends
-  const built = await slice({ tools: toolsScript('tool-cold', log, `while [ ! -e '${gate}' ]; do sleep 0.05; done\n`) });
+  const built = await slice({ tools: toolsScript('tool-cold', log, `touch '${started}'\nwhile [ ! -e '${gate}' ]; do sleep 0.05; done\n`) });
   try {
-    const turn = turns(built, () => undefined)('agent', '[write]');
+    const run = turns(built, () => undefined);
+    const turn = run('agent', '[write]');
     let settled = false;
     void turn.finally(() => { settled = true; });
-    await vi.waitFor(() => expect(existsSync(log) || readdirSync(join(root, 'home', 'environments')).length > 0).toBe(true));
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 15_000 });
+    // the held setup keeps telling the main computer it is alive, so the idle watchdog never ends the turn
+    const beatsBefore = run.beats.count;
+    await vi.waitFor(() => expect(run.beats.count).toBeGreaterThan(beatsBefore), { timeout: 15_000, interval: 100 });
     expect(settled).toBe(false);
+    expect(existsSync(log)).toBe(false);
     writeFileSync(gate, '');
     expect(await turn).toMatchObject({ outcome: 'succeeded', ranOn: workerId });
     expect(builds(log)).toEqual(['tool-cold']);
