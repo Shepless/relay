@@ -68,13 +68,13 @@ test('pairs, then starts with only its own files, clearing leftover jobs and ref
   expect(existsSync(join(home, 'jobs', 'stale'))).toBe(false);
 });
 
-test('the daemon bundle carries no engine, no project store and no SQLite', async () => {
+test('the daemon bundle carries only the shared execution code, no project store and no SQLite', async () => {
   const { metafile } = await build({
     entryPoints: [join(import.meta.dirname, 'main.ts')], bundle: true, write: false, metafile: true,
     platform: 'node', format: 'esm', logLevel: 'silent',
   });
   const inputs = Object.keys(metafile.inputs);
-  expect(inputs.filter((path) => /packages\/(storage\/src\/(?!cdp\/)|server\/)|engine\/src\/(?!worker\/|visual-qa\/)/.test(path))).toEqual([]);
+  expect(inputs.filter((path) => /packages\/(storage\/src\/(?!cdp\/)|server\/)|engine\/src\/(?!worker\/|visual-qa\/|execution\/|git\/(?:bundle|git)\.ts|pipeline\/(?:containment|run-command|log-excerpt|output-tap|proc-metrics)\.ts)/.test(path))).toEqual([]);
   expect(Object.values(metafile.inputs).flatMap((input) => input.imports).filter((from) => from.path.includes('sqlite'))).toEqual([]);
 });
 

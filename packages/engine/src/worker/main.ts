@@ -4,6 +4,7 @@ import { WORKER_LIMITS, type ServerFrame, type WorkerCapabilities } from '@relay
 import { realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { createCheckJobs } from './check-jobs';
 import { claimHome, prepareHome, readPairing, resetJobs, savePairing, workerHome } from './credential';
 import { createSignInHost, type SignInHostOptions } from './auth';
 import { askToJoin, pause, redeemPairingCode, runLink, type LinkOptions, type WorkerSession } from './link';
@@ -75,12 +76,12 @@ async function join(server: string, deps: WorkerDeps): Promise<number> {
   return 1;
 }
 
-/** This version runs no jobs yet, and says so rather than leaving the server waiting. */
+/** This version runs only check jobs, and says so rather than leaving the server waiting. */
 function refuseJob(frame: ServerFrame, session: WorkerSession): void {
   if (frame.type !== 'job.start') return;
   session.send({
     type: 'job.done', jobId: frame.jobId, status: 'failed', inputCommit: frame.inputCommit, resultCommit: null, exitCode: null,
-    error: 'This worker version cannot run jobs yet',
+    error: 'This worker version cannot run AI tools yet',
   });
 }
 
@@ -93,13 +94,15 @@ async function run(deps: WorkerDeps): Promise<number> {
     await resetJobs(deps.home);
     const capabilities = freshCapabilities(deps.probe ?? probeCapabilities);
     const signIns = createSignInHost({ ...deps.signIn, capabilities });
+    const checkJobs = createCheckJobs({ home: deps.home, pairing, fetch: deps.fetch, lookup: deps.lookup });
     const onFrame = (frame: ServerFrame, session: WorkerSession): void => {
-      if (!signIns.handle(frame, session)) refuseJob(frame, session);
+      if (!signIns.handle(frame, session) && !checkJobs.handle(frame, session)) refuseJob(frame, session);
     };
     await runLink({
       pairing, capabilities, onFrame, log: deps.out, signal: deps.signal,
       ...(deps.open ? { open: deps.open } : {}), ...(deps.lookup ? { lookup: deps.lookup } : {}),
     });
+    await checkJobs.settled(); // exiting sooner would leave a stopped check's processes behind
     return 0;
   } finally {
     claim.release();

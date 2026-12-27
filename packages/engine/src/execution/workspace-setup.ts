@@ -186,7 +186,7 @@ export function validateRecipePaths(kind: 'copy' | 'link', value: unknown): void
   }
 }
 
-const within = (root: string, path: string): boolean => {
+export const within = (root: string, path: string): boolean => {
   const inside = relative(root, path);
   return inside === '' || (inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside));
 };

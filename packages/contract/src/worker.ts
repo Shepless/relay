@@ -4,7 +4,7 @@
 
 import { MAX_PROJECT_CHECKS, normalizeCheckCwd } from './checks';
 import { isId, type JobId, type WorkerId } from './ids';
-import { runId, runner } from './rpc/common';
+import { count, runId, runner } from './rpc/common';
 import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from './schema';
 
 const WORKER_PROTOCOL_VERSION = 1;
@@ -140,6 +140,46 @@ const work = discriminated(
   object({ kind: literal('agent'), runner }),
 );
 
+/** A check job's files in its job folder: too large for a frame, the first three go to the worker and `result` comes back. */
+export const WORKER_CHECK_FILES = { input: 'input.json', bundle: 'source.bundle', staged: 'staged.bin', result: 'result.json' } as const;
+/** The folder of a project's data that holds one folder per remote job, named by its id: the engine fills it, the server serves it. */
+export const WORKER_JOBS_FOLDER = 'worker-jobs';
+
+/** What a check job needs beyond its `job.start` frame. */
+export const workerCheckInput = object({
+  parallel: boolean(),
+  idleTimeoutMs: optional(number({ integer: true, min: 1 })),
+  changedFiles: optional(array(string())),
+  recipe: object({ install: array(string()), link: array(string()), copy: array(string()) }),
+  /** The recipe's `copy` and `link` files, in the order their contents follow each other in the `staged` file. */
+  staged: array(object({ path: string(1), kind: oneOf(['file', 'executable', 'folder']), size: count })),
+});
+export type WorkerCheckInput = Infer<typeof workerCheckInput>;
+
+const measured = nullable(number({ min: 0 }));
+/** How a check job's commands ended, in order. A log stays on the worker, so none is named. */
+export const workerCheckReport = object({
+  ran: listOf(object({
+    check: object({ cwd: checkFolder, command: string(1) }),
+    result: object({
+      passed: boolean(),
+      classification: oneOf(['passed', 'tests_failed', 'did_not_run', 'timed_out']),
+      exitCode: nullable(number({ integer: true })),
+      signal: nullable(string(1)),
+      output: string(),
+      summary: string(),
+      counts: nullable(object({ passed: count, failed: count })),
+      durationMs: number({ min: 0 }),
+      telemetry: optional(object({
+        leaseWaitMs: measured, cpuBudget: measured, cpuMs: measured, peakRssMb: measured, peakProcs: measured, hostLoadBefore: measured, hostLoadPeak: measured,
+      })),
+    }),
+  }), MAX_PROJECT_CHECKS),
+  /** A folder failed only because another ran beside it. */
+  collided: boolean(),
+});
+export type WorkerCheckReport = Infer<typeof workerCheckReport>;
+
 const chunk = text(WORKER_LIMITS.chunk);
 const signInId = text(WORKER_LIMITS.signIn);
 const aiTool = oneOf(WORKER_AI_TOOLS);
@@ -205,6 +245,13 @@ const serverFrame = discriminated(
   object({ type: literal('job.tool.result'), ...toolPiece, status: number({ integer: true }) }),
 );
 export type ServerFrame = Infer<typeof serverFrame>;
+
+/** The frames about one job: what an engine and a worker say to each other, the server passing them on between IPC and the link. */
+export type WorkerJobFrame = Extract<WorkerFrame, { type: `job.${string}` }>;
+export type ServerJobFrame = Extract<ServerFrame, { type: `job.${string}` }>;
+const jobOnly = (frame: { readonly type: string }): string | null => (frame.type.startsWith('job.') ? null : 'expected a job frame');
+export const workerJobFrame = refine(workerFrame, jobOnly) as Schema<WorkerJobFrame>;
+export const serverJobFrame = refine(serverFrame, jobOnly) as Schema<ServerJobFrame>;
 
 type FrameResult<T> = { readonly ok: true; readonly frame: T } | { readonly ok: false; readonly reason: string };
 

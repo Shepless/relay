@@ -1,6 +1,6 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
-import { normalizeRegistry, type RpcOutput, type ServerLifecycle } from '@relay-v3/contract';
+import { normalizeRegistry, WORKER_JOBS_FOLDER, type RpcOutput, type ServerLifecycle } from '@relay-v3/contract';
 import { openGlobalStore, snoozeTimer, type GlobalStore } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -63,6 +63,7 @@ import { acceptWebSocket } from './ws/socket';
 import type { ProjectServices } from './ws/project-served';
 import { PolledViewService } from './ws/server-view';
 import { createWorkerSignIns } from './worker/auth';
+import { createJobRelay } from './worker/jobs';
 import { createWorkerLink } from './worker/link';
 import { createWorkerControl } from './control/workers';
 import { createWorkerFiles } from './http/worker-files';
@@ -336,6 +337,7 @@ const leases = new LeaseArbiter(store, {
   ttlMs: 120_000,
   send: (projectId, answer) => supervisor.send(projectId, answer),
   waiting: (anyone) => pressure.setDemand('waiters', anyone),
+  placementEnded: (leaseId) => jobRelay.leaseEnded(leaseId),
   now: Date.now,
 });
 /** Re-reads the Inbox's host items and sends what is now due; set once notifications can go out. */
@@ -376,6 +378,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
     else if (message.type === 'subscription.authFailed') subscriptions.reportAuthFailure(message.subscriptionId, message.reason);
     else if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, releases, integrations, mcp: mcpResolver, tokenUsage: store.tokenUsage, onReleasePushed: refreshUpdateStatus }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'worker.job') jobRelay.receive(projectId, message);
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
 });
@@ -588,6 +591,13 @@ const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
 const workerFiles = createWorkerFiles({ workers: store.workers });
+const jobRelay = createJobRelay({
+  link: workerLink,
+  files: workerFiles,
+  placement: (projectId, leaseId) => leases.placementOf(projectId, leaseId),
+  dirOf: (projectId, jobId) => join(projectDataDir(home, projectId), WORKER_JOBS_FOLDER, jobId),
+  send: (projectId, message) => supervisor.send(projectId, message),
+});
 const PLACEMENT_TABLES: ReadonlySet<string> = new Set(['workers', 'worker_projects', 'projects']);
 const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
 const vapid = await loadVapidKeys(home);

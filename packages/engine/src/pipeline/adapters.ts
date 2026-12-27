@@ -37,6 +37,8 @@ import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
+import { placedChecks } from './remote';
+import type { RemoteJobs } from './remote-jobs';
 import { insertCheckRun, parallelOf } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
@@ -65,6 +67,8 @@ export interface LiveDeps {
   readonly assemble?: PromptAssembler;
   /** Global concurrency leases (`agent`/`test`) kept over IPC so active work never idles the engine. */
   readonly leases?: LeaseClient;
+  /** Runs jobs on remote workers; without it every check runs on this computer. */
+  readonly remoteJobs?: RemoteJobs;
   /** The engine's hop to its host: a registry release's image jobs go to `relay-docker` over it (`host.release.job`). */
   readonly bridge?: Pick<HostBridge, 'host'>;
   /** How often a registry release's sidecar job is polled; 2 s unless a test says otherwise. */
@@ -317,7 +321,7 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
 }
 
 /** What running the project check reaches: the worktree's changed files, for a docs-only fast pass and to scope the checks to a diff. */
-type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases'> & { readonly worktrees: Pick<Worktrees, 'changedFiles'> };
+type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases' | 'remoteJobs'> & { readonly worktrees: Pick<Worktrees, 'changedFiles'> };
 
 /** What an unrecorded run (an A/B replay) checks like the Control did: the files its build changed and the step whose limits hold it. */
 interface CheckScope { readonly changedFiles: readonly string[]; readonly step: Pick<WorkflowStep, 'timeout_ms' | 'idle_timeout_ms'> }
@@ -401,13 +405,29 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   if (checks.length === 0) return { passed: true, summary: 'No project check is set' };
   const changed = diff ? await diff() : undefined;
   const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, changed).selected : checks;
-  const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
-  const lease = record ? markingWait(deps.conn, record.dispatchId, 'test_slot', testLease) : testLease;
-  const ran = await runChecks({
-    checks: selected, rootDir: cwd, lease, signal, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record), idleTimeoutMs: limits?.idle_timeout_ms || undefined,
-    ...(limits ? { timeoutMs: limits.timeout_ms } : {}),
-    onOutput: beating(deps.now, heartbeat),
-  });
+  const lease = (remote: boolean): Leased => {
+    const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased, { remote });
+    return record ? markingWait(deps.conn, record.dispatchId, 'test_slot', testLease) : testLease;
+  };
+  const options = {
+    checks: selected, rootDir: cwd, signal, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
+    idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms, onOutput: beating(deps.now, heartbeat),
+  };
+  return executeChecks(deps, record, docs, options, lease);
+}
+
+async function executeChecks(
+  deps: CheckDeps, record: CheckRecord | undefined, docs: readonly string[] | null,
+  options: Parameters<typeof runChecks>[0] & { signal: AbortSignal }, lease: (remote: boolean) => Leased,
+): Promise<CheckRun> {
+  if (record && deps.remoteJobs) {
+    const placed = await placedChecks(deps.conn, record.runId, deps.remoteJobs, { ...options, timeoutMs: record.step.timeout_ms }, lease);
+    options.signal.throwIfAborted();
+    placed.collision?.onCollision();
+    recordChecks(deps, record, placed.ran, docs, placed.workerId);
+    return outcomeOf(placed.ran);
+  }
+  const ran = await runChecks({ ...options, lease: lease(false) });
   if (record) recordChecks(deps, record, ran, docs);
   return outcomeOf(ran);
 }
@@ -440,9 +460,13 @@ function outcomeOf(ran: readonly RanCheck[]): CheckRun {
 }
 
 /** Keeps each run in `check_runs` (its output as a blob) and, when every check that ran passed, marks met the slice's test- and check-proved checks and, on a docs-only change (`docs`, its files), those its doc paths prove. */
-function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[], docs: readonly string[] | null): void {
+function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[], docs: readonly string[] | null, workerId?: string): void {
   const { conn, blobs, now } = deps;
   conn.transaction(() => {
+    if (workerId) {
+      conn.prepare('UPDATE step_dispatches SET worker_id = ? WHERE id = ?').run(workerId, record.dispatchId);
+      conn.changed('step_dispatches', record.dispatchId);
+    }
     for (const { check, result } of ran) {
       insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
     }

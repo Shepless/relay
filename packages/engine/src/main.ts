@@ -3,8 +3,9 @@
 // engine's ToolServer and every Lead tool on loopback), builds and releases its slices live through one `PipelineCoordinator`, and exits once the session has drained, ended every runner, closed the
 // database and stopped listening.
 import { randomUUID } from 'node:crypto';
-import type { EngineToServer } from '@relay-v3/contract';
+import { WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BtwRunner } from './acp/btw-runner';
@@ -22,6 +23,7 @@ import { AbTestRunner } from './pipeline/abtest-runner';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
+import { createRemoteJobs } from './pipeline/remote-jobs';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
@@ -82,6 +84,13 @@ const leases: LeaseClient = {
   renewLease: (leaseId, kind, signal) => session.renewLease(leaseId, kind, signal),
   releaseLease: (leaseId) => session.releaseLease(leaseId),
 };
+// Files of remote jobs an engine that was killed left behind (copied `.env` files among them): none of those jobs is live.
+const jobsDir = join(projectDir, WORKER_JOBS_FOLDER);
+await rm(jobsDir, { recursive: true, force: true }).catch(fail('clearing old remote job files'));
+const remoteJobs = createRemoteJobs({
+  repoDir, jobsDir, send,
+  workersOnly: async () => (await bridge.host('global.workers', { op: 'list' })).projects.some(({ projectId, mode }) => projectId === basename(projectDir) && mode === 'remote_only'),
+});
 const onAuthFailed = (subscriptionId: string, reason: string): void => {
   send({ type: 'subscription.authFailed', subscriptionId, reason });
 };
@@ -175,7 +184,7 @@ const pipeline = new PipelineCoordinator({
   },
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
-    deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, bridge, onAuthFailed, onTurnUsage, externalMcp: external,
+    deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, remoteJobs, bridge, onAuthFailed, onTurnUsage, externalMcp: external,
   }),
 });
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
@@ -234,6 +243,7 @@ const session: EngineSession = new EngineSession({
     });
   }),
   bridge,
+  remoteJobs,
   tools: lead,
   // A run of the project check from Project settings waits for a `test` lease, as the pipeline's checks do.
   leases,

@@ -18,6 +18,8 @@ interface ArbiterOptions {
   readonly send: (projectId: string, answer: Answer | Cancel) => void;
   /** Told whenever whether anyone waits changes: the pressure monitor samples (and calls `tick`) while anyone does. */
   readonly waiting?: (anyone: boolean) => void;
+  /** Told when a lease on a remote worker ends, however it does. */
+  readonly placementEnded?: (leaseId: string) => void;
   readonly now: () => number;
 }
 
@@ -136,6 +138,12 @@ export class LeaseArbiter {
     if (workerId === undefined) return this.grantWaiting(kind);
     this.grantWaiting('test');
     this.grantWaiting('agent');
+  }
+
+  /** The remote worker a lease `projectId` holds is on; undefined for any other lease. */
+  placementOf(projectId: string, leaseId: string): string | undefined {
+    const lease = this.held.get(leaseId);
+    return lease?.projectId === projectId ? lease.workerId : undefined;
   }
 
   /** How many jobs each remote worker is running now. */
@@ -456,6 +464,7 @@ export class LeaseArbiter {
   private end(leaseId: string, lease: Held, at: number): void {
     if (!this.held.delete(leaseId)) return;
     this.pool.vacate(leaseId);
+    if (lease.workerId !== undefined) this.options.placementEnded?.(leaseId);
     const heldMs = Math.max(0, at - lease.grantedAt);
     const key = `${lease.projectId}\u0000${lease.kind}`;
     const past = this.decayed.get(key);

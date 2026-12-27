@@ -269,6 +269,8 @@ export interface EngineSessionOptions {
    * so a tool call still waiting on the host is refused rather than left hanging.
    */
   readonly bridge?: { receive(reply: BridgeReply): void; close(reason: Error): void; preview(tool: 'upstream', input: Record<string, never>): Promise<unknown> };
+  /** Given what remote workers say about this engine's jobs. */
+  readonly remoteJobs?: { receive(message: Extract<ServerToEngine, { type: 'worker.job' }>): void };
   /**
    * The project's workflow triggers: served as the `triggers` view and procedures, fired by a failed baseline commit and
    * the host's `event.internal`, and summed up for the host as `sync.triggers` whenever one is written. Closed first by
@@ -456,6 +458,7 @@ export class EngineSession {
       this.placements.delete(leaseId);
     },
     'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, { granted: false, reason }),
+    'worker.job': (message) => this.options.remoteJobs?.receive(message),
     'rpc.call': (message) => this.track(this.call(message)),
     'view.sub': ({ subId, view }) => this.subscribe(subId, view),
     'view.unsub': ({ subId }) => this.hub.unsubscribe(subId),

@@ -1,7 +1,7 @@
 // Where remote worker daemons connect. A worker opens one WebSocket outward to this server, signs in with its own
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
-import { parseWorkerFrame, type ServerFrame, type WorkerFrame } from '@relay-v3/contract';
+import { parseWorkerFrame, type ServerFrame, type WorkerFrame, type WorkerJobFrame } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
@@ -53,14 +53,16 @@ export function workerTransportAllowed(headers: IncomingHttpHeaders, remoteAddre
 
 type AuthFrame = Extract<WorkerFrame, { type: 'auth' }>;
 type SignInReply = Extract<WorkerFrame, { type: `signin.${string}` }>;
+/** What a listener hears. Each kind rules out the other's id, so matching its own id is all a listener needs to tell them apart. */
+type WorkerReply = (SignInReply & { readonly jobId?: undefined }) | (WorkerJobFrame & { readonly signInId?: undefined });
 
 /** One signed-in worker's connection, as whatever asks it to do something sees it. */
 export interface WorkerChannel {
   /** Aborts when this connection ends: nothing asked over it is answered after that. */
   readonly signal: AbortSignal;
   send(frame: ServerFrame): void;
-  /** Hears the worker's sign-in frames; returns the call that stops. */
-  listen(hear: (frame: SignInReply) => void): () => void;
+  /** Hears the worker's sign-in and job frames; returns the call that stops. */
+  listen(hear: (frame: WorkerReply) => void): () => void;
 }
 
 interface Session {
@@ -78,7 +80,7 @@ interface Connection {
   session?: Session;
   cancelTimer: () => void;
   readonly gone: AbortController;
-  readonly listeners: Set<(frame: SignInReply) => void>;
+  readonly listeners: Set<(frame: WorkerReply) => void>;
 }
 
 interface WorkerLinkOptions {
@@ -108,13 +110,13 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
   const ended = (connection: Connection): void => {
     if (!connections.delete(connection)) return;
     connection.cancelTimer();
-    connection.gone.abort();
     const { session } = connection;
     if (!session) pending -= 1;
     else if (sessions.get(session.id) === connection) {
       sessions.delete(session.id);
       workers.setStatus(session.id, 'offline');
     }
+    connection.gone.abort();
   };
 
   /** Ends a connection now: a peer that is gone or unwelcome is not waited on to close its side. */
@@ -149,10 +151,9 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
       return drop(connection, CLOSE.violation, 'Protocol violation');
     }
     if (parsed.frame.type === 'auth') return signIn(connection, parsed.frame);
-    // heartbeats only need to be heard; job frames have no reader until jobs are sent
     armSilence(connection);
     const { frame } = parsed;
-    if (frame.type !== 'signin.output' && frame.type !== 'signin.exit' && frame.type !== 'signin.checked') return;
+    if (frame.type === 'heartbeat') return; // only needs to be heard
     if (frame.type === 'signin.checked' && connection.session) workers.setCapabilities(connection.session.id, frame.capabilities);
     for (const hear of [...connection.listeners]) hear(frame);
   };
@@ -160,6 +161,8 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
   const open = (peer: Peer, socket: Duplex) => {
     const connection: Connection = { peer, socket, cancelTimer: () => undefined, gone: new AbortController(), listeners: new Set() };
     connections.add(connection);
+    // An upgraded socket stays half open when the worker's process dies; without this only the silence timer would notice.
+    socket.once('end', () => socket.destroy());
     pending += 1;
     connection.cancelTimer = schedule(() => drop(connection, CLOSE.silent, 'Did not sign in in time'), AUTH_MS);
     return {

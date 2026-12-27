@@ -11,6 +11,7 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
   const { governor, pressure } = testGovernor(options.cores ?? 1, options.vars ?? { RELAY_AGENT_CAP: '1', RELAY_CHAT_CAP: '1' });
   const sent: [string, ServerToEngine][] = [];
   const waiting: boolean[] = [];
+  const placementsEnded: string[] = [];
   const store = controlStore(clock);
   for (const id of ['p-c', 'p-d']) store.projects.add({ id, name: id, path: `/projects/${id}`, position: 9 });
   const leases = new LeaseArbiter(store, {
@@ -19,6 +20,7 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
     maxWaitMs: options.maxWaitMs ?? 600_000,
     send: (projectId, answer) => sent.push([projectId, answer]),
     waiting: (anyone) => waiting.push(anyone),
+    placementEnded: (leaseId) => placementsEnded.push(leaseId),
     now: () => clock.now,
   });
   /** The answers sent since the last call. */
@@ -28,7 +30,7 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
   const release = (projectId: string, leaseId: string) => leases.receive(projectId, { type: 'lease.release', leaseId });
   const askRemote = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
     leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN, remote: true });
-  return { clock, pressure, governor, leases, answers, ask, askRemote, release, waiting, store };
+  return { clock, pressure, governor, leases, answers, ask, askRemote, release, waiting, store, placementsEnded };
 }
 
 type Grant = Extract<ServerToEngine, { type: 'lease.grant' }>;
@@ -454,7 +456,7 @@ test('lease-arbiter-remote-integration: a full or unfit pool falls back to this 
 });
 
 test('lease-arbiter-remote-integration: a disconnected worker cancels its leases without moving them here or raising the local cap', () => {
-  const { answers, ask, askRemote, store, leases } = arbiter();
+  const { answers, ask, askRemote, store, leases, placementsEnded } = arbiter();
   routeProjects(store, ['p-a', 'p-b'], 'remote_only');
   const one = addWorker(store, 'one', ['p-a', 'p-b']);
   ask('p-b', 'local');
@@ -462,6 +464,7 @@ test('lease-arbiter-remote-integration: a disconnected worker cancels its leases
   askRemote('p-b', 'b1');
   const [, grantA] = answers();
   const leaseId = leaseOf(grantA);
+  expect([leases.placementOf('p-a', leaseId), leases.placementOf('p-b', leaseId)]).toEqual([one, undefined]);
 
   // another project can neither renew nor release it, and its owner renews it on the worker's scope
   leases.receive('p-b', { type: 'lease.release', leaseId });
@@ -475,6 +478,7 @@ test('lease-arbiter-remote-integration: a disconnected worker cancels its leases
   store.workers.setStatus(one, 'offline');
   leases.workersChanged();
   expect(answers()).toEqual([['p-a', { type: 'lease.cancel', leaseId }]]);
+  expect(placementsEnded).toEqual([leaseId]);
   expect(leases.status().leases[0]).toEqual({ kind: 'agent', active: 1, waiting: 1, cap: 1 });
   leases.receive('p-a', { type: 'lease.renew', requestId: 'r2', leaseId, kind: 'agent' });
   expect(answers()).toEqual([['p-a', { type: 'lease.deny', requestId: 'r2', reason: 'expired' }]]);

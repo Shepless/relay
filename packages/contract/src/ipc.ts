@@ -8,6 +8,7 @@ import { previewSurface } from './preview-config';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
+import { serverJobFrame, workerJobFrame } from './worker';
 
 /**
  * The server–engine IPC: the only way the server reaches a project's engine. Each side sends one discriminated union,
@@ -279,6 +280,8 @@ export const serverToEngine = discriminated(
   object({ type: literal('lease.grant'), requestId: name, leaseId: name, resourceBudget: optional(resourceBudget), workerId: optional(name) }),
   /** The worker a lease was placed on can no longer serve it: the slot is gone and its work must stop. */
   object({ type: literal('lease.cancel'), leaseId: name }),
+  /** What the worker says about a job this engine started; `null` once its connection is gone, so nothing more will come. */
+  object({ type: literal('worker.job'), jobId: name, frame: nullable(workerJobFrame) }),
   /**
    * `expired`: a renewal came after the lease had lapsed, so the slot it held is gone. `wait_timeout`: the request
    * waited in the queue longer than the governor allows. `cap`: the project already has as many requests of that kind
@@ -334,6 +337,8 @@ export const engineToServer = discriminated(
   /** Keeps a long-running lease alive; answered by `lease.grant`, or `lease.deny` with `expired` once it has lapsed. */
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),
   object({ type: literal('lease.release'), leaseId: name }),
+  /** Something to tell the worker the lease is on: only while the lease is held, and the job ends with it. */
+  object({ type: literal('worker.job'), leaseId: name, frame: serverJobFrame }),
   object({ type: literal('preview.command'), callId, command: previewCommand }),
   object({ type: literal('host.call'), callId, call: hostCall }),
   /** A finished turn for the host's token ledger; `minActiveTurnId` is the oldest turn still running (null when none). */

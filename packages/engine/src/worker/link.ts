@@ -25,11 +25,11 @@ PRIVATE.addAddress('::1', 'ipv6');
 PRIVATE.addSubnet('fc00::', 7, 'ipv6');
 PRIVATE.addSubnet('fe80::', 10, 'ipv6');
 
-type Lookup = (host: string) => Promise<readonly string[]>;
+export type Lookup = (host: string) => Promise<readonly string[]>;
 const resolveHost: Lookup = async (host) => (await dnsLookup(host, { all: true })).map((found) => found.address);
 
 /** The server's address, refused unless it is HTTPS, or plain HTTP to a name that resolves only to private addresses. */
-async function serverUrl(server: string, path: string, lookup: Lookup): Promise<URL> {
+export async function serverUrl(server: string, path: string, lookup: Lookup = resolveHost): Promise<URL> {
   const url = new URL(path, server);
   if (url.username !== '' || url.password !== '') throw new Error('The server address must not carry a user name or password');
   if (url.protocol === 'https:') return url;
@@ -153,7 +153,7 @@ export async function runLink(options: LinkOptions): Promise<void> {
     let accepted = false;
     try {
       const capabilities = await options.capabilities();
-      const url = await serverUrl(options.pairing.server, WORKER_PATHS.link, options.lookup ?? resolveHost);
+      const url = await serverUrl(options.pairing.server, WORKER_PATHS.link, options.lookup);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       if (!options.signal.aborted) accepted = await connect(url.href, capabilities, options);
     } catch (error) {
