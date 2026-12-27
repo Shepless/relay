@@ -1,7 +1,8 @@
 /**
  * The curated per-model price list. Rates are USD per 1 million tokens, from each provider's published price page
  * (cross-checked with LiteLLM). Claude cache writes are the one-hour rate (twice input), the rate Relay's own
- * sessions match. A model not listed here, by exact name or alias, is unpriced.
+ * sessions match. A model not listed here, by exact name or alias, is unpriced. `npm run prices:refresh` rewrites the
+ * date and price table; add a model in `scripts/refresh-prices.mjs`, not here.
  */
 export const PRICES_CHECKED_AT = '2026-12-27';
 
