@@ -180,4 +180,9 @@ test('a worker shows its version and offers Update only while behind the server,
   expect(screen.inputs().at(-1)).toEqual({ op: 'update', workerId: BOX });
   await screen.fail('worker is busy');
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('worker is busy');
+
+  await click(button('Update'));
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await screen.answer({ ...running('3.92.1'), updateResult: { workerId: BOX, ok: false, error: 'disk full' } });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Update failed: disk full');
 });

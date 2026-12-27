@@ -172,11 +172,10 @@ function Headline({ worker, expanded, onToggle }: { readonly worker: Worker; rea
   );
 }
 
-/** An online worker behind the server (or one that reports no version yet but can be told to update) can be updated by hand. */
+/** An online worker behind the server can be updated by hand; one reporting no version runs a build the server refuses to update. */
 function canUpdate(worker: Worker, serverVersion: string): boolean {
-  if (worker.status !== 'online' || !worker.capabilities) return false;
-  const { version, diagnostics } = worker.capabilities;
-  if (!version) return diagnostics === true;
+  const version = worker.status === 'online' ? worker.capabilities?.version : undefined;
+  if (!version) return false;
   const running = parseSemver(version);
   const latest = parseSemver(serverVersion);
   return running !== null && latest !== null && compareSemver(running, latest) < 0;
@@ -197,9 +196,13 @@ function WorkerCard({ worker, serverVersion, onChange, onState }: {
     setUpdating(true);
     setUpdateError(null);
     void socket.call('global.workers', { op: 'update', workerId: worker.id })
-      .then(onState, (error: unknown) => setUpdateError(`Update failed: ${messageOf(error)}`))
+      .then((state) => {
+        onState(state);
+        if (state.updateResult?.ok === false) setUpdateError(`Update failed: ${state.updateResult.error ?? 'the worker gave no reason'}`);
+      }, (error: unknown) => setUpdateError(`Update failed: ${messageOf(error)}`))
       .finally(() => setUpdating(false));
   };
+  const updatable = canUpdate(worker, serverVersion);
   const reprobe = () => {
     setProbing(true);
     setProbeError(null);
@@ -210,9 +213,9 @@ function WorkerCard({ worker, serverVersion, onChange, onState }: {
   return (
     <li aria-label={worker.name} className="flex min-w-0 flex-col rounded-lg border border-edge bg-card">
       <Headline worker={worker} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
-      {(canUpdate(worker, serverVersion) || updateError !== null) && (
+      {(updatable || updateError !== null) && (
         <div className="flex min-w-0 flex-col gap-2 px-3.5 pb-2">
-          {canUpdate(worker, serverVersion) && (
+          {updatable && (
             <div><Button size="sm" icon="download" loading={updating} onClick={update}>Update</Button></div>
           )}
           {updateError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{updateError}</p>}
