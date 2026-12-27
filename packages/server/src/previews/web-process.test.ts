@@ -182,8 +182,8 @@ test('up to eight services run side by side on their own ports, the entry is sho
   expect(await answer(await adapter.upstream('p'))).toMatchObject({ host: '127.0.0.1', port: String(ports[1]), secret: null });
 
   // output: each service's own lines, and all of them merged and tagged
-  expect((await adapter.logs('p', { service: 'api' })).lines).toEqual([`up ${ports[0]}`]);
-  expect((await adapter.logs('p', {})).lines).toEqual(expect.arrayContaining([`[api] up ${ports[0]}`, `[web] up ${ports[1]}`, `[queue] up ${named}`]));
+  await expect.poll(async () => (await adapter.logs('p', { service: 'api' })).lines).toEqual([`up ${ports[0]}`]);
+  await expect.poll(async () => (await adapter.logs('p', {})).lines).toEqual(expect.arrayContaining([`[api] up ${ports[0]}`, `[web] up ${ports[1]}`, `[queue] up ${named}`]));
   await expect(adapter.logs('p', { service: 'nope' })).rejects.toMatchObject({ code: 'notFound' });
   await adapter.clearLogs('p');
   expect((await adapter.logs('p', {})).lines).toEqual([]);
