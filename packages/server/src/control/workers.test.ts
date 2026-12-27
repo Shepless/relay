@@ -14,7 +14,7 @@ import { router } from '../http/router';
 import { guardedHandler } from '../index';
 import { controlStore } from './fixture';
 import { answerHostCall, type HostRoutes } from './rpcs';
-import { createLocalHost } from './local-host';
+import { createLocalHost, machineNameOf } from './local-host';
 import { createWorkerControl } from './workers';
 
 const CLAUDE_URL = 'https://claude.ai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&response_type=code';
@@ -393,7 +393,11 @@ test('an SSH setup runs in the background and reports each step', async () => {
   expect((await manage({ op: 'list' })).workers).toMatchObject([{ name: 'box', status: 'revoked' }]);
 });
 
-test('This computer is listed with live load and capabilities, installs one at a time, and the newest AI tool versions are reported', async () => {
+test('the main host is named by its hostname, unless that is blank or a container ID', () => {
+  expect(['studio', ' ', '3f9a1c0b7d2e'].map(machineNameOf)).toEqual(['studio', 'Main host', 'Main host']);
+});
+
+test('the main host is listed with live load and capabilities, installs one at a time, and the newest AI tool versions are reported', async () => {
   const { store } = setup();
   const toolsDir = await mkdtemp(join(tmpdir(), 'relay-tools-'));
   onTestFinished(() => rm(toolsDir, { recursive: true, force: true }));
@@ -417,7 +421,7 @@ test('This computer is listed with live load and capabilities, installs one at a
 
   const first = await manage({ op: 'list' });
   expect(first.availableVersions).toEqual([{ tool: 'claude', version: '2.1.353' }, { tool: 'codex', version: '0.179.0' }]);
-  expect(first.localHost).toMatchObject({ name: 'This computer', running: 1, slots: 4, telemetry, capabilities: null, provisioning: false, uptimeMs: 7, activeEngines: 1, totalEngines: 2, disk: { freeBytes: 10, totalBytes: 20 } });
+  expect(first.localHost).toMatchObject({ name: machineNameOf(), running: 1, slots: 4, telemetry, capabilities: null, provisioning: false, uptimeMs: 7, activeEngines: 1, totalEngines: 2, disk: { freeBytes: 10, totalBytes: 20 } });
   expect(first.sshPublicKey).toBe('ssh-ed25519 AAAA relay');
   await manage({ op: 'reprobeLocal' });
   expect((await manage({ op: 'list' })).localHost?.capabilities).toEqual(found);

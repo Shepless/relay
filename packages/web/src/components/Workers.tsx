@@ -161,8 +161,8 @@ function hardwareFacts(capabilities: Worker['capabilities']): string[] {
 }
 
 /** The card's one-line summary; it opens the details unless there are none (a revoked machine). */
-function Headline({ name, icon, status, facts, expanded, onToggle }: {
-  readonly name: string; readonly icon: 'monitor' | 'server'; readonly status: { readonly tone: StatusTone; readonly label: string } | null;
+function Headline({ name, tag, icon, status, facts, expanded, onToggle }: {
+  readonly name: string; readonly tag?: string; readonly icon: 'monitor' | 'server'; readonly status: { readonly tone: StatusTone; readonly label: string } | null;
   readonly facts: readonly string[]; readonly expanded: boolean; readonly onToggle: (() => void) | null;
 }) {
   const content = (
@@ -170,6 +170,7 @@ function Headline({ name, icon, status, facts, expanded, onToggle }: {
       {onToggle !== null && <Icon name="chevron-down" size={14} className={cn('text-muted-foreground transition-transform duration-150', !expanded && '-rotate-90')} />}
       <Icon name={icon} size={14} className="text-muted-foreground" />
       <span className="label min-w-0 truncate">{name}</span>
+      {tag !== undefined && <Chip>{tag}</Chip>}
       {status && (
         <span className="small inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">
           <StatusIcon tone={status.tone} size={14} />
@@ -383,7 +384,7 @@ function LocalCard({ host, onState }: { readonly host: NonNullable<State['localH
   const facts = [`${host.running} / ${host.slots} ${jobsOf(host.slots)}`, ...loadFacts(host.telemetry), ...hardwareFacts(host.capabilities)];
   return (
     <li aria-label={host.name} className="flex min-w-0 flex-col rounded-lg border border-edge bg-card">
-      <Headline name="This computer" icon="monitor" status={null} facts={facts} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
+      <Headline name={host.name} tag="Main" icon="monitor" status={null} facts={facts} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
       {expanded && (
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
           <HostStats host={host} />

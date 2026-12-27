@@ -6,6 +6,7 @@ import { findChromiumBinary } from '@relay-v3/storage/cdp';
 import { probeMachineCapabilities, notReady, type BrowserProbe } from '@relay-v3/storage/machine-probe';
 import { installTool, osIdFromFile, pathExists, downloadScript, type DownloadScript, type ToolInstallHost } from '@relay-v3/storage/tool-installer';
 import { mkdir } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import type { RunCommand } from '../updater/commands';
 import { CodedError } from '../ws/project-served';
 
@@ -16,6 +17,13 @@ const PROBE_MAX_AGE_MS = 60 * 60 * 1_000;
 const PROBE_RETRY_MS = 5 * 60 * 1_000;
 /** The browser counts when a Chromium binary is found; unlike a worker, this computer does not draw a page to prove it. */
 const NOT_DRAWN = 'not checked: this computer only looks for a browser';
+
+/** What the main Relay machine is called. A Docker container's default hostname is its ID, which names nothing to the owner. */
+export function machineNameOf(raw: string = hostname()): string {
+  const trimmed = raw.trim();
+  // 64 is the longest name the views carry.
+  return trimmed === '' || /^[0-9a-f]{12}$/.test(trimmed) ? 'Main host' : trimmed.slice(0, 64);
+}
 
 export interface LocalHostOptions {
   readonly toolsDir: string;

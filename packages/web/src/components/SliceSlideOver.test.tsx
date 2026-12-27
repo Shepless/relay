@@ -285,12 +285,12 @@ test('Timeline keeps one row per dispatch and links its transcript when the work
   expect(screen.calls('git.diff')).toHaveLength(1);
   await screen.answer('pipeline.runs', { more: false, runs: [{ ...run, steps: [live] }] });
   expect(Array.from(timeline.children, row => row.textContent?.replace(row.querySelector('time')?.textContent ?? '', ''))).toEqual([
-    'Queue · queued', 'Attempt 1Running', 'Dispatch · build', 'Buildattempt 2This computerTranscript',
+    'Queue · queued', 'Attempt 1Running', 'Dispatch · build', 'Buildattempt 2Main hostTranscript',
   ]);
   await screen.showRail({ waitingFor: 'agent_slot' });
-  expect(timeline.textContent).not.toContain('This computer');
+  expect(timeline.textContent).not.toContain('Main host');
   await screen.showRail({ waitingFor: null });
-  expect(timeline.textContent).toContain('This computer');
+  expect(timeline.textContent).toContain('Main host');
   const opener = timeline.querySelector<HTMLButtonElement>('li[data-step="build"] button[aria-label="Open build transcript"]')!;
   act(() => opener.click());
   expect(screen.transcripts()).toEqual([sessionId]);

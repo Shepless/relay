@@ -9,7 +9,7 @@ import type { WorkerSignIns } from '../worker/auth';
 import type { WorkerLink } from '../worker/link';
 import { bootstrapOverSsh, normalizeSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
 import { CodedError } from '../ws/project-served';
-import type { createLocalHost } from './local-host';
+import { machineNameOf, type createLocalHost } from './local-host';
 import type { CliVersions } from './cli-versions';
 import { createJoinRequests } from './worker-joins';
 import { workerSlots } from './worker-pool';
@@ -318,7 +318,7 @@ export function createWorkerControl({
   const localView = (): RpcOutput<'global.workers'>['localHost'] => {
     if (!localHost) return undefined;
     const { running, slots, telemetry, capabilities, provisioning } = localHost.snapshot();
-    return { name: 'This computer', version, running, slots, telemetry, capabilities, provisioning, ...hostStats?.() };
+    return { name: machineNameOf(), version, running, slots, telemetry, capabilities, provisioning, ...hostStats?.() };
   };
 
   /** Asked once per process; a key that cannot be read or made is not retried on every poll. */

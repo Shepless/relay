@@ -231,7 +231,7 @@ test('a worker shows its version and offers Update only while behind the server,
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('Update failed: disk full');
 });
 
-test('This computer heads the list like a worker card, and offers re-probing and installing what is missing', async () => {
+test('the main host heads the list like a worker card, and offers re-probing and installing what is missing', async () => {
   vi.useFakeTimers();
   const screen = await render();
   const capabilities = { ...STATE.workers[0]!.capabilities, provision: true, version: '3.93.0' };
@@ -240,7 +240,7 @@ test('This computer heads the list like a worker card, and offers re-probing and
   await screen.answer(state);
   const card = named('mac');
   expect(card.compareDocumentPosition(named('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  for (const fact of ['This computer', '2 / 8 jobs', 'CPU 40%', 'RAM 4.0 / 16.0 GB', 'linux x64', '16 cores', 'v3.93.0']) expect(card.textContent).toContain(fact);
+  for (const fact of ['macMain', '2 / 8 jobs', 'CPU 40%', 'RAM 4.0 / 16.0 GB', 'linux x64', '16 cores', 'v3.93.0']) expect(card.textContent).toContain(fact);
   expect(card.textContent).not.toContain('git');
 
   await click(card.querySelector('button[aria-expanded]') as HTMLElement);

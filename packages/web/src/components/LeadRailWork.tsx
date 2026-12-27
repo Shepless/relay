@@ -21,7 +21,7 @@ import { SliceStatusIcon, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } fr
 import { HostBadge, ModelBadge, StepRunner } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
 import { duration, RailSliceTrack, slotWaitLabel, StepGlyph } from './SliceStepTrack';
-import { useWorkerNames } from './worker-names';
+import { useMachineName, useWorkerNames } from './worker-names';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
@@ -85,6 +85,8 @@ interface SliceCardProps extends RailSlice {
   readonly onViewCode?: (sliceId: SliceId) => void;
   /** The remote worker running the live step. */
   readonly worker?: string | undefined;
+  /** The main Relay machine, which runs the step when no remote worker does. */
+  readonly machineName?: string | undefined;
 }
 
 function sliceTitle({ title, sliceCode }: WorkRailSlice) {
@@ -126,7 +128,7 @@ function sliceElapsedMs(now: number | undefined, start: number | undefined) {
   return now !== undefined && start !== undefined ? now - start : undefined;
 }
 
-function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker }: SliceCardProps) {
+function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker, machineName }: SliceCardProps) {
   const elapsedMs = sliceElapsedMs(now, slice.stepStartedAt);
   const showSteps = now !== undefined && slice.currentStep;
   const waiting = slotWaitLabel(slice.waitingFor, status);
@@ -137,7 +139,7 @@ function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker }:
       <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={waiting}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />}
         // Between retries or queued for a slot, the step is on no machine yet.
-        host={showSteps && status.kind === 'building' && !waiting && <HostBadge worker={worker} />} />
+        host={showSteps && status.kind === 'building' && !waiting && <HostBadge worker={worker} machineName={machineName} />} />
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </ItemCard>
   );
@@ -325,10 +327,11 @@ export function ActiveWork({ running, playbooks, abTests, agents, architecture, 
   const count = running.length + playbooks.length + abTests.length + agents.length + (architecture ? 1 : 0);
   const now = useNow(ticking);
   const workers = useWorkerNames(running.map((item) => item.slice.activeWorkerId));
+  const machineName = useMachineName();
   return (
     <WorkGroup title="Active" count={count}>
       {running.map((item) => (
-        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} onViewCode={onViewCode} worker={workers.get(item.slice.activeWorkerId ?? '')} />
+        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} onViewCode={onViewCode} worker={workers.get(item.slice.activeWorkerId ?? '')} machineName={machineName} />
       ))}
       {playbooks.map((run) => (
         <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} />

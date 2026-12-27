@@ -66,7 +66,7 @@ import { createWorkerSignIns } from './worker/auth';
 import { createJobRelay } from './worker/jobs';
 import { createWorkerLink } from './worker/link';
 import { ensureRelaySshPublicKey } from './worker/ssh-key';
-import { createLocalHost } from './control/local-host';
+import { createLocalHost, machineNameOf } from './control/local-host';
 import { createCliVersions } from './control/cli-versions';
 import { createWorkerControl } from './control/workers';
 import { createWorkerFiles } from './http/worker-files';
@@ -588,7 +588,7 @@ const previewServed = previewServices(previews, repeat);
 /** The host's live telemetry, read only while a tab follows it (Home, Server & Updates). */
 const serverView = new PolledViewService({ name: 'server', read: () => handlers['global.server.status']({}), intervalMs: 5_000, repeat });
 /** The host's version, update, local registry and preview hosts, read only while a tab follows it; its update check is the updater's 5-minute cached status. */
-const hostView = new PolledViewService({ name: 'host', read: async () => ({ ...(await hostInfo()), ...previews.hostNames() }), intervalMs: 300_000, repeat, retainWhenIdle: true });
+const hostView = new PolledViewService({ name: 'host', read: async () => ({ ...(await hostInfo()), ...previews.hostNames(), machineName: machineNameOf() }), intervalMs: 300_000, repeat, retainWhenIdle: true });
 const served: ProjectServices = { ...previewServed, rpcs: { ...previewServed.rpcs, ...mcpBindingServices(mcpServers) }, views: { ...previewServed.views, ...workflowServices(store).views } };
 const mux = new Multiplexer({
   global: handlers,

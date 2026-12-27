@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useTransport } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 
 const UNKNOWN = 'Remote worker';
 
@@ -27,4 +27,9 @@ export function useWorkerNames(workerIds: readonly (string | null | undefined)[]
     return () => { live = false; };
   }, [socket, key]);
   return new Map(wanted.map((id) => [id, names.get(id) ?? UNKNOWN]));
+}
+
+/** The main Relay machine's name, from the `host` view; undefined until it arrives. */
+export function useMachineName(): string | undefined {
+  return useLastReady(useView({ name: 'host' }))?.machineName;
 }

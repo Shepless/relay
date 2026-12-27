@@ -55,7 +55,7 @@ const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscripti
 /** The host's live telemetry (CPU, memory, disk, engines, governor): re-read every few seconds while followed. */
 const server = systemView('server', RPC_CATALOG['global.server.status'].output);
 /** What seldom changes about the host (its version, an update to install, its local registry, where previews live): re-read every few minutes. */
-const host = systemView('host', object({ version: name, updateAvailable: nullable(name), localRegistry: optional(name), projectsDir: optional(name), previewDomain: optional(name), relayHost: optional(name), ...hostFacts }));
+const host = systemView('host', object({ version: name, updateAvailable: nullable(name), localRegistry: optional(name), projectsDir: optional(name), previewDomain: optional(name), relayHost: optional(name), machineName: optional(name), ...hostFacts }));
 const integrations = systemView('integrations', integrationsListing);
 const hostInbox = systemView('globalInbox', globalInbox);
 /** One step of a slice's workflow, with how it stands. */
