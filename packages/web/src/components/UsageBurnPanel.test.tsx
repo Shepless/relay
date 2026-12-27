@@ -54,9 +54,24 @@ test('loads, then shows stats, the daily chart, and formatted FlatList breakdown
   act(() => buttonNamed('Chart').click());
   expect(text()).toContain('4.5k');
   expect(text()).toContain('75% cached');
+  expect(text()).toContain('Est. API value$1.50At API list prices, not Plan quota');
+  expect(text()).not.toContain('No price');
   act(() => buttonNamed('7d').click());
   expect(sent.at(-1)?.call?.input).toEqual({ days: 7 });
   expect(document.querySelector('[aria-label="Loading usage"]')).not.toBeNull();
+});
+
+test('says "No price", never $0.00, for tokens of a model with no price', async () => {
+  const { answer } = renderPanel();
+  const free = counters({ costUsd: 0 });
+  const models = (...byModel: object[]) => [{ subscriptionId: 'claude', label: 'Claude Max', providerKey: 'claude', ...counters(), byModel }];
+  await answer(summary(30, { totals: free, bySubscription: models({ model: 'mystery-1', ...free }) }));
+  expect(text()).toContain('Est. API valueNo price');
+  expect(text()).toContain('Mystery 1· No price');
+  expect(text()).not.toContain('$0.00');
+  act(() => buttonNamed('7d').click());
+  await answer(summary(7, { bySubscription: models({ model: 'claude-opus-4-6', ...counters() }, { model: 'mystery-1', ...free }) }));
+  expect(text()).toContain('Est. API value$1.50Excludes models with no price');
 });
 
 test('shows an empty state when no turns were recorded and lets a 7d window jump to 30d', async () => {

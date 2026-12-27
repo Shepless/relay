@@ -5,7 +5,7 @@ import { CardAction } from './BtwCard';
 import { BlockFrame } from './CodeBlock';
 import type { ThreadUsage } from './ContextMeter';
 import { compactTokens, formatQuotaWindow, promptTokens, resetNote } from './format-tokens';
-import { useUsageSummary } from './UsageBurnPanel';
+import { apiValue, unpricedNote, useUsageSummary } from './UsageBurnPanel';
 import { BrandIcon } from './relay/BrandIcon';
 import { brandOfProvider } from './relay/brands';
 import { TextLink } from './relay/Extras';
@@ -63,7 +63,7 @@ export function UsageCard({ threadUsage, onOpenUsage, onDismiss }: { readonly th
           <div className="small flex min-w-0 flex-1 flex-col gap-3">
             {failure !== null && <p role="alert" className="caption text-destructive">{failure}</p>}
             {threadUsage !== undefined && threadUsage.totalTurns > 0 && <ThisThread usage={threadUsage} />}
-            <Heading>Live quotas</Heading>
+            <Heading>Plan quota</Heading>
             {subscriptions === null ? (
               <p className="text-muted-foreground">Loading…</p>
             ) : subscriptions.length === 0 ? (
@@ -119,11 +119,13 @@ function HostBurn({ onOpenUsage }: { readonly onOpenUsage: () => void }) {
       </div>
       {error !== null ? (
         <p role="alert" className="caption text-destructive">{error}</p>
-      ) : totals === undefined ? (
+      ) : summary === null || totals === undefined ? (
         <p className="caption text-muted-foreground">Loading…</p>
       ) : (
         <p className="m-0 tabular-nums">
           {compactTokens(promptTokens(totals) + totals.outputTokens)} tokens · {hit === null ? 'no cache data' : `${Math.round(hit * 100)}% cached`}{totals.partialTurns > 0 ? ' · approx.' : ''}
+          <span className="block">Est. API value · {apiValue(totals)}</span>
+          {unpricedNote(summary) !== null && <span className="caption block text-muted-foreground">{unpricedNote(summary)}</span>}
         </p>
       )}
       <TextLink arrow onClick={onOpenUsage}>Usage &amp; Burn</TextLink>

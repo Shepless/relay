@@ -32,7 +32,7 @@ const ROLE: Readonly<Record<UsageSummary['byRole'][number]['role'], { readonly l
   playbook: { label: 'Playbooks', icon: 'scroll-text' },
   other: { label: 'Other', icon: 'ellipsis' },
 };
-const KPI_LABELS = ['Total tokens', 'Cache hit', 'Output', 'Cost'] as const;
+const KPI_LABELS = ['Total tokens', 'Cache hit', 'Output', 'Est. API value'] as const;
 const SPLIT_LEGEND = [
   { key: 'cached', label: 'Cached', token: 'var(--series-1)' },
   { key: 'uncached', label: 'Uncached', token: 'var(--series-2)' },
@@ -44,7 +44,13 @@ const SUBROW_DIVIDER = 'before:hidden hover:bg-transparent focus-within:bg-trans
 const UTC_DAY = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 const totalOf = (c: Counters): number => promptTokens(c) + c.outputTokens;
-export const formatUsd = (usd: number): string => `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const formatUsd = (usd: number): string => `$${usd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** The ledger prices an unlisted model at 0, so tokens with no dollars mean no price, never free. */
+const unpriced = (c: Counters & { readonly costUsd: number }): boolean => c.costUsd === 0 && totalOf(c) > 0;
+export const apiValue = (c: Counters & { readonly costUsd: number }): string => (unpriced(c) ? 'No price' : formatUsd(c.costUsd));
+/** What a total leaves out when only some of its models have a price; null when nothing is missing or all of it is. */
+export const unpricedNote = (summary: UsageSummary): string | null =>
+  !unpriced(summary.totals) && summary.bySubscription.some((s) => s.byModel.some(unpriced)) ? 'Excludes models with no price' : null;
 const formatUtcDay = (dayUtc: string): string => {
   const time = Date.parse(`${dayUtc}T00:00:00Z`);
   return Number.isNaN(time) ? dayUtc : UTC_DAY.format(time);
@@ -159,6 +165,7 @@ function ModelSubRow({ model }: { readonly model: UsageSummary['bySubscription']
       <div className="flex min-w-0 items-center gap-3 pt-0.5 pr-4 pb-2 pl-13 md:pr-3 md:pl-12">
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
           <span className="min-w-0 truncate text-xs leading-[18px] text-muted-foreground" title={raw ?? undefined}>{label}</span>
+          {unpriced(model) && <span className="shrink-0 text-xs text-muted-foreground">· No price</span>}
           {model.partialTurns > 0 && <span className="shrink-0 text-xs text-muted-foreground">· approx.</span>}
         </span>
         <UsageFigures counters={model} sub />
@@ -215,7 +222,8 @@ function Breakdown({ summary }: { readonly summary: UsageSummary }) {
   );
 }
 
-function KpiTotals({ totals }: { readonly totals: UsageSummary['totals'] }) {
+function KpiTotals({ summary }: { readonly summary: UsageSummary }) {
+  const { totals } = summary;
   const total = totalOf(totals);
   const turnsLabel = `${totals.turns.toLocaleString('en-US')} ${totals.turns === 1 ? 'turn' : 'turns'}`;
   const cacheSub = totals.partialTurns > 0 ? 'approx.' : 'Prompt tokens from cache';
@@ -225,7 +233,7 @@ function KpiTotals({ totals }: { readonly totals: UsageSummary['totals'] }) {
       <KpiCell label={KPI_LABELS[0]} value={compactTokens(total)} sub={turnsLabel} />
       <KpiCell label={KPI_LABELS[1]} value={percent(totals.cacheHitRate)} sub={cacheSub} />
       <KpiCell label={KPI_LABELS[2]} value={compactTokens(totals.outputTokens)} sub={outputSub} />
-      <KpiCell label={KPI_LABELS[3]} value={formatUsd(totals.costUsd)} sub="At API list prices" />
+      <KpiCell label={KPI_LABELS[3]} value={apiValue(totals)} sub={unpricedNote(summary) ?? 'At API list prices, not Plan quota'} />
     </section>
   );
 }
@@ -266,7 +274,7 @@ function UsageSkeleton() {
 function Loaded({ summary }: { readonly summary: UsageSummary }) {
   return (
     <>
-      <KpiTotals totals={summary.totals} />
+      <KpiTotals summary={summary} />
       <ChartPanel spec={dailyChart(summary)} />
       <Breakdown summary={summary} />
     </>

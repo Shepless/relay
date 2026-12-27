@@ -6,7 +6,7 @@ import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
-import { formatUsd, parseDays, USAGE_RANGES, useUsageSummary } from '../UsageBurnPanel';
+import { apiValue, parseDays, unpricedNote, USAGE_RANGES, useUsageSummary } from '../UsageBurnPanel';
 import { HomeTile, TileLink } from './HomeTile';
 
 type UsageSummary = RpcOutput<'global.usage.summary'>;
@@ -16,24 +16,30 @@ type Days = UsageSummary['days'];
 const PROJECT_FILLS = ['bg-foreground/80', 'bg-foreground/50', 'bg-foreground/25'] as const;
 const SUBSCRIPTION_FILLS = ['bg-series-1', 'bg-series-2', 'bg-series-3'] as const;
 
-interface Share {
+type Share = Omit<UsageSummary['byProject'][number], 'projectId' | 'projectName'> & {
   readonly id: string;
   readonly label: string;
-  readonly costUsd: number;
-}
+};
 
 /** The biggest spenders first, one per fill; more than there are fills leaves the last as everyone else's. */
 function topShares(shares: readonly Share[], slots: number): readonly Share[] {
   const sorted = [...shares].sort((a, b) => b.costUsd - a.costUsd);
   if (sorted.length <= slots) return sorted;
-  const rest = sorted.slice(slots - 1).reduce((sum, each) => sum + each.costUsd, 0);
-  return [...sorted.slice(0, slots - 1), { id: 'other', label: 'Other', costUsd: rest }];
+  const rest = sorted.slice(slots - 1).reduce((sum, each) => ({
+    ...sum,
+    costUsd: sum.costUsd + each.costUsd,
+    inputTokens: sum.inputTokens + each.inputTokens,
+    cacheReadTokens: sum.cacheReadTokens + each.cacheReadTokens,
+    cacheWriteTokens: sum.cacheWriteTokens + each.cacheWriteTokens,
+    outputTokens: sum.outputTokens + each.outputTokens,
+  }));
+  return [...sorted.slice(0, slots - 1), { ...rest, id: 'other', label: 'Other' }];
 }
 
 function Split({ title, shares, fills }: { readonly title: string; readonly shares: readonly Share[]; readonly fills: readonly string[] }) {
   const shown = topShares(shares, fills.length);
   const total = shown.reduce((sum, each) => sum + each.costUsd, 0);
-  const spoken = shown.map((each) => `${each.label} ${total > 0 ? Math.round((each.costUsd / total) * 100) : 0}%`).join(', ');
+  const spoken = shown.map((each) => `${each.label} ${each.costUsd > 0 ? `${Math.round((each.costUsd / total) * 100)}%` : apiValue(each)}`).join(', ');
   return (
     <div>
       <h3 className="mb-1.5 text-xs leading-[18px] font-normal text-muted-foreground">{title}</h3>
@@ -47,7 +53,7 @@ function Split({ title, shares, fills }: { readonly title: string; readonly shar
           <li key={each.id} className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap">
             <span aria-hidden className={`size-2 shrink-0 rounded-[2px] ${fills[index]}`} />
             <span className="max-w-40 truncate">{each.label}</span>
-            <b className="font-medium text-foreground">{formatUsd(each.costUsd)}</b>
+            <b className="font-medium text-foreground">{apiValue(each)}</b>
           </li>
         ))}
       </ul>
@@ -55,21 +61,24 @@ function Split({ title, shares, fills }: { readonly title: string; readonly shar
   );
 }
 
-function Figures({ totals }: { readonly totals: UsageSummary['totals'] }) {
+function Figures({ totals, note }: { readonly totals: UsageSummary['totals']; readonly note: string | null }) {
   const figures = [
-    ['Cost at API prices', formatUsd(totals.costUsd)],
+    ['Est. API value', apiValue(totals)],
     ['Turns', totals.turns.toLocaleString('en-US')],
     ['Cache hit', percent(totals.cacheHitRate)],
   ] as const;
   return (
-    <dl className="m-0 mt-1 mb-4 grid grid-cols-[1.5fr_1fr_1fr] gap-2 tabular-nums md:gap-3">
-      {figures.map(([label, value]) => (
-        <div key={label} className="flex min-w-0 flex-col">
-          <dt className="text-xs text-muted-foreground">{label}</dt>
-          <dd className="m-0 truncate text-xl leading-7 font-semibold tracking-[-0.025em]">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <div className="mt-1 mb-4">
+      <dl className="m-0 grid grid-cols-[1.5fr_1fr_1fr] gap-2 tabular-nums md:gap-3">
+        {figures.map(([label, value]) => (
+          <div key={label} className="flex min-w-0 flex-col">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="m-0 truncate text-xl leading-7 font-semibold tracking-[-0.025em]">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {note !== null && <p className="m-0 mt-1 text-xs text-muted-foreground">{note}</p>}
+    </div>
   );
 }
 
@@ -102,10 +111,10 @@ function UsageBody({ days, onDays }: { readonly days: Days; readonly onDays: (da
   }
   return (
     <>
-      <Figures totals={summary.totals} />
+      <Figures totals={summary.totals} note={unpricedNote(summary)} />
       <div className="mt-auto flex flex-col gap-3">
-        <Split title="By project" fills={PROJECT_FILLS} shares={summary.byProject.map((each) => ({ id: each.projectId, label: each.projectName, costUsd: each.costUsd }))} />
-        <Split title="By subscription" fills={SUBSCRIPTION_FILLS} shares={summary.bySubscription.map((each) => ({ id: each.subscriptionId, label: each.label, costUsd: each.costUsd }))} />
+        <Split title="By project" fills={PROJECT_FILLS} shares={summary.byProject.map((each) => ({ ...each, id: each.projectId, label: each.projectName }))} />
+        <Split title="By subscription" fills={SUBSCRIPTION_FILLS} shares={summary.bySubscription.map((each) => ({ ...each, id: each.subscriptionId }))} />
       </div>
     </>
   );
