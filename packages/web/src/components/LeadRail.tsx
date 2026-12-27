@@ -277,7 +277,7 @@ export function LeadShortcuts({ projectId, runningAgents, onPick }: LeadShortcut
       <Button variant="toolbar" icon="inbox" title="Inbox" aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
         <HighCount count={high} />
       </Button>
-      <Button variant="toolbar" icon="users" title="Agents" aria-label={activeCount ? `Agents, ${activeCount} running` : 'Agents'} onClick={() => onPick('agents')}>
+      <Button variant="toolbar" icon="bot" title="Agents" aria-label={activeCount ? `Agents, ${activeCount} running` : 'Agents'} onClick={() => onPick('agents')}>
         <RunningCount count={activeCount} />
       </Button>
       <IconButton variant="toolbar" icon="terminal" label="Terminal" onClick={() => onPick('terminal')} />
@@ -295,7 +295,7 @@ function useRailView(props: LeadRailProps) {
   return {
     header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={(next) => panel.show(next as LeadTab)} items={[
       { value: 'inbox', label: <><Icon name="inbox" />Inbox<HighCount count={inbox.high} /></> },
-      { value: 'agents', label: <><Icon name="users" />Agents<RunningCount count={facts.activeCount} /></> },
+      { value: 'agents', label: <><Icon name="bot" />Agents<RunningCount count={facts.activeCount} /></> },
       { value: 'terminal', label: <><Icon name="terminal" />Terminal</> },
     ]} />,
     panel: tab === 'terminal' ? (
@@ -378,7 +378,7 @@ function Agents({ projectId, facts, onOpenAgent, onOpenSlice, onViewCode, onOpen
         <QueuedWork queued={facts.queued} onOpenSlice={onOpenSlice} />
       </div>
       {!facts.liveCount && (facts.loading ? <Skeleton className="h-20 w-full" /> : (
-        <EmptyState size="page" icon="users" title="All quiet"
+        <EmptyState size="page" icon="bot" title="All quiet"
           description="Active slices, playbooks, and agents appear here while they run."
           action={<Button size="sm" variant="outline" iconRight="arrow-right" onClick={onOpenWork}>Open Work</Button>} />
       ))}

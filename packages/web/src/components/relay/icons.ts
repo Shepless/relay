@@ -7,7 +7,7 @@ import {
   PanelRight, Paperclip, PenLine, Pin, Play, Plug, Plus, RefreshCw, Rocket, RotateCcw, RotateCw, Scale, Scan, ScrollText, Search, Server,
   Settings, Shield, Slash, SlidersHorizontal, Smartphone, SquarePlus, Sparkles, Square, SquareCheck, SquareKanban, SquareTerminal, Tablet, Terminal,
   Trash2, TriangleAlert, Undo2, Upload, Webhook, Workflow, Wrench, X, Zap,
-  Binoculars, BriefcaseMedical, DraftingCompass, GitCommitHorizontal, Users,
+  Binoculars, BriefcaseMedical, DraftingCompass, GitCommitHorizontal,
   BoxSelect, Braces, CornerDownLeft, Cpu, Database, Link2, Map as MapIcon, Maximize2, MousePointer, Network, Pause, Send, Tag, TrendingDown,
 } from 'lucide-react';
 
@@ -147,7 +147,6 @@ export const ICONS = {
   'triangle-alert': TriangleAlert,
   'undo-2': Undo2,
   'upload': Upload,
-  'users': Users,
   'webhook': Webhook,
   'workflow': Workflow,
   'wrench': Wrench,
