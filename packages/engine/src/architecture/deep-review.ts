@@ -1,7 +1,7 @@
 // The Deep audit's two Architect checks (across the seams between parts, and on structure alone), the order its phases
 // run in, and the merge of verified replies into one.
 import { findingAreaOf } from '@relay-v3/contract';
-import { isAccountError } from '../acp/session';
+import { isAccountError } from '../execution/agent-launch';
 import { LeaseError } from '../pipeline/containment';
 import type { PassKind } from './audit-plan';
 import type { ArchitectureCandidate } from './candidates';

@@ -6,7 +6,8 @@ import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId,
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
-import { checkRepository, insertCheckRun, parallelOf, runChecks, type CheckBlobs, type RanCheck } from '../pipeline/project-check';
+import { runChecks, type RanCheck } from '../execution/check-execution';
+import { checkRepository, insertCheckRun, parallelOf, type CheckBlobs } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
 import { askingTurn, type HandoverStart } from '../views/handover-cutover';

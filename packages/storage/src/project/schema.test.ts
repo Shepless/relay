@@ -78,6 +78,7 @@ test('project.db migrates once, idempotently, into 40 strict tables and one FTS5
     { version: 45, name: 'consent_blobs' },
     { version: 46, name: 'priority_inbox' },
     { version: 47, name: 'inbox_comparisons' },
+    { version: 48, name: 'remote_work' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

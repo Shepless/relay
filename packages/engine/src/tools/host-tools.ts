@@ -3,7 +3,7 @@
 // workflows. Reads of what the host last pushed come from the snapshots at once; everything else goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
 import { launchConfigProblems, legacyRecipeToConfig, RPC_CATALOG, type LaunchConfig, type LegacyRelayMode, type RpcHandlerMap, type RpcInput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { validateRecipePaths } from '../git/worktree-setup';
+import { validateRecipePaths } from '../execution/workspace-setup';
 import { RecipeStore } from '../recipes/store';
 import { capturePreviewScreenshot, inspectPreviewSnapshot, type InspectViewport } from '../visual-qa/preview-inspect';
 import { onboardingHandlers } from '../views/onboarding-handlers';

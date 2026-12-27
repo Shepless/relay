@@ -320,7 +320,7 @@ describe('live model steps', () => {
     const cwds: string[] = [];
     const agent = (name: string, role: string) => ({ name, role, instructions: '', tools: [] as never[], custom: false });
     const flow = workflow('research', { usesWorktree: true });
-    const worktrees = { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }) } as unknown as Worktrees;
+    const worktrees = { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }), setUpIfPending: async () => undefined } as unknown as Worktrees;
     const live = liveSteps(conn, clock, worktrees, flow, { agents: [agent('Researcher', 'researcher'), agent('Coder', 'coder')], onPrompt: (cwd) => cwds.push(cwd) });
     const runner = testRunner(conn, live.steps, clock);
     addSlice(conn, 's1');

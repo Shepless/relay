@@ -12,7 +12,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { JsonRpcPeer } from '../acp/rpc';
 import type { SessionRecords } from '../acp/records';
-import type { RunnerProcess } from '../acp/session';
+import type { RunnerProcess } from '../execution/agent-launch';
 import { TurnStream, type RoadmapChange } from '../acp/stream';
 import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../index';
 import { ReminderEngine } from '../pipeline/reminders';

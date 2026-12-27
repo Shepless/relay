@@ -3,7 +3,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import type { EfficiencyStore, HealthRun } from '@relay-v3/storage';
 import { stripAnsi, VERDICT } from '../pipeline/log-excerpt';
-import { CHANGED_FILES_ENV } from '../pipeline/project-check';
+import { CHANGED_FILES_ENV } from '../execution/check-execution';
 import { isTestFile, rootedPath } from '../pipeline/scope-guard';
 import type { StepRanking, StepTime } from './rollups';
 

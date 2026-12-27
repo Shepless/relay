@@ -7,7 +7,7 @@ import { ChatWrites } from '../views/chat-writes';
 import { LEAD_CHAT, seedMigratedChat, testEngine } from '../views/fixture';
 import { BTW_TIMEOUT_MS, BtwRunner } from './btw-runner';
 import { mockRunner } from './fixture';
-import type { RunnerProcess } from './session';
+import type { RunnerProcess } from '../execution/agent-launch';
 
 const made: { remove: () => Promise<void> }[] = [];
 afterEach(async () => {

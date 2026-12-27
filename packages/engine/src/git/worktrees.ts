@@ -6,9 +6,10 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearRunRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
+import type { InstallOptions } from '../execution/workspace-setup';
 import { RepoEventBus } from './events';
 import { SerialQueue } from './serial-queue';
-import { prepareWorktree, readBuildRecipe, type InstallOptions } from './worktree-setup';
+import { prepareWorktree, readBuildRecipe } from './worktree-setup';
 
 /**
  * `creating` until git has the folder; a build is then `ready`, a look clone `busy` or `idle`. A build whose commits
@@ -39,6 +40,8 @@ const UPSERT_MILESTONE = `INSERT INTO worktrees (id, run_id, kind, path, branch,
     base_commit = excluded.base_commit, state = 'creating', created_at = excluded.created_at, removed_at = NULL`;
 const LIVE_BY_ID = `SELECT ${COLUMNS} FROM worktrees WHERE id = ? AND removed_at IS NULL`;
 const SET_STATE = 'UPDATE worktrees SET state = ? WHERE id = ? AND removed_at IS NULL';
+const SET_SETUP_PENDING = 'UPDATE worktrees SET setup_pending = ? WHERE id = ? AND removed_at IS NULL';
+const SETUP_PENDING = 'SELECT 1 FROM worktrees WHERE id = ? AND setup_pending = 1 AND removed_at IS NULL';
 const SET_BASE = 'UPDATE worktrees SET base_commit = ? WHERE id = ? AND removed_at IS NULL';
 const MARK_REMOVED = 'UPDATE worktrees SET state = ?, removed_at = ? WHERE id = ? AND removed_at IS NULL';
 const TAKE = `UPDATE worktrees SET state = ? WHERE kind = ? AND state = ? AND removed_at IS NULL RETURNING ${COLUMNS}`;
@@ -73,6 +76,9 @@ export class Worktrees {
   /** Aborted by `stopMilestoneSetups`; a milestone worktree being made is shared, so no one caller's signal may stop it. */
   private readonly milestoneStop = new AbortController();
 
+  /** Deferred setups in flight, by worktree id. */
+  private readonly deferredSetups = new Map<string, Promise<void>>();
+
   /** Git races when worktrees are added or pruned in one repository at once, so those calls queue here, one at a time. */
   private readonly worktreeGit = new SerialQueue();
 
@@ -92,12 +98,44 @@ export class Worktrees {
   /**
    * A fresh build worktree for `runId` on a new `branch` made from `main`, its dependencies set up by the saved build
    * recipe, ready to build in. It is made from `main` unless `baseCommit` says otherwise (a milestone branch's tip). A setup
-   * that fails removes the worktree and throws `WorktreeSetupError`.
+   * that fails removes the worktree and throws `WorktreeSetupError`. With `deferSetup` (the work runs elsewhere) nothing
+   * is set up yet: the worktree is marked for `setUpIfPending`.
    */
-  async createBuild(runId: string, branch: string, baseCommit?: string): Promise<Worktree> {
-    const recipe = readBuildRecipe(this.conn);
+  async createBuild(runId: string, branch: string, baseCommit?: string, { deferSetup = false }: { readonly deferSetup?: boolean } = {}): Promise<Worktree> {
+    const recipe = deferSetup ? undefined : readBuildRecipe(this.conn);
     const worktree = this.reserve({ kind: 'build', runId, branch }, baseCommit ?? await this.mainHead());
-    return this.add(worktree, 'ready', (path) => prepareWorktree(this.project.repoDir, path, recipe, this.install));
+    // Marked before git makes the folder, so no crash can leave a ready copy that looks set up and is not.
+    if (deferSetup) this.setSetupPending(worktree, true);
+    return this.add(worktree, 'ready', recipe && ((path) => prepareWorktree(this.project.repoDir, path, recipe, this.install)));
+  }
+
+  /**
+   * Runs the setup `createBuild` deferred, before anything on this computer uses the worktree; does nothing when none is
+   * owed. Callers meanwhile share it. A failure or an aborted `signal` throws and leaves it owed (the worktree, which may
+   * hold commits made elsewhere, is kept). `onOutput` hears what its installs print.
+   */
+  async setUpIfPending(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'> = {}): Promise<void> {
+    for (let running = this.deferredSetups.get(worktree.id); running; running = this.deferredSetups.get(worktree.id)) {
+      // Its failure belongs to whoever started it (who may have been stopped): this caller then tries for itself.
+      await running.catch(() => undefined);
+    }
+    options.signal?.throwIfAborted();
+    if (this.conn.prepare(SETUP_PENDING).get(worktree.id) === undefined) return;
+    const setup = this.setUpDeferred(worktree, options).finally(() => this.deferredSetups.delete(worktree.id));
+    this.deferredSetups.set(worktree.id, setup);
+    await setup;
+  }
+
+  private async setUpDeferred(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
+    await prepareWorktree(this.project.repoDir, worktree.path, readBuildRecipe(this.conn), { ...this.install, ...options });
+    this.setSetupPending(worktree, false);
+  }
+
+  private setSetupPending(worktree: Worktree, pending: boolean): void {
+    this.conn.transaction(() => {
+      this.conn.prepare(SET_SETUP_PENDING).run(pending ? 1 : 0, worktree.id);
+      this.conn.changed('worktrees', worktree.id);
+    });
   }
 
   /**

@@ -15,7 +15,8 @@ import { detectCompanionCandidates } from '../release/detect-companions';
 import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
 import { detectProjectChecks } from '../pipeline/detect-check';
-import { checkCommand, checkRepository, readParallelChecks, resolveCheckCwd, setParallelChecks, type CheckBlobs } from '../pipeline/project-check';
+import { resolveCheckCwd } from '../execution/check-execution';
+import { checkCommand, checkRepository, readParallelChecks, setParallelChecks, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
 

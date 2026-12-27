@@ -9,7 +9,8 @@ import { LEAD_CHAT, seedMigratedChat, testEngine } from '../views/fixture';
 import { mockRunner } from './fixture';
 import { generateHandover, HANDOVER_TIMEOUT_MS, HandoverError, type HandoverForkOptions, type HandoverReply, type HandoverRequest } from './handover-fork';
 import { RpcError } from './rpc';
-import { AcpSession, type RunnerProcess } from './session';
+import type { RunnerProcess } from '../execution/agent-launch';
+import { AcpSession } from './session';
 
 const made: (() => Promise<void> | void)[] = [];
 afterEach(async () => {

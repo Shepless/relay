@@ -6,7 +6,7 @@ import { addSlice, testProject, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { Leased } from '../pipeline/containment';
-import { runInstall, WorktreeSetupError } from './worktree-setup';
+import { runInstall, WorktreeSetupError } from '../execution/workspace-setup';
 import { changedPaths } from './git';
 import { Worktrees } from './worktrees';
 
@@ -421,4 +421,21 @@ test('removing a worktree has its folder delete retry a directory a stopping pro
 
   expect(rm).toHaveBeenCalledWith(build.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   expect(existsSync(build.path)).toBe(false);
+});
+
+test('a deferred setup survives a restart, stays owed when it fails, and runs once before local use', async () => {
+  npmProject();
+  const npm = fakeNpm(repo.root);
+  const { conn, runId, worktrees } = setup({ install: ['npm run build'] });
+  const build = await worktrees.createBuild(runId, 'relay/s1', undefined, { deferSetup: true });
+  expect([build.state, existsSync(join(build.path, 'node_modules')), read(repo.root, 'npm.log')]).toEqual(['ready', false, null]);
+
+  const restarted = testWorktrees(conn, repo.root, repo.repo);
+  await restarted.recover();
+  await expect(restarted.setUpIfPending(build, { signal: AbortSignal.abort(new Error('stopped')) })).rejects.toThrow('stopped');
+  await Promise.all([restarted.setUpIfPending(build), restarted.setUpIfPending(build)]).finally(npm.restore);
+  await testWorktrees(conn, repo.root, repo.repo).setUpIfPending(build);
+
+  expect(read(build.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
+  expect(read(repo.root, 'npm.log')).toBe(`${build.id} run build\n`);
 });

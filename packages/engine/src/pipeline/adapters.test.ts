@@ -21,7 +21,7 @@ import { computePublishPlan } from '../release/publish-plan';
 import { OPEN_VERSIONS, ReleaseStore } from '../release/store';
 import type { SliceId } from '@relay-v3/contract';
 import { liveAdapters, releaseNotes, runCheck, stepTask, type LiveDeps } from './adapters';
-import { CHANGED_FILES_ENV } from './project-check';
+import { CHANGED_FILES_ENV } from '../execution/check-execution';
 import { addPlannedSlice, assembleEngine, seedProject, waitUntil, writeIn } from './assembled.fixture';
 import { addSlice, sliceRow, testProject, workflow } from './fixture';
 
@@ -170,7 +170,7 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
   };
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => void events.push('setup'), changedFiles: async () => [] } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     leases,
@@ -190,7 +190,8 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
   expect(checked.outcome).toBe('succeeded');
-  expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:test:2', 'rel:test:2']);
+  // The setup a build copy still owes runs before the check does.
+  expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'setup', 'req:test:2', 'rel:test:2']);
 });
 
 test('a check queued for its test lease is marked as waiting on its dispatch until the lease is granted or cancelled', async () => {
@@ -212,7 +213,7 @@ test('a check queued for its test lease is marked as waiting on its dispatch unt
   };
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, leases,
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => undefined, changedFiles: async () => [] } as unknown as Worktrees,
   } as unknown as LiveDeps);
   const step = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
   const check = (signal: AbortSignal) => adapters.steps.command.run({
@@ -259,6 +260,7 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
     worktrees: {
       project: { repoDir: root },
       buildFor: () => ({ id: 'w1', path: root }),
+      setUpIfPending: async () => undefined,
       changedFiles: async () => { clock = 12; return ['docs/guide.md', '.relay/records/plan.json', 'web/.gitignore']; },
     } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -543,15 +545,16 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
     renewLease: async () => 'granted',
     releaseLease: () => undefined,
   };
-  const spawned: { budget: unknown }[] = [];
+  let setUps = 0;
+  const spawned: { budget: unknown; setUps: number }[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => { setUps += 1; }, changedFiles: async () => [] } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     leases,
     spawn: (...args: unknown[]) => {
-      spawned.push({ budget: args[4] });
+      spawned.push({ budget: args[4], setUps });
       return mockRunner(8, {
         notification: () => undefined,
         request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
@@ -567,8 +570,8 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
 
   await adapters.steps.review.run(context(review));
   await adapters.steps.agent.run(context(build));
-  // The review step runs uncontained; the worktree build step is contained by the agent lease's budget.
-  expect(spawned).toEqual([{ budget: undefined }, { budget }]);
+  // The review step runs uncontained; the worktree build step is contained by the agent lease's budget, and each starts only once its worktree is set up.
+  expect(spawned).toEqual([{ budget: undefined, setUps: 1 }, { budget, setUps: 2 }]);
 
   expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
@@ -583,7 +586,7 @@ function checkStepOver(checks: { cwd: string; command: string }[], changed: () =
   conn.transaction(() => writeProjectChecks(conn, checks));
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Tests pass', 'tests', 0)");
   const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
-  const worktrees = { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => changed() } as unknown as Worktrees;
+  const worktrees = { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => undefined, changedFiles: async () => changed() } as unknown as Worktrees;
   const blobs = new BlobStore(join(dir, 'blobs'));
   const adapters = liveAdapters({
     conn, blobs, now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), leases,
@@ -766,6 +769,49 @@ test('a blocked repair is judged on what it committed during its turn too, and r
   expect(sh(build.path, 'status', '--porcelain')).toBe('');
 });
 
+test('a conflict resolution sets a deferred worktree up on the clean build before replaying it, beating its heartbeat', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const conn = reviewRun();
+  conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}';
+    UPDATE step_dispatches SET step_name = 'resolve_conflict', step_type = 'repair' WHERE id = '${DISPATCH}';`);
+  const log = join(root, 'setup.log');
+  conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)")
+    .run(JSON.stringify({ install: [`git status --porcelain >> '${log}'; cat shared.txt | tee -a '${log}'`] }));
+  const worktrees = testWorktrees(conn, root, repo);
+  const build = await worktrees.createBuild('r1', 'relay/s1/r1', undefined, { deferSetup: true });
+  commit(build.path, { 'shared.txt': 'one\nBUILD\nthree\n' });
+  commit(repo, { 'shared.txt': 'one\nMAIN\nthree\n' });
+  let conflict = '';
+  let beats = 0;
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => mockRunner(14, {
+      notification: () => undefined,
+      request: (method) => {
+        if (method === 'session/prompt') {
+          conflict = readFileSync(join(build.path, 'shared.txt'), 'utf8');
+          writeIn(build.path, 'shared.txt', 'one\nBOTH\nthree\n');
+        }
+        return Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' });
+      },
+    }).child,
+  });
+
+  const result = await adapters.steps.repair.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: { ...(workflow('feature').steps.find((step) => step.step_name === 'repair') as WorkflowStep), step_name: 'resolve_conflict', models: [OPUS] },
+    attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null, decisions: [], signal: new AbortController().signal, heartbeat: () => { beats += 1; }, routed: () => undefined,
+  });
+
+  expect(result).toMatchObject({ outcome: 'succeeded', summary: expect.stringContaining('resolved 1 conflicted files') });
+  expect(conflict).toContain('<<<<<<<');
+  // Set up once, with nothing uncommitted and no conflict marker in sight.
+  expect(readFileSync(log, 'utf8')).toBe('one\nBUILD\nthree\n');
+  expect(beats).toBe(1);
+});
+
 test('a repair that changes nothing fails rather than claiming the files its slice already built', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
@@ -806,7 +852,7 @@ test('a build is recorded as handed the plan, a repair the failed review it fixe
   cleanups.push(cleanup);
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: repo, baseCommit: 'base' }), changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: repo, baseCommit: 'base' }), setUpIfPending: async () => undefined, changedFiles: async () => [] } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     spawn: () => mockRunner(11, {

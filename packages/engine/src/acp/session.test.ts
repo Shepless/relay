@@ -11,7 +11,8 @@ import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
 import { sessionRuntimeRoot, sweepSessionRuntime } from './runtime-dir';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 import { RpcError } from './rpc';
-import { isAcpAuthError, whileSession, type AcpSessionOptions } from './session';
+import { isAcpAuthError } from '../execution/agent-launch';
+import { whileSession, type AcpSessionOptions } from './session';
 import { minActiveTurnId } from './usage-sync';
 
 const PID = 4242;

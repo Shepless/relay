@@ -15,7 +15,8 @@ import { changedPaths, revParse, runGit } from '../git/git';
 import { DUAL_REVIEWERS, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
 import { fetchRemoteTarget, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
-import { WorktreeSetupError } from '../git/worktree-setup';
+import { rollupOf, runChecks, type RanCheck } from '../execution/check-execution';
+import { WorktreeSetupError } from '../execution/workspace-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../files/prompt';
 import { ensureVersionFree, latestVersion, ownerVersion, suggestedVersions, versionInputs, VersionTakenError } from '../release/version';
@@ -36,7 +37,7 @@ import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
-import { insertCheckRun, parallelOf, rollupOf, runChecks, type RanCheck } from './project-check';
+import { insertCheckRun, parallelOf } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
 import { recordDispatchHandoff, RuntimeStore, type SliceRuntime } from './runtime';
@@ -86,7 +87,7 @@ interface LiveAdapters {
 
 /** How much of a failing check's output is kept to say why it failed (its failure blocks and its end). */
 const OUTPUT_TAIL = 4_000;
-/** A check's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
+/** A check's or a deferred setup's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
 const HEARTBEAT_EVERY_MS = 5_000;
 /** A file a docs-only change may touch: documentation, Relay's own records (`.relay/**`) or a `.gitignore`. */
 const DOC_FILE = /\.(md|mdx|txt|rst)$|^\.relay\/|(^|\/)\.gitignore$/i;
@@ -212,8 +213,10 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   const mergeQueue = new MergeQueue({
     conn: deps.conn,
     worktrees: deps.worktrees,
-    retest: (worktree, { sliceId, runId, dispatchId, step, signal, heartbeat }, batchPaths) =>
-      runCheck(deps, worktree.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree, ...(batchPaths ? { batchPaths } : {}) }),
+    retest: async (worktree, { sliceId, runId, dispatchId, step, signal, heartbeat }, batchPaths) => {
+      await setUpBuild(deps, worktree, { signal, heartbeat });
+      return runCheck(deps, worktree.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree, ...(batchPaths ? { batchPaths } : {}) });
+    },
     track: (sliceId, call) => calls.track(sliceId, call),
   });
   const model = calls.step(modelStep(deps));
@@ -332,6 +335,21 @@ function checkScope(deps: CheckDeps, record: CheckRecord | undefined, scope: Che
   return scope ? { diff: () => Promise.resolve(scope.changedFiles), limits: scope.step } : {};
 }
 
+/** Beats `heartbeat` when called, at most every `HEARTBEAT_EVERY_MS`. */
+function beating(now: () => number, heartbeat: () => void): () => void {
+  let beat = -Infinity;
+  return () => {
+    const at = now();
+    if (at - beat < HEARTBEAT_EVERY_MS) return;
+    beat = at;
+    heartbeat();
+  };
+}
+
+/** Runs the setup a build's worktree still owes, if any, before a step uses it here; its output beats the step's heartbeat. */
+const setUpBuild = ({ worktrees, now }: Pick<LiveDeps, 'worktrees' | 'now'>, build: Worktree, { signal, heartbeat }: Pick<StepContext, 'signal' | 'heartbeat'>): Promise<void> =>
+  worktrees.setUpIfPending(build, { signal, onOutput: beating(now, heartbeat) });
+
 const SET_WAITING = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.waitingFor', ?) WHERE id = ?`;
 const CLEAR_WAITING = `UPDATE step_dispatches SET config_json = json_remove(config_json, '$.waitingFor')
   WHERE id = ? AND json_extract(config_json, '$.waitingFor') IS NOT NULL`;
@@ -383,18 +401,12 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   if (checks.length === 0) return { passed: true, summary: 'No project check is set' };
   const changed = diff ? await diff() : undefined;
   const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, changed).selected : checks;
-  let beat = deps.now();
   const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased);
   const lease = record ? markingWait(deps.conn, record.dispatchId, 'test_slot', testLease) : testLease;
   const ran = await runChecks({
     checks: selected, rootDir: cwd, lease, signal, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record), idleTimeoutMs: limits?.idle_timeout_ms || undefined,
     ...(limits ? { timeoutMs: limits.timeout_ms } : {}),
-    onOutput: () => {
-      const at = deps.now();
-      if (at - beat < HEARTBEAT_EVERY_MS) return;
-      beat = at;
-      heartbeat();
-    },
+    onOutput: beating(deps.now, heartbeat),
   });
   if (record) recordChecks(deps, record, ran, docs);
   return outcomeOf(ran);
@@ -453,6 +465,7 @@ function checkStep(deps: LiveDeps): StepAdapter {
     async run({ sliceId, runId, dispatchId, step, signal, heartbeat }) {
       const build = deps.worktrees.buildFor(runId);
       if (!build) return failed(`Run ${runId} has no build worktree to check`, undefined, 'did_not_run');
+      await setUpBuild(deps, build, { signal, heartbeat });
       const ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree: build });
       const recovered = new RuntimeStore(deps.conn).inMergeRecovery(runId) && await pendingResolution(deps.worktrees, runId);
       if (ran.passed) {
@@ -559,6 +572,8 @@ async function recover(
   const title = (deps.conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined)?.title;
   const message = sliceCommitMessage(title, context.sliceId);
   const { targetCommit, onto } = await recoveryTarget(deps, context.sliceId);
+  // Before the replay: a setup run on its conflict markers would fail, and be owed again after every rollback.
+  await setUpBuild(deps, build, context);
   const prepared = await prepare(deps.worktrees, build, message, context.signal, targetCommit);
   const conflicted = prepared.conflicted.length > 0 ? prepared.conflicted : undefined;
   const repairs = context.step.step_name === REBASE_REPAIR;
@@ -674,9 +689,10 @@ function withLastWords<T extends Pick<StepResult, 'outcome' | 'summary'>>(result
 }
 
 /** Where a model step works, the build worktree it works in, and whether it is a build/repair step that writes in the worktree. */
-async function workplace({ conn, worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; writable: boolean; build?: Worktree }> {
+async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; writable: boolean; build?: Worktree }> {
   if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, writable: false };
   const build = worktrees.buildFor(context.runId) ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, await milestoneBase(conn, worktrees, source.sliceId));
+  await setUpBuild({ worktrees, now }, build, context);
   return { cwd: build.path, writable: context.step.step_type !== 'review' && context.step.step_name !== REPLAN, build };
 }
 

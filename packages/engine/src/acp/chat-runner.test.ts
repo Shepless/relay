@@ -17,7 +17,8 @@ import { externalMcp, type ExternalMcp } from './external-mcp';
 import type { ResolvedMcpServer } from '@relay-v3/contract';
 import { CAPTURED, mockRunner } from './fixture';
 import { HandoverRunner } from './handover-runner';
-import type { AcpSessionOptions, RunnerProcess } from './session';
+import type { RunnerProcess } from '../execution/agent-launch';
+import type { AcpSessionOptions } from './session';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 /** Every `usage.turn` payload the chat runners told the host's ledger of, as `main.ts` would send them. */

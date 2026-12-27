@@ -2,7 +2,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, symlinkSync, writeFileSync
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from './fixture';
-import { prepareWorktree, validateRecipePaths } from './worktree-setup';
+import { prepareWorkspace, validateRecipePaths } from '../execution/workspace-setup';
+import { prepareWorktree } from './worktree-setup';
 
 let repo: ReturnType<typeof tempRepo>;
 let restorePath: string | undefined;
@@ -127,6 +128,23 @@ test('copy and link refuse a source or destination that leaves the repository or
   await run(['a.txt'], ['a.txt', 'a.txt/node_modules', 'node_modules']); // an honest copy still works; a link into node_modules is skipped
   expect(read(worktree, 'a.txt')).toBe('a');
   expect(existsSync(join(worktree, 'node_modules'))).toBe(false);
+});
+
+test('with no seed repository, copies and links are both copied from the staged folder and every install runs', async () => {
+  fakeNpm();
+  const worktree = worktreeOf({ [`${FOLDER}/package.json`]: '{}' });
+  const staged = join(repo.root, 'staged');
+  mkdirSync(staged);
+  writeFileSync(join(staged, 'local.env'), 'staged copy');
+  writeFileSync(join(staged, 'config.json'), 'staged link');
+  writeFileSync(join(repo.repo, 'config.json'), 'the repository\'s own');
+
+  await prepareWorkspace(worktree, { install: [SKIPPED[0]!], copy: ['local.env'], link: ['config.json'] }, { stagedFilesDir: staged });
+
+  expect([read(worktree, 'local.env'), read(worktree, 'config.json')]).toEqual(['staged copy', 'staged link']);
+  expect(lstatSync(join(worktree, 'config.json')).isSymbolicLink()).toBe(false);
+  expect(existsSync(join(worktree, FOLDER, 'node_modules'))).toBe(false);
+  expect(read(repo.root, 'npm.log')).toBe('ci\n');
 });
 
 test('validateRecipePaths accepts repository-relative paths and names what is wrong with the rest', () => {

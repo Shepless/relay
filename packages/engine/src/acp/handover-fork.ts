@@ -13,7 +13,8 @@ import { withLease, type LeaseClient } from '../views/session';
 import { isLead, routeOf, type ChatRoute } from './chat-runner';
 import { buildTranscriptDigest } from './handover-brief';
 import { makeSessionDir } from './runtime-dir';
-import { AccountError, AcpSession, ForkError, type AcpSessionOptions } from './session';
+import { AccountError } from '../execution/agent-launch';
+import { AcpSession, ForkError, type AcpSessionOptions } from './session';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from './spawn';
 
 /** How long a whole handover may take: its lease, its prompt and its one retry. */

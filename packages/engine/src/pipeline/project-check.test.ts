@@ -7,7 +7,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { commit, tempRepo } from '../git/fixture';
 import type { Leased } from './containment';
 import { testProject } from './fixture';
-import { checkRepository, parallelOf, readParallelChecks, resolveCheckCwd, runChecks, setParallelChecks } from './project-check';
+import { resolveCheckCwd, runChecks } from '../execution/check-execution';
+import { checkRepository, parallelOf, readParallelChecks, setParallelChecks } from './project-check';
 import { runCommand } from './run-command';
 
 // Every command really runs; the spy shows what each was given and lets a test act when one has ended.

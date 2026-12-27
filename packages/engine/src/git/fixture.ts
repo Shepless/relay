@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worktrees } from '../index';
 import { runCommand, type RunCommand } from './github';
-import type { InstallOptions } from './worktree-setup';
+import type { InstallOptions } from '../execution/workspace-setup';
 
 export const sh = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 

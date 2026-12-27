@@ -4,7 +4,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { PassThrough } from 'node:stream';
 import { addSlice, testProject } from '../pipeline/fixture';
 import { JsonRpcPeer, type RpcHandlers } from './rpc';
-import type { RunnerProcess } from './session';
+import type { RunnerProcess } from '../execution/agent-launch';
 
 export const DISPATCH = 'd1' as DispatchId;
 
