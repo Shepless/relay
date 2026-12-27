@@ -60,7 +60,7 @@ export {
   isLoopbackUrl, mcpIpProblem, mcpSlugOf, mcpUrlProblem, oauthUrlProblem, resolvedMcpServer, type McpRoleScope, type McpServer, type McpSessionKind, type ResolvedMcpServer,
 } from './mcp';
 export {
-  parseServerFrame, parseWorkerFrame, unmetWorkerNeeds, WORKER_AI_TOOLS, WORKER_HOME, WORKER_LIMITS, WORKER_PATHS, WORKER_SIGN_IN_COMMANDS, workerIdentity, workerJoinAnswer, workerJoinRequest,
-  workerPairRequest, workerRouting,
-  type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerRouting,
+  parseServerFrame, parseWorkerFrame, unmetWorkerNeeds, WORKER_AI_TOOLS, WORKER_HOME, WORKER_LIMITS, WORKER_PATHS, WORKER_SIGN_IN_COMMANDS, WORKER_TOOL_PATHS, workerChunks, workerIdentity,
+  workerJoinAnswer, workerJoinRequest, workerPairRequest, workerRouting,
+  type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerRouting, type WorkerToolPath,
 } from './worker';

@@ -144,12 +144,33 @@ const chunk = text(WORKER_LIMITS.chunk);
 const signInId = text(WORKER_LIMITS.signIn);
 const aiTool = oneOf(WORKER_AI_TOOLS);
 
+const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+
+/** `text` in pieces one frame each can carry, never splitting a surrogate pair. */
+export function* workerChunks(text: string): Generator<string> {
+  for (let at = 0; at < text.length;) {
+    let end = Math.min(at + WORKER_LIMITS.chunk, text.length);
+    if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) end -= 1;
+    yield text.slice(at, end);
+    at = end;
+  }
+}
+
+/** The routes of the tool bridge (`relay-mcp`'s POSTs) a worker may forward. */
+export const WORKER_TOOL_PATHS = ['/info', '/list', '/call'] as const;
+export type WorkerToolPath = (typeof WORKER_TOOL_PATHS)[number];
+
+/** One piece of a forwarded tool call or of its answer; `last` ends the body. */
+const toolPiece = { jobId, callId: number({ integer: true, min: 1 }), chunk, last: boolean() };
+
 /** Sent by the worker. `auth` is the first frame of a connection: the credential never rides the URL. */
 const workerFrame = discriminated(
   'type',
   object({ type: literal('auth'), protocol: literal(WORKER_PROTOCOL_VERSION), workerId, credential: text(256), capabilities: workerCapabilities }),
   object({ type: literal('heartbeat') }),
   object({ type: literal('job.output'), jobId, stream: oneOf(['stdout', 'stderr']), chunk }),
+  /** A tool call the job's AI tool made, with its session's token; the main computer answers it. */
+  object({ type: literal('job.tool'), ...toolPiece, path: oneOf(WORKER_TOOL_PATHS), token: text(256) }),
   /** A job's end, bound to the commit it started from. `resultCommit` is what it produced, null when it wrote nothing. */
   object({
     type: literal('job.done'),
@@ -181,6 +202,7 @@ const serverFrame = discriminated(
   object({ type: literal('signin.cancel'), signInId }),
   /** Asks whether the tool is signed in now. */
   object({ type: literal('signin.check'), signInId, tool: aiTool }),
+  object({ type: literal('job.tool.result'), ...toolPiece, status: number({ integer: true }) }),
 );
 export type ServerFrame = Infer<typeof serverFrame>;
 

@@ -15,6 +15,8 @@ export interface RunnerProcess {
   readonly pid?: number | undefined;
   readonly stdin: Writable;
   readonly stdout: Readable;
+  /** `code` is null when a signal ended it; a runner on a worker gives neither (`RemoteProcess`). */
+  once(event: 'exit', listener: (code?: number | null, signal?: NodeJS.Signals | null) => void): unknown;
   once(event: 'exit', listener: () => void): unknown;
   once(event: 'error', listener: (error: Error) => void): unknown;
   kill(signal?: NodeJS.Signals): boolean;

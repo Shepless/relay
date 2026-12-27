@@ -1,9 +1,11 @@
 // An AI tool running on a remote worker, shaped as the runner process an `AcpSession` speaks to: stdin goes out as job
 // input frames, job output comes back as stdout, and the job's end (or the loss of the link) is the process's end.
-import { WORKER_LIMITS, type JobId, type RunId, type ServerFrame, type WorkerFrame } from '@relay-v3/contract';
+import { workerChunks, type JobId, type RunId, type ServerFrame, type WorkerFrame } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
 import type { RunnerProcess } from '../execution/agent-launch';
+import { answerToolRequest, MAX_BODY_BYTES, type ToolReply } from '../tools/http';
+import type { ToolServer } from '../tools/server';
 import type { SpawnRunner } from './session';
 
 /** The way to the worker holding one job. */
@@ -32,24 +34,17 @@ const CANCEL_GRACE_MS = 5_000;
 const MAX_LINE = 16 * 1024 * 1024;
 const LINK_LOST = 'the link to the worker was lost';
 
-const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+/** Tool calls one job may have half sent at once. */
+const MAX_OPEN_CALLS = 64;
 
-/** `text` in pieces one frame each can carry, never splitting a surrogate pair. */
-function* chunks(text: string): Generator<string> {
-  for (let at = 0; at < text.length;) {
-    let end = Math.min(at + WORKER_LIMITS.chunk, text.length);
-    if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1))) end -= 1;
-    yield text.slice(at, end);
-    at = end;
-  }
-}
+type ToolFrame = Extract<WorkerFrame, { type: 'job.tool' }>;
 
 class RemoteProcess implements RunnerProcess {
   readonly stdout = new PassThrough();
   readonly stdin: Writable = new Writable({
     decodeStrings: false,
     write: (data: Buffer | string, _encoding, done) => {
-      for (const chunk of chunks(String(data))) this.send({ type: 'job.input', jobId: this.job.jobId, chunk });
+      for (const chunk of workerChunks(String(data))) this.send({ type: 'job.input', jobId: this.job.jobId, chunk });
       done();
     },
   });
@@ -59,8 +54,10 @@ class RemoteProcess implements RunnerProcess {
   private ended = false;
   private grace: NodeJS.Timeout | undefined;
   private unlisten: () => void = () => undefined;
+  /** The bodies of tool calls still arriving. */
+  private readonly calls = new Map<number, string>();
 
-  constructor(private readonly link: WorkerJobLink, private readonly job: AgentJob) {
+  constructor(private readonly link: WorkerJobLink, private readonly job: AgentJob, private readonly tools?: ToolServer) {
     // Nobody may be listening yet, or any more: an unheard `error` must not end the engine.
     this.events.on('error', () => undefined);
     // Deferred, so whoever spawned an already lost job is listening by the time it ends.
@@ -104,8 +101,34 @@ class RemoteProcess implements RunnerProcess {
   private receive(frame: WorkerFrame): void {
     if (this.ended || !('jobId' in frame) || frame.jobId !== this.job.jobId) return;
     if (frame.type === 'job.done') this.done(frame);
+    else if (frame.type === 'job.tool') this.toolPiece(frame);
     else if (frame.stream === 'stderr') process.stderr.write(frame.chunk);
     else this.output(frame.chunk);
+  }
+
+  private toolPiece({ callId, path, token, chunk, last }: ToolFrame): void {
+    const body = (this.calls.get(callId) ?? '') + chunk;
+    if (body.length > MAX_BODY_BYTES || (!this.calls.has(callId) && this.calls.size >= MAX_OPEN_CALLS)) {
+      this.calls.delete(callId);
+      this.answer(callId, { status: 400, body: { error: 'request too large' } });
+    } else if (!last) {
+      this.calls.set(callId, body);
+    } else {
+      this.calls.delete(callId);
+      const answered = this.tools
+        ? answerToolRequest(this.tools, path, token, () => JSON.parse(body) as unknown)
+        : Promise.resolve({ status: 401, body: { error: 'this job has no Relay tools' } });
+      void answered.then(
+        (reply) => this.answer(callId, reply),
+        (error: unknown) => this.answer(callId, { status: 400, body: { error: error instanceof Error ? error.message : String(error) } }),
+      );
+    }
+  }
+
+  /** Does nothing once the job has ended. */
+  private answer(callId: number, { status, body }: ToolReply): void {
+    const pieces = [...workerChunks(JSON.stringify(body))];
+    pieces.forEach((chunk, at) => this.send({ type: 'job.tool.result', jobId: this.job.jobId, callId, status, chunk, last: at === pieces.length - 1 }));
   }
 
   private output(chunk: string): void {
@@ -134,6 +157,7 @@ class RemoteProcess implements RunnerProcess {
     if (this.ended) return;
     this.ended = true;
     this.partial = '';
+    this.calls.clear();
     clearTimeout(this.grace);
     this.unlisten();
     this.link.lost.removeEventListener('abort', this.drop);
@@ -158,8 +182,8 @@ class RemoteProcess implements RunnerProcess {
  * A session's `spawn` for an AI tool on a worker. The command, folder, environment and budget offered to the spawn are
  * this computer's, so they are dropped. The session's own messages are not rewritten: `session/new`, `load` and `fork`
  * still carry this computer's folder, relay-mcp command and loopback tool address, which mean nothing on the worker until
- * it replaces them or the caller passes worker-side ones.
+ * it replaces them (`worker/agent.ts`). `tools` answers the calls the worker forwards back.
  */
-export function remoteSpawn(link: WorkerJobLink, job: AgentJob): SpawnRunner {
-  return Object.assign(() => new RemoteProcess(link, job), { remote: true as const });
+export function remoteSpawn(link: WorkerJobLink, job: AgentJob, tools?: ToolServer): SpawnRunner {
+  return Object.assign(() => new RemoteProcess(link, job, tools), { remote: true as const });
 }

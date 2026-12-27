@@ -1,9 +1,9 @@
 // A check job on the worker: the shared check core, given this machine's own processors. The job already holds the slot
 // the main computer granted, so none is claimed here; nothing is recorded, the results go back as they are.
 import type { ProjectCheck } from '@relay-v3/contract';
-import { availableParallelism, loadavg } from 'node:os';
 import { runChecks, type RanCheck } from '../execution/check-execution';
 import type { Leased } from '../pipeline/containment';
+import { wholeMachineBudget } from './budget';
 
 export interface WorkerCheckRun {
   readonly checks: readonly ProjectCheck[];
@@ -28,10 +28,10 @@ export interface WorkerCheckResult {
 }
 
 export async function runWorkerChecks(run: WorkerCheckRun): Promise<WorkerCheckResult> {
-  const { checks, dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, onOutput, parallel, cpuCores = availableParallelism() } = run;
+  const { checks, dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, onOutput, parallel, cpuCores } = run;
   let collided = false;
-  // No governor runs here: the budget is the whole machine at normal priority, shared out between side-by-side folders.
-  const budget = { cpuCores, nice: 0, pressure: 'normal' as const, hostLoad1m: loadavg()[0] ?? 0, hostCpuPercent: 0 };
+  // shared out between side-by-side folders
+  const budget = wholeMachineBudget(cpuCores);
   const wholeMachine: Leased = (work) => work({ leaseId: null, budget, waitMs: 0 });
   const ran = await runChecks({
     checks, rootDir: dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, lease: wholeMachine,

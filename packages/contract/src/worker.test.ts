@@ -26,9 +26,12 @@ const fromWorker = (frame: unknown) => parseWorkerFrame(JSON.stringify(frame));
 const fromServer = (frame: unknown) => parseServerFrame(JSON.stringify(frame));
 
 test('every frame is read in its own direction only', () => {
-  const up: unknown[] = [auth, { type: 'heartbeat' }, { type: 'job.output', jobId, stream: 'stderr', chunk: '\0'.repeat(WORKER_LIMITS.chunk) }, done];
+  const up: unknown[] = [auth, { type: 'heartbeat' }, { type: 'job.output', jobId, stream: 'stderr', chunk: '\0'.repeat(WORKER_LIMITS.chunk) }, done,
+    { type: 'job.tool', jobId, callId: 1, path: '/call', token: 't', chunk: '{}', last: true },
+  ];
   const down: unknown[] = [
     { type: 'auth.ok' }, check, { ...check, work: { kind: 'agent', runner: 'claude' } }, { type: 'job.input', jobId, chunk: '{}\n' }, { type: 'job.cancel', jobId },
+    { type: 'job.tool.result', jobId, callId: 1, status: 200, chunk: '{}', last: true },
   ];
   for (const frame of up) {
     expect(fromWorker(frame)).toEqual({ ok: true, frame: frame as WorkerFrame });

@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import type { ToolServer } from './server';
 
-const MAX_BODY_BYTES = 1024 * 1024;
+export const MAX_BODY_BYTES = 1024 * 1024;
 
 /** A running listener: the URL relay-mcp is given, and how to stop it. */
 interface Listening {
@@ -37,17 +37,29 @@ function callOf(body: unknown): { name: string; args: unknown } | null {
   return typeof name === 'string' ? { name, args } : null;
 }
 
+/** A request's answer, however it arrived: over loopback or forwarded from a remote worker. */
+export interface ToolReply {
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/** Answers one of relay-mcp's POSTs for the session `token` names; `read` is called only once that session is known. */
+export async function answerToolRequest(tools: ToolServer, path: string, token: string, read: () => unknown): Promise<ToolReply> {
+  // Checked before any body is read, so an unknown caller costs one hash and is refused the same way on every route.
+  if (!tools.has(token)) return { status: 401, body: { error: 'unknown session' } };
+  if (path === '/info') return { status: 200, body: { instructions: tools.instructions(token) ?? '' } };
+  if (path === '/list') return { status: 200, body: { tools: tools.list(token) ?? [] } };
+  if (path !== '/call') return { status: 404, body: { error: 'no such route' } };
+  const call = callOf(await read());
+  if (!call) return { status: 400, body: { error: 'a call is a JSON object naming its tool' } };
+  return { status: 200, body: await tools.call(token, call.name, call.args) };
+}
+
 async function route(tools: ToolServer, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const token = /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1] ?? '';
   if (request.method !== 'POST') return reply(response, 405, { error: 'POST only' });
-  // Checked before any body is read, so an unknown caller costs one hash and is refused the same way on every route.
-  if (!tools.has(token)) return reply(response, 401, { error: 'unknown session' });
-  if (request.url === '/info') return reply(response, 200, { instructions: tools.instructions(token) ?? '' });
-  if (request.url === '/list') return reply(response, 200, { tools: tools.list(token) ?? [] });
-  if (request.url !== '/call') return reply(response, 404, { error: 'no such route' });
-  const call = callOf(await readJson(request));
-  if (!call) return reply(response, 400, { error: 'a call is a JSON object naming its tool' });
-  return reply(response, 200, await tools.call(token, call.name, call.args));
+  const { status, body } = await answerToolRequest(tools, request.url ?? '', token, () => readJson(request));
+  return reply(response, status, body);
 }
 
 /** Starts the loopback listener for `tools`. */
