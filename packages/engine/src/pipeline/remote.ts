@@ -1,6 +1,6 @@
 // Runs a slice's check, or its AI turn, on the worker its lease was granted on. Main owns the lease and the evidence; the
 // worker gets only a pinned commit and the build recipe's files. A check that brings no result, or cannot run there for want of
-// a tool, module or install, runs again here under a fresh lease, unless the project's work may only run on workers.
+// a tool, module or install, runs again here under a fresh lease.
 import {
   isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
 } from '@relay-v3/contract';
@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { remoteSpawn } from '../acp/remote-process';
 import type { SpawnRunner } from '../acp/session';
 import type { ToolServer } from '../tools/server';
-import { runChecks, type RanCheck } from '../execution/check-execution';
+import { rollupOf, runChecks, type RanCheck } from '../execution/check-execution';
 import { packFiles } from '../execution/staged-files';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { revParse, runGit } from '../git/git';
@@ -54,12 +54,6 @@ function checkedResults(checks: Options['checks'], ran: WorkerCheckReport['ran']
       ...(result.telemetry && index === 0 ? { telemetry: { ...result.telemetry, leaseWaitMs: waitMs } } : {}),
     },
   }));
-}
-
-/** The first check that could not run, when none that ran failed: the worker is at fault, not the build. */
-function bootFailure(ran: readonly RanCheck[]): RanCheck | undefined {
-  const failing = ran.filter(({ result }) => !result.passed);
-  return failing.every(({ result }) => result.classification === 'did_not_run') ? failing[0] : undefined;
 }
 
 async function readReport(dir: string): Promise<WorkerCheckReport> {
@@ -125,9 +119,10 @@ export async function placedChecks(
   if (!await runGit(options.rootDir, ['status', '--porcelain', '--untracked-files=normal'], options.signal)) {
     try {
       const placed = await place();
-      const unbooted = sent ? bootFailure(placed.ran) : undefined;
-      if (!unbooted) return placed;
-      console.error(`relay-engine: a check could not run on a worker, so it runs here: ${unbooted.result.summary}`);
+      // one check that could not run there would hold the slice, whatever the others came to
+      if (!sent || rollupOf(placed.ran) !== 'did_not_run') return placed;
+      const unbooted = placed.ran.find(({ result }) => result.classification === 'did_not_run');
+      console.error(`relay-engine: a check could not run on a worker, so it runs here: ${unbooted?.result.summary ?? ''}`);
     } catch (error) {
       options.signal.throwIfAborted();
       // the connection's end and the lease's cancellation arrive apart, in either order

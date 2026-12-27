@@ -107,10 +107,10 @@ async function slice() {
   };
   const blobs = new BlobStore(join(dir, 'blobs'));
   const step = workflow('feature').steps.find((s) => s.step_type === 'command')!;
-  const check = (remoteJobs: RemoteJobs, suffix = '', onOutput = (): void => undefined, only?: string) => {
-    const command = only ?? 'if [ ! -f .env ]; then echo local; exit 1; fi; test "$(cat .env config/linked)" = copiedcopied && test -d config/empty'
+  const check = (remoteJobs: RemoteJobs, suffix = '', onOutput = (): void => undefined, checks?: Parameters<typeof writeProjectChecks>[1]) => {
+    const command = 'if [ ! -f .env ]; then echo local; exit 1; fi; test "$(cat .env config/linked)" = copiedcopied && test -d config/empty'
       + ` && test "$(cat change.txt)" = slice && test "$(cat "$RELAY_CHANGED_FILES")" = change.txt && ./config/run${suffix}`;
-    conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command }]));
+    conn.transaction(() => writeProjectChecks(conn, checks ?? [{ cwd: '.', command }]));
     return runCheck({ conn, blobs, worktrees, leases, remoteJobs, now: Date.now }, worktree.path, new AbortController().signal, onOutput,
       { worktree, step, sliceId: 's1', runId, dispatchId });
   };
@@ -155,19 +155,24 @@ test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-ch
   }
 }, 20_000);
 
-// only the worker's checkout is given `.env`, so these commands fail there alone
+const MISSING = `echo "Error: Cannot find package 'left-pad' imported from /work/check.mjs"; exit 1`;
+const FAILS = 'echo "AssertionError: expected 1 to be 2"; exit 1';
+
+// only the worker's checkout is given `.env`, so a command that looks for it fails there alone
 test.each([
-  ['remote-check-boot-fallback', "Error: Cannot find package 'left-pad' imported from /work/check.mjs", true],
-  ['real-remote-failure-no-fallback', 'AssertionError: expected 1 to be 2', false],
-])('%s', async (_name, output, boot) => {
+  ['remote-check-boot-fallback', [{ cwd: '.', command: `if [ -f .env ]; then ${MISSING}; fi` }], true, { passed: true }],
+  ['remote-check-boot-fallback beside a real failure',
+    [{ cwd: 'api', command: `if [ -f ../.env ]; then ${MISSING}; fi` }, { cwd: 'web', command: FAILS }], true, { passed: false, failureKind: 'tests_failed' }],
+  ['real-remote-failure-no-fallback', [{ cwd: '.', command: `if [ -f .env ]; then ${FAILS}; fi` }], false, { passed: false, failureKind: 'tests_failed' }],
+])('%s', async (_name, checks, fallsBack, outcome) => {
   if (worker.killed) await startWorker();
-  const { repo, conn, asked, check, close } = await slice();
+  const { repo, conn, asked, check, worktree, close } = await slice();
   try {
-    const command = `if [ -f .env ]; then echo "${output}"; exit 1; fi`;
-    expect(await check(jobsFor(repo), '', undefined, command)).toMatchObject({ passed: boot });
-    expect(asked).toEqual(boot ? [true, false] : [true]);
-    expect(conn.prepare('SELECT check_runs.outcome, worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all())
-      .toEqual([{ outcome: boot ? 'passed' : 'failed', worker_id: boot ? null : workerId }]);
+    commit(worktree.path, { 'api/a.txt': 'a', 'web/b.txt': 'b' });
+    expect(await check(jobsFor(repo), '', undefined, checks)).toMatchObject(outcome);
+    expect(asked).toEqual(fallsBack ? [true, false] : [true]);
+    expect(conn.prepare('SELECT DISTINCT worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all())
+      .toEqual([{ worker_id: fallsBack ? null : workerId }]);
   } finally {
     close();
   }
