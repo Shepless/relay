@@ -54,6 +54,14 @@ test('a project is served on its readable name slug, colliding names are told ap
   expect(await visit(url, '/', 'preview-tiktok-wxyz.example.test')).toMatch(/^B /);
   // the shared slug names neither project
   expect(await visit(url, '/', 'preview-tiktok.example.test')).toContain('not running');
+
+  // a rename moves the address at once, and frees the shared slug for the project left with it
+  const rename = (name: string) => manager.renameProject('wxyz2222', () => void store.projects.rename('wxyz2222', name));
+  expect(await rename('Vine')).toBe('https://preview-vine.example.test/');
+  expect(store.previews.get('abcd1111')?.url).toBe('https://preview-tiktok.example.test/');
+  expect(await visit(url, '/', 'preview-vine.example.test')).toMatch(/^B /);
+  expect(await visit(url, '/', 'preview-tiktok.example.test')).toMatch(/^A /);
+  expect(await rename('TikTok')).toBe('https://preview-tiktok-wxyz.example.test/');
 });
 
 test('a project whose host label would pass 63 characters, or a host with no domain, is served only at its path', async () => {

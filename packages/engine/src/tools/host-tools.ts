@@ -265,6 +265,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         if (mode === undefined) throw new Error('setLegacyMode needs legacyMode');
         return onboarding['project.onboarding']({ op: 'setLegacyMode', mode });
       },
+      rename: (args) => bridge.host('global.projects.rename', { projectId, name: text(args, 'name') }),
       icon: (args) => {
         const op = text(args, 'iconAction') as 'set' | 'detect' | 'clear';
         if (op === 'set') return bridge.host('global.projects.setIcon', { op, projectId, path: text(args, 'path') });

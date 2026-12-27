@@ -968,7 +968,7 @@ test("a Lead's workflow save and remove host calls persist, push snapshot.workfl
   const notHere = async (): Promise<never> => {
     throw new Error('not reached by a workflow change');
   };
-  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere, 'global.host.access': notHere, 'global.host.environment': notHere, 'global.workers': notHere };
+  const ops = { 'global.projects.rename': notHere, 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere, 'integrations.connections': notHere, 'integrations.mcp': notHere, 'global.rules': notHere, 'global.host.access': notHere, 'global.host.environment': notHere, 'global.workers': notHere };
   const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */

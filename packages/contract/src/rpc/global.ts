@@ -316,6 +316,8 @@ export const GLOBAL_PROCEDURES = {
     ),
     object({ iconUrl: nullable(name) }),
   ),
+  /** Renames a project (never its folder or ID): trimmed, 1 to 80 characters. Answers the running preview's address, which follows the name. */
+  'global.projects.rename': procedure(object({ projectId: name, name: name }), object({ name: name, previewUrl: optional(nullable(name)) })),
   'global.projects.remove': procedure(object({ projectId: name, deleteFiles: boolean() }), done),
   'global.projects.restartEngine': procedure(object({ projectId: name }), done),
   /** Snapshots of a project's own records (`project.db`): list, take one, or restore one; each answers the list. */

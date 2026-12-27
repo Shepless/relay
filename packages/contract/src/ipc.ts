@@ -113,6 +113,7 @@ const HOST_RPCS = [
   'global.workflows.change',
   'global.projects.remove',
   'global.projects.setIcon',
+  'global.projects.rename',
   'global.server.status',
   'global.rules',
   'global.host.access',

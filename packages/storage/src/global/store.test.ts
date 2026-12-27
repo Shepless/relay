@@ -23,6 +23,9 @@ test('the global store reads back what it writes in every table (subscriptions i
     expect(store.projects.get('p1')?.summary).toEqual({ ...summary, architectureEnabled: true });
     expect(store.projects.setSummary('p1', summary)).toBe(true);
     expect(store.projects.get('p1')?.summary).toEqual(summary);
+    expect(store.projects.rename('p1', 'Gamma')).toBe(true);
+    expect(store.projects.get('p1')).toMatchObject({ id: 'p1', name: 'Gamma', path: '/w/alpha', summary: { ...summary, title: 'Gamma' } });
+    expect(store.projects.rename('nowhere', 'Gamma')).toBe(false);
 
     const config = { kind: 'web-process', services: [{ name: 'web', command: 'npm start', port: 'auto', entry: true }], devBridge: false } as const;
     store.previews.save({ projectId: 'p1', state: 'running', url: 'https://p1.preview', pinned: false, config, lastActiveAt: 500 });
@@ -41,6 +44,7 @@ test('the global store reads back what it writes in every table (subscriptions i
   // Every write announces its row by the table's own key; a push subscription and a lease by their integer id.
   expect(announced).toEqual([
     ['projects', 'p2'],
+    ['projects', 'p1'],
     ['projects', 'p1'],
     ['projects', 'p1'],
     ['projects', 'p1'],

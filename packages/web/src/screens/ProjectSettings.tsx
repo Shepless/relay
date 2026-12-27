@@ -1,4 +1,4 @@
-import { formatCheckLabel, MAX_PROJECT_CHECKS, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { formatCheckLabel, MAX_PROJECT_CHECKS, previewHostUrl, PROJECT_ICON_MIMES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { Fragment, useRef, useState, type ReactNode } from 'react';
 import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
@@ -135,6 +135,58 @@ function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) 
   );
 }
 
+/** The project's name as shown, and the preview address it would have as `name` (null without a preview domain). */
+function useProjectNaming(projectId: string) {
+  const projects = useLastReady(useView({ name: 'projects' }))?.projects;
+  const domain = useLastReady(useView({ name: 'host' }))?.previewDomain;
+  const named = projects?.map((entry) => ({ id: entry.projectId, name: entry.summary.title || entry.projectId }));
+  const saved = named?.find((entry) => entry.id === projectId)?.name;
+  const addressOf = (name: string) => (domain === undefined || named === undefined || name === ''
+    ? null
+    : previewHostUrl(named.map((entry) => (entry.id === projectId ? { ...entry, name } : entry)), projectId, domain));
+  return { saved, addressOf };
+}
+
+/** The project's display name, and the preview address that follows it on a host with a preview domain. */
+function ProjectNameRow({ projectId }: { readonly projectId: string }) {
+  const socket = useTransport();
+  const { saved, addressOf } = useProjectNaming(projectId);
+  const [draft, setDraft] = useDraft(saved ?? '');
+  const [busy, setBusy] = useState(false);
+  const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  const address = addressOf(draft.trim());
+  const locked = busy || saved === undefined;
+  const save = async () => {
+    setBusy(true);
+    setOutcome(null);
+    try {
+      await socket.call('global.projects.rename', { projectId, name: draft });
+      setOutcome({ ok: true, text: 'Name saved' });
+    } catch (error) {
+      setOutcome({ ok: false, text: `Not saved: ${messageOf(error)}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <FlatSettingRow
+      icon="pen-line"
+      stack
+      label="Project name"
+      description={<>Shown everywhere in Relay. The folder and repository keep their names.{address !== null && <span className="block break-all">Preview address: {address}</span>}</>}
+      control={
+        <form className="flex w-full items-center gap-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+          <Input aria-label="Project name" className="w-full md:w-56" value={draft} disabled={locked} onChange={(event) => { setDraft(event.target.value); setOutcome(null); }} />
+          <Button size="sm" type="submit" loading={busy} disabled={locked || draft === saved}>Save</Button>
+        </form>
+      }
+      note={outcome !== null ? (
+        <p role={outcome.ok ? 'status' : 'alert'} className={cn('small px-4 pb-2.5 md:px-3', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>{outcome.text}</p>
+      ) : null}
+    />
+  );
+}
+
 const MAX_ICON_BYTES = 256 * 1024;
 const ICON_ACCEPT = [...PROJECT_ICON_MIMES, '.ico'].join(',');
 type IconMime = (typeof PROJECT_ICON_MIMES)[number];
@@ -223,6 +275,7 @@ function ProjectDefaults({ projectId }: { readonly projectId: string }) {
   return (
     <FlatGroup label="Project defaults" className="max-md:-mx-4">
       <FlatList aria-label="Project defaults">
+        <ProjectNameRow projectId={projectId} />
         <ProjectIconRow projectId={projectId} />
         <FlatSettingRow
           icon="workflow"

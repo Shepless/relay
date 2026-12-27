@@ -527,6 +527,7 @@ const handlers = {
     bootId,
     now: Date.now,
     announce: announceStop,
+    onProjectRenamed: (projectId, rename) => previews.renameProject(projectId, rename),
     onProjectRemoved: (projectId) => previews.removeProject(projectId),
     uptimeMs: () => Math.floor(process.uptime() * 1000),
     cpu: cpuTimes,

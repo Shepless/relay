@@ -89,6 +89,11 @@ export class Projects {
     );
   }
 
+  /** Renames the project (its folder and ID stay); true when the project exists. */
+  rename(id: string, name: string): boolean {
+    return writeOne(this.conn, 'projects', id, 'UPDATE projects SET name = ?, title = ? WHERE id = ?', name, name, id);
+  }
+
   /** Records the project's custom icon, or (null) that it has none; true when the project exists. */
   setIcon(id: string, icon: Project['icon']): boolean {
     return writeOne(

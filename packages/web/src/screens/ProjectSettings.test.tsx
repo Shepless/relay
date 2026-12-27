@@ -87,6 +87,24 @@ test('General keeps the auto-clean window in Project defaults: Off or days, save
   await screen.answer('files.settings', { retentionDays: 14 });
   expect(screen.calls('files.settings')).toEqual([{ op: 'get' }, { op: 'set', retentionDays: 14 }]);
 });
+test('General renames the project, previewing its new address, and says a refused name', async () => {
+  const screen = renderSettings();
+  const summary = { title: 'Old app', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 };
+  await screen.show('projects', { projects: [{ projectId: 'p1', path: '/w/old', iconUrl: null, engine: 'cold', summary }] });
+  await screen.show('host', { version: '3.0.0', updateAvailable: null, previewDomain: 'example.test' });
+  const defaults = region('Project defaults') as HTMLElement;
+  expect(field('Project name').value).toBe('Old app');
+  expect(button('Save', defaults).disabled).toBe(true);
+  type('Project name', 'New App');
+  expect(defaults.textContent).toContain('https://preview-new-app.example.test/');
+  click('Save', defaults);
+  await screen.fail('global.projects.rename', 'A project name may be at most 80 characters');
+  expect(defaults.querySelector('[role="alert"]')?.textContent).toContain('Not saved: A project name');
+  click('Save', defaults);
+  await screen.answer('global.projects.rename', { name: 'New App', previewUrl: null });
+  expect(defaults.querySelector('[role="status"]')?.textContent).toBe('Name saved');
+  expect(screen.calls('global.projects.rename').at(-1)).toEqual({ projectId: 'p1', name: 'New App' });
+});
 test('General renders the Architecture map switch and toggles architecture.act setEnabled', async () => {
   const screen = renderSettings();
   const archView = (enabled: boolean, autoRefresh = true) => ({

@@ -125,6 +125,11 @@ test('project handlers need only project dependencies, and remove unregisters wh
     home: dir,
     onProjectRemoved: async () => void log.push('preview removed'),
   });
+  const before = store.projects.get('p-a')!;
+  expect(await rpc['global.projects.rename']({ projectId: 'p-a', name: '  New name ' })).toEqual({ name: 'New name', previewUrl: null });
+  for (const bad of ['   ', 'x'.repeat(81)]) await expect(rpc['global.projects.rename']({ projectId: 'p-a', name: bad })).rejects.toThrow('project name');
+  await expect(rpc['global.projects.rename']({ projectId: 'nowhere', name: 'x' })).rejects.toThrow('No project');
+  expect(store.projects.get('p-a')).toMatchObject({ name: 'New name', path: before.path, summary: { title: 'New name' } });
   await rpc['global.projects.remove']({ projectId: 'p-a', deleteFiles: false });
   expect(log).toEqual(['stopped', 'preview removed', 'unregistered']);
 });

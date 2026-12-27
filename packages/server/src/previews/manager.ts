@@ -2,7 +2,7 @@
 // (and so of the sidecar). It runs any number of projects' previews at once, each on its own origin, with the adapter
 // and branch/worktree each was started with, stops the idle ones unless pinned, and answers the engines' forwarded
 // `preview_*` tool calls.
-import type { EngineToServer, PreviewAdapter, PreviewAdapterKind, PreviewConfig, PreviewStart, PreviewTarget, RpcInput, RpcOutput, ServerToEngine } from '@relay-v3/contract';
+import { isDnsLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewLabelsOf, type EngineToServer, type PreviewAdapter, type PreviewAdapterKind, type PreviewConfig, type PreviewStart, type PreviewTarget, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -17,7 +17,6 @@ import { externalAvailable } from './external';
 import { placeholderPage, wantsHtml } from './placeholder';
 import { LoopbackProxyPool, localRelayOrigins } from './loopback-proxy';
 import { forward, forwardUpgrade, refuseUpgrade, relayOriginsOf } from './proxy';
-import { labelsOf } from './slug';
 
 type Status = RpcOutput<'preview.status'>;
 type AdapterStatus = Awaited<ReturnType<PreviewAdapter['status']>>;
@@ -103,9 +102,6 @@ interface PreviewManagerOptions {
 
 /** A preview's activity is written at most this often (or twice per idle window), so a busy page does not write `global.db` per request. */
 const TOUCH_EVERY_MS = 60_000;
-/** A preview's host is `preview-<slug or project ID>` under the domain; the whole label must be a DNS label (at most 63 characters), or the preview is served only at its path. */
-const HOST_PREFIX = 'preview-';
-const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_PREFIX = '/preview/';
 /** At most this many hostnames are kept as Relay's own (the domain itself and the sibling hosts it is reached at). */
 const MAX_RELAY_HOSTS = 8;
@@ -530,7 +526,31 @@ export class PreviewManager {
    * entered are bound for the previews running now, and each running row's address is brought up to date.
    */
   async setNetwork(config: PreviewNetworkConfig): Promise<void> {
+    await this.moving(() => this.applyNetwork(config));
+  }
+
+  /**
+   * Applies a project's `rename` and moves each running preview to its new address: a shared name's suffix can change
+   * another project's too. Answers the renamed project's preview address, null when none runs.
+   */
+  async renameProject(projectId: string, rename: () => void): Promise<string | null> {
+    await this.moving(async () => {
+      rename();
+      this.refreshUrls();
+      // a stopped preview writes no `previews` row, so open tabs are told its address moved
+      this.options.onSourceChanged?.(projectId);
+    });
+    return this.options.store.previews.get(projectId)?.url ?? null;
+  }
+
+  /** Runs `move`, which may change where previews are: a Preview Browser keeps the origin it was opened on (its proxy port, its host), so one that moved is closed, to be reopened where the preview now is. */
+  private async moving(move: () => Promise<void>): Promise<void> {
     const browsers = this.browserOrigins();
+    await move();
+    await Promise.all([...browsers].filter(([projectId, origin]) => origin !== originOf(this.browserUrlOf(projectId))).map(([projectId]) => this.closeBrowser(projectId)));
+  }
+
+  private async applyNetwork(config: PreviewNetworkConfig): Promise<void> {
     const domainChanged = config.previewDomain !== this.network.previewDomain;
     this.network = config;
     if (domainChanged) {
@@ -540,8 +560,6 @@ export class PreviewManager {
     if (this.loopbackMode) await this.bindRunning();
     else await this.loopback.closeAll();
     this.refreshUrls();
-    // a Preview Browser keeps the origin it was opened on (its proxy port, its host): one that moved is closed, to be reopened where the preview now is
-    await Promise.all([...browsers].filter(([projectId, origin]) => origin !== originOf(this.browserUrlOf(projectId))).map(([projectId]) => this.closeBrowser(projectId)));
   }
 
   /** Releases the proxy port `port` if a preview holds it, for Relay to bind it, once its listener has closed; whether one did. */
@@ -869,8 +887,8 @@ export class PreviewManager {
     const name = host.toLowerCase().replace(/:\d+$/, '');
     if (!name.endsWith(this.hostSuffix)) return null;
     const label = name.slice(0, -this.hostSuffix.length);
-    const slug = label.slice(HOST_PREFIX.length);
-    if (!label.startsWith(HOST_PREFIX) || slug === '' || !DNS_LABEL.test(label)) return null;
+    const slug = label.slice(PREVIEW_HOST_PREFIX.length);
+    if (!label.startsWith(PREVIEW_HOST_PREFIX) || slug === '' || !isDnsLabel(label)) return null;
     const bySlug = [...this.labels()].find(([, own]) => own === slug);
     return bySlug?.[0] ?? slug;
   }
@@ -888,12 +906,12 @@ export class PreviewManager {
   /** Whether `name` is one label under the domain that is not a preview's. */
   private isSiblingHost(name: string, suffix: string): boolean {
     const label = name.slice(0, -suffix.length);
-    return name.endsWith(suffix) && !label.startsWith(HOST_PREFIX) && DNS_LABEL.test(label);
+    return name.endsWith(suffix) && !label.startsWith(PREVIEW_HOST_PREFIX) && isDnsLabel(label);
   }
 
   /** Every registered project's slug label, by project ID. */
   private labels(): Map<string, string> {
-    return labelsOf(this.options.store.projects.list(), HOST_PREFIX);
+    return previewLabelsOf(this.options.store.projects.list());
   }
 
   /** The project and path an upgrade is for: its preview host's, else the one named in a `/preview/<project>/…` path. */
@@ -911,8 +929,8 @@ export class PreviewManager {
    */
   private urlOf(projectId: string): string {
     if (this.hostSuffix !== null) {
-      const label = this.labels().get(projectId) ?? projectId;
-      if (DNS_LABEL.test(HOST_PREFIX + label)) return `https://${HOST_PREFIX}${label}${this.hostSuffix}/`;
+      const hosted = previewHostUrl(this.options.store.projects.list(), projectId, this.hostSuffix.slice(1));
+      if (hosted !== null) return hosted;
     } else {
       const port = this.loopback.portOf(projectId);
       if (port !== null) return `http://127.0.0.1:${port}/`;

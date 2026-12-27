@@ -219,9 +219,9 @@ function isBackfill(raw: unknown): boolean {
   return typeof raw === 'object' && raw !== null && (raw as { type?: unknown }).type === 'usage.backfill';
 }
 
-/** The engine reports only what `project.db` holds; the project's title is the server's, so an empty one keeps it. */
+/** The engine reports only what `project.db` holds; the project's title is the server's: the name the owner gave it. */
 function writeSummary(store: GlobalStore, projectId: string, summary: Extract<EngineToServer, { type: 'sync.summary' }>['summary']): void {
-  const title = summary.title || store.projects.get(projectId)?.summary.title || '';
+  const title = store.projects.get(projectId)?.name ?? summary.title;
   store.projects.setSummary(projectId, { ...summary, title });
 }
 

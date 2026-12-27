@@ -649,6 +649,8 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return { name: call.name, output: await servedProject(routes, projectId, call.name, call.input) };
     case 'global.projects.remove':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
+    case 'global.projects.rename':
+      return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.projects.setIcon':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.host.access':

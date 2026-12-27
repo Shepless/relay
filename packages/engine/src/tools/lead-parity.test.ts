@@ -221,6 +221,7 @@ const STATUS = {
 /** What the server answers a host call: just what the tools read of it. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.projects.setIcon': { iconUrl: null },
+  'global.projects.rename': { name: 'New name', previewUrl: null },
   'global.workers': { workers: [], requests: [{ requestId: 'req-1', name: 'box', checkCode: 'ABC234', requestedAt: 1, expiresAt: 2 }], setups: [], projects: [{ projectId: 'p1', mode: 'local', needs: ['browser'] }], pairing: { code: 'abc', expiresAt: 1, command: 'relay worker pair https://relay.example.com' } },
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
@@ -467,6 +468,11 @@ const PLAN: readonly Plan[] = [
     tool: 'project',
     calls: () => acts('icon', { iconAction: 'set', path: 'logo.png' }, { iconAction: 'detect' }, { iconAction: 'clear' }),
     proves: () => expect(reached.filter(({ name }) => name === 'global.projects.setIcon').map(({ input }) => (input as { op: string }).op)).toEqual(['set', 'detect', 'clear']),
+  },
+  {
+    tool: 'project',
+    calls: () => acts('rename', { name: 'New name' }),
+    proves: () => expect(reached).toContainEqual({ name: 'global.projects.rename', input: expect.objectContaining({ name: 'New name' }) }),
   },
   {
     tool: 'project',

@@ -65,6 +65,12 @@ test('a hibernated project serves its last synced summary from global.db with no
     { title: 'B', active: 0, queued: 0, releaseReady: 0, updatedAt: 1_000 },
   ]);
   expect(spawn).toHaveBeenCalledTimes(1);
+
+  // a renamed project keeps its name over the folder's, which its engine goes on reporting
+  store.projects.rename('p-a', 'Renamed');
+  await holdReady('p-a');
+  engine('p-a').say({ type: 'sync.summary', summary: { ...summary, title: 'folder-name' } });
+  expect(store.projects.get('p-a')?.summary.title).toBe('Renamed');
 });
 
 test('checked by type alone, a relayed frame is passed on as it came, while a host call outside the allowlist is still refused', async () => {
