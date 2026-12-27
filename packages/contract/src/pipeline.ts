@@ -176,7 +176,7 @@ const ARCHITECTURE_BRIEF = `Never write implementation code or edit files. Inspe
 const UI_DESIGN_BRIEF = `Never edit project source files. Read the spec, the design tokens and the component library so the new view feels native: extend existing primitives and use semantic tokens. Show realistic content and every applicable state (default, hover, focus, disabled, empty, loading, error). After saving and verifying the mock-up with visual_qa, give a concise spec of the primitives, tokens, responsive layout down to 390px and accessibility notes.`;
 
 const build = (retries: number, wall: number, brief = BUILD_BRIEF): WorkflowStep => modelStep('build', 'agent', retries, wall, 10, brief);
-const test = (wall: number): WorkflowStep => adapterStep('test', 'command', 'project-check', true, 0, wall);
+const test = (wall: number, enabled = false): WorkflowStep => adapterStep('test', 'command', 'project-check', enabled, 0, wall);
 const repair = (retries: number, wall: number): WorkflowStep => modelStep('repair', 'repair', retries, wall, 10, REPAIR_BRIEF);
 const REVIEW = modelStep('review', 'review', 1, 30, 10, REVIEW_BRIEF);
 const MERGE = adapterStep('merge', 'merge', 'merge-queue', true, 3, 10);
@@ -191,13 +191,15 @@ const thinking = (slug: string, title: string, usesWorktree: boolean, steps: Wor
 
 /**
  * The nine built-in workflows, seeded with no models: a step's models come from the owner, the v2 tiers or the
- * signed-in catalog, and a step with none pauses for the owner before dispatch. Optional steps ship disabled.
+ * signed-in catalog, and a step with none pauses for the owner before dispatch. Optional steps ship disabled: that
+ * includes the pre-merge `test`, as the merge gate tests any untested commit. Bug fix keeps it on, so a Check Health
+ * speed-up is checked before its independent review.
  */
 export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Template>> = {
   feature: delivery('feature', 'Feature', 'repair_then_replan', [
     build(2, 60), test(20), REVIEW, repair(2, 45), adapterStep('human_gate', 'gate', 'owner-gate', false, 0, 1440), MERGE,
   ]),
-  bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1, 60), test(20), REVIEW, repair(2, 45), MERGE]),
+  bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1, 60), test(20, true), REVIEW, repair(2, 45), MERGE]),
   docs: delivery('docs', 'Documentation', 'repair_only', [build(1, 30, DOCS_BRIEF), test(15), repair(1, 20), MERGE]),
   revert: delivery('revert', 'Revert', 'repair_only', [build(1, 30, REVERT_BRIEF), test(15), repair(1, 20), MERGE]),
   quick: delivery('quick', 'Quick task', 'repair_only', [build(1, 30, QUICK_BRIEF), test(15), repair(1, 20), MERGE]),

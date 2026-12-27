@@ -1,8 +1,8 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, viewPatch, type EngineToServer, type MilestoneId, type RunId, type SliceId, type ViewPatch } from '@relay-v3/contract';
+import { viewPatch, type EngineToServer, type MilestoneId, type RunId, type SliceId, type ViewPatch } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { saveNoticeCard } from '../pipeline/notice-card';
-import { scriptedAdapters, testClock, testRunner, workflow } from '../pipeline/fixture';
+import { checkedTemplate, scriptedAdapters, testClock, testRunner, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { testEngine } from './fixture';
 import { projectHandlers } from './project-handlers';
@@ -478,7 +478,7 @@ test.each([
 ] as const)('the built-in Feature track shows actual attempts during $scenario', async ({ currentStep, attempts, stepNames, stepIndex, stepOutcomes, ...rest }) => {
   const { engine, addRun } = playbookEngine();
   addRun(1, { kind: 'delivery', sliceLess: false, withCard: false });
-  const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
+  const feature = checkedTemplate('feature');
   const workflow = 'gated' in rest ? { ...feature, steps: feature.steps.map((step) => (step.step_type === 'gate' ? { ...step, enabled: true } : step)) } : feature;
   const { conn } = engine;
   conn.prepare('UPDATE runs SET pipeline_json = ? WHERE id = ?').run(JSON.stringify(workflow), RUN(1));
@@ -615,7 +615,7 @@ test('workRail and pipeline.slice share merge-recovery ordering, scope warnings,
   const { conn } = engine;
   const id = slice(1);
   conn.prepare('INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)')
-    .run(RUN(1), id, 'o', JSON.stringify(DEFAULT_WORKFLOW_TEMPLATES.feature), 'active', 'delivery');
+    .run(RUN(1), id, 'o', JSON.stringify(checkedTemplate('feature')), 'active', 'delivery');
   conn.prepare('INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, 1)').run(id, RUN(1));
   conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, verdict, created_at, updated_at, ended_at) VALUES
     ('b1', '${RUN(1)}', 'build', 'agent', 1, 'ended', 'succeeded', NULL, 1, 2, 2),

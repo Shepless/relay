@@ -1,6 +1,7 @@
 import { DEFAULT_WORKFLOW_TEMPLATES, viewPatch, type EngineToServer, type MilestoneId, type SliceId, type ViewPatch } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
+import { checkedTemplate } from '../pipeline/fixture';
 import { testEngine } from './fixture';
 import type { Changes } from './hub';
 import { roadmapScopeSource } from './roadmap-scope';
@@ -46,7 +47,7 @@ function seedSlices(engine: ReturnType<typeof testEngine>, milestone: string, fr
 
 /** A run of slice `n` on the feature workflow, its build done, its test failed then repaired, its test running again. */
 function seedRun(engine: ReturnType<typeof testEngine>, n: number): void {
-  const workflow = JSON.stringify(DEFAULT_WORKFLOW_TEMPLATES.feature);
+  const workflow = JSON.stringify(checkedTemplate('feature'));
   engine.conn.db.exec(`UPDATE slices SET state = 'active', current_step = 'test' WHERE id = '${slice(n)}';
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${run(n)}', '${slice(n)}', 'x', '${workflow}', 'running', 100, 100);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at, ended_at) VALUES
@@ -102,11 +103,11 @@ test('each slice shows its workflow\'s enabled steps: a run\'s own, else the hos
 
   expect(last(engine.sent).slices[3]).toMatchObject({ activeRunner: 'codex', activeModel: 'live-model', activeEffort: 'high' });
   expect(names(last(engine.sent))).toEqual([
-    ['build:pending', 'test:pending', 'merge:pending'], // docs: no review
-    ['build:pending', 'test:pending', 'review:pending', 'merge:pending'],
+    ['build:pending', 'merge:pending'], // docs: no review, and its optional check is off
+    ['build:pending', 'review:pending', 'merge:pending'],
     [], // a workflow the host has not sent yet is never invented
     ['build:succeeded', 'test:running', 'review:pending', 'repair:succeeded', 'merge:pending'], // a repair once it ran
-    ['build:succeeded', 'test:succeeded', 'review:succeeded', 'merge:succeeded'], // a migrated run with no readable workflow
+    ['build:succeeded', 'review:succeeded', 'merge:succeeded'], // a migrated run with no readable workflow
   ]);
 
   // The host's workflows arrive: slices with no run yet take its steps, the running one keeps its run's.

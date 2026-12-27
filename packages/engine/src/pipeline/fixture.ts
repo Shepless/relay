@@ -32,9 +32,15 @@ export function addSlice(conn: SqlConnection, id: string, state = 'queued'): voi
 
 const SLOT = { runner: 'claude', model: 'opus' } as const;
 
+/** A built-in workflow with its optional pre-merge check switched on, for tests of what the check does. */
+export function checkedTemplate(slug: BuiltInWorkflowSlug): (typeof DEFAULT_WORKFLOW_TEMPLATES)[BuiltInWorkflowSlug] {
+  const template = DEFAULT_WORKFLOW_TEMPLATES[slug];
+  return { ...template, steps: template.steps.map((step) => (step.step_name === 'test' ? { ...step, enabled: true } : step)) };
+}
+
 /** Built-in workflow `slug` with one model on every model step, `patch` applied, and steps changed by `steps`. */
 export function workflow(slug: BuiltInWorkflowSlug, patch: Partial<Workflow> = {}, steps: Record<string, Partial<WorkflowStep>> = {}): Workflow {
-  const template = DEFAULT_WORKFLOW_TEMPLATES[slug];
+  const template = checkedTemplate(slug);
   return {
     ...template, id: `wf-${slug}`, ...patch,
     steps: template.steps.map((step) => ({ ...step, models: isModelStepType(step.step_type) ? [SLOT] : [], ...steps[step.step_name] })),

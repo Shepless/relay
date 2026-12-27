@@ -38,9 +38,12 @@ test('all nine built-in workflows validate, and only the delivery ones merge', (
   }
   // an optional step ships disabled, so a toggle keeps its models
   expect(step(feature, 'human_gate').enabled).toBe(false);
+  // the merge gate tests untested commits, so only Bug fix also checks before merging
+  const checked = Object.values(DEFAULT_WORKFLOW_TEMPLATES).flatMap((each) => each.steps.filter((s) => s.step_name === 'test').map((s) => [each.slug, s.enabled]));
+  expect(checked).toEqual([['feature', false], ['bugfix', true], ['docs', false], ['revert', false], ['quick', false]]);
 });
 
-test('Quick task builds, checks, repairs once and merges without an AI review', () => {
+test('Quick task builds, repairs once and merges without an AI review, its early check optional', () => {
   const { quick } = DEFAULT_WORKFLOW_TEMPLATES;
   expect(quick.steps.map((each) => each.step_name)).toEqual(['build', 'test', 'repair', 'merge']);
   expect(quick).toMatchObject({ kind: 'delivery', onFailure: 'repair_only' });
