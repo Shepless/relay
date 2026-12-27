@@ -72,7 +72,7 @@ afterEach(() => {
   window.location.hash = '';
 });
 
-test('the Bento shows project cards, quick links and thresholded subscription meters from host views only', async () => {
+test('Home shows project rows, quick links and thresholded subscription meters from host views only', async () => {
   const future = Date.now() + 7_200_000;
   const wire = renderOnWire(<Home />);
   expect(document.querySelector('[role="status"][aria-label="Loading projects"]')).not.toBeNull();
@@ -105,8 +105,7 @@ test('the Bento shows project cards, quick links and thresholded subscription me
     ['Lead', 'Work', 'Settings'],
   ]);
   expect(projects[0]!.querySelector('nav a:last-child')?.getAttribute('href')).toBe('#/p/p1/architecture');
-  expect(projects[0]!.querySelector('[data-count="Waiting on you"] dd')!.textContent).toBe('2');
-  expect(projects[0]!.querySelector('[data-count="Building"] dd')!.textContent).toBe('2');
+  expect(projects[0]!.textContent).toContain('2 building, 5 queued');
   expect(projects[0]!.querySelector('img')?.getAttribute('src')).toBe('/api/projects/p1/icon?v=a');
   expect(projects[1]!.querySelector('img')).toBeNull();
   expect(projects[1]!.textContent).toContain('Release ready');
@@ -123,38 +122,60 @@ test('the Bento shows project cards, quick links and thresholded subscription me
   expect(subRows[2]?.textContent).toContain('Signed out.');
   expect(subRows[3]?.textContent).toContain('Couldn’t read usage');
   expect(document.querySelector('[aria-label="Host shortcuts"]')).toBeNull();
+  // Inbox takes the left three fifths; the status tiles stack in the right two
+  const column = (name: string) => Array.from(document.querySelectorAll(`[data-column="${name}"] > section`), (each) => each.getAttribute('aria-label'));
+  expect(column('inbox')).toEqual(['Inbox']);
+  expect(column('status')).toEqual(['Projects', 'Subscriptions', 'Host']);
+  expect(document.querySelector('[data-column="inbox"]')!.parentElement!.className).toContain('grid-cols-[minmax(0,3fr)_minmax(0,2fr)]');
 });
 
 const inboxRow = (entityId: string, extra: object = {}) => ({
   kind: 'completion', entityId, occurrence: '1', bucket: 'activity', title: entityId, subtitle: 'Quick task', occurredAt: Date.now(), readAt: null, ...extra,
 });
+/** An item that declares its card, as every source with a priority does. */
+const card = (entityId: string, priority: 'high' | 'low', extra: object = {}) => inboxRow(entityId, {
+  priority, badge: 'Alert', canDismiss: false, canSnooze: true, alertKey: 'normalReport', actions: [{ verb: 'open', label: 'Open' }], ...extra,
+});
 
-test('the Inbox opens on All with Needs you first and Activity folded, snoozes to tomorrow with Undo in the owning project, and flags a crashed one', async () => {
+test('the Inbox filters by project or Host, triages each item where it lives, and agrees with the project rows on High', async () => {
   const wire = renderOnWire(<Home />);
   await wire.show('projects', { projects: [RELAY, ATLAS] });
   await wire.show('globalInbox', {
+    host: { items: [{ item: card('Sign in again', 'high', { kind: 'host_update', canDismiss: true, alertKey: 'normalHostUpdate' }) }], snoozed: [], done: [] },
     projects: [
-      { projectId: 'p1', syncedAt: 1, stale: false, counts: { needs: 1, ready: 0, unread: 1 }, items: [inboxRow('Pick a day', { kind: 'slice', bucket: 'needs_you' }), inboxRow('Quiet one')] },
+      { projectId: 'p1', syncedAt: 1, stale: false, counts: { needs: 1, ready: 0, unread: 1, high: 3 }, items: [card('Pick a day', 'high', { kind: 'slice' }), card('Quiet one', 'low', { readAt: 1 })] },
       { projectId: 'p2', syncedAt: 1, stale: true, counts: { needs: 0, ready: 1, unread: 0 }, items: [inboxRow('Ship it', { kind: 'release', bucket: 'ready_to_land' })] },
     ],
   });
   const inbox = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"]')!;
-  expect(Array.from(inbox().querySelectorAll('h3')).map((heading) => heading.textContent)).toEqual(['Needs you', 'Ready to land']);
-  expect(inbox().textContent).toContain('1 thing finished quietly');
-  expect(inbox().textContent).not.toContain('Quiet one');
+  const titles = () => Array.from(inbox().querySelectorAll('h4'), (heading) => heading.textContent).sort();
+  const headings = () => Array.from(inbox().querySelectorAll('h3'), (heading) => heading.textContent);
+  const badges = () => Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'), (row) => row.querySelector('[data-high]')?.firstChild?.textContent);
+  const pill = (label: string) => act(() => Array.from(inbox().querySelectorAll<HTMLButtonElement>('[aria-label="Project"] button')).find((each) => each.textContent === label)!.click());
+  expect(headings()).toEqual(['High · 5', 'Low · 1']);
+  expect(badges()).toEqual(['3', '1']);
+  expect(Array.from(inbox().querySelectorAll('[data-project]'), (each) => each.textContent).sort()).toEqual(['AAtlas', 'Host', 'RRelay', 'RRelay']);
+  expect(inbox().querySelectorAll('[aria-label="Unread"]')).toHaveLength(3);
   expect(inbox().textContent).toContain('May be out of date: Atlas.');
+  expect(button('2 more in Relay')).toBeDefined();
 
+  pill('Relay');
+  expect([headings(), titles()]).toEqual([['High · 3', 'Low · 1'], ['Pick a day', 'Quiet one']]);
   click('Snooze until tomorrow 9:00 AM');
+  expect(headings()).toEqual(['High · 2', 'Low · 1']);
   const [snooze] = wire.calls('chat.inbox') as { op: string; until: number }[];
   expect(snooze).toMatchObject({ op: 'snooze', kind: 'slice', entityId: 'Pick a day', occurrence: '1' });
   expect(new Date(snooze!.until).getHours()).toBe(9);
   await wire.answer('chat.inbox', { needs: [] });
-  const toast = wire.socket.toasts.get().at(-1)!;
-  act(() => toast.action!.run());
+  act(() => wire.socket.toasts.get().at(-1)!.action!.run());
   expect(wire.calls('chat.inbox').at(-1)).toMatchObject({ op: 'unsnooze', entityId: 'Pick a day' });
 
-  click('See activity');
-  expect(inbox().textContent).toContain('Quiet one');
+  pill('Host');
+  expect([headings(), titles()]).toEqual([['High · 1'], ['Sign in again']]);
+  click('Dismiss');
+  expect(wire.calls('global.inbox.triage')).toEqual([{ op: 'archive', kind: 'host_update', entityId: 'Sign in again', occurrence: '1' }]);
+  expect(Array.from(inbox().querySelectorAll('[aria-label="Show"] button'), (each) => each.textContent)).toEqual(['To do', 'Snoozed', 'Done1']);
+  expect(wire.views()).not.toContain('inbox');
 });
 
 /** Home under its desktop command bar, with the Quick task launcher opened by `opener` and `words` typed. */
@@ -212,18 +233,6 @@ test('a project removed while its quick task is typed is never swapped for anoth
   expect(line.value).toBe('Fix the date');
   enter();
   expect(wire.calledIn('pipeline.build')).toEqual(['p2']);
-});
-
-test('a project card counts all 51 open questions from the cached Inbox, asking no project', async () => {
-  const wire = renderOnWire(<Home />);
-  await wire.show('projects', { projects: [RELAY] });
-  await wire.show('globalInbox', {
-    projects: [{ projectId: 'p1', syncedAt: 1, stale: false, counts: { needs: 51, ready: 0, unread: 0 }, items: Array.from({ length: 50 }, (_, n) => inboxRow(`q${n}`, { kind: 'question', bucket: 'needs_you' })) }],
-  });
-  expect(document.querySelector('[data-count="Waiting on you"] dd')!.textContent).toBe('51');
-  expect(button('1 more in Relay')).toBeDefined();
-  expect(wire.views()).not.toContain('inbox');
-  expect(wire.calls('chat.inbox')).toEqual([]);
 });
 
 test('below the desktop shell, tablets included, Home adds the five host shortcuts with connection status beneath Projects', async () => {

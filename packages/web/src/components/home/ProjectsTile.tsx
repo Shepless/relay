@@ -4,14 +4,14 @@ import { messageOf } from '../../transport/error';
 import { useLastReady, useTransport, useView } from '../../transport/react';
 import type { ViewValue } from '../../transport/ws';
 import { cn } from '../../ui/cn';
-import { Monogram } from '../relay/Badge';
+import { Badge, Monogram } from '../relay/Badge';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { ActionMenu } from '../relay/Menu';
 import { EmptyState } from '../relay/Panel';
 import { StatusDot, type StatusTone } from '../relay/Status';
 import type { RemoveTarget } from '../RemoveProjectDialog';
-import { headsByProject, waitingOn } from './global-inbox-model';
+import { headsByProject, highBadge } from './global-inbox-model';
 import { HomeTile } from './HomeTile';
 
 type Project = ViewValue<'projects'>['projects'][number];
@@ -61,36 +61,35 @@ export function ProjectsTile({ projects, error, onRetry, onRemove, setup, classN
   }
   const heads = headsByProject(inbox);
   return (
-    <section aria-label="Projects" className={cn('flex min-w-0 flex-col gap-2', className)}>
-      <div className="flex min-h-7 items-center gap-2">
-        <h2 className="m-0 text-[15px] leading-5 font-semibold tracking-tight">Projects</h2>
-        <span className="text-muted-foreground tabular-nums">{projects.length}</span>
-      </div>
-      <ul aria-label="Projects" className="grid grid-cols-1 gap-3 md:grid-cols-2 min-[77.5rem]:grid-cols-4">
+    <HomeTile title="Projects" count={projects.length} className={className ?? ''}>
+      <ul aria-label="Projects" className="flex flex-col">
         {projects.map((project) => (
-          <ProjectCard
+          <ProjectRow
             key={project.projectId}
             project={project}
-            waiting={waitingOn(project, heads.get(project.projectId))}
+            // the Inbox's own count, so the two always agree
+            high={inbox === null ? 0 : highBadge(inbox, projects, { projectId: project.projectId })}
             stale={heads.get(project.projectId)?.stale === true}
             onRemove={onRemove}
           />
         ))}
       </ul>
-    </section>
+    </HomeTile>
   );
 }
 
 /** The one thing most worth saying about a project, with the engine's transition when it is mid-change. */
-function statusOf({ summary, engine }: Project, waiting: number, stale: boolean): { readonly tone: StatusTone; readonly text: ReactNode } {
+function statusOf({ summary, engine }: Project, stale: boolean): { readonly tone: StatusTone; readonly text: string } {
   if (engine === 'starting') return { tone: 'building', text: 'Starting' };
   if (engine === 'draining') return { tone: 'held', text: 'Stopping' };
   if (stale) return { tone: 'held', text: 'May be out of date' };
-  if (waiting > 0) return { tone: 'needs_user', text: 'Waiting on you' };
-  if (summary.active > 0) return { tone: 'building', text: <><b className="font-semibold text-foreground">{summary.active}</b> building</> };
-  if (summary.releaseReady > 0) return { tone: 'needs_user', text: 'Release ready' };
-  if (summary.queued > 0) return { tone: 'queued', text: <><b className="font-semibold text-foreground">{summary.queued}</b> queued</> };
-  return { tone: 'planned', text: 'Idle' };
+  const parts = [
+    summary.active > 0 ? `${summary.active} building` : null,
+    summary.queued > 0 ? `${summary.queued} queued` : null,
+    summary.releaseReady > 0 ? 'Release ready' : null,
+  ].filter((part) => part !== null);
+  const tone = summary.active > 0 ? 'building' : summary.releaseReady > 0 ? 'needs_user' : summary.queued > 0 ? 'queued' : 'planned';
+  return { tone, text: parts.length > 0 ? parts.join(', ') : 'Idle' };
 }
 
 const QUICK_LINKS: readonly { readonly screen: ProjectScreen; readonly label: string }[] = [
@@ -100,24 +99,18 @@ const QUICK_LINKS: readonly { readonly screen: ProjectScreen; readonly label: st
   { screen: 'architecture', label: 'Architecture' },
 ];
 
-interface ProjectCardProps {
+interface ProjectRowProps {
   readonly project: Project;
-  readonly waiting: number;
+  readonly high: number;
   readonly stale: boolean;
   readonly onRemove: (target: RemoveTarget) => void;
 }
 
-function ProjectCard({ project, waiting, stale, onRemove }: ProjectCardProps) {
+function ProjectRow({ project, high, stale, onRemove }: ProjectRowProps) {
   const socket = useTransport();
   const { projectId, path, summary, iconUrl } = project;
   const title = summary.title || projectId;
-  const status = statusOf(project, waiting, stale);
-  const counts = [
-    { label: 'Building', value: summary.active },
-    { label: 'Waiting on you', value: waiting },
-    { label: 'Queued', value: summary.queued },
-    { label: 'Ready releases', value: summary.releaseReady },
-  ];
+  const status = statusOf(project, stale);
   const restart = () => {
     socket.call('global.projects.restartEngine', { projectId }).then(
       () => socket.pushToast({ tone: 'success', title: 'Engine restarted', body: title }),
@@ -125,7 +118,7 @@ function ProjectCard({ project, waiting, stale, onRemove }: ProjectCardProps) {
     );
   };
   return (
-    <li className="relative flex min-w-0 flex-col gap-3 rounded-lg border border-edge bg-card px-4 pt-3.5 pb-2 hover:bg-secondary">
+    <li className="relative -mx-2 flex min-w-0 flex-col gap-1 px-2 py-2.5 not-first:border-t not-first:border-hairline hover:bg-secondary">
       <div className="flex min-w-0 items-center gap-2.5">
         <Monogram name={title} iconUrl={iconUrl} size="lg" />
         <div className="flex min-w-0 flex-1 flex-col">
@@ -135,6 +128,12 @@ function ProjectCard({ project, waiting, stale, onRemove }: ProjectCardProps) {
             <span className="truncate">{status.text}</span>
           </span>
         </div>
+        {high > 0 && (
+          <Badge data-high className="bg-warning/12 text-warning">
+            {high}
+            <span className="sr-only"> high priority</span>
+          </Badge>
+        )}
         <ActionMenu
           label={`More actions for ${title}`}
           variant="ghost"
@@ -146,15 +145,7 @@ function ProjectCard({ project, waiting, stale, onRemove }: ProjectCardProps) {
           ]}
         />
       </div>
-      <dl className="m-0 grid grid-cols-2 gap-x-5 gap-y-1 text-xs tabular-nums">
-        {counts.map(({ label, value }) => (
-          <div key={label} data-count={label} className="flex min-w-0 justify-between gap-2">
-            <dt className="truncate text-muted-foreground">{label}</dt>
-            <dd className={cn('m-0', value > 0 ? 'font-semibold text-foreground' : 'text-muted-foreground')}>{value}</dd>
-          </div>
-        ))}
-      </dl>
-      <div className="mt-auto flex min-w-0 items-center gap-2 border-t border-hairline pt-1.5">
+      <div className="flex min-w-0 items-center gap-2 pl-10">
         <nav aria-label={`${title} pages`} className="relative z-10 -ml-1.5 flex min-w-0 flex-1 flex-wrap gap-0.5">
           {QUICK_LINKS.filter(({ screen }) => screen !== 'architecture' || summary.architectureEnabled === true).map(({ screen, label }) => (
             <a key={screen} href={projectHref(projectId, screen)} className="touch-target rounded-sm px-1.5 py-1 text-xs font-medium text-muted-foreground hover:bg-selected hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary max-md:py-2 max-md:text-[13px] max-md:text-foreground">

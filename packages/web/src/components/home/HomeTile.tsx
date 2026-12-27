@@ -13,7 +13,7 @@ interface HomeTileProps {
   readonly children: ReactNode;
 }
 
-/** One matte card of Home's Bento grid. */
+/** One matte card of Home. */
 export function HomeTile({ title, count, note, actions, className, children }: HomeTileProps) {
   return (
     <section aria-label={title} className={cn('flex min-w-0 flex-col rounded-lg border border-edge bg-card px-4 py-3 md:px-5 md:py-4', className)}>

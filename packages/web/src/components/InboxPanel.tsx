@@ -30,6 +30,12 @@ interface InboxPanelProps extends InboxLists {
   readonly onRetry?: () => void;
   /** What leads on to older items under one view. */
   readonly older?: (view: InboxView) => ReactNode;
+  /** Home's message-inbox rows. */
+  readonly message?: boolean;
+  /** What shares the tabs' row, ahead of them. */
+  readonly lead?: ReactNode;
+  /** The exact High total where `rows` carry only some of them. */
+  readonly highTotal?: number | undefined;
 }
 
 const keyOf = (row: InboxRowData): string => moveKey(row, row.item);
@@ -49,6 +55,14 @@ function settled({ rows, snoozed, done }: InboxLists, moves: ReadonlyMap<string,
   return { rows: todo, snoozed: [...snoozed, ...nowSnoozed], done: [...nowDone, ...done] };
 }
 
+/** The lists as they stand now, and what each tab counts. */
+function tally(lists: InboxLists, moves: ReadonlyMap<string, InboxMove>, highTotal: number | undefined) {
+  const now = settled(lists, moves);
+  // what is carried short of the total stays counted; a move takes its own item off it
+  const uncarried = highTotal === undefined ? 0 : Math.max(0, highTotal - highOf(lists.rows));
+  return { now, uncarried, count: { todo: now.rows.length + uncarried, snoozed: now.snoozed.length, done: now.done.length } };
+}
+
 const LABEL: Readonly<Record<InboxPriority, string>> = { high: 'High', normal: 'Normal', low: 'Low' };
 
 const EMPTY: Readonly<Record<InboxView, { readonly title: string; readonly description: string }>> = {
@@ -58,36 +72,55 @@ const EMPTY: Readonly<Record<InboxView, { readonly title: string; readonly descr
 };
 
 /** The one Inbox list: what waits (High first), what is snoozed and what is done. Lead and Home feed it alike. */
-export function InboxPanel({ actions, loading = false, error = null, onRetry, older, ...lists }: InboxPanelProps) {
+export function InboxPanel({ actions, loading = false, error = null, onRetry, older, message = false, lead, highTotal, ...lists }: InboxPanelProps) {
   const [view, setView] = useState<InboxView>('todo');
   useReportedRows(actions, loading ? null : lists.rows);
-  const now = settled(lists, actions.moves);
-  const count = { todo: now.rows.length, snoozed: now.snoozed.length, done: now.done.length };
+  const { now, uncarried, count } = tally(lists, actions.moves, highTotal);
+  const tabs = <Tabs view={view} onView={setView} count={count} block={lead === undefined} />;
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <SegmentedControl
-        size="slim"
-        block
-        aria-label="Show"
-        items={(['todo', 'snoozed', 'done'] as const).map((value) => ({
-          value, label: { todo: 'To do', snoozed: 'Snoozed', done: 'Done' }[value], ...(count[value] ? { count: count[value] } : {}),
-        }))}
-        value={view}
-        onValueChange={(next) => setView(next as InboxView)}
-      />
-      {actions.error !== null && <p role="alert" className="caption text-destructive wrap-anywhere">{actions.error}</p>}
-      {error !== null && (
-        <div role="alert" className="flex min-w-0 flex-wrap items-center gap-3">
-          <p className="caption min-w-0 flex-1 text-destructive wrap-anywhere">{loading ? 'Couldn’t load the Inbox.' : 'Couldn’t update the Inbox, so this may be out of date.'} {error}</p>
-          {onRetry && <Button size="sm" variant="outline" icon="rotate-cw" onClick={onRetry}>Retry</Button>}
-        </div>
+      {lead === undefined ? tabs : (
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">{lead}{tabs}</div>
       )}
+      {actions.error !== null && <p role="alert" className="caption text-destructive wrap-anywhere">{actions.error}</p>}
+      {error !== null && <Failed error={error} loading={loading} onRetry={onRetry} />}
       {loading ? error === null && <Loading /> : (
         <>
-          {count[view] === 0 ? <EmptyState size="panel" icon="inbox" {...EMPTY[view]} /> : <Rows view={view} lists={now} actions={actions} />}
+          {count[view] === 0 ? <EmptyState size="panel" icon="inbox" {...EMPTY[view]} /> : <Rows view={view} lists={now} actions={actions} message={message} uncarried={uncarried} />}
           {older?.(view)}
         </>
       )}
+    </div>
+  );
+}
+
+interface TabsProps {
+  readonly view: InboxView;
+  readonly onView: (view: InboxView) => void;
+  readonly count: Readonly<Record<InboxView, number>>;
+  readonly block: boolean;
+}
+
+function Tabs({ view, onView, count, block }: TabsProps) {
+  return (
+    <SegmentedControl
+      size="slim"
+      block={block}
+      aria-label="Show"
+      items={(['todo', 'snoozed', 'done'] as const).map((value) => ({
+        value, label: { todo: 'To do', snoozed: 'Snoozed', done: 'Done' }[value], ...(count[value] ? { count: count[value] } : {}),
+      }))}
+      value={view}
+      onValueChange={(next) => onView(next as InboxView)}
+    />
+  );
+}
+
+function Failed({ error, loading, onRetry }: { readonly error: string; readonly loading: boolean; readonly onRetry: (() => void) | undefined }) {
+  return (
+    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-3">
+      <p className="caption min-w-0 flex-1 text-destructive wrap-anywhere">{loading ? 'Couldn’t load the Inbox.' : 'Couldn’t update the Inbox, so this may be out of date.'} {error}</p>
+      {onRetry && <Button size="sm" variant="outline" icon="rotate-cw" onClick={onRetry}>Retry</Button>}
     </div>
   );
 }
@@ -102,24 +135,39 @@ function Loading() {
 
 const rowKey = (row: InboxRowData): string => `${row.projectId ?? ''}/${row.item.kind}:${row.item.entityId}`;
 
-function Rows({ view, lists, actions }: { readonly view: InboxView; readonly lists: InboxLists; readonly actions: InboxActions }) {
+const highOf = (rows: readonly InboxRowData[]): number => byPriority(rows, (row) => row.item).high.length;
+
+interface RowsProps {
+  readonly view: InboxView;
+  readonly lists: InboxLists;
+  readonly actions: InboxActions;
+  readonly message: boolean;
+  /** High items counted but not listed. */
+  readonly uncarried: number;
+}
+
+function Rows({ view, lists, actions, message, uncarried }: RowsProps) {
   if (view === 'snoozed') {
-    return <FlatList aria-label="Snoozed" className="md:mx-0">{lists.snoozed.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} state={{ view, until: row.until }} />)}</FlatList>;
+    return <FlatList aria-label="Snoozed" className="md:mx-0">{lists.snoozed.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} state={{ view, until: row.until }} />)}</FlatList>;
   }
   if (view === 'done') {
-    return <FlatList aria-label="Done" className="md:mx-0">{lists.done.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} state={{ view, at: row.at, how: row.how, answer: row.answer }} />)}</FlatList>;
+    return <FlatList aria-label="Done" className="md:mx-0">{lists.done.map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} state={{ view, at: row.at, how: row.how, answer: row.answer }} />)}</FlatList>;
   }
   const groups = byPriority(lists.rows, (row) => row.item);
   return (
     <div className="flex min-w-0 flex-col">
-      {INBOX_PRIORITIES.filter((priority) => groups[priority].length > 0).map((priority) => (
-        // only High stands on cards; the rest are plain rows
-        <RailGroup key={priority} title={LABEL[priority]} count={groups[priority].length} queued={priority !== 'high'} phase="still">
-          <FlatList aria-label={LABEL[priority]} className="md:mx-0">
-            {groups[priority].map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} />)}
-          </FlatList>
-        </RailGroup>
-      ))}
+      {INBOX_PRIORITIES.map((priority) => {
+        const count = groups[priority].length + (priority === 'high' ? uncarried : 0);
+        if (count === 0) return null;
+        return (
+          // only High stands on cards; the rest are plain rows
+          <RailGroup key={priority} title={LABEL[priority]} count={count} queued={priority !== 'high'} phase="still">
+            <FlatList aria-label={LABEL[priority]} className="md:mx-0">
+              {groups[priority].map((row) => <InboxRow key={rowKey(row)} row={row} actions={actions} message={message} />)}
+            </FlatList>
+          </RailGroup>
+        );
+      })}
     </div>
   );
 }

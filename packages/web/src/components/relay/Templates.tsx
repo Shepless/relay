@@ -34,7 +34,7 @@ export function AppShell({ topBar, nav, aside, children, className }: AppShellPr
 }
 
 interface PageProps {
-  /** default 1024 for dashboards and grids; narrow 768 for forms and reading; wide 1280, centred, for Home's Bento. */
+  /** default 1024 for dashboards and grids; narrow 768 for forms and reading; wide 1280, centred, for Home. */
   readonly width?: 'default' | 'narrow' | 'wide';
   /** 6 between unrelated panels (default); 4 inside Settings. */
   readonly gap?: 4 | 6;

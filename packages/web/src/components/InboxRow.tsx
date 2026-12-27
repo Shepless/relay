@@ -7,6 +7,7 @@ import { answersInline, buttonsOf, InlineAnswer } from './inbox-item-parts';
 import { backAt, inboxKey, priorityOf } from './inbox-model';
 import { Monogram } from './relay/Badge';
 import { Button, IconButton } from './relay/Button';
+import { Icon } from './relay/Icon';
 import { FlatListRow } from './relay/Panel';
 import { ago } from './work-index';
 
@@ -41,24 +42,50 @@ const noteOf = (state: InboxRowState): string | null => {
   return `${how} · ${ago(state.at)}`;
 };
 
-function Heading({ row, state }: { readonly row: InboxRowData; readonly state: InboxRowState }) {
-  const { item, project, iconUrl, stale } = row;
+interface HeadingProps {
+  readonly row: InboxRowData;
+  readonly state: InboxRowState;
+  /** The airy message form: the dot says unread, since priority heads the group it is in. */
+  readonly message: boolean;
+}
+
+function Dot({ row: { item }, state, message }: HeadingProps) {
+  if (message) {
+    const unread = state.view === 'todo' && item.readAt === null;
+    return unread ? <span aria-label="Unread" role="img" className="size-2 shrink-0 rounded-full bg-primary" /> : <span aria-hidden="true" className="size-2 shrink-0" />;
+  }
   const priority = priorityOf(item);
-  const note = noteOf(state);
+  return <span data-priority={priority} aria-label={`${PRIORITY[priority].label} priority`} role="img" className={cn('size-2 shrink-0 rounded-full border-[1.5px]', PRIORITY[priority].dot)} />;
+}
+
+function Heading({ row, state, message }: HeadingProps) {
+  const { item, project, iconUrl, projectId } = row;
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
-        <span data-priority={priority} aria-label={`${PRIORITY[priority].label} priority`} role="img" className={cn('size-2 shrink-0 rounded-full border-[1.5px]', PRIORITY[priority].dot)} />
+    // a message's parts sit in the row's own grid, so its time reaches the far edge above the buttons
+    <div className={message ? 'contents' : 'flex min-w-0 flex-col gap-1'}>
+      <div className={cn('flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]', message && '@lg:col-span-2')}>
+        <Dot row={row} state={state} message={message} />
         {project !== undefined && (
-          <span className="inline-flex h-[22px] max-w-full min-w-0 items-center gap-1.5 rounded-sm bg-secondary pr-2 pl-1 font-semibold">
-            <Monogram name={project} iconUrl={iconUrl ?? null} /><span className="truncate">{project}</span>
+          <span data-project className="inline-flex h-[22px] max-w-full min-w-0 items-center gap-1.5 rounded-sm bg-secondary pr-2 pl-1 font-semibold">
+            {message && projectId === null ? <Icon name="server" size={14} /> : <Monogram name={project} iconUrl={iconUrl ?? null} />}
+            <span className="truncate">{project}</span>
           </span>
         )}
         {item.badge !== undefined && <span className="inline-flex h-[22px] items-center rounded-full border border-edge bg-secondary px-2 font-medium whitespace-nowrap">{item.badge}</span>}
         <span className="ml-auto text-xs tabular-nums whitespace-nowrap text-muted-foreground">{ago(item.occurredAt)}</span>
       </div>
-      <h4 className={cn('m-0 text-[13px] leading-[18px] wrap-anywhere', state.view === 'todo' ? 'font-semibold' : 'font-medium text-muted-foreground')}>{item.title}</h4>
-      <p className="m-0 text-xs leading-[18px] text-muted-foreground tabular-nums wrap-anywhere">
+      <Words row={row} state={state} message={message} />
+    </div>
+  );
+}
+
+/** What the item says, or what was done with it. */
+function Words({ row: { item, stale }, state, message }: HeadingProps) {
+  const note = noteOf(state);
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <h4 className={cn('m-0 wrap-anywhere', message ? 'text-[15px] leading-5' : 'text-[13px] leading-[18px]', state.view === 'todo' ? 'font-semibold' : 'font-medium text-muted-foreground')}>{item.title}</h4>
+      <p className={cn('m-0 text-muted-foreground tabular-nums wrap-anywhere', message ? 'text-[13px] leading-5' : 'text-xs leading-[18px]')}>
         {note ?? item.subtitle}
         {stale && <span className="text-warning"> · May be out of date</span>}
       </p>
@@ -70,30 +97,41 @@ interface InboxRowProps {
   readonly row: InboxRowData;
   readonly actions: InboxActions;
   readonly state?: InboxRowState;
+  /** Home's message-inbox rows: more air, an unread dot, and the buttons beside the message where there is room. */
+  readonly message?: boolean;
 }
 
 /**
  * The one Inbox card, the same wherever it is listed: it draws what the item declares (priority, badge, buttons, what it
  * can open, whether it can be put away), never what kind of item it is. A waiting card leaves as soon as it is dealt with.
  */
-export function InboxRow({ row, actions, state = TODO }: InboxRowProps) {
+export function InboxRow({ row, actions, state = TODO, message = false }: InboxRowProps) {
   const [answering, setAnswering] = useState<number | null>(null);
   const { item, projectId } = row;
   if (state.view === 'todo' && actions.moves.has(moveKey(row, item))) return null;
   return (
     <FlatListRow data-item={projectId === null ? inboxKey(item) : `${projectId}/${inboxKey(item)}`}>
-      <div className="@container flex min-w-0 flex-col gap-2 px-3 py-3">
-        <Heading row={row} state={state} />
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {state.view === 'todo' ? <Buttons row={row} actions={actions} answering={answering} onAnswering={setAnswering} /> : <AsideButtons row={row} actions={actions} state={state} />}
-          <Attachment row={row} />
-          {state.view === 'todo' && <PutAway row={row} actions={actions} />}
+      <div className={cn('@container flex min-w-0 flex-col gap-2 px-3', message ? 'py-4' : 'py-3')}>
+        <div className={cn('flex min-w-0 flex-col gap-2', message && '@lg:grid @lg:grid-cols-[minmax(0,1fr)_auto] @lg:items-end @lg:gap-x-3')}>
+          <Heading row={row} state={state} message={message} />
+          <Controls row={row} actions={actions} state={state} message={message} answering={answering} onAnswering={setAnswering} />
         </div>
         {answering !== null && projectId !== null && (
           <InlineAnswer projectId={projectId} item={item} cardId={answering} onAnswered={(answer) => actions.answered(row, item, answer)} />
         )}
       </div>
     </FlatListRow>
+  );
+}
+
+function Controls({ state, message, ...buttons }: ButtonsProps & { readonly state: InboxRowState; readonly message: boolean }) {
+  const { row, actions } = buttons;
+  return (
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', message && '@lg:max-w-80 @lg:justify-end')}>
+      {state.view === 'todo' ? <Buttons {...buttons} /> : <AsideButtons row={row} actions={actions} state={state} />}
+      <Attachment row={row} />
+      {state.view === 'todo' && <PutAway row={row} actions={actions} />}
+    </div>
   );
 }
 

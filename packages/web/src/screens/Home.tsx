@@ -35,7 +35,7 @@ function useHomeViews() {
 }
 
 /**
- * Home (`#/home`): the Inbox across every project, then a Bento of every project, the subscriptions, usage, the host and global setup. It reads only host-wide views,
+ * Home (`#/home`): the Inbox across every project beside the projects, subscriptions and host, then usage and global setup. It reads only host-wide views,
  * so opening it wakes no engine. Its header is the shell's: the command bar on desktop, the top bar on a phone.
  */
 export function Home() {
@@ -43,24 +43,34 @@ export function Home() {
   const phone = useMediaQuery(BELOW_DESKTOP);
   const [removing, setRemoving] = useState<RemoveTarget | null>(null);
   const firstRun = projects?.length === 0;
+  const projectsTile = (
+    <ProjectsTile
+      projects={projects}
+      error={projectsError}
+      onRetry={retryProjects}
+      onRemove={setRemoving}
+      setup={firstRun && <FirstRunSetup signedIn={subscriptions?.filter((each) => each.auth.signedIn).length ?? null} />}
+    />
+  );
   return (
     <>
       <Page width="wide" gap={4}>
-        {projects !== null && !firstRun && <GlobalInboxTile projects={projects} />}
-        <ProjectsTile
-          projects={projects}
-          error={projectsError}
-          onRetry={retryProjects}
-          onRemove={setRemoving}
-          setup={firstRun && <FirstRunSetup signedIn={subscriptions?.filter((each) => each.auth.signedIn).length ?? null} />}
-        />
-        {phone && <MobileHostShortcuts />}
+        {firstRun ? projectsTile : (
+          <div className="grid grid-cols-1 gap-3 md:gap-4 min-[62.5rem]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] min-[62.5rem]:items-start">
+            <div data-column="inbox" className="min-w-0">{projects !== null && <GlobalInboxTile projects={projects} />}</div>
+            <div data-column="status" className="flex min-w-0 flex-col gap-3 md:gap-4">
+              {projectsTile}
+              {phone && <MobileHostShortcuts />}
+              <SubscriptionsTile subscriptions={subscriptions} error={subscriptionsError} />
+              <HostTile />
+            </div>
+          </div>
+        )}
+        {firstRun && phone && <MobileHostShortcuts />}
         {!firstRun && (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-4 min-[77.5rem]:grid-cols-12">
-            <SubscriptionsTile subscriptions={subscriptions} error={subscriptionsError} className="min-[77.5rem]:col-span-6" />
-            <UsageTile className="min-[77.5rem]:col-span-6" />
-            <HostTile className="min-[77.5rem]:col-span-7" />
-            <GlobalSetupTile className="min-[77.5rem]:col-span-5" />
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-4">
+            <UsageTile />
+            <GlobalSetupTile />
           </div>
         )}
       </Page>
