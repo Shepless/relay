@@ -323,7 +323,7 @@ const workerFrame = discriminated(
   object({ type: literal('signin.exit'), signInId, code: nullable(number({ integer: true })) }),
   /** Answers `signin.check` with everything the worker now knows about itself. */
   object({ type: literal('signin.checked'), signInId, capabilities: workerCapabilities }),
-  /** Answers `reprobe` with what a fresh scan of the machine found. */
+  /** Answers `reprobe` with what a fresh scan of the machine found; also sent unasked when an AI tool's sign-in fails in a job. */
   object({ type: literal('reprobed'), requestId, capabilities: workerCapabilities }),
   /** Answers `logs`; the worker has already scrubbed secrets from every line. */
   object({ type: literal('logs_result'), requestId, ...workerLogFields }),

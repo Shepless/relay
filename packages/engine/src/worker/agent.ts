@@ -2,6 +2,7 @@
 // stdin and stdout carried over the link. The only thing rewritten on the way in is what names the main computer: the
 // session's folder and how relay-mcp is started and reached.
 import { workerChunks, type JobId, type ServerFrame, type WorkerCapabilities, type WorkerFrame } from '@relay-v3/contract';
+import { randomUUID } from 'node:crypto';
 import { RpcError } from '../acp/rpc';
 import { isAcpAuthError, runnerLaunch, spawnRunner, type RunnerProcess } from '../execution/agent-launch';
 import { wholeMachineBudget } from './budget';
@@ -39,6 +40,10 @@ interface AgentTurnInput {
 export interface AgentOptions {
   /** relay-mcp as this machine starts it. */
   readonly mcpCommand: readonly string[];
+  /** Notes that `runner` is signed out and answers what this machine can do now, without the wait of a full probe. */
+  readonly lapsed: (runner: string) => Promise<WorkerCapabilities>;
+  /** Where a lapse that could not be sent is noted. */
+  readonly report?: (message: string, error: unknown) => void;
   readonly spawn?: typeof spawnRunner;
   readonly supervise?: Supervise;
 }
@@ -87,10 +92,21 @@ function refusesSignIn(line: string): boolean {
   return typeof error?.code === 'number' && isAcpAuthError(new RpcError(error.code, String(error.message)));
 }
 
-export function createWorkerAgents({ mcpCommand, spawn = spawnRunner, supervise }: AgentOptions) {
+export function createWorkerAgents({ mcpCommand, lapsed, report = console.error, spawn = spawnRunner, supervise }: AgentOptions) {
   /** AI tools whose sign-in failed here, until `signedIn` or a restart of the worker clears them. */
   const signedOut = new Set<string>();
   const problem = (runner: string): string => `${runner} is not signed in on this worker: sign in there, then restart the worker`;
+
+  /** Marks `runner` signed out and, the first time, tells the server, which would otherwise keep placing its turns here. */
+  const lapse = async (runner: string, send: AgentTurnInput['send']): Promise<void> => {
+    if (signedOut.has(runner)) return;
+    signedOut.add(runner);
+    try {
+      send({ type: 'reprobed', requestId: randomUUID(), capabilities: await lapsed(runner) });
+    } catch (error) {
+      report(`relay-worker: could not report that ${runner} is signed out:`, error);
+    }
+  };
 
   const turn = ({ jobId, runner, send }: AgentTurnInput): AgentTurn => {
     /** Input that arrived before the tool started; null once it goes straight in. */
@@ -122,10 +138,11 @@ export function createWorkerAgents({ mcpCommand, spawn = spawnRunner, supervise 
 
       /** This turn's own refusal: another turn of the same tool may be signed out while this one works. */
       let refused = false;
+      let told: Promise<void> | undefined;
       const scan = lineReader((line) => {
         if (!refusesSignIn(line)) return;
         refused = true;
-        signedOut.add(runner);
+        told ??= lapse(runner, send);
       });
       child.stdout.setEncoding('utf8').on('data', (text: string) => {
         for (const chunk of workerChunks(text)) send({ type: 'job.output', jobId, stream: 'stdout', chunk });
@@ -139,7 +156,7 @@ export function createWorkerAgents({ mcpCommand, spawn = spawnRunner, supervise 
       signal.addEventListener('abort', stop, { once: true });
       // a write to a tool that has gone fails on its stdin (EPIPE); its exit says so
       child.stdin.on('error', () => undefined);
-      return new Promise((done) => {
+      const outcome = await new Promise<AgentOutcome>((done) => {
         const end = (exitCode: number | null, error?: string): void => {
           signal.removeEventListener('abort', stop);
           feed = () => undefined;
@@ -161,6 +178,9 @@ export function createWorkerAgents({ mcpCommand, spawn = spawnRunner, supervise 
           end(code, code === 0 ? undefined : signal ? `${runner} was killed by ${signal}` : `${runner} exited with code ${code}`));
         child.once('error', (error) => end(null, error.message));
       });
+      // before the job is said to be done: the slot it frees must not be offered another turn of this tool
+      await told;
+      return outcome;
     };
 
     return {

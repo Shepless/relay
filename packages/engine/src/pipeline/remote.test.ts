@@ -13,7 +13,7 @@ import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
 import { RecipeStore } from '../recipes/store';
-import type { LeaseClient } from '../views/session';
+import type { LeaseClient, RemoteAsk } from '../views/session';
 import { savePairing, TOOLS_FOLDER } from '../worker/credential';
 import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
@@ -95,13 +95,13 @@ async function slice() {
   symlinkSync('../.env', join(repo, 'config/linked'));
   new RecipeStore(conn).save('build', { copy: ['.env'], link: ['config'] }, 1);
 
-  const asked: boolean[] = [];
+  const asked: RemoteAsk[] = [];
   const released: string[] = [];
   const lost = new AbortController();
   const leases: LeaseClient = {
     async requestLease(_kind, _id, _signal, remote = false) {
       expect(released).toHaveLength(asked.length); // never two slots at once
-      asked.push(remote !== false);
+      asked.push(remote);
       return remote ? { granted: true, leaseId: 'remote', workerId, cancelled: lost.signal } : { granted: true, leaseId: 'local' };
     },
     renewLease: async () => 'granted',
@@ -234,6 +234,8 @@ test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
     // the attempt after a lost worker runs here
     expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'requeue', workerLost: true });
     expect(await run('repair', '[cut]', true)).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
+    // each turn that may travel names its own AI tool
+    expect(built.asked).toEqual([...Array<string>(5).fill('claude'), false]);
     expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);
     expect(readdirSync(jobsDir)).toEqual([]);
   } finally {

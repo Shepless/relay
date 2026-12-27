@@ -42,10 +42,16 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `);
 
+const capabilities: WorkerCapabilities = {
+  os: 'linux', arch: 'x64', cpuCores: 1, memoryMb: 1024, browser: { ready: false }, webgl: { ready: false },
+  tools: [{ name: 'claude', ready: true, signedIn: true }, { name: 'codex', ready: true, signedIn: true }],
+};
+
 /** Each supervised group: where it works and whether it was let go. */
 const supervised: { dir: string; over: boolean }[] = [];
 const agents = createWorkerAgents({
   mcpCommand: ['worker-mcp'],
+  lapsed: async () => agents.capabilities(capabilities),
   supervise: (pid, dir) => {
     const group = { dir, over: pid === undefined };
     supervised.push(group);
@@ -59,9 +65,11 @@ async function remoteTurn(jobId: JobId) {
   let toMain: (frame: WorkerFrame) => void = () => undefined;
   const stopping = new AbortController();
   let outcome: Promise<AgentOutcome> | undefined;
+  const sent: WorkerFrame[] = [];
   const fromWorker = (frame: WorkerFrame): void => {
     const read = parseWorkerFrame(JSON.stringify(frame));
     if (!read.ok) throw new Error(read.reason);
+    sent.push(read.frame);
     toMain(read.frame);
   };
   const turn = agents.turn({ jobId, runner: 'claude', send: fromWorker });
@@ -92,7 +100,7 @@ async function remoteTurn(jobId: JobId) {
   /** The text of each of the agent's messages in the transcript. */
   const said = (): string[] => (conn.prepare("SELECT payload_json FROM items WHERE session_id = ? AND kind = 'agent_message_chunk' ORDER BY ordinal").all('w1') as { payload_json: string }[])
     .map((row) => (JSON.parse(row.payload_json) as { text: string }).text);
-  return { session, said, outcome: () => outcome!, stop: () => stopping.abort() };
+  return { session, said, sent, outcome: () => outcome!, stop: () => stopping.abort() };
 }
 
 test('runs the tool in the worker folder with its Relay calls answered by main, and marks only the tool whose sign-in failed as signed out', async () => {
@@ -105,14 +113,18 @@ test('runs the tool in the worker folder with its Relay calls answered by main, 
   expect(await first.outcome()).toMatchObject({ status: 'cancelled' });
   expect(supervised).toEqual([{ dir: root, over: true }]);
 
-  const capabilities = { tools: [{ name: 'claude', ready: true }, { name: 'codex', ready: true }] } as unknown as WorkerCapabilities;
   expect(agents.capabilities(capabilities)).toEqual(capabilities);
   const beside = await remoteTurn('44444444-4444-4444-8444-444444444444' as JobId);
   const second = await remoteTurn('44444444-4444-4444-8444-444444444442' as JobId);
   expect(await second.session.prompt('sign out', 'step')).toMatchObject({ state: 'failed' });
   second.stop();
   await second.outcome();
-  expect(agents.capabilities(capabilities).tools).toMatchObject([{ name: 'claude', ready: true, signedIn: false }, { name: 'codex', ready: true }]);
+  // the server hears of the lapse before the job ends, so the freed slot is not offered another claude turn
+  const told = second.sent.filter(({ type }) => type === 'reprobed' || type === 'job.done');
+  expect(told).toMatchObject([
+    { type: 'reprobed', capabilities: { tools: [{ name: 'claude', ready: true, signedIn: false }, { name: 'codex', ready: true, signedIn: true }] } },
+    { type: 'job.done' },
+  ]);
   const refused = agents.turn({ jobId: '44444444-4444-4444-8444-444444444443' as JobId, runner: 'claude', send: vi.fn() });
   expect(await refused.run(root, new AbortController().signal)).toMatchObject({ status: 'failed', error: expect.stringContaining('not signed in') });
 
@@ -126,7 +138,7 @@ test('runs the tool in the worker folder with its Relay calls answered by main, 
 test('refuses to start a tool whose input outgrew the bound while the way to its Relay tools was opening', async () => {
   const jobId = '44444444-4444-4444-8444-444444444445' as JobId;
   const spawn = vi.fn<typeof spawnRunner>();
-  const turn = createWorkerAgents({ mcpCommand: ['worker-mcp'], spawn }).turn({ jobId, runner: 'codex', send: vi.fn() });
+  const turn = createWorkerAgents({ mcpCommand: ['worker-mcp'], lapsed: async () => capabilities, spawn }).turn({ jobId, runner: 'codex', send: vi.fn() });
   const outcome = turn.run(root, new AbortController().signal);
   turn.receive({ type: 'job.input', jobId, chunk: 'x'.repeat(16 * 1024 * 1024 + 1) });
   expect(await outcome).toMatchObject({ status: 'failed', error: expect.stringContaining('too much input') });

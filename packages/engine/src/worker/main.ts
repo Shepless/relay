@@ -137,7 +137,11 @@ async function run(deps: WorkerDeps): Promise<number> {
     await supervision.sweep(); // before the folders its processes are working in are cleared
     await resetJobs(deps.home);
     const probed = freshCapabilities(loggedProbe(deps.probe ?? probeCapabilities, (line) => ring.add(line)));
-    const agents = createWorkerAgents({ mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)), supervise: supervision.track });
+    const agents = createWorkerAgents({
+      mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)), supervise: supervision.track, report,
+      // only a known AI tool has a launcher, so only one can get as far as refusing its sign-in
+      lapsed: (runner) => capabilities.setSignedIn(runner as WorkerAiTool, false),
+    });
     // An AI tool whose sign-in failed in a job here is reported as signed out, until it is signed in again.
     const capabilities: Capabilities = Object.assign(async () => agents.capabilities(await probed()), {
       async setSignedIn(tool: WorkerAiTool, signedIn: boolean) {

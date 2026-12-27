@@ -1,4 +1,4 @@
-import type { RunId, ServerToEngine } from '@relay-v3/contract';
+import type { RunId, ServerToEngine, WorkerRunnableAiTool } from '@relay-v3/contract';
 import { expect, test, vi } from 'vitest';
 import { LeaseArbiter } from '../index';
 import { MAX_WAITERS_PER_PROJECT } from './leases';
@@ -30,8 +30,8 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
   const ask = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
     leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN });
   const release = (projectId: string, leaseId: string) => leases.receive(projectId, { type: 'lease.release', leaseId });
-  const askRemote = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
-    leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN, ...(kind === 'test' ? { remote: true } : { remoteTool: 'claude' }) });
+  const askRemote = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent', remoteTool: WorkerRunnableAiTool = 'claude') =>
+    leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN, ...(kind === 'test' ? { remote: true } : { remoteTool }) });
   return { clock, pressure, governor, leases, answers, ask, askRemote, release, waiting, store, placementsEnded, telemetries };
 }
 
@@ -481,6 +481,15 @@ test('lease-arbiter-remote-integration: a job that can run remotely falls back t
   ask('p-b', 'b2');
   expect(answers()).toEqual([]);
   expect(leases.status().leases[0]).toEqual({ kind: 'agent', active: 1, waiting: 2, cap: 1 });
+
+  // a worker with only codex takes the codex turn, not the claude one ahead of it in the queue
+  askRemote('p-d', 'd1', 'agent', 'codex');
+  expect(answers()).toEqual([]);
+  addWorker(store, 'two', { tools: [{ name: 'codex', ready: true, signedIn: true }] });
+  leases.workersChanged();
+  const placed = answers();
+  expect(placed).toEqual([granted('p-d', 'd1')]);
+  expect(workerOf(placed[0])).toBe('two');
 });
 
 test('lease-arbiter-remote-integration: a disconnected worker cancels its leases without moving them here or raising the local cap', () => {
