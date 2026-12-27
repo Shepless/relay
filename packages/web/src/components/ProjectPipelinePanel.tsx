@@ -142,17 +142,21 @@ function AutoPush({ settings, target, busy, set }: { readonly settings: Settings
   return (
     <StageSettingRow
       label="Auto-push to remote"
-      description={autoPushNote(settings.deliveryMode ?? 'direct', target, on)}
+      description={autoPushNote(settings, target, on)}
       control={<Switch aria-label="Auto-push to remote" checked={on} disabled={busy} onCheckedChange={(autoPush) => set({ autoPush })} />}
     />
   );
 }
 
-/** What the Auto-push switch does under delivery mode `mode`. */
-function autoPushNote(mode: Mode, target: string, on: boolean): string {
+/** What the Auto-push switch does under the project's delivery mode, and how its milestone branches land. */
+function autoPushNote({ deliveryMode: mode = 'direct', milestoneMergeMode }: Settings, target: string, on: boolean): string {
   if (mode === 'pull_request') {
     return on ? 'Work merged locally is pushed to origin. Pull requests push their own branches either way.'
       : 'Off: GitHub pull requests still push their own branches.';
+  }
+  if (mode === 'milestone_branch' && milestoneMergeMode === 'pull_request') {
+    return on ? `Pushes the milestone branch after each slice to origin, if the project has one. ${target} changes on GitHub, when the combined pull request merges.`
+      : 'Off: merged work stays on this computer until the combined pull request is opened.';
   }
   if (!on) return 'Off: merged work stays on this computer until you push it.';
   const branches = mode === 'milestone_branch' ? `the milestone branch after each slice, and ${target} when the milestone lands` : `${target} after each merge`;

@@ -43,6 +43,7 @@ async function show(chosen: Milestone, phone: boolean, mode: 'direct' | 'pull_re
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
     calls: (name: string) => named(name).map((message) => message.call?.input),
+    toasts: () => socket.toasts.get(),
   };
   if (reply.calls('release.settings').length > 0) {
     await (mode instanceof Error ? reply.fail('release.settings', mode.message) : reply.answer('release.settings', { settings: { targetBranch: 'main', milestoneMergeMode: mode } }));
@@ -60,12 +61,18 @@ test('a milestone without a branch reads no release settings, and an unreadable 
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Settings unavailable');
 });
 
-test.each([['desktop', false], ['390px phone', true]])('a milestone branch on a %s shows its pill and Preview link and merges to the target, refusals inline', async (_name, phone) => {
+test.each([['desktop', false], ['390px phone', true]])('a milestone branch on a %s shows its pill and Preview link and merges to the target, refusals inline and a failed push as a toast', async (_name, phone) => {
   const reply = await show(milestone({ branchName: 'relay/milestone-m6' }), phone);
   act(() => (landButton() as HTMLElement).click());
   expect(reply.calls('release.landMilestone')).toEqual([{ milestoneId: MILESTONE }]);
   await reply.fail('release.landMilestone', 'Slices are still unfinished');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Slices are still unfinished');
+
+  act(() => (landButton() as HTMLElement).click());
+  const warning = 'Warning: merged locally, but main could not be pushed to origin (offline)';
+  await reply.answer('release.landMilestone', { mode: 'direct', prUrl: null, prNumber: null, warning });
+  // With an action, since phones hide a toast that has none.
+  expect(reply.toasts()).toMatchObject([{ tone: 'warning', body: warning, action: { label: 'Push settings' } }]);
 });
 
 const text = (node: Element | null) => node?.textContent ?? '';

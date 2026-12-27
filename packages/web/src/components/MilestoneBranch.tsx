@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { projectHref } from '../layouts/nav';
+import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { PrBadge } from './PrBadge';
@@ -35,7 +35,8 @@ function landable(milestone: Milestone): boolean {
 /**
  * A milestone-branch delivery's own branch: its name, a link to the Preview, and either the combined pull request once
  * one exists and the action that lands the branch (merging it, or opening that request) unless that request is open.
- * Nothing for a milestone with no branch. A refused landing or an unreadable setting shows its reason inline.
+ * Nothing for a milestone with no branch. A refused landing or an unreadable setting shows its reason inline; a landing
+ * that could not be pushed is a toast, as landing clears the branch and takes this row away.
  */
 export function MilestoneBranch({ projectId, milestone, touch = false }: { readonly projectId: string; readonly milestone: Milestone; readonly touch?: boolean }) {
   const socket = useTransport();
@@ -47,7 +48,16 @@ export function MilestoneBranch({ projectId, milestone, touch = false }: { reado
   const land = async () => {
     setBusy(true);
     setError(null);
-    await socket.call('release.landMilestone', { milestoneId: milestone.milestoneId }, projectId).catch((refusal: unknown) => setError(messageOf(refusal)));
+    try {
+      const { warning } = await socket.call('release.landMilestone', { milestoneId: milestone.milestoneId }, projectId);
+      // The action also keeps the toast visible on phones, which hide a plain one.
+      if (warning) socket.pushToast({
+        tone: 'warning', title: 'Milestone merged, but not pushed', body: warning,
+        action: { label: 'Push settings', run: () => navigate(projectHref(projectId, 'settings', { tab: 'pipeline' })) },
+      });
+    } catch (refusal) {
+      setError(messageOf(refusal));
+    }
     setBusy(false);
   };
   const prUrl = milestone.prUrl ?? null;

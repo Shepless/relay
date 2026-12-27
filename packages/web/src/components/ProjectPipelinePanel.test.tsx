@@ -91,6 +91,10 @@ test('auto-push-ui-setting: Auto-push to remote is on by default, explains each 
   await screen.answer('release.settings', { settings: { targetBranch: 'main', deliveryMode: 'milestone_branch', autoPush: true }, status: STATUS(true) });
   expect(section()).toContain('the milestone branch after each slice, and main when the milestone lands');
   expect(screen.calls('release.settings').slice(1)).toEqual([{ op: 'set', changes: { autoPush: false } }, { op: 'set', changes: { autoPush: true } }]);
+  // A combined pull request moves main on GitHub: Relay never pushes it.
+  act(() => toggle().click());
+  await screen.answer('release.settings', { settings: { targetBranch: 'main', deliveryMode: 'milestone_branch', milestoneMergeMode: 'pull_request', autoPush: true }, status: STATUS(true) });
+  expect(section()).toContain('main changes on GitHub, when the combined pull request merges');
 });
 test('a failed release.settings read offers another try, and without a status gh reads as not connected', async () => {
   const screen = render();

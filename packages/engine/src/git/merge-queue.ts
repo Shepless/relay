@@ -182,7 +182,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const build = worktrees.buildFor(runId);
     // Landed before a restart: main already holds it, and only the worktree may be left to tidy away.
     if (build?.state === 'merged') await worktrees.remove(build, 'merged');
-    if (build?.state === 'merged' || (!build && worktrees.mergedBuildOf(runId))) return this.landedEarlier(runId);
+    if (build?.state === 'merged' || (!build && worktrees.mergedBuildOf(runId))) return this.landedEarlier(context);
     if (!build?.branch) return rebuildNeeded(`run ${runId} has no build worktree`);
     return this.landBuild(context, build, build.branch);
   }
@@ -195,17 +195,24 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const repo = worktrees.project.repoDir;
     const lane = await this.laneOf(context.sliceId);
     const main = lane.base;
-    if (lane.branch !== null && (await this.recover(context, build, lane, lane.branch))) return this.landedEarlier(runId);
+    if (lane.branch !== null && (await this.recover(context, build, lane, lane.branch))) return this.landedEarlier(context, lane);
     // Already on the lane: a restart after landing but before the runner settled. Landing again would be a no-op.
     if (await isAncestor(repo, tip, main)) return this.finish(context, build, lane, main, false);
     if (await this.landsAsTested(runId, main, tip)) return this.finish(context, build, lane, tip, false);
     return (await this.landBatch(context, build, branch, lane)) ?? this.landRebased(context, build, branch, lane);
   }
 
-  private landedEarlier(runId: string): StepResult {
+  /**
+   * Settles a slice that is already on its lane: landed by a batch, which pushed it, or before a restart, which may have come
+   * before the push. The branch is then pushed again, which changes nothing when `origin` already has it.
+   */
+  private async landedEarlier({ sliceId, runId }: StepContext, lane?: Lane): Promise<StepResult> {
     const summary = this.batched.get(runId);
     this.batched.delete(runId);
-    return summary ? { outcome: 'succeeded', summary } : ALREADY_MERGED;
+    if (summary) return { outcome: 'succeeded', summary };
+    // A pull request lands remotely: there is nothing to push, nor a target to fetch for it.
+    if (this.deliveryOf(sliceId).target.mode === 'pull_request') return ALREADY_MERGED;
+    return { ...ALREADY_MERGED, summary: `${ALREADY_MERGED.summary}${await this.autoPush(lane ?? (await this.laneOf(sliceId)))}` };
   }
 
   /** Settles a slice whose batch moved the branch before the engine could record it; false when there is none to settle. */

@@ -13,10 +13,11 @@ interface MilestoneRow {
   readonly title: string;
   readonly branchName: string | null;
   readonly prNumber: number | null;
+  readonly prState: string | null;
   readonly pushedSha: string | null;
 }
 
-const MILESTONE = 'SELECT id, code, title, branch_name AS branchName, pr_number AS prNumber, pr_pushed_sha AS pushedSha FROM milestones WHERE id = ?';
+const MILESTONE = 'SELECT id, code, title, branch_name AS branchName, pr_number AS prNumber, pr_state AS prState, pr_pushed_sha AS pushedSha FROM milestones WHERE id = ?';
 const SET_BRANCH = 'UPDATE milestones SET branch_name = ? WHERE id = ? AND branch_name IS NULL';
 const CLEAR_BRANCH = 'UPDATE milestones SET branch_name = NULL WHERE id = ?';
 const SET_PR = 'UPDATE milestones SET pr_number = ?, pr_url = ?, pr_state = ? WHERE id = ?';
@@ -101,14 +102,27 @@ async function checksOut(repoDir: string, ref: string): Promise<boolean> {
  */
 export async function pushIfConfigured(repo: string, branch: string, run: RunCommand): Promise<{ readonly pushed: string | null; readonly warning: string }> {
   if (!(await run('git', ['remote', 'get-url', 'origin'], repo)).ok) return { pushed: null, warning: '' };
-  const tip = await revParse(repo, `refs/heads/${branch}`);
-  const result = await run('git', ['push', '--quiet', 'origin', `${tip}:refs/heads/${branch}`], repo);
+  // Read through `run`, which reports a failure rather than throwing: the branch has already moved, so nothing here may fail the landing.
+  const head = await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], repo);
+  const tip = head.ok ? head.stdout.trim() : '';
+  const result = head.ok ? await run('git', ['push', '--quiet', 'origin', `${tip}:refs/heads/${branch}`], repo) : head;
   if (result.ok) return { pushed: tip, warning: '' };
   // The URL git quotes may carry a token; the rejection line says more than the command git was given.
   const lines = result.reason.replace(/\/\/[^/\s@]+@/g, '//').split('\n').map((line) => line.trim()).filter(Boolean);
   const why = (lines.find((line) => /rejected|fatal:/.test(line)) ?? lines[0] ?? 'unknown error').slice(0, 200);
   console.warn(`relay-engine: could not push ${branch} to origin: ${why}`);
   return { pushed: null, warning: `. Warning: merged locally, but ${branch} could not be pushed to origin (${why})` };
+}
+
+/**
+ * Deletes a landed milestone's branch on `origin`, only while it is still at the commit Relay last pushed there. Left
+ * behind, it would reject the pushes of a branch made again under the same name. Best effort: the landing stands either way.
+ */
+async function dropPushedBranch({ conn, worktrees, run }: MilestoneLandingDeps, milestoneId: string, branch: string, pushedSha: string): Promise<void> {
+  const ref = `refs/heads/${branch}`;
+  const dropped = await run('git', ['push', '--quiet', `--force-with-lease=${ref}:${pushedSha}`, 'origin', `:${ref}`], worktrees.project.repoDir);
+  if (dropped.ok) conn.transaction(() => conn.prepare(SET_PUSHED).run(null, milestoneId));
+  else console.warn(`relay-engine: left ${branch} on origin: it could not be deleted, or no longer holds what Relay pushed`);
 }
 
 /** What bringing the local target up to origin's did: the move it made, if any, and why it does not hold all of origin's commits (null once it does). */
@@ -193,7 +207,9 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
     conn.changed('milestones', milestone.id);
   });
   const autoPush = (conn.prepare(AUTO_PUSH).get() as { autoPush: number }).autoPush === 1;
-  const warning = autoPush ? (await pushIfConfigured(repo, target, deps.run)).warning : '';
+  const { pushed, warning } = autoPush ? await pushIfConfigured(repo, target, deps.run) : { pushed: null, warning: '' };
+  // Only once origin's target holds the work; an open pull request still needs its branch until the sync settles it.
+  if (pushed !== null && milestone.pushedSha !== null && milestone.prState !== 'open') await dropPushedBranch(deps, milestone.id, branch, milestone.pushedSha);
   return { ok: true, mode: 'direct', from: main, to: tip, paths, warning };
 }
 

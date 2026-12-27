@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
 import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
-import type { RunCommand } from './github';
+import { runCommand, type RunCommand } from './github';
 import { liveAdapters, type LiveDeps } from '../pipeline/adapters';
 import { RemoteJobError, type RemoteJobs } from '../pipeline/remote-jobs';
 import type { LeaseClient } from '../views/session';
@@ -646,6 +646,43 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
   if (mode === 'milestone_branch') expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM milestones WHERE id = 'm1'").get()).toEqual({ sha: sh(repo.repo, 'rev-parse', branch) });
   expect(sh(repo.repo, 'branch', '--list', 'relay/s*')).toBe('');
   if (mode === 'milestone_branch') expect([runtimeRow(conn, 'q').merge_queue_seq, read(preview, 'q.txt')]).toEqual([expect.any(Number), null]);
+});
+
+test.each(['before', 'after'])('auto-push-merge-and-batch: a batch cut off %s its landing was recorded is still pushed once the engine is back', async (when) => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const origin = addOrigin(repo.root, repo.repo);
+  let reached: () => void = () => undefined;
+  const pushing = new Promise<void>((resolve) => (reached = resolve));
+  // The first engine dies in its push: that never returns.
+  const dying: RunCommand = (command, args, cwd, input) => (args[0] === 'push' ? (reached(), new Promise(() => {})) : runCommand(command, args, cwd, input));
+  const first = testQueue(conn, worktrees, [], undefined, dying).queue;
+  const { clock, go } = await lineUp(conn, worktrees, first, { s1: { s1: '1' }, s2: { s2: '2' } });
+  if (when === 'before') {
+    const before = sh(repo.repo, 'rev-parse', 'main');
+    const record = conn.transaction.bind(conn);
+    const spy = vi.spyOn(conn, 'transaction').mockImplementation((work) => {
+      if (sh(repo.repo, 'rev-parse', 'main') === before) return record(work);
+      spy.mockRestore();
+      throw new Error('engine died');
+    });
+    await go();
+  } else {
+    void go();
+    await pushing;
+  }
+  expect(sh(origin, 'rev-parse', 'main')).not.toBe(sh(repo.repo, 'rev-parse', 'main'));
+
+  reconcileAfterRestart(conn, clock.now());
+  const { queue, retested } = testQueue(conn, worktrees);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  // A throw, standing in for the crash, costs s1 its place, so s2 is at the head then.
+  const [head, next] = when === 'before' ? ['s2', 's1'] : ['s1', 's2'];
+  expect(await drive(runner, clock, head!)).toEqual({ status: 'done' });
+  expect(sh(origin, 'log', '--format=%s', '-2', 'main')).toBe('s2\ns1');
+  expect(await drive(runner, clock, next!)).toEqual({ status: 'done' });
+  expect(retested).toEqual([]);
 });
 
 test.each([1, 2])('remote-merge-retest-binding: a worker pass for %s slice(s) lands only if the build stayed on the tested commit', async (count) => {

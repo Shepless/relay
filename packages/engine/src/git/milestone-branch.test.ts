@@ -7,12 +7,15 @@ import { addSlice, runtimeRow, scriptedAdapters, testProject, testRunner, workfl
 import { addOrigin, colleaguePush, commit, fakeGitHub, read, sh, tempRepo, testWorktrees } from './fixture';
 import type { RunCommand } from './github';
 import { MergeQueue } from './merge-queue';
-import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, milestoneBranchName, syncOpenPrStates } from './milestone-branch';
+import { ensureMilestoneBranch, fastForwardBranch, landMilestoneBranch, milestoneBranchName, pushIfConfigured, syncOpenPrStates } from './milestone-branch';
 import type { Worktrees } from './worktrees';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
-afterEach(() => repo.cleanup());
+afterEach(() => {
+  vi.restoreAllMocks();
+  repo.cleanup();
+});
 
 const BRANCH = 'relay/milestone-m1';
 const never = new AbortController().signal;
@@ -59,18 +62,43 @@ test('landing directly refuses unfinished slices, fast-forwards the target, and 
   expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toEqual({ ok: false, reason: '1 slice(s) of the milestone are still queued or active' });
   conn.db.exec("UPDATE slices SET state = 'completed' WHERE id = 's2'");
 
+  // As its slices' merges left it: pushed, and recorded.
+  sh(repo.repo, 'push', '--quiet', 'origin', BRANCH);
+  conn.prepare("UPDATE milestones SET pr_pushed_sha = ? WHERE id = 'm1'").run(sh(repo.repo, 'rev-parse', BRANCH));
   const from = sh(repo.repo, 'rev-parse', 'main');
   const landing = await landMilestoneBranch(deps, 'm1', 'direct', never);
   expect(landing).toMatchObject({ ok: true, mode: 'direct', from, paths: ['m.txt'], warning: '' });
   expect(sh(origin, 'rev-parse', 'main')).toBe(sh(repo.repo, 'rev-parse', 'main'));
   expect(sh(repo.repo, 'log', '-1', '--format=%s', 'main')).toBe('milestone work');
   expect(read(repo.repo, 'm.txt')).toBe('m');
-  expect(sh(repo.repo, 'branch', '--list', BRANCH)).toBe('');
+  expect([sh(repo.repo, 'branch', '--list', BRANCH), sh(origin, 'branch', '--list', BRANCH)]).toEqual(['', '']);
   expect(await worktrees.ensureMilestoneWorktree('other', 'relay/milestone-other', from).then((w) => w.id)).toBe('milestone-other');
   expect([branchName(conn), landedOf(conn)]).toEqual([{ branch: null }, { landed: 'main' }]);
   // Its commits were rebased as they landed: each slice keeps the range the milestone landed as.
   expect(conn.prepare("SELECT landed_from AS f, landed_to AS t, landed_paths_json AS p FROM slices WHERE id = 's1'").get()).toEqual({ f: from, t: sh(repo.repo, 'rev-parse', 'main'), p: '["m.txt"]' });
   expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toEqual({ ok: false, reason: 'The milestone has no branch to land' });
+});
+
+test('auto-push-failure-safe: a direct landing stands when its push is rejected or off, and origin keeps the milestone branch', async () => {
+  const origin = addOrigin(repo.root, repo.repo);
+  const { conn, deps } = await milestone(fakeGitHub(() => undefined).run);
+  sh(repo.repo, 'push', '--quiet', 'origin', BRANCH);
+  const tip = sh(repo.repo, 'rev-parse', BRANCH);
+  conn.prepare("UPDATE milestones SET pr_pushed_sha = ? WHERE id = 'm1'").run(tip);
+  const theirs = colleaguePush(repo.root, repo.repo, origin, 'main');
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const rejected = { ok: true, warning: expect.stringMatching(/main could not be pushed to origin \(.*rejected/) };
+  expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject(rejected);
+  expect([sh(repo.repo, 'rev-parse', 'main'), sh(origin, 'rev-parse', 'main'), sh(origin, 'rev-parse', BRANCH)]).toEqual([tip, theirs, tip]);
+
+  // The same landing with the setting off does not even try.
+  conn.db.exec('UPDATE project_settings SET auto_push = 0 WHERE id = 1');
+  commit((await ensureMilestoneBranch(conn, deps.worktrees, { id: 'm1', code: null, branchName: null })).worktree.path, { 'n.txt': 'n' }, 'more');
+  expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toMatchObject({ ok: true, warning: '' });
+  expect(sh(origin, 'rev-parse', 'main')).toBe(theirs);
+
+  // A branch that cannot be read is a warning too, never an error thrown after the landing.
+  expect(await pushIfConfigured(repo.repo, 'gone', deps.run)).toEqual({ pushed: null, warning: expect.stringContaining('gone could not be pushed') });
 });
 
 test('landing directly rebases onto a moved target and tests again; a failing test or a conflict keeps the branch', async () => {
