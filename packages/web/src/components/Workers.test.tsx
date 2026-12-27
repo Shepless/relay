@@ -10,7 +10,7 @@ type Sent = { readonly subId?: string; readonly callId?: number; readonly call?:
 const BOX = '00000000-0000-4000-8000-0000000000aa';
 const STATE = {
   workers: [{
-    id: BOX, name: 'box', status: 'online', paused: false, createdAt: 1, lastSeenAt: 1, telemetry: null, running: 1, slots: 4, signIns: [],
+    id: BOX, name: 'box', status: 'online', paused: false, labels: [], createdAt: 1, lastSeenAt: 1, telemetry: null, running: 1, slots: 4, signIns: [],
     capabilities: { os: 'linux', arch: 'x64', cpuCores: 16, memoryMb: 32_768, tools: [{ name: 'git', version: '2.45', ready: true }, { name: 'codex', ready: true, signedIn: false }], browser: { ready: false, problem: 'no Chromium' }, webgl: { ready: true } },
   }],
   serverVersion: '3.93.0', requests: [], setups: [],
@@ -235,7 +235,7 @@ test('the main host heads the list like a worker card, and offers re-probing and
   vi.useFakeTimers();
   const screen = await render();
   const capabilities = { ...STATE.workers[0]!.capabilities, provision: true, version: '3.93.0' };
-  const localHost = { name: 'mac', version: '3.93.0', running: 2, slots: 8, telemetry: { cpuPercent: 40.2, memUsedMb: 4096, memTotalMb: 16_384, load1m: 1 }, capabilities, provisioning: false, uptimeMs: 90_000_000, activeEngines: 2, totalEngines: 5, disk: { freeBytes: 50 * 1024 ** 3, totalBytes: 200 * 1024 ** 3 } };
+  const localHost = { name: 'mac', version: '3.93.0', running: 2, slots: 8, telemetry: { cpuPercent: 40.2, memUsedMb: 4096, memTotalMb: 16_384, load1m: 1 }, capabilities, provisioning: false, labels: [], uptimeMs: 90_000_000, activeEngines: 2, totalEngines: 5, disk: { freeBytes: 50 * 1024 ** 3, totalBytes: 200 * 1024 ** 3 } };
   const state = { ...STATE, localHost };
   await screen.answer(state);
   const card = named('mac');

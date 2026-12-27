@@ -107,6 +107,9 @@ test('an engine shares the host\'s workers, revoking ends one, and a raw sign-in
   expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ slots: 4 });
   expect((await manage({ op: 'setPaused', workerId, paused: true })).workers[0]).toMatchObject({ paused: true, running: 1 });
   expect((await manage({ op: 'setPaused', workerId, paused: false })).workers[0]).toMatchObject({ paused: false });
+  expect((await manage({ op: 'setLabels', workerId, labels: ['gpu'] as never })).workers[0]).toMatchObject({ labels: ['gpu'] });
+  await manage({ op: 'setLabels', labels: ['solidworks'] as never });
+  expect(store.workers.localLabels()).toEqual(['solidworks']);
 
   const routes = { handlers: control.handlers } as unknown as HostRoutes;
   const engine = (input: unknown) =>
@@ -118,6 +121,7 @@ test('an engine shares the host\'s workers, revoking ends one, and a raw sign-in
 
   expect(await manage({ op: 'revoke', workerId })).toMatchObject({ workers: [{ status: 'revoked' }] });
   await expect(manage({ op: 'revoke', workerId })).resolves.toBeDefined();
+  await expect(manage({ op: 'setLabels', workerId, labels: [] })).rejects.toMatchObject({ code: 'conflict' });
 });
 
 test('re-probe and logs reach only an online worker that answers them, and an engine reads the log too', async () => {

@@ -1,6 +1,6 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
-import { environmentArch, environmentOs } from '../environment';
+import { environmentArch, environmentOs, machineLabels } from '../environment';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
 import { WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
@@ -414,7 +414,7 @@ export const GLOBAL_PROCEDURES = {
   /**
    * The remote worker machines, shared by every project and balanced automatically: list them, issue a pairing code, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
-   * `signInCancel`), pause or resume one (`setPaused`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`), install every missing base tool or the named ones (`provision`), or switch it to this server's release (`update`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
+   * `signInCancel`), pause or resume one (`setPaused`), label a worker or this computer (`setLabels`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`), install every missing base tool or the named ones (`provision`), or switch it to this server's release (`update`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
    * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`, `provisionResult` only from `provision`, `updateResult` only from `update`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
@@ -425,6 +425,8 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('pair'), name: optional(workerName), serverUrl: optional(name) }),
       object({ op: literal('revoke'), workerId }),
       object({ op: literal('setPaused'), workerId, paused: boolean() }),
+      /** Replaces a machine's labels: the worker's, or this computer's when `workerId` is left out. */
+      object({ op: literal('setLabels'), workerId: optional(workerId), labels: machineLabels }),
       /** `host` is `user@host` or an SSH alias known to the server's computer; setup runs in the background. */
       object({ op: literal('sshSetup'), host: name, name: optional(workerName), serverUrl: name }),
       object({ op: literal('approveJoin'), requestId: name }),
@@ -455,6 +457,8 @@ export const GLOBAL_PROCEDURES = {
         status: oneOf(['offline', 'online', 'revoked']),
         /** Takes no new jobs until resumed; whatever it is running finishes. */
         paused: boolean(),
+        /** What the owner says this machine has, such as hardware or a licence. */
+        labels: array(string()),
         capabilities: nullable(workerCapabilities),
         /** The latest heartbeat's live load; null until the worker has reported one. */
         telemetry: nullable(workerTelemetry),
@@ -479,6 +483,7 @@ export const GLOBAL_PROCEDURES = {
         telemetry: nullable(workerTelemetry),
         capabilities: nullable(workerCapabilities),
         provisioning: boolean(),
+        labels: array(string()),
         /** How long this server has run, the project engines awake out of all projects, and the disk Relay's home is on. */
         uptimeMs: optional(count),
         activeEngines: optional(count),

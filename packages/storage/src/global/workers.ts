@@ -1,4 +1,4 @@
-import type { WorkerCapabilities, WorkerId } from '@relay-v3/contract';
+import { machineLabels, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
 import type { SqlConnection } from '../migrations/runner';
 import { writeOne } from './write';
@@ -13,19 +13,21 @@ interface Worker {
   readonly status: 'offline' | 'online' | 'revoked';
   /** Takes no new jobs until resumed; whatever it is running finishes. */
   readonly paused: boolean;
+  /** What the owner says it has. */
+  readonly labels: string[];
   /** What it last reported; null until it first has. */
   readonly capabilities: WorkerCapabilities | null;
   readonly createdAt: number;
   readonly lastSeenAt: number | null;
 }
 
-type WorkerRow = Omit<Worker, 'capabilities' | 'paused'> & { capabilitiesJson: string | null; paused: number };
+type WorkerRow = Omit<Worker, 'capabilities' | 'paused' | 'labels'> & { capabilitiesJson: string | null; paused: number; labelsJson: string };
 
 // A credential is a long random token, not a password, so one unsalted SHA-256 is enough and can be looked up by index.
 const hashOf = (credential: string): string => createHash('sha256').update(credential).digest('hex');
 
 /**
- * The `workers` table. A credential goes in as text and is hashed here, so no caller can store it. A revoked worker
+ * The `workers` table, and this computer's labels beside it. A credential goes in as text and is hashed here, so no caller can store it. A revoked worker
  * stays listed and never signs in again. Every worker serves every project; legacy `worker_projects` rows are only cleaned up.
  */
 export class Workers {
@@ -51,13 +53,14 @@ export class Workers {
   list(): Worker[] {
     const rows = this.conn
       .prepare(
-        `SELECT id, name, status, paused, capabilities_json AS capabilitiesJson, created_at AS createdAt, last_seen_at AS lastSeenAt
+        `SELECT id, name, status, paused, labels_json AS labelsJson, capabilities_json AS capabilitiesJson, created_at AS createdAt, last_seen_at AS lastSeenAt
         FROM workers ORDER BY created_at, id`,
       )
       .all() as unknown as WorkerRow[];
-    return rows.map(({ capabilitiesJson, paused, ...row }) => ({
+    return rows.map(({ capabilitiesJson, labelsJson, paused, ...row }) => ({
       ...row,
       paused: paused === 1,
+      labels: JSON.parse(labelsJson) as string[],
       capabilities: capabilitiesJson === null ? null : (JSON.parse(capabilitiesJson) as WorkerCapabilities),
     }));
   }
@@ -75,6 +78,21 @@ export class Workers {
   /** Pauses or resumes the worker; false when there is no such worker or it is revoked. */
   setPaused(id: WorkerId, paused: boolean): boolean {
     return writeOne(this.conn, WORKERS, id, "UPDATE workers SET paused = ? WHERE id = ? AND status <> 'revoked'", paused ? 1 : 0, id);
+  }
+
+  /** Replaces the worker's labels; false when there is no such worker or it is revoked. */
+  setLabels(id: WorkerId, labels: readonly string[]): boolean {
+    return writeOne(this.conn, WORKERS, id, "UPDATE workers SET labels_json = ? WHERE id = ? AND status <> 'revoked'", JSON.stringify(machineLabels.parse(labels)), id);
+  }
+
+  /** This computer's labels: it has no worker row. */
+  localLabels(): string[] {
+    const row = this.conn.prepare('SELECT local_labels_json AS json FROM settings WHERE id = 1').get();
+    return JSON.parse(row!['json'] as string) as string[];
+  }
+
+  setLocalLabels(labels: readonly string[]): void {
+    writeOne(this.conn, WORKERS, 'local', 'UPDATE settings SET local_labels_json = ? WHERE id = 1', JSON.stringify(machineLabels.parse(labels)));
   }
 
   /** Stores what the worker probed; false when there is no such worker or it is revoked. */

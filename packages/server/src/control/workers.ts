@@ -249,6 +249,14 @@ export function createWorkerControl({
         find(input.workerId);
         if (!workers.setPaused(input.workerId, input.paused)) throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
         return undefined;
+      case 'setLabels':
+        if (input.workerId === undefined) {
+          workers.setLocalLabels(input.labels);
+          return undefined;
+        }
+        find(input.workerId);
+        if (!workers.setLabels(input.workerId, input.labels)) throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
+        return undefined;
       case 'sshSetup':
         startSetup(input);
         return undefined;
@@ -318,7 +326,7 @@ export function createWorkerControl({
   const localView = (): RpcOutput<'global.workers'>['localHost'] => {
     if (!localHost) return undefined;
     const { running, slots, telemetry, capabilities, provisioning } = localHost.snapshot();
-    return { name: machineNameOf(), version, running, slots, telemetry, capabilities, provisioning, ...hostStats?.() };
+    return { name: machineNameOf(), version, running, slots, telemetry, capabilities, provisioning, labels: workers.localLabels(), ...hostStats?.() };
   };
 
   /** Asked once per process; a key that cannot be read or made is not retried on every poll. */

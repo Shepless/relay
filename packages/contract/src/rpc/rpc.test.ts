@@ -1034,18 +1034,18 @@ test('global.host.access takes each op and answers the access with a token only 
 test('global.workers takes each op and answers no credential', () => {
   const { input, output } = RPC_CATALOG['global.workers'];
   const workerId = RUN;
-  for (const value of [{ op: 'list' }, { op: 'pair' }, { op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' }, { op: 'revoke', workerId }, { op: 'setPaused', workerId, paused: true }, { op: 'installTool', workerId, tool: 'agy' }, { op: 'provision', workerId }, { op: 'provision', workerId, tools: ['git', 'browser'] }, { op: 'update', workerId }]) {
+  for (const value of [{ op: 'list' }, { op: 'pair' }, { op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' }, { op: 'revoke', workerId }, { op: 'setPaused', workerId, paused: true }, { op: 'setLabels', workerId, labels: ['gpu', 'xcode-16'] }, { op: 'setLabels', labels: [] }, { op: 'installTool', workerId, tool: 'agy' }, { op: 'provision', workerId }, { op: 'provision', workerId, tools: ['git', 'browser'] }, { op: 'update', workerId }]) {
     expect(input.safeParse(value), value.op).toMatchObject({ ok: true });
   }
-  for (const value of [{ op: 'revoke', workerId: 'box' }, { op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: [] }, { op: 'authorize', workerId, projectId: 'p1', allowed: false }, { op: 'pair', name: 'x'.repeat(65) }, { op: 'setPaused', workerId }, { op: 'installTool', workerId, tool: 'left-pad' }, { op: 'provision', workerId, tools: ['node'] }, { op: 'update' }]) {
+  for (const value of [{ op: 'revoke', workerId: 'box' }, { op: 'setProjectRouting', projectId: 'p1', mode: 'remote_only', needs: [] }, { op: 'authorize', workerId, projectId: 'p1', allowed: false }, { op: 'pair', name: 'x'.repeat(65) }, { op: 'setPaused', workerId }, { op: 'setLabels', labels: ['Has Space'] }, { op: 'setLabels', labels: ['gpu', 'gpu'] }, { op: 'installTool', workerId, tool: 'left-pad' }, { op: 'provision', workerId, tools: ['node'] }, { op: 'update' }]) {
     expect(input.safeParse(value), JSON.stringify(value)).toMatchObject({ ok: false });
   }
-  const worker = { id: workerId, name: 'box', status: 'offline', paused: false, capabilities: null, createdAt: 1, lastSeenAt: null, telemetry: null, running: 0, slots: 0, signIns: [] };
+  const worker = { id: workerId, name: 'box', status: 'offline', paused: false, labels: [], capabilities: null, createdAt: 1, lastSeenAt: null, telemetry: null, running: 0, slots: 0, signIns: [] };
   expect(output.safeParse({ serverVersion: '3.92.0', workers: [worker], requests: [], setups: [], pairing: { code: 'abc', expiresAt: 2, command: 'relay worker pair <server-url>' } })).toMatchObject({ ok: true });
   expect(output.safeParse({ serverVersion: '3.92.0', workers: [worker], requests: [], setups: [], installResult: { workerId, tool: 'claude', ok: false, error: 'npm failed' }, provisionResult: { workerId, ok: true, results: [{ tool: 'git', status: 'already_ready', error: null }] }, updateResult: { workerId, ok: true, error: null } })).toMatchObject({ ok: true });
   const telemetry = { cpuPercent: 3, memUsedMb: 100, memTotalMb: 200, load1m: 0.1 };
   for (const extra of [{ telemetry }, { telemetry: null }]) expect(output.safeParse({ serverVersion: '3.92.0', workers: [{ ...worker, ...extra }], requests: [], setups: [] })).toMatchObject({ ok: true });
-  const localHost = { name: 'This computer', version: '3.92.0', running: 0, slots: 1, telemetry: null, capabilities: null, provisioning: false };
+  const localHost = { name: 'This computer', version: '3.92.0', running: 0, slots: 1, telemetry: null, capabilities: null, provisioning: false, labels: ['gpu'] };
   const host = { uptimeMs: 5, activeEngines: 1, totalEngines: 3, disk: { freeBytes: 1, totalBytes: 2 } };
   expect(output.safeParse({ serverVersion: '3.92.0', sshPublicKey: 'ssh-ed25519 AAAA', workers: [], requests: [], setups: [], localHost: { ...localHost, ...host } })).toMatchObject({ ok: true });
   expect(output.safeParse({ serverVersion: '3.92.0', sshPublicKey: null, workers: [], requests: [], setups: [], localHost })).toMatchObject({ ok: true });

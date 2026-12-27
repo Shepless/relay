@@ -41,7 +41,7 @@ test('status and capabilities read back as they were set', () => {
   store.workers.setStatus(first, 'online');
   store.workers.setCapabilities(first, capabilities);
 
-  expect(store.workers.list()[0]).toEqual({ id: first, name: 'box', status: 'online', paused: false, capabilities, createdAt: 10, lastSeenAt: 20 });
+  expect(store.workers.list()[0]).toEqual({ id: first, name: 'box', status: 'online', paused: false, labels: [], capabilities, createdAt: 10, lastSeenAt: 20 });
 });
 
 test('a pause outlasts a restart and reconnection until resumed, and a revoked worker takes none', () => {
@@ -59,6 +59,24 @@ test('a pause outlasts a restart and reconnection until resumed, and a revoked w
 
   reopened.workers.revoke(first);
   expect(reopened.workers.setPaused(first, true)).toBe(false);
+});
+
+test('labels are kept per machine and only valid ones are stored', () => {
+  const { store, announced } = paired();
+  announced.length = 0;
+
+  expect(store.workers.setLabels(first, ['xcode-16', 'gpu'])).toBe(true);
+  store.workers.setLocalLabels(['solidworks']);
+  expect(announced).toEqual([['workers', first], ['workers', 'local']]);
+  expect(store.workers.list().map((worker) => worker.labels)).toEqual([['xcode-16', 'gpu'], []]);
+  expect(store.workers.localLabels()).toEqual(['solidworks']);
+
+  for (const bad of [['Has Space'], ['gpu', 'gpu'], Array.from({ length: 17 }, (_, n) => `l${n}`)]) {
+    expect(() => store.workers.setLabels(first, bad), bad.join()).toThrow();
+    expect(() => store.workers.setLocalLabels(bad), bad.join()).toThrow();
+  }
+  store.workers.revoke(first);
+  expect(store.workers.setLabels(first, [])).toBe(false);
 });
 
 test('revoking, deleting a worker or removing a project cleans up the links', () => {

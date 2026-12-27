@@ -37,6 +37,10 @@ const nonEmpty = <T>(schema: ReturnType<typeof limited<T>>, what: string) =>
 export const environmentOs = oneOf(['linux', 'darwin', 'win32'] as const);
 export const environmentArch = oneOf(['x64', 'arm64'] as const);
 
+/** The labels the owner gives a machine, which a project's `requires` is matched against. */
+export const machineLabels = refine(limited(toolName, ENVIRONMENT_LIMITS.requires), (labels) =>
+  (new Set(labels).size === labels.length ? null : 'a label is listed twice'));
+
 const environmentSchema = object({
   version: oneOf(['1'] as const),
   os: nonEmpty(limited(environmentOs, ENVIRONMENT_LIMITS.os), 'os'),

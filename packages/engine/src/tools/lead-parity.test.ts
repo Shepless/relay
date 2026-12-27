@@ -173,6 +173,7 @@ const FIELD_GAPS: Readonly<Record<string, string>> = {
   'chat.list#includeDone': 'chat list leaves out chats marked done.',
   'chat.end#how=close': 'Closing a chat.',
   'chat.end#how=close.sessionId': 'Closing a chat.',
+  ...Object.fromEntries(['', '.workerId', '.labels'].map((field) => [`global.workers#op=setLabels${field}`, 'Lead\'s label edit ships with the Workers label editor.'])),
 };
 
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
