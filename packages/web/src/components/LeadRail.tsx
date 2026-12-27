@@ -373,7 +373,7 @@ function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { i
     actions.clear(priority, inbox && inbox.counts[priority] > 0 ? [projectId] : [], hosted);
   };
   return (
-    <div className="p-1">
+    <div className="flex min-h-full flex-1 flex-col p-1">
       <InboxPanel {...lists} totals={totalsOf(inbox, host)} doneHasMore={inbox !== null && doneCapped(inbox)} onClearPriority={clear} actions={shown} loading={inbox === null} error={error} onRetry={retry} older={older} jumpOf={jumpOf} />
     </div>
   );

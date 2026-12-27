@@ -280,7 +280,7 @@ const EMPTY_TONE = {
 
 interface EmptyStateProps {
   readonly tone?: keyof typeof EMPTY_TONE;
-  /** page: whole view, no frame. panel: dashed frame inside a populated page. inline: one muted line. */
+  /** page: whole view. panel: a section inside a populated page. inline: one muted line. All centered and frameless. */
   readonly size?: 'page' | 'panel' | 'inline';
   /** The screen's own nav icon. Not used for inline. */
   readonly icon?: IconName;
@@ -295,12 +295,12 @@ interface EmptyStateProps {
 export function EmptyState({ size = 'page', icon, title, description, action, tone = 'default', role }: EmptyStateProps) {
   const { role: defaultRole, tile, text } = EMPTY_TONE[tone];
   const announcement = role ?? defaultRole;
-  if (size === 'inline') return <div role={announcement} className={cn('w-full rounded-lg border border-dashed border-input p-4 text-center text-xs', text)}>{description}</div>;
+  if (size === 'inline') return <div role={announcement} className={cn('w-full px-4 py-6 text-center text-xs', text)}>{description}</div>;
   return (
     <div
       role={announcement}
       {...(size === 'page' ? { 'data-empty-state': 'page' } : {})}
-      className={cn('flex w-full flex-col items-center gap-1 text-center', size === 'panel' ? 'justify-center rounded-lg border border-dashed border-input p-4' : 'flex-1 justify-center px-6 py-8', tone === 'error' && text)}
+      className={cn('flex w-full flex-1 flex-col items-center justify-center gap-1 px-6 py-8 text-center', tone === 'error' && text)}
     >
       {icon ? (
         <span className="mb-2">
