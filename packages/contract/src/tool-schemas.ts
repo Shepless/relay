@@ -679,6 +679,7 @@ const ACTION_SETS = {
       serverUrl: text('The http(s) address the new machine reaches this Relay server at, to complete the join command.'),
       aiTool: choice(WORKER_AI_TOOLS, 'Which AI tool on the worker ("agy" is Gemini).'),
       methodId: text('How to sign in, when the tool offers more than one way (claude: claudeai, console, sso).'),
+      lines: int(`How many of the latest log lines to read, 1 to ${WORKER_LIMITS.logLines} (default 200).`, 1),
     },
     actions: {
       list: { does: 'List the paired worker machines (status, what each probed, jobs running, whether it may work for this project) and where this project\'s work runs.' },
@@ -687,6 +688,8 @@ const ACTION_SETS = {
       revoke: { does: 'Cut a worker off for good, for every project; the machine must be paired again to return.', needs: ['workerId'] },
       sign_in: { does: 'Start signing an AI tool on a worker in; the owner finishes it in Server Settings → Workers.', needs: ['workerId', 'aiTool'], takes: ['methodId'] },
       cancel_sign_in: { does: 'Cancel a sign-in running on a worker.', needs: ['workerId', 'aiTool'] },
+      reprobe: { does: 'Scan an online worker\'s tools and capabilities again now (can take a few minutes).', needs: ['workerId'] },
+      logs: { does: 'Read an online worker daemon\'s recent log lines, secrets removed.', needs: ['workerId'], takes: ['lines'] },
       pair: { does: 'Ask the owner to issue a single-use pairing code (valid ten minutes) for a new worker machine.', takes: ['name', 'serverUrl'] },
       setup_over_ssh: { does: 'Ask the owner to install, pair and start a worker on a Linux machine over SSH; progress shows in "list" under setups.', needs: ['host', 'serverUrl'], takes: ['name'] },
       approve_join: { does: 'Ask the owner to let a machine that asked to join become a worker.', needs: ['requestId'] },
@@ -794,7 +797,7 @@ export const TOOL_SCHEMAS = {
   }),
   chat: actionTool('Chats', 'List the project\'s chats, read, send to, steer or stop them, read a step\'s transcript, dismiss what a chat needs, fix or put off the Check Health alert, rename, archive or unarchive chats, ask to delete them, or hand the Lead chat over to a fresh one.', ACTION_SETS.chat),
   reminder: actionTool('Reminder', 'Schedule durable one-shot or recurring reminders that persist across restarts and wake this chat when due, list them, cancel one, or clear the sent ones.', ACTION_SETS.reminder),
-  remote_workers: actionTool('Worker machines', 'See the remote worker machines, choose where this project\'s work runs, let a worker run it, sign its AI tools in, revoke one, set one up over SSH, approve or deny one asking to join, or ask the owner to issue a pairing code.', ACTION_SETS.remote_workers),
+  remote_workers: actionTool('Worker machines', 'See the remote worker machines, choose where this project\'s work runs, let a worker run it, sign its AI tools in, re-probe it or read its logs, revoke one, set one up over SSH, approve or deny one asking to join, or ask the owner to issue a pairing code.', ACTION_SETS.remote_workers),
   files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases

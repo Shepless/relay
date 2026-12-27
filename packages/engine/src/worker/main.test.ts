@@ -27,9 +27,12 @@ test('pairs, then starts with only its own files, clearing leftover jobs and ref
           inputCommit: 'a'.repeat(40), work: { kind: 'agent', runner: 'claude' },
         });
       }
-      if (frame.type === 'job.done') stop.abort();
+      if (frame.type === 'job.done') reply({ type: 'reprobe', requestId: 'probe' });
+      if (frame.type === 'reprobed') reply({ type: 'logs', requestId: 'log', lines: 50 });
+      if (frame.type === 'logs_result') stop.abort();
     },
   });
+  let probes = 0;
   const lines: string[] = [];
   const live = join(home, 'jobs', 'live');
   let second: number | undefined;
@@ -38,7 +41,7 @@ test('pairs, then starts with only its own files, clearing leftover jobs and ref
     stdin: (async function* () { yield 'the-code\n'; })(),
     fetch: (async () => Response.json({ workerId, credential: 'secret' })) as unknown as typeof fetch,
     probe: async () => {
-      if (process.platform === 'linux') {
+      if ((probes += 1) === 1 && process.platform === 'linux') {
         // started by hand while this one runs: it must leave the live job folders alone
         mkdirSync(live);
         second = await runWorker(['run'], deps);
@@ -63,7 +66,11 @@ test('pairs, then starts with only its own files, clearing leftover jobs and ref
     expect(lines).toContain('A Relay worker is already running on this machine.');
   }
   expect(await runWorker([], deps)).toBe(0); // the claim ended with the run
-  expect(sent.map((frame) => frame.type)).toEqual(['auth', 'job.done']);
+  expect(sent.map((frame) => frame.type)).toEqual(['auth', 'job.done', 'reprobed', 'logs_result']);
+  expect(probes).toBe(2); // one to connect, and the one asked for
+  const log = (sent.at(-1) as unknown as { lines: string[] }).lines.join('\n');
+  for (const said of ['Connected', 'started (agent)', 'Job 22222222-2222-4222-8222-222222222222 failed', 'Probe finished']) expect(log).toContain(said);
+  expect(log).not.toContain('secret');
   expect(readdirSync(home).sort()).toEqual(['credential.json', 'jobs']);
   expect(existsSync(join(home, 'jobs', 'stale'))).toBe(false);
 });

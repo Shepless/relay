@@ -30,6 +30,8 @@ interface AgentJobsOptions extends JobFilesOptions {
   readonly home: string;
   readonly jobs: WorkerJobs;
   readonly agents: Pick<ReturnType<typeof createWorkerAgents>, 'turn'>;
+  /** Where a failure that does not end the job is noted. */
+  readonly report?: (message: string, error: unknown) => void;
 }
 
 /** Commits what the turn left, as the main computer would, and answers where the checkout now stands. */
@@ -41,7 +43,7 @@ async function commitLeft(dir: string, message: string): Promise<string> {
   return revParse(dir, 'HEAD');
 }
 
-export function createAgentJobs({ home, jobs, agents, ...transfer }: AgentJobsOptions) {
+export function createAgentJobs({ home, jobs, agents, report = console.error, ...transfer }: AgentJobsOptions) {
   const running = new Map<string, Running>();
   const ends = new Set<Promise<void>>();
 
@@ -86,7 +88,7 @@ export function createAgentJobs({ home, jobs, agents, ...transfer }: AgentJobsOp
             const shot: Promise<void> = captureOnWorker({
               captureId, request, dir, scratch: incoming, files, signal: AbortSignal.any([ending, turnOver.signal]),
             })
-              .catch((error: unknown) => console.error(`relay-worker: capture ${captureId} of job ${jobId} failed:`, error))
+              .catch((error: unknown) => report(`relay-worker: capture ${captureId} of job ${jobId} failed:`, error))
               .then(() => session.send({ type: 'job.captured', jobId, captureId }))
               .finally(() => shooting.delete(shot));
             shooting.add(shot);

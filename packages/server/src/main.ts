@@ -513,6 +513,7 @@ const readUpdate = (): void => {
 const workerLink = createWorkerLink({ workers: store.workers });
 const workerSignIns = createWorkerSignIns({ link: workerLink });
 const workerControl = createWorkerControl({
+  link: workerLink,
   workers: store.workers, load: () => leases.workerLoad(), signIns: workerSignIns, version: env.version, onJoinRequests: () => sweepInbox(),
 });
 const handlers = {

@@ -1,13 +1,15 @@
 // Where remote worker daemons connect. A worker opens one WebSocket outward to this server, signs in with its own
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
-import { parseWorkerFrame, type ServerFrame, type WorkerFrame, type WorkerJobFrame } from '@relay-v3/contract';
+import { parseWorkerFrame, WORKER_LIMITS, type ServerFrame, type WorkerFrame, type WorkerJobFrame } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
 import type { Duplex } from 'node:stream';
+import { randomUUID } from 'node:crypto';
 import { isForwarded } from '../auth/provider';
 import { refuseUpgrade } from '../previews/proxy';
+import { CodedError } from '../ws/project-served';
 import { acceptWebSocket, type Peer } from '../ws/socket';
 
 /** How long a new connection has to sign in. */
@@ -16,6 +18,10 @@ const AUTH_MS = 10_000;
 const SILENCE_MS = 20_000;
 /** Connections that may be waiting to sign in at once; anyone on the network can open one. */
 const MAX_PENDING = 32;
+/** How long a worker has to scan itself again: past its slowest probe, a minute's build after its version. */
+const REPROBE_MS = 180_000;
+/** How long it has to send its log. */
+const LOGS_MS = 15_000;
 
 /** Why the server closed a worker's socket. */
 const CLOSE = { violation: 4400, unauthorized: 4401, silent: 4408, replaced: 4409, shutdown: 1001 } as const;
@@ -53,8 +59,12 @@ export function workerTransportAllowed(headers: IncomingHttpHeaders, remoteAddre
 
 type AuthFrame = Extract<WorkerFrame, { type: 'auth' }>;
 type SignInReply = Extract<WorkerFrame, { type: `signin.${string}` }>;
-/** What a listener hears. Each kind rules out the other's id, so matching its own id is all a listener needs to tell them apart. */
-type WorkerReply = (SignInReply & { readonly jobId?: undefined }) | (WorkerJobFrame & { readonly signInId?: undefined });
+type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' }>;
+/** What a listener hears. Each kind rules out the others' ids, so matching its own id is all a listener needs to tell them apart. */
+type WorkerReply =
+  | (SignInReply & { readonly jobId?: undefined; readonly requestId?: undefined })
+  | (WorkerJobFrame & { readonly signInId?: undefined; readonly requestId?: undefined })
+  | (DiagnosticsReply & { readonly jobId?: undefined; readonly signInId?: undefined });
 
 /** One signed-in worker's connection, as whatever asks it to do something sees it. */
 export interface WorkerChannel {
@@ -154,7 +164,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     armSilence(connection);
     const { frame } = parsed;
     if (frame.type === 'heartbeat') return; // only needs to be heard
-    if (frame.type === 'signin.checked' && connection.session) workers.setCapabilities(connection.session.id, frame.capabilities);
+    if ((frame.type === 'signin.checked' || frame.type === 'reprobed') && connection.session) workers.setCapabilities(connection.session.id, frame.capabilities);
     for (const hear of [...connection.listeners]) hear(frame);
   };
 
@@ -179,7 +189,46 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     };
   };
 
+  /** One question to a signed-in worker and its answer of type `reply`, given up on after `ms` or with the connection. */
+  const ask = <T extends DiagnosticsReply['type']>(
+    workerId: string, question: (requestId: string) => ServerFrame, reply: T, ms: number,
+  ): Promise<Extract<DiagnosticsReply, { type: T }>> => {
+    const connection = sessions.get(workerId);
+    if (!connection) return Promise.reject(new CodedError('conflict', 'That worker is offline; try again once it has reconnected'));
+    const requestId = randomUUID();
+    return new Promise((done, fail) => {
+      const settle = (): void => {
+        cancel();
+        connection.listeners.delete(hear);
+        connection.gone.signal.removeEventListener('abort', lost);
+      };
+      const giveUp = (why: string): void => {
+        settle();
+        fail(new CodedError('conflict', why));
+      };
+      const lost = (): void => giveUp('The worker disconnected before answering');
+      const hear = (frame: WorkerReply): void => {
+        if (frame.type !== reply || frame.requestId !== requestId) return;
+        settle();
+        done(frame as Extract<DiagnosticsReply, { type: T }>);
+      };
+      const cancel = schedule(() => giveUp('The worker did not answer in time'), ms);
+      connection.listeners.add(hear);
+      connection.gone.signal.addEventListener('abort', lost, { once: true });
+      connection.peer.send(JSON.stringify(question(requestId)));
+    });
+  };
+
   return {
+    /** Has a worker scan its machine again and stores what it found. */
+    async reprobe(workerId: string): Promise<void> {
+      await ask(workerId, (requestId) => ({ type: 'reprobe', requestId }), 'reprobed', REPROBE_MS);
+    },
+    /** A worker's latest daemon log lines. */
+    async logs(workerId: string, lines: number = WORKER_LIMITS.logLines): Promise<{ lines: readonly string[]; truncated: boolean }> {
+      const answer = await ask(workerId, (requestId) => ({ type: 'logs', requestId, lines }), 'logs_result', LOGS_MS);
+      return { lines: answer.lines, truncated: answer.truncated };
+    },
     /** Takes over a `/worker` upgrade, refusing an unsafe transport before the worker sends its credential. */
     accept(req: IncomingMessage, socket: Duplex, head: Buffer): void {
       if (!workerTransportAllowed(req.headers, req.socket.remoteAddress)) return refuseUpgrade(socket, 403);

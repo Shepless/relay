@@ -61,6 +61,10 @@ test('reconnecting reuses a recent probe and redoes an old one, which a sign-in 
   expect(probes).toBe(1);
   await fresh();
   expect(probes).toBe(2);
+
+  // forced, however new the last answer is; two asking at once share one scan
+  await Promise.all([fresh.refresh(), fresh.refresh()]);
+  expect(probes).toBe(3);
 });
 
 test('a signed-out agy is answered as soon as it says so, not once it stops waiting for a sign-in', async () => {

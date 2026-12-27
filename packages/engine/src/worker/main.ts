@@ -1,6 +1,6 @@
 // `relay-worker`: the standalone daemon on a helper machine. It needs no Relay database and no engine: a private
 // pairing file, a folder for job files and one outbound connection. `relay worker` is the way people run it.
-import { WORKER_LIMITS, type ServerFrame, type WorkerAiTool, type WorkerCapabilities } from '@relay-v3/contract';
+import { WORKER_LIMITS, type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame } from '@relay-v3/contract';
 import { realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import { createCheckJobs } from './check-jobs';
 import { createWorkerJobs } from './jobs';
 import { claimHome, prepareHome, readPairing, resetJobs, savePairing, workerHome } from './credential';
 import { createSignInHost, type SignInHostOptions } from './auth';
+import { createLogRing } from './log-ring';
 import { askToJoin, pause, redeemPairingCode, runLink, type LinkOptions, type WorkerSession } from './link';
 import { freshCapabilities, probeCapabilities, type Capabilities } from './probe';
 
@@ -80,14 +81,42 @@ async function join(server: string, deps: WorkerDeps): Promise<number> {
   return 1;
 }
 
+/** What a job's end or a sign-in says in the daemon log: never its output, which may hold anything. */
+function noted(frame: WorkerFrame): string | null {
+  if (frame.type === 'job.done') return `Job ${frame.jobId} ${frame.status}${frame.error ? `: ${frame.error.trim().split('\n')[0]}` : ''}`;
+  if (frame.type === 'signin.exit') return `Sign-in program ended (exit ${frame.code ?? 'none'})`;
+  return null;
+}
+
+/** The capabilities as probed, saying in the log what each probe found. */
+function loggedProbe(probe: () => Promise<WorkerCapabilities>, log: (line: string) => void) {
+  return async (): Promise<WorkerCapabilities> => {
+    log('Probing this machine\'s tools');
+    const found = await probe();
+    const unready = found.tools.filter((tool) => !tool.ready).map((tool) => `${tool.name} (${tool.problem ?? 'not ready'})`);
+    log(`Probe finished: ${found.tools.length - unready.length} of ${found.tools.length} tools ready${unready.length > 0 ? `; not ready: ${unready.join(', ')}` : ''}`);
+    return found;
+  };
+}
+
 async function run(deps: WorkerDeps): Promise<number> {
   const pairing = await readPairing(deps.home);
   if (!pairing) return deps.out('This machine is not paired; run `relay worker pair <server-url>` first.'), 1;
   const claim = await claimHome(deps.home);
   if (!claim) return deps.out('A Relay worker is already running on this machine.'), 1;
+  const ring = createLogRing({ secrets: [pairing.credential] });
+  const log = (line: string): void => {
+    ring.add(line);
+    deps.out(line);
+  };
+  const report = (message: string, error: unknown): void => {
+    ring.add(`${message} ${error instanceof Error ? error.message : String(error)}`);
+    console.error(message, error);
+  };
   try {
+    ring.add('Relay worker starting');
     await resetJobs(deps.home);
-    const probed = freshCapabilities(deps.probe ?? probeCapabilities);
+    const probed = freshCapabilities(loggedProbe(deps.probe ?? probeCapabilities, (line) => ring.add(line)));
     const agents = createWorkerAgents({ mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)) });
     // An AI tool whose sign-in failed in a job here is reported as not ready, until it is signed in again.
     const capabilities: Capabilities = Object.assign(async () => agents.capabilities(await probed()), {
@@ -95,18 +124,44 @@ async function run(deps: WorkerDeps): Promise<number> {
         if (signedIn) agents.signedIn(tool);
         return agents.capabilities(await probed.setSignedIn(tool, signedIn));
       },
+      async refresh() {
+        const found = await probed.refresh();
+        // a tool the fresh scan finds signed in may be tried again
+        for (const tool of found.tools) if (tool.signedIn) agents.signedIn(tool.name);
+        return agents.capabilities(found);
+      },
     });
-    const signIns = createSignInHost({ ...deps.signIn, capabilities });
+    const signIns = createSignInHost({ report, ...deps.signIn, capabilities });
     // one per machine: a run's checks and turns share its folder, so they take turns in it
     const jobs = createWorkerJobs(deps.home);
     const transfer = { home: deps.home, jobs, pairing, fetch: deps.fetch, lookup: deps.lookup };
-    const agentJobs = createAgentJobs({ ...transfer, agents });
+    const agentJobs = createAgentJobs({ ...transfer, agents, report });
     const checkJobs = createCheckJobs(transfer);
     const onFrame = (frame: ServerFrame, session: WorkerSession): void => {
-      if (!signIns.handle(frame, session) && !agentJobs.handle(frame, session)) checkJobs.handle(frame, session);
+      if (frame.type === 'logs') return session.send({ type: 'logs_result', requestId: frame.requestId, ...ring.tail(frame.lines) });
+      if (frame.type === 'reprobe') {
+        // left unanswered on failure: the server gives up on its own
+        void capabilities.refresh().then(
+          (found) => session.send({ type: 'reprobed', requestId: frame.requestId, capabilities: found }),
+          (error: unknown) => report('relay-worker: could not probe this machine again:', error),
+        );
+        return;
+      }
+      if (frame.type === 'job.start') ring.add(`Job ${frame.jobId} started (${frame.work.kind})`);
+      else if (frame.type === 'job.cancel') ring.add(`Job ${frame.jobId} cancel asked`);
+      else if (frame.type === 'signin.run') ring.add(`Sign-in program started for ${frame.tool}`);
+      const noting: WorkerSession = {
+        signal: session.signal,
+        send: (reply) => {
+          const line = noted(reply);
+          if (line !== null) ring.add(line);
+          session.send(reply);
+        },
+      };
+      if (!signIns.handle(frame, noting) && !agentJobs.handle(frame, noting)) checkJobs.handle(frame, noting);
     };
     await runLink({
-      pairing, capabilities, onFrame, log: deps.out, signal: deps.signal,
+      pairing, capabilities, onFrame, log, signal: deps.signal,
       ...(deps.open ? { open: deps.open } : {}), ...(deps.lookup ? { lookup: deps.lookup } : {}),
     });
     await Promise.all([checkJobs.settled(), agentJobs.settled()]); // exiting sooner would leave a stopped job's processes behind

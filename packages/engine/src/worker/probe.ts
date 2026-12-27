@@ -179,7 +179,7 @@ export async function probeCapabilities({ run = execProbe, browser = cdpBrowserD
     const [tools, features] = await Promise.all([Promise.all(TOOLS.map((tool) => probeTool(tool, root, run))), probeBrowser(browser)]);
     return {
       os: platform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
-      tools, ...features,
+      tools, ...features, diagnostics: true,
     };
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
@@ -188,6 +188,8 @@ export async function probeCapabilities({ run = execProbe, browser = cdpBrowserD
 
 export interface Capabilities {
   (): Promise<WorkerCapabilities>;
+  /** Probes the machine again now, however new the last answer is. */
+  refresh(): Promise<WorkerCapabilities>;
   /** Records a newer answer about one AI tool without probing the whole machine again. */
   setSignedIn(tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities>;
 }
@@ -195,11 +197,15 @@ export interface Capabilities {
 /** Probes on first use, then again only once the last answer is old. */
 export function freshCapabilities(probe: () => Promise<WorkerCapabilities>, now: () => number = () => performance.now()): Capabilities {
   let last: { readonly at: number; readonly found: WorkerCapabilities } | undefined;
-  const current = async (): Promise<WorkerCapabilities> => {
-    if (!last || now() - last.at > PROBE_MAX_AGE_MS) last = { found: await probe(), at: now() };
-    return last.found;
-  };
+  /** The probe running now, shared by everyone who asks meanwhile: two at once would slow and confuse each other. */
+  let probing: Promise<WorkerCapabilities> | undefined;
+  const refresh = (): Promise<WorkerCapabilities> =>
+    (probing ??= probe()
+      .then((found) => (last = { found, at: now() }).found)
+      .finally(() => (probing = undefined)));
+  const current = async (): Promise<WorkerCapabilities> => (!last || now() - last.at > PROBE_MAX_AGE_MS ? refresh() : last.found);
   return Object.assign(current, {
+    refresh,
     async setSignedIn(tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities> {
       if (!last) await current();
       // whatever its age: the owner is waiting on this answer, and an old probe is redone at the next connection

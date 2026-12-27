@@ -4,7 +4,8 @@ import { messageOf } from '../transport/error';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { ConfirmModal } from '../ui/modal';
 import { PairWorker } from './PairWorker';
-import { Button } from './relay/Button';
+import { WorkerLogs } from './WorkerLogs';
+import { Button, ButtonGroup } from './relay/Button';
 import { Chip, Skeleton } from './relay/Extras';
 import { Input, Select, Switch } from './relay/Form';
 import { EmptyState, FlatGroup } from './relay/Panel';
@@ -131,12 +132,23 @@ function WorkerCard({ worker, projects, onChange, onState }: {
   readonly worker: Worker; readonly projects: readonly Project[]; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
 }) {
   const [revoking, setRevoking] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const socket = useTransport();
+  const reprobe = () => {
+    setProbing(true);
+    setProbeError(null);
+    void socket.call('global.workers', { op: 'reprobe', workerId: worker.id })
+      .then(onState, (error: unknown) => setProbeError(`Re-probe failed: ${messageOf(error)}`))
+      .finally(() => setProbing(false));
+  };
   const status = STATUS[worker.status];
   const revoked = worker.status === 'revoked';
   return (
     <li aria-label={worker.name} className="flex min-w-0 flex-col gap-3 rounded-lg border border-edge bg-card px-3.5 py-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 basis-40 flex-col">
           <span className="label truncate">{worker.name}</span>
           <span className="small inline-flex flex-wrap items-center gap-1.5 tabular-nums text-muted-foreground">
             <StatusIcon tone={status.tone} size={14} />
@@ -144,8 +156,20 @@ function WorkerCard({ worker, projects, onChange, onState }: {
             {!revoked && <> · {summaryOf(worker)}</>}
           </span>
         </div>
-        {!revoked && <Button size="sm" variant="danger" onClick={() => setRevoking(true)}>Revoke</Button>}
+        {!revoked && (
+          <ButtonGroup>
+            {worker.status === 'online' && (
+              <>
+                <Button size="sm" variant="ghost" icon="refresh-cw" loading={probing} onClick={reprobe}>Re-probe</Button>
+                <Button size="sm" variant="ghost" icon="scroll-text" onClick={() => setLogsOpen(true)}>Logs</Button>
+              </>
+            )}
+            <Button size="sm" variant="danger" onClick={() => setRevoking(true)}>Revoke</Button>
+          </ButtonGroup>
+        )}
       </div>
+      {probeError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{probeError}</p>}
+      {logsOpen && <WorkerLogs workerId={worker.id} name={worker.name} onClose={() => setLogsOpen(false)} />}
       {!revoked && <Capabilities capabilities={worker.capabilities} />}
       {!revoked && <WorkerAiTools worker={worker} onState={onState} />}
       {!revoked && projects.length > 0 && (

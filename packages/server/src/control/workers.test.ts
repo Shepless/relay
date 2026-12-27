@@ -128,6 +128,39 @@ test('routing and authorization change one project, revoking ends both, and an e
   await expect(manage({ op: 'revoke', workerId })).resolves.toBeDefined();
 });
 
+test('re-probe and logs reach only an online worker that answers them, and an engine reads the log too', async () => {
+  const { store } = setup();
+  const asked: unknown[] = [];
+  const control = createWorkerControl({
+    workers: store.workers, now: () => 5,
+    link: {
+      reprobe: async (id) => void asked.push(['reprobe', id]),
+      logs: async (id, lines) => (asked.push(['logs', id, lines]), { lines: ['Connected'], truncated: false }),
+    },
+  });
+  const manage = control.handlers['global.workers'];
+  const { code } = (await manage({ op: 'pair' })).pairing!;
+  const { workerId } = await control.routes[WORKER_PATHS.pair]({ code });
+  const refused = async (why: string) => {
+    for (const op of ['reprobe', 'logs'] as const) await expect(manage({ op, workerId }), op).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining(why) });
+  };
+  await refused('offline');
+  store.workers.setStatus(workerId, 'online');
+  store.workers.setCapabilities(workerId, capabilities(false));
+  await refused('Update');
+  store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true });
+
+  await manage({ op: 'reprobe', workerId });
+  const routes = { handlers: control.handlers } as unknown as HostRoutes;
+  const call = { type: 'host.call', callId: 1, call: { name: 'global.workers', input: { op: 'logs', workerId } } };
+  expect(await answerHostCall(routes, 'p-a', engineToServer.parse(call) as Extract<EngineToServer, { type: 'host.call' }>))
+    .toMatchObject({ answer: { output: { logs: { workerId, lines: ['Connected'], truncated: false, fetchedAt: 5 } } } });
+  expect(asked).toEqual([['reprobe', workerId], ['logs', workerId, 200]]);
+
+  await manage({ op: 'revoke', workerId });
+  await refused('revoked');
+});
+
 test('signing a worker in runs the tool there, takes the owner\'s code and ends once the worker says it is signed in', async () => {
   const { store, control, manage, redeem, issue, worker, signIns } = setup();
   const { workerId } = await redeem((await issue()).code);

@@ -6,6 +6,7 @@ import type { GlobalStore } from '@relay-v3/storage';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, type RouteHandlers } from '../http/router';
 import type { WorkerSignIns } from '../worker/auth';
+import type { WorkerLink } from '../worker/link';
 import { bootstrapOverSsh, isSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
 import { CodedError } from '../ws/project-served';
 import { createJoinRequests } from './worker-joins';
@@ -15,6 +16,8 @@ const CODE_TTL_MS = 10 * 60_000;
 /** Codes that may be waiting at once; issuing past this voids the oldest. */
 const MAX_CODES = 8;
 const DEFAULT_NAME = 'Linux worker';
+/** Log lines read when none are asked for. */
+const DEFAULT_LOG_LINES = 200;
 /** SSH setups running at once, and how many finished or running ones are kept to show. */
 const MAX_RUNNING_SETUPS = 4;
 const MAX_SETUPS = 8;
@@ -28,6 +31,7 @@ interface WorkerControlOptions {
   /** The jobs each worker is running now, as the lease arbiter holds them. */
   readonly load?: () => ReadonlyMap<string, number>;
   readonly signIns?: WorkerSignIns;
+  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs'>;
   readonly now?: () => number;
   /** Runs `run` once after `ms`; returns the call that cancels it. */
   readonly schedule?: (run: () => void, ms: number) => () => void;
@@ -42,6 +46,9 @@ interface WorkerControlOptions {
 type SignInOp = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode' | 'signInCancel' }>;
 const isSignInOp = (input: RpcInput<'global.workers'>): input is SignInOp =>
   input.op === 'signIn' || input.op === 'signInCode' || input.op === 'signInCancel';
+
+type DiagnoseOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' }>;
+const isDiagnoseOp = (input: RpcInput<'global.workers'>): input is DiagnoseOp => input.op === 'reprobe' || input.op === 'logs';
 
 const scheduleTimeout = (run: () => void, ms: number): (() => void) => {
   const timer = setTimeout(run, ms);
@@ -59,7 +66,7 @@ function originOf(serverUrl: string): string {
 const joinCommand = (serverUrl: string | undefined): string => `relay worker pair ${serverUrl === undefined ? '<server-url>' : originOf(serverUrl)}`;
 
 export function createWorkerControl({
-  workers, load = () => new Map<string, number>(), signIns, now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
+  workers, load = () => new Map<string, number>(), signIns, link, now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
   version = '', onJoinRequests = () => undefined,
 }: WorkerControlOptions) {
   /** Unredeemed codes, oldest first. */
@@ -166,8 +173,19 @@ export function createWorkerControl({
     return signIns.start(worker, input.tool, input.methodId);
   };
 
+  /** Re-probes a worker, or answers its recent log. */
+  const diagnose = async (input: DiagnoseOp): Promise<RpcOutput<'global.workers'>['logs']> => {
+    const worker = find(input.workerId);
+    if (worker.status === 'revoked') throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
+    if (!link) throw new CodedError('notFound', 'This server cannot reach workers');
+    if (worker.status !== 'online') throw new CodedError('conflict', `${worker.name} is offline; try again once it has reconnected`);
+    if (!worker.capabilities?.diagnostics) throw new CodedError('conflict', `Update ${worker.name} to re-probe it or read its logs from here`);
+    if (input.op === 'reprobe') return void (await link.reprobe(worker.id));
+    return { workerId: worker.id, ...(await link.logs(worker.id, input.lines ?? DEFAULT_LOG_LINES)), fetchedAt: now() };
+  };
+
   /** Applies a change; a revoked worker's socket is then closed by the server's watch on the `workers` table. */
-  const apply = (input: Exclude<RpcInput<'global.workers'>, SignInOp>): Pairing | undefined => {
+  const apply = (input: Exclude<RpcInput<'global.workers'>, SignInOp | DiagnoseOp>): Pairing | undefined => {
     switch (input.op) {
       case 'list':
         return undefined;
@@ -210,9 +228,14 @@ export function createWorkerControl({
 
   const manage: RpcHandler<'global.workers'> = async (input) => {
     let pairing: Pairing | undefined;
+    let logs: RpcOutput<'global.workers'>['logs'];
     if (isSignInOp(input)) await signIn(input);
+    else if (isDiagnoseOp(input)) logs = await diagnose(input);
     else pairing = apply(input);
-    return { workers: listed(), projects: workers.routings(), requests: joins.waiting(), setups: [...setups.values()], ...(pairing ? { pairing } : {}) };
+    return {
+      workers: listed(), projects: workers.routings(), requests: joins.waiting(), setups: [...setups.values()],
+      ...(pairing ? { pairing } : {}), ...(logs ? { logs } : {}),
+    };
   };
 
   return {

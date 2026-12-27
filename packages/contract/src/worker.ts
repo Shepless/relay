@@ -20,6 +20,11 @@ export const WORKER_LIMITS = {
   tools: 128,
   /** Characters of a sign-in's id, and of one argument of its command. */
   signIn: 64,
+  /** Daemon log lines a worker keeps and can send, and characters in one of them. */
+  logLines: 500,
+  logLine: 1024,
+  /** Characters of all the lines of one answer, so it fits a frame however JSON escapes it. */
+  logChars: 80_000,
 } as const;
 
 /** The AI tools a worker can be signed in to. */
@@ -105,6 +110,8 @@ export const workerCapabilities = object({
   browser: feature,
   /** 3D drawing in that browser, in software or hardware. */
   webgl: feature,
+  /** The daemon answers `reprobe` and `logs`: an older one would drop its connection on either. */
+  diagnostics: optional(boolean()),
 });
 export type WorkerCapabilities = Infer<typeof workerCapabilities>;
 
@@ -235,6 +242,16 @@ export const workerCheckReport = object({
 });
 export type WorkerCheckReport = Infer<typeof workerCheckReport>;
 
+/** Pairs a diagnostics answer with its question. */
+const requestId = text(64);
+/** Recent daemon log lines, oldest first; `truncated` says older ones exist that are not among them. */
+export const workerLogFields = {
+  lines: refine(array(refine(string(), (line) => (line.length <= WORKER_LIMITS.logLine ? null : 'line too long'))), (lines) =>
+    (lines.length <= WORKER_LIMITS.logLines && lines.reduce((sum, line) => sum + line.length, 0) <= WORKER_LIMITS.logChars ? null : 'too many log lines')),
+  truncated: boolean(),
+};
+/** How many log lines to ask for. */
+export const workerLogCount = number({ integer: true, min: 1, max: WORKER_LIMITS.logLines });
 const captureId = number({ integer: true, min: 1 });
 const chunk = text(WORKER_LIMITS.chunk);
 const signInId = text(WORKER_LIMITS.signIn);
@@ -283,6 +300,10 @@ const workerFrame = discriminated(
   object({ type: literal('signin.exit'), signInId, code: nullable(number({ integer: true })) }),
   /** Answers `signin.check` with everything the worker now knows about itself. */
   object({ type: literal('signin.checked'), signInId, capabilities: workerCapabilities }),
+  /** Answers `reprobe` with what a fresh scan of the machine found. */
+  object({ type: literal('reprobed'), requestId, capabilities: workerCapabilities }),
+  /** Answers `logs`; the worker has already scrubbed secrets from every line. */
+  object({ type: literal('logs_result'), requestId, ...workerLogFields }),
 );
 export type WorkerFrame = Infer<typeof workerFrame>;
 
@@ -304,6 +325,10 @@ const serverFrame = discriminated(
   object({ type: literal('signin.cancel'), signInId }),
   /** Asks whether the tool is signed in now. */
   object({ type: literal('signin.check'), signInId, tool: aiTool }),
+  /** Probes the machine again now, whatever the age of the last answer. */
+  object({ type: literal('reprobe'), requestId }),
+  /** Asks for the daemon's latest log lines. */
+  object({ type: literal('logs'), requestId, lines: workerLogCount }),
   object({ type: literal('job.tool.result'), ...toolPiece, status: number({ integer: true }) }),
 );
 export type ServerFrame = Infer<typeof serverFrame>;

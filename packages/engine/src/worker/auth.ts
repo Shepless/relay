@@ -20,6 +20,8 @@ export interface SignInHostOptions {
   readonly capabilities: Pick<Capabilities, 'setSignedIn'>;
   readonly start?: (command: string, args: readonly string[], cwd: string) => ChildProcess;
   readonly signedIn?: typeof probeSignedIn;
+  /** Where a failure is noted. */
+  readonly report?: (message: string, error: unknown) => void;
 }
 
 /** Its own process group, so ending it also ends whatever it started. No shell, and nothing of Relay's in its environment. */
@@ -42,7 +44,7 @@ function kill(child: ChildProcess): void {
 const allowed = ({ tool, args }: RunFrame): boolean =>
   WORKER_SIGN_IN_COMMANDS[tool].some((command) => command.length === args.length && command.every((part, index) => part === args[index]));
 
-export function createSignInHost({ capabilities, start = startProgram, signedIn = probeSignedIn }: SignInHostOptions) {
+export function createSignInHost({ capabilities, start = startProgram, signedIn = probeSignedIn, report = console.error }: SignInHostOptions) {
   const running = new Map<string, ChildProcess>();
 
   const run = (frame: RunFrame, session: WorkerSession): void => {
@@ -102,7 +104,7 @@ export function createSignInHost({ capabilities, start = startProgram, signedIn 
         }
         case 'signin.check':
           // left unanswered on failure: the server gives up on its own
-          check(frame, session).catch((error: unknown) => console.error('relay-worker: could not check a sign-in:', error));
+          check(frame, session).catch((error: unknown) => report('relay-worker: could not check a sign-in:', error));
           return true;
         default:
           return false;

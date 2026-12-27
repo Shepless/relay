@@ -721,6 +721,7 @@ const PLAN: readonly Plan[] = [
       { action: 'deny_join', requestId: 'req-1' }, { action: 'approve_join', requestId: 'req-1' },
       { action: 'setup_over_ssh', host: 'dev@box', name: 'box', serverUrl: 'https://relay.example.com' },
       { action: 'sign_in', workerId: WORKER_MACHINE, aiTool: 'claude', methodId: 'claudeai' }, { action: 'cancel_sign_in', workerId: WORKER_MACHINE, aiTool: 'claude' },
+      { action: 'reprobe', workerId: WORKER_MACHINE }, { action: 'logs', workerId: WORKER_MACHINE, lines: 50 },
       { action: 'pair', name: 'box', serverUrl: 'https://relay.example.com' },
     ],
     proves: () => {
@@ -732,6 +733,8 @@ const PLAN: readonly Plan[] = [
       expect(sent).toContainEqual({ op: 'sshSetup', host: 'dev@box', name: 'box', serverUrl: 'https://relay.example.com' });
       expect(sent).toContainEqual({ op: 'signIn', workerId: WORKER_MACHINE, tool: 'claude', methodId: 'claudeai' });
       expect(sent).toContainEqual({ op: 'signInCancel', workerId: WORKER_MACHINE, tool: 'claude' });
+      expect(sent).toContainEqual({ op: 'reprobe', workerId: WORKER_MACHINE });
+      expect(sent).toContainEqual({ op: 'logs', workerId: WORKER_MACHINE, lines: 50 });
       expect(sent.at(-1)).toEqual({ op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' });
     },
   },

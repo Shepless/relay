@@ -91,3 +91,30 @@ test('signing a worker\'s tool in shows the device code the worker was given, an
   await click(button('Cancel'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'signInCancel', workerId: BOX, tool: 'codex' });
 });
+
+test('an online worker is re-probed on request, and its log sheet reads, refreshes and copies', async () => {
+  vi.useFakeTimers();
+  const copied: string[] = [];
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
+  const screen = await render();
+  await screen.answer(STATE);
+
+  await click(button('Re-probe'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'reprobe', workerId: BOX });
+  expect(button('Re-probe').disabled).toBe(true);
+  await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, cpuCores: 32 } }] });
+  expect(named('box').textContent).toContain('32 cores');
+  expect(button('Re-probe').disabled).toBe(false);
+
+  await click(button('Logs'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'logs', workerId: BOX });
+  await screen.answer({ ...STATE, logs: { workerId: BOX, lines: ['Connected', 'Job 1 failed'], truncated: false, fetchedAt: 1 } });
+  expect(named('Daemon log').textContent).toBe('Connected\nJob 1 failed');
+  await click(named('Copy log'));
+  expect(copied).toEqual(['Connected\nJob 1 failed']);
+
+  await click(button('Refresh'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'logs', workerId: BOX });
+  await screen.answer({ ...STATE, logs: { workerId: BOX, lines: [], truncated: false, fetchedAt: 2 } });
+  expect(document.body.textContent).toContain('has not logged anything');
+});

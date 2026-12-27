@@ -109,6 +109,39 @@ test('revoking disconnects a signed-in worker at once, and it never signs in aga
   expect(await again.closed).toBe(4401);
 });
 
+test('a re-probe stores what the worker found, its log comes back, and neither waits past its limit or the connection', async () => {
+  const { signedIn, link, store, fire, timers } = await host();
+  await expect(link.logs(id)).rejects.toMatchObject({ code: 'conflict' });
+  const worker = await signedIn();
+  const asked = async (type: string) =>
+    vi.waitFor(() => {
+      const frame = (worker.received as { type: string; requestId?: string }[]).findLast((each) => each.type === type);
+      if (!frame) throw new Error(`no ${type} yet`);
+      return frame;
+    });
+
+  const probing = link.reprobe(id);
+  const { requestId } = await asked('reprobe');
+  worker.send({ type: 'reprobed', requestId, capabilities: { ...capabilities, cpuCores: 32 } });
+  await probing;
+  expect(store.workers.list()[0]?.capabilities?.cpuCores).toBe(32);
+
+  const reading = link.logs(id, 20);
+  const logs = await asked('logs');
+  expect(logs).toMatchObject({ lines: 20 });
+  worker.send({ type: 'logs_result', requestId: logs.requestId, lines: ['Connected'], truncated: true });
+  expect(await reading).toEqual({ lines: ['Connected'], truncated: true });
+  expect(timers.size).toBe(1); // only the silence timer is left
+
+  const late = expect(link.logs(id)).rejects.toThrow('did not answer');
+  fire(15_000);
+  await late;
+  const lost = expect(link.reprobe(id)).rejects.toThrow('disconnected');
+  fire(20_000);
+  await lost;
+  expect(timers.size).toBe(0);
+});
+
 test('plain connections are taken from private and Tailscale addresses only; a proxy must report HTTPS', async () => {
   const privately = ['127.0.0.1', '::1', '::ffff:192.168.1.4', '10.1.2.3', '172.31.0.9', '100.64.0.1', '100.127.255.254', 'fd7a:115c:a1e0::1', 'fe80::1'];
   for (const address of privately) expect(workerTransportAllowed({}, address), address).toBe(true);
