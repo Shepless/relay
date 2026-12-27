@@ -202,7 +202,7 @@ test('a Preview Browser is offered only on a macOS or Linux desktop with a Chrom
   expect(check('linux', { WAYLAND_DISPLAY: 'wayland-0', PATH: '/usr/bin' }).available).toBe(true);
   // a headless-only build has no window
   expect(check('linux', display, { installed: ['/usr/bin/chrome-headless-shell'] })).toMatchObject({ available: false, reason: expect.stringContaining('No Chrome or Chromium') });
-  expect(check('linux', { ...display, RELAY_CHROMIUM_PATH: '' })).toMatchObject({ reason: 'Preview Browser is turned off: RELAY_CHROMIUM_PATH is blank' });
+  expect(check('linux', { ...display, RELAY_CHROMIUM_PATH: '' })).toMatchObject({ reason: 'Preview Browser is turned off on this computer' });
   // a Mac has no $DISPLAY
   expect(check('darwin', { PATH: '' }, { installed: [MAC_CHROME] })).toEqual({ available: true, binary: MAC_CHROME });
   expect(check('darwin', { PATH: '', SSH_CONNECTION: '1 2 3 4' }, { installed: [MAC_CHROME] }).available).toBe(false);

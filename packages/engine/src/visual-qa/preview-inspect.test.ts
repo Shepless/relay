@@ -76,7 +76,7 @@ test('the preview_read snapshot falls back to the host\'s HTTP read, saying why,
   const tools = hostTools({ conn: {} as never, bridge, projectId: 'p', snapshots: () => ({}) as never, pipeline: {} as never, triggers: {} as never, recordsDir: records });
   const handlers = tools.preview_read as Readonly<Record<string, (args: Record<string, unknown>, caller: never) => Promise<unknown>>>;
   const answer = await handlers['snapshot']?.({ path: '/' }, {} as never);
-  expect(answer).toMatchObject({ url: 'https://p.test/', snapshot: '<h1>Hi</h1>', mode: 'http_fallback', note: expect.stringContaining('RELAY_CHROMIUM_PATH') });
+  expect(answer).toMatchObject({ url: 'https://p.test/', snapshot: '<h1>Hi</h1>', mode: 'http_fallback', note: expect.stringContaining('is turned off on this computer') });
   vi.unstubAllEnvs();
 });
 

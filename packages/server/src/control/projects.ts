@@ -35,7 +35,7 @@ async function gitSpawnProblem(error: unknown, cwd: string): Promise<ProblemErro
 }
 
 /** Maps what the file system says about `path` (`ENOENT`, `EACCES`, ...) to the reason an owner can act on; anything else is left as it was. */
-export function folderProblem(error: unknown, path: string): unknown {
+function folderProblem(error: unknown, path: string): unknown {
   const code = errnoOf(error);
   const detail = String((error as Error).message);
   if (code === 'ENOENT' || code === 'ENOTDIR') return problem('folder_missing', { folder: path }, detail);

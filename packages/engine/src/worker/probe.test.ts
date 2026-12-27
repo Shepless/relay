@@ -25,7 +25,7 @@ test('a missing browser or a browser without working 3D is reported as such', as
   expect([none.browser, none.webgl]).toEqual(Array(2).fill({ ready: false, problem: 'No Chromium is installed' }));
   // the server refuses an empty reason, and with it the whole connection
   const silent = await probeCapabilities({ run, browser: { open: async () => { throw new Error(''); } } });
-  expect(silent.browser).toEqual({ ready: false, problem: 'failed' });
+  expect(silent.browser).toEqual({ ready: false, problem: 'couldn’t be checked on this computer' });
 });
 
 test('reconnecting reuses a recent probe and redoes an old one, which a sign-in only updates', async () => {
