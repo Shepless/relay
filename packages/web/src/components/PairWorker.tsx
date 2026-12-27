@@ -64,7 +64,7 @@ function CommonFields({ name, setName, serverUrl, setServerUrl }: Fields) {
   return (
     <>
       <Field label="Name" hint="Optional. How the machine is listed here.">
-        <Input aria-label="Worker name" maxLength={64} placeholder="Linux worker" className="max-md:text-base" value={name} onChange={(event) => setName(event.target.value)} />
+        <Input aria-label="Worker name" maxLength={64} placeholder="Remote worker" className="max-md:text-base" value={name} onChange={(event) => setName(event.target.value)} />
       </Field>
       <ServerAddress serverUrl={serverUrl} setServerUrl={setServerUrl} />
     </>
@@ -172,7 +172,7 @@ function Progress({ setup }: { readonly setup: Setup }) {
           </li>
         ))}
       </ul>
-      {setup.status === 'ready' && <p className="small">The worker is online. Allow projects to use it in the list.</p>}
+      {setup.status === 'ready' && <p className="small">The worker is online. It is listed in the Workers tab.</p>}
       {setup.status === 'running' && <p className="small text-muted-foreground">Setup keeps going if you close this.</p>}
       {setup.error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{setup.error}</p>}
     </div>
@@ -211,7 +211,7 @@ function ApproveMode({ fields, state, send, busy, onClose, onFailure }: ModeProp
       <p className="text-sm">With Relay installed on the new machine, run this there. No code to copy.</p>
       <ServerAddress serverUrl={fields.serverUrl} setServerUrl={fields.setServerUrl} />
       <Copyable label="Knock command" value={`~/.relay/bin/relay worker join ${fields.serverUrl.trim()}`} onFailure={onFailure} />
-      {requests.length === 0 ? <p className="small text-muted-foreground">Nothing is waiting. A request appears here and in your Inbox.</p> : (
+      {requests.length === 0 ? <p className="small text-muted-foreground">Nothing is waiting. A request appears here, at the top of the Workers tab and in your Inbox.</p> : (
         <ul aria-label="Pending requests" className="flex min-w-0 flex-col divide-y divide-hairline">
           {requests.map((request) => (
             <li key={request.requestId} className="flex min-w-0 flex-wrap items-center gap-2 py-2">

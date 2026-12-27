@@ -16,6 +16,7 @@ const STATE = {
   projects: [{ projectId: 'p1', mode: 'local', needs: [] }],
   requests: [], setups: [],
 };
+const expand = () => click(named('box').querySelector('button[aria-expanded]') as HTMLElement);
 
 afterEach(() => { unmountPages(); vi.useRealTimers(); });
 
@@ -34,41 +35,50 @@ const named = (label: string) => document.querySelector<HTMLElement>(`[aria-labe
 const button = (text: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
 const click = (element: HTMLElement) => act(async () => element.click());
 
-test('a worker shows its load and probes, and allowing a project and revoking send their own calls', async () => {
+test('join requests are decided at the top, and a card is one headline until opened, then offers revoking', async () => {
   vi.useFakeTimers();
   const screen = await render();
-  await screen.answer(STATE);
-  expect(named('box').textContent).toContain('Running 1 of 4 jobs');
-  expect(named('box').textContent).toContain('browser: no Chromium');
+  const telemetry = { cpuPercent: 12.4, memUsedMb: 2048, memTotalMb: 8192, load1m: 0.4 };
+  const request = (requestId: string, name: string) => ({ requestId, name, checkCode: 'ABC234', requestedAt: 1, expiresAt: 2 });
+  const state = { ...STATE, workers: [{ ...STATE.workers[0], telemetry }], requests: [request('r1', 'newbox')] };
+  await screen.answer(state);
+
+  const waiting = named('Waiting to join');
+  expect(waiting.textContent).toContain('ABC234');
+  expect(waiting.compareDocumentPosition(named('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await click(button('Approve'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'approveJoin', requestId: 'r1' });
+  await screen.answer(state);
+  await click(button('Deny'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'denyJoin', requestId: 'r1' });
+  await screen.answer({ ...state, requests: [] });
+  expect(named('Waiting to join')).toBeNull();
+
+  for (const fact of ['Online', '1 / 4 jobs', 'CPU 12%', 'RAM 2.0 / 8.0 GB', 'linux x64', '16 cores', '32 GB']) expect(named('box').textContent).toContain(fact);
+  expect(named('box').textContent).not.toContain('git');
+  expect(button('Revoke')).toBeUndefined();
 
   // the panel reads again on its own, so status and load stay current
   await act(async () => vi.advanceTimersByTimeAsync(5000));
-  expect(screen.inputs()).toEqual([{ op: 'list' }, { op: 'list' }]);
-  await screen.answer(STATE);
+  expect(screen.inputs().at(-1)).toEqual({ op: 'list' });
 
-  await click(named('Let box work for p1'));
-  expect(screen.inputs().at(-1)).toEqual({ op: 'authorize', workerId: BOX, projectId: 'p1', allowed: true });
-  await screen.answer({ ...STATE, projects: [{ projectId: 'p1', mode: 'prefer_remote', needs: ['git'] }] });
-
-  const needs = named('What p1 needs on a worker') as HTMLInputElement;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(needs, 'git, Browser git');
-    needs.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await act(async () => void needs.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  expect(screen.inputs().at(-1)).toEqual({ op: 'setProjectRouting', projectId: 'p1', mode: 'prefer_remote', needs: ['git', 'browser'] });
+  await expand();
+  expect(named('box').textContent).toContain('git 2.45');
+  expect(named('box').textContent).toContain('browser (not ready)');
+  expect(document.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
+  expect(document.body.textContent).not.toContain('Where work runs');
 
   await click(button('Revoke'));
   expect(screen.inputs().at(-1)).not.toMatchObject({ op: 'revoke' }); // asks first
   await click(button('Revoke worker'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'revoke', workerId: BOX });
-
 });
 
 test('signing a worker\'s tool in shows the device code the worker was given, and cancels at any point', async () => {
   vi.useFakeTimers();
   const screen = await render();
   await screen.answer(STATE);
+  await expand();
   expect(named('box').textContent).toContain('Signed out');
 
   await click(named('Sign in to Codex on box'));
@@ -98,6 +108,7 @@ test('an online worker is re-probed on request, and its log sheet reads, refresh
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
   const screen = await render();
   await screen.answer(STATE);
+  await expand();
 
   await click(button('Re-probe'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobe', workerId: BOX });

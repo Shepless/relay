@@ -322,6 +322,9 @@ test('an Upkeep action keeps running while its tab is away, and its outcome is t
   await screen.show('server', STATUS);
   click('Take backup');
   screen.showTab('host');
+  expect(region('Worker machines')).toBeNull(); // workers have a tab of their own
+  screen.showTab('workers');
+  expect(region('Worker machines')).not.toBeNull();
   screen.showTab('upkeep');
   expect(button('Taking backup…').getAttribute('aria-busy')).toBe('true');
   await screen.answer('global.server.act', { ok: true });

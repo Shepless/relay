@@ -84,7 +84,7 @@ const AUTO_SAVED_TABS: ReadonlySet<string> = new Set(['lead', 'notifications']);
 
 /**
  * Relay's host-wide settings for the Settings modal's General (theme, Lead, notifications, global house rules) and Server
- * & Updates (host, access, updates, resources, upkeep) sections: the screen shows the one tab the location names. The
+ * & Updates (host, workers, access, updates, resources, upkeep) sections: the screen shows the one tab the location names. The
  * settings are read here, above the tabs, so switching tabs never reads them again.
  */
 export function SystemSettings({ themePreference, section, tab }: { readonly themePreference: ThemePreference; readonly section?: Section; readonly tab?: string | undefined }) {
@@ -693,11 +693,9 @@ function Server({ tab, settings }: { readonly tab: string; readonly settings: Se
   return (
     <>
       {tab === 'host' && (
-        <div className="flex min-w-0 flex-col gap-5">
-          {status === 'unreachable' ? <HostUnreachable onRetry={retry} /> : <HostPanel status={status} />}
-          <Workers />
-        </div>
+        status === 'unreachable' ? <HostUnreachable onRetry={retry} /> : <HostPanel status={status} />
       )}
+      {tab === 'workers' && <Workers />}
       {tab === 'access' && <HostAccessPanel />}
       {tab === 'updates' && (
         <UpdatesAndServicePanel status={known} busy={updateBusy} disabled={!idle} onCheck={() => act('checkUpdates')} onUpdate={() => setConfirming('update')} outcome={updateOutcome} registry={<UpdateConnectionRow settings={settings} />} />

@@ -4,7 +4,7 @@ import { providerAuthSpec, WORKER_AI_TOOLS, type RpcInput, type RpcOutput, type 
 import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
-import { Button } from './relay/Button';
+import { Button, IconButton } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Column } from './relay/Layout';
 import { StatusIcon } from './relay/Status';
@@ -35,7 +35,11 @@ export function WorkerAiTools({ worker, onState }: { readonly worker: Worker; re
             <StatusIcon tone={signedIn ? 'completed' : 'planned'} size={14} />
             {signedIn ? 'Signed in' : 'Signed out'}
           </span>
-          <Button size="sm" disabled={worker.status !== 'online'} aria-label={`Sign in to ${LABELS[tool]} on ${worker.name}`} onClick={() => setOpen(tool)}>Sign in</Button>
+          {signedIn ? (
+            <IconButton size="sm" icon="rotate-ccw" label={`Sign in to ${LABELS[tool]} on ${worker.name} again`} disabled={worker.status !== 'online'} onClick={() => setOpen(tool)} />
+          ) : (
+            <Button size="sm" disabled={worker.status !== 'online'} aria-label={`Sign in to ${LABELS[tool]} on ${worker.name}`} onClick={() => setOpen(tool)}>Sign in</Button>
+          )}
         </div>
       ))}
       {open !== null && <WorkerSignInSheet worker={worker} tool={open} onState={onState} onClose={() => setOpen(null)} />}

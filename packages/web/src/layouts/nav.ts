@@ -43,7 +43,7 @@ export const SETTINGS_TABS: Readonly<Record<SettingsSection, readonly string[]>>
   subscriptions: ['accounts', 'usage'],
   connections: ['registries', 'tools'],
   workflows: [],
-  server: ['host', 'access', 'updates', 'resources', 'upkeep'],
+  server: ['host', 'workers', 'access', 'updates', 'resources', 'upkeep'],
 };
 
 /** The open System settings: a section and, unless it is the section's default, its tab. */

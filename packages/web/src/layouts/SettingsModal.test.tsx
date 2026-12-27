@@ -66,7 +66,7 @@ test('a tab switches in place, and Close, Esc and a press on the scrim each drop
   renderAt('#/p/p1/work?tab=board&settings=server');
   const length = window.history.length;
   expect(tabs()[0]?.getAttribute('aria-selected')).toBe('true');
-  act(() => { (tabs()[3] as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); });
+  act(() => { (tabs()[4] as HTMLElement).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 })); });
   expect(window.location.hash).toBe('#/p/p1/work?tab=board&settings=server.resources');
   expect(window.history.length).toBe(length);
   click(buttonNamed('Close', modal() as HTMLElement));
@@ -244,7 +244,7 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=server'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
-  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Host', 'Access & Network', 'Updates', 'Resources', 'Upkeep']);
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Host', 'Workers', 'Access & Network', 'Updates', 'Resources', 'Upkeep']);
   act(() => root?.unmount());
   root = null;
   document.body.innerHTML = '';
@@ -256,7 +256,7 @@ test('desktop keeps full settings tab labels while phone uses shortened touch la
   act(() => void window.history.replaceState(null, '', '#/p/p1/work?settings=server'));
   act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
   await settle();
-  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Host', 'Access', 'Updates', 'Load', 'Upkeep']);
+  expect(tabs().map((each) => each.textContent?.trim())).toEqual(['Host', 'Workers', 'Access', 'Updates', 'Load', 'Upkeep']);
 });
 
 test('phone keeps settings size, mounts one tablist outside sheet-head, and drags sheet-head down to dismiss while dimming modal-overlay', async () => {
