@@ -128,28 +128,50 @@ function targetOrThrow(key: DeploymentKey, fields: Fields): DeploymentTarget {
 }
 
 /**
- * The target a release pinned: the current `{ integrationKey, ... }` form or a historical `{ kind, ... }` recipe, so an
- * in-flight release outlives the change. Anything else (a release that pinned nothing, or JSON that is not a whole
- * target) publishes nothing beyond its version, never a command.
+ * A publish target that was saved or pinned but is no longer a whole one. It is never read as "handled externally": a
+ * release would be marked released with nothing published, so it fails and is held for the owner instead.
+ */
+export class UnreadableTargetError extends Error {
+  constructor() {
+    super('The saved publish settings cannot be read, so nothing was published. In Project settings → Pipeline → Builds & Releases, '
+      + 'press "Reset to detected" or choose a publisher and save, then retry the release.');
+    this.name = 'UnreadableTargetError';
+  }
+}
+
+/** Fields as a JSON object, or none when `raw` is anything else. */
+function fieldsFrom(raw: string): Fields | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Fields : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A stored JSON target: the current `{ integrationKey, ... }` form or a historical `{ kind, ... }` recipe. */
+function storedTarget(raw: string): DeploymentTarget {
+  const fields = fieldsFrom(raw);
+  // A historical recipe's `kind` is Relay's own mode, or (`registry`) the local registry it always published to.
+  const target = fields && ('integrationKey' in fields ? targetFrom(fields['integrationKey'], fields)
+    : targetFrom(fields['kind'] === 'registry' ? 'local-docker' : 'relay', { ...fields, mode: fields['kind'] }));
+  if (!target) throw new UnreadableTargetError();
+  return target;
+}
+
+/**
+ * The target a release pinned (a historical recipe reads too, so an in-flight release outlives the change). A release that
+ * pinned nothing publishes nothing beyond its version; a JSON target that is not a whole one throws `UnreadableTargetError`.
  */
 export function parsePinnedDeployment(raw: string | null): DeploymentTarget {
-  if (!raw?.startsWith('{')) return NONE;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if ('integrationKey' in parsed) return targetFrom(parsed['integrationKey'], parsed) ?? NONE;
-    // A historical recipe's `kind` is Relay's own mode, or (`registry`) the local registry it always published to.
-    const { kind } = parsed;
-    return targetFrom(kind === 'registry' ? 'local-docker' : 'relay', { ...parsed, mode: kind }) ?? NONE;
-  } catch {
-    return NONE;
-  }
+  return raw?.startsWith('{') ? storedTarget(raw) : NONE;
 }
 
 /** A `release_target` as a v2 import or an earlier setting kept it: a typed recipe, a bare kind, or a plain command. */
 function parseLegacyTarget(stored: string): DeploymentTarget {
   if (stored === '' || stored === 'none') return NONE;
   if (stored === 'tag') return { integrationKey: 'relay', mode: 'tag' };
-  return stored.startsWith('{') ? parsePinnedDeployment(stored) : { integrationKey: 'relay', mode: 'command', command: stored };
+  return stored.startsWith('{') ? storedTarget(stored) : { integrationKey: 'relay', mode: 'command', command: stored };
 }
 
 function assertServes(area: Area, key: string): void {
@@ -187,16 +209,17 @@ interface DeploymentFound {
 export class ProjectIntegrationsStore {
   constructor(private readonly conn: SqlConnection) {}
 
-  /** The saved deployment: the `project_integrations` binding, else the legacy `release_target`; null when neither is saved. */
+  /**
+   * The saved deployment: the `project_integrations` binding, else the legacy `release_target`; null when neither is saved.
+   * Throws `UnreadableTargetError` when what is saved is not a whole target.
+   */
   saved(): DeploymentTarget | null {
     const row = this.conn.prepare(BOUND).get(DEPLOYMENT) as { key: string; connectionId: string | null; config: string } | undefined;
     if (row) {
-      try {
-        const config = JSON.parse(row.config) as Record<string, unknown>;
-        return targetFrom(row.key, { ...config, ...(row.connectionId === null ? {} : { connectionId: row.connectionId }) }) ?? NONE;
-      } catch {
-        return NONE;
-      }
+      const config = fieldsFrom(row.config);
+      const target = config && targetFrom(row.key, { ...config, ...(row.connectionId === null ? {} : { connectionId: row.connectionId }) });
+      if (!target) throw new UnreadableTargetError();
+      return target;
     }
     const legacy = (this.conn.prepare(LEGACY).get() as { value: string | null }).value;
     return legacy === null ? null : parseLegacyTarget(legacy);

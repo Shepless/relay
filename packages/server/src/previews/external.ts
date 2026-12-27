@@ -37,10 +37,10 @@ export class ExternalAdapter implements PreviewAdapter {
     return null;
   }
 
-  /** Shows the configured integration (and address), refused unless its provider and connection are fit to be shown. */
+  /** Shows the configured integration (and address). */
   async start(projectId: string, { config }: PreviewStart): Promise<Status> {
     if (config.kind !== 'external') throw new PreviewError('invalid', `An external preview cannot run a ${config.kind} config`);
-    this.verify(config);
+    this.validate(config);
     this.shown.set(projectId, config);
     return this.status(projectId);
   }
@@ -74,7 +74,9 @@ export class ExternalAdapter implements PreviewAdapter {
     throw new PreviewError('invalid', 'An external preview has no service to run a command in');
   }
 
-  private verify(config: ExternalConfig): void {
+  /** Refused unless the config's provider, address and connection are fit to be shown: on save and again on start. */
+  validate(config: PreviewConfig): void {
+    if (config.kind !== 'external') return;
     if (!providersOf(this.catalog).some((integration) => integration.key === config.integrationKey)) {
       throw new PreviewError('invalid', `${config.integrationKey} is not an integration that provides an external preview`);
     }

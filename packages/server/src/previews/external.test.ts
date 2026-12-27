@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import type { PreviewConfig } from '@relay-v3/contract';
 import { controlStore } from '../control/fixture';
 import { ExternalAdapter, externalAvailable } from './external';
+import { PreviewManager } from './manager';
 import { CATALOG_WITH_PROVIDER } from './fixture';
 
 const connection = { id: 'c1', integrationKey: 'docker-registry', label: 'Staging', config: {} } as const;
@@ -56,4 +57,12 @@ test('an external preview is available once a provider has a connected connectio
   expect(externalAvailable(store, CATALOG_WITH_PROVIDER)).toBe(true);
   // the real catalog has no external provider, whatever is connected
   expect(externalAvailable(store)).toBe(false);
+});
+
+test('saving an external preview no real provider offers is refused, and nothing is kept', () => {
+  const store = controlStore({ now: 1 });
+  const manager = new PreviewManager({ store, adapters: [new ExternalAdapter(store)], targets: async () => [], headCommit: async () => null, domain: null, idleMs: 1_000, now: () => 1 });
+  expect(() => manager.configure('p-a', { kind: 'external', integrationKey: 'external', url: 'https://staging.example.com' }))
+    .toThrow('not an integration that provides an external preview');
+  expect(store.previews.get('p-a')?.config ?? null).toBeNull();
 });

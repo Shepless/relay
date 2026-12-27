@@ -1449,11 +1449,16 @@ async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<
 
 /**
  * Resolves the project's deployment target once, when the release is prepared (before its gate), and keeps it as the
- * release's `target`: the publish runs through that target, whatever the binding or repository holds by then.
+ * release's `target`: the publish runs through that target, whatever the binding or repository holds by then. Throws
+ * `UnreadableTargetError` when the target already pinned is not a whole one.
  */
 async function pinDeployment(deps: LiveDeps, releaseId: string): Promise<void> {
   const row = deps.conn.prepare('SELECT target FROM releases WHERE id = ?').get(releaseId) as { target: string } | undefined;
-  if (!row || row.target.startsWith('{')) return;
+  if (!row) return;
+  if (row.target.startsWith('{')) {
+    parsePinnedDeployment(row.target); // throws when unreadable, so the first step to pin fails rather than the publish
+    return;
+  }
   const suggested = JSON.stringify(await deps.deployment());
   // Guarded again after the await: a deployment the owner saved meanwhile (already pinned) is never overwritten by this stale one.
   deps.conn.transaction(() => {

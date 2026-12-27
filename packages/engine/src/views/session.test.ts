@@ -1,4 +1,4 @@
-import type { EngineToServer, SessionId, SliceId } from '@relay-v3/contract';
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type SliceId, type Subscription } from '@relay-v3/contract';
 import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { join } from 'node:path';
@@ -53,6 +53,20 @@ test('a wake\'s token backfill waits for the quota snapshot that names its provi
   expect(backfills()).toEqual([{ type: 'usage.backfill', upToTurnId: 0, buckets: [], final: true }]);
   await session.receive({ type: 'snapshot.quota', quota: { subscriptions: [] } });
   expect(backfills()).toHaveLength(1);
+});
+
+test('a backfilled turn of a generic ACP subscription that launches Copilot is counted as Copilot', async () => {
+  const { session, sent, conn } = engine();
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('s', 'Lead', 'gh', 'm', 1, 'open', 1, 1);
+    INSERT INTO turns (session_id, ordinal, source, state, created_at, ended_at) VALUES ('s', 1, 'step', 'done', 1, ${Date.now()})`);
+  await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
+  const subscription: Subscription = {
+    id: 'gh', label: 'GitHub', providerKey: 'acp', launch: { command: 'copilot', args: ['--acp'], env: {} }, status: 'ready',
+    lastError: null, lastProbedAt: null, auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
+    capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [],
+  };
+  await session.receive({ type: 'snapshot.quota', quota: { subscriptions: [subscription] } });
+  expect(sent.find((message) => message.type === 'usage.backfill')).toMatchObject({ buckets: [{ runner: 'copilot' }] });
 });
 
 test('a failed wake backfill sends no final chunk, so the host keeps holding live turns back', async () => {

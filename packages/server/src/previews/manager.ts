@@ -39,6 +39,8 @@ export interface PreviewUpgrade {
 /** An adapter the proxy can reach: where the project's running preview answers, or null when it is not running. */
 interface ServedAdapter extends PreviewAdapter {
   upstream(projectId: string): Promise<string | null>;
+  /** Refuses a config this adapter could never start, before it is saved; none when any well-formed one can be. */
+  validate?(config: PreviewConfig): void;
 }
 
 /** What a project's preview was last started with: the adapter that runs it, its branch/worktree (null: its own checkout), and when that start began. */
@@ -379,13 +381,14 @@ export class PreviewManager {
   }
 
   /**
-   * Saves what the preview runs, refused when no adapter of that kind is registered here. A failed or stopped start on
+   * Saves what the preview runs, refused when no adapter of that kind is registered here or
+   * that adapter could never start it. A failed or stopped start on
    * another adapter is let go of: its adapter may still hold the failed run to read, which a later move back would
    * otherwise read as this preview's state.
    */
   configure(projectId: string, config: PreviewConfig): void {
     this.row(projectId);
-    this.adapterOfKind(config.kind);
+    this.adapterOfKind(config.kind).validate?.(config);
     const shown = this.shown.get(projectId);
     if (shown && !shown.live && shown.adapter.kind !== config.kind) {
       this.shown.delete(projectId);

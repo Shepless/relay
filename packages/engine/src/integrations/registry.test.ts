@@ -1,12 +1,16 @@
 import type { DeploymentTarget } from '@relay-v3/contract';
+import { BlobStore } from '@relay-v3/storage';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import type { Worktree } from '../git/worktrees';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
-import { addSlice, testProject } from '../pipeline/fixture';
+import { liveAdapters } from '../pipeline/adapters';
+import { addSlice, testClock, testProject, workflow } from '../pipeline/fixture';
+import { Releases } from '../pipeline/releases';
 import type { HostBridge } from '../tools/preview';
-import { DEPLOYMENT_HANDLERS, handlerFor, parsePinnedDeployment, ProjectIntegrationsStore, type DeploymentDeps } from './registry';
+import { ToolServer } from '../tools/server';
+import { DEPLOYMENT_HANDLERS, handlerFor, parsePinnedDeployment, ProjectIntegrationsStore, UnreadableTargetError, type DeploymentDeps } from './registry';
 
 const repos: { cleanup: () => void }[] = [];
 afterEach(() => repos.splice(0).forEach((repo) => repo.cleanup()));
@@ -22,12 +26,20 @@ test.each([
   { name: 'a legacy tag pin', raw: '{"kind":"tag"}', expected: { integrationKey: 'relay', mode: 'tag' } },
   { name: 'a legacy command pin', raw: '{"kind":"command","command":"make release"}', expected: { integrationKey: 'relay', mode: 'command', command: 'make release' } },
   { name: 'a legacy registry pin', raw: JSON.stringify({ kind: 'registry', ...IMAGE }), expected: LOCAL },
-  { name: 'a docker-registry pin without its connection', raw: '{"integrationKey":"docker-registry","registry":"ghcr.io","image":"team/app"}', expected: NONE },
   { name: 'a placeholder', raw: 'none', expected: NONE },
   { name: 'nothing', raw: null, expected: NONE },
-  { name: 'JSON that is cut off', raw: '{"kind":', expected: NONE },
+  { name: 'a legacy explicit none', raw: '{"kind":"none"}', expected: NONE },
 ])('a release pinned with $name reads as its target', ({ raw, expected }) => {
   expect(parsePinnedDeployment(raw)).toEqual(expected);
+});
+
+test.each([
+  '{"integrationKey":"docker-registry","registry":"ghcr.io","image":"team/app"}',
+  '{"integrationKey":"nothing"}',
+  '{"kind":"registry","image":"team/app"}',
+  '{"kind":',
+])('a release pinned with the incomplete or corrupted target %s is refused, never read as handled externally', (raw) => {
+  expect(() => parsePinnedDeployment(raw)).toThrow(UnreadableTargetError);
 });
 
 /** Worktrees whose clean detached checkouts are a temp folder, logging each made at which commit and each removed. */
@@ -125,11 +137,13 @@ test('the saved deployment is the project_integrations binding, else the legacy 
     ['', NONE],
     ['npm run release', { integrationKey: 'relay', mode: 'command', command: 'npm run release' }],
     [JSON.stringify({ kind: 'registry', ...IMAGE }), LOCAL],
-    ['{"kind":', NONE],
+    ['{"kind":"none"}', NONE],
   ] as const) {
     settings(conn, stored);
     expect(store.saved(), stored).toEqual(expected);
   }
+  settings(conn, '{"kind":');
+  expect(() => store.saved()).toThrow(UnreadableTargetError);
   conn.prepare("INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES ('deployment', 'docker-registry', 'c1', ?, 1)")
     .run('{"registry":"ghcr.io","image":"team/app"}');
   expect(store.saved()).toEqual({ integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'team/app' });
@@ -227,4 +241,55 @@ test.each<DeploymentTarget>([
   conn.transaction(() => store.saveDeployment(target, 1));
   expect(store.saved()).toEqual(target);
   expect(parsePinnedDeployment(JSON.stringify(target))).toEqual(target);
+});
+
+/** A train cut and prepared over the live release adapters, wired to the project's saved deployment as the engine wires them; `afterNotes` runs once the notes step is done. */
+function liveTrain(conn: ReturnType<typeof testProject>, afterNotes: () => void) {
+  const made = tempRepo();
+  repos.push(made);
+  const store = new ProjectIntegrationsStore(conn);
+  const { release } = liveAdapters({
+    conn, blobs: new BlobStore(join(made.root, 'blobs')), now: () => 5, deployment: async () => (await store.getDeployment(made.repo, {})).target,
+    worktrees: testWorktrees(conn, made.root, made.repo), tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }),
+    leases: { requestLease: async () => ({ granted: true, leaseId: 'l1' }), renewLease: async () => 'granted', releaseLease: () => undefined },
+    spawn: () => { throw new Error('this release spawns no runner'); },
+  });
+  const releases = new Releases({
+    conn, now: testClock().now, workflows: () => [workflow('release', {}, { release_notes: { max_retries: 0 }, verify: { enabled: false }, post_release_verify: { enabled: false } })],
+    adapters: { ...release, notes: async (context) => { const written = await release.notes(context); afterNotes(); return written; } },
+  });
+  const releaseId = releases.cutTrain('Train') ?? '';
+  releases.prepare(releaseId);
+  return { releases, releaseId, store };
+}
+
+test.each([
+  { name: 'saved for the project', at: 'release_notes', saved: true, pinned: null },
+  { name: 'pinned before the notes', at: 'release_notes', saved: false, pinned: 'before' },
+  { name: 'pinned past the notes', at: 'release_gate', saved: false, pinned: 'after' },
+])('an unreadable target $name holds the live release at $at, tells Lead, and a saved publisher then lets it go out', async ({ at, saved, pinned }) => {
+  const conn = testProject();
+  addSlice(conn, 's1', 'completed');
+  conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'open', 1, 1)");
+  if (saved) settings(conn, '{"kind":');
+  let corrupted = false;
+  const corrupt = (): void => { if (!corrupted) conn.prepare('UPDATE releases SET target = ?').run('{"kind":'); corrupted = true; };
+  const { releases, releaseId, store } = liveTrain(conn, () => { if (pinned === 'after') corrupt(); });
+  if (pinned === 'before') corrupt();
+  await releases.advance(releaseId, () => true);
+
+  const state = () => (conn.prepare('SELECT state FROM releases').get() as { state: string }).state;
+  const { message } = new UnreadableTargetError();
+  expect(state()).toBe('held');
+  expect(conn.prepare("SELECT step_name AS step, last_error AS error FROM step_dispatches WHERE outcome = 'failed'").all()).toEqual([{ step: at, error: message }]);
+  expect(conn.prepare('SELECT count(*) AS mails FROM agent_mail WHERE recipient_session_id = ? AND instr(body, ?) > 0').get('lead', message)).toEqual({ mails: 1 });
+
+  conn.transaction(() => store.saveDeployment(NONE, 6));
+  expect(await releases.retryHeld(releaseId)).toBe(releaseId);
+  await releases.advance(releaseId, () => true);
+  expect(state()).toBe('awaiting_gate');
+  releases.decide(releaseId, 'go');
+  await releases.advance(releaseId, () => true);
+  expect(state()).toBe('released');
 });

@@ -25,16 +25,15 @@ import { ReleaseDetailBody, ReleaseDetailHeader, ReleaseDetailTabs, releaseShort
 
 const NO_PULLS: Pulls = { open: [], error: null };
 
-/** The open pull requests, read once and only when the project delivers slices or lands milestones through them. */
+/** The open pull requests, read once whatever the delivery mode: a quick task may go through one where milestones do not. */
 function useOpenPullRequests(projectId: string): Pulls {
   const socket = useTransport();
   const [pulls, setPulls] = useState<Pulls>(NO_PULLS);
   useEffect(() => {
     let live = true;
     socket
-      .call('release.settings', { op: 'get' }, projectId)
-      .then(({ settings }) => (settings.pullRequests === true || settings.milestoneMergeMode === 'pull_request' ? socket.call('release.pullRequests', {}, projectId) : null))
-      .then((read) => live && setPulls({ open: read?.open ?? [], error: null }), (error: unknown) => live && setPulls({ open: [], error: `Open pull requests could not be read: ${messageOf(error)}` }));
+      .call('release.pullRequests', {}, projectId)
+      .then(({ open }) => live && setPulls({ open, error: null }), (error: unknown) => live && setPulls({ open: [], error: `Open pull requests could not be read: ${messageOf(error)}` }));
     return () => void (live = false);
   }, [socket, projectId]);
   return pulls;

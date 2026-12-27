@@ -18,7 +18,7 @@ const connection = (id: string, label: string, status = 'connected') => ({
   status, lastTestedAt: null, lastError: null, createdAt: 0, updatedAt: 0,
 });
 const PREVIEW = {
-  state: 'running', url: 'http://10.99.0.10:4173', pinned: false, services: [], adapter: 'web-compose', target: null, targets: [], config: null,
+  state: 'running', url: 'http://10.99.0.10:4173', pinned: false, services: [], adapter: 'web-compose', target: null, targets: [], config: null, externalAvailable: true,
   surface: 'web', capabilities: { worktrees: false, multiService: true, stdin: false, httpProxy: true, exec: true, browserInspect: true },
 };
 const COMPOSE = { kind: 'web-compose', composeFile: 'docker-compose.yml', devBridge: false };
@@ -154,6 +154,13 @@ test('a detected target is badged and saved as it stands; a target problem keeps
   pick('Registry connection', 'Docker Hub');
   expect(combobox('Registry connection').getAttribute('aria-invalid')).toBe('false');
   expect([save(2).disabled, field('Image').value]).toEqual([false, 'me/app']);
+  // The saved target cannot be read: "Handled externally" only stands in for it, and can be saved as it is.
+  const read = bindings({ integrationKey: 'relay', mode: 'none' }, 'saved', 'The saved publish settings cannot be read');
+  act(() => save(2).click());
+  await bad.answer('integrations.bindings', { ...read, deployment: { ...read.deployment, unreadable: true } });
+  expect([checked('Publisher'), save(2).disabled]).toEqual([[expect.stringContaining('Handled externally')], false]);
+  act(() => save(2).click());
+  expect(bad.calls('integrations.bindings').at(-1)).toEqual({ op: 'save', binding: { area: 'deployment', integrationKey: 'relay', mode: 'none' } });
 });
 test('Preview configures Docker Compose, a local dev server and an external URL, shows the running link, and Off only while none is saved', async () => {
   const screen = await setup();
@@ -181,6 +188,9 @@ test('a saved compose config reads back into its fields, and Save stays off unti
   await screen.show('preview', { ...PREVIEW, config: COMPOSE });
   expect([checked('Preview'), field('Compose file').value]).toEqual([['Docker Compose'], 'docker-compose.yml']);
   expect(save(3).disabled).toBe(true);
+  expect(radio('Preview', 'External URL').disabled).toBe(false);
+  await screen.show('preview', { ...PREVIEW, config: COMPOSE, externalAvailable: false });
+  expect([radio('Preview', 'External URL').disabled, hints()]).toEqual([true, [expect.stringContaining('No integration connected')]]);
 });
 
 // a recipe could state only part of the config, so saving one back would drop the rest

@@ -159,6 +159,15 @@ function useDeploymentDraft(saved: Target) {
   return { draft, setDraft, connections, missing, next: bindingOf(draft, registries) };
 }
 
+/** Whether the draft differs from what is saved, whether that is only a suggestion, and whether Save may be pressed. */
+function saveStateOf(next: Binding | null, { target, source, problem, unreadable }: Bindings['deployment']) {
+  // An unreadable saved target matches no draft, so even the publisher shown in its place can be saved.
+  const dirty = next !== null && (unreadable === true || !sameTarget(next, target));
+  const suggested = source === 'detected' && target.mode !== 'none';
+  // A suggested target is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
+  return { dirty, suggested, savable: next !== null && (dirty || (suggested && problem === null)) };
+}
+
 function Publisher({ header, projectId, deployment, bindings, target, policy, ready, busy, set }: Props & {
   readonly header: { readonly step: number; readonly title: string; readonly sub: string };
   readonly deployment: Bindings['deployment'];
@@ -168,10 +177,7 @@ function Publisher({ header, projectId, deployment, bindings, target, policy, re
   const { docker } = useHostTools();
   const { target: saved, source, problem } = deployment;
   const { draft, setDraft, connections, missing, next } = useDeploymentDraft(saved);
-  const dirty = next !== null && !sameTarget(next, saved);
-  const suggested = source === 'detected' && saved.mode !== 'none';
-  // A suggested target is accepted by saving it as it stands; one with a problem waits for an edit that fixes it.
-  const savable = next !== null && (dirty || (suggested && problem === null));
+  const { dirty, suggested, savable } = saveStateOf(next, deployment);
   const run = (call: () => Promise<Bindings>) => void bindings.run(call);
   const save = () => next !== null && run(() => socket.call('integrations.bindings', { op: 'save', binding: next }, projectId));
   const reset = () => run(() => socket.call('integrations.bindings', { op: 'reset', area: 'deployment' }, projectId));

@@ -121,7 +121,7 @@ export async function previewHost(onUnhealthy?: (projectId: string, detail: stri
   const heads = new Map<string, string>();
   const manager = new PreviewManager({
     store,
-    adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN }), webProcess, consoles, new ExternalAdapter(store)],
+    adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN }), webProcess, consoles, new ExternalAdapter(store, CATALOG_WITH_PROVIDER)],
     targets: async (folder) => worktrees.get(folder) ?? [],
     headCommit: async (folder) => heads.get(folder) ?? null,
     domain: 'example.test',

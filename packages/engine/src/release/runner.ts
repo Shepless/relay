@@ -122,7 +122,7 @@ export class ReleaseRunner {
       this.options.onReleased?.(this.load(releaseId), finished);
       return { status: 'done' };
     }
-    if (step.step_type === 'gate') return this.enterGate(release);
+    if (step.step_type === 'gate') return this.enterGate(release, runId, step, attempts.get(step.step_name));
     return (await this.dispatch(release, runId, step, attempts.get(step.step_name))) ? { status: 'progressed' } : { status: 'waiting' };
   }
 
@@ -157,11 +157,14 @@ export class ReleaseRunner {
   /** Passes the gate: the owner's image choices first, then the gate's own dispatch, and the release runs on. Inside the decision's transaction. */
   private passGate(release: ReleaseRow & { readonly runId: string; readonly workflow: Workflow }, imageOverrides: ImageOverrides | undefined): void {
     const at = this.now();
-    const gate = nextStep(release.workflow, this.store.attempts(release.runId));
+    const attempts = this.store.attempts(release.runId);
+    const gate = nextStep(release.workflow, attempts);
     if (gate?.step_type !== 'gate') throw new Error(`Release ${release.id} is not at a gate`);
     if (imageOverrides !== undefined && Object.keys(imageOverrides).length > 0) this.store.applyImageOverrides(release.id, imageOverrides, at);
     if (this.needsProbe(release.id)) throw new Error(`Release ${release.id} has companion images not yet checked: ask to reprobe it first`);
-    this.store.finishDispatch(release.id, this.store.openDispatch(release.id, release.runId, gate, 1, at), 'succeeded', null, at);
+    // An earlier attempt is a gate that could not be prepared (`holdAtGate`).
+    const attempt = (attempts.get(gate.step_name)?.attempt ?? 0) + 1;
+    this.store.finishDispatch(release.id, this.store.openDispatch(release.id, release.runId, gate, attempt, at), 'succeeded', null, at);
     this.store.clearNotYet(release.id, at);
     // The recipe stays pinned: it is the one the plan the owner just passed was made for.
     this.store.setState(release.id, 'running', at);
@@ -318,14 +321,20 @@ export class ReleaseRunner {
     return { plan, basis };
   }
 
-  /** Brings the release to its gate with the plan of its images (computed first, outside any transaction), inside one transaction. */
-  private async enterGate(release: ReleaseRow): Promise<ReleaseAdvance> {
+  /**
+   * Brings the release to its gate with the plan of its images (computed first, outside any transaction), inside one transaction.
+   * A plan that cannot be made (an unreadable pinned target, say) holds the release: no dispatch is open for the watchdog to
+   * settle, so it would otherwise stay `running` with nobody told.
+   */
+  private async enterGate(release: ReleaseRow, runId: string, step: WorkflowStep, latest: StepAttempt | undefined): Promise<ReleaseAdvance> {
     if (release.state === 'awaiting_gate') return { status: 'waiting' };
     this.busy.add(release.id);
     try {
-      const { plan } = await this.planOf(release);
+      const planned = await this.planOf(release).catch((error: unknown) => ({ error: message(error) }));
       // An abort deleted the release while its images were being checked.
       if (this.store.load(release.id) === undefined) return { status: 'waiting' };
+      if ('error' in planned) return this.holdAtGate(release.id, runId, step, latest, planned);
+      const { plan } = planned;
       const at = this.now();
       this.conn.transaction(() => {
         this.store.setState(release.id, 'awaiting_gate', at);
@@ -340,6 +349,16 @@ export class ReleaseRunner {
     } finally {
       this.busy.delete(release.id);
     }
+  }
+
+  /** Records the gate's failed preparation as an attempt of its own and holds the release at once, whatever the step's retries, together. */
+  private holdAtGate(releaseId: string, runId: string, step: WorkflowStep, latest: StepAttempt | undefined, failed: { readonly error: string }): ReleaseAdvance {
+    const mailed = this.conn.transaction(() => {
+      const dispatchId = this.store.openDispatch(releaseId, runId, step, (latest?.attempt ?? 0) + 1, this.now());
+      return this.settle(releaseId, step, dispatchId, step.max_retries, failed);
+    });
+    if (mailed !== null) this.options.onMail?.(mailed);
+    return { status: 'held' };
   }
 
   /**

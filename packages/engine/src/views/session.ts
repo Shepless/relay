@@ -1,6 +1,6 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { isId, serverToEngine, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
+import { effectiveProviderKey, isId, serverToEngine, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
@@ -500,7 +500,7 @@ export class EngineSession {
   }
 
   private backfillUsage(watermark: UsageWatermark): void {
-    const providers = new Map((this.snapshots.quota?.subscriptions ?? []).map((subscription) => [subscription.id, subscription.providerKey]));
+    const providers = new Map((this.snapshots.quota?.subscriptions ?? []).map((subscription) => [subscription.id, effectiveProviderKey(subscription)]));
     try {
       backfillTurnUsage(this.options.conn, watermark, this.now(), this.options.send, (subscriptionId) => providers.get(subscriptionId) ?? subscriptionId);
     } catch (error) {

@@ -10,7 +10,7 @@ import { syncOpenPrStates, type MergedPullRequests } from '../git/milestone-bran
 import { checkoutMismatch, validateTargetBranch } from '../git/target-branch';
 import type { Worktrees } from '../git/worktrees';
 import { retentionDaysOf } from '../files/store';
-import { ProjectIntegrationsStore } from '../integrations/registry';
+import { ProjectIntegrationsStore, UnreadableTargetError } from '../integrations/registry';
 import { detectCompanionCandidates } from '../release/detect-companions';
 import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
@@ -148,10 +148,10 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       } else if (input.op === 'reset') {
         conn.transaction(() => store.reset(input.area, (check?.now ?? Date.now)()));
       }
-      const { target, source } = await store.getDeployment(repoDir, env);
+      const { target, source, unreadable } = await readDeployment(store, repoDir, env);
       const suggestedCompanions = suggestionsFor(target, repoDir);
       return {
-        deployment: { target, source, problem: deploymentProblem(target, repoDir), ...(suggestedCompanions.length > 0 ? { suggestedCompanions } : {}) },
+        deployment: { target, source, problem: unreadable ?? deploymentProblem(target, repoDir), ...(unreadable === undefined ? {} : { unreadable: true }), ...(suggestedCompanions.length > 0 ? { suggestedCompanions } : {}) },
         preview: store.areaBinding('preview'), events: store.areaBinding('events'),
       };
     },
@@ -252,6 +252,16 @@ function checksToSet({ checks, command }: Extract<RpcInput<'pipeline.tests'>, { 
   if (!normalized.ok) throw new Error(normalized.reason);
   checkFoldersExist(normalized.checks, repoDir);
   return normalized.checks;
+}
+
+/** The deployment as the settings show it: an unreadable saved one still answers, with why, so the owner can fix it. */
+async function readDeployment(store: ProjectIntegrationsStore, repoDir: string | undefined, env: Readonly<Record<string, string | undefined>>) {
+  try {
+    return { ...await store.getDeployment(repoDir, env), unreadable: undefined };
+  } catch (error) {
+    if (!(error instanceof UnreadableTargetError)) throw error;
+    return { target: { integrationKey: 'relay', mode: 'none' } as const, source: 'saved' as const, unreadable: error.message };
+  }
 }
 
 /** What went wrong in `check`, as the owner reads it, or null when it passes. */

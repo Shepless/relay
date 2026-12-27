@@ -3,7 +3,7 @@
 // owner has not said "Not yet"). What drives them, one at a time each, is the coordinator's.
 import type { Workflow } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
-import { ProjectIntegrationsStore } from '../integrations/registry';
+import { ProjectIntegrationsStore, UnreadableTargetError } from '../integrations/registry';
 import { ReleaseRunner, type ReleaseAdapters, type ReleaseRunnerOptions } from '../release/runner';
 import { hasOverwriteWarnings, hasProbeErrors, type ImageOverrides } from '../release/publish-plan';
 import { ReleaseStore } from '../release/store';
@@ -146,9 +146,15 @@ export class Releases {
     this.runner.interrupt(dispatchId, reason);
   }
 
+  /** The saved target a new release pins. An unreadable one stays unpinned, so the release's first step fails on it and holds. */
   private target(): string {
-    const saved = new ProjectIntegrationsStore(this.conn).saved();
-    return saved === null ? UNPINNED_TARGET : JSON.stringify(saved);
+    try {
+      const saved = new ProjectIntegrationsStore(this.conn).saved();
+      return saved === null ? UNPINNED_TARGET : JSON.stringify(saved);
+    } catch (error) {
+      if (!(error instanceof UnreadableTargetError)) throw error;
+      return UNPINNED_TARGET;
+    }
   }
 
   private byItself(releaseId: string): boolean {

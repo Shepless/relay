@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readOnboarding, RoadmapStore, writeOnboarding } from '@relay-v3/storage';
 import { afterEach, expect, test, vi } from 'vitest';
-import { addOrigin, fakeGitHub, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { addOrigin, commit, fakeGitHub, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { RunCommand } from '../git/github';
 import { rpc, testEngine } from './fixture';
 import { withinBudget } from '@relay-v3/storage/testing';
@@ -334,6 +334,9 @@ test('integrations.bindings answers every Area, binds and resets them, and refus
   // A saved registry whose Dockerfile has since gone is flagged on read, not refused.
   rmSync(join(engine.dir, 'Dockerfile'));
   expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({ deployment: { source: 'saved', problem: 'The repository has no file Dockerfile' } });
+  // One that can no longer be read says so, so the publisher shown in its place is not taken for the saved one.
+  engine.conn.db.exec("UPDATE project_integrations SET config_json = '{' WHERE area = 'deployment'");
+  expect((await rpc(engine, 'integrations.bindings', { op: 'get' })).deployment).toMatchObject({ source: 'saved', unreadable: true, problem: expect.stringContaining('cannot be read') });
 
   expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'preview' })).toMatchObject({ preview: { source: 'default' } });
   expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'deployment' })).toMatchObject({ deployment: { source: 'detected' } });
@@ -476,6 +479,16 @@ test('release.pullRequests settles open pull requests GitHub merged or closed, r
   engine.conn.db.exec(`UPDATE slices SET pr_state = 'open' WHERE id = '${SLICE}'`);
   listed = { ok: true, stdout: JSON.stringify([{ ...row(11, 'MERGED'), mergeCommit: { oid: 'f'.repeat(40) } }]) };
   expect((await handlers['release.pullRequests']({})).reason).toBe('Pull request #11 is merged on GitHub, but local main does not hold its merge commit yet');
+
+  // Under direct delivery with nothing of Relay's waiting, a commit merged on GitHub from elsewhere still reaches the local target.
+  engine.conn.db.exec("UPDATE slices SET pr_state = 'merged'; UPDATE milestones SET pr_state = 'merged'");
+  const before = sh(repo, 'rev-parse', 'main');
+  const ahead = commit(repo, { 'outside.txt': 'merged on GitHub\n' });
+  sh(repo, 'push', '--quiet', 'origin', 'main');
+  sh(repo, 'reset', '--hard', '--quiet', before);
+  expect(await handlers['release.pullRequests']({})).toEqual({ canOpen: true, reason: null, open: [] });
+  expect(sh(repo, 'rev-parse', 'main')).toBe(ahead);
+  engine.conn.db.exec(`UPDATE slices SET pr_state = 'open' WHERE id = '${SLICE}'`);
 
   // A sync GitHub refuses still reports the standing, with why it could not settle.
   listed = { ok: false, reason: 'offline' };

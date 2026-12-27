@@ -121,6 +121,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   const [startNew, setStartNew] = useState(false);
   const composeNote = composeHintOf(saved, useHostTools().docker);
   const [state, setState] = useState<{ readonly busy: boolean; readonly error: string | null }>({ busy: false, error: null });
+  const urlNote = preview.externalAvailable === true ? undefined : 'No integration connected';
   if (seed === null) {
     return <PipelineStage {...HEADER}><StageRow><small className="caption text-muted-foreground">Set by Lead as a {saved?.kind} preview</small></StageRow></PipelineStage>;
   }
@@ -144,7 +145,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
           options={[
             { value: 'local', label: 'Local dev server', icon: 'monitor' },
             { value: 'compose', label: 'Docker Compose', icon: 'layers', disabled: composeNote !== undefined, hint: composeNote },
-            { value: 'url', label: 'External URL', icon: 'link-2' },
+            { value: 'url', label: 'External URL', icon: 'link-2', disabled: urlNote !== undefined, hint: urlNote },
             // a saved preview cannot be cleared through `preview.configure`, so Off is only a place to stay while none is set up
             { value: 'off', label: 'Off', icon: 'monitor-off', disabled: saved !== null },
           ]}

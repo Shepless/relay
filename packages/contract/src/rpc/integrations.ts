@@ -136,6 +136,8 @@ export const INTEGRATION_PROCEDURES = {
         source: oneOf(['saved', 'detected']),
         /** Why `target` cannot ship as it stands (a missing Dockerfile or build context); null when nothing is wrong. */
         problem: nullable(string()),
+        /** The saved target cannot be read: `target` only stands in for it (`problem` says why), so saving any publisher, that one included, is a change. */
+        unreadable: optional(boolean()),
         /** Companion images the repository's Compose file or secondary Dockerfiles suggest; read-only, never saved by themselves. */
         suggestedCompanions: optional(array(detectedCompanionSchema)),
       }),
