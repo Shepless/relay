@@ -19,8 +19,8 @@ interface TokenCounts {
   readonly outputTokens: number;
   readonly cacheReadTokens: number;
   readonly cacheWriteTokens: number;
-  /** Accepted for caller convenience; already counted in `outputTokens`, so it never changes the price. */
-  readonly thoughtTokens?: number;
+  /** Already counted in `outputTokens`, so it never changes the price; required because callers also store it. */
+  readonly thoughtTokens: number;
 }
 
 interface CostEstimate {
