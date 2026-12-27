@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import { runWorker, type WorkerDeps } from './main';
@@ -87,6 +87,7 @@ test('pairs, then starts with only its own files, clearing leftover jobs and ref
   // installed tools are found first, and a second start does not list the folder twice
   expect(process.env.PATH!.split(delimiter).filter((folder) => folder === join(home, 'tools', 'bin'))).toHaveLength(1);
   expect(process.env.PATH!.startsWith(join(home, 'tools', 'bin'))).toBe(true);
+  expect(process.env.PATH!.split(delimiter)).toEqual(expect.arrayContaining([join(home, 'tools', 'cargo', 'bin'), join(homedir(), '.cargo', 'bin'), join(homedir(), '.local', 'bin')]));
   expect(sent.map((frame) => frame.type)).toEqual(['auth', 'job.done', 'reprobed', 'logs_result', 'update_result']);
   // a daemon run from source refuses to update itself, and says so
   expect(sent.at(-1)).toMatchObject({ requestId: 'up', ok: false, error: expect.stringContaining('from source') });

@@ -175,16 +175,29 @@ async function probeBrowser(driver: BrowserDriver): Promise<{ browser: Feature; 
 interface ProbeOptions {
   readonly run?: ProbeRun;
   readonly browser?: BrowserDriver;
+  readonly platform?: NodeJS.Platform;
+}
+
+const OPENSCAD_APP = '/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD';
+
+/** On macOS the OpenSCAD app is a program even where no `openscad` is on `PATH`. */
+function withOpenscadApp(run: ProbeRun, os: NodeJS.Platform): ProbeRun {
+  if (os !== 'darwin') return run;
+  return async (command, args, cwd, limits) => {
+    const ran = await run(command, args, cwd, limits);
+    return command === 'openscad' && ran.code === 127 ? run(OPENSCAD_APP, args, cwd, limits) : ran;
+  };
 }
 
 /** Probes every known tool, the browser and 3D drawing, in a throwaway folder that is always removed. */
-export async function probeCapabilities({ run = execProbe, browser = cdpBrowserDriver() }: ProbeOptions = {}): Promise<WorkerCapabilities> {
+export async function probeCapabilities({ run: base = execProbe, browser = cdpBrowserDriver(), platform: os = platform() }: ProbeOptions = {}): Promise<WorkerCapabilities> {
+  const run = withOpenscadApp(base, os);
   const root = await mkdtemp(join(tmpdir(), 'relay-probe-'));
   try {
     const [tools, features] = await Promise.all([Promise.all(TOOLS.map((tool) => probeTool(tool, root, run))), probeBrowser(browser)]);
     return {
       os: platform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
-      tools, ...features, diagnostics: true, toolInstall: true, ...(BUILD_VERSION ? { version: BUILD_VERSION } : {}),
+      tools, ...features, diagnostics: true, toolInstall: true, provision: true, ...(BUILD_VERSION ? { version: BUILD_VERSION } : {}),
     };
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });

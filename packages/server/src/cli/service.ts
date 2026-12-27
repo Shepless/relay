@@ -81,6 +81,8 @@ function servicePathOf(ctx: ServiceContext): string {
     join(home, '.npm-global', 'bin'),
     join(home, '.relay', 'bin'),
     toolsBinDir,
+    join(dirname(toolsBinDir), 'cargo', 'bin'),
+    join(home, '.cargo', 'bin'),
     join(home, '.docker', 'bin'),
     ...(platform === 'darwin' ? ['/Applications/Docker.app/Contents/Resources/bin'] : []),
     '/usr/local/sbin',

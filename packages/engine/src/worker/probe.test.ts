@@ -79,3 +79,19 @@ test('a signed-out agy is answered as soon as it says so, not once it stops wait
     await rm(bin, { recursive: true, force: true });
   }
 });
+
+test('reports that it can provision, and on macOS finds OpenSCAD in its app when it is not on PATH', async () => {
+  const ran: string[] = [];
+  const mac: ProbeRun = async (command, args, cwd) => {
+    ran.push(command);
+    if (command === 'openscad') return { code: 127, output: '' };
+    if (command.endsWith('/OpenSCAD') && args[0] === '-o') await writeFile(join(cwd, 'cube.stl'), 'solid');
+    return { code: 0, output: `${command} version 1.2.3\n` };
+  };
+  const found = await probeCapabilities({ run: mac, browser: browser(true), platform: 'darwin' });
+  expect(found.provision).toBe(true);
+  expect(found.tools.find((tool) => tool.name === 'openscad')).toMatchObject({ ready: true });
+  expect(ran).toContain('/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD');
+  const linux = await probeCapabilities({ run: mac, browser: browser(true), platform: 'linux' });
+  expect(linux.tools.find((tool) => tool.name === 'openscad')).toMatchObject({ ready: false, problem: 'not installed' });
+});

@@ -1,8 +1,8 @@
 // `relay-worker`: the standalone daemon on a helper machine. It needs no Relay database and no engine: a private
 // pairing file, a folder for job files and one outbound connection. `relay worker` is the way people run it.
 import { WORKER_LIMITS, type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame } from '@relay-v3/contract';
-import { realpathSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { existsSync, realpathSync } from 'node:fs';
+import { homedir, hostname } from 'node:os';
 import { delimiter, join as joinPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { relayMcpCommand } from '../execution/agent-launch';
@@ -35,7 +35,7 @@ export interface WorkerDeps {
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly hostname?: () => string;
   readonly signIn?: Omit<SignInHostOptions, 'capabilities'>;
-  readonly install?: Pick<ToolInstallOptions, 'run'>;
+  readonly install?: Pick<ToolInstallOptions, 'run' | 'download' | 'platform' | 'uid'>;
   readonly update?: Pick<SelfUpdateOptions, 'script' | 'fetch' | 'extract' | 'env'>;
 }
 
@@ -94,11 +94,14 @@ function noted(frame: WorkerFrame): string | null {
   return null;
 }
 
-/** Puts the tools installed for this worker first on `PATH`, which its probes, sign-ins and jobs all inherit. */
+/** Puts the tools installed for this worker first on `PATH`, which its probes, sign-ins and jobs all inherit; run again after an install, which may add a folder. */
 function useOwnTools(home: string): void {
-  const bin = joinPath(home, TOOLS_FOLDER, 'bin');
-  const rest = (process.env.PATH ?? '').split(delimiter).filter((folder) => folder !== '' && folder !== bin);
-  process.env.PATH = [bin, ...rest].join(delimiter);
+  const tools = joinPath(home, TOOLS_FOLDER);
+  const folders = [joinPath(tools, 'bin'), joinPath(tools, 'cargo', 'bin'), joinPath(homedir(), '.cargo', 'bin'), joinPath(homedir(), '.local', 'bin')];
+  const rest = (process.env.PATH ?? '').split(delimiter).filter((folder) => folder !== '' && !folders.includes(folder));
+  process.env.PATH = [...folders, ...rest].join(delimiter);
+  // a Rust installed here keeps its toolchains here too
+  if (existsSync(joinPath(tools, 'cargo'))) Object.assign(process.env, { CARGO_HOME: joinPath(tools, 'cargo'), RUSTUP_HOME: joinPath(tools, 'rustup') });
 }
 
 /** The capabilities as probed, saying in the log what each probe found. */
@@ -149,7 +152,7 @@ async function run(deps: WorkerDeps): Promise<number> {
       },
       idle: () => probed.idle(),
     });
-    const installs = createToolInstalls({ home: deps.home, capabilities, supervise: supervision.track, log, ...deps.install });
+    const installs = createToolInstalls({ home: deps.home, capabilities, supervise: supervision.track, log, installed: () => useOwnTools(deps.home), ...deps.install });
     const signIns = createSignInHost({ report, ...deps.signIn, capabilities, supervise: supervision.track });
     // one per machine: a run's checks and turns share its folder, so they take turns in it
     const jobs = createWorkerJobs(deps.home, supervision.track);
