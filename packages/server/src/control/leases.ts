@@ -1,4 +1,4 @@
-import type { EngineToServer, ServerToEngine, WorkerTelemetry } from '@relay-v3/contract';
+import type { EngineToServer, ServerToEngine, WorkerRunnableAiTool, WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceBudget, type ResourceGovernor } from './governor';
@@ -45,6 +45,8 @@ interface Waiter {
   readonly since: number;
   /** The job can run on a remote worker. */
   readonly remote: boolean;
+  /** The AI tool that worker must have; only an AI turn names one. */
+  readonly tool?: WorkerRunnableAiTool | undefined;
   /** Set for the host's own request: told the answer here, as no engine asked, and refused sooner than an engine's. */
   readonly host?: { readonly reply: (answer: Answer) => void; readonly maxWaitMs: number } | undefined;
 }
@@ -64,7 +66,8 @@ interface Held {
 /** Remote workers tell only light agent turns from heavy test checks. */
 const workKind = (kind: LeaseKind): WorkKind => (kind === 'test' ? 'test' : 'agent');
 
-type Survey = ReturnType<WorkerPool['survey']>;
+/** One pass's readings of the pool, one for each AI tool asked for. */
+type Survey = (tool?: WorkerRunnableAiTool) => Choice;
 
 /** Where a waiter could be granted now: on a worker, or (undefined `worker`) on this computer. */
 interface Placement {
@@ -107,7 +110,13 @@ export class LeaseArbiter {
   }
 
   receive(projectId: string, message: LeaseMessage): void {
-    if (message.type === 'lease.request') return this.request({ projectId, requestId: message.requestId, remote: message.remote === true }, message.kind);
+    if (message.type === 'lease.request') {
+      const { requestId, kind } = message;
+      // an AI turn can only be placed once it names its tool
+      const tool = kind === 'agent' ? message.remoteTool : undefined;
+      const remote = kind === 'test' ? message.remote === true : tool !== undefined;
+      return this.request({ projectId, requestId, remote, tool }, kind);
+    }
     if (message.type === 'lease.renew') return this.renew(projectId, message.requestId, message.leaseId);
     this.release(projectId, message.leaseId);
   }
@@ -292,17 +301,15 @@ export class LeaseArbiter {
     };
   }
 
-  private request(asker: Pick<Waiter, 'projectId' | 'requestId' | 'remote' | 'host'>, kind: LeaseKind): void {
+  private request(asker: Pick<Waiter, 'projectId' | 'requestId' | 'remote' | 'tool' | 'host'>, kind: LeaseKind): void {
     const { projectId, requestId } = asker;
-    // a chat is a person waiting on this computer: it is never placed elsewhere
-    const remote = asker.remote && kind !== 'chat';
     // a disk past its floor does not ease on its own: the request is refused, not queued, unless a worker can take it
-    if (this.options.governor.floor() === 'disk' && !(remote && this.pool.survey()().qualified)) {
+    if (this.options.governor.floor() === 'disk' && !(asker.remote && this.surveys(kind)(asker.tool).qualified)) {
       return this.answer(asker, { type: 'lease.deny', requestId, reason: 'disk' });
     }
     // one project cannot grow the queues without bound, nor wait twice under one request id
     if (this.overQueued(projectId, requestId, kind)) return this.answer(asker, { type: 'lease.deny', requestId, reason: 'cap' });
-    this.waiters[kind].push({ ...asker, remote, leaseId: `${kind}:${randomUUID()}`, since: this.options.now() });
+    this.waiters[kind].push({ ...asker, leaseId: `${kind}:${randomUUID()}`, since: this.options.now() });
     this.grantWaiting(kind);
   }
 
@@ -347,7 +354,7 @@ export class LeaseArbiter {
   private grantQueue(kind: LeaseKind): void {
     const queue = this.waiters[kind];
     if (queue.length === 0) return;
-    const survey = queue.some((waiter) => waiter.remote) ? this.pool.survey(workKind(kind)) : undefined;
+    const survey = queue.some((waiter) => waiter.remote) ? this.surveys(kind) : undefined;
     const held = kind !== 'test' && this.idleHolds > 0;
     if (held && !survey) return;
     const { governor } = this.options;
@@ -356,6 +363,15 @@ export class LeaseArbiter {
     // no room anywhere: nothing to weigh, and no transaction to open
     if (capacity <= 0 && !survey) return;
     this.grantReady(kind, survey, capacity, this.options.now());
+  }
+
+  private surveys(kind: LeaseKind): Survey {
+    const byTool = new Map<WorkerRunnableAiTool | undefined, () => Choice>();
+    return (tool) => {
+      let survey = byTool.get(tool);
+      if (!survey) byTool.set(tool, (survey = this.pool.survey(workKind(kind), tool)));
+      return survey();
+    };
   }
 
   /** Grants, one at a time and fairest first, every waiter there is now a place for. */
@@ -387,7 +403,7 @@ export class LeaseArbiter {
 
   private refuseForDisk(kind: LeaseKind, survey: Survey | undefined): void {
     this.waiters[kind] = this.waiters[kind].filter((waiter) => {
-      if (waiter.remote && survey?.().qualified) return true;
+      if (waiter.remote && survey?.(waiter.tool).qualified) return true;
       this.answer(waiter, { type: 'lease.deny', requestId: waiter.requestId, reason: 'disk' });
       return false;
     });
@@ -499,7 +515,7 @@ export class LeaseArbiter {
  * its slots through the governor's `capFor`, so it is throttled rather than refused.
  */
 function placementFor(waiter: Waiter, survey: Survey | undefined, localLoad: number | undefined): Placement | undefined {
-  const choice = waiter.remote ? survey?.() : undefined;
+  const choice = waiter.remote ? survey?.(waiter.tool) : undefined;
   if (choice?.worker && (localLoad === undefined || choice.worker.load <= localLoad)) return { worker: choice.worker };
   return localLoad === undefined ? undefined : {};
 }

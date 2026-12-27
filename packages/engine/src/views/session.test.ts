@@ -523,9 +523,9 @@ test('a slot on a remote worker is strict: the server cancelling it aborts the w
   const running = withLease(session, 'agent', 'run-1', (grant) => {
     ({ lost: signal, workerId } = grant);
     return new Promise<void>((resolve) => (finish = resolve));
-  }, undefined, { remote: true });
+  }, undefined, { remote: 'codex' });
   const rejected = expect(running).rejects.toThrow('Lost agent lease (its worker is gone)');
-  expect(sent.at(-1)).toMatchObject({ type: 'lease.request', remote: true });
+  expect(sent.at(-1)).toMatchObject({ type: 'lease.request', remoteTool: 'codex' });
   await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'agent:1', workerId: 'w1' });
   await Promise.resolve();
   expect([workerId, signal?.aborted]).toEqual(['w1', false]);

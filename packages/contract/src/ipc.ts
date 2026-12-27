@@ -8,7 +8,7 @@ import { previewSurface } from './preview-config';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, refine, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
-import { serverJobFrame, workerJobFrame } from './worker';
+import { serverJobFrame, WORKER_RUNNABLE_AI_TOOLS, workerJobFrame } from './worker';
 
 /**
  * The server–engine IPC: the only way the server reaches a project's engine. Each side sends one discriminated union,
@@ -333,8 +333,11 @@ export const engineToServer = discriminated(
    * whether a preview turning unhealthy fires any trigger, so the server never opens `project.db` to learn either.
    */
   object({ type: literal('sync.triggers'), nextScheduleAt: nullable(timestamp), hasPreviewTrigger: boolean() }),
-  /** `remote`: the job can run on a remote worker, so the slot may be on one. */
-  object({ type: literal('lease.request'), requestId: name, kind: leaseKind, runId, remote: optional(boolean()) }),
+  /** The slot may be on a remote worker when an `agent` turn names the AI tool it needs there, or a `test` run says `remote`. */
+  object({
+    type: literal('lease.request'), requestId: name, kind: leaseKind, runId,
+    remoteTool: optional(oneOf(WORKER_RUNNABLE_AI_TOOLS)), remote: optional(boolean()),
+  }),
   /** Keeps a long-running lease alive; answered by `lease.grant`, or `lease.deny` with `expired` once it has lapsed. */
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),
   object({ type: literal('lease.release'), leaseId: name }),

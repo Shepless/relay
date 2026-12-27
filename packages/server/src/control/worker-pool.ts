@@ -1,6 +1,6 @@
 // Which remote worker a job may be placed on, and how full each one is. It grants nothing itself: the lease arbiter
 // keeps the queue and the fair order, and asks here where a waiting job could run.
-import { type WorkerCapabilities, type WorkerTelemetry } from '@relay-v3/contract';
+import { type WorkerCapabilities, type WorkerRunnableAiTool, type WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 
 /** What a placed job is: an AI agent turn (light) or a full-suite test check (heavy). */
@@ -8,6 +8,10 @@ export type WorkKind = 'agent' | 'test';
 
 // One agent turn per 2 cores and 2 GB; one test check per 4 cores and 4 GB.
 const PER_JOB: Record<WorkKind, { cores: number; mb: number }> = { agent: { cores: 2, mb: 2048 }, test: { cores: 4, mb: 4096 } };
+
+/** Whether a worker reports `tool` installed and not signed out. */
+const has = ({ tools }: WorkerCapabilities, tool: WorkerRunnableAiTool): boolean =>
+  tools.some((each) => each.name === tool && each.ready && each.signedIn !== false);
 
 /** How many jobs of `kind` a worker runs at once, at least one. `agent` is also the worker's total, every kind counted. */
 export const workerSlots = ({ cpuCores, memoryMb }: WorkerCapabilities, kind: WorkKind = 'agent'): number =>
@@ -62,13 +66,13 @@ export class WorkerPool {
   /**
    * One reading for one pass over a queue: the workers are read at most once. Every online worker that has reported
    * its capabilities and is neither paused nor
-   * provisioning is open to every project. The load is counted live, so a choice made after `occupy` sees it.
+   * provisioning is open to every project; naming a `tool` keeps only those that have it. The load is counted live, so a choice made after `occupy` sees it.
    */
-  survey(kind: WorkKind = 'agent'): () => Choice {
+  survey(kind: WorkKind = 'agent', tool?: WorkerRunnableAiTool): () => Choice {
     let listed: Listed[] | undefined;
     return () => {
       listed ??= this.workers.list();
-      const fit = listed.flatMap((worker) => (online(worker) && !worker.paused && !this.provisioning(worker.id) && worker.capabilities ? [{ id: worker.id, slots: workerSlots(worker.capabilities), kindSlots: workerSlots(worker.capabilities, kind) }] : []));
+      const fit = listed.flatMap((worker) => (online(worker) && !worker.paused && !this.provisioning(worker.id) && worker.capabilities && (!tool || has(worker.capabilities, tool)) ? [{ id: worker.id, slots: workerSlots(worker.capabilities), kindSlots: workerSlots(worker.capabilities, kind) }] : []));
       return { qualified: fit.length > 0, worker: this.leastLoaded(fit, kind) };
     };
   }

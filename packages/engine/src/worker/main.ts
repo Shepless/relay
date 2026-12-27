@@ -138,7 +138,7 @@ async function run(deps: WorkerDeps): Promise<number> {
     await resetJobs(deps.home);
     const probed = freshCapabilities(loggedProbe(deps.probe ?? probeCapabilities, (line) => ring.add(line)));
     const agents = createWorkerAgents({ mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)), supervise: supervision.track });
-    // An AI tool whose sign-in failed in a job here is reported as not ready, until it is signed in again.
+    // An AI tool whose sign-in failed in a job here is reported as signed out, until it is signed in again.
     const capabilities: Capabilities = Object.assign(async () => agents.capabilities(await probed()), {
       async setSignedIn(tool: WorkerAiTool, signedIn: boolean) {
         if (signedIn) agents.signedIn(tool);

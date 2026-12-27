@@ -178,10 +178,10 @@ export function createWorkerAgents({ mcpCommand, spawn = spawnRunner, supervise 
     turn,
     /** The owner signed `runner` in again here: it may be tried once more. */
     signedIn: (runner: string): void => void signedOut.delete(runner),
-    /** `found` with every AI tool whose sign-in failed here marked not ready. */
+    /** `found` with every AI tool whose sign-in failed here marked signed out: still installed, so it can be signed in again. */
     capabilities: (found: WorkerCapabilities): WorkerCapabilities => ({
       ...found,
-      tools: found.tools.map((tool) => (signedOut.has(tool.name) ? { ...tool, ready: false, problem: problem(tool.name) } : tool)),
+      tools: found.tools.map((tool) => (signedOut.has(tool.name) ? { ...tool, signedIn: false, problem: problem(tool.name) } : tool)),
     }),
   };
 }

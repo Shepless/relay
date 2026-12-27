@@ -31,7 +31,7 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
     leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN });
   const release = (projectId: string, leaseId: string) => leases.receive(projectId, { type: 'lease.release', leaseId });
   const askRemote = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
-    leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN, remote: true });
+    leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN, ...(kind === 'test' ? { remote: true } : { remoteTool: 'claude' }) });
   return { clock, pressure, governor, leases, answers, ask, askRemote, release, waiting, store, placementsEnded, telemetries };
 }
 

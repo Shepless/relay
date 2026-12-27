@@ -30,6 +30,10 @@ export const WORKER_LIMITS = {
 export const WORKER_AI_TOOLS = ['claude', 'codex', 'agy', 'copilot'] as const;
 export type WorkerAiTool = (typeof WORKER_AI_TOOLS)[number];
 
+/** The AI tools a worker can run a turn with: the one list the scheduler and the launcher share. */
+export const WORKER_RUNNABLE_AI_TOOLS = ['claude', 'codex', 'agy'] as const;
+export type WorkerRunnableAiTool = (typeof WORKER_RUNNABLE_AI_TOOLS)[number];
+
 /** The AI tools Relay can install on a worker, from a fixed list of packages the worker knows. */
 export const WORKER_INSTALLABLE_AI_TOOLS = ['claude', 'codex', 'agy', 'copilot'] as const;
 export type WorkerInstallableAiTool = (typeof WORKER_INSTALLABLE_AI_TOOLS)[number];

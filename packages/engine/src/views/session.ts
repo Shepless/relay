@@ -1,6 +1,6 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { isId, serverToEngine, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
+import { isId, serverToEngine, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
@@ -51,10 +51,13 @@ export type LeaseAnswer =
     }
   | { readonly granted: false; readonly reason: LeaseDenial };
 
+/** Whether work can run on a remote worker: an AI turn names the tool it needs there, a check run just says `true`. */
+export type RemoteAsk = boolean | WorkerRunnableAiTool;
+
 /** Global concurrency lease client backed by `EngineSession` IPC. */
 export interface LeaseClient {
   /** `remote`: the work can run on a remote worker, so the grant may name one. */
-  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote?: boolean): Promise<LeaseAnswer>;
+  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote?: RemoteAsk): Promise<LeaseAnswer>;
   /** Aborting `signal` gives up on the reply: it answers `expired`, and a grant that still arrives is released. */
   renewLease(leaseId: string, kind: LeaseKind, signal?: AbortSignal): Promise<'granted' | LeaseDenial>;
   releaseLease(leaseId: string): void;
@@ -99,7 +102,7 @@ export async function withLease<T>(
   runId: string,
   work: (grant: LeaseGrant) => Promise<T>,
   signal?: AbortSignal,
-  { strict = false, renewMs = LEASE_RENEW_MS, remote = false }: { readonly strict?: boolean; readonly renewMs?: number; readonly remote?: boolean } = {},
+  { strict = false, renewMs = LEASE_RENEW_MS, remote = false }: { readonly strict?: boolean; readonly renewMs?: number; readonly remote?: RemoteAsk } = {},
 ): Promise<T> {
   if (!leases) return work({ leaseId: null, budget: undefined, waitMs: 0 });
   const asked = Date.now();
@@ -525,11 +528,12 @@ export class EngineSession {
   }
 
   /** Asks the server for a global concurrency lease; if aborted while waiting, releases any late grant so no slot leaks. */
-  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote = false): Promise<LeaseAnswer> {
+  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote: RemoteAsk = false): Promise<LeaseAnswer> {
     if (this.draining || signal?.aborted) return Promise.resolve({ granted: false, reason: 'expired' });
     const requestId = randomUUID();
     const id = isId('run', runId) ? runId : (randomUUID() as RunId);
-    return this.awaitLease(requestId, { type: 'lease.request', requestId, kind, runId: id, ...(remote ? { remote } : {}) }, signal);
+    const placement = typeof remote === 'string' ? { remoteTool: remote } : remote ? { remote } : {};
+    return this.awaitLease(requestId, { type: 'lease.request', requestId, kind, runId: id, ...placement }, signal);
   }
 
   /**

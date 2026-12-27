@@ -302,7 +302,7 @@ test('unexpectedly crashed engines restart with bounded backoff while active wor
 test('a worker\'s slot goes back when its engine exits, and a cancelled one lets the engine idle without waking a sleeping one', async () => {
   const { store, leases, spawn, supervisor, engine, holdReady } = host();
   const one = addWorker(store, 'one');
-  const ask = (projectId: string, requestId: string) => engine(projectId).say({ type: 'lease.request', requestId, kind: 'agent', runId: RUN, remote: true });
+  const ask = (projectId: string, requestId: string) => engine(projectId).say({ type: 'lease.request', requestId, kind: 'agent', runId: RUN, remoteTool: 'claude' });
   const releaseA = await holdReady('p-a');
   const releaseB = await holdReady('p-b');
   ask('p-a', 'a1');

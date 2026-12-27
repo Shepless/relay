@@ -101,7 +101,7 @@ async function slice() {
   const leases: LeaseClient = {
     async requestLease(_kind, _id, _signal, remote = false) {
       expect(released).toHaveLength(asked.length); // never two slots at once
-      asked.push(remote);
+      asked.push(remote !== false);
       return remote ? { granted: true, leaseId: 'remote', workerId, cancelled: lost.signal } : { granted: true, leaseId: 'local' };
     },
     renewLease: async () => 'granted',

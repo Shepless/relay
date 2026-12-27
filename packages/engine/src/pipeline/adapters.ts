@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import { enabledSteps, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, selectChecksForDiff, type DeploymentTarget, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, selectChecksForDiff, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -391,9 +391,9 @@ function markingWait(conn: SqlConnection, dispatchId: string, slot: 'test_slot' 
   };
 }
 
-/** A slice step's `agent` lease, its wait shown on the step's dispatch; `remote` lets it be placed on a worker. */
-function agentLease({ conn, leases }: LiveDeps, { runId, dispatchId }: Pick<StepContext, 'runId' | 'dispatchId'>, remote = false): Leased {
-  return markingWait(conn, dispatchId, 'agent_slot', (work, signal) => withLease(leases, 'agent', runId, work, signal, { remote }));
+/** A slice step's `agent` lease, its wait shown on the step's dispatch; `remoteTool` lets it be placed on a worker that has it. */
+function agentLease({ conn, leases }: LiveDeps, { runId, dispatchId }: Pick<StepContext, 'runId' | 'dispatchId'>, remoteTool?: WorkerRunnableAiTool): Leased {
+  return markingWait(conn, dispatchId, 'agent_slot', (work, signal) => withLease(leases, 'agent', runId, work, signal, { remote: remoteTool ?? false }));
 }
 
 /**
@@ -611,13 +611,14 @@ async function placedTurn(deps: LiveDeps, context: StepContext, routed: Routed):
   const here = (): Promise<StepResult> => agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget), context.signal);
   const remote = deps.remoteJobs;
   if (!remote || !canTravel(deps, context, routed.source)) return here();
-  if (context.lostWorker || (await staysHere(deps, routed)) !== null) return here();
+  const tool = WORKER_RUNNABLE_AI_TOOLS.find((each) => each === routed.route.runner);
+  if (!tool || context.lostWorker || (await staysHere(deps, routed)) !== null) return here();
   let lost: AbortSignal | undefined;
   /** The turn's result once its work is in hand: a worker lost after that changes nothing. */
   let settled: StepResult | undefined;
   const onLost = (signal: AbortSignal | undefined): void => { lost = signal; };
   try {
-    return await agentLease(deps, context, true)(async (grant) => {
+    return await agentLease(deps, context, tool)(async (grant) => {
       if (!grant.workerId) return runTurn(deps, context, routed, grant.budget);
       onLost(grant.lost);
       setWorker(deps, context.dispatchId, grant.workerId);

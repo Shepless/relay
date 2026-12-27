@@ -95,7 +95,7 @@ async function remoteTurn(jobId: JobId) {
   return { session, said, outcome: () => outcome!, stop: () => stopping.abort() };
 }
 
-test('runs the tool in the worker folder with its Relay calls answered by main, and marks only a signed-out tool unready', async () => {
+test('runs the tool in the worker folder with its Relay calls answered by main, and marks only the tool whose sign-in failed as signed out', async () => {
   const first = await remoteTurn('44444444-4444-4444-8444-444444444441' as JobId);
   expect(await first.session.prompt('Build it', 'step')).toMatchObject({ state: 'done' });
   const [said] = first.said();
@@ -112,7 +112,7 @@ test('runs the tool in the worker folder with its Relay calls answered by main, 
   expect(await second.session.prompt('sign out', 'step')).toMatchObject({ state: 'failed' });
   second.stop();
   await second.outcome();
-  expect(agents.capabilities(capabilities).tools).toMatchObject([{ name: 'claude', ready: false }, { name: 'codex', ready: true }]);
+  expect(agents.capabilities(capabilities).tools).toMatchObject([{ name: 'claude', ready: true, signedIn: false }, { name: 'codex', ready: true }]);
   const refused = agents.turn({ jobId: '44444444-4444-4444-8444-444444444443' as JobId, runner: 'claude', send: vi.fn() });
   expect(await refused.run(root, new AbortController().signal)).toMatchObject({ status: 'failed', error: expect.stringContaining('not signed in') });
 

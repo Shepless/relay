@@ -26,6 +26,19 @@ test('unified-worker-pool: five projects spread over every online worker by load
   expect(survey().worker?.id).toBe('small'); // both half full: the one with fewer jobs
 });
 
+test('scheduler-matches-worker-ai-tool: only a worker with the tool installed and signed in takes its turn', () => {
+  const { store, pool: workers } = pool();
+  addWorker(store, 'none', { tools: [] });
+  addWorker(store, 'missing', { tools: [{ name: 'codex', ready: false }] });
+  addWorker(store, 'lapsed', { tools: [{ name: 'codex', ready: true, signedIn: false }] });
+  addWorker(store, 'other', { tools: [{ name: 'claude', ready: true, signedIn: true }] });
+
+  expect(workers.survey('agent', 'codex')()).toEqual({ qualified: false, worker: undefined });
+  expect(workers.survey('agent', 'claude')().worker?.id).toBe('other');
+  addWorker(store, 'older', { tools: [{ name: 'codex', ready: true }] }); // says nothing of sign-in
+  expect(workers.survey('agent', 'codex')().worker?.id).toBe('older');
+});
+
 test('a placement is lost when its worker goes offline or is revoked', () => {
   const { store, pool: workers } = pool();
   const [one, two] = ['one', 'two'].map((name) => addWorker(store, name));
