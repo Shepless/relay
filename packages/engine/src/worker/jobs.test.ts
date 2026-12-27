@@ -1,8 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import { commit, read, sh, tempRepo } from '../git/fixture';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { createWorkerJobs } from './jobs';
+import { hostSystem } from './supervision';
 import type { WorkspaceInput } from './workspace';
 
 const { root, repo, cleanup } = tempRepo();
@@ -10,13 +12,11 @@ afterAll(cleanup);
 const runId = '11111111-1111-4111-8111-111111111111' as WorkspaceInput['runId'];
 const jobId = (n: number) => `22222222-2222-4222-8222-22222222222${n}` as WorkspaceInput['jobId'];
 
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+// A killed child can still have a PID until init reaps it. Check the whole group for running processes.
+const runningGroup = (pid: number): number => {
+  const group = Number(execFileSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8', timeout: 1000 }));
+  expect(hostSystem().members(group)).toContain(pid);
+  return group;
 };
 
 test('a cancel ends the whole install or git step before it settles, drops queued work and leaves the folder usable', async () => {
@@ -36,11 +36,11 @@ test('a cancel ends the whole install or git step before it settles, drops queue
     async () => void ran.push(1));
   const queued = jobs.run(input(2), { signal: session.signal }, async () => void ran.push(2));
   await installing;
-  const installer = Number(read(runDir, 'child.pid'));
+  const installer = runningGroup(Number(read(runDir, 'child.pid')));
   jobs.cancel(jobId(2));
   jobs.cancel(jobId(1));
   await expect(long).rejects.toThrow(/abort/i);
-  expect(alive(installer)).toBe(false);
+  expect(hostSystem().members(installer)).toEqual([]);
   await expect(queued).rejects.toThrow(/abort/i);
 
   await jobs.run(input(3), { signal: session.signal }, async () => void ran.push(3));
@@ -53,8 +53,9 @@ test('a cancel ends the whole install or git step before it settles, drops queue
   sh(join(runDir, 'tree'), 'config', 'filter.slow.smudge', 'sleep 60 & echo $! > ../filter.pid; wait');
   const checkout = jobs.run({ ...input(4), inputCommit: filtered, bundle: { file: next, base: tip } }, { signal: session.signal }, async () => void ran.push(4));
   await expect.poll(() => read(runDir, 'filter.pid')).toMatch(/\d\n/);
+  const filter = runningGroup(Number(read(runDir, 'filter.pid')));
   jobs.cancel(jobId(4));
   await expect(checkout).rejects.toThrow(/abort/i);
-  expect(alive(Number(read(runDir, 'filter.pid')))).toBe(false);
+  expect(hostSystem().members(filter)).toEqual([]);
   expect(ran).toEqual([3]);
 });
