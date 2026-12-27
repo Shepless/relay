@@ -2,9 +2,9 @@ import type { RpcOutput } from '@relay-v3/contract';
 import type { ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Skeleton } from '../relay/Extras';
-import { CostSourceBadge, costText } from './CostSourceBadge';
+import { CostSourceBadge } from './CostSourceBadge';
 import { EditorialMiniBar, type BarSegment } from './EditorialBarRow';
-import { clockSpan, compactHours, dollars, percent } from './format';
+import { clockSpan, compactHours, costText, dollars, percent } from './format';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Release = Report['releases'][number];

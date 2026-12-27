@@ -1,9 +1,13 @@
 import { COST_SOURCES, FAILURE_KINDS, REVIEW_VERDICTS } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { checkPhaseLabel, checkRunPhaseLabel, clockSpan, compactHours, costSourceLabel, dollars, failureKindLabel, failureLabel, percent, routeOf, span, storedVerdictLabel, verdictLabel } from './format';
+import { checkPhaseLabel, checkRunPhaseLabel, clockSpan, compactHours, costSourceLabel, costText, dollars, failureKindLabel, failureLabel, percent, routeOf, span, storedVerdictLabel, verdictLabel } from './format';
 
 test('dollars keeps a tenth of a cent under $1 and whole cents above', () => {
   expect([0, 0.0123, 0.9996, 1, 12.345].map(dollars)).toEqual(['$0.000', '$0.012', '$1.000', '$1.00', '$12.35']);
+});
+
+test('costText prices a known figure and reads No price, never $0.00, for an unpriced one', () => {
+  expect([costText(0.25, 'estimated'), costText(0, 'unknown'), costText(null, 'estimated')]).toEqual(['$0.250', 'No price', 'No price']);
 });
 
 test('span picks ms, s or min, and a dash when unknown', () => {

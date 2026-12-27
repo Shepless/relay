@@ -6,6 +6,13 @@ export const DASH = '—';
 /** Dollars to the cent, or to the tenth of a cent under $1, where cheap dispatches would otherwise all read `$0.00`. */
 export const dollars = (usd: number): string => `$${usd < 1 ? usd.toFixed(3) : usd.toFixed(2)}`;
 
+/** What a dollar figure is: the tokens at public list prices, not what was paid. */
+export const API_VALUE_LABEL = 'Est. API value';
+/** Shown for a figure with no price behind it (an unpriced model, an uncosted v2 release), never as `$0.00`. */
+export const NO_PRICE = 'No price';
+/** `usd`, or `No price` when it is missing or its source is unknown. */
+export const costText = (usd: number | null, source: CostSource): string => (usd === null || source === 'unknown' ? NO_PRICE : dollars(usd));
+
 /** Milliseconds as the shortest readable span: `850 ms`, `12.3 s`, `4.5 min`. */
 export function span(ms: number | null): string {
   if (ms === null) return DASH;

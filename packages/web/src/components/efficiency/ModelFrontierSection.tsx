@@ -4,9 +4,8 @@ import { compactTokens } from '../format-tokens';
 import { Icon } from '../relay/Icon';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { formatModelName } from '../relay/StepRunner';
-import { costText } from './CostSourceBadge';
 import { EditorialBarHeader, EditorialBarRow, hatchStyle, ModelGlyph, type ModelGlyphShape } from './EditorialBarRow';
-import { clockSpan, dollars, percent } from './format';
+import { clockSpan, costText, dollars, percent } from './format';
 import {
   buildFrontier,
   buildRoutesTable,

@@ -8,7 +8,7 @@ import { EmptyState } from '../relay/Panel';
 import { SliceStatusIcon } from '../relay/Status';
 import { DetailHeader, Page } from '../relay/Templates';
 import { useDrilldown } from './drilldown';
-import { clockSpan, DASH, dollars } from './format';
+import { API_VALUE_LABEL, clockSpan, costText, NO_PRICE } from './format';
 import { SliceWaterfallSheet } from './SliceWaterfallSheet';
 
 type ReportRelease = RpcOutput<'efficiency.report'>['releases'][number];
@@ -32,13 +32,9 @@ interface ReleaseDrilldownProps {
 const sortCostliestFirst = (slices: readonly Slice[]): Slice[] =>
   [...slices].sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || (b.deliveryMs ?? -1) - (a.deliveryMs ?? -1) || a.sliceId.localeCompare(b.sliceId));
 
-const formatSliceCost = (slice: Slice): string => {
-  if (slice.costUsd === null || slice.costSource === 'unknown') return DASH;
-  const text = dollars(slice.costUsd);
-  return slice.costSource === 'estimated' || slice.costSource === 'mixed' ? `~${text}` : text;
-};
-
 const repairsText = (repairs: number): string => (repairs === 0 ? 'first pass' : `${repairs} ${repairs === 1 ? 'repair' : 'repairs'}`);
+
+const sliceCountText = (total: number): string => `${total} ${total === 1 ? 'slice' : 'slices'} · highest ${API_VALUE_LABEL} first`;
 
 const releaseLabelOf = (release: Release | null, summary: ReportRelease | undefined): string =>
   release?.version ?? summary?.version ?? release?.title ?? summary?.title ?? 'Release';
@@ -49,7 +45,7 @@ function SliceRailItem({ slice, selected, onSelect }: {
   readonly onSelect: (sliceId: SliceId) => void;
 }) {
   const id = isId('slice', slice.sliceId) ? slice.sliceId : null;
-  const cost = formatSliceCost(slice);
+  const cost = costText(slice.costUsd, slice.costSource);
   const sub = `${repairsText(slice.repairs)} · ${clockSpan(slice.deliveryMs)}`;
   return (
     <li data-slice={slice.sliceId}>
@@ -64,7 +60,7 @@ function SliceRailItem({ slice, selected, onSelect }: {
         )}
       >
         <span className="truncate font-medium text-foreground">{slice.title}</span>
-        <span className={cn('whitespace-nowrap tabular-nums', cost === DASH ? 'text-muted-foreground' : 'font-medium text-foreground')}>{cost}</span>
+        <span className={cn('whitespace-nowrap tabular-nums', cost === NO_PRICE ? 'text-muted-foreground' : 'font-medium text-foreground')}>{cost}</span>
         <span className="col-span-full truncate text-xs text-muted-foreground tabular-nums">{sub}</span>
       </button>
     </li>
@@ -74,7 +70,7 @@ function SliceRailItem({ slice, selected, onSelect }: {
 function PhoneSliceRow({ slice, onSelect }: { readonly slice: Slice; readonly onSelect: (sliceId: SliceId) => void }) {
   const status = sliceStatusOf(slice);
   const id = isId('slice', slice.sliceId) ? slice.sliceId : null;
-  const meta = `${repairsText(slice.repairs)} · ${clockSpan(slice.deliveryMs)} · ${formatSliceCost(slice)}`;
+  const meta = `${repairsText(slice.repairs)} · ${clockSpan(slice.deliveryMs)} · ${costText(slice.costUsd, slice.costSource)}`;
   return (
     <li data-slice={slice.sliceId} className="border-b border-edge">
       <button
@@ -182,7 +178,7 @@ function DesktopRailBody({ read, release, orderedSlices, selectedSliceId, onSele
   return (
     <>
       <div className="mb-2 font-mono text-[11px] font-medium tracking-[0.06em] text-muted-foreground uppercase tabular-nums">
-        {`${release.totalSlices} ${release.totalSlices === 1 ? 'slice' : 'slices'} · costliest first`}
+        {sliceCountText(release.totalSlices)}
       </div>
       {orderedSlices.length === 0 ? (
         <p role="status" className="caption m-0 py-2.5 text-muted-foreground">This release has no slices.</p>
@@ -247,7 +243,7 @@ function OpenRelease({ projectId, releaseId, releaseSummary, selectedSliceId = n
   const activeSlice = selectedSliceId === null ? undefined : orderedSlices.find((s) => s.sliceId === selectedSliceId);
 
   if (phone) {
-    const badges = release === null ? undefined : `${release.totalSlices} ${release.totalSlices === 1 ? 'slice' : 'slices'} · costliest first`;
+    const badges = release === null ? undefined : sliceCountText(release.totalSlices);
     return (
       <DrillPage
         flush
@@ -286,7 +282,7 @@ function OpenRelease({ projectId, releaseId, releaseSummary, selectedSliceId = n
             <div className="flex flex-col items-start gap-1 border-t border-edge pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-8">
               <h2 className="m-0 text-base font-semibold text-foreground">Slice waterfall</h2>
               <p role="status" className="m-0 text-[13px] text-muted-foreground">
-                Select a slice from the left rail to inspect its steps, checks, and cost over time.
+                Select a slice from the left rail to inspect its steps, checks, and {API_VALUE_LABEL} over time.
               </p>
             </div>
           )}

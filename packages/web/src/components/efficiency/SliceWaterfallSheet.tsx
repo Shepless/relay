@@ -16,10 +16,10 @@ import { formatModelName } from '../relay/StepRunner';
 import { DetailHeader, Page } from '../relay/Templates';
 import { stepTranscriptOf, type TranscriptStep } from '../SliceStepTrack';
 import { CheckCommand } from './CheckTelemetry';
-import { CostSourceBadge, costText } from './CostSourceBadge';
+import { CostSourceBadge } from './CostSourceBadge';
 import { useDrilldown } from './drilldown';
 import { EditorialBarHeader, hatchStyle, ModelGlyph, modelVisualOf } from './EditorialBarRow';
-import { checkRunPhaseLabel, clockSpan, DASH, dollars, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
+import { checkRunPhaseLabel, clockSpan, costText, DASH, dollars, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
 
 type Waterfall = RpcOutput<'efficiency.sliceWaterfall'>;
 type Step = Waterfall['steps'][number];

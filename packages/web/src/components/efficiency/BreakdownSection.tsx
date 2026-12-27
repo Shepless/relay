@@ -3,9 +3,8 @@ import { useMemo, useState } from 'react';
 import { followLink, settingsOverlayHref, useLocation } from '../../layouts/nav';
 import { Skeleton } from '../relay/Extras';
 import { SegmentedControl } from '../relay/SegmentedControl';
-import { costText } from './CostSourceBadge';
 import { EditorialBar, EditorialBarHeader, EditorialBarRow, hatchStyle, niceAxisMax, type BarSegment } from './EditorialBarRow';
-import { clockSpan, DASH, dollars } from './format';
+import { clockSpan, costText, DASH, dollars } from './format';
 import { EditorialKpi } from './KpiStrip';
 
 type Report = RpcOutput<'efficiency.report'>;

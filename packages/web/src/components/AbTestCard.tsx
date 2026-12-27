@@ -1,8 +1,8 @@
 import type { AbTestArm, AbTestCard as AbTestRun, AbTestTrial, CostSource, RpcInput, RunId } from '@relay-v3/contract';
 import { useState } from 'react';
 import { controlSummary } from './abtest-scorecard';
-import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
-import { span } from './efficiency/format';
+import { CostSourceBadge } from './efficiency/CostSourceBadge';
+import { API_VALUE_LABEL, costText, span } from './efficiency/format';
 import { CardStatus, CardActions, CardError, InlineCard, useCardAction } from './InlineCard';
 import { Button } from './relay/Button';
 import { plainTitle } from './display-subject';
@@ -184,7 +184,7 @@ function Scorecard({ run }: { readonly run: AbTestRun }) {
           </tr>
         ))}
         <tr>
-          <th scope="row" className="py-1 caption text-left font-normal text-muted-foreground">Cost</th>
+          <th scope="row" className="py-1 caption text-left font-normal text-muted-foreground">{API_VALUE_LABEL}</th>
           {controls ? <CostCell usd={control.totalCostUsd} source={COST_SOURCE(control.costSource)} /> : <td>{DASH}</td>}
           {!challengers ? <td className="py-1 align-top">{DASH}</td> : <CostCell usd={summary.challengerTotalCostUsd} source={COST_SOURCE(summary.challengerCostSource)} />}
         </tr>

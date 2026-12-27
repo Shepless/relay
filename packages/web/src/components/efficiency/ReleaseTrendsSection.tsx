@@ -2,7 +2,7 @@ import type { RpcOutput } from '@relay-v3/contract';
 import { cn } from '../../ui/cn';
 import { Icon } from '../relay/Icon';
 import { EditorialBar, EditorialBarHeader, hatchStyle, niceAxisMax, type BarSegment } from './EditorialBarRow';
-import { clockSpan, DASH, dollars, percent } from './format';
+import { API_VALUE_LABEL, clockSpan, costText, dollars, NO_PRICE, percent } from './format';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Release = Report['releases'][number];
@@ -11,17 +11,10 @@ const RELEASES_GRID = 'sm:grid-cols-[minmax(0,190px)_minmax(120px,1fr)_72px_72px
 
 const nameOf = (release: Release): string => release.version ?? release.milestoneCode ?? release.title;
 
-const formatMoney = (usd: number | null, source: Release['costSource']): string => {
-  if (usd === null || source === 'unknown') return DASH;
-  const formatted = dollars(usd);
-  return source === 'estimated' || source === 'mixed' ? `~${formatted}` : formatted;
-};
-
 function releaseSegments(release: Release, axisMax: number): { readonly segments: readonly BarSegment[]; readonly label: string } {
   const perSlice = release.costPerSliceUsd;
-  if (perSlice === null || release.costSource === 'unknown' || perSlice <= 0 || axisMax <= 0) {
-    return { segments: [], label: 'No cost data' };
-  }
+  if (perSlice === null || release.costSource === 'unknown') return { segments: [], label: NO_PRICE };
+  if (perSlice <= 0 || axisMax <= 0) return { segments: [], label: `${dollars(perSlice)} per slice` };
   const reworkShare = Math.max(0, Math.min(1, release.reworkRate ?? 0));
   const rework = perSlice * reworkShare;
   const firstPass = perSlice - rework;
@@ -42,12 +35,12 @@ function ReleaseRow({ release, axisMax, onSelect }: {
   const shipped = release.state === 'released';
   const title = nameOf(release);
   const slices = `${release.sliceCount} ${release.sliceCount === 1 ? 'slice' : 'slices'}`;
-  const perSlice = formatMoney(release.costPerSliceUsd, release.costSource);
+  const perSlice = costText(release.costPerSliceUsd, release.costSource);
   const median = clockSpan(release.medianDeliveryMs ?? release.avgDeliveryMs);
   const firstPass = percent(release.firstPassRate);
-  const total = formatMoney(release.totalCostUsd, release.costSource);
+  const total = costText(release.totalCostUsd, release.costSource);
   const bar = releaseSegments(release, axisMax);
-  const spoken = `${title} · ${shipped ? 'Released' : release.state} · ${slices} · ${perSlice} per slice · median ${median} · ${firstPass} first pass · total ${total}`;
+  const spoken = `${title} · ${shipped ? 'Released' : release.state} · ${slices} · ${API_VALUE_LABEL} ${perSlice} per slice · median ${median} · ${firstPass} first pass · total ${total}`;
 
   return (
     <div role="row" className="border-b border-edge">
@@ -119,7 +112,7 @@ export function ReleaseTrendsSection({ report, onSelectRelease }: {
         <span className="text-[12.5px] text-muted-foreground">Newest first · open a release to see its slices</span>
       </div>
       <p className="mt-0.5 mb-5 text-[13.5px] text-muted-foreground">
-        Cost per slice, split into first-pass work and rework.{' '}
+        {API_VALUE_LABEL} per slice, split into first-pass work and rework.{' '}
         <strong className="font-medium text-foreground">Shorter bars and less hatching mean a cleaner train.</strong>
       </p>
 
@@ -138,18 +131,15 @@ export function ReleaseTrendsSection({ report, onSelectRelease }: {
               <ReleaseRow key={release.releaseId} release={release} axisMax={axisMax} onSelect={onSelectRelease} />
             ))}
           </div>
-          <div className="mt-3 flex flex-wrap justify-between gap-x-6 gap-y-1.5 text-xs text-muted-foreground">
-            <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={{ backgroundColor: 'color-mix(in srgb, var(--foreground) 58%, transparent)' }} />
-                First pass
-              </span>
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={hatchStyle()} />
-                Rework
-              </span>
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={{ backgroundColor: 'color-mix(in srgb, var(--foreground) 58%, transparent)' }} />
+              First pass
             </span>
-            <span>~ estimated from Relay&apos;s price list</span>
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={hatchStyle()} />
+              Rework
+            </span>
           </div>
         </>
       )}

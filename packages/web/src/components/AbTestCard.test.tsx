@@ -71,7 +71,7 @@ test('Stop stays disabled until the request fails', async () => {
   expect(card()?.querySelectorAll('tbody tr:first-child td svg')).toHaveLength(2);
   expect(cells('Passed')).toEqual(['1/1', '—']);
   expect(cells('Avg duration')).toEqual(['1.5 min', '—']);
-  expect(cells('Cost')).toEqual(['$0.500Reported', '—']);
+  expect(cells('Est. API value')).toEqual(['$0.500Reported', '—']);
   expect(textOf('thead')).toContain('Baseline');
   expect(trials()).toContain('Control Passed');
   expect(trials()).not.toContain('Challenger');
@@ -97,7 +97,7 @@ test('an ended review test is settled by one click: Apply to project, Apply glob
   expect(textOf('thead')).not.toContain('Baseline');
   expect(cells('Verdicts')).toEqual(['1/1', '1/1']);
   expect(cells('Avg findings')).toEqual(['0.0', '2.5']);
-  expect(cells('Cost')).toEqual(['$0.200Estimated', '$0.300Mixed']);
+  expect(cells('Est. API value')).toEqual(['$0.200Estimated', '$0.300Mixed']);
   expect(trials()).toContain('Control approve');
   expect(trials()).toContain('Challenger changes needed');
   expect(button('Stop')).toBeUndefined();

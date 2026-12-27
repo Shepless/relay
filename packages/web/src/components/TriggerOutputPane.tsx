@@ -8,7 +8,8 @@ import { AgentTranscriptSlideOver, useNow } from './AgentTranscriptSlideOver';
 import type { TurnArtifact } from './chat-exchanges';
 import { ChatMarkdown } from './ChatMarkdown';
 import { displaySubject } from './display-subject';
-import { CostSourceBadge, costText } from './efficiency/CostSourceBadge';
+import { CostSourceBadge } from './efficiency/CostSourceBadge';
+import { API_VALUE_LABEL, costText } from './efficiency/format';
 import { GateControl, playbookGateInput, playbookStepMs, RUN_STYLE, StepRow, stepAgentOf, TRACK_STATE, useAsk, type ResolveGate } from './PlaybookRunCard';
 import { OpenedRecord } from './records';
 import { Button } from './relay/Button';
@@ -362,7 +363,7 @@ function RunRow({ run, onOpen }: { readonly run: TriggerRun; readonly onOpen: ()
           </span>
         )}
         meta={runPreview(run)}
-        cue={<><RunDuration run={run} /> · {costText(run.costUsd, run.costSource)}</>}
+        cue={<><RunDuration run={run} /> · {API_VALUE_LABEL} · {costText(run.costUsd, run.costSource)}</>}
         badge={live ? <StatusBadge tone={style.tone} icon={false}>{style.word}</StatusBadge> : undefined}
         actions={<Icon name="chevron-right" className="col-start-3 row-span-2 row-start-1 shrink-0 text-muted-foreground" />}
         onClick={onOpen}
@@ -485,7 +486,7 @@ function TriggerRunHeader({ run, triggerTitle, phone, stopBusy, onStop, onBack }
           </span>
           <RunDuration run={run} />
           <span className="inline-flex items-center gap-1.5">
-            {costText(run.costUsd, run.costSource)}
+            {API_VALUE_LABEL} · {costText(run.costUsd, run.costSource)}
             <CostSourceBadge source={run.costSource} />
           </span>
         </>
