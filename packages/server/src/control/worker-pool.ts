@@ -35,7 +35,7 @@ const telemetryLoad = (telemetry: WorkerTelemetry | undefined): Pick<LoadReading
   telemetry ? { cpuPercent: telemetry.cpuPercent, memUsedRatio: telemetry.memUsedMb / telemetry.memTotalMb } : {};
 
 export interface Choice {
-  /** Whether any online, unpaused worker has reported its capabilities, busy or not. */
+  /** Whether any online, unpaused worker that is not provisioning has reported its capabilities, busy or not. */
   readonly qualified: boolean;
   /** The least loaded of those with room, if any; `load` is its {@link loadScore}. */
   readonly worker?: { readonly id: string; readonly slots: number; readonly load: number } | undefined;
@@ -53,17 +53,19 @@ export class WorkerPool {
   constructor(
     private readonly workers: Workers,
     private readonly telemetries: () => ReadonlyMap<string, WorkerTelemetry> = () => new Map(),
+    private readonly provisioning: (workerId: string) => boolean = () => false,
   ) {}
 
   /**
    * One reading for one pass over a queue: the workers are read at most once. Every online worker that has reported
-   * its capabilities and is not paused is open to every project. The load is counted live, so a choice made after `occupy` sees it.
+   * its capabilities and is neither paused nor
+   * provisioning is open to every project. The load is counted live, so a choice made after `occupy` sees it.
    */
   survey(): () => Choice {
     let listed: Listed[] | undefined;
     return () => {
       listed ??= this.workers.list();
-      const fit = listed.flatMap((worker) => (online(worker) && !worker.paused && worker.capabilities ? [{ id: worker.id, slots: workerSlots(worker.capabilities) }] : []));
+      const fit = listed.flatMap((worker) => (online(worker) && !worker.paused && !this.provisioning(worker.id) && worker.capabilities ? [{ id: worker.id, slots: workerSlots(worker.capabilities) }] : []));
       return { qualified: fit.length > 0, worker: this.leastLoaded(fit) };
     };
   }

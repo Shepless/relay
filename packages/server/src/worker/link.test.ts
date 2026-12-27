@@ -60,7 +60,7 @@ async function host() {
   };
   const status = () => store.workers.list()[0]?.status;
   const fire = (ms: number) => [...timers].filter((timer) => timer.ms === ms).forEach((timer) => timer.run());
-  return { store, link, timers, connect, signedIn, status, fire, url };
+  return { conn, store, link, timers, connect, signedIn, status, fire, url };
 }
 
 test('each worker that signs in is announced with the release it reports', async () => {
@@ -186,7 +186,7 @@ test('a re-probe stores what the worker found, its log comes back, and neither w
 });
 
 test('a worker missing tools is provisioned once per connection unless paused, and requests share the run', async () => {
-  const { signedIn, connect, link, store } = await host();
+  const { signedIn, connect, link, store, conn } = await host();
   const able = { ...capabilities, provision: true };
   type Sent = { type: string; requestId: string };
   const provisionsSent = (worker: { received: unknown[] }) => (worker.received as Sent[]).filter((frame) => frame.type === 'provision');
@@ -200,10 +200,18 @@ test('a worker missing tools is provisioned once per connection unless paused, a
   const older = await signedIn();
   expect([provisionsSent(older), link.isProvisioning(id)]).toEqual([[], false]);
 
+  older.close();
+  await vi.waitFor(() => expect(store.workers.list()[0]?.status).toBe('offline'));
+  // placement reads the worker as soon as a write announces it online, so it must already read as provisioning
+  const announced: boolean[] = [];
+  const unhear = conn.onChange(() => {
+    if (store.workers.list()[0]?.status === 'online') announced.push(link.isProvisioning(id));
+  });
   const worker = await connect();
   worker.send({ ...auth, capabilities: able });
   await vi.waitFor(() => expect(provisionsSent(worker)).toHaveLength(1));
-  expect(link.isProvisioning(id)).toBe(true);
+  unhear();
+  expect([link.isProvisioning(id), announced]).toEqual([true, [true]]);
   const [{ requestId }] = provisionsSent(worker) as [Sent];
   const joined = link.provision(id, ['git']);
   const results = [{ tool: 'git', status: 'failed', error: 'no package manager' }];

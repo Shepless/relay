@@ -175,11 +175,12 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     // taken over before the old one is closed, so its end does not mark the worker offline
     sessions.set(workerId, connection);
     if (previous) drop(previous, CLOSE.replaced, 'Replaced by a newer connection');
-    workers.setCapabilities(workerId, capabilities);
-    workers.setStatus(workerId, 'online');
     armSilence(connection);
     connection.peer.send(JSON.stringify({ type: 'auth.ok' }));
+    // before the writes announce the worker, so no waiting job is placed on it while its tools install
     autoProvision(connection, capabilities);
+    workers.setCapabilities(workerId, capabilities);
+    workers.setStatus(workerId, 'online');
     for (const hear of [...signedInListeners]) hear(workerId, capabilities.version);
   };
 
@@ -198,9 +199,11 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     }
     // stored on arrival, so an answer that comes after the asker gave up is not lost
     const scanned = scanOf(frame);
-    if (scanned && connection.session) workers.setCapabilities(connection.session.id, scanned);
+    if (scanned && connection.session) {
+      autoProvision(connection, scanned);
+      workers.setCapabilities(connection.session.id, scanned);
+    }
     for (const hear of [...connection.listeners]) hear(frame);
-    if (scanned) autoProvision(connection, scanned);
   };
 
   const open = (peer: Peer, socket: Duplex) => {

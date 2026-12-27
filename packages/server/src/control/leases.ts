@@ -23,6 +23,8 @@ interface ArbiterOptions {
   readonly now: () => number;
   /** Each online worker's latest live processor and memory; absent for one that has not reported. */
   readonly telemetries?: () => ReadonlyMap<string, WorkerTelemetry>;
+  /** Whether a worker is installing its tools now; no job is placed on it while it is. */
+  readonly provisioning?: (workerId: string) => boolean;
 }
 
 const KINDS = ['agent', 'chat', 'test'] as const satisfies readonly LeaseKind[];
@@ -98,7 +100,7 @@ export class LeaseArbiter {
     private readonly store: GlobalStore,
     private readonly options: ArbiterOptions,
   ) {
-    this.pool = new WorkerPool(store.workers, options.telemetries);
+    this.pool = new WorkerPool(store.workers, options.telemetries, options.provisioning);
   }
 
   receive(projectId: string, message: LeaseMessage): void {

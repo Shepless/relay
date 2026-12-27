@@ -56,6 +56,17 @@ test('a paused worker takes no new job but keeps the ones it is running, until r
   expect(workers.survey()().worker?.id).toBe(one);
 });
 
+test('pool-excludes-provisioning-workers: a worker takes no job while provisioning and is eligible as soon as it finishes', () => {
+  let installing = true;
+  const store = controlStore({ now: 1_000 });
+  const one = addWorker(store, 'one');
+  const survey = () => new WorkerPool(store.workers, undefined, (id) => installing && id === one).survey()();
+
+  expect(survey()).toEqual({ qualified: false, worker: undefined });
+  installing = false;
+  expect(survey().worker?.id).toBe(one);
+});
+
 test('headroom-balanced-placement: live processor and memory steer jobs to the least busy worker and skip a saturated one', () => {
   const telemetry = new Map<string, { cpuPercent: number; memUsedMb: number; memTotalMb: number; load1m: number }>();
   const store = controlStore({ now: 1_000 });
