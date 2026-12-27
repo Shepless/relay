@@ -323,9 +323,9 @@ export const CHAT_PROCEDURES = {
    * reply covers only the messages up to `upToOrdinal`, so one not yet received stays unread. The `inbox` view shows what
    * each did.
    *
-   * The Check Health alert has its own two: `fixChecks` creates and starts a reviewed speed-up build (answering its
-   * `sliceId`; `sessionId` is the Lead chat that asked), and `snoozeChecks` dismisses the findings it shows (new or worse
-   * ones raise it again).
+   * The efficiency report's Check Health findings have their own two: `fixChecks` creates and starts a reviewed speed-up
+   * build (answering its `sliceId`; `sessionId` is the Lead chat that asked), and `snoozeChecks` puts the findings of now
+   * off until there are new or worse ones.
    */
   'chat.inbox': procedure(
     discriminated(

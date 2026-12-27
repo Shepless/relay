@@ -18,7 +18,7 @@ function itemUrl(projectId: string | null, item: InboxItem): string {
   return `${base}/${to.to}`;
 }
 
-const BROKEN: ReadonlySet<string> = new Set(['preview_down', 'sign_in', 'connection', 'failed_run', 'held_build']);
+const BROKEN: ReadonlySet<string> = new Set(['preview_down', 'sign_in', 'failed_run', 'held_build']);
 
 function itemTone({ kind, priority }: InboxItem): ServerToast['tone'] {
   if (BROKEN.has(kind)) return 'error';

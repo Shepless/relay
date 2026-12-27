@@ -1,5 +1,5 @@
-// What the owner does with the Check Health alert: "Fix it" (a reviewed build held to fixed safety rules), "Ask Lead"
-// (the figures, ready in the message box) and "Not now". Nothing here starts work unless the owner asked for it.
+// What the owner does with raised Check Health findings: "Fix it" (a reviewed build held to fixed safety rules) and "Not
+// now", which puts them off. Nothing here starts work unless the owner asked for it.
 import { isId, type RpcHandlerMap, type RpcOutput, type SessionId, type SliceId, type Workflow } from '@relay-v3/contract';
 import { RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';

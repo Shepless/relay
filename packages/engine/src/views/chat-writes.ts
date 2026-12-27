@@ -419,16 +419,6 @@ export class ChatWrites {
     });
   }
 
-  /** Adds `text` to the end of chat `sessionId`'s unsent message, once: for the owner to read, edit and send. */
-  addToDraft(sessionId: string, text: string): void {
-    assertChatOpenToChange(this.conn, sessionId);
-    this.conn.transaction(() => {
-      const chat = this.conn.prepare('SELECT draft_text AS draft FROM sessions WHERE id = ?').get(sessionId) as { draft: string } | undefined;
-      if (!chat) throw new Error(`No chat ${sessionId}`);
-      if (!chat.draft.includes(text)) this.saveDraft(sessionId, [chat.draft, text].filter(Boolean).join('\n\n'), undefined);
-    });
-  }
-
   /** Keeps the unsent draft; one written from a revision the draft has since left is refused. */
   private saveDraft(sessionId: string, text: string, expected: number | undefined): { draftRevision: number } {
     const saved = this.conn.prepare(SET_DRAFT).get(text, sessionId, expected ?? null) as { draftRevision: number } | undefined;

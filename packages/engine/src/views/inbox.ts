@@ -16,7 +16,7 @@ import type { Changes, ViewSource } from './hub';
 const SOURCES: Readonly<Record<SourceName, Source>> = { ...WAIT_SOURCES, ...RESULT_SOURCES };
 /** `question` comes first: whether it changed says whether the sources its cards stand in for must be read again. */
 const NAMES = Object.keys(SOURCES) as SourceName[];
-/** A cursor may name the snoozed list, or a source that is no longer read: neither has a source of its own. */
+/** A cursor may name the snoozed list, which has no source of its own. */
 const isSource = (name: InboxCursor['source']): name is SourceName => Object.hasOwn(SOURCES, name);
 
 /**
