@@ -1,8 +1,10 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
-import { readPairing, savePairing, workerHome, type PairedWorker } from './credential';
+import { claimHome, readPairing, savePairing, workerHome, type PairedWorker } from './credential';
 
 const root = mkdtempSync(join(tmpdir(), 'relay-worker-cred-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -31,4 +33,26 @@ test('the credential is saved owner-only, and a file others can reach or a damag
   expect(await readPairing(shared)).toBeNull();
   expect(workerHome({ RELAY_WORKER_HOME: '/srv/w' }, '/home/me')).toBe('/srv/w');
   expect(workerHome({}, '/home/me')).toBe(join('/home/me', '.relay-worker'));
+});
+
+test('a second claim on a home is refused until release, and a socket file left by a crash is taken over', async () => {
+  const home = join(root, 'claimed');
+  mkdirSync(home);
+  const socket = join(tmpdir(), `relay-worker-${createHash('sha256').update(realpathSync(home)).digest('hex').slice(0, 24)}.sock`);
+  const first = await claimHome(home, 'darwin');
+  expect(first).not.toBeNull();
+  expect(await claimHome(home, 'darwin')).toBeNull();
+  first!.release();
+  expect(existsSync(socket)).toBe(false);
+
+  // closing removes the path it listened on, so moving the file aside first leaves a socket nothing answers, as a crash does
+  const dead = createServer();
+  await new Promise<void>((done) => dead.listen(socket, done));
+  renameSync(socket, `${socket}.aside`);
+  await new Promise((done) => dead.close(done));
+  renameSync(`${socket}.aside`, socket);
+  const recovered = await claimHome(home, 'darwin');
+  expect(recovered).not.toBeNull();
+  expect(await claimHome(home, 'darwin')).toBeNull();
+  recovered!.release();
 });

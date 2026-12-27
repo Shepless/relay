@@ -133,7 +133,7 @@ test('a failing restart aborts the install and other platforms are refused', asy
   await expect(installService(context('win32').ctx)).rejects.toThrow(/no user service for win32/);
 });
 
-test('the worker unit runs the daemon itself and takes every child process down with it, on Linux only', async () => {
+test('the worker unit runs the daemon itself and takes every child process down with it', async () => {
   const { ctx, calls } = context('linux');
   expect(await workerService(ctx, '/srv/worker').install()).toBeNull();
   const unit = readFileSync(unitPath(ctx.home, 'relay-worker.service'), 'utf8');
@@ -141,7 +141,25 @@ test('the worker unit runs the daemon itself and takes every child process down 
   expect(unit).toContain('KillMode=control-group\n');
   expect(unit).toContain('Environment="RELAY_WORKER_HOME=/srv/worker"\n');
   expect(calls).toContain('systemctl --user restart relay-worker.service');
+  expect(await workerService(ctx).status()).toEqual({ installed: true, enabled: true, active: true });
   await workerService(ctx).uninstall();
   expect(existsSync(unitPath(ctx.home, 'relay-worker.service'))).toBe(false);
-  await expect(workerService(context('darwin').ctx).install()).rejects.toThrow('Linux only');
+});
+
+test('the worker LaunchAgent installs, reports and uninstalls under its own label on macOS; other platforms are refused', async () => {
+  const { ctx, calls } = context('darwin', (line) => line.startsWith('launchctl print') && calls.some((call) => call.startsWith('launchctl bootout')));
+  const file = plistPath(ctx.home, 'dev.relay.worker');
+  expect(await workerService(ctx, '/srv/a&b').install()).toBeNull();
+  const plist = readFileSync(file, 'utf8');
+  expect(plist).toContain('<string>dev.relay.worker</string>');
+  expect(plist).toContain('<string>/home/me/.relay/current/dist/relay-worker.mjs</string>\n    <string>run</string>');
+  expect(plist).toContain('<key>PATH</key>\n    <string>/custom/bin:');
+  expect(plist).toContain('<key>RELAY_WORKER_HOME</key>\n    <string>/srv/a&amp;b</string>');
+  expect(plist).toContain('/Library/Logs/Relay/relay-worker.out.log');
+  expect(plist).toContain('/Library/Logs/Relay/relay-worker.err.log');
+  expect(calls).toEqual(['launchctl bootout gui/501/dev.relay.worker', 'launchctl print gui/501/dev.relay.worker', `launchctl bootstrap gui/501 ${file}`]);
+  expect(await workerService(ctx).status()).toEqual({ installed: true, enabled: true, active: false });
+  await workerService(ctx).uninstall();
+  expect(existsSync(file)).toBe(false);
+  await expect(workerService(context('win32').ctx).install()).rejects.toThrow('no user service for win32');
 });

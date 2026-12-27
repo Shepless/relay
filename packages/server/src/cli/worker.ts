@@ -1,4 +1,4 @@
-// `relay worker ...`: pairs this Linux machine with a Relay server and runs it as a helper. The work itself is the
+// `relay worker ...`: pairs this Linux or macOS machine with a Relay server and runs it as a helper. The work itself is the
 // separate `relay-worker` program; the pairing code is read from a hidden prompt and handed to it on standard input.
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';

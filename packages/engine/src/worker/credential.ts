@@ -3,8 +3,8 @@
 import { WORKER_HOME, workerIdentity, type WorkerIdentity } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { homedir } from 'node:os';
+import { createConnection, createServer } from 'node:net';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const FILE = WORKER_HOME.pairing;
@@ -63,19 +63,46 @@ export async function savePairing(home: string, pairing: PairedWorker): Promise<
   await rename(next, file);
 }
 
-/**
- * Claims `home` for this process; null when another worker is already running from it. The claim is a Linux abstract
- * socket name, which the kernel hands to one process and frees when that process dies, so none is ever left behind.
- */
-export async function claimHome(home: string): Promise<{ release(): void } | null> {
-  if (process.platform !== 'linux') return { release: () => undefined }; // only Linux has these names, and only Linux runs workers
-  const name = createHash('sha256').update(await realpath(home)).digest('hex');
+interface Claim {
+  release(): void;
+}
+
+/** Listens on `address`; null when something already holds it. Closing a socket file's server also removes the file. */
+function listenOn(address: string): Promise<Claim | null> {
   const claim = createServer((socket) => void socket.destroy());
   return new Promise((done, fail) => {
     claim.once('error', (error: NodeJS.ErrnoException) => (error.code === 'EADDRINUSE' ? done(null) : fail(error)));
-    claim.listen(`\0relay-worker-${name}`, () => done({ release: () => void claim.close() }));
+    claim.listen(address, () => done({ release: () => void claim.close() }));
     claim.unref();
   });
+}
+
+/** Whether a process is listening on the socket file; false for one a crash left behind, or none. */
+function answers(path: string): Promise<boolean> {
+  return new Promise((done, fail) => {
+    const probe = createConnection(path);
+    probe.once('connect', () => {
+      probe.destroy();
+      done(true);
+    });
+    probe.once('error', (error: NodeJS.ErrnoException) => (error.code === 'ECONNREFUSED' || error.code === 'ENOENT' ? done(false) : fail(error)));
+  });
+}
+
+/**
+ * Claims `home` for this process; null when another worker is already running from it. On Linux the claim is an abstract
+ * socket name, which the kernel frees when its process dies. Elsewhere it is a socket file, so one that no longer answers
+ * is removed and claimed again; its name is short because macOS limits socket paths to 103 bytes.
+ */
+export async function claimHome(home: string, platform: NodeJS.Platform = process.platform): Promise<Claim | null> {
+  if (platform === 'win32') return { release: () => undefined }; // workers do not run on Windows
+  const name = createHash('sha256').update(await realpath(home)).digest('hex');
+  if (platform === 'linux') return listenOn(`\0relay-worker-${name}`);
+  const path = join(tmpdir(), `relay-worker-${name.slice(0, 24)}.sock`);
+  const claim = await listenOn(path);
+  if (claim || (await answers(path))) return claim;
+  await rm(path, { force: true });
+  return listenOn(path);
 }
 
 /** Clears whatever an earlier run left behind: it belongs to a session that no longer exists. Needs {@link claimHome}. */

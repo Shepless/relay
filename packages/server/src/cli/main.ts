@@ -120,7 +120,7 @@ async function uninstall(argv: readonly string[]): Promise<number> {
       out,
       serviceInstalled: async () => supported && (await serviceStatus(ctx)).installed,
       removeService: () => uninstallService(ctx),
-      workerInstalled: async () => ctx.platform === 'linux' && (await helper().status()).installed,
+      workerInstalled: async () => supported && (await helper().status()).installed,
       removeWorker: () => helper().uninstall(),
       workerPairing: existsSync(pairingFile) ? pairingFile : null,
       readPid: direct.readPid,

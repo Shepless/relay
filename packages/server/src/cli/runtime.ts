@@ -12,6 +12,7 @@ export type InstallMode = (typeof INSTALL_MODES)[number];
 export const SERVICE_UNIT = 'relay.service';
 export const WORKER_UNIT = 'relay-worker.service';
 export const LAUNCHD_LABEL = 'dev.relay.server';
+export const WORKER_LAUNCHD_LABEL = 'dev.relay.worker';
 const DEFAULT_PORT = 4170;
 const HOMEBREW_PREFIXES = ['/opt/homebrew/', '/usr/local/Cellar/', '/home/linuxbrew/.linuxbrew/'];
 
@@ -113,8 +114,8 @@ export function unitPath(home: string, unit: string = SERVICE_UNIT): string {
   return join(home, '.config', 'systemd', 'user', unit);
 }
 
-export function plistPath(home: string): string {
-  return join(home, 'Library', 'LaunchAgents', `${LAUNCHD_LABEL}.plist`);
+export function plistPath(home: string, label: string = LAUNCHD_LABEL): string {
+  return join(home, 'Library', 'LaunchAgents', `${label}.plist`);
 }
 
 /** How this Relay was installed, first match wins: override, container, Homebrew, systemd user unit, launchd agent, else a plain run. */

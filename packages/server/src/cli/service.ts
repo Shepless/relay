@@ -7,7 +7,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { WORKER_HOME } from '@relay-v3/contract';
 import { realClock } from '../updater/health';
-import { LAUNCHD_LABEL, SERVICE_UNIT, WORKER_UNIT, plistPath, unitPath, type Layout } from './runtime';
+import { LAUNCHD_LABEL, SERVICE_UNIT, WORKER_LAUNCHD_LABEL, WORKER_UNIT, plistPath, unitPath, type Layout } from './runtime';
 
 export interface CommandResult {
   readonly code: number;
@@ -60,7 +60,7 @@ export function serviceContextOf(layout: Layout, script: string): ServiceContext
   return { platform: process.platform, home: homedir(), user: userInfo().username, uid: process.getuid?.() ?? 0, nodePath: process.execPath, envPath: process.env.PATH ?? '', toolsBinDir: layout.toolsBinDir, entry: existsSync(current) ? current : script, run: execRun, sleep: realClock.sleep };
 }
 
-const guiTarget = (ctx: ServiceContext): string => `gui/${ctx.uid}/${LAUNCHD_LABEL}`;
+const guiTarget = (ctx: ServiceContext, label: string): string => `gui/${ctx.uid}/${label}`;
 const logDir = (home: string): string => join(home, 'Library', 'Logs', 'Relay');
 const xml = (text: string): string => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 /** Quotes a systemd value: newlines would start a new directive, `%` is a specifier, `"` and `\` need escaping. */
@@ -128,24 +128,31 @@ WantedBy=default.target
 `;
 }
 
-export function renderLaunchdPlist(nodePath: string, entry: string, home: string, path: string): string {
-  const args = [nodePath, entry, 'serve'].map((arg) => `    <string>${xml(arg)}</string>`).join('\n');
+interface LaunchAgent {
+  readonly label: string;
+  readonly args: readonly string[];
+  /** The log file name, before `.out.log` and `.err.log`. */
+  readonly log: string;
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/** A LaunchAgent that starts at login and is revived unless it exits cleanly. */
+function renderPlist(home: string, agent: LaunchAgent): string {
+  const args = agent.args.map((arg) => `    <string>${xml(arg)}</string>`).join('\n');
+  const env = Object.entries(agent.env).map(([key, value]) => `    <key>${key}</key>\n    <string>${xml(value)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${LAUNCHD_LABEL}</string>
+  <string>${agent.label}</string>
   <key>ProgramArguments</key>
   <array>
 ${args}
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>NODE_ENV</key>
-    <string>production</string>
-    <key>PATH</key>
-    <string>${xml(path)}</string>
+${env}
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -155,12 +162,22 @@ ${args}
     <false/>
   </dict>
   <key>StandardOutPath</key>
-  <string>${xml(join(logDir(home), 'relay.out.log'))}</string>
+  <string>${xml(join(logDir(home), `${agent.log}.out.log`))}</string>
   <key>StandardErrorPath</key>
-  <string>${xml(join(logDir(home), 'relay.err.log'))}</string>
+  <string>${xml(join(logDir(home), `${agent.log}.err.log`))}</string>
 </dict>
 </plist>
 `;
+}
+
+export function renderLaunchdPlist(nodePath: string, entry: string, home: string, path: string): string {
+  return renderPlist(home, { label: LAUNCHD_LABEL, args: [nodePath, entry, 'serve'], log: 'relay', env: { NODE_ENV: 'production', PATH: path } });
+}
+
+/** The worker's agent. launchd kills the job's process group when the daemon stops or dies, taking its jobs with it. */
+function renderWorkerLaunchdPlist(nodePath: string, entry: string, home: string, path: string, workerHome?: string): string {
+  const env = { PATH: path, ...(workerHome ? { [WORKER_HOME.variable]: workerHome } : {}) };
+  return renderPlist(home, { label: WORKER_LAUNCHD_LABEL, args: [nodePath, entry, 'run'], log: 'relay-worker', env });
 }
 
 function unsupported(ctx: ServiceContext): Error {
@@ -197,60 +214,74 @@ async function unitStatus(ctx: ServiceContext, unit: string): Promise<ServiceSta
   return { installed, enabled, active };
 }
 
-/** The `relay worker service` actions. Helper machines are Linux only. */
+async function installLaunchd(ctx: ServiceContext, label: string, plist: string): Promise<null> {
+  const file = plistPath(ctx.home, label);
+  await mkdir(dirname(file), { recursive: true });
+  await mkdir(logDir(ctx.home), { recursive: true });
+  await writeFile(file, plist);
+  await stopLaunchd(ctx, label); // bootstrapping while launchd still tears the old job down fails with exit code 5
+  await mustRun(ctx, 'launchctl', ['bootstrap', `gui/${ctx.uid}`, file]);
+  return null;
+}
+
+async function launchdStatus(ctx: ServiceContext, label: string): Promise<ServiceStatus> {
+  // a job can stay loaded after its plist is deleted by hand; it still counts as installed so uninstall boots it out
+  const active = (await ctx.run('launchctl', ['print', guiTarget(ctx, label)])).code === 0;
+  const installed = active || (await readFile(plistPath(ctx.home, label)).then(() => true, () => false));
+  return { installed, enabled: installed, active };
+}
+
+/** Boots the agent out (launchd's KeepAlive would revive a killed job) and waits until it is gone. */
+async function stopLaunchd(ctx: ServiceContext, label: string): Promise<void> {
+  await ctx.run('launchctl', ['bootout', guiTarget(ctx, label)]); // not loaded is already stopped
+  // `bootout` can return while the job is still being torn down; callers restore databases next, so wait until it is gone
+  for (let poll = 0; poll < BOOTOUT_POLLS; poll++) {
+    if ((await ctx.run('launchctl', ['print', guiTarget(ctx, label)])).code !== 0) return;
+    await ctx.sleep(BOOTOUT_POLL_MS);
+  }
+  throw new Error(`launchd still lists ${label} ${(BOOTOUT_POLLS * BOOTOUT_POLL_MS) / 1000}s after bootout`);
+}
+
+async function uninstallLaunchd(ctx: ServiceContext, label: string): Promise<void> {
+  await stopLaunchd(ctx, label);
+  await rm(plistPath(ctx.home, label), { force: true });
+}
+
+/** The `relay worker service` actions: a `systemd --user` unit on Linux, a LaunchAgent on macOS. */
 export function workerService(ctx: ServiceContext, workerHome?: string) {
-  const linux = (): void => {
-    if (ctx.platform !== 'linux') throw new Error('A Relay worker runs on Linux only');
+  const entry = join(dirname(ctx.entry), 'relay-worker.mjs');
+  const onPlatform = async <T>(linux: () => Promise<T>, darwin: () => Promise<T>): Promise<T> => {
+    if (ctx.platform === 'linux') return linux();
+    if (ctx.platform === 'darwin') return darwin();
+    throw new Error(`A Relay worker has no user service for ${ctx.platform}; run \`relay worker run\` under your own supervisor`);
   };
   return {
-    async install(): Promise<string | null> {
-      linux();
-      const entry = join(dirname(ctx.entry), 'relay-worker.mjs');
-      return installUnit(ctx, WORKER_UNIT, renderWorkerUnit(ctx.nodePath, entry, servicePathOf(ctx), workerHome));
-    },
-    async status(): Promise<ServiceStatus> {
-      linux();
-      return unitStatus(ctx, WORKER_UNIT);
-    },
-    async uninstall(): Promise<void> {
-      linux();
-      await uninstallUnit(ctx, WORKER_UNIT);
-    },
+    install: (): Promise<string | null> =>
+      onPlatform(
+        () => installUnit(ctx, WORKER_UNIT, renderWorkerUnit(ctx.nodePath, entry, servicePathOf(ctx), workerHome)),
+        () => installLaunchd(ctx, WORKER_LAUNCHD_LABEL, renderWorkerLaunchdPlist(ctx.nodePath, entry, ctx.home, servicePathOf(ctx), workerHome)),
+      ),
+    status: (): Promise<ServiceStatus> => onPlatform(() => unitStatus(ctx, WORKER_UNIT), () => launchdStatus(ctx, WORKER_LAUNCHD_LABEL)),
+    uninstall: (): Promise<void> => onPlatform(() => uninstallUnit(ctx, WORKER_UNIT), () => uninstallLaunchd(ctx, WORKER_LAUNCHD_LABEL)),
   };
 }
 
 /** Writes the unit or agent and starts it; returns a non-fatal warning (e.g. linger refused) when there is one. */
 export async function installService(ctx: ServiceContext): Promise<string | null> {
   if (ctx.platform === 'linux') return installUnit(ctx, SERVICE_UNIT, renderSystemdUnit(ctx.nodePath, ctx.entry, servicePathOf(ctx)));
-  if (ctx.platform === 'darwin') {
-    await mkdir(dirname(plistPath(ctx.home)), { recursive: true });
-    await mkdir(logDir(ctx.home), { recursive: true });
-    await writeFile(plistPath(ctx.home), renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home, servicePathOf(ctx)));
-    await stopService(ctx); // bootstrapping while launchd still tears the old job down fails with exit code 5
-    await mustRun(ctx, 'launchctl', ['bootstrap', `gui/${ctx.uid}`, plistPath(ctx.home)]);
-    return null;
-  }
+  if (ctx.platform === 'darwin') return installLaunchd(ctx, LAUNCHD_LABEL, renderLaunchdPlist(ctx.nodePath, ctx.entry, ctx.home, servicePathOf(ctx)));
   throw unsupported(ctx);
 }
 
 export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus> {
   if (ctx.platform === 'linux') return unitStatus(ctx, SERVICE_UNIT);
-  if (ctx.platform === 'darwin') {
-    // a job can stay loaded after its plist is deleted by hand; it still counts as installed so uninstall boots it out
-    const active = (await ctx.run('launchctl', ['print', guiTarget(ctx)])).code === 0;
-    const installed = active || (await readFile(plistPath(ctx.home)).then(() => true, () => false));
-    return { installed, enabled: installed, active };
-  }
+  if (ctx.platform === 'darwin') return launchdStatus(ctx, LAUNCHD_LABEL);
   throw unsupported(ctx);
 }
 
 export async function uninstallService(ctx: ServiceContext): Promise<void> {
   if (ctx.platform === 'linux') return uninstallUnit(ctx, SERVICE_UNIT);
-  if (ctx.platform === 'darwin') {
-    await stopService(ctx);
-    await rm(plistPath(ctx.home), { force: true });
-    return;
-  }
+  if (ctx.platform === 'darwin') return uninstallLaunchd(ctx, LAUNCHD_LABEL);
   throw unsupported(ctx);
 }
 
@@ -259,7 +290,7 @@ export async function startService(ctx: ServiceContext): Promise<void> {
   if (ctx.platform === 'linux') return mustRun(ctx, 'systemctl', ['--user', 'start', SERVICE_UNIT]);
   if (ctx.platform === 'darwin') {
     await ctx.run('launchctl', ['bootstrap', `gui/${ctx.uid}`, plistPath(ctx.home)]); // already loaded is fine
-    return mustRun(ctx, 'launchctl', ['kickstart', guiTarget(ctx)]);
+    return mustRun(ctx, 'launchctl', ['kickstart', guiTarget(ctx, LAUNCHD_LABEL)]);
   }
   throw unsupported(ctx);
 }
@@ -267,21 +298,13 @@ export async function startService(ctx: ServiceContext): Promise<void> {
 /** Stops the service and keeps it stopped (launchd's KeepAlive would revive a killed job, so the agent is booted out). */
 export async function stopService(ctx: ServiceContext): Promise<void> {
   if (ctx.platform === 'linux') return mustRun(ctx, 'systemctl', ['--user', 'stop', SERVICE_UNIT]);
-  if (ctx.platform === 'darwin') {
-    await ctx.run('launchctl', ['bootout', guiTarget(ctx)]); // not loaded is already stopped
-    // `bootout` can return while the job is still being torn down; callers restore databases next, so wait until it is gone
-    for (let poll = 0; poll < BOOTOUT_POLLS; poll++) {
-      if ((await ctx.run('launchctl', ['print', guiTarget(ctx)])).code !== 0) return;
-      await ctx.sleep(BOOTOUT_POLL_MS);
-    }
-    throw new Error(`launchd still lists ${LAUNCHD_LABEL} ${(BOOTOUT_POLLS * BOOTOUT_POLL_MS) / 1000}s after bootout`);
-  }
+  if (ctx.platform === 'darwin') return stopLaunchd(ctx, LAUNCHD_LABEL);
   throw unsupported(ctx);
 }
 
 /** Restarts the installed service onto whatever `entry` now points at. */
 export async function restartService(ctx: ServiceContext): Promise<void> {
   if (ctx.platform === 'linux') return mustRun(ctx, 'systemctl', ['--user', 'restart', SERVICE_UNIT]);
-  if (ctx.platform === 'darwin') return mustRun(ctx, 'launchctl', ['kickstart', '-k', guiTarget(ctx)]);
+  if (ctx.platform === 'darwin') return mustRun(ctx, 'launchctl', ['kickstart', '-k', guiTarget(ctx, LAUNCHD_LABEL)]);
   throw unsupported(ctx);
 }
