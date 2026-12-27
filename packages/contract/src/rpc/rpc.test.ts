@@ -949,7 +949,7 @@ test('releases are listed and viewed live, deployment targets bind through integ
   const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'releases', value: { releases: [release] } } };
   expect(viewPatch.parse(patch)).toEqual(patch);
   expect(viewSub.parse({ type: 'view.sub', subId: 's1', view: { name: 'releases', projectId: 'p1' } })).toMatchObject({ view: { name: 'releases' } });
-  const projects = { projects: [{ projectId: 'p1', path: '/w/p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] };
+  const projects = { projects: [{ projectId: 'p1', path: '/w/p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }] };
   expect(viewPatch.parse({ ...patch, view: { name: 'projects', value: projects } }).view.value).toEqual(projects);
 
   const bindings = RPC_CATALOG['integrations.bindings'].input;

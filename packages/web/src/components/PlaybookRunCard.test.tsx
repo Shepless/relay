@@ -38,7 +38,7 @@ function mount(): (items: readonly ChatItem[], playbook?: PlaybookActions | null
   const root = pageRoot();
   const recordUrl = (path: string) => `/api/file/p-a@records/${path}`;
   return async (items, playbook = null) => {
-    act(() => root.render(<TooltipProvider><ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} artifactActions={{ recordUrl }} playbook={playbook} /></TooltipProvider>));
+    act(() => root.render(<TooltipProvider><ChatFeed turns={new Map()} items={items} running={false} actions={actions} artifactActions={{ recordUrl }} playbook={playbook} /></TooltipProvider>));
     await settle();
   };
 }

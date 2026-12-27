@@ -205,7 +205,7 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
   click('Restart');
   expect(screen.calls('global.projects.restartEngine')).toEqual([{ projectId: 'p1' }]);
   await screen.answer('global.projects.restartEngine', { ok: true });
-  await screen.show('projects', { projects: [{ projectId: 'p1', path: '/work/p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] });
+  await screen.show('projects', { projects: [{ projectId: 'p1', path: '/work/p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }] });
   click('Remove');
   const box = dialog()?.querySelector<HTMLButtonElement>('[role="checkbox"]') as HTMLButtonElement;
   act(() => box.click());
@@ -216,7 +216,7 @@ test('Backups & Engine lists snapshots newest first, takes one, restores one and
 
 test('General uploads, detects and resets the project icon, refusing a file over 256 KB before sending it', async () => {
   const screen = renderSettings();
-  const project = (iconUrl: string | null, rev = 1) => screen.show('projects', { projects: [{ projectId: 'p1', iconUrl, engine: 'active', summary: { title: 'Relay', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] }, rev);
+  const project = (iconUrl: string | null, rev = 1) => screen.show('projects', { projects: [{ projectId: 'p1', iconUrl, engine: 'active', summary: { title: 'Relay', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }] }, rev);
   await project(null);
   const row = () => region('Project defaults') as HTMLElement;
   const pick = (file: File) => act(async () => {

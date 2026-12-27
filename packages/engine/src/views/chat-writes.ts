@@ -1,7 +1,7 @@
 // Chat changes the owner makes, each in one `BEGIN IMMEDIATE` transaction that announces the sessions, turns and items
-// it wrote so the `chats` and `needs` views and the `chat` stream follow. A message the owner sends is kept in the chat's
+// it wrote so the `chats` view and the `chat` stream follow. A message the owner sends is kept in the chat's
 // queue (`ChatQueue`): the agent runtime takes it from there, and until then it can be edited, removed or taken back.
-import { cleanPlainText, RUNNERS, type EngineToServer, type RpcInput, type SessionId } from '@relay-v3/contract';
+import { cleanPlainText, RUNNERS, type RpcInput, type SessionId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { addModelSwitch, messageOf, payloadOf, SHOWN_KINDS, type ReadBlob } from './chat-items';
@@ -34,12 +34,7 @@ function asOne(stored: readonly (string | null)[]): Record<string, unknown> {
   };
 }
 
-/** A notification for the owner, sent to the server as `notify.event`. */
-export type NotifyEvent = Omit<Extract<EngineToServer, { type: 'notify.event' }>, 'type'>;
-
 const LEAD = 'Lead';
-/** How `chat.inbox` names a need that is a chat waiting on the owner (`ChatReads.needs`). */
-const CHAT_NEED = 'chat:';
 /** Until the runtime routes a new chat, it starts on the first AI tool the contract names; `chat.update` moves it. */
 const FIRST_RUNNER = RUNNERS[0];
 
@@ -138,7 +133,7 @@ function snoozeEnd(until: number, now: number): number {
  * which a reader could never say they had reached). It is urgent when it asks that question, or the turn carried a
  * reminder or a finished report (`mail_turn`). Read through the turn's items by `items_turn`.
  */
-const REPLIED = `SELECT coalesce(nullif(s.title, ''), s.agent_name) AS title, i.kind = 'question' AS question, i.payload_json AS payload,
+const REPLIED = `SELECT i.kind = 'question' AS question, i.payload_json AS payload,
     b.hash AS hash, (SELECT max(ordinal) FROM items WHERE turn_id = t.id AND hidden = 0 AND kind IN ${SHOWN_KINDS}) AS upTo,
     coalesce(t.stop_reason, '') = 'cancelled' AS cancelled,
     (i.kind = 'question' OR EXISTS (SELECT 1 FROM agent_mail WHERE wake_turn_id = t.id AND kind IN ('reminder', 'report'))) AS urgent
@@ -172,7 +167,7 @@ export function assertDeletableChats(conn: Pick<SqlConnection, 'prepare'>, sessi
 /** A cancelled turn's reply is still unread, but stamps neither the preview nor urgency; a routine one never lowers the urgent mark. */
 const NOTIFIED = `UPDATE sessions SET last_notify_ordinal = ?2, last_reply_preview = CASE WHEN ?3 THEN last_reply_preview ELSE ?4 END,
   last_urgent_ordinal = max(last_urgent_ordinal, ?5) WHERE id = ?1 AND last_notify_ordinal < ?2`;
-/** How much of a reply a notification, and its one-line preview, carry. */
+/** How much of a reply its one-line preview carries. */
 const BODY_CHARS = 200;
 /** How much of a reply's prose is cleaned to make its preview, so a very long reply costs no more than a short one. */
 const PREVIEW_SOURCE_CHARS = 10 * BODY_CHARS;
@@ -182,7 +177,6 @@ const FENCED = /(`{3,}|~{3,})[\s\S]*?(?:\1[`~]*|$)/g;
 /** What a Lead turn said, as `findReply` found it. */
 export interface Reply {
   readonly sessionId: string;
-  readonly title: string;
   readonly question: boolean;
   readonly urgent: boolean;
   readonly cancelled: boolean;
@@ -194,7 +188,7 @@ export interface Reply {
 /** What turn `turnId` of chat `sessionId` said, when it was a Lead reply or question; null otherwise. */
 export function findReply(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, turnId: number): Reply | null {
   const row = conn.prepare(REPLIED).get(sessionId, turnId) as
-    { title: string; question: number; urgent: number; cancelled: number; payload: string | null; hash: string | null; upTo: number } | undefined;
+    { question: number; urgent: number; cancelled: number; payload: string | null; hash: string | null; upTo: number } | undefined;
   return row ? { ...row, sessionId, question: row.question === 1, urgent: row.urgent === 1, cancelled: row.cancelled === 1 } : null;
 }
 
@@ -220,14 +214,6 @@ export function recordReply(conn: Pick<SqlConnection, 'prepare' | 'changed'>, re
   if (Number(conn.prepare(NOTIFIED).run(reply.sessionId, reply.upTo, reply.cancelled ? 1 : 0, preview, urgentAt).changes) === 0) return false;
   conn.changed('sessions', reply.sessionId);
   return true;
-}
-
-/** The notification for `reply`, whose words are `said`. */
-export function replyEvent(reply: Reply, said: string): NotifyEvent {
-  return {
-    event: reply.question ? 'questions' : 'leadReplied', eventId: `${reply.sessionId}:${reply.upTo}`,
-    sessionId: reply.sessionId as SessionId, title: reply.title, body: said.trim().slice(0, BODY_CHARS),
-  };
 }
 
 /** How the turn that took message `?` ended (it may have been folded into another queued turn as it was taken). */
@@ -575,11 +561,8 @@ export class ChatWrites {
     });
   }
 
-  /** Dismisses a need `chat.inbox` listed: settles all open cards as skipped so later turns do not re-open the need, and returns the chat to idle. */
-  dismiss(needId: string): void {
-    // A slice held for the owner is settled from its own card: dismissing it here would leave the hold in place.
-    if (!needId.startsWith(CHAT_NEED)) throw new Error('A slice waiting on you is settled from its card');
-    const sessionId = needId.slice(CHAT_NEED.length);
+  /** Settles all of a chat's open cards as skipped, so later turns do not wait on them again, and returns the chat to idle. */
+  dismiss(sessionId: string): void {
     assertChatOpenToChange(this.conn, sessionId);
     this.queue.dismissOpenCards(sessionId);
     this.conn.transaction(() => this.setSession(sessionId, "state = CASE WHEN state = 'needs_user' THEN 'idle' ELSE state END", []));

@@ -61,7 +61,7 @@ function renderApp(hash: string, { host = true, bundleVersion, hostname }: { rea
   };
   if (host) act(() => send('host', EXISTING_HOST));
   const projects = (...ids: string[]) =>
-    patch('projects', { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } })) });
+    patch('projects', { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } })) });
   return { root, get events() { return events; }, sent, patch, subError, projects, reload, socket, retry };
 }
 

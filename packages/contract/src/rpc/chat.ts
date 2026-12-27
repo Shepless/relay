@@ -240,11 +240,6 @@ const searchMatch = object({
  */
 const textAppend = object({ id: count, from: count, append: string(), at: timestamp, streaming: boolean() });
 
-const need = object({
-  id: name, sessionId: nullable(sessionId), sliceId: nullable(sliceId), title: string(), at: timestamp,
-  itemId: optional(count), ordinal: optional(count),
-});
-
 /** Files attached to a message, by their uploaded path. */
 const attachments = optional(array(name));
 /**
@@ -262,7 +257,7 @@ const queuedMessage = object({ turnId: count, text: string(), attachments: array
 /** Which Inbox item, and which version of it, `chat.inbox` acts on. */
 const inboxRef = { kind: name, entityId: name, occurrence: name };
 
-/** Chats: Lead and agent sessions, their transcripts, the owner's inbox of needs, and files read from a chat. */
+/** Chats: Lead and agent sessions, their transcripts, the owner's Inbox actions, and files read from a chat. */
 export const CHAT_PROCEDURES = {
   /**
    * The latest chats, newest first (`before` an update time), and the folders they are filed in; the first page also
@@ -321,12 +316,12 @@ export const CHAT_PROCEDURES = {
    */
   'chat.sentHistory': procedure(object({ sessionId: optional(sessionId), ...page }), object({ messages: array(string()), more: boolean() })),
   /**
-   * The owner's needs, `dismiss` for one of them, and what the owner does with a project Inbox item: `markRead` (`read`
-   * false marks it unread again), `snooze` until a time within the next year, `archive` (Done), and `unsnooze` or
-   * `unarchive` to take either back. Each names the item's `occurrence` as the `inbox` view listed it and is refused once
-   * the item has changed; none answers or settles it. `markRead` of a chat's reply covers only the messages up to
-   * `upToOrdinal`, so one not yet received stays unread. Only `list` and `dismiss` answer the needs: the rest answer none,
-   * as the `inbox` view shows what they did.
+   * `dismiss` settles everything chat `sessionId` still asks of the owner, and the rest are what the owner does with a
+   * project Inbox item: `markRead` (`read` false marks it unread again), `snooze` until a time within the next year,
+   * `archive` (Done), and `unsnooze` or `unarchive` to take either back. Each names the item's `occurrence` as the
+   * `inbox` view listed it and is refused once the item has changed; none answers or settles it. `markRead` of a chat's
+   * reply covers only the messages up to `upToOrdinal`, so one not yet received stays unread. The `inbox` view shows what
+   * each did.
    *
    * The Check Health alert has its own three: `fixChecks` creates and starts a reviewed speed-up build (answering its
    * `sliceId`; `sessionId` is the Lead chat that asked), `snoozeChecks` dismisses the findings it shows (new or worse ones raise it again), and
@@ -335,8 +330,7 @@ export const CHAT_PROCEDURES = {
   'chat.inbox': procedure(
     discriminated(
       'op',
-      object({ op: literal('list') }),
-      object({ op: literal('dismiss'), needId: name }),
+      object({ op: literal('dismiss'), sessionId }),
       object({ op: literal('markRead'), ...inboxRef, read: optional(boolean()), upToOrdinal: optional(count) }),
       object({ op: literal('snooze'), ...inboxRef, until: timestamp }),
       object({ op: literal('unsnooze'), ...inboxRef }),
@@ -346,7 +340,7 @@ export const CHAT_PROCEDURES = {
       object({ op: literal('snoozeChecks') }),
       object({ op: literal('askChecks'), sessionId }),
     ),
-    object({ needs: array(need), sliceId: optional(sliceId) }),
+    object({ sliceId: optional(sliceId) }),
   ),
   'chat.open': procedure(
     discriminated(

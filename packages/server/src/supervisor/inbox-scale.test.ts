@@ -132,7 +132,7 @@ test('a crashed engine that only waits on the owner is marked stale, keeps its l
   for (const id of COLD) storeInboxHead(store.inboxHead, id, questions(1), Date.now());
   const view = follow();
   const engine = await wake('p-00');
-  engine.say({ type: 'sync.summary', summary: { title: '', active: 0, queued: 0, needs: 2, releaseReady: 0, updatedAt: 1_000 } });
+  engine.say({ type: 'sync.summary', summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 1_000 } });
   engine.say({ type: 'sync.inbox', head: questions(2) });
 
   engine.crash();

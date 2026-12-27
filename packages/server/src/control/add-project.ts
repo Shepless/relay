@@ -126,7 +126,7 @@ export function addProjectHandlers({ store, projectsDir, home, governor, now = D
     }
     // the sidebar gates the Architecture screen on this before any engine of the project has run
     if (setup?.architectureEnabled === true) {
-      store.projects.setSummary(projectId, { title: name, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: now(), architectureEnabled: true });
+      store.projects.setSummary(projectId, { title: name, active: 0, queued: 0, releaseReady: 0, updatedAt: now(), architectureEnabled: true });
     }
   };
 

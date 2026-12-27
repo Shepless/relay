@@ -49,7 +49,7 @@ test('a long brief is read once when opened, retried after a failure, kept while
   const open = vi.fn();
   const { host, root, press } = mount();
   const feed = (items: readonly ChatItem[]) => (
-    <ChatFeed items={items} turns={new Map()} running={false} openNeeds={null} actions={actions} onOpenChat={open} handover={{ itemId: 1, from: FROM, capturedAt: 1, sourceMode: 'transcript', load }} />
+    <ChatFeed items={items} turns={new Map()} running={false} actions={actions} onOpenChat={open} handover={{ itemId: 1, from: FROM, capturedAt: 1, sourceMode: 'transcript', load }} />
   );
   act(() => root.render(feed([])));
   expect(host.textContent).toContain('Saved chat history');
@@ -76,7 +76,7 @@ test('a short brief left open keeps its text when the feed pages its item away',
   const load = vi.fn<() => Promise<string>>();
   const { host, root, press } = mount();
   const named = { itemId: 1, from: FROM, capturedAt: 1, sourceMode: 'fork' as const };
-  const feed = (items: readonly ChatItem[]) => <ChatFeed items={items} turns={new Map()} running={false} openNeeds={null} actions={actions} handover={{ ...named, load }} />;
+  const feed = (items: readonly ChatItem[]) => <ChatFeed items={items} turns={new Map()} running={false} actions={actions} handover={{ ...named, load }} />;
   act(() => root.render(feed([{ kind: 'lead_handover', id: 1, ordinal: 1, turnId: null, at: 1, streaming: false, from: FROM, capturedAt: 1, sourceMode: 'fork', text: TEXT }])));
   await press('View handover');
   act(() => root.render(feed([{ kind: 'assistant_message', id: 9, ordinal: 900, turnId: 1, at: 1, streaming: false, text: 'later' }])));
@@ -91,7 +91,7 @@ test('a read-only chat shows its brief item and offers no answer to an open ques
     { kind: 'lead_handover', id: 1, ordinal: 1, turnId: null, at: 1, streaming: false, from: FROM, capturedAt: 1, sourceMode: 'fork', text: TEXT },
     { kind: 'question', id: 2, ordinal: 2, turnId: 1, at: 1, streaming: false, title: 'Release?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: '1', label: 'Yes, release' }] },
   ];
-  act(() => root.render(<ChatFeed items={items} turns={new Map()} running={false} openNeeds={null} actions={actions} readOnly />));
+  act(() => root.render(<ChatFeed items={items} turns={new Map()} running={false} actions={actions} readOnly />));
   expect(host.querySelectorAll('section[aria-label="Handover brief"]')).toHaveLength(1);
   expect(host.textContent).toContain('Live conversation copy');
   expect(button('Yes, release')).toBeUndefined();

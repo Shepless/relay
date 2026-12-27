@@ -7,7 +7,7 @@ import { XL_UP } from '../ui/use-media-query';
 import { LeadActivity, LeadRail } from './LeadRail';
 afterEach(() => { unmountPages(); vi.unstubAllGlobals(); localStorage.removeItem('relay.leadRail.width'); window.location.hash = ''; });
 const noop = () => undefined;
-const props = { projectId: 'p', runningAgents: [], leadChats: [], questions: new Map<number, number>(), onOpenSlice: noop, onViewCode: noop, onOpenAgent: noop, onOpenMessage: noop, onOpenPlaybook: noop };
+const props = { projectId: 'p', runningAgents: [], leadChats: [], onOpenSlice: noop, onViewCode: noop, onOpenAgent: noop, onOpenMessage: noop, onOpenPlaybook: noop };
 function desktop() { vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop })); }
 function mountRail() {
   desktop();
@@ -71,10 +71,10 @@ test('a card about a Lead message goes to it, with no button to open the chat', 
   desktop();
   const opened: Array<readonly [SessionId, number]> = [];
   const wire = renderOnWire(
-    <LeadRail {...props} leadChats={[PLAN]} questions={new Map([[31, 12]])}
+    <LeadRail {...props} leadChats={[PLAN]}
       onOpenMessage={(id, ordinal) => void opened.push([id, ordinal])} />,
   );
-  const question = report('31', { kind: 'question', occurrence: '10:1', title: 'Which view first?', actions: [{ verb: 'answer', label: 'Answer', cardId: 31 }, { verb: 'open', label: 'Open chat' }] });
+  const question = report('31', { kind: 'question', occurrence: '10:1', ordinal: 12, title: 'Which view first?', actions: [{ verb: 'answer', label: 'Answer', cardId: 31 }, { verb: 'open', label: 'Open chat' }] });
   await wire.show('inbox', { ...inbox, items: [...inbox.items, question] });
   const openButtons = () => Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Open chat');
   expect(openButtons()).toHaveLength(1); // only the chat that is not one of Lead's keeps its button

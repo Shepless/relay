@@ -14,10 +14,6 @@ import {
 /** A card in a chat the owner can still answer in. */
 const ANSWERABLE = 'i.hidden = 0 AND c.ended_at IS NULL AND c.archived_at IS NULL';
 
-/** The open cards of chats the owner can still answer, through `items_open_questions`. */
-export const OPEN_CARDS_FROM = `FROM items AS i INDEXED BY items_open_questions CROSS JOIN sessions AS c ON c.id = i.session_id
-  WHERE ${OPEN_QUESTION} AND ${ANSWERABLE}`;
-
 /**
  * Whether an open approval card is bound to target `id` alone and `matches` the very wait the target is in, so the card
  * stands for it. A card about several targets carries no single binding, so it never does. The unary `+` drops the id
@@ -28,7 +24,7 @@ const askedBy = (kind: 'slice' | 'playbook' | 'release', id: string, matches: st
     WHERE ${card('$.binding.id')} = +${id} AND ${OPEN_QUESTION} AND ${card('$.binding.kind')} = '${kind}' AND ${ANSWERABLE} AND ${matches})`;
 
 /** Whether an open card asks about the hold slice `s` is under now. */
-export const HOLD_ASKED = askedBy('slice', 's.id',
+const HOLD_ASKED = askedBy('slice', 's.id',
   `${card('$.approval.hold.code')} = s.hold_code AND ${card('$.approval.hold.since')} = s.hold_since`);
 
 /**
@@ -47,7 +43,7 @@ const RELEASE_ASKED = `(${askedBy('release', 'r.id', RELEASE_ASKS)} OR ${askedBy
 const QUESTION_KIND = `CASE WHEN ${card('$.questionKind')} = 'approval' THEN 'approval' ELSE 'question' END`;
 export const QUESTION_COLUMNS = `i.id, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,
     ${card('$.binding.kind')} AS boundKind, ${card('$.binding.id')} AS boundId, ${card('$.approval.releaseId')} AS releaseId,
-    CASE WHEN ${card('$.binding.kind')} = 'playbook' THEN ${keptBy(card('$.binding.id'))} END AS kept`;
+    CASE WHEN ${card('$.binding.kind')} = 'playbook' THEN ${keptBy(card('$.binding.id'))} END AS kept, i.ordinal`;
 export const QUESTION_OCCURRENCE = "i.updated_at || ':' || i.revision";
 const QUESTIONS = statementsOf({
   columns: QUESTION_COLUMNS,
@@ -57,7 +53,7 @@ const QUESTIONS = statementsOf({
 });
 
 export interface QuestionRow {
-  id: number; occurrence: string; sessionId: SessionRef; at: number; title: string | null; kind: 'question' | 'approval';
+  id: number; ordinal: number; occurrence: string; sessionId: SessionRef; at: number; title: string | null; kind: 'question' | 'approval';
   chat: string; boundKind: string | null; boundId: string | null; releaseId: string | null; kept: string | null;
 }
 
@@ -82,7 +78,7 @@ function questionActions({ id, kind, boundKind }: QuestionRow): InboxActions {
 export const questionItem = (row: QuestionRow): Candidate => ({
   kind: row.kind, entityId: String(row.id), occurrence: row.occurrence, bucket: 'needs_you',
   title: plain(row.title, row.kind === 'approval' ? 'Approval needed' : 'Question'), subtitle: plain(row.chat, ''), occurredAt: row.at,
-  sessionId: row.sessionId, ...boundTo(row), ...capabilities(row.kind, questionActions(row)),
+  sessionId: row.sessionId, ordinal: row.ordinal, ...boundTo(row), ...capabilities(row.kind, questionActions(row)),
 });
 
 const HELD = statementsOf({

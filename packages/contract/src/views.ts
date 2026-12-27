@@ -19,7 +19,7 @@ const engineState = oneOf(['cold', 'starting', 'active', 'draining']);
 
 /** What `/all` shows of one project, kept by the server from the engine's `sync.summary` so no engine is woken to show it. */
 export const projectSummary = object({
-  title: string(), active: count, queued: count, needs: count, releaseReady: count, updatedAt: timestamp,
+  title: string(), active: count, queued: count, releaseReady: count, updatedAt: timestamp,
   /** Unsnoozed High Inbox items waiting on the owner; absent until the engine reports it. */
   high: optional(count),
   architectureEnabled: optional(boolean()),
@@ -44,7 +44,6 @@ const source = projectView('source', { sliceId: optional(sliceId), milestoneId: 
 const plan = projectView('plan', {}, RPC_CATALOG['roadmap.get'].output);
 const slice = projectView('slice', { sliceId }, RPC_CATALOG['pipeline.slice'].output);
 const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);
-const needs = projectView('needs', {}, RPC_CATALOG['chat.inbox'].output);
 /** `after`: only the one source it names, from where an earlier value's `more` left off; without it, the newest of every source. */
 const inbox = projectView('inbox', { after: optional(inboxCursor) }, projectInbox);
 const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
@@ -184,7 +183,7 @@ const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
-  source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, needs.ref, inbox.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
+  source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, inbox.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
   projectWorkflows.ref, triggers.ref,
   all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref, hostInbox.ref,
 );
@@ -192,7 +191,7 @@ const viewRef = discriminated(
 /** A view's name with its current value. */
 const viewValue = discriminated(
   'name',
-  source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, needs.value, inbox.value, baseline.value, releases.value,
+  source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, inbox.value, baseline.value, releases.value,
   quickTasks.value, preview.value, projectWorkflows.value, triggers.value,
   all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value, hostInbox.value,
 );

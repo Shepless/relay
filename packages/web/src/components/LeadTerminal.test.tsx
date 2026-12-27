@@ -133,7 +133,7 @@ test('Escape reaches the shell from the terminal input and closes Activity from 
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: noop, removeEventListener: noop }));
   function Activity() {
     const [open, setOpen] = useState(true);
-    return <LeadActivity open={open} onOpenChange={setOpen} projectId="p" runningAgents={[]} leadChats={[]} questions={new Map()}
+    return <LeadActivity open={open} onOpenChange={setOpen} projectId="p" runningAgents={[]} leadChats={[]}
       onOpenSlice={noop} onOpenAgent={noop} onViewCode={() => {}} onOpenMessage={noop} onOpenPlaybook={noop} />;
   }
   const subscribe = vi.spyOn(RelaySocket.prototype, 'subscribeStream');

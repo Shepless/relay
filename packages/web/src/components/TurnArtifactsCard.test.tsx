@@ -42,7 +42,7 @@ const button = (text: string, within: ParentNode = document) => Array.from(withi
 const closeDialog = () => act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 async function render(items: readonly ChatItem[], artifactActions: ArtifactActions | null = null): Promise<void> {
   const root = pageRoot();
-  act(() => root.render(<ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} artifactActions={artifactActions} />));
+  act(() => root.render(<ChatFeed turns={new Map()} items={items} running={false} actions={actions} artifactActions={artifactActions} />));
   await settle();
 }
 test('several files in a turn share one Files card and each row opens the viewer at its line', async () => {

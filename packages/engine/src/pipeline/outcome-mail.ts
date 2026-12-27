@@ -4,10 +4,14 @@
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Outcome } from './fsm';
 import { keepMail } from './mail';
-import { sliceEventKey, type SliceOutcome } from './notify-events';
 
 /** A slice as its outcome is reported. */
-export interface OutcomeRow extends Omit<SliceOutcome, 'sliceId'> {
+export interface OutcomeRow {
+  readonly title: string;
+  readonly code: string | null;
+  readonly message: string | null;
+  readonly holdSince: number | null;
+  readonly runId: string | null;
   readonly milestoneId: string | null;
   readonly landedTo: string | null;
   /** The Lead that owns the run or queued the slice: who hears of a hold. */
@@ -18,6 +22,11 @@ export interface OutcomeRow extends Omit<SliceOutcome, 'sliceId'> {
 }
 
 type Blobs = Pick<BlobStore, 'put'> | undefined;
+
+/** Names one hold or completion of a slice, so it is mailed once. */
+function sliceEventKey(sliceId: string, row: OutcomeRow, outcome: Outcome): string {
+  return outcome === 'completed' ? `slice-completed:${sliceId}:${row.runId ?? ''}` : `slice-held:${sliceId}:${row.code}:${row.holdSince ?? 0}`;
+}
 
 /** The batch slice `s` was last queued in. */
 const BATCH = "(SELECT e.data_json ->> '$.batch' FROM pipeline_events AS e WHERE e.slice_id = s.id AND e.kind = 'queued' ORDER BY e.id DESC LIMIT 1)";
@@ -154,7 +163,7 @@ export function mailOutcome(conn: SqlConnection, sliceId: string, row: OutcomeRo
   const note = noteOf(conn, sliceId, row, outcome, at);
   if (!note) return null;
   const mailed = keepMail(conn, {
-    runId: row.runId, from: null, to: note.to, kind: 'report', body: note.body, at, eventKey: sliceEventKey({ ...row, sliceId }, outcome),
+    runId: row.runId, from: null, to: note.to, kind: 'report', body: note.body, at, eventKey: sliceEventKey(sliceId, row, outcome),
   }, blobs);
   return mailed === null ? null : note.to;
 }

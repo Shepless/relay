@@ -39,6 +39,8 @@ const itemFields = {
   title: string(), subtitle: string(), occurredAt: timestamp, readAt: nullable(timestamp),
   /** Where opening it leads; each present only for an item that has one. */
   sessionId: optional(sessionId), sliceId: optional(sliceId), runId: optional(runId), releaseId: optional(name),
+  /** Where a question or approval card sits in its chat, so opening the item can scroll to it. */
+  ordinal: optional(count),
   /**
    * What the card shows and allows. An item declares all of these but `attachment`, or (until every source is moved
    * over, when `bucket` goes) none of them.

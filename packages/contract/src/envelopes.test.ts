@@ -154,7 +154,7 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
   roundTrips(engineToServer, [
     { type: 'lifecycle.ready', version: '3.0.0' },
     { type: 'lifecycle.drained' },
-    { type: 'sync.summary', summary: { title: 'Relay', active: 1, queued: 2, needs: 0, releaseReady: 1, updatedAt: 9 } },
+    { type: 'sync.summary', summary: { title: 'Relay', active: 1, queued: 2, releaseReady: 1, updatedAt: 9 } },
     { type: 'sync.models', models: [{ runner: 'claude', model: 'opus', available: false }] },
     { type: 'sync.triggers', nextScheduleAt: 60_000, hasPreviewTrigger: true },
     { type: 'sync.triggers', nextScheduleAt: null, hasPreviewTrigger: false },

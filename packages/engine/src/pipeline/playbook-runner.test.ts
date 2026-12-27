@@ -15,7 +15,6 @@ import { waitUntil } from './assembled.fixture';
 import { PipelineCoordinator } from './coordinator';
 import { scriptedAdapters, testProject, workflow } from './fixture';
 import { PlaybookRunner } from './playbook-runner';
-import type { NotifyEvent } from '../views/chat-writes';
 import { reconcileAfterRestart } from './runtime';
 
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -53,9 +52,8 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   const prompts: { step: string; text: string }[] = [];
   const mcpServers: { name: string }[][] = [];
   const [mailed, created, removed] = [[] as string[], [] as string[], [] as string[]];
-  const notified: NotifyEvent[] = [];
-  /** Runs inside the runner's notify callback, the moment a run parks at a gate. */
-  const hooks: { onNotify?: (event: NotifyEvent) => void } = {};
+  /** Runs inside the runner's mail wake, the moment a run Lead started parks at a gate or ends. */
+  const hooks: { onMail?: () => void } = {};
   const queues = new Map(Object.entries(turns).map(([name, each]) => [name, [...each]]));
   const keep = (type: 'report' | 'design') => async (args: Readonly<Record<string, unknown>>, caller: { sessionId: string }) => {
     const title = String(args.title);
@@ -120,7 +118,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   const start = (): PlaybookRunner => {
     const runner = new PlaybookRunner({
       conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      snapshots, ...(host.externalMcp ? { externalMcp: host.externalMcp } : {}), recordsDir: join(dir, 'records'), onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => (notified.push(event), hooks.onNotify?.(event)), now: () => 1_000,
+      snapshots, ...(host.externalMcp ? { externalMcp: host.externalMcp } : {}), recordsDir: join(dir, 'records'), onMail: (sessionId) => (mailed.push(sessionId), hooks.onMail?.()), now: () => 1_000,
     });
     runners.push(runner);
     return runner;
@@ -130,7 +128,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
     conn.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { conn, dir, prompts, mcpServers, mailed, notified, hooks, created, removed, start, snapshots };
+  return { conn, dir, prompts, mcpServers, mailed, hooks, created, removed, start, snapshots };
 }
 
 test('a playbook step starts with every external MCP server enabled for playbooks: those scoped to Lead and playbooks beside those for all agents', async () => {
@@ -371,8 +369,6 @@ test('pipeline.stop of a playbook run ends its step interrupted, removes its cop
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'stopped', error: 'Stopped by the owner', steps: [{ status: 'stopped' }, { status: 'pending' }] });
   expect([runRow(h.conn, runId), h.removed, mailTo(h.conn)]).toEqual([{ state: 'stopped', kind: 'thinking' }, [runId], [`Playbook "Probe" (run ${runId}) stopped: Stopped by the owner`]]);
   await expect(coordinator.handlers['pipeline.stop']({ target: 'run', runId, actor: 'owner' })).rejects.toThrow('is no open playbook run');
-  // the owner's own stop, and the interrupted step settling after it, are no failure to tell them of
-  expect(h.notified).toEqual([]);
 });
 
 test('after a crash, a playbook run is not taken for Lead\'s worker and resumes at its first step not yet succeeded', async () => {
@@ -481,13 +477,12 @@ test('a playbook parks at its human gate with nothing open and tells Lead and th
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'awaiting_gate', steps: [{ status: 'succeeded' }, { status: 'waiting' }, { status: 'pending' }] });
   expect([h.mailed, mailTo(h.conn).length, h.removed]).toEqual([[LEAD], 1, []]);
   expect(mailTo(h.conn)[0]).toMatch(/is waiting for the owner at its gate human_gate[\s\S]*### investigate\nTwo options\./);
-  expect(h.notified).toEqual([{ event: 'questions', eventId: `playbook-gate:${runId}:human_gate`, sessionId: LEAD, title: 'Probe', body: 'Waiting for your approval at human_gate' }]);
 
-  // the engine restarts: the parked run is neither re-run nor passed, and tells no one again
+  // the engine restarts: the parked run is neither re-run nor passed, and mails no one again
   const second = h.start();
   second.resume();
   await Promise.resolve();
-  expect([h.prompts.map((each) => each.step), runRow(h.conn, runId), mailTo(h.conn).length, h.notified.length]).toEqual([['investigate'], { state: 'awaiting_gate', kind: 'thinking' }, 1, 1]);
+  expect([h.prompts.map((each) => each.step), runRow(h.conn, runId), mailTo(h.conn).length]).toEqual([['investigate'], { state: 'awaiting_gate', kind: 'thinking' }, 1]);
 
   await second.resolveGate(runId, true, '  Use option B  ');
   await waitUntil(ended(h.conn, runId));
@@ -587,8 +582,6 @@ test('revise redoes the step before the gate handed its earlier output and the o
   expect([h.prompts.length, runRow(h.conn, runId)]).toEqual([2, { state: 'awaiting_gate', kind: 'thinking' }]);
   await second.resolveGate(runId, false, 'Shorter', true);
   await waitUntil(parked(h.conn, runId));
-  // each park at the gate notifies the owner under its own event id, so a re-park after a revise is not deduplicated away
-  expect(h.notified.map((each) => each.eventId)).toEqual([`playbook-gate:${runId}:human_gate`, `playbook-gate:${runId}:human_gate:r1`, `playbook-gate:${runId}:human_gate:r2`]);
   const third = h.prompts[2]!.text;
   expect(third).toMatch(/### investigate\nFirst take\.[\s\S]*Add the costs\n\n### investigate\nSecond take\.\n\n### human_gate\n[^\n]*\nShorter\n\n# Step/);
 
@@ -650,8 +643,11 @@ test('a gate approved the moment the run parks, before its driver has unwound, s
   const h = harness([playbook([gate('human_gate'), step('after', 'agent', { output: 'none' })])], { after: [{ say: 'After.' }] });
   const runner = h.start();
   const answered: Promise<void>[] = [];
-  h.hooks.onNotify = (event) => answered.push(runner.resolveGate(event.eventId.split(':')[1]!, true));
-  const { runId } = runner.run({ slug: 'pb', objective: 'Now', sessionId: LEAD as never, initiatedBy: 'owner' });
+  h.hooks.onMail = () => {
+    const { id } = h.conn.prepare('SELECT id FROM runs').get() as { id: string }; // the run parks before `run` returns
+    if (answered.length === 0) answered.push(runner.resolveGate(id, true));
+  };
+  const { runId } = runner.run({ slug: 'pb', objective: 'Now', sessionId: LEAD as never, initiatedBy: 'lead' });
   await waitUntil(() => answered.length === 1);
   await answered[0];
   await waitUntil(ended(h.conn, runId));
@@ -659,7 +655,7 @@ test('a gate approved the moment the run parks, before its driver has unwound, s
   expect([runRow(h.conn, runId), h.prompts.map((each) => each.step)]).toEqual([{ state: 'completed', kind: 'thinking' }, ['after']]);
 });
 
-test('a triggered run with no open Lead chat still tells the owner of its gate and of its failure, once each, with no session to open', async () => {
+test('a triggered run with no open Lead chat still parks at its gate and fails, waking no chat', async () => {
   const h = harness([playbook([gate('human_gate'), step('check', 'agent', { output: 'report' })])], { check: [{}] });
   h.conn.prepare('UPDATE sessions SET archived_at = 1 WHERE id = ?').run(LEAD);
   const TRIGGER = '00000000-0000-4000-8000-0000000000cc' as TriggerId;
@@ -671,10 +667,7 @@ test('a triggered run with no open Lead chat still tells the owner of its gate a
   await runner.resolveGate(runId, true);
   await waitUntil(ended(h.conn, runId));
 
-  expect(h.notified).toEqual([
-    { event: 'questions', eventId: `playbook-gate:${runId}:human_gate`, sessionId: null, title: 'Probe', body: 'Waiting for your approval at human_gate' },
-    { event: 'failures', eventId: `playbook-failed:${runId}`, sessionId: null, title: 'Probe', body: 'Step check failed: The step kept no report and said nothing to keep as one' },
-  ]);
+  expect(runRow(h.conn, runId)).toEqual({ state: 'failed', kind: 'thinking' });
   expect(h.mailed).toEqual([]);
 });
 

@@ -62,7 +62,7 @@ let stream: ReturnType<typeof useChatItems> | null = null;
 function Feed({ socket, jump = null }: { readonly socket: RelaySocket; readonly jump?: FeedJump | null }) {
   stream = useChatItems(socket, 'p-a', CHAT);
   if (!stream.caughtUp || stream.items.length === 0) return null;
-  return <ChatFeed items={stream.items} turns={stream.turns} running={false} openNeeds={null} actions={actions} history={stream} jump={jump} />;
+  return <ChatFeed items={stream.items} turns={stream.turns} running={false} actions={actions} history={stream} jump={jump} />;
 }
 const mount = () => createRoot(document.body.appendChild(document.createElement('div')));
 /** Opens the chat on `server`, its stream answering with the newest page: what a first visit does. */

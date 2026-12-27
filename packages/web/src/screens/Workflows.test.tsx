@@ -50,7 +50,7 @@ function renderWorkflows(workflows: readonly object[], projectId: string | null 
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: (rev += 1), view: { name, value } })));
   };
   show('projects', { projects: ['Alpha', 'Beta'].map((title, i) => ({
-    projectId: 'p' + (i + 1), engine: 'cold', summary: { title, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 },
+    projectId: 'p' + (i + 1), engine: 'cold', summary: { title, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 },
   })) });
   show('subscriptions', { subscriptions: [CLAUDE] });
   show('workflows', { workflows: workflows.map(row) });

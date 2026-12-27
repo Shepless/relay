@@ -15,8 +15,8 @@ test('the global store reads back what it writes in every table (subscriptions i
 
     store.projects.add({ id: 'p2', name: 'Beta', path: '/w/beta', position: 2 });
     store.projects.add({ id: 'p1', name: 'Alpha', path: '/w/alpha', position: 1 });
-    expect(store.projects.get('p2')?.summary).toEqual({ title: 'Beta', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1_000 });
-    const summary = { title: 'Alpha app', active: 2, queued: 5, needs: 1, releaseReady: 1, updatedAt: 900 };
+    expect(store.projects.get('p2')?.summary).toEqual({ title: 'Beta', active: 0, queued: 0, releaseReady: 0, updatedAt: 1_000 });
+    const summary = { title: 'Alpha app', active: 2, queued: 5, releaseReady: 1, updatedAt: 900 };
     expect(store.projects.setSummary('p1', summary)).toBe(true);
     expect(store.projects.get('p1')).toEqual({ id: 'p1', name: 'Alpha', icon: null, path: '/w/alpha', position: 1, createdAt: 1_000, summary });
     expect(store.projects.setSummary('p1', { ...summary, architectureEnabled: true })).toBe(true);

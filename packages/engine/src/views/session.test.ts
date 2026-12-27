@@ -83,7 +83,7 @@ test('lifecycle.wake immediately emits sync.summary counting pending/running rel
   await session.receive({ type: 'lifecycle.wake', projectId: 'p1', usageWatermark: { lastTurnId: 0, alreadyCountedTurnIds: [] } });
 
   expect(sent.filter((message) => message.type === 'sync.summary')).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 2, queued: 0, needs: 0, releaseReady: 4, updatedAt: 42 } },
+    { type: 'sync.summary', summary: { title: '', active: 2, queued: 0, releaseReady: 4, updatedAt: 42 } },
   ]);
 });
 
@@ -114,7 +114,7 @@ test('an idle drain maintains and closes the database, and reports its summary l
   roadmap.addMilestone({ id: 'm1', title: 'Engine', position: 1 });
   roadmap.addSlice({ id: 's1', milestoneId: 'm1', title: 'Drain', position: 1 });
   // A queued slice; active slices running, retrying (no hold, a due retry), held at a gate, for a decision, at the owner's
-  // request, for quota and stopped: only unheld ones count as active, and only the owner's holds count as needs.
+  // request, for quota and stopped: only unheld ones count as active.
   const holds = [null, null, 'waiting_owner', 'needs_decision', 'owner_requested', 'quota', 'stopped'];
   holds.forEach((_, i) => roadmap.addSlice({ id: `a${i}`, milestoneId: 'm1', title: 'Held', position: i + 2 }));
   conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = 's1'; UPDATE slices SET state = 'active' WHERE id <> 's1';
@@ -132,10 +132,10 @@ test('an idle drain maintains and closes the database, and reports its summary l
   expect(openAtClose).toBe(true);
   expect(closed()).toBe(true);
   expect(sent.slice(-2)).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, needs: 3, releaseReady: 0, updatedAt: 42 } },
+    { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, releaseReady: 0, updatedAt: 42 } },
     { type: 'lifecycle.drained' },
   ]);
-  // Its counts each seek an index (running and queued slices through `slices_active`, held ones through `slices_held`).
+  // Its counts each seek an index (running and queued slices through `slices_active`).
   const reopened = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const summary = seen.find((sql) => sql.includes('AS releaseReady')) ?? '';
   const allowScans = { releases: 'the release count, not the slice counts under test' };
@@ -144,7 +144,6 @@ test('an idle drain maintains and closes the database, and reports its summary l
   reopened.db.close();
   expect(plan.filter((detail) => detail.startsWith('SEARCH slices'))).toEqual([
     expect.stringContaining('USING COVERING INDEX slices_active'), expect.stringContaining('USING COVERING INDEX slices_active'),
-    expect.stringContaining('USING COVERING INDEX slices_held'),
   ]);
 });
 
@@ -257,7 +256,7 @@ test('EngineSession emits a debounced sync.summary on slice and release changes'
     await vi.advanceTimersByTimeAsync(300);
     const summaries = sent.filter((m) => m.type === 'sync.summary');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0]).toEqual({ type: 'sync.summary', summary: { title: '', active: 0, queued: 1, needs: 0, releaseReady: 0, updatedAt: 42 } });
+    expect(summaries[0]).toEqual({ type: 'sync.summary', summary: { title: '', active: 0, queued: 1, releaseReady: 0, updatedAt: 42 } });
   } finally {
     vi.useRealTimers();
   }
@@ -274,7 +273,7 @@ test('EngineSession emits architectureEnabled: true on sync.summary only when en
     await vi.advanceTimersByTimeAsync(300);
     expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toEqual({
       type: 'sync.summary',
-      summary: { title: '', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 42, architectureEnabled: true },
+      summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 42, architectureEnabled: true },
     });
     conn.transaction(() => {
       conn.db.exec('UPDATE project_settings SET architecture_enabled = 0 WHERE id = 1');
@@ -283,7 +282,7 @@ test('EngineSession emits architectureEnabled: true on sync.summary only when en
     await vi.advanceTimersByTimeAsync(300);
     expect(sent.filter((m) => m.type === 'sync.summary').at(-1)).toEqual({
       type: 'sync.summary',
-      summary: { title: '', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 42 },
+      summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 42 },
     });
   } finally {
     vi.useRealTimers();
@@ -391,7 +390,7 @@ function waitingChat(conn: ReturnType<typeof openProjectDatabase>, id: string): 
 const cardOf = (conn: ReturnType<typeof openProjectDatabase>, id: number) =>
   JSON.parse((conn.prepare('SELECT payload_json AS p FROM items WHERE id = ?').get(id) as { p: string }).p) as { state: string; answer: string; approval: { settledAt?: number } };
 
-test('removing a slice outside chat settles the duplicate card in chat B live (stream and needs patch) and leaves chat A\'s clicked card to its approval', async () => {
+test('removing a slice outside chat settles the duplicate card in chat B live (stream patch) and leaves chat A\'s clicked card to its approval', async () => {
   const { session, conn, sent } = engine();
   const roadmap = new RoadmapStore(conn, () => 1);
   roadmap.addMilestone({ id: 'm1', title: 'Views', position: 1 });
@@ -400,7 +399,6 @@ test('removing a slice outside chat settles the duplicate card in chat B live (s
   const [clicked, duplicate] = [removeSliceCard(conn, chatA), removeSliceCard(conn, chatB)];
   await rpc({ session, sent }, 'chat.send', { kind: 'answer', sessionId: chatA, answers: { 'Remove slice "Board"?': 'Remove slice' } });
   await session.receive({ type: 'stream.sub', subId: 'b', stream: { name: 'chat', projectId: 'p1', sessionId: chatB } });
-  await session.receive({ type: 'view.sub', subId: 'needs', view: { name: 'needs', projectId: 'p1' } });
   await new Promise(setImmediate);
   sent.length = 0;
 
@@ -412,9 +410,6 @@ test('removing a slice outside chat settles the duplicate card in chat B live (s
   expect(cardOf(conn, duplicate)).toMatchObject({ state: 'settled', answer: 'Already removed', approval: { settledAt: 42 } });
   const delta = sent.find((message) => message.type === 'stream.delta' && message.subId === 'b');
   expect(delta).toMatchObject({ stream: { chunk: { items: [expect.objectContaining({ id: duplicate, kind: 'question', state: 'settled', binding: { kind: 'slice', id: S1 } })] } } });
-  const needs = sent.filter((message) => message.type === 'view.patch' && message.subId === 'needs').at(-1);
-  expect(needs).toMatchObject({ view: { name: 'needs' } });
-  expect(JSON.stringify(needs)).not.toContain(chatB);
 });
 
 test('a restarted engine settles a legacy standalone-agent card as retired and cards left stale while it was cold', async () => {

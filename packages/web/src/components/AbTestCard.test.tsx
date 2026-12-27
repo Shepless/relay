@@ -48,7 +48,7 @@ const click = async (text: string) => {
 function mount(): (items: readonly ChatItem[], abTest?: AbTestActions | null) => Promise<void> {
   const root = pageRoot();
   return async (items, abTest = null) => {
-    act(() => root.render(<TooltipProvider><ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} abTest={abTest} /></TooltipProvider>));
+    act(() => root.render(<TooltipProvider><ChatFeed turns={new Map()} items={items} running={false} actions={actions} abTest={abTest} /></TooltipProvider>));
     await settle();
   };
 }

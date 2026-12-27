@@ -2,54 +2,9 @@ import type { DeploymentTarget } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { parsePinnedDeployment, ProjectIntegrationsStore } from '../integrations/registry';
 import { addSlice, testClock, testProject, workflow } from '../pipeline/fixture';
-import { milestoneReleasedEvent, releaseStateEvent } from '../pipeline/notify-events';
 import { Releases } from '../pipeline/releases';
 import { releasesSource } from '../views/project-handlers';
-import { ReleaseRunner, type ReleaseRunnerOptions } from './runner';
-import { ReleaseStore, type ReleaseRow } from './store';
-
-/** A milestone's release opened and started, its `verify` check answering from `checks` (one per call; a rejection fails it). */
-function started(onStateChange: NonNullable<ReleaseRunnerOptions['onStateChange']>, checks: (() => Promise<void>)[]): { runner: ReleaseRunner; releaseId: string } {
-  const conn = testProject();
-  conn.prepare("UPDATE project_settings SET release_policy = 'auto_on_milestone' WHERE id = 1").run();
-  addSlice(conn, 's1', 'completed');
-  const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s1', 'git-tag', 1));
-  if (releaseId === null) throw new Error('the milestone should be ready to release');
-  const runner = new ReleaseRunner({ conn, now: testClock().now, onStateChange, adapters: {
-    notes: () => Promise.resolve({ notes: 'Notes', version: 'v1.0.0' }),
-    check: () => checks.shift()?.() ?? Promise.resolve(),
-    publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
-  } });
-  runner.start(releaseId, workflow('release'));
-  return { runner, releaseId };
-}
-
-test('a release tells once that it waits at its gate, and the events carry stable ids with no chat and the releases route', async () => {
-  const told: { release: ReleaseRow; state: string; at: number }[] = [];
-  const { runner, releaseId } = started((release, state, at) => told.push({ release, state, at }), []);
-
-  await runner.run(releaseId);
-  await runner.run(releaseId);
-
-  expect(told.map(({ state }) => state)).toEqual(['awaiting_gate']);
-  const { release, at } = told[0] ?? (() => { throw new Error('no gate told'); })();
-  expect(releaseStateEvent(release, false, at)).toMatchObject({ event: 'releaseReady', eventId: `release-ready:${releaseId}:${at}`, sessionId: null, route: 'releases' });
-  expect(milestoneReleasedEvent(release)).toMatchObject({ event: 'milestoneReleased', eventId: `release-released:${releaseId}`, sessionId: null, route: 'releases' });
-});
-
-test('a release that spends its retries is told held as a failure', async () => {
-  const told: { release: ReleaseRow; state: string; at: number }[] = [];
-  const fail = (): Promise<void> => Promise.reject(new Error('verify failed'));
-  const { runner, releaseId } = started((release, state, at) => told.push({ release, state, at }), Array.from({ length: 20 }, () => fail));
-
-  await runner.run(releaseId);
-  await runner.run(releaseId);
-
-  const held = told.filter(({ state }) => state === 'held');
-  expect(held).toHaveLength(1);
-  const { release, at } = held[0] ?? (() => { throw new Error('no hold told'); })();
-  expect(releaseStateEvent(release, true, at)).toMatchObject({ event: 'failures', eventId: `release-held:${releaseId}:${at}` });
-});
+import { ReleaseStore } from './store';
 
 const UPDATER = { id: 'updater', label: 'Updater', image: 'acme/updater', tagMode: 'release', publishPolicy: 'always' } as const;
 const SIGNER = { id: 'signer', label: 'Signer', image: 'acme/signer', tagMode: 'fixed', fixedTag: '46.2.3', publishPolicy: 'if_missing' } as const;
@@ -296,9 +251,8 @@ test('lastPushedCommits walks past skipped releases to the prior pushed or pre-c
   const store = new ReleaseStore(conn);
   expect(store.lastPushedCommits(['updater', 'signer', 'brand_new'])).toEqual({ updater: 'c17', signer: 'c16', brand_new: 'c17' });
 
-  const told: string[] = [];
   const releases = new Releases({
-    conn, now: testClock().now, onStateChange: (_r, state) => told.push(state), workflows: () => [workflow('release')], adapters: {
+    conn, now: testClock().now, workflows: () => [workflow('release')], adapters: {
       notes: () => Promise.resolve({ notes: 'v0.17.1', version: 'v0.17.1' }),
       check: () => Promise.resolve(),
       publish: { publish: ({ version }) => Promise.resolve({ version, commitId: 'c18' }) },
@@ -315,7 +269,6 @@ test('lastPushedCommits walks past skipped releases to the prior pushed or pre-c
   await releases.advance(releaseId, () => true);
 
   expect(conn.prepare('SELECT state FROM releases WHERE id = ?').get(releaseId)).toEqual({ state: 'awaiting_gate' });
-  expect(told).toEqual(['awaiting_gate']);
   const signerItem = store.publishPlan(releaseId)?.items.find((item) => item.id === 'signer');
   expect(signerItem).toMatchObject({
     included: true, defaultIncluded: true, reason: 'watch_paths_changed', defaultReason: 'watch_paths_changed',

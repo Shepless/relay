@@ -13,7 +13,6 @@ import { subscription } from '../routing/fixture';
 import { composeTools } from '../tools/actions';
 import { opsTools } from '../tools/ops-tools';
 import { pipelineTools } from '../tools/pipeline-tools';
-import type { NotifyEvent } from '../views/chat-writes';
 import { rpc } from '../views/fixture';
 import { workRailSource } from '../views/work-rail';
 import { liveAdapters } from './adapters';
@@ -194,9 +193,8 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     },
   };
   const mailed: string[] = [];
-  const notified: NotifyEvent[] = [];
   const pipeline = new PipelineCoordinator({
-    conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), onNotify: (event) => notified.push(event), ...wired,
+    conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), ...wired,
     // Only GitHub is stood in for: the live landing adapters' git work is real.
     ...(github && 'milestoneLanding' in wired ? { milestoneLanding: { ...wired.milestoneLanding, run: github } } : {}),
   });
@@ -226,7 +224,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     sessions.splice(sessions.indexOf(session), 1);
     crashed.push(conn);
   };
-  return { conn, blobs, session, pipeline, sent, calls, published, mailed, notified, connect, view, crash, repo: wired.repo, heard: wired.heard };
+  return { conn, blobs, session, pipeline, sent, calls, published, mailed, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }
 
 /**
@@ -281,8 +279,6 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => releaseState(e) === 'released', true);
 
     expect(e.published).toEqual(['1.0.0']);
-    // a gate passed by itself never waits on the owner, so they are not told it is ready
-    expect(e.notified.map((event) => event.event)).toEqual(['sliceCompleted']);
   });
 
   test('release.decide dismiss removes an open release at its gate while keeping completed slices and stopped runs', async () => {
@@ -1318,7 +1314,7 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     for (const name of names) e.conn.prepare('UPDATE slices SET milestone_id = NULL WHERE id = ?').run(ids[name]);
   }
 
-  test('a green slice with unfinished siblings is silent, and the owner is still notified', async () => {
+  test('a green slice with unfinished siblings is silent', async () => {
     const { e, mail, build, finished } = await leadEngine();
     await e.connect();
     await build(['s1']);
@@ -1326,7 +1322,6 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
 
     expect(mail()).toEqual([]);
     expect(e.mailed).toEqual([]);
-    expect(e.notified.map(({ event }) => event)).toEqual(['sliceCompleted']);
   });
 
   test('a quick task Lead queued mails Lead when it completes, with the summary of a batch it ends', async () => {
@@ -1339,7 +1334,6 @@ describe('Lead hears of holds, finished quick tasks and finished milestones or b
     const first = expect.stringMatching(/^Slice "Slice s1" completed in \w+\.$/) as string;
     expect(mail()).toEqual([first]);
     expect(e.mailed).toEqual(['lead']);
-    expect(e.notified.map(({ event }) => event)).toEqual(['sliceCompleted']);
 
     // s2 leaves its milestone with nothing to do, which is news of its own; the batch then ends on the task.
     await build(['s2', 's3']);
@@ -1564,37 +1558,5 @@ describe('pipeline.resolve of a playbook gate', () => {
     expect(answered).toEqual([
       [input.runId, true, 'Use option B', undefined, 'owner', undefined], [input.runId, false, 'Use option B', true, 'owner', { gateStep: 'gate_2', revision: 1 }],
     ]);
-  });
-});
-
-describe('the owner is notified of what needs or concerns them', () => {
-  const kinds = (e: Engine): string[] => e.notified.map((event) => event.event);
-
-  test('a gate asks, its approval completes the slice, and the finished milestone waits at its release gate, each once with its deep link', async () => {
-    const e = await engine(project({ s1: 'gated' }));
-    await e.connect();
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'waiting_owner');
-    await rpc(e, 'pipeline.resolve', { of: 'gate', sliceId: ids.s1 as never, approve: true });
-    await until(() => releaseState(e) === 'awaiting_gate', true);
-
-    expect(kinds(e)).toEqual(['questions', 'sliceCompleted', 'releaseReady']);
-    expect(e.notified.map((event) => [event.route, event.sliceId ?? null, event.sessionId])).toEqual([['work', ids.s1, null], ['work', ids.s1, null], ['releases', null, null]]);
-    expect(new Set(e.notified.map((event) => event.eventId)).size).toBe(3);
-  });
-
-  test("a quota hold is a usage limit, a hold with no workflow to run a failure, and the owner's own stop nothing", async () => {
-    const e = await engine(project({ s1: 'docs', s2: 'empty', s3: 'docs' }), { build: ['hang'] });
-    await e.connect(100);
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    expect(kinds(e)).toEqual(['usageLimit']);
-
-    await e.connect(0);
-    await until(() => running(e, 'build'));
-    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
-    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
-    await until(() => kinds(e).includes('failures'));
-
-    expect(kinds(e)).toEqual(['usageLimit', 'failures']);
   });
 });

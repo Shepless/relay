@@ -15,10 +15,10 @@ export const inboxRefOf = ({ kind, entityId, occurrence }: InboxItem) => ({ kind
 /** The kinds that are one of Lead's messages: each one's occurrence is its message's place in the chat. */
 const MESSAGE_KINDS: ReadonlySet<string> = new Set(['chat', 'reply', 'reminder', 'report']);
 
-/** The chat message a reply, reminder, report or question card is about (`questions`: where each open one is, by item id); null for any other item. */
-export function messageTargetOf({ kind, entityId, sessionId, occurrence }: InboxItem, questions: ReadonlyMap<number, number>) {
+/** The chat message a reply, reminder, report or question card is about; null for any other item. */
+export function messageTargetOf({ kind, sessionId, occurrence, ordinal: asked }: InboxItem) {
   const asks = kind === 'question' || kind === 'approval';
-  const ordinal = asks ? questions.get(Number(entityId)) : MESSAGE_KINDS.has(kind) ? Number(occurrence) : undefined;
+  const ordinal = asks ? asked : MESSAGE_KINDS.has(kind) ? Number(occurrence) : undefined;
   return sessionId !== undefined && Number.isInteger(ordinal) ? { sessionId, ordinal: ordinal! } : null;
 }
 

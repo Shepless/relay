@@ -46,7 +46,7 @@ function renderRail(fed: Fed = BUSY) {
   act(() => root.render(
     <TransportProvider socket={socket}>
       <TooltipProvider><LeadRail
-        projectId="p1" leadChats={[]} questions={new Map()} runningAgents={fed.agents} onViewCode={(id) => void coded.push(id)}
+        projectId="p1" leadChats={[]} runningAgents={fed.agents} onViewCode={(id) => void coded.push(id)}
         onOpenMessage={() => undefined} onOpenAgent={(agent) => void agents.push(agent.title)} onOpenSlice={(id) => void opened.push(id)} onOpenPlaybook={() => undefined}
       /></TooltipProvider>
     </TransportProvider>,

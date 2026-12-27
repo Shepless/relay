@@ -23,7 +23,7 @@ type ProjectRow = Omit<Project, 'summary' | 'icon'> & Omit<ProjectSummary, 'arch
 };
 
 const COLUMNS = `id, name, path, position, created_at AS createdAt, title, active_count AS active, queued_count AS queued,
-  needs_count AS needs, release_ready_count AS releaseReady, updated_at AS updatedAt, architecture_enabled AS architectureEnabled,
+  release_ready_count AS releaseReady, updated_at AS updatedAt, architecture_enabled AS architectureEnabled,
   icon_version AS iconVersion, icon_mime AS iconMime`;
 
 const toProject = ({ id, name, path, position, createdAt, architectureEnabled, iconVersion, iconMime, ...summary }: ProjectRow): Project => ({
@@ -77,12 +77,11 @@ export class Projects {
       this.conn,
       'projects',
       id,
-      `UPDATE projects SET title = ?, active_count = ?, queued_count = ?, needs_count = ?, release_ready_count = ?, updated_at = ?, architecture_enabled = ?
+      `UPDATE projects SET title = ?, active_count = ?, queued_count = ?, release_ready_count = ?, updated_at = ?, architecture_enabled = ?
         WHERE id = ?`,
       summary.title,
       summary.active,
       summary.queued,
-      summary.needs,
       summary.releaseReady,
       summary.updatedAt,
       summary.architectureEnabled ? 1 : 0,

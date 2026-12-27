@@ -115,7 +115,7 @@ export const OPEN_QUESTION = `i.kind = 'question'
 /** Chat `?`'s question and approval cards still open (or held in `blobs/`, read to tell), and the turn that asked each (sorted in JS so the planner always seeks `items_open_questions`). */
 const OPEN_CARDS = `SELECT i.id, i.turn_id AS turnId, i.ordinal FROM items AS i WHERE i.session_id = ? AND ${OPEN_QUESTION}`;
 /** Keep waiting chats even when the last card was settled before the session could return to idle. */
-export const WAITING_QUESTIONS = `FROM sessions
+const WAITING_QUESTIONS = `FROM sessions
   LEFT JOIN items AS i INDEXED BY items_open_questions ON i.session_id = sessions.id AND ${OPEN_QUESTION}
   LEFT JOIN item_blobs AS b ON b.item_id = i.id
   WHERE ended_at IS NULL AND state = 'needs_user'`;

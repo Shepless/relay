@@ -13,9 +13,9 @@ import type { ThemePreference } from './theme-preference';
 vi.mock('../screens/Home', () => ({ Home: () => null }));
 vi.mock('../screens/LeadChat', () => ({ LeadChat: function LeadChat({ projectId }: { projectId: string }) { return <output>{useLeadThread(projectId).opened}</output>; } }));
 const ALPHA_ICON = '/api/projects/p1/icon?v=a';
-const PROJECTS = [{ ...project('p1', 'Alpha', 2), iconUrl: ALPHA_ICON }, project('p2', '', 0)];
-function project(projectId: string, title: string, needs: number) {
-  return { projectId, engine: 'cold', summary: { title, active: 0, queued: 0, needs, releaseReady: 0, updatedAt: 1 } };
+const PROJECTS = [{ ...project('p1', 'Alpha'), iconUrl: ALPHA_ICON }, project('p2', '')];
+function project(projectId: string, title: string) {
+  return { projectId, engine: 'cold', summary: { title, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } };
 }
 const LEAD = parseHash('#/p/p1/lead?chat=c1');
 const HOME = parseHash('#/home');

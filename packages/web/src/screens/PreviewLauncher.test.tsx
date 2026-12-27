@@ -41,7 +41,7 @@ function renderLauncher(offline = false) {
   let rev = 0;
   const subOf = (name: string, projectId?: string) => sent.findLast((each) => each.type === 'view.sub' && each.view?.name === name && each.view.projectId === projectId)?.subId;
   const projects = (...ids: string[]) =>
-    say({ type: 'view.patch', subId: subOf('projects'), rev: (rev += 1), view: { name: 'projects', value: { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } })) } } });
+    say({ type: 'view.patch', subId: subOf('projects'), rev: (rev += 1), view: { name: 'projects', value: { projects: ids.map((projectId) => ({ projectId, engine: 'cold', summary: { title: projectId, active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } })) } } });
   const show = (projectId: string, value: object) => say({ type: 'view.patch', subId: subOf('preview', projectId), rev: (rev += 1), view: { name: 'preview', value } });
   const controls = () => sent.filter((each) => each.call?.name === 'preview.control');
   return { root, say, projects, show, controls };

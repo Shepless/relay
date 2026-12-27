@@ -27,8 +27,6 @@ interface ReleasesOptions {
   readonly now: () => number;
   /** Told once each release is released, right after that commits, with the milestones it finished. */
   readonly onReleased?: ReleaseRunnerOptions['onReleased'];
-  /** Told once each release reaches its gate or is held. */
-  readonly onStateChange?: ReleaseRunnerOptions['onStateChange'];
   /** Where a large hold report is kept (main.ts always gives it). */
   readonly blobs?: Pick<BlobStore, 'put'>;
   /** Wakes the Lead session a hold was mailed to, once the mail commits. */
@@ -42,15 +40,10 @@ export class Releases {
 
   constructor(private readonly options: ReleasesOptions) {
     this.conn = options.conn;
-    const { conn, adapters, now, onReleased, onStateChange } = options;
-    // A gate this release passes by itself (`advance` says go at once) is no news to the owner: only a gate that waits on them is.
-    const told: ReleaseRunnerOptions['onStateChange'] = (release, state, at) => {
-      if (state === 'awaiting_gate' && this.byItself(release.id)) return;
-      onStateChange?.(release, state, at);
-    };
+    const { conn, adapters, now, onReleased } = options;
     // A hold is told once, as it happens: Lead is mailed it inside the hold's own transaction, so a hold re-driven or polled later never mails again.
     const mailHold: ReleaseRunnerOptions['mailHold'] = (release, at) => mailReleaseHold(conn, release, at, options.blobs);
-    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}), onStateChange: told, mailHold, ...(options.onMail ? { onMail: options.onMail } : {}) });
+    this.runner = new ReleaseRunner({ conn, adapters, now, ...(onReleased ? { onReleased } : {}), mailHold, ...(options.onMail ? { onMail: options.onMail } : {}) });
     this.store = new ReleaseStore(options.conn);
   }
 

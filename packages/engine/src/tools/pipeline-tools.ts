@@ -1,6 +1,6 @@
 // Lead's tools over the pipeline and the project's set-up: building, stopping, reverting, putting back, moving and
 // retrying slices (through the coordinator's own procedures, as the Work screen does), the project check run on a
-// slice's copy or the repository, house rules, set-up items, and chats and their needs (through
+// slice's copy or the repository, house rules, set-up items, and chats and what they wait on (through
 // the chat procedures). Each answers through the procedure or table that already owns its data.
 import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId, type ProjectCheck, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
@@ -26,6 +26,9 @@ type ChatProcedures = Pick<RpcHandlerMap,
   'chat.list' | 'chat.item' | 'chat.transcript' | 'chat.itemBlob' | 'chat.inbox' | 'chat.send' | 'chat.end' | 'chat.update'>;
 
 /** A step's or consult's session (`sessions` by primary key): read as a chat is, but never sent to, steered or stopped as one. */
+/** Chat `?1`, when it waits on the owner and its title holds `?2`. */
+const WAITING_CHAT = `SELECT 1 FROM sessions WHERE id = ?1 AND state = 'needs_user' AND ended_at IS NULL AND archived_at IS NULL
+  AND instr(coalesce(nullif(title, ''), agent_name), ?2) > 0`;
 const AGENT_SESSION = 'SELECT 1 AS found FROM sessions WHERE id = ? AND (parent_session_id IS NOT NULL OR dispatch_id IS NOT NULL)';
 
 export interface PipelineToolPlaces {
@@ -319,11 +322,9 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
       /** The same read as the owner's Inbox view: nothing is marked read or put away. */
       inbox: () => Promise.resolve(priorityInbox(conn, now).inbox),
       dismiss_need: async (args) => {
-        const named = chatIdsOf(args);
-        const question = optionalText(args, 'question');
-        const { needs } = await chats['chat.inbox']({ op: 'list' });
-        const dismissed = needs.filter((need) => named.includes(need.sessionId as SessionId) && (question === undefined || need.title.includes(question)));
-        for (const need of dismissed) await chats['chat.inbox']({ op: 'dismiss', needId: need.id });
+        const question = optionalText(args, 'question') ?? '';
+        const dismissed = [...new Set(chatIdsOf(args))].filter((id) => conn.prepare(WAITING_CHAT).get(id, question) !== undefined);
+        for (const sessionId of dismissed) await chats['chat.inbox']({ op: 'dismiss', sessionId });
         return { dismissed: dismissed.length };
       },
     },

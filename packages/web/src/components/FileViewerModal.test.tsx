@@ -124,7 +124,7 @@ const UPLOADS = '/srv/relay/projects/p-a/uploads';
 const sent = (attachments: string[]): ChatItem => ({ kind: 'user_message', id: 1, ordinal: 1, turnId: 1, at: 1_796_637_600_000, streaming: false, text: 'Look', source: 'owner', attachments });
 test('a sent image opens full screen and a sent PDF in the pdf.js viewer, each from the uploads route', async () => {
   const root = mount();
-  act(() => root.render(<ChatFeed turns={new Map()} items={[sent([`${UPLOADS}/shot one.png`, `${UPLOADS}/spec — v2.pdf`])]} running={false} openNeeds={null} actions={actions} />));
+  act(() => root.render(<ChatFeed turns={new Map()} items={[sent([`${UPLOADS}/shot one.png`, `${UPLOADS}/spec — v2.pdf`])]} running={false} actions={actions} />));
   const image = '/api/file/p-a@uploads/shot%20one.png';
   expect(button('Open shot one.png')?.querySelector('img')?.getAttribute('src')).toBe(image); // a tile, before anything is opened
   await act(async () => button('Open shot one.png')?.click());

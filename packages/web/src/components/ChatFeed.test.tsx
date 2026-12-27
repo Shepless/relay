@@ -95,7 +95,7 @@ function render(
   act(() =>
     root.render(
       <TransportProvider socket={socket}>
-        <ChatFeed items={items} turns={new Map()} running={false} openNeeds={new Set(['send-key'])} actions={actions} {...extra} />
+        <ChatFeed items={items} turns={new Map()} running={false} actions={actions} {...extra} />
       </TransportProvider>,
     ),
   );
@@ -290,18 +290,13 @@ test('a tool row whose output was cut short reads its full output only once open
   expect(document.body.textContent).not.toContain('final 1\n');
   act(() => root.unmount());
 });
-test("inline cards open the slice slide-over, answer a decision, and release or move only on the owner's click and only in Lead's newest answer; settled or older cards keep their neutral frame with the outcome inside and no buttons", async () => {
+test("inline cards open the slice slide-over, keep a decision block settled, and release or move only on the owner's click and only in Lead's newest answer; settled or older cards keep their neutral frame with the outcome inside and no buttons", async () => {
   const actions = fakeActions();
   const root = render([answer(1, OLD), owner(2, 'Plan it'), answer(3, CARDS)], actions);
   await click(byText('Open slice'));
   expect(actions.loadSlicePlan).toHaveBeenCalledWith(SLICE);
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Outcome: the owner talks to Lead.');
   await click(document.querySelector<HTMLElement>('[role="dialog"] button[aria-label="Close"]')!);
-  expect(document.body.textContent).toContain('Enter adds a line');
-  await click(byText('Ctrl + Enter'));
-  await click(byText('Answer'));
-  expect(actions.answer).toHaveBeenCalledWith({ 'send-key': 'Ctrl + Enter' });
-  expect(byText('Ctrl + Enter', 'summary').textContent).toContain('Answered· Ctrl + Enter');
   expect(actions.move).not.toHaveBeenCalled();
   await click(byText('Move chat to codex · gpt-5.5'));
   expect(actions.move).toHaveBeenCalledWith({ runner: 'codex', model: 'gpt-5.5' });
@@ -329,7 +324,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
     expect(frame).not.toBeNull();
     expect(frame?.querySelectorAll('button')).toHaveLength(0);
   }
-  const strip = byText('Ctrl + Enter', 'summary').closest('details');
+  const strip = byText('Which key sends?', 'summary').closest('details');
   expect(strip?.open).toBe(false);
   expect(strip?.querySelector('button')).toBeNull();
   expect(byText('Which theme first?', 'summary').textContent).toContain('Answered');
@@ -472,13 +467,12 @@ test('an approval the engine settled because its target changed elsewhere reads 
   expect(frame.querySelectorAll('button')).toHaveLength(0);
   act(() => root.unmount());
 });
-test('owner-input panels (an ask_user wizard, an approval and a decision) stay open and actionable after a plain owner message, and answered while Lead still replies settle on the card with no bubble repeating them', async () => {
+test('owner-input panels (an ask_user wizard and an approval) stay open and actionable after a plain owner message, and answered while Lead still replies settle on the card with no bubble repeating them', async () => {
   const actions = fakeActions();
   const inTurn = (item: ChatItem, turnId: number): ChatItem => ({ ...item, turnId });
   const wizard = [inTurn(question(2, 'Which view?', ['Needs', 'Board']), 1), inTurn(question(3, 'Anything else?', []), 1)];
   const approval = inTurn(question(5, 'Remove slice "Board"?', ['Remove slice', 'Cancel'], 'approval'), 2);
-  const decision = inTurn(answer(6, card({ type: 'decision', id: 'send-key', question: 'Which key sends?', options: ['Enter', 'Ctrl + Enter'] })), 2);
-  const asked = [owner(1, 'Tidy the views'), ...wizard, inTurn(owner(4, 'Before that, what is left?'), 2), approval, decision];
+  const asked = [owner(1, 'Tidy the views'), ...wizard, inTurn(owner(4, 'Before that, what is left?'), 2), approval];
   const replying = [...asked, inTurn(owner(7, 'Keep going'), 3), inTurn(answer(8, 'Working on it', true), 3)];
   const root = render(replying, actions, undefined, { running: true });
   const owned = (text: string) => document.body.textContent?.split(text).length ?? 0;
@@ -489,10 +483,7 @@ test('owner-input panels (an ask_user wizard, an approval and a decision) stay o
   await click(byText('Next'));
   await click(byText('Skip'));
   expect(actions.answer).toHaveBeenLastCalledWith({ 'Which view?': 'Needs' }, [2]);
-  await click(byText('Ctrl + Enter'));
-  await click(byText('Answer'));
-  expect(actions.answer).toHaveBeenLastCalledWith({ 'send-key': 'Ctrl + Enter' });
-  expect(actions.answer).toHaveBeenCalledTimes(3);
+  expect(actions.answer).toHaveBeenCalledTimes(2);
   expect(document.body.textContent).toContain('Approved· Remove slice');
   const before = owned('Keep going');
   render(
@@ -543,12 +534,11 @@ test('release and handoff panels remain actionable after the owner sends a plain
 test("a new answer redraws only the exchange holding Lead's newest answer and the one that held it: older exchanges stay memoised", () => {
   const actions = fakeActions();
   const turns = new Map<number, TurnMeta>();
-  const openNeeds = new Set<string>();
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   /** The release cards one render of the feed drew. */
   const feed = (items: readonly ChatItem[]) => {
     releases.length = 0;
-    act(() => root.render(<ChatFeed items={items} turns={turns} running={false} openNeeds={openNeeds} actions={actions} />));
+    act(() => root.render(<ChatFeed items={items} turns={turns} running={false} actions={actions} />));
     return [...releases];
   };
   const ask = (id: number): ChatItem => ({ ...owner(id, `Ask ${id}`), turnId: id });

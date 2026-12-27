@@ -1,18 +1,17 @@
-// Chats as `project.db` holds them, read for the `chat.*` procedures, the `chats` and `needs` views and the `chat`
+// Chats as `project.db` holds them, read for the `chat.*` procedures, the `chats` view and the `chat`
 // stream. A chat is a top-level session (not a worker's, not a helper's); its transcript is its visible items, numbered
 // by ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`. A message still queued
 // is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
 import { OWNER_HOLD_CODES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
-import { blobText, chatItem, chunkOf, ITEM_COLUMNS, payloadOf, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
-import { queuedMessages, WAITING_QUESTIONS } from './chat-queue';
+import { blobText, chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
+import { queuedMessages } from './chat-queue';
 import { handoverHealth, type HandoverHealth } from './handover-health';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type RunningAgent = NonNullable<RpcOutput<'chat.list'>['running']>[number];
-type Need = RpcOutput<'chat.inbox'>['needs'][number];
 type Transcript = RpcOutput<'chat.transcript'>;
 type TurnMeta = NonNullable<Transcript['turnMeta']>[number];
 type ThreadModelUsage = NonNullable<NonNullable<RpcOutput<'chat.item'>['threadUsage']>['byModel']>[number];
@@ -168,27 +167,8 @@ const RUNNING = `SELECT s.id AS sessionId, s.agent_name AS agent, coalesce(nulli
   WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND lower(agent_name) <> 'lead' AND state = 'running'
   ORDER BY startedAt DESC, sessionId LIMIT ?`;
 
-/** A slice held for the owner (a gate wait among them), through `slices_held`: the one predicate Needs You and `/all` share. */
+/** A slice held for the owner (a gate wait among them), through `slices_held`: the one predicate the Inbox's sources share. */
 export const OWNER_HELD = `hold_code IN (${OWNER_HOLD_CODES.map((code) => `'${code}'`).join(', ')})`;
-
-/**
- * What needs the owner: an open chat waiting on them (through the open-sessions index) and a slice held for them
- * (through the held-slices index). The id says which, so `chat.inbox` dismisses the right one.
- */
-const NEEDS = `SELECT 'chat:' || sessions.id AS id, sessions.id AS sessionId, NULL AS sliceId,
-    coalesce(nullif(title, ''), agent_name) AS title, sessions.updated_at AS at,
-    CASE WHEN i.payload_json IS NOT NULL OR b.hash IS NOT NULL THEN i.id END AS itemId, i.ordinal, i.created_at AS askedAt, b.hash
-  ${WAITING_QUESTIONS} AND archived_at IS NULL
-  UNION ALL
-  SELECT 'slice:' || id, NULL, id, title, updated_at, NULL, NULL, NULL, NULL FROM slices WHERE ${OWNER_HELD}
-  ORDER BY ordinal DESC`;
-
-interface NeedRow extends Omit<Need, 'itemId' | 'ordinal'> {
-  readonly itemId: number | null;
-  readonly ordinal: number | null;
-  readonly askedAt: number | null;
-  readonly hash: string | null;
-}
 
 interface SummaryRow extends Omit<ChatSummary, 'done' | 'unread' | 'isPrimaryLead'> {
   readonly done: number;
@@ -430,21 +410,6 @@ export class ChatReads {
       return item?.kind === 'user_message' && item.source === 'owner' ? [item.text] : [];
     });
     return { messages: typed, more: rows.length > limit };
-  }
-
-  needs(): RpcOutput<'chat.inbox'> {
-    const byId = new Map<string, Need>();
-    // Candidates arrive newest first. Keep the session timestamp as a fallback if every blob is already settled.
-    for (const { itemId, ordinal, askedAt, hash, ...need } of this.conn.prepare(NEEDS).all() as unknown as NeedRow[]) {
-      if (byId.get(need.id)?.itemId !== undefined) continue;
-      if (itemId === null || ordinal === null || askedAt === null || (hash !== null && (payloadOf(this.readBlob(hash)).state ?? 'open') !== 'open')) {
-        byId.set(need.id, need);
-      } else {
-        byId.set(need.id, { ...need, itemId, ordinal, at: askedAt });
-      }
-    }
-    const needs = [...byId.values()].sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    return { needs };
   }
 }
 

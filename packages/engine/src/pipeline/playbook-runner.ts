@@ -23,13 +23,12 @@ import { overrideProblem, preflight, routeStep } from '../routing/router';
 import { effortProblem } from '../tools/host-tools';
 import { keepRecord } from '../tools/records';
 import { ChatReads } from '../views/chat-reads';
-import type { NotifyEvent } from '../views/chat-writes';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, runCheck, turnUsage } from './adapters';
 import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
-import { DONE_STEPS, gateRevisions, parkedGate, type ParkedGate } from './parked-gate';
+import { DONE_STEPS, parkedGate, type ParkedGate } from './parked-gate';
 import { toEnd, type StepResult } from './runner';
 import { recordDispatchHandoff, RuntimeStore } from './runtime';
 import { stepIdentity } from './step-prompts';
@@ -53,8 +52,6 @@ interface PlaybookRunnerOptions {
   readonly recordsDir: string;
   /** Told once mail for Lead's session is kept, so its wake is queued. */
   readonly onMail: (sessionId: string) => void;
-  /** Told when a run parks at its gate, so the owner is notified (Web Push); the host decides whether anyone is watching. */
-  readonly onNotify?: (event: NotifyEvent) => void;
   /** Told once when a runner rejects authentication, so the host can mark its subscription `auth_required`. */
   readonly onAuthFailed?: AcpSessionOptions['onAuthFailed'];
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
@@ -166,8 +163,6 @@ const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
 const bytes = (text: string): number => Buffer.byteLength(text);
-/** `text` cut to at most `max` bytes (UTF-8), marked with an ellipsis where it was cut. */
-const NOTIFY_BODY_CHARS = 300;
 
 function clip(text: string, max: number): string {
   if (bytes(text) <= max) return text;
@@ -455,14 +450,7 @@ export class PlaybookRunner {
     });
     if (!parked) return;
     const { sessionId } = parked;
-    // A triggered run has no chat, yet its gate still waits on the owner: they are told with no session to open.
-    const chat = sessionId !== null && isId('session', sessionId) ? sessionId : null;
-    if (chat !== null && run.playbook.initiatedBy === 'lead') this.options.onMail(chat);
-    // Notifications dedupe by event id, so a gate parked at again after a revise needs its own; the first visit keeps the plain one.
-    const n = gateRevisions(this.conn, run.runId, step.step_name);
-    this.options.onNotify?.({
-      event: 'questions', eventId: `playbook-gate:${run.runId}:${step.step_name}${n > 0 ? `:r${n}` : ''}`, sessionId: chat, title: run.playbook.title, body: `Waiting for your approval at ${step.step_name}`,
-    });
+    if (sessionId !== null && isId('session', sessionId) && run.playbook.initiatedBy === 'lead') this.options.onMail(sessionId);
   }
 
   /**
@@ -732,25 +720,18 @@ export class PlaybookRunner {
       ...card, state, error: error === null ? null : clip(error, CARD_TEXT_BYTES),
       steps: card.steps.map((each) => (each.status === 'running' || each.status === 'waiting' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed', endedAt: at } : each)),
     };
-    const ended = this.conn.transaction((): { chat: string | null; mailedTo: string | null } | null => {
+    const ended = this.conn.transaction((): { mailedTo: string | null } | null => {
       if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return null;
       this.conn.changed('runs', run.runId);
       const sessionId = this.sessionOf(run.runId);
       this.saveCard(settled, at);
-      if (!notify || run.playbook.initiatedBy !== 'lead' || sessionId === null) return { chat: sessionId, mailedTo: null };
+      if (!notify || run.playbook.initiatedBy !== 'lead' || sessionId === null) return { mailedTo: null };
       keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', body: this.outcomeNote(run, state, error), at }, this.options.blobs);
-      return { chat: sessionId, mailedTo: sessionId };
+      return { mailedTo: sessionId };
     });
     // A run already ended (stopped, say, before a step in flight failed) is no news: only the call that ends it tells anyone.
     if (ended === null) return;
     if (ended.mailedTo !== null) this.options.onMail(ended.mailedTo);
-    if (state === 'failed') {
-      const { chat } = ended;
-      this.options.onNotify?.({
-        event: 'failures', eventId: `playbook-failed:${run.runId}`, sessionId: chat !== null && isId('session', chat) ? chat : null,
-        title: run.playbook.title, body: clip(error ?? 'The run failed', NOTIFY_BODY_CHARS),
-      });
-    }
   }
 
   private outcomeNote(run: Run, state: RunState, error: string | null): string {

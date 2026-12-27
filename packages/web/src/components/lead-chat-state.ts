@@ -566,15 +566,6 @@ export function useLeadThread(projectId: string) {
   return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', listed, summary, select, startNew };
 }
 
-/** The ids of what still waits on the owner (the decisions still open), from the `needs` view; null until it is first read. */
-export function useNeeds(projectId: string) {
-  const needs = useLastReady(useView({ name: 'needs', projectId }));
-  const ids = useMemo(() => (needs === null ? null : new Set(needs.needs.map((need) => need.id))), [needs]);
-  /** Where each open question card is in its chat, by item id. */
-  const questions = useMemo(() => new Map(needs?.needs.flatMap(({ itemId, ordinal }) => (itemId === undefined || ordinal === undefined ? [] : [[itemId, ordinal] as const]))), [needs]);
-  return { ids, questions };
-}
-
 /**
  * The route Lead runs on in the open chat, read from its saved options. `change` saves a route on the open chat in place
  * (a new model moves it, keeping its thread; the screen only calls it on a started chat once the owner presses Switch),

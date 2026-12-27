@@ -21,8 +21,6 @@ export const elapsedOf = (agent: RunningAgent, now: number): string => duration(
 
 const AGENT_STATE_TONE: Readonly<Record<RunningAgent['state'], StatusTone>> = { running: 'building', done: 'completed', failed: 'failed' };
 
-/** No decision of a watched agent's is answered from here: each shows as settled. */
-const NO_OPEN_NEEDS: ReadonlySet<string> = new Set();
 
 interface AgentTranscriptSlideOverProps {
   readonly projectId: string;
@@ -93,7 +91,7 @@ function TranscriptBody({ projectId, agent, onClose }: { readonly projectId: str
       badges={<Telemetry agent={agent} turn={turn} />}>
       <div className="flex h-full min-h-0 flex-col [&_article_p]:leading-relaxed [&_article_.bg-card_button[aria-expanded]]:w-full [&_article_.bg-card_button[aria-expanded]]:min-h-11 md:[&_article_.bg-card_button[aria-expanded]]:min-h-9">
         {stream.items.length > 0 ? (
-          <ChatFeed items={stream.items} turns={stream.turns} running={running} openNeeds={NO_OPEN_NEEDS} author={agent.agent} readOnly actions={reads} history={stream} />
+          <ChatFeed items={stream.items} turns={stream.turns} running={running} author={agent.agent} readOnly actions={reads} history={stream} />
         ) : stream.caughtUp || stream.ended !== null ? (
           <p className="p-4 text-sm text-muted-foreground">Nothing said yet</p>
         ) : (

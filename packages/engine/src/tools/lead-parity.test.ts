@@ -235,7 +235,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'pipeline.dispatchHandoff': { dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'Do it', fromStep: null }, 'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'roadmap.promote': { milestoneId: M1, sliceId: S1, revision: 2 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 
   'chat.item': { chat: { sessionId: LEAD, handover: { phase: 'idle', incoming: { from: CHAT, itemId: 7, capturedAt: 1, sourceMode: 'fork' } } }, draftRevision: 0 },
-  'chat.transcript': { items: [{ id: 7, kind: 'lead_handover', text: 'The brief' }] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
+  'chat.transcript': { items: [{ id: 7, kind: 'lead_handover', text: 'The brief' }] }, 'chat.inbox': {},
   'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
   'files.cleanup': {
     buckets: {
@@ -676,7 +676,10 @@ const PLAN: readonly Plan[] = [
     calls: () => [...acts('list', {}, { includeArchived: true }), ...acts('read', { chatIds: [LEAD] }), ...acts('send', { chatIds: [LEAD], text: 'Go on' }), ...acts('steer', { chatIds: [LEAD], text: 'Hi' }), ...acts('stop', { chatIds: [LEAD] })],
   },
   { tool: 'chat', calls: one({ action: 'inbox' }), proves: ([inbox]) => expect(inbox).toMatchObject({ items: expect.any(Array), counts: { high: expect.any(Number), normal: expect.any(Number), low: expect.any(Number) } }) },
-  { tool: 'chat', calls: one({ action: 'dismiss_need', chatIds: [LEAD] }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
+  {
+    tool: 'chat',
+    calls: (p) => (p.conn.db.exec(`UPDATE sessions SET state = 'needs_user' WHERE id = '${LEAD}'`), [{ action: 'dismiss_need', chatIds: [LEAD] }]), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }),
+  },
   {
     tool: 'chat',
     calls: () => [{ action: 'snooze_checks' }, { action: 'fix_checks' }],

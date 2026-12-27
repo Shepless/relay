@@ -21,8 +21,6 @@ import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { LandingWatch, type LandingEnd } from './landing-watch';
 import { batchFor, mailIfBatchEnds, mailOutcome, type OutcomeRow } from './outcome-mail';
-import type { NotifyEvent } from '../views/chat-writes';
-import { releaseStateEvent, sliceCompletedEvent, sliceHeldEvent, type SliceOutcome } from './notify-events';
 import { addRevertSlice } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
 import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
@@ -46,8 +44,6 @@ export interface CoordinatorOptions {
   readonly abTests?: Pick<AbTestRunner, 'handle' | 'owns' | 'stop' | 'resume' | 'abort' | 'close'>;
   /** Told once each milestone release is released, right after that commits (the `release_shipped` triggers fire on it). */
   readonly onReleased?: ReleaseRunnerOptions['onReleased'];
-  /** Told of what the owner should hear of: slices held or completed, releases at their gate or held. */
-  readonly onNotify?: (event: NotifyEvent) => void;
   /** Told whenever a slice or milestone lands/completes, so background zero-token architecture scans stay fresh. */
   readonly onMerged?: () => void;
   readonly now?: () => number;
@@ -235,7 +231,6 @@ export class PipelineCoordinator {
       conn, adapters: options.release, repoDir: () => options.worktrees.project.repoDir, now: this.now, workflows: () => options.snapshots().workflows?.workflows,
       ...(options.blobs ? { blobs: options.blobs } : {}), ...(options.onMail ? { onMail: options.onMail } : {}),
       ...(options.onReleased ? { onReleased: options.onReleased } : {}),
-      onStateChange: (release, state, at) => options.onNotify?.(releaseStateEvent(release, state === 'held', at)),
     });
     this.runtime = new RuntimeStore(conn);
     this.sideRuns = [options.playbooks, options.abTests].filter((side) => side !== undefined);
@@ -924,16 +919,13 @@ export class PipelineCoordinator {
 
   /**
    * Inside the transaction that holds or completes `sliceId`: mails Lead what of it is news (`outcome-mail.ts`).
-   * What it answers, run once that committed, tells the owner (`onNotify`) and wakes that session (`onMail`).
+   * What it answers, run once that committed, wakes that session (`onMail`).
    */
   private readonly report: Report = (sliceId, outcome) => {
     const row = this.conn.prepare(SLICE_OUTCOME).get(sliceId) as OutcomeRow | undefined;
     if (!row) return () => {};
-    const slice: SliceOutcome = { sliceId, title: row.title, code: row.code, message: row.message, holdSince: row.holdSince, runId: row.runId };
-    const event = outcome === 'completed' ? sliceCompletedEvent(slice) : sliceHeldEvent(slice);
     const to = mailOutcome(this.conn, sliceId, row, outcome, this.now(), this.options.blobs);
     return () => {
-      if (event) this.options.onNotify?.(event);
       if (to !== null) this.options.onMail?.(to);
     };
   };

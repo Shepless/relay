@@ -47,7 +47,7 @@ function host(checkInFull = true, secrets?: () => Record<string, Record<string, 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-const summary = { title: '', active: 2, queued: 3, needs: 1, releaseReady: 0, updatedAt: 5_000 };
+const summary = { title: '', active: 2, queued: 3, releaseReady: 0, updatedAt: 5_000 };
 
 test('a hibernated project serves its last synced summary from global.db with no engine running', async () => {
   const { store, spawn, supervisor, engine, holdReady } = host();
@@ -62,7 +62,7 @@ test('a hibernated project serves its last synced summary from global.db with no
   expect(['p-a', 'p-b'].map((id) => supervisor.state(id))).toEqual(['cold', 'cold']);
   expect(store.projects.list().map((project) => project.summary)).toEqual([
     { ...summary, title: 'A' },
-    { title: 'B', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1_000 },
+    { title: 'B', active: 0, queued: 0, releaseReady: 0, updatedAt: 1_000 },
   ]);
   expect(spawn).toHaveBeenCalledTimes(1);
 });

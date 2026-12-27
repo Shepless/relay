@@ -105,8 +105,6 @@ interface FeedProps {
   readonly turns: ReadonlyMap<number, TurnMeta>;
   /** Lead is replying: the newest exchange shows it even before its first item arrives. */
   readonly running: boolean;
-  /** The decisions the server still treats as open (the `needs` view); null until read. Any other decision card is answered. */
-  readonly openNeeds: ReadonlySet<string> | null;
   /** Who replies in this chat, named over each reply. */
   readonly author?: string;
   /** Retry and Edit on the newest exchange; without them, neither is offered. */
@@ -148,7 +146,6 @@ type ChatFeedProps = FeedProps & ({ readonly readOnly?: false; readonly actions:
 type Resolved = Readonly<Record<string, string>>;
 
 interface FeedContext {
-  readonly openNeeds: ReadonlySet<string> | null;
   /** Nothing in the feed can be acted on: every question, decision, release and handoff shows settled. */
   readonly readOnly: boolean;
   readonly author: string;
@@ -229,7 +226,7 @@ function useFeedDrafts(draftScope: CardDraftScope | undefined) {
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
  */
 export function ChatFeed(props: ChatFeedProps) {
-  const { items, turns, running, openNeeds, author = 'Lead', jump = null, roadmap = null, history = null } = props;
+  const { items, turns, running, author = 'Lead', jump = null, roadmap = null, history = null } = props;
   const releaseActions = props.releases ?? null;
   const list = useRef<VirtualListHandle>(null);
   const paging = useFeedPaging(history, items, list);
@@ -254,8 +251,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releases: readOnly ? null : releaseActions, sendTargets }),
-    [openNeeds, readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releaseActions, sendTargets],
+    () => ({ readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releases: readOnly ? null : releaseActions, sendTargets }),
+    [readOnly, author, resolved, onResolve, draftStore, attachStore, chatKey, projectId, actions, files, checkFiles, openAttachment, recordUrl, openRecord, roadmap, playbook, abTest, architecture, releaseActions, sendTargets],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
@@ -1004,7 +1001,7 @@ function ReleaseEntry({ item, releaseRef, context }: { readonly item: QuestionIt
 }
 
 function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: ChatCard; readonly newest: boolean; readonly resolveKey: string; readonly context: FeedContext }) {
-  const { actions, openNeeds, readOnly } = context;
+  const { actions, readOnly } = context;
   const live = newest && !readOnly;
   const resolved = context.resolved[resolveKey];
   const onResolved = (choice: string) => context.onResolve(resolveKey, choice);
@@ -1019,7 +1016,8 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
       return (
         <ApprovalCard
           questions={[{ key: card.id, title: card.question, options: card.options }]}
-          open={readOnly ? false : openNeeds === null ? null : openNeeds.has(card.id)}
+          // A decision block in a reply holds nothing open: only an `ask_user` or approval card waits on the owner.
+          open={false}
           resolved={resolved}
           onResolved={onResolved}
           answer={actions.answer}

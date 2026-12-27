@@ -41,7 +41,7 @@ function renderShell(children: ReactNode, extra: ShellOptions = {}) {
         location={extra.location ?? WORK_LOC}
         projectTitle={extra.projectTitle === undefined ? 'Relay v3' : extra.projectTitle}
         projectChoices={extra.projectChoices ?? {
-          projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }],
+          projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }],
           error: null,
         }}
         onOpenQuickSwitcher={hasQuickSwitcher ? extra.onOpenQuickSwitcher : () => undefined}
@@ -306,9 +306,9 @@ test('ContextSwitcher renders the desktop segmented strip, leading-check menu fo
   let quickSwitcherCalls = 0;
   const projectChoices = {
     projects: [
-      { projectId: 'p1', engine: 'active' as const, summary: { title: 'Relay v3', active: 4, queued: 0, needs: 1, releaseReady: 2, updatedAt: 3 } },
-      { projectId: 'p2', iconUrl: '/api/projects/p2/icon?v=a', engine: 'active' as const, summary: { title: 'Docs Site', active: 2, queued: 0, needs: 0, releaseReady: 0, updatedAt: 2 } },
-      { projectId: 'p3', engine: 'cold' as const, summary: { title: 'Idle App', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } },
+      { projectId: 'p1', engine: 'active' as const, summary: { title: 'Relay v3', active: 4, queued: 0, releaseReady: 2, updatedAt: 3 } },
+      { projectId: 'p2', iconUrl: '/api/projects/p2/icon?v=a', engine: 'active' as const, summary: { title: 'Docs Site', active: 2, queued: 0, releaseReady: 0, updatedAt: 2 } },
+      { projectId: 'p3', engine: 'cold' as const, summary: { title: 'Idle App', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } },
     ],
     error: null,
   };
@@ -376,8 +376,8 @@ test('ContextSwitcher supports ArrowDown/ArrowUp/Home/End navigation, disables S
   setPhone(false);
   const projectChoices = {
     projects: [
-      { projectId: 'p1', engine: 'active' as const, summary: { title: 'Relay v3', active: 1, queued: 0, needs: 0, releaseReady: 0, updatedAt: 2 } },
-      { projectId: 'p2', engine: 'cold' as const, summary: { title: 'Docs Site', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } },
+      { projectId: 'p1', engine: 'active' as const, summary: { title: 'Relay v3', active: 1, queued: 0, releaseReady: 0, updatedAt: 2 } },
+      { projectId: 'p2', engine: 'cold' as const, summary: { title: 'Docs Site', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } },
     ],
     error: null,
   };

@@ -11,8 +11,8 @@ import { Home } from './Home';
 
 Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
 
-const summary = (extra: object = {}) => ({ title: '', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1, ...extra });
-const RELAY = { projectId: 'p1', path: '/home/me/relay', engine: 'active', summary: summary({ title: 'Relay', active: 2, queued: 5, needs: 2 }) };
+const summary = (extra: object = {}) => ({ title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 1, ...extra });
+const RELAY = { projectId: 'p1', path: '/home/me/relay', engine: 'active', summary: summary({ title: 'Relay', active: 2, queued: 5 }) };
 const ATLAS = { projectId: 'p2', path: '/home/me/atlas', engine: 'active', summary: summary({ title: 'Atlas', releaseReady: 1 }) };
 const LEDGER = { projectId: 'p3', path: '/home/me/ledger', engine: 'cold', summary: summary({ title: 'Ledger' }) };
 const SERVER = {
@@ -165,7 +165,7 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   const [snooze] = wire.calls('chat.inbox') as { op: string; until: number }[];
   expect(snooze).toMatchObject({ op: 'snooze', kind: 'slice', entityId: 'Pick a day', occurrence: '1' });
   expect(new Date(snooze!.until).getHours()).toBe(9);
-  await wire.answer('chat.inbox', { needs: [] });
+  await wire.answer('chat.inbox', {});
   act(() => wire.socket.toasts.get().at(-1)!.action!.run());
   expect(wire.calls('chat.inbox').at(-1)).toMatchObject({ op: 'unsnooze', entityId: 'Pick a day' });
 

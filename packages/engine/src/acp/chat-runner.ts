@@ -17,7 +17,7 @@ import { assertChatOpenToChange, handoverPreamble } from '../views/handover-cuto
 import type { PromptAssembler } from '../files/prompt';
 import { LEAD_INSTRUCTIONS } from '../pipeline/step-prompts';
 import { settleQuestions } from '../tools/lead-tools';
-import { findReply, recordReply, replyEvent, replyPreview, replyText, type NotifyEvent, type Reply } from '../views/chat-writes';
+import { findReply, recordReply, replyPreview, replyText, type Reply } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
 import { externalFor, type ExternalMcp } from './external-mcp';
@@ -127,7 +127,6 @@ export class ChatRunner {
   private readonly readBlob = (hash: string): string => this.options.blobs.read(hash);
   private closed = false;
   private resumed = false;
-  private notify: (event: NotifyEvent) => void = () => undefined;
 
   /** Starts with no turn in flight: any a chat was running at the last stop is marked interrupted. */
   constructor(private readonly options: ChatRunnerOptions) {
@@ -185,7 +184,6 @@ export class ChatRunner {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
   }
-  onNotify(notify: (event: NotifyEvent) => void): void { this.notify = notify; }
 
   /** Ends every runner, starting or running, cancelling turns in flight, and waits for each chat's turns to settle. */
   async close(): Promise<void> {
@@ -335,7 +333,7 @@ export class ChatRunner {
     return false;
   }
 
-  /** The turn is over: the chat is idle (or waits on the owner), and a Lead reply or question marks it unread and is told to the owner once committed. */
+  /** The turn is over: the chat is idle (or waits on the owner), and a Lead reply or question marks it unread. */
   private idle(sessionId: string, turnId: number): void {
     const { conn } = this.options;
     // Only here does a chat wait on the owner: a card asked mid-turn leaves it `running`, and a card answered meanwhile is settled by now.
@@ -344,16 +342,13 @@ export class ChatRunner {
     // Read and worded before the transaction, so neither a blob read nor the cleaning holds the write lock.
     const said = reply && this.wordsOf(reply);
     const preview = said === null ? null : replyPreview(said);
-    const replied = conn.transaction(() => {
+    conn.transaction(() => {
       this.setState(nextState, sessionId, this.now());
-      return reply !== null && recordReply(conn, reply, preview);
+      if (reply !== null) recordReply(conn, reply, preview);
     });
-    try {
-      if (replied && reply && said !== null) this.notify(replyEvent(reply, said));
-    } catch (error) { console.error(`relay-engine: notifying of chat ${sessionId}:`, error); } // costs the notification, never the turn's end
   }
 
-  /** What `reply` said, or null when it cannot be read: that costs its preview and notification, never the turn's end. */
+  /** What `reply` said, or null when it cannot be read: that costs its preview, never the turn's end. */
   private wordsOf(reply: Reply): string | null {
     try {
       return replyText(this.readBlob, reply);

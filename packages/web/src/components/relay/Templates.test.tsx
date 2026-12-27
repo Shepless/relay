@@ -152,7 +152,7 @@ test('DrillPage renders short title in TopBar and full DetailHeader plus below r
         location={WORK_LOC}
         projectTitle="Relay v3"
         projectChoices={{
-          projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }],
+          projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }],
           error: null,
         }}
         onOpenQuickSwitcher={() => undefined}

@@ -430,7 +430,7 @@ test('on 390px mobile Releases renders pure flat grouped rows, pushes DrillPages
       location={loc}
       projectTitle="Relay v3"
       projectChoices={{
-        projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }],
+        projects: [{ projectId: 'p1', engine: 'cold', summary: { title: 'Relay v3', active: 0, queued: 0, releaseReady: 0, updatedAt: 1 } }],
         error: null,
       }}
       onOpenQuickSwitcher={() => undefined}

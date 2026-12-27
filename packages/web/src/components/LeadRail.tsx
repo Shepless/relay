@@ -50,8 +50,6 @@ interface LeadRailProps {
   /** The active Lead chats: a card about a message in one of them goes to it. */
   readonly leadChats: readonly ChatSummary[];
   readonly runningAgents: readonly RunningAgent[];
-  /** Where each open question card is in its chat, by item id: its Inbox card goes to it. */
-  readonly questions: ReadonlyMap<number, number>;
   /** Goes to the message at `ordinal` of a Lead chat. */
   readonly onOpenMessage: (sessionId: SessionId, ordinal: number) => void;
   /** Opens an agent's transcript, read-only, in the screen's agent slide-over. */
@@ -325,14 +323,14 @@ interface InboxTabProps extends LeadRailProps {
   readonly actions: InboxActions;
 }
 
-function Inbox({ projectId, leadChats, questions, onOpenMessage, onOpenPlaybook, state: { inbox, error, retry }, actions }: InboxTabProps) {
+function Inbox({ projectId, leadChats, onOpenMessage, onOpenPlaybook, state: { inbox, error, retry }, actions }: InboxTabProps) {
   const lists = useMemo(() => ({
     rows: inbox?.items.map((item) => ({ projectId, item })) ?? [],
     snoozed: inbox?.snoozed.map(({ item, until }) => ({ projectId, item, until })) ?? [],
     done: inbox?.done.map(({ item, at, how, answer }) => ({ projectId, item, at, how, answer })) ?? [],
   }), [projectId, inbox]);
   const jumpOf = ({ item }: InboxRowData) => {
-    const target = messageTargetOf(item, questions);
+    const target = messageTargetOf(item);
     if (target === null || !leadChats.some((chat) => chat.sessionId === target.sessionId)) return undefined;
     return () => onOpenMessage(target.sessionId, target.ordinal);
   };

@@ -67,7 +67,7 @@ const CHAT = { name: 'chat', projectId: 'p-a', sessionId: '11111111-2222-4333-84
 const reply = (id: number, ordinal: number, streaming: boolean) => ({ kind: 'assistant_message', id, ordinal, turnId: 1, at: 2, streaming, text: 'hi' });
 const line = (subId: unknown, seq: number, text: string) => ({ type: 'stream.delta', subId, seq, stream: { name: 'checkLog', chunk: { lines: [text] } } });
 
-const project = (title: string) => ({ projectId: 'p-a', engine: 'cold', summary: { title, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } });
+const project = (title: string) => ({ projectId: 'p-a', engine: 'cold', summary: { title, active: 0, queued: 0, releaseReady: 0, updatedAt: 0 } });
 
 test('typed RPC checks input before sending and answers against the contract; views share one subscription per ref and keep its newest valid patch', async () => {
   const { socket, sent, problems, say, lose, expire } = connect();

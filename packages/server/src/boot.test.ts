@@ -17,10 +17,10 @@ test('bootRecover purges stale concurrency_leases and wakes only projects with a
     store.projects.add({ id: 'p-queued', name: 'Queued', path: '/q', position: 2 });
     store.projects.add({ id: 'p-release', name: 'Release', path: '/r', position: 3 });
     store.projects.add({ id: 'p-idle', name: 'Idle', path: '/i', position: 4 });
-    store.projects.setSummary('p-active', { title: 'Active', active: 1, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1_000 });
-    store.projects.setSummary('p-queued', { title: 'Queued', active: 0, queued: 2, needs: 0, releaseReady: 0, updatedAt: 1_000 });
-    store.projects.setSummary('p-release', { title: 'Release', active: 0, queued: 0, needs: 0, releaseReady: 1, updatedAt: 1_000 });
-    store.projects.setSummary('p-idle', { title: 'Idle', active: 0, queued: 0, needs: 1, releaseReady: 0, updatedAt: 1_000 });
+    store.projects.setSummary('p-active', { title: 'Active', active: 1, queued: 0, releaseReady: 0, updatedAt: 1_000 });
+    store.projects.setSummary('p-queued', { title: 'Queued', active: 0, queued: 2, releaseReady: 0, updatedAt: 1_000 });
+    store.projects.setSummary('p-release', { title: 'Release', active: 0, queued: 0, releaseReady: 1, updatedAt: 1_000 });
+    store.projects.setSummary('p-idle', { title: 'Idle', active: 0, queued: 0, releaseReady: 0, updatedAt: 1_000 });
 
     // Seed stale leases from a prior crashed server instance.
     store.leases.acquire({ scope: 'agent', holder: 'agent:stale', projectId: 'p-active', capacity: 4, ttlMs: 120_000 });

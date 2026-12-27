@@ -37,7 +37,7 @@ test('what is snoozed, dismissed or answered moves at once with live counts, and
 
   await press('Dismiss');
   expect(tabs()).toEqual(['To do1', 'Snoozed', 'Done1']);
-  await wire.answer('chat.inbox', { needs: [] });
+  await wire.answer('chat.inbox', {});
   await act(async () => wire.socket.toasts.get().at(-1)!.action!.run());
   expect(wire.calls('chat.inbox').at(-1)).toMatchObject({ op: 'unarchive', entityId: 'Weekly' });
   expect(tabs()).toEqual(['To do2', 'Snoozed', 'Done']);

@@ -13,6 +13,7 @@ import { ChatRunner, ToolServer } from '../index';
 import { keepMail } from '../pipeline/mail';
 import { ChatQueue, queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
+import { inboxSource } from './inbox';
 import { ChatStreams } from './chat-stream';
 import { wakeDelivery } from './chat-writes';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
@@ -38,11 +39,10 @@ const patches = (sent: EngineToServer[], subId: string) =>
 const deltas = (sent: EngineToServer[]) => sent.flatMap((message) => (message.type === 'stream.delta' ? [message] : []));
 const settle = (): Promise<void> => new Promise(setImmediate);
 
-test('chats and needs views patch from project.db, and chat RPCs answer and change migrated chats', async () => {
+test('the chats view patches from project.db, and chat RPCs answer and change migrated chats', async () => {
   const engine = migrated();
   const { session, sent, answer } = engine;
   await session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
-  await session.receive({ type: 'view.sub', subId: 'needs', view: { name: 'needs', projectId: 'p1' } });
 
   const summary = {
     sessionId: lead, title: 'Plan the views', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 20, unread: false, archivedAt: null, isPrimaryLead: true,
@@ -50,7 +50,6 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   // The primary Lead chat carries its handover health; a chat that is done or has no link carries none.
   const handover = { phase: 'idle', requestId: null, reason: null, successorId: null, sourceMode: null, health: expect.objectContaining({ suggest: false }) as unknown };
   expect(patches(sent, 'chats')).toEqual([{ type: 'view.patch', subId: 'chats', rev: 1, view: { name: 'chats', value: { chats: [{ ...summary, handover }], folders: [], more: false } } }]);
-  expect(patches(sent, 'needs')[0]?.view).toEqual({ name: 'needs', value: { needs: [] } });
   expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: { ...summary, handover }, options: { runner: 'claude' }, draftText: '', draftRevision: 0, context: null, threadUsage: expect.objectContaining({ asOfTurnId: 1, totalTurns: 1 }) });
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: lead });
   const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
@@ -97,9 +96,8 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   });
   await settle();
   expect(patches(sent, 'chats').at(-1)?.view).toEqual({ name: 'chats', value: { chats: [{ ...summary, title: 'Views', state: 'waiting', updatedAt: 42, handover }], folders: [], more: false } });
-  const need = { id: `chat:${lead}`, sessionId: lead, sliceId: null, title: 'Views', at: 42 };
-  expect(patches(sent, 'needs').at(-1)).toMatchObject({ rev: 2, view: { name: 'needs', value: { needs: [need] } } });
-  expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', needId: need.id })).toEqual({ needs: [] });
+  expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', sessionId: lead })).toEqual({});
+  expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });
 
   await rpc(engine, 'chat.end', { how: 'close', sessionId: lead });
   expect(await rpc(engine, 'chat.list', {})).toEqual({ chats: [], folders: [], more: false });
@@ -392,7 +390,7 @@ test('a 600-item chat opens tail-first at its exchange start, then pages before,
   expect(chunks.map((chunk) => [ordinals(chunk).length, chunk.more, chunk.hasMoreBefore, chunk.oldestOrdinal])).toEqual([[102, false, true, 499], [1, false, undefined, 601]]);
 });
 
-test('Needs You lists every slice held for the owner, a gate wait among them, through the held-slices index, never a system hold or a stop', async () => {
+test('the Inbox lists every slice held for the owner, a gate wait among them, never a system hold or a stop', () => {
   const conn = openProjectDatabase(':memory:', () => 1);
   const codes = [...OWNER_HOLD_CODES, ...SYSTEM_HOLD_CODES, 'stopped'];
   conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Holds', 1, 1, 1);
@@ -401,16 +399,9 @@ test('Needs You lists every slice held for the owner, a gate wait among them, th
     VALUES (?, 'm1', ?, ?, 'active', ?, 'why', 1, 1, ?)`);
   codes.forEach((code, i) => held.run(code, code, i + 1, code, i + 1));
 
-  // The chat branch is not this check's: it scans `sessions` (its open-sessions index does not cover `state`).
-  const allowScans = { sessions: 'the open-chat branch, not the held-slice branch under test' };
-  const seen: string[] = [];
-  const { needs } = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) =>
-    new ChatReads({ prepare: (sql) => (seen.push(sql), db.prepare(sql)) }, () => '').needs());
+  const { items } = inboxSource(conn, () => 1000).load();
 
-  const plan = conn.db.prepare(`EXPLAIN QUERY PLAN ${seen[0] ?? ''}`).all().map((row) => String(row.detail));
-  expect(plan).toContainEqual(expect.stringMatching(/^SEARCH slices USING INDEX slices_held \(hold_code=\?\)/));
-
-  expect(needs.map((need) => need.id)).toEqual([...OWNER_HOLD_CODES].reverse().map((code) => `slice:${code}`));
+  expect(items.map((item) => item.entityId).sort()).toEqual([...OWNER_HOLD_CODES].sort());
 });
 
 test('a chat\'s queue reads in one indexed query, steer first, however many turns the chat finished', async () => {
@@ -604,17 +595,16 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
-  const told = () => engine.sent.flatMap((message) => (message.type === 'notify.event' ? [message] : []));
+  const ended = () => (engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'done'").get() as { n: number }).n;
   const unread = async () => (await rpc(engine, 'chat.item', { sessionId })).chat.unread;
   const answered = async (count: number) => {
-    for (let round = 0; round < 200 && told().length < count; round += 1) await settle();
+    for (let round = 0; round < 200 && ended() < count; round += 1) await settle();
   };
 
   const stamped = () => engine.conn.prepare('SELECT last_urgent_ordinal AS urgent, last_reply_preview AS preview FROM sessions WHERE id = ?').get(sessionId);
   expect(await unread()).toBe(false);
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Plan it' });
   await answered(1);
-  expect(told()).toEqual([{ type: 'notify.event', event: 'leadReplied', eventId: `${sessionId}:3`, sessionId, title: 'Lead', body: 'Here is the plan.' }]);
   expect(await unread()).toBe(true);
   expect(stamped()).toEqual({ urgent: 0, preview: 'Here is the plan.' });
   await rpc(engine, 'chat.update', { set: 'read', sessionId });
@@ -622,7 +612,6 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Go on' });
   await answered(2);
-  expect(told()[1]).toMatchObject({ event: 'questions', eventId: `${sessionId}:7`, body: 'Which view first?' });
   expect(stamped()).toEqual({ urgent: 7, preview: 'Which view first?' });
   // A read receipt from before the question arrived cannot hide it; a later one clears it, and an older one never undoes that.
   await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: 3 });
@@ -630,7 +619,6 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
   await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: 7 });
   await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: 1 });
   expect(await unread()).toBe(false);
-  expect(told()).toHaveLength(2);
 
   const wake = wakeDelivery(engine.conn, new ChatQueue(engine.conn, engine.blobs, () => 42), runner!);
   const woken = (kind: string, text: string) => {
@@ -651,7 +639,6 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
   const { items = [] } = await rpc(engine, 'chat.transcript', { sessionId });
   const lastShown = items.at(-1)!.ordinal;
   expect(newest()).toBe(lastShown + 1);
-  expect(told()[3]).toMatchObject({ eventId: `${sessionId}:${lastShown}` });
   expect(await unread()).toBe(true);
   await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: lastShown });
   expect(await unread()).toBe(false);
@@ -734,11 +721,12 @@ test('a chat with no title takes the first non-empty line of its first message, 
   expect(title(lead)).toBe('');
 });
 
-test('archiving hides a chat from the list and Needs You through the archive indexes, never the Lead chat nor one replying; titles are trimmed', async () => {
+test('archiving hides a chat from the list through the archive indexes, never the Lead chat nor one replying; titles are trimmed', async () => {
   const engine = migrated();
   const { conn } = engine;
   const { sessionId: coder } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
   const setState = (state: string) => conn.prepare('UPDATE sessions SET state = ? WHERE id = ?').run(state, coder);
+  const waiting = () => conn.prepare("SELECT id FROM sessions WHERE state = 'needs_user' AND ended_at IS NULL AND archived_at IS NULL").all();
 
   await rpc(engine, 'chat.update', { set: 'title', sessionId: coder, title: `  ${'Fix it '.repeat(30)}  ` });
   expect((await rpc(engine, 'chat.item', { sessionId: coder })).chat.title).toBe('Fix it '.repeat(30).trim().slice(0, 120));
@@ -754,7 +742,7 @@ test('archiving hides a chat from the list and Needs You through the archive ind
   expect(await ids()).toEqual([lead]);
   expect(await ids('all')).toEqual([coder, lead]);
   expect((await rpc(engine, 'chat.list', { archived: 'only' })).chats).toMatchObject([{ sessionId: coder, archivedAt: 42, isPrimaryLead: false }]);
-  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toEqual([]);
+  expect(waiting()).toEqual([]);
 
   // Each list seeks only its own rows: the open unarchived ones, or the archived ones newest archived first.
   const seen: string[] = [];
@@ -769,7 +757,7 @@ test('archiving hides a chat from the list and Needs You through the archive ind
 
   await rpc(engine, 'chat.update', { set: 'archived', sessionId: coder, archived: false });
   expect(await ids()).toEqual([coder, lead]); // back in its old place: archiving never touched its update time
-  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toMatchObject([{ sessionId: coder }]);
+  expect(waiting()).toEqual([{ id: coder }]);
 });
 
 test('deleting chats refuses the Lead chat, a worker\'s or consult\'s session and one replying, and otherwise removes every row and the blobs only they held', async () => {
@@ -806,7 +794,7 @@ test('deleting chats refuses the Lead chat, a worker\'s or consult\'s session an
   expect(blobs.list()).not.toContain(queuedBlob);
 });
 
-test('chat.inbox returns the newest open question itemId, ordinal, and created_at, and dismiss permanently settles open question and approval cards', async () => {
+test('the Inbox says where each open question sits in its chat, and dismiss permanently settles open question and approval cards', async () => {
   const engine = testEngine({}, undefined, (conn, blobs) => new ChatRunner({
     conn, blobs, cwd: '/project', now: () => 200, subscriptions: () => null,
     spawn: () => mockRunner(7001, {
@@ -844,26 +832,18 @@ test('chat.inbox returns the newest open question itemId, ordinal, and created_a
   payloads.write(otherCard.id, JSON.stringify({ title: pad, state: 'open' }));
   conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(other);
 
-  const seen: string[] = [];
-  const { needs } = await withinBudget(conn.db, { maxQueries: 1, allowScans: { sessions: 'open sessions filtered by state' } }, (db) =>
-    new ChatReads({ prepare: (sql) => (seen.push(sql), db.prepare(sql)) }, (hash) => blobs.read(hash)).needs());
-  expect(needs).toEqual([
-    { id: `chat:${other}`, sessionId: other, sliceId: null, title: 'Coder', at: 444, itemId: otherCard.id, ordinal: 1 },
-    { id: `chat:${sessionId}`, sessionId, sliceId: null, title: 'Lead', at: 222, itemId: approval, ordinal: 3 },
-  ]);
-  const coordsPlan = conn.db.prepare(`EXPLAIN QUERY PLAN ${seen[0] ?? ''}`).all().map((row) => String(row.detail)).join('\n');
-  expect(coordsPlan).toMatch(/USING INDEX items_open_questions\b/);
-  expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', needId: `chat:${other}` })).toEqual({ needs: needs.slice(1) });
+  const asked = inboxSource(conn, () => 1000).load().items.map((item) => [item.entityId, item.ordinal]);
+  expect(Object.fromEntries(asked)).toEqual({ [String(otherCard.id)]: 1, [String(approval)]: 3, [String(q1)]: 2 });
+  expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', sessionId: other })).toEqual({});
 
   // Dismiss permanently settles both open cards (non-approval and approval) as skipped and sets the chat idle.
-  expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', needId: `chat:${sessionId}` })).toEqual({ needs: [] });
+  expect(await rpc(engine, 'chat.inbox', { op: 'dismiss', sessionId })).toEqual({});
   expect([q1, approval].map((id) => (JSON.parse(payloads.read(id) ?? '{}') as { state: string }).state)).toEqual(['skipped', 'skipped']);
   expect(conn.prepare('SELECT state FROM sessions WHERE id = ?').get(sessionId)).toEqual({ state: 'idle' });
 
   // A subsequent plain turn finishes idle and does not resurrect needs_user.
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Carry on' });
   for (let i = 0; i < 100 && conn.prepare("SELECT count(*) AS n FROM turns WHERE session_id = ? AND state = 'done'").get(sessionId)?.n === 0; i += 1) await settle();
-  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toEqual([]);
   expect(conn.prepare('SELECT state FROM sessions WHERE id = ?').get(sessionId)).toEqual({ state: 'idle' });
 });
 
@@ -988,14 +968,13 @@ test('an Inbox item is marked read and snoozed and each taken back, live, withou
   expect(engine.conn.prepare('SELECT payload_json AS payload, updated_at AS at FROM items').get()).toEqual({ payload: '{"title":"Ship it?","state":"open"}', at: 10 });
 });
 
-test('marking an Inbox item never reads the waiting chats, so an unreadable card elsewhere cannot fail it', async () => {
+test('marking an Inbox item never reads other cards, so an unreadable card elsewhere cannot fail it', async () => {
   const { engine, stored, act, snooze } = await inboxQuestion();
   engine.conn.db.exec(`INSERT INTO items (id, session_id, item_key, ordinal, kind, created_at, updated_at) VALUES (2, '${LEAD_CHAT}', 'q2', 2, 'question', 1, 5);
     INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (2, '${'a'.repeat(64)}', 9000)`);
-  await expect(rpc(engine, 'chat.inbox', { op: 'list' })).rejects.toThrow();
   const blobReads = vi.spyOn(engine.blobs, 'read');
   const prepare = vi.spyOn(engine.conn, 'prepare');
-  expect([await act('markRead'), await snooze(1000), await act('unsnooze')]).toEqual(Array(3).fill({ needs: [] }));
+  expect([await act('markRead'), await snooze(1000), await act('unsnooze')]).toEqual(Array(3).fill({}));
   expect(stored()).toHaveLength(1);
   expect(blobReads).not.toHaveBeenCalled();
   expect(prepare.mock.calls.filter(([sql]) => sql.includes("'chat:' || sessions.id"))).toEqual([]);

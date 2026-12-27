@@ -24,7 +24,6 @@ import { PipelineCoordinator } from './pipeline/coordinator';
 import { PlaybookRunner } from './pipeline/playbook-runner';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
-import { milestoneReleasedEvent } from './pipeline/notify-events';
 import { acquireProjectLock } from './pipeline/watchdog';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
@@ -155,7 +154,6 @@ const integrations = new ProjectIntegrationsStore(conn);
 const playbooks = new PlaybookRunner({
   conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases, onAuthFailed, onTurnUsage, externalMcp: external,
   onMail: (sessionId) => scheduler.notify(sessionId),
-  onNotify: (event) => send({ type: 'notify.event', ...event }),
 });
 // Workflow triggers: playbooks started on their own by Relay's events or a cron schedule, on the host's workflows as last pushed.
 const triggers = new TriggerEngine({ conn, playbooks, recordsDir, workflows: () => session.snapshots.workflows?.workflows });
@@ -171,10 +169,8 @@ const pipeline = new PipelineCoordinator({
   onMail: (sessionId) => scheduler.notify(sessionId),
   playbooks,
   abTests,
-  onNotify: (event) => send({ type: 'notify.event', ...event }),
   onMerged: () => architecture.onPostMerge(),
   onReleased: (release, milestoneIds) => {
-    send({ type: 'notify.event', ...milestoneReleasedEvent(release) });
     triggers.onEvent('release_shipped', { releaseId: release.id, milestoneIds: milestoneIds.join(','), version: release.version });
   },
   ...liveAdapters({

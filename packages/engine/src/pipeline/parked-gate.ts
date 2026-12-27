@@ -18,7 +18,7 @@ export interface ParkedGate {
 }
 
 /** How often the owner sent gate `stepName` of run `runId` back. */
-export function gateRevisions(conn: SqlConnection, runId: string, stepName: string): number {
+function gateRevisions(conn: SqlConnection, runId: string, stepName: string): number {
   return (conn.prepare(GATE_REVISIONS).get(runId, stepName) as { n: number }).n;
 }
 

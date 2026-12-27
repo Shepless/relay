@@ -1,11 +1,11 @@
-// The `chat.*` procedures and the `chats` and `needs` views, answered from `project.db`; a message the owner sends is
+// The `chat.*` procedures and the `chats` view, answered from `project.db`; a message the owner sends is
 // handed to the chat runner once it is queued, a steer interrupts the reply in flight, and a stop, close or delete ends
 // the chat's runner. A handover's start and cancel go to what runs it (`Handovers`). `chat.files` is answered from the repository folder (`chat-files.ts`).
 import type { RpcHandlerMap, RpcInput, RpcOutput, SessionId } from '@relay-v3/contract';
 import type { ChatQueue } from './chat-queue';
 import type { ChatReads } from './chat-reads';
 import type { CheckActions } from '../efficiency/check-fix';
-import type { ChatWrites, NotifyEvent } from './chat-writes';
+import type { ChatWrites } from './chat-writes';
 import type { ViewSource, ViewSources } from './hub';
 
 type ChatProcedures = Pick<RpcHandlerMap,
@@ -25,8 +25,6 @@ export interface ChatTurns {
   /** Compacts the chat's context; answers once its compacting turn is open. */
   compact(sessionId: string, instructions?: string): Promise<RpcOutput<'chat.compact'>>;
   resume(): void;
-  /** Tells `notify` each notification a chat's turn raises for the owner (a Lead reply or question). */
-  onNotify(notify: (event: NotifyEvent) => void): void;
   close(): Promise<void>;
 }
 
@@ -86,18 +84,12 @@ export function chatHandlers(
     'chat.inbox': async (input) => {
       if (input.op === 'fixChecks' || input.op === 'snoozeChecks' || input.op === 'askChecks') {
         if (!checks) throw new Error('This engine keeps no Check Health');
-        if (input.op === 'fixChecks') return { needs: [], sliceId: await checks.fix(input.sessionId) };
+        if (input.op === 'fixChecks') return { sliceId: await checks.fix(input.sessionId) };
         if (input.op === 'snoozeChecks') checks.dismiss();
         else writes.addToDraft(input.sessionId, checks.question());
-        return { needs: [] };
-      }
-      if (input.op === 'dismiss') writes.dismiss(input.needId);
-      else if (input.op !== 'list') {
-        writes.markInbox(input);
-        // The `inbox` view shows the change: listing every waiting chat here would cost more with each and could fail a kept write.
-        return { needs: [] };
-      }
-      return reads.needs();
+      } else if (input.op === 'dismiss') writes.dismiss(input.sessionId);
+      else writes.markInbox(input);
+      return {};
     },
     'chat.open': (input) => {
       const opened = writes.open(input);
@@ -151,7 +143,7 @@ export function chatHandlers(
 }
 
 /**
- * A view whose value is one bounded read (a page of chats, the open needs), read again when a table it shows changed
+ * A view whose value is one bounded read (a page of chats), read again when a table it shows changed
  * and kept as it was when nothing it shows did, so no patch is sent for it.
  */
 function reread<V>(tables: readonly string[], read: () => V): ViewSource<V> {
@@ -165,10 +157,9 @@ function reread<V>(tables: readonly string[], read: () => V): ViewSource<V> {
   };
 }
 
-export function chatViews(reads: ChatReads): Pick<ViewSources, 'chats' | 'needs'> {
+export function chatViews(reads: ChatReads): Pick<ViewSources, 'chats'> {
   return {
     // Beside the chats, what the primary Lead chat's handover health reads; never `items`, which change as a reply streams.
     chats: () => reread(['sessions', 'runs', 'step_dispatches', 'slices', 'releases', 'architecture_snapshots', 'architecture_checking'], () => reads.list({})),
-    needs: () => reread(['sessions', 'slices'], () => reads.needs()),
   };
 }

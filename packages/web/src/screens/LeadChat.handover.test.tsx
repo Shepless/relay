@@ -253,7 +253,7 @@ test('the card waits for the start of the thread, and a jump counts its row', ()
     roots.push(root);
     const history: FeedHistory = { hasMoreBefore, hasGapAfter: true, loadingOlder: false, loadOlder: () => undefined, loadNewer: () => undefined, newest: undefined, showLatest: () => undefined };
     const handover = { itemId: 1, from: CHAT, capturedAt: 1, sourceMode: 'fork' as const, load: () => Promise.resolve('') };
-    act(() => root.render(<ChatFeed items={items} turns={new Map()} running={false} openNeeds={null} actions={reads} readOnly history={history} handover={handover} jump={{ itemId: 12 }} />));
+    act(() => root.render(<ChatFeed items={items} turns={new Map()} running={false} actions={reads} readOnly history={history} handover={handover} jump={{ itemId: 12 }} />));
     return tops.at(-1) ?? 0;
   };
   try {

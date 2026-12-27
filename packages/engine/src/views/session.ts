@@ -1,7 +1,7 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
 import { isId, serverToEngine, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
-import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, QUESTION_CARDS, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
+import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
 import { RELEASE_NOT_YET } from '../release/store';
@@ -12,7 +12,7 @@ import { architectureHandlers, type ArchitectureService } from '../architecture/
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns, type Handovers, type SideQuestions } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
-import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
+import { ChatReads, searchChat } from './chat-reads';
 import { backfillTurnUsage, type UsageWatermark } from '../acp/usage-sync';
 import { ProjectTerminal } from '../terminal/terminal';
 import { ChatStreams } from './chat-stream';
@@ -20,7 +20,6 @@ import { ChatWrites } from './chat-writes';
 import { filesHandlers } from './files-handlers';
 import { liveSource } from './source';
 import { earliestSnooze, inboxHeadSource, inboxSource, latestSender } from './inbox';
-import { HOLD_ASKED, OPEN_CARDS_FROM } from './inbox-waits';
 import { gitHandlers } from './git-handlers';
 import { ViewHub, type ViewSource, type ViewSources } from './hub';
 import type { MergedPullRequests } from '../git/milestone-branch';
@@ -226,7 +225,7 @@ export interface EngineSessionOptions {
   readonly btw?: SideQuestions;
   /** Hands the primary Lead chat over to a fresh one; without it a handover cannot start. Closed by the drain, before the chats' runners. */
   readonly handovers?: Handovers;
-  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `quickTasks`, `inbox`, `chats` and `needs`. */
+  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `workRail`, `baseline`, `releases`, `quickTasks`, `inbox` and `chats`. */
   readonly views?: ViewSources;
   readonly version: string;
   /**
@@ -272,16 +271,12 @@ export interface EngineSessionOptions {
   readonly checkInFull?: boolean;
 }
 
-/** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`, and
- *  `needs` also counts each open question or approval card, one asking about a held slice standing for that slice.
- *  In-flight releases (`pending`, `running`) count as `active`; only releases waiting on the owner (`held`, or
- *  non-`notYet` `awaiting_gate`) count as `releaseReady`. */
+/** Counts `/all` shows for the project, each read through an index. In-flight releases (`pending`, `running`) count as
+ *  `active`; only releases waiting on the owner (`held`, or non-`notYet` `awaiting_gate`) count as `releaseReady`. */
 const SUMMARY = `SELECT
   (SELECT count(*) FROM slices WHERE state = 'active' AND hold_code IS NULL)
     + (SELECT count(*) FROM releases WHERE released_at IS NULL AND state IN ('pending', 'running')) AS active,
   (SELECT count(*) FROM slices WHERE state = 'queued') AS queued,
-  (SELECT count(*) FROM slices WHERE ${OWNER_HELD}) - (SELECT count(*) FROM slices AS s WHERE s.${OWNER_HELD} AND ${HOLD_ASKED})
-    + (SELECT count(*) ${OPEN_CARDS_FROM}) AS needs,
   (SELECT count(*) FROM releases WHERE released_at IS NULL AND (state = 'held' OR (state = 'awaiting_gate' AND NOT (${RELEASE_NOT_YET})))) AS releaseReady,
   coalesce((SELECT architecture_enabled FROM project_settings WHERE id = 1), 0) AS architectureEnabled`;
 
@@ -385,7 +380,6 @@ export class EngineSession {
       ...options.handlers,
     };
     this.stopChanges = conn.onChange((change) => this.onDbChange(change));
-    options.runner?.onNotify((event) => send({ type: 'notify.event', ...event }));
     send({ type: 'lifecycle.ready', version: options.version });
     this.sendTriggersSync();
   }
@@ -623,8 +617,7 @@ export class EngineSession {
 
   private onDbChange(change: { readonly table: string; readonly entityId: string | number }): void {
     const { triggers, reminders } = this.options;
-    // A chat's end or archive drops its cards from `needs`; of a chat's items only its cards count, never streamed text.
-    if (['slices', 'releases', 'project_settings', 'sessions', QUESTION_CARDS].includes(change.table)) this.scheduleSync('sync.summary');
+    if (['slices', 'releases', 'project_settings'].includes(change.table)) this.scheduleSync('sync.summary');
     if ((change.table === 'workflow_triggers' && triggers) || (change.table === 'chat_reminders' && reminders)) {
       this.scheduleSync('sync.triggers');
     }
@@ -671,7 +664,7 @@ export class EngineSession {
 
   private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {
     const { architectureEnabled, ...counts } = this.options.conn.prepare(SUMMARY).get() as {
-      active: number; queued: number; needs: number; releaseReady: number; architectureEnabled: number;
+      active: number; queued: number; releaseReady: number; architectureEnabled: number;
     };
     // The project's title is the server's to keep (in `global.db`); the engine reports only what `project.db` holds.
     return { title: '', ...counts, updatedAt: this.now(), ...(architectureEnabled === 1 ? { architectureEnabled: true } : {}) };

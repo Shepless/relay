@@ -24,13 +24,11 @@ function cut(adapters: Partial<ReleaseAdapters>, queuedBy: string | null = null,
   addSlice(conn, 's1', 'completed');
   if (queuedBy) conn.prepare('UPDATE slices SET queued_by_session_id = ? WHERE id = ?').run(queuedBy, 's1');
   const woken: string[] = [];
-  const told: string[] = [];
   const blobDir = mkdtempSync(join(tmpdir(), 'release-mail-'));
   blobDirs.push(blobDir);
   const blobs = new BlobStore(blobDir);
   const releases = new Releases({
     conn, blobs, now: testClock().now, workflows: () => [workflow('release')], onMail: (sessionId) => woken.push(sessionId),
-    onStateChange: (_release, state) => told.push(state),
     adapters: {
       notes: () => Promise.resolve({ notes: 'Notes', version: 'v1.0.0' }),
       check: () => Promise.resolve(),
@@ -42,7 +40,7 @@ function cut(adapters: Partial<ReleaseAdapters>, queuedBy: string | null = null,
   if (releaseId === null || !releases.prepare(releaseId)) throw new Error('the release should be cut and started');
   const mail = (): { toSession: string; kind: string; body: string; hash: string | null }[] =>
     conn.prepare('SELECT recipient_session_id AS toSession, kind, body, body_hash AS hash FROM agent_mail ORDER BY id').all() as never;
-  return { conn, releases, releaseId, woken, told, mail, blobs };
+  return { conn, releases, releaseId, woken, mail, blobs };
 }
 
 test('a release held at verify mails the Lead that queued its slice and wakes it, once however often it is driven again, and again when a retry fails anew', async () => {
@@ -111,7 +109,7 @@ test('a mail insert that fails rolls the hold back and wakes and tells no one; a
   const dbPath = join(dir, 'project.db');
   let attempt = 0;
   const check = (): Promise<void> => Promise.reject(new Error(`verify broke #${(attempt += 1)}`));
-  const { conn, releases, releaseId, woken, told, mail } = cut({ check }, ASSIGNED, dbPath);
+  const { conn, releases, releaseId, woken, mail } = cut({ check }, ASSIGNED, dbPath);
   conn.db.exec(`CREATE TRIGGER no_mail BEFORE INSERT ON agent_mail BEGIN SELECT RAISE(ABORT, 'mail insert failed'); END`);
 
   await expect(releases.advance(releaseId, () => true)).rejects.toThrow('mail insert failed');
@@ -120,14 +118,12 @@ test('a mail insert that fails rolls the hold back and wakes and tells no one; a
   expect(conn.prepare('SELECT count(*) AS n FROM step_dispatches WHERE step_name = ? AND ended_at IS NOT NULL').get('verify')).toEqual({ n: 0 });
   expect(mail()).toHaveLength(0);
   expect(woken).toEqual([]);
-  expect(told).toEqual([]);
 
   conn.db.exec('DROP TRIGGER no_mail');
   await releases.advance(releaseId, () => true);
   expect(conn.prepare('SELECT state FROM releases WHERE id = ?').get(releaseId)).toEqual({ state: 'held' });
   expect(mail()).toHaveLength(1);
   expect(woken).toEqual([ASSIGNED]);
-  expect(told).toEqual(['held']);
   conn.db.close();
 
   // A restarted engine finds the hold and its mail committed together: driving it again mails nothing, and a fresh failure after a retry mails anew.

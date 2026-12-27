@@ -339,8 +339,6 @@ test('upgrading old blob approvals folds current waits once, keeps a changed gat
       expect(reads).not.toHaveBeenCalled();
       expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'release Train', 'playbook Audit', 'release Train']);
       expect(inbox.items.slice(0, 3).map((item) => item.occurrence)).toEqual(['212:1', '211:1', '210:1']);
-      await engine.session.receive({ type: 'lifecycle.wake', projectId: 'p' });
-      expect(engine.sent.filter((message) => message.type === 'sync.summary').at(-1)?.summary.needs).toBe(5);
     } finally {
       await engine.remove();
     }
@@ -351,12 +349,8 @@ test('upgrading old blob approvals folds current waits once, keeps a changed gat
 
 test('an approval card stands for the very hold, gate or release it asks about, hidden or not, and for nothing else', async () => {
   const engine = seeded();
-  const needs = async (): Promise<number> => {
-    await engine.session.receive({ type: 'lifecycle.wake', projectId: 'p' });
-    const last = engine.sent.filter((message) => message.type === 'sync.summary').at(-1);
-    return last!.summary.needs;
-  };
-  const before = await needs();
+  const count = () => needing(load(engine)).length;
+  const before = count();
   const hold = { runId: null, code: 'needs_decision', since: 80 };
   const bindings = [{ kind: 'slice', id: id(10) }, { kind: 'slice', id: id(12) }];
   approvalCard(engine, 200, { title: 'Earlier hold', binding: bindings[0], approval: { bindings: bindings.slice(0, 1), hold: { ...hold, since: 79 } } });
@@ -364,7 +358,7 @@ test('an approval card stands for the very hold, gate or release it asks about, 
   approvalCard(engine, 202, { title: 'Earlier gate', binding: { kind: 'playbook', id: id(20) }, approval: { gate: { gateStep: 'sign-off', revision: 1 } } });
   approvalCard(engine, 203, { title: 'Earlier release', binding: { kind: 'release', id: id(900) }, approval: { releaseId: 'gone' } });
   expect(needing(load(engine))).toEqual(expect.arrayContaining(['slice Held build', 'playbook Audit', 'release Inbox']));
-  expect(await needs()).toBe(before + 4);
+  expect(count()).toBe(before + 4);
 
   approvalCard(engine, 210, { title: 'Settle hold', binding: bindings[0], approval: { args: { note: 'x'.repeat(9000) }, bindings: bindings.slice(0, 1), hold } }); // kept in blobs/
   approvalCard(engine, 211, { title: 'Settle gate', binding: { kind: 'playbook', id: id(20) }, approval: { gate: { gateStep: 'sign-off', revision: 0 } } });
@@ -373,7 +367,7 @@ test('an approval card stands for the very hold, gate or release it asks about, 
   const others = ['question Ship it?', 'approval Run it', 'release Train', 'release Train'];
   expect(needing(load(engine))).toEqual([...folded, ...others]);
   expect(load(engine).items.find((item) => item.title === 'Settle hold')).toMatchObject({ sliceId: id(10) });
-  expect(await needs()).toBe(before + 6); // seven cards, one of them in the held build's place
+  expect(count()).toBe(before + 4); // the three new cards take the place of the build, the gate and the release they ask about
 
   engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('approval', '210', '210:2', 2000), ('approval', '211', '211:2', 2000)");
   expect(needing(load(engine))).toEqual([...folded.filter((title) => !/Settle/.test(title)), ...others]);

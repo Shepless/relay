@@ -34,13 +34,12 @@ function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'do
     config: null,
   } as unknown as Snapshots;
   const woken: string[] = [];
-  const notified: string[] = [];
   const pipeline = new PipelineCoordinator({
     conn, steps: adapters ?? scriptedAdapters(script).adapters, snapshots: () => snapshots, now: clock.now, settled: () => Promise.resolve(),
     mergeQueue: { on: () => undefined as never, resume: () => undefined, awaitsSharedCheck: () => Promise.resolve(false) },
     worktrees: { project: { repoDir: '/nowhere' }, removeForRun: () => Promise.resolve(), stopMilestoneSetups: () => undefined } as never,
     release: {} as never,
-    onMail: (id) => woken.push(id), onNotify: (event) => notified.push(event.event),
+    onMail: (id) => woken.push(id),
   });
   open.push(pipeline);
   const mail = () => (conn.prepare('SELECT body FROM agent_mail ORDER BY id').all() as { body: string }[]).map(({ body }) => body);
@@ -48,16 +47,16 @@ function harness(script: Parameters<typeof scriptedAdapters>[0] = {}, slug = 'do
   const stop = (actor?: 'lead') => pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId: 's1' as never, ...(actor ? { actor } : {}) });
   const reaches = (done: () => boolean) => vi.waitFor(() => expect(done()).toBe(true), { interval: 1 });
   const held = () => reaches(() => sliceRow(conn, 's1').hold !== null);
-  return { conn, pipeline, clock, snapshots, woken, notified, mail, build, stop, reaches, held };
+  return { conn, pipeline, clock, snapshots, woken, mail, build, stop, reaches, held };
 }
 
 describe('a slice outcome is mailed by the transaction that makes it', () => {
   test.each([
-    ['completion', {}, 'docs', /completed in/, 'sliceCompleted'],
-    ['a step that needs a decision', { build: [BLOCKED] }, 'docs', /held after .*Which way\?/, 'questions'],
-    ['an owner gate', {}, 'gate-last', /Waiting for approval/, 'questions'],
-    ['a queued slice that cannot start', {}, 'empty', /no enabled step/, 'failures'],
-  ])('%s: once, woken and notified, and never again on another drive', async (_case, script, slug, body, event) => {
+    ['completion', {}, 'docs', /completed in/],
+    ['a step that needs a decision', { build: [BLOCKED] }, 'docs', /held after .*Which way\?/],
+    ['an owner gate', {}, 'gate-last', /Waiting for approval/],
+    ['a queued slice that cannot start', {}, 'empty', /no enabled step/],
+  ])('%s: once, woken, and never again on another drive', async (_case, script, slug, body) => {
     const h = harness(script as Parameters<typeof scriptedAdapters>[0], slug);
     await h.build();
     await h.reaches(() => h.mail().length > 0);
@@ -67,7 +66,6 @@ describe('a slice outcome is mailed by the transaction that makes it', () => {
     await h.pipeline.close();
     expect(h.mail()).toEqual([expect.stringMatching(body) as string]);
     expect(h.woken).toEqual(['lead']);
-    expect(h.notified).toEqual([event]);
   });
 
   test('a slice whose next step has no quota left is held and mailed', async () => {
@@ -81,7 +79,6 @@ describe('a slice outcome is mailed by the transaction that makes it', () => {
 
     expect(sliceRow(h.conn, 's1').hold?.code).toBe('quota');
     expect(h.mail()).toHaveLength(1);
-    expect(h.notified).toEqual(['usageLimit']);
   });
 
   test('a report that cannot be written rolls the completion back with it', async () => {
@@ -93,7 +90,7 @@ describe('a slice outcome is mailed by the transaction that makes it', () => {
 
     expect(sliceRow(h.conn, 's1').state).toBe('active');
     expect(h.conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE to_state = 'completed'").get()).toEqual({ n: 0 });
-    expect([h.mail(), h.woken, h.notified]).toEqual([[], [], []]);
+    expect([h.mail(), h.woken]).toEqual([[], []]);
   });
 
   test('a retried slice that is held again is a new report; accepting it through to completion reports that too', async () => {
@@ -109,14 +106,13 @@ describe('a slice outcome is mailed by the transaction that makes it', () => {
     expect(h.mail()).toEqual([expect.stringContaining('held'), expect.stringContaining('held'), expect.stringContaining('completed')]);
   });
 
-  test.each([[undefined, 1], ['lead' as const, 0]])('a stop by %s mails %i report and tells the owner nothing', async (actor, reports) => {
+  test.each([[undefined, 1], ['lead' as const, 0]])('a stop by %s mails %i report', async (actor, reports) => {
     const h = harness({ build: ['hang'] });
     await h.build();
     await h.reaches(() => sliceRow(h.conn, 's1').state === 'active');
     await h.stop(actor);
 
     expect(h.mail()).toHaveLength(reports);
-    expect(h.notified).toEqual([]);
   });
 
   test.each([true, false])("the owner's own gate answer (approve %s) is not reported back", async (approve) => {
@@ -127,6 +123,5 @@ describe('a slice outcome is mailed by the transaction that makes it', () => {
     await h.pipeline.close();
 
     expect(h.mail()).toHaveLength(1);
-    expect(h.notified).toEqual(['questions']);
   });
 });

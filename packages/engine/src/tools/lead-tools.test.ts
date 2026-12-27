@@ -300,7 +300,7 @@ test('ask_user puts a live question card in the chat, the chat needs the owner o
     ] }));
     states.push(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(engine.lead));
   });
-  const { conn, lead, sent } = engine;
+  const { conn, lead } = engine;
   const questions = () => conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.questionKind') AS kind,
       json_extract(payload_json, '$.state') AS state, json_extract(payload_json, '$.answer') AS answer
     FROM items WHERE session_id = ? AND kind = 'question' ORDER BY ordinal`).all(lead);
@@ -315,8 +315,7 @@ test('ask_user puts a live question card in the chat, the chat needs the owner o
     { title: 'Anything else?', kind: 'text', state: 'open', answer: null },
     { title: 'Any pictures?', kind: 'text', state: 'open', answer: null },
   ]);
-  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs.map((need) => need.sessionId)).toEqual([lead]);
-  expect(sent.filter((message) => message.type === 'notify.event').map((message) => message.type === 'notify.event' && message.event)).toEqual(['questions']);
+  expect(engine.conn.prepare("SELECT id FROM sessions WHERE state = 'needs_user'").all()).toEqual([{ id: lead }]);
 
   await engine.send({ kind: 'answer', sessionId: lead, answers: {
     'Which view?': 'Needs', 'Which parts?': 'Cards, Lanes', 'Anything else?': 'See the sketch', 'Anything else?.files': 'uploads/sketch.png',
@@ -329,7 +328,7 @@ test('ask_user puts a live question card in the chat, the chat needs the owner o
     { title: 'Anything else?', kind: 'text', state: 'answered', answer: 'See the sketch\n\nAttached files:\nuploads/sketch.png' },
     { title: 'Any pictures?', kind: 'text', state: 'answered', answer: 'Attached files:\nuploads/a.png' },
   ]);
-  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toEqual([]);
+  expect(engine.conn.prepare("SELECT id FROM sessions WHERE state = 'needs_user'").all()).toEqual([]);
 });
 
 const OLD = '00000000-0000-4000-8000-0000000000a1';
@@ -812,7 +811,7 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
   await engine.session.drain();
   await refused;
   // Once draining, Lead's tools reach no procedure: the database is closing.
-  await expect(engine.session.answer('chat.inbox', { op: 'list' })).rejects.toThrow('The engine is draining');
+  await expect(engine.session.answer('chat.inbox', { op: 'snoozeChecks' })).rejects.toThrow('The engine is draining');
 });
 
 test('a steer while an approved card runs is folded into the turn it approved, which then prompts Lead once with both', async () => {
@@ -847,7 +846,7 @@ test('a queued follow-up cannot skip a question asked after it was sent, even af
   });
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
   expect(engine.prompts).toHaveLength(2);
-  expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toMatchObject([{ sessionId: engine.lead, ordinal: expect.any(Number) }]);
+  expect(engine.conn.prepare("SELECT id FROM sessions WHERE state = 'needs_user'").all()).toEqual([{ id: engine.lead }]);
 });
 
 test('a plain owner message supersedes prior open non-approval ask_user cards as skipped while approval cards stay open through plain and dequeued messages, and answered mid-turn settle on the card and reach Lead once its turn ends', async () => {

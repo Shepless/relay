@@ -66,7 +66,7 @@ test('a crash marks the head stale without restarting an engine that only waits 
   const { store, supervisor, spawned, start } = host();
   const stale = () => store.inboxHead.listAll(Date.now())[0]?.stale;
   const engine = await start();
-  engine.say({ type: 'sync.summary', summary: { title: '', active: 0, queued: 0, needs: 1, releaseReady: 0, updatedAt: 5_000 } });
+  engine.say({ type: 'sync.summary', summary: { title: '', active: 0, queued: 0, releaseReady: 0, updatedAt: 5_000 } });
   engine.say({ type: 'sync.inbox', head });
 
   engine.exit();
