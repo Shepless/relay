@@ -44,7 +44,7 @@ export class WorktreeSetupError extends Error {
 }
 
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
-const LOCKFILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
+export const LOCKFILES: ReadonlySet<string> = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
 const TAIL_CHARS = 4000;
 /** One shell argument: a double- or single-quoted string (which may hold spaces) or a bare word. */
 const WORD = String.raw`(?:"[^"\n]+"|'[^'\n]+'|[^\s;&|()]+)`;
