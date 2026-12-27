@@ -16,9 +16,11 @@ import { TurnStream } from './stream';
 import { holdTurnActive, minActiveTurnId } from './usage-sync';
 
 /** Starts a runner, with `env` over the engine's environment and contained by `budget` (`spawnRunner`). */
-type SpawnRunner = (
-  command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget,
-) => RunnerProcess;
+export interface SpawnRunner {
+  (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget): RunnerProcess;
+  /** The runner starts on a remote worker (`remoteSpawn`), out of reach of this computer's files and secrets. */
+  readonly remote?: true;
+}
 
 /** The MCP server name each role registers relay-mcp under: runners keep a server's tool schemas by name, so roles sharing one would clobber each other's. */
 const MCP_SERVER_NAMES: Readonly<Record<ToolCaller['role'], string>> = { lead: 'relay', chat: 'relay-chat', worker: 'relay-worker' };
@@ -122,6 +124,18 @@ function offersFork(init: unknown): boolean {
   return fork === true || (typeof fork === 'object' && fork !== null);
 }
 
+/** Throws when the session's runner is on a worker and asks for something that cannot reach it or must not leave this computer. */
+function refuseRemote({ spawn, dialect, permissions, toolBridge, externalMcp = [] }: AcpSessionOptions): void {
+  if (!spawn.remote) return;
+  const refuse = (why: string): never => {
+    throw new Error(`This session cannot run on a worker: ${why}`);
+  };
+  if (permissions === 'none') refuse('a session allowed no tool is held to that by this computer');
+  if (toolBridge === 'cli') refuse('relay-tool is a command on this computer');
+  if (dialect.mcpConfigFile) refuse(`${dialect.providerKey} reads its MCP servers from a file on this computer`);
+  if (externalMcp.length > 0) refuse('external MCP server secrets stay on this computer');
+}
+
 const isAllowed = (permissions: AcpSessionOptions['permissions'], kind: string): boolean =>
   permissions === undefined || (permissions === 'read-only' && READ_ONLY_KINDS.has(kind));
 
@@ -214,6 +228,7 @@ export class AcpSession {
       sessionId: caller.sessionId, agentName: options.agentName, runner: route.runner, providerKey: options.dialect.providerKey, model: route.model,
       effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
     }, this.now);
+    refuseRemote(options);
     const [program = '', ...args] = command;
     // Minted before the spawn: a runner that reads its MCP config at launch needs the token in the file it starts from.
     this.token = options.permissions === 'none' ? null : options.tools?.server.grant(caller) ?? null;

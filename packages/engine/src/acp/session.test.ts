@@ -716,6 +716,26 @@ test('a cli tool bridge registers no relay-mcp, puts a relay-tool shim on the ru
   }
 });
 
+test('a runner on a worker is refused what would not reach it or must not leave this computer, before any token is minted or anything starts', async () => {
+  const tools = new ToolServer({});
+  const grant = vi.spyOn(tools, 'grant');
+  const spawn = Object.assign(vi.fn<AcpSessionOptions['spawn']>(), { remote: true as const });
+  const base: AcpSessionOptions = {
+    conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn, dialect: dialectFor('claude'),
+    route: { runner: 'claude', model: 'opus' }, agentName: 'Coder', caller: { role: 'worker', sessionId: 'w1', dispatchId: DISPATCH },
+    cwd: '/wt/1', command: ['claude-acp'], tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+  };
+  for (const refused of [
+    { permissions: 'none' as const },
+    { toolBridge: 'cli' as const },
+    { dialect: dialectFor('copilot') },
+    { externalMcp: [{ slug: 'x', transport: 'http' as const, url: 'https://mcp.example', headers: {} }] },
+  ]) {
+    await expect(AcpSession.start({ ...base, ...refused })).rejects.toThrow('cannot run on a worker');
+  }
+  expect([grant.mock.calls.length, spawn.mock.calls.length]).toEqual([0, 0]);
+});
+
 test('whileSession stops the runner and drops its abort listener however the work ends', async () => {
   const controller = new AbortController();
   let kills = 0;
