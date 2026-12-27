@@ -1,7 +1,7 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
-import { WORKER_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerRoutingFields, workerName } from '../worker';
+import { WORKER_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerRoutingFields, workerName, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -431,6 +431,8 @@ export const GLOBAL_PROCEDURES = {
         name,
         status: oneOf(['offline', 'online', 'revoked']),
         capabilities: nullable(workerCapabilities),
+        /** The latest heartbeat's live load; null or absent until the worker has reported one. */
+        telemetry: optional(nullable(workerTelemetry)),
         createdAt: timestamp,
         lastSeenAt: nullable(timestamp),
         projectIds: array(name),

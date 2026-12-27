@@ -1,10 +1,11 @@
 import type { WorkerCapabilities } from '@relay-v3/contract';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { PairedWorker } from './credential';
-import { redeemPairingCode, runLink, type WorkerSession } from './link';
+import { createTelemetrySampler, redeemPairingCode, runLink, type WorkerSession } from './link';
 
 const pairing = { server: 'https://relay.example', workerId: '11111111-1111-4111-8111-111111111111', credential: 'secret-credential' } as PairedWorker;
 const capabilities: WorkerCapabilities = { os: 'linux', arch: 'x64', cpuCores: 4, memoryMb: 8000, tools: [], browser: { ready: true }, webgl: { ready: true } };
+const telemetry = { cpuPercent: 7, memUsedMb: 1024, memTotalMb: 8000, load1m: 0.5 };
 const cancel = { type: 'job.cancel', jobId: '22222222-2222-4222-8222-222222222222' };
 
 class FakeSocket extends EventTarget {
@@ -27,7 +28,7 @@ test('authenticates first, beats while connected, drops the old session and back
   const sessions: WorkerSession[] = [];
   const stop = new AbortController();
   const running = runLink({
-    pairing, capabilities: async () => capabilities, signal: stop.signal, log: () => undefined,
+    pairing, capabilities: async () => capabilities, signal: stop.signal, log: () => undefined, sampleTelemetry: () => telemetry,
     onFrame: (_frame, session) => void sessions.push(session),
     open: (url) => {
       const socket = new FakeSocket(url);
@@ -42,7 +43,7 @@ test('authenticates first, beats while connected, drops the old session and back
   expect(first.sent).toEqual([{ type: 'auth', protocol: 1, workerId: pairing.workerId, credential: pairing.credential, capabilities }]);
   first.emit('message', { type: 'auth.ok' });
   await vi.advanceTimersByTimeAsync(5_000);
-  expect(first.sent.at(-1)).toEqual({ type: 'heartbeat' });
+  expect(first.sent.at(-1)).toEqual({ type: 'heartbeat', telemetry });
   first.emit('message', cancel);
   expect(sessions[0]!.signal.aborted).toBe(false);
   first.emit('close');
@@ -66,6 +67,26 @@ test('authenticates first, beats while connected, drops the old session and back
   await running;
   expect(sockets.at(-1)!.closed).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test('samples CPU as the busy share across every time bucket since the last beat, with memory and load', () => {
+  const core = (user: number, nice: number, sys: number, idle: number, irq: number) => ({ model: 'x', speed: 1, times: { user, nice, sys, idle, irq } });
+  const snapshots = [
+    [core(100, 0, 50, 850, 0), core(100, 0, 50, 850, 0)],
+    // busy (user + nice + sys + irq) grows by 60 + 40 = 100 of 400 elapsed, so dropping nice or irq would change the answer
+    [core(130, 10, 70, 1000, 0), core(110, 10, 50, 1000, 20)],
+    [core(130, 10, 70, 1000, 0), core(110, 10, 50, 1000, 20)],
+  ];
+  let read = 0;
+  const sample = createTelemetrySampler({
+    cpus: () => snapshots[read++]!,
+    totalmem: () => 16 * 1024 ** 3,
+    freemem: () => 4.5 * 1024 ** 3,
+    loadavg: () => [1.23456, 0, 0],
+  });
+  expect(sample()).toEqual({ cpuPercent: 25, memUsedMb: 11_776, memTotalMb: 16_384, load1m: 1.23 });
+  // no time elapsed between reads: reported idle rather than dividing by zero
+  expect(sample().cpuPercent).toBe(0);
 });
 
 test('plain HTTP is used only to private addresses, and pairing never follows a redirect', async () => {

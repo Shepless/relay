@@ -26,7 +26,8 @@ const fromWorker = (frame: unknown) => parseWorkerFrame(JSON.stringify(frame));
 const fromServer = (frame: unknown) => parseServerFrame(JSON.stringify(frame));
 
 test('every frame is read in its own direction only', () => {
-  const up: unknown[] = [auth, { type: 'heartbeat' }, { type: 'job.output', jobId, stream: 'stderr', chunk: '\0'.repeat(WORKER_LIMITS.chunk) }, done,
+  const telemetry = { cpuPercent: 12.5, memUsedMb: 2048, memTotalMb: 8192, load1m: 0.4 };
+  const up: unknown[] = [auth, { type: 'heartbeat' }, { type: 'heartbeat', telemetry }, { type: 'job.output', jobId, stream: 'stderr', chunk: '\0'.repeat(WORKER_LIMITS.chunk) }, done,
     { type: 'job.tool', jobId, callId: 1, path: '/call', token: 't', chunk: '{}', last: true },
   ];
   const down: unknown[] = [
@@ -45,7 +46,7 @@ test('every frame is read in its own direction only', () => {
 
 test('unknown frames, bad IDs, bad commit hashes and oversized frames are refused', () => {
   const up: unknown[] = [
-    null, [], { type: 'shell' }, { type: 'heartbeat', extra: 1 }, { ...auth, protocol: 2 }, { ...auth, workerId: 'box-1' },
+    null, [], { type: 'shell' }, { type: 'heartbeat', extra: 1 }, { type: 'heartbeat', telemetry: { cpuPercent: 101, memUsedMb: 1, memTotalMb: 1, load1m: 0 } }, { type: 'heartbeat', telemetry: { cpuPercent: 1, memUsedMb: 1, memTotalMb: 0, load1m: 0 } }, { ...auth, protocol: 2 }, { ...auth, workerId: 'box-1' },
     { ...done, jobId: jobId.replace('2', 'A') }, { ...done, inputCommit: sha.slice(1) }, { ...done, inputCommit: `${sha}a` },
     { ...done, resultCommit: 'A'.repeat(40) }, { ...done, resultCommit: 'main' },
     { type: 'job.output', jobId, stream: 'stdout', chunk: 'x'.repeat(WORKER_LIMITS.chunk + 1) },

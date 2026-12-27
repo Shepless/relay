@@ -2,10 +2,11 @@
 // the session: when it closes its signal aborts, so whatever that session was asked to do is dropped, never resumed.
 import {
   parseServerFrame, WORKER_PATHS, workerIdentity, workerJoinAnswer, workerJoinRequest, workerPairRequest, type ServerFrame,
-  type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest,
+  type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerTelemetry,
 } from '@relay-v3/contract';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
+import * as os from 'node:os';
 import type { PairedWorker } from './credential';
 
 const HANDSHAKE_MS = 10_000;
@@ -66,6 +67,43 @@ export async function redeemPairingCode(
   return workerIdentity.parse(await answer.json());
 }
 
+const MB = 1024 * 1024;
+
+type OsReader = Pick<typeof os, 'cpus' | 'totalmem' | 'freemem' | 'loadavg'>;
+
+/**
+ * Reads live load on any host `node:os` supports. CPU is the busy share since the previous call (the first call covers
+ * uptime). Memory in use is total minus free: on Linux free is MemAvailable, but on macOS it excludes reclaimable cache,
+ * so the figure there runs high and reads as "memory claimed" rather than "memory under pressure".
+ */
+export function createTelemetrySampler(host: OsReader = os): () => WorkerTelemetry {
+  let previous = cpuTimes(host);
+  return () => {
+    const now = cpuTimes(host);
+    const total = now.total - previous.total;
+    const busy = total > 0 ? 1 - (now.idle - previous.idle) / total : 0;
+    previous = now;
+    const totalBytes = host.totalmem();
+    const memTotalMb = Math.max(1, Math.round(totalBytes / MB));
+    return {
+      cpuPercent: Math.min(100, Math.max(0, Math.round(busy * 1000) / 10)),
+      memUsedMb: Math.min(memTotalMb, Math.max(0, Math.round((totalBytes - host.freemem()) / MB))),
+      memTotalMb,
+      load1m: Math.max(0, Math.round((host.loadavg()[0] ?? 0) * 100) / 100),
+    };
+  };
+}
+
+function cpuTimes(host: OsReader): { idle: number; total: number } {
+  let idle = 0;
+  let total = 0;
+  for (const { times } of host.cpus()) {
+    idle += times.idle;
+    total += times.user + times.nice + times.sys + times.idle + times.irq;
+  }
+  return { idle, total };
+}
+
 /** One authenticated connection, as the code handling its frames sees it. */
 export interface WorkerSession {
   /** Aborts when the connection ends: everything started for this session stops then. */
@@ -84,6 +122,8 @@ export interface LinkOptions {
   readonly signal: AbortSignal;
   readonly open?: (url: string) => WebSocket;
   readonly lookup?: Lookup;
+  /** Live load sent with each heartbeat; defaults to reading this machine. */
+  readonly sampleTelemetry?: () => WorkerTelemetry;
 }
 
 /** Runs one connection until it ends; true when the server accepted this worker on it. */
@@ -94,6 +134,7 @@ function connect(url: string, capabilities: WorkerCapabilities, options: LinkOpt
     const ended = new AbortController();
     let accepted = false;
     let heartbeat: NodeJS.Timeout | undefined;
+    const sample = options.sampleTelemetry ?? createTelemetrySampler();
     const send = (frame: WorkerFrame): void => {
       if (!ended.signal.aborted) socket.send(JSON.stringify(frame));
     };
@@ -112,7 +153,7 @@ function connect(url: string, capabilities: WorkerCapabilities, options: LinkOpt
     const deadline = setTimeout(() => end('The server did not answer in time'), HANDSHAKE_MS);
     const beat = (): void => {
       if (socket.bufferedAmount > MAX_BUFFERED_BYTES) return end('The connection stopped accepting data');
-      send({ type: 'heartbeat' });
+      send({ type: 'heartbeat', telemetry: sample() });
     };
     const receive = (data: unknown): void => {
       if (ended.signal.aborted) return;

@@ -35,6 +35,7 @@ test('each item opens somewhere real, an old run with no chat in the run inspect
     [{ kind: 'preview_down', entityId: 'p' }, { to: 'preview' }],
     [{ kind: 'sign_in', entityId: 'claude' }, { to: 'settings', section: 'subscriptions' }],
     [{ kind: 'connection', entityId: 'mcp:docs' }, { to: 'settings', section: 'connections' }],
+    [{ kind: 'worker_join', entityId: 'r' }, { to: 'settings', section: 'server.workers' }],
     [{ kind: 'constructor', entityId: 'x' }, { to: 'lead' }],
   ];
   for (const [from, to] of cases) expect(inboxDestination(from), from.kind).toEqual(to);

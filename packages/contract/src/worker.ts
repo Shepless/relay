@@ -115,6 +115,15 @@ export const workerCapabilities = object({
 });
 export type WorkerCapabilities = Infer<typeof workerCapabilities>;
 
+/** Live load a worker reports on each heartbeat; optional on the wire so older workers stay valid. */
+export const workerTelemetry = object({
+  cpuPercent: number({ min: 0, max: 100 }),
+  memUsedMb: number({ integer: true, min: 0 }),
+  memTotalMb: number({ integer: true, min: 1 }),
+  load1m: number({ min: 0 }),
+});
+export type WorkerTelemetry = Infer<typeof workerTelemetry>;
+
 /** A project's routing: `prefer_remote` falls back to the main computer, `remote_only` waits for a worker. */
 export const workerRoutingFields = {
   mode: oneOf(['local', 'prefer_remote', 'remote_only']),
@@ -280,7 +289,9 @@ const toolPiece = { jobId, callId: number({ integer: true, min: 1 }), chunk, las
 const workerFrame = discriminated(
   'type',
   object({ type: literal('auth'), protocol: literal(WORKER_PROTOCOL_VERSION), workerId, credential: text(256), capabilities: workerCapabilities }),
-  object({ type: literal('heartbeat') }),
+  // Older workers omit telemetry and stay valid. The reverse does not hold: a server from before telemetry rejects this
+  // strict frame and drops the worker, so update the server before its workers.
+  object({ type: literal('heartbeat'), telemetry: optional(workerTelemetry) }),
   object({ type: literal('job.output'), jobId, stream: oneOf(['stdout', 'stderr']), chunk }),
   /** A tool call the job's AI tool made, with its session's token; the main computer answers it. */
   object({ type: literal('job.tool'), ...toolPiece, path: oneOf(WORKER_TOOL_PATHS), token: text(256) }),

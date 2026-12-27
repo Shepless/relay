@@ -1042,6 +1042,8 @@ test('global.workers takes each op, bounds routing needs, and answers no credent
   }
   const worker = { id: workerId, name: 'box', status: 'offline', capabilities: null, createdAt: 1, lastSeenAt: null, projectIds: ['p1'], running: 0, slots: 0, signIns: [] };
   expect(output.safeParse({ workers: [worker], requests: [], setups: [], projects: [{ projectId: 'p1', mode: 'local', needs: [] }], pairing: { code: 'abc', expiresAt: 2, command: 'relay worker pair <server-url>' } })).toMatchObject({ ok: true });
+  const telemetry = { cpuPercent: 3, memUsedMb: 100, memTotalMb: 200, load1m: 0.1 };
+  for (const extra of [{ telemetry }, { telemetry: null }]) expect(output.safeParse({ workers: [{ ...worker, ...extra }], requests: [], setups: [], projects: [] })).toMatchObject({ ok: true });
   expect(output.safeParse({ workers: [{ ...worker, credential: 'secret' }], projects: [], requests: [], setups: [] })).toMatchObject({ ok: false });
 });
 
