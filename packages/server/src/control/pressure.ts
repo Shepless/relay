@@ -110,6 +110,8 @@ export class HostPressureMonitor implements HostPressure {
     if (needed) this.demand.add(source);
     else this.demand.delete(source);
     if (this.demand.size > 0 && this.stopTimer === null) {
+      // CPU use is a difference: without a baseline the first timed sample would call a busy host idle
+      this.last ??= { at: this.options.now(), ...this.options.readings.cpuTimes() };
       this.stopTimer = (this.options.every ?? unrefInterval)(this.sampleMs, () => this.tick());
     } else if (this.demand.size === 0 && this.stopTimer !== null) {
       this.stopTimer();
@@ -285,29 +287,47 @@ function loadOf(level: SustainedLoad['level'], since: number, reading: PressureR
 /**
  * Watches sampled host pressure: after `sustainedMs` (default 30 s) of continuous `saturated` or `critical` readings the
  * host has a sustained load, until a `normal`/`elevated` reading or `clear` (sampling stopped). `onChange` runs when one
- * begins, worsens or ends.
+ * begins, worsens or ends. `resume` answers the episode under way when the server last stopped: if the first reading is
+ * still high, that episode carries on.
  */
-export function createSustainedLoadWatch(options: { readonly now: () => number; readonly onChange: () => void; readonly sustainedMs?: number }) {
+export function createSustainedLoadWatch(options: {
+  readonly now: () => number;
+  readonly onChange: () => void;
+  readonly sustainedMs?: number;
+  readonly resume?: () => Pick<SustainedLoad, 'level' | 'since'> | null;
+}) {
   const sustainedMs = options.sustainedMs ?? SUSTAINED_HIGH_MS;
   let highSince: number | null = null;
-  let load: SustainedLoad | null = null;
-  const clear = (): void => {
+  /** Undefined until the first reading says how the host is. */
+  let load: SustainedLoad | null | undefined;
+  const resumed = () => (load === undefined ? (options.resume?.() ?? null) : null);
+  const end = (): void => {
     highSince = null;
-    if (load === null) return;
+    const ended = load ?? resumed();
     load = null;
-    options.onChange();
+    if (ended !== null) options.onChange();
+  };
+  // stopped before any reading, a resumable episode is still neither confirmed nor over
+  const clear = (): void => {
+    if (load !== undefined) end();
   };
   const sample = (reading: PressureReading): void => {
     const { level } = reading;
-    if (level !== 'saturated' && level !== 'critical') return clear();
+    if (level !== 'saturated' && level !== 'critical') return end();
     const now = options.now();
     highSince ??= now;
+    const episode = resumed();
+    if (episode !== null) {
+      load = loadOf(level === 'critical' ? level : episode.level, episode.since, reading);
+      return options.onChange();
+    }
+    load ??= null;
     const due = load === null ? now - highSince >= sustainedMs : load.level === 'saturated' && level === 'critical';
     if (!due) return;
     load = loadOf(level, load?.since ?? now, reading);
     options.onChange();
   };
-  return { sample, clear, current: (): SustainedLoad | null => load };
+  return { sample, clear, current: (): SustainedLoad | null | undefined => load };
 }
 
 function readOrEmpty(path: string): string {

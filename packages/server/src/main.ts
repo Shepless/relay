@@ -339,7 +339,7 @@ let sweepInbox = (): void => undefined;
 /** Sends the Inbox items that now alert; set with {@link sweepInbox}. */
 let sendAlerts: (alerts: readonly InboxAlert[]) => void = () => undefined;
 let updateAvailable: string | null = null;
-const loadWatch = createSustainedLoadWatch({ now: Date.now, onChange: () => sweepInbox() });
+const loadWatch = createSustainedLoadWatch({ now: Date.now, onChange: () => sweepInbox(), resume: () => hostInbox.loadEpisode() });
 pressure.onSample(() => {
   leases.tick();
   loadWatch.sample(pressure.current());
@@ -611,7 +611,8 @@ sweepInbox = () => {
 };
 conn.onChange((change) => {
   const { table, entityId } = change;
-  if (HOST_INBOX_TABLES.has(table)) sweepInbox();
+  // removing a project takes its Inbox rows with it, by cascade; its other writes (each summary) leave the Inbox as it was
+  if (HOST_INBOX_TABLES.has(table) || (table === 'projects' && store.projects.get(String(entityId)) === undefined)) sweepInbox();
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   // a workflow row may be a global default or any project's override: every followed project's list is re-read

@@ -10,11 +10,10 @@ import { SubscriptionService } from './subscriptions';
 
 const NOW = 10_000;
 
-/** A signed-in subscription that then lapsed, a registry that fails its test, and `p-a`'s preview crashed. */
 function host() {
   const clock = { now: NOW };
   const store = controlStore(clock);
-  const state = { update: null as string | null, load: null as SustainedLoad | null };
+  const state = { update: null as string | null, load: null as SustainedLoad | null | undefined };
   const make = () => new HostInbox({ store, now: () => clock.now, updateAvailable: () => state.update, sustainedLoad: () => state.load });
   return { clock, store, state, make, inbox: make() };
 }
@@ -24,6 +23,19 @@ function signIn(store: GlobalStore, signedIn: boolean): void {
   store.subscriptions.replaceQuotaWindows('claude', [], NOW, signedIn);
 }
 
+/** A tool server that passed its test, with its OAuth sign-in as `oauth` says. */
+function toolServer(store: GlobalStore, oauth: { status: 'connected' | 'auth_required'; lastError: string | null }): void {
+  store.mcpServers.save({
+    id: 'docs', name: 'Docs', slug: 'docs', transport: 'http', url: 'https://x.test/mcp', authMode: 'oauth', command: null, args: [], defaultScope: 'all_agents', entries: [],
+  });
+  store.mcpServers.recordTest('docs', { status: 'connected', toolCount: 1, toolNames: ['search'], httpKind: 'http', error: null });
+  store.mcpServers.saveOauth('docs', {
+    ...oauth, issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: null,
+    clientRegistration: null, redirectUri: null, scope: null, grantedAt: null, obtainedAt: null, expiresAt: null,
+  }, []);
+}
+
+/** A signed-in subscription that then lapsed, a registry that fails its test, and `p-a`'s preview crashed. */
 function breakThings(store: GlobalStore): void {
   signIn(store, true);
   signIn(store, false);
@@ -41,20 +53,28 @@ const refOf = (inbox: HostInbox, kind: string) => {
 
 test('each broken thing is one item, sent once across restarts, gone once it recovers; a crashed preview counts in its project', () => {
   const { store, state, make, inbox } = host();
+  // never signed in to is not broken
+  toolServer(store, { status: 'auth_required', lastError: null });
   expect(inbox.sweep()).toEqual([]);
   breakThings(store);
+  toolServer(store, { status: 'auth_required', lastError: 'Sign in again: the server revoked this sign-in' });
   state.update = 'v9';
   state.load = { level: 'saturated', since: 5_000, title: 'High host load', body: 'CPU 95%' };
 
   expect(sent(inbox.sweep()).sort()).toEqual([
-    'host:connection:highSignIn', 'host:high_load:normalHighLoad', 'host:host_update:normalHostUpdate', 'host:sign_in:highSignIn', 'p-a:preview_down:highPreviewDown',
+    'host:connection:highSignIn', 'host:connection:highSignIn', 'host:high_load:normalHighLoad', 'host:host_update:normalHostUpdate', 'host:sign_in:highSignIn', 'p-a:preview_down:highPreviewDown',
   ]);
+  expect(inbox.view().items.map(({ item }) => item.entityId)).toEqual(expect.arrayContaining(['mcp:docs', 'registry:reg']));
   expect(inbox.sweep()).toEqual([]);
   // a restart knows neither the update nor the load yet: neither is sent again once it does
+  const { load } = state;
   state.update = null;
+  state.load = undefined;
   const restarted = make();
   expect(restarted.sweep()).toEqual([]);
+  expect(restarted.loadEpisode()).toEqual({ level: 'saturated', since: 5_000 });
   state.update = 'v9';
+  state.load = load;
   expect(restarted.sweep()).toEqual([]);
 
   const view = systemViews(store, () => 'cold', undefined, undefined, () => NOW, restarted)('globalInbox') as { value: ReturnType<typeof globalInbox> };
@@ -63,9 +83,11 @@ test('each broken thing is one item, sent once across restarts, gone once it rec
 
   signIn(store, true);
   store.integrations.recordTest('reg', { status: 'connected', error: null });
+  toolServer(store, { status: 'connected', lastError: null });
   state.load = null;
   state.update = null;
   expect(restarted.sweep()).toEqual([]);
+  expect(restarted.loadEpisode()).toBeNull();
   expect(listed(restarted)).toEqual(['preview_down']);
   // lost again later is a new alert
   signIn(store, false);
@@ -140,4 +162,16 @@ test('a reported head sends only what is new since the stored one, and a woken s
   clock.now = NOW + 2_000;
   expect(titles(inbox.receiveHead('p-a', headOf(question('3'))))).toEqual(['Q3']);
   expect(inbox.sweep()).toEqual([]);
+});
+
+test('an item put away and restored is not sent again, even across a restart, while its next version is', () => {
+  const { make, inbox } = host();
+  const failed = (occurrence: string) => question('1', { kind: 'run', occurrence, canDismiss: true, alertKey: 'highFailedRun' });
+  inbox.receiveHead('p-a', headOf());
+  expect(inbox.receiveHead('p-a', headOf(failed('1')))).toHaveLength(1);
+  inbox.receiveHead('p-a', headOf());
+  const restarted = make();
+  expect(restarted.sweep()).toEqual([]);
+  expect(restarted.receiveHead('p-a', headOf(failed('1')))).toEqual([]);
+  expect(restarted.receiveHead('p-a', headOf(failed('2')))).toHaveLength(1);
 });

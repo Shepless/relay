@@ -38,9 +38,8 @@ function monitor() {
 test('the CPU percent is a 2 s EWMA over the usable cores, and load is read per usable core', () => {
   const { pressure, busy, host } = monitor();
   pressure.setDemand('engines', true);
-  busy(0);
   busy(100);
-  // the first delta is taken whole, then each sample moves the average 30% of the way
+  // the first timed sample is a delta from when the timer started, taken whole, then each sample moves the average 30% of the way
   expect(pressure.current()).toMatchObject({ cpuPercent: 100, load1m: 0.4, loadPerCore: 0.1 });
   busy(0);
   expect(pressure.current().cpuPercent).toBe(70);
@@ -184,4 +183,26 @@ test('a sustained load starts after 30 s of pressure, only worsens, and clears o
   watch.clear();
   expect(watch.current()).toBeNull();
   expect(onChange).toHaveBeenCalledTimes(5);
+});
+
+test('after a restart a load still there is the same episode at once, and one that is gone ends it', () => {
+  const reading = (level: PressureReading['level']): PressureReading =>
+    ({ level, cpuPercent: 94, load1m: 6, loadPerCore: 1.5, memAvailableBytes: 2 * GB, memTotalBytes: 16 * GB, diskFreeBytes: 20 * GB });
+  const onChange = vi.fn();
+  const restarted = () => createSustainedLoadWatch({ now: () => 500_000, onChange, resume: () => ({ level: 'critical', since: 130_000 }) });
+
+  const still = restarted();
+  still.clear(); // sampling stopped before it said anything
+  expect(still.current()).toBeUndefined();
+  still.sample(reading('saturated'));
+  expect(still.current()).toMatchObject({ level: 'critical', since: 130_000 });
+  still.sample(reading('normal'));
+  still.sample(reading('saturated')); // what ended does not resume again
+  expect(still.current()).toBeNull();
+  expect(onChange).toHaveBeenCalledTimes(2);
+
+  const gone = restarted();
+  gone.sample(reading('normal'));
+  expect(gone.current()).toBeNull();
+  expect(onChange).toHaveBeenCalledTimes(3);
 });
