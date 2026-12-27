@@ -1,6 +1,6 @@
 // The Efficiency Advisor behind `efficiency.report`: fixed rules over the rollups, check stats and runner aborts, no
 // model call, so the same history always gives the same suggestions in the same order.
-import type { RpcOutput } from '@relay-v3/contract';
+import { describeProblem, ownerLabel, routeLabel, type ProblemParams, type ProblemReason, type RpcOutput } from '@relay-v3/contract';
 import type { EfficiencyStore, HealthRun } from '@relay-v3/storage';
 import { stripAnsi, VERDICT } from '../pipeline/log-excerpt';
 import { CHANGED_FILES_ENV } from '../execution/check-execution';
@@ -63,6 +63,12 @@ const routeOf = (row: StepRanking): string =>
 const percent = (rate: number): string => `${Math.round(rate * 100)}%`;
 const seconds = (ms: number): string => `${Math.round(ms / 1000)}s`;
 const usd = (amount: number): string => `$${amount.toFixed(2)}`;
+/** A shared problem sentence and its next step, as one line of advice. */
+const worded = (reason: ProblemReason, params: ProblemParams): string => {
+  const { body, nextStep } = describeProblem(reason, params);
+  return nextStep === undefined ? body : `${body} ${nextStep}`;
+};
+const labelOf = (row: StepRanking): string => routeLabel(row);
 const judged = (row: StepRanking): boolean => row.dispatches >= MIN_DISPATCHES;
 /** A route with a real price: an unmetered one (Codex, an unreported runner) reads $0.00 and must never be compared as "cheaper". */
 const priced = (row: StepRanking): boolean => row.costSource !== 'unknown' && row.avgCostUsd > 0;
@@ -88,7 +94,7 @@ function cacheBleed(rows: readonly StepRanking[]): Suggestion[] {
     .filter((row) => judged(row) && row.cacheHitRate !== null && row.cacheHitRate < CACHE_BLEED_BELOW)
     .map((row) => ({
       kind: 'cache_bleed', workflowSlug: row.workflowSlug, stepName: row.stepName, route: routeOf(row), instead: null,
-      detail: `Only ${percent(row.cacheHitRate ?? 0)} of prompt tokens came from cache: the start of the prompt is changing between turns, so it cannot be reused`,
+      detail: `Only ${percent(row.cacheHitRate ?? 0)} of what the model read was reused: the start of its instructions keeps changing, so it pays to read them again.`,
     }));
 }
 
@@ -114,7 +120,7 @@ function overProvisioned(steps: readonly StepRanking[][]): Suggestion[] {
     return [{
       kind: 'over_provisioned', workflowSlug: row.workflowSlug, stepName: row.stepName, route: routeOf(row), instead: routeOf(cheaper),
       savingUsd: saving,
-      detail: `${routeOf(cheaper)} passes first time as often for ${usd(cheaper.avgCostUsd)} a dispatch against ${usd(row.avgCostUsd)}: about ${usd(saving)} saved over this window`,
+      detail: `${worded('cheaper_model_works', { model: labelOf(cheaper), cheaper: usd(cheaper.avgCostUsd), current: usd(row.avgCostUsd) })} About ${usd(saving)} saved over this period.`,
     }];
   }));
 }
@@ -127,10 +133,12 @@ function falseEconomy(steps: readonly StepRanking[][]): Suggestion[] {
       .filter((other) => other !== row && rated(other) && other.avgCostUsd > row.avgCostUsd && costPerPass(other) < costPerPass(row))
       .sort((a, b) => costPerPass(a) - costPerPass(b))[0];
     if (!better) return [];
-    const perPass = Number.isFinite(costPerPass(row)) ? usd(costPerPass(row)) : 'never passed first time';
+    const perPass = Number.isFinite(costPerPass(row))
+      ? `costs more for each first-time success (${usd(costPerPass(row))} against ${usd(costPerPass(better))})`
+      : 'never got it right first time';
     return [{
       kind: 'false_economy', workflowSlug: row.workflowSlug, stepName: row.stepName, route: routeOf(row), instead: routeOf(better),
-      detail: `Cheaper a dispatch (${usd(row.avgCostUsd)} against ${usd(better.avgCostUsd)}) but dearer a first-pass success (${perPass} against ${usd(costPerPass(better))}): its retries cost more than they save`,
+      detail: `Cheaper each run (${usd(row.avgCostUsd)} against ${usd(better.avgCostUsd)}) but it ${perPass}, so its retries cost more than they save.`,
     }];
   }));
 }
@@ -148,12 +156,9 @@ function bottlenecks(steps: readonly StepTime[]): Suggestion[] {
   return slowest.map((step) => ({
     kind: 'bottleneck', workflowSlug: step.workflowSlug, stepName: step.stepName, route: null, instead: null,
     impactMs: step.waitMs + step.heldMs,
-    detail: `${percent(spent(step) / total)} of all step time (active ${Math.round(step.activeMs / 1000)}s, waiting ${Math.round(step.waitMs / 1000)}s, held ${Math.round(step.heldMs / 1000)}s)`,
+    detail: `${percent(spent(step) / total)} of all step time (${seconds(step.activeMs)} working, ${seconds(step.waitMs)} waiting, ${seconds(step.heldMs)} on hold).`,
   }));
 }
-
-/** How a suggestion names the phase a check ran in; an initial check is the plain case and goes unnamed. */
-const PHASE_LABEL: Readonly<Record<CheckStat['phase'], string>> = { initial: '', merge_retest: 'Merge retest', baseline: 'Baseline on main' };
 
 /** The folder a check ran in when it is not the repository root. */
 const subfolderOf = (check: CheckStat): string | undefined => (check.cwd === undefined || check.cwd === '.' ? undefined : check.cwd);
@@ -161,7 +166,7 @@ const subfolderOf = (check: CheckStat): string | undefined => (check.cwd === und
 /** A suggestion about one check command in one folder and phase, the detail led by the folder and phase unless it is the root's initial check. */
 const aboutCheck = (kind: Suggestion['kind'], check: CheckStat, detail: string, impactMs?: number): Suggestion => {
   const cwd = subfolderOf(check);
-  const lead = [cwd, check.phase === 'initial' ? undefined : PHASE_LABEL[check.phase]].filter((part) => part !== undefined).join(' · ');
+  const lead = [cwd, check.phase === 'initial' ? undefined : ownerLabel('checkPhase', check.phase)].filter((part) => part !== undefined).join(' · ');
   return {
     kind, workflowSlug: null, stepName: null, route: null, instead: null, command: check.command,
     ...(impactMs === undefined ? {} : { impactMs }),
@@ -182,14 +187,14 @@ const checkOversubscribed = (checks: readonly CheckStat[]): Suggestion[] => wors
     && check.avgCpuBudget > 0 && check.cpuParallelism > check.avgCpuBudget * OVERSUBSCRIBED_BY,
   oversubscription,
   (check) => aboutCheck('check_oversubscribed', check,
-    `Runs ${(check.cpuParallelism ?? 0).toFixed(1)} CPUs in parallel on a budget of ${(check.avgCpuBudget ?? 0).toFixed(1)}: cap its workers to RELAY_CPU_BUDGET (e.g. VITEST_MAX_WORKERS, or PYTEST_XDIST_AUTO_NUM_WORKERS with pytest -n auto) instead of a hard-coded count`));
+    worded('check_uses_too_much', { used: (check.cpuParallelism ?? 0).toFixed(1), allowed: (check.avgCpuBudget ?? 0).toFixed(1) })));
 
 const checkContention = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
   (check) => check.measuredRuns >= MIN_MEASURED_RUNS && check.avgLeaseWaitMs !== null && check.avgLeaseWaitMs >= CONTENTION_WAIT_MS
     && check.avgLeaseWaitMs >= check.avgDurationMs * CONTENTION_SHARE,
   (check) => check.avgLeaseWaitMs ?? 0,
   (check) => aboutCheck('check_contention', check,
-    `Waits ${seconds(check.avgLeaseWaitMs ?? 0)} on average (up to ${seconds(check.maxLeaseWaitMs ?? 0)}) for a free test slot before a ${seconds(check.avgDurationMs)} run${check.maxHostLoadPeak === null ? '' : `, host load peaking at ${check.maxHostLoadPeak.toFixed(1)}`}: run fewer slices at once or move it to a cheaper, narrower check`,
+    `Waits ${seconds(check.avgLeaseWaitMs ?? 0)} on average (up to ${seconds(check.maxLeaseWaitMs ?? 0)}) for a free test slot before a ${seconds(check.avgDurationMs)} run${check.maxHostLoadPeak === null ? '' : `, while the computer’s load reached ${check.maxHostLoadPeak.toFixed(1)}`}. Run fewer slices at once, or use a quicker, narrower check.`,
     (check.avgLeaseWaitMs ?? 0) * check.measuredRuns));
 
 const timeoutShare = (check: CheckStat): number => (check.runs > 0 ? check.timedOut / check.runs : 0);
@@ -197,19 +202,19 @@ const checkFlakyTimeouts = (checks: readonly CheckStat[]): Suggestion[] => worst
   (check) => check.runs >= MIN_CHECK_RUNS && check.timedOut >= MIN_TIMEOUTS && check.passed > 0 && timeoutShare(check) >= FLAKY_TIMEOUT_SHARE,
   timeoutShare,
   (check) => aboutCheck('check_flaky_timeouts', check,
-    `Timed out ${check.timedOut} of ${check.runs} runs yet passed ${check.passed}: a timeout that comes and goes is load, a hang or a race, not the change; find the slow test or raise its timeout rather than repairing code`));
+    `Timed out ${check.timedOut} of ${check.runs} runs yet passed ${check.passed}: a time limit that is only sometimes hit points to a busy computer or a stuck test, not the change. Find the slow test or allow it more time rather than changing code.`));
 
 const checkHighMemory = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
   (check) => check.measuredRuns >= MIN_MEASURED_RUNS && check.peakRssMb !== null && check.peakRssMb >= HIGH_MEMORY_MB,
   (check) => check.peakRssMb ?? 0,
   (check) => aboutCheck('check_high_memory', check,
-    `Peaks at ${check.peakRssMb ?? 0} MB resident${check.peakProcs === null ? '' : ` across ${check.peakProcs} processes`}: fewer workers or a heap cap (NODE_OPTIONS=--max-old-space-size) keeps it from starving other slices`));
+    `Uses up to ${check.peakRssMb ?? 0} MB of memory${check.peakProcs === null ? '' : ` across ${check.peakProcs} processes`}. Ask Lead to make it use less, so other slices aren’t starved.`));
 
 const checkSlow = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
   (check) => check.runs >= MIN_CHECK_RUNS && check.avgDurationMs >= SLOW_CHECK_MS,
   (check) => check.avgDurationMs,
   (check) => aboutCheck('check_slow', check,
-    `Takes ${seconds(check.avgDurationMs)} on average (longest ${seconds(check.maxDurationMs)}) over ${check.runs} runs, ${seconds(check.totalDurationMs)} in all: run only the affected tests on repair, or split the suite`,
+    `Takes ${seconds(check.avgDurationMs)} on average (longest ${seconds(check.maxDurationMs)}) over ${check.runs} runs, ${seconds(check.totalDurationMs)} in all: run only the affected tests when fixing, or split the tests into smaller groups.`,
     check.totalDurationMs));
 
 const failShare = (check: CheckStat): number => (check.runs > 0 ? check.failed / check.runs : 0);
@@ -219,7 +224,7 @@ const mergeRetestOverhead = (checks: readonly CheckStat[]): Suggestion[] => wors
     && (failShare(check) >= RETEST_FAIL_SHARE || check.totalDurationMs >= RETEST_TOTAL_MS),
   (check) => check.totalDurationMs,
   (check) => aboutCheck('merge_retest_overhead', check,
-    `${check.runs} retests after merging main failed ${check.failed} (${percent(failShare(check))}) and took ${seconds(check.totalDurationMs)} in all: merge slices that touch the same files one after another, or keep slices smaller so main moves less under each`,
+    `${check.runs} re-runs before merging failed ${check.failed} (${percent(failShare(check))}) and took ${seconds(check.totalDurationMs)} in all. Merge slices that touch the same files one after another, or keep slices smaller.`,
     check.totalDurationMs));
 
 function runnerAbortRate(aborts: readonly RunnerAbortStat[]): Suggestion[] {
@@ -229,7 +234,7 @@ function runnerAbortRate(aborts: readonly RunnerAbortStat[]): Suggestion[] {
     .sort((a, b) => b.abortRate - a.abortRate || b.dispatches - a.dispatches || compareText(label(a), label(b)))
     .map((row) => ({
       kind: 'runner_abort_rate', workflowSlug: null, stepName: null, route: label(row), instead: null, command: null,
-      detail: `Aborted ${row.aborts} of ${row.dispatches} dispatches (${percent(row.abortRate)}: ${row.noVerdict} without a verdict, ${row.runnerError} runner errors): move it down the step's slot list or check its connector`,
+      detail: worded('model_stops_early', { stopped: row.aborts, total: row.dispatches }),
     }));
 }
 

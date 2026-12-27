@@ -135,6 +135,8 @@ test('expanding a step shows check runs, and View transcript opens the step sess
   await view.answer('efficiency.sliceWaterfall', waterfall({ steps: [step({ sessionId: '66666666-6666-4666-8666-666666666666' as NonNullable<Step['sessionId']> }), step({ dispatchId: 'd2', stepName: 'test', checkRuns: [CHECK] })] }));
   stepRows().forEach((row) => click(row.querySelector('button')));
   expect(text()).toContain('npm test');
+  for (const words of ['Opus · High effort (Claude)', 'First run', 'Failed', 'Wait']) expect(text()).toContain(words);
+  expect(text()).not.toMatch(/claude\/|@high|[Ll]ease|tests_failed/);
   expect(body('button').filter((node) => node.textContent === 'View transcript')).toHaveLength(1);
   click(button('View transcript'));
   expect(view.transcripts()).toEqual(['66666666-6666-4666-8666-666666666666']);

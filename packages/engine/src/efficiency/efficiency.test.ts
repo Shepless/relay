@@ -101,7 +101,7 @@ test('the advisor flags cache bleed, an over-provisioned model, a false-economy 
     { kind: 'bottleneck', stepName: 'review', route: null, instead: null },
   ]);
   expect(suggestions.map((s) => s.savingUsd)).toEqual([undefined, 4.5, undefined, undefined, undefined]);
-  expect(suggestions[1]?.detail).toContain('about $4.50 saved');
+  expect(suggestions[1]?.detail).toContain('About $4.50 saved');
 });
 
 type Ranking = Parameters<typeof adviseEfficiency>[0][number];

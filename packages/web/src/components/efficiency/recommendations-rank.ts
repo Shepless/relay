@@ -1,6 +1,5 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { modelLabel, ownerLabel, plainLabel, routeLabel, type RpcOutput } from '@relay-v3/contract';
 import { navigate, openSettings, projectHref } from '../../layouts/nav';
-import { formatModelName } from '../relay/StepRunner';
 import type { StatusTone } from '../relay/Status';
 import { compactHours, dollars } from './format';
 
@@ -35,7 +34,7 @@ const SUGGESTION_RULES: Readonly<Record<Suggestion['kind'], SuggestionRule>> = {
 const OPEN_WORKFLOWS: SuggestionAction = { label: 'Open Workflows', open: () => openSettings('workflows') };
 const OPEN_SUBSCRIPTIONS: SuggestionAction = { label: 'Open Subscriptions', open: () => openSettings('subscriptions') };
 const PROJECT_SETTINGS: SuggestionAction = { label: 'Project settings', open: (projectId) => navigate(projectHref(projectId, 'settings')) };
-const RESOURCE_GOVERNOR: SuggestionAction = { label: 'Resource governor', open: () => openSettings('server', 'resources') };
+const RESOURCE_GOVERNOR: SuggestionAction = { label: 'Resource settings', open: () => openSettings('server', 'resources') };
 
 const SUGGESTION_ACTIONS: Readonly<Record<Suggestion['kind'], SuggestionAction>> = {
   cache_bleed: OPEN_WORKFLOWS,
@@ -60,6 +59,8 @@ interface RankedRecommendation {
   readonly action: SuggestionAction;
   readonly headline: string;
   readonly subject: string | null;
+  /** The suggested model in plain words; null when there is nothing to switch to. */
+  readonly insteadLabel: string | null;
   readonly mergedCount: number;
   readonly impactLabel: string | null;
   readonly impactSub: string | null;
@@ -75,22 +76,43 @@ function dedupeKeyOf(suggestion: Suggestion): string {
   return `${suggestion.kind}:step:${suggestion.workflowSlug ?? ''}:${suggestion.stepName ?? ''}`;
 }
 
-function formatRouteBrief(route: string): string {
-  const modelPart = route.split('/')[1] ?? route;
-  const slug = modelPart.split('@')[0]?.split(':')[0] ?? modelPart;
-  return formatModelName(slug);
+/** The parts of a stored `runner/model@effort:speed` route; a route with no model is just its AI tool. */
+function partsOf(route: string) {
+  const [, runner = route, model = null, effort = null, speed = null] = /^([^/]+)(?:\/([^@]+?)(?:@([^:]+))?(?::([^:]+))?)?$/.exec(route) ?? [];
+  return { runner, model, effort, speed };
 }
 
-/** Plain words only: commands and route keys stay in the row's subject and detail lines. */
+function modelBrief(route: string): string {
+  const { runner, model } = partsOf(route);
+  return model === null ? ownerLabel('aiTool', runner) : modelLabel(model);
+}
+
+/** "Opus" to "Sonnet"; two settings of one model are told apart by their full labels. */
+function swapOf(route: string, instead: string): string {
+  const brief = [modelBrief(instead), modelBrief(route)] as const;
+  const [to, from] = brief[0] === brief[1] ? [routeLabel(partsOf(instead)), routeLabel(partsOf(route))] : brief;
+  return `Use ${to} instead of ${from}`;
+}
+
+function subjectOf({ command, route, workflowSlug, stepName }: Suggestion): string | null {
+  if (command !== undefined && command !== null) return command;
+  if (route !== null) return routeLabel(partsOf(route));
+  const step = stepName === null ? null : ownerLabel('step', stepName);
+  return [workflowSlug === null ? null : plainLabel(workflowSlug), step].filter((part) => part !== null).join(' · ') || null;
+}
+
+const onStep = (step: string | null): string => (step === null ? '' : ` for the ${step} step`);
+
+/** Plain words only: a command stays in the row's subject line. */
 function headlineOf(suggestion: Suggestion, rule: SuggestionRule): string {
   const { kind, route, instead, stepName } = suggestion;
-  const onStep = stepName !== null ? ` for the ${stepName} step` : '';
+  const step = stepName === null ? null : ownerLabel('step', stepName);
   if ((kind === 'over_provisioned' || kind === 'false_economy') && route !== null && instead !== null) {
-    return `Use ${formatRouteBrief(instead)} instead of ${formatRouteBrief(route)}${onStep}`;
+    return `${swapOf(route, instead)}${onStep(step)}`;
   }
-  if (kind === 'cache_bleed' && route !== null) return `${formatRouteBrief(route)} pays to re-read context${onStep}`;
-  if (kind === 'runner_abort_rate' && route !== null) return `${formatRouteBrief(route)} often stops early`;
-  if (kind === 'bottleneck' && stepName !== null) return `The ${stepName} step takes much of the time`;
+  if (kind === 'cache_bleed' && route !== null) return `${modelBrief(route)} pays to re-read context${onStep(step)}`;
+  if (kind === 'runner_abort_rate' && route !== null) return `${modelBrief(route)} often stops early`;
+  if (kind === 'bottleneck' && step !== null) return `The ${step} step takes much of the time`;
   return rule.title;
 }
 
@@ -133,15 +155,14 @@ export function groupAndRankSuggestions(
     .slice(0, limit)
     .map(([key, { primary, mergedCount }]): RankedRecommendation => {
       const rule = SUGGESTION_RULES[primary.kind];
-      const subject = primary.command ?? primary.route
-        ?? ([primary.workflowSlug, primary.stepName].filter((part) => part !== null).join(' · ') || null);
       return {
         key,
         suggestion: primary,
         rule,
         action: SUGGESTION_ACTIONS[primary.kind],
         headline: headlineOf(primary, rule),
-        subject,
+        subject: subjectOf(primary),
+        insteadLabel: primary.instead === null ? null : routeLabel(partsOf(primary.instead)),
         mergedCount,
         ...formatImpact(primary),
       };

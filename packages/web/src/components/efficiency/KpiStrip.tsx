@@ -48,7 +48,7 @@ function cacheHitRate(models: Report['cacheByModel']): number | null {
   return prompt === 0 ? null : hits / prompt;
 }
 
-const CATEGORY_LABEL: Readonly<Record<Report['spend']['categories'][number]['category'], string>> = {
+export const CATEGORY_LABEL: Readonly<Record<Report['spend']['categories'][number]['category'], string>> = {
   delivery: 'Delivery',
   lead_chat: 'Lead Chat',
   playbook: 'Playbooks',
@@ -149,7 +149,7 @@ function timeKpi(releases: readonly Release[], timeSplit: Report['timeSplit'] | 
   const { totalTimeMs, workingPct, waitingPct } = timeSplitStats(timeSplit);
   return {
     value: clockSpan(median),
-    tail: p90 !== null ? `p90 ${clockSpan(p90)}` : undefined,
+    tail: p90 !== null ? `9 in 10 within ${clockSpan(p90)}` : undefined,
     sub: totalTimeMs > 0 ? (
       <>
         <span><strong className="font-medium text-foreground">{workingPct}%</strong> working</span>
@@ -179,7 +179,7 @@ function firstPassKpi(releases: readonly Release[], rows: readonly Report['rows'
         {cacheHit !== null && (
           <>
             <span aria-hidden="true">·</span>
-            <span>cache hit <strong className="font-medium text-foreground">{percent(cacheHit)}</strong></span>
+            <span><strong className="font-medium text-foreground">{percent(cacheHit)}</strong> of reading reused</span>
           </>
         )}
       </>
@@ -206,7 +206,7 @@ function reworkTaxKpi(spend: Report['spend'], rows: readonly Report['rows'][numb
       <>
         <span><strong className="font-medium text-foreground">{spendTaxPct}%</strong> of spend</span>
         <span aria-hidden="true">·</span>
-        <span><strong className="font-medium text-foreground">{timeTaxPct}%</strong> of slice time in repairs, retests &amp; waits</span>
+        <span><strong className="font-medium text-foreground">{timeTaxPct}%</strong> of slice time in repairs, re-runs &amp; waits</span>
       </>
     ),
     bar: spendTaxPct > 0 ? [{ pct: spendTaxPct, hatched: true }] : [],

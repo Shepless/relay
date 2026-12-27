@@ -77,13 +77,25 @@ test('each bad-actor rule fires on its own signal, with an actionable detail', (
     { kind: 'runner_abort_rate', command: null, route: 'agy/gemini' },
   ]);
   expect(found.map((s) => s.impactMs)).toEqual([undefined, 450_000, undefined, undefined, 4_000_000, 100_000, undefined]);
-  expect(found[0]?.detail).toContain('RELAY_CPU_BUDGET');
+  expect(found[0]?.detail).toContain('uses about 6.0 processors when Relay set aside 2.0');
   expect(found[1]?.detail).toContain('45s');
   expect(found[2]?.detail).toContain('Timed out 3 of 10');
   expect(found[3]?.detail).toContain('6000 MB');
   expect(found[4]?.detail).toContain('400s');
-  expect(found[5]?.detail).toMatch(/^Merge retest: 4 retests after merging main failed 2 \(50%\)/);
-  expect(found[6]?.detail).toContain('Aborted 4 of 10');
+  expect(found[5]?.detail).toMatch(/^Re-run before merging: 4 re-runs before merging failed 2 \(50%\)/);
+  expect(found[6]?.detail).toContain('Stopped early on 4 of 10 runs.');
+  for (const { detail } of found) expect(detail).not.toMatch(/[Dd]ispatch|[Ll]ease|[A-Z]+_[A-Z_]+|\w\/\w|@/);
+});
+
+test('model advice names models and efforts in plain words, never as route strings', () => {
+  const row = { workflowSlug: 'feature', stepName: 'build', stepType: 'agent', runner: 'claude', speed: null, effort: 'low', dispatches: 4, cacheHitRate: 0.9, costSource: 'reported' };
+  const rows = [
+    { ...row, model: 'claude-opus-4-6', firstPassRate: 0.75, avgCostUsd: 0.48 },
+    { ...row, model: 'claude-haiku-4-5', firstPassRate: 0.75, avgCostUsd: 0.12 },
+  ] as unknown as Parameters<typeof adviseEfficiency>[0];
+  expect(adviseEfficiency(rows, []).map((s) => s.detail)).toEqual([
+    'Haiku 4.5 · Low effort (Claude) gets it right first time just as often, at $0.12 a run instead of $0.48. About $1.44 saved over this period.',
+  ]);
 });
 
 test('a suggestion about a check outside the repository root names its folder, and the same command in two folders is judged apart', () => {
@@ -96,9 +108,9 @@ test('a suggestion about a check outside the repository root names its folder, a
     runnerAborts: [],
   });
   expect(found.map(({ kind, cwd, detail }) => [kind, cwd, detail.split(':')[0]])).toEqual([
-    ['check_oversubscribed', undefined, 'Runs 6.0 CPUs in parallel on a budget of 2.0'],
+    ['check_oversubscribed', undefined, 'This check uses about 6.0 processors when Relay set aside 2.0. Ask Lead to make it respect Relay’s limit.'],
     ['check_oversubscribed', 'ticket fetcher', 'ticket fetcher'],
-    ['merge_retest_overhead', 'game', 'game · Merge retest'],
+    ['merge_retest_overhead', 'game', 'game · Re-run before merging'],
   ]);
 });
 
@@ -172,7 +184,7 @@ test('efficiency.report reads check stats by phase, runner aborts and every over
   expect(report.checkStats.map(({ command, phase, runs }) => [command, phase, runs])).toEqual([['npm test', 'baseline', 4], ['npm test', 'merge_retest', 3]]);
   expect(report.checkStats[0]).toMatchObject({ cpuParallelism: 6 });
   expect(report.suggestions?.map((s) => s.kind)).toEqual(['bottleneck', 'check_oversubscribed', 'merge_retest_overhead', 'runner_abort_rate']);
-  expect(report.suggestions?.[1]?.detail).toMatch(/^Baseline on main: /);
+  expect(report.suggestions?.[1]?.detail).toMatch(/^Before any changes: /);
   expect(report).toMatchObject({
     releases: [{ releaseId: 'rel', sliceCount: 1 }],
     spend: { categories: [{ category: 'delivery', dispatches: 6 }] },

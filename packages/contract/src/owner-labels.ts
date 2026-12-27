@@ -1,7 +1,7 @@
 // The owner's words for Relay's stored keys. Every map is a full record over its key list, so a new key without a
 // label fails the type check; a value stored by a newer or older Relay falls back through `plainLabel`.
 import { CHECK_TRIAL_OUTCOMES } from './checks';
-import { EFFORTS, RESERVED_STEP_NAMES, STEP_TYPES } from './pipeline';
+import { EFFORTS, FAILURE_KINDS, RESERVED_STEP_NAMES, STEP_TYPES } from './pipeline';
 import { CHECK_PHASES } from './rpc/efficiency';
 import { WORKER_AI_TOOLS } from './worker';
 
@@ -60,6 +60,17 @@ export const CHECK_OUTCOME_LABELS: Labels<(typeof CHECK_OUTCOMES)[number]> = {
   skipped: 'Skipped',
 };
 
+export const FAILURE_KIND_LABELS: Labels<(typeof FAILURE_KINDS)[number]> = {
+  tests_failed: 'Some tests failed',
+  did_not_run: 'Did not run',
+  timed_out: 'Ran out of time',
+  merge_conflict: 'Clashed with newer work',
+  empty_build: 'Nothing was changed',
+  scope_violation: 'Changed more than asked',
+  no_verdict: 'Gave no decision',
+  runner_error: 'The AI tool stopped with an error',
+};
+
 export const CHECK_PHASE_LABELS: Labels<(typeof CHECK_PHASES)[number]> = {
   initial: 'First run',
   merge_retest: 'Re-run before merging',
@@ -83,12 +94,35 @@ export const AI_TOOL_LABELS: Labels<(typeof WORKER_AI_TOOLS)[number]> = {
   copilot: 'GitHub Copilot',
 };
 
-/** `claude-haiku-4-5` as "Haiku 4.5"; a model id with no recognisable family reads as sentence-cased text. */
+/** `claude-haiku-4-5` as "Haiku 4.5" and `gpt-6.3-astra` as "GPT-6.3 Astra"; a release date and `@effort` are dropped. */
 export function modelLabel(modelId: string): string {
-  const match = /^(?:[a-z]+\/)?(?:claude-)?(haiku|sonnet|opus|fable)-(\d+)(?:-(\d+))?/.exec(modelId);
-  if (!match) return plainLabel(modelId.replace(/@.*$/, ''));
-  const [, family, major, minor] = match;
-  return `${plainLabel(family ?? '')} ${minor === undefined ? major : `${major}.${minor}`}`;
+  const id = modelId.replace(/@.*$/, '').replace(/^[a-z]+\//, '').replace(/-\d{8}$/, '');
+  const match = /^(?:claude-)?(haiku|sonnet|opus|fable)-(\d+)(?:-(\d+))?/.exec(id);
+  if (match) {
+    const [, family, major, minor] = match;
+    return `${plainLabel(family ?? '')} ${minor === undefined ? major : `${major}.${minor}`}`;
+  }
+  // Version numbers keep their dots, which `plainLabel` would split.
+  if (!/^(?:gpt|gemini)-/.test(id)) return plainLabel(id);
+  const words = id.split(/[-_]+/).filter(Boolean).map((word) => (word === 'gpt' ? 'GPT' : word.charAt(0).toUpperCase() + word.slice(1)));
+  return words.join(' ').replace(/^GPT (?=\d)/, 'GPT-');
+}
+
+interface LabelledRoute {
+  readonly runner: string;
+  readonly model: string | null;
+  readonly effort?: string | null;
+  readonly speed?: string | null;
+}
+
+/** A model choice as the owner reads it: "Opus 5.6 · High effort (Claude)"; with no model, just the AI tool. */
+export function routeLabel({ runner, model, effort, speed }: LabelledRoute): string {
+  const tool = ownerLabel('aiTool', runner);
+  if (model === null) return tool;
+  const parts = [modelLabel(model), effort ? ownerLabel('effort', effort) : null, speed ? plainLabel(speed) : null];
+  const text = parts.filter((part) => part !== null).join(' · ');
+  // A model named only for its tool ("gemini") would read "Gemini (Gemini)".
+  return text === tool ? text : `${text} (${tool})`;
 }
 
 export const OPERATING_SYSTEMS = ['linux', 'darwin', 'win32'] as const;
@@ -133,6 +167,7 @@ const LABEL_MAPS = {
   stepType: STEP_TYPE_LABELS,
   timelineEvent: TIMELINE_EVENT_LABELS,
   checkOutcome: CHECK_OUTCOME_LABELS,
+  failure: FAILURE_KIND_LABELS,
   checkPhase: CHECK_PHASE_LABELS,
   effort: EFFORT_LABELS,
   aiTool: AI_TOOL_LABELS,

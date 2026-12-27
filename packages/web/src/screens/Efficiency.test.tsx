@@ -177,7 +177,7 @@ test('BreakdownSection fuses phases with Time/Cost switcher and CheckTelemetry c
   expect(phaseTable.textContent).toContain('Build');
   expect(phaseTable.textContent).toContain('Checks');
   expect(phaseTable.textContent).toContain('Repair');
-  expect(phaseTable.textContent).toContain('Lease, queue & hold waits');
+  expect(phaseTable.textContent).toContain('Waiting');
   // Toggle Time -> Cost
   click(Array.from(phaseSection.querySelectorAll('button')).find((b) => b.textContent === 'Cost'));
   const phaseRowsAfter = Array.from(phaseTable.querySelectorAll('[role="row"]')).slice(1);
@@ -188,7 +188,7 @@ test('BreakdownSection fuses phases with Time/Cost switcher and CheckTelemetry c
   expect(checkDataRows).toHaveLength(2);
   const merged = checkDataRows[0]!;
   expect(merged.textContent).toContain('packages/web/npm test');
-  expect(merged.textContent).toContain('5 initial · 2 retest · 1 baseline · 1 timeout');
+  expect(merged.textContent).toContain('First run: 5 · Re-run before merging: 2 · Before any changes: 1 · Ran out of time: 1');
   expect(merged.textContent).toContain('25% fail'); // (1 failed + 1 timeout) / (5 + 2 + 1) = 2/8 = 25%
   expect(merged.textContent).toContain('2.8 GB');
   const toggle = merged.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
@@ -196,7 +196,7 @@ test('BreakdownSection fuses phases with Time/Cost switcher and CheckTelemetry c
   click(toggle);
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
   const detail = merged.querySelector('dl')!.textContent ?? '';
-  for (const fact of ['CPU budget', '2.0 cores', 'Peak procs', '17', 'Timed out', '1 of 8', 'packages/web/']) {
+  for (const fact of ['Processors allowed', '2.0 cores', 'Peak processes', '17', 'Ran out of time', '1 of 8', 'packages/web/']) {
     expect(detail).toContain(fact);
   }
 });
@@ -290,7 +290,7 @@ test('Top savings merges the same route across workflows and caps the ranked res
   ];
   await screen.answer('efficiency.report', reportOf({ suggestions }));
   const recs = section('Top savings & bottlenecks')!;
-  expect(recs.textContent).toContain('7 advisor checks grouped into 6 · top 5 by impact');
+  expect(recs.textContent).toContain('7 findings grouped into 6 · top 5 by impact');
   const cards = recs.querySelectorAll('[role="article"]');
   expect(cards).toHaveLength(5);
   expect(cards[0]?.textContent).toContain('×2');

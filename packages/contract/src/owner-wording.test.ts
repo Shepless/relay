@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest';
 import { serverToClient } from './ipc';
 import {
-  AI_TOOL_LABELS, ARCH_LABELS, CAPABILITY_CHIP_LABELS, CHECK_OUTCOME_LABELS, CHECK_PHASE_LABELS, EFFORT_LABELS, OS_LABELS,
-  RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS, modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, toolLabel,
+  AI_TOOL_LABELS, ARCH_LABELS, CAPABILITY_CHIP_LABELS, CHECK_OUTCOME_LABELS, CHECK_PHASE_LABELS, EFFORT_LABELS, FAILURE_KIND_LABELS, OS_LABELS,
+  RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS, modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, routeLabel, toolLabel,
 } from './owner-labels';
 import { PROBLEM_REASONS, ProblemError, describeProblem, problem, problemPayload } from './owner-problems';
 
@@ -11,7 +11,7 @@ const INTERNAL = /[a-z]+_[a-z]+|[a-z]\.[a-z]+\(|\/home|[0-9a-f]{8}-|\bundefined\
 
 test('every label map reads as plain English, and unknown stored values fall back to readable text', () => {
   const maps = [AI_TOOL_LABELS, ARCH_LABELS, CAPABILITY_CHIP_LABELS, CHECK_OUTCOME_LABELS, CHECK_PHASE_LABELS, EFFORT_LABELS, OS_LABELS,
-    RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS];
+    RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS, FAILURE_KIND_LABELS];
   for (const label of maps.flatMap((map) => Object.values(map))) {
     expect(label).toMatch(/^[A-Za-z0-9]/);
     expect(label).not.toMatch(INTERNAL);
@@ -23,6 +23,9 @@ test('every label map reads as plain English, and unknown stored values fall bac
   expect(ownerLabel('step', 'rebase_repair')).toBe('Rebase repair');
   expect(ownerLabel('aiTool', 'toString')).toBe('To string');
   expect([modelLabel('claude/claude-haiku-4-5@low'), modelLabel('claude-opus-5-6'), modelLabel('mystery_model')]).toEqual(['Haiku 4.5', 'Opus 5.6', 'Mystery model']);
+  expect([modelLabel('claude-haiku-4-5-20251001'), modelLabel('gpt-6.3-astra')]).toEqual(['Haiku 4.5', 'GPT-6.3 Astra']);
+  expect(routeLabel({ runner: 'claude', model: 'claude-opus-5-6', effort: 'high' })).toBe('Opus 5.6 · High effort (Claude)');
+  expect(routeLabel({ runner: 'agy', model: null })).toBe('Gemini');
 });
 
 test('machines, tools and projects are named for the owner, never by their stored keys or IDs', () => {

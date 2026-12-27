@@ -1,9 +1,9 @@
+import { modelLabel, ownerLabel, plainLabel } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { cn } from '../../ui/cn';
 import { compactTokens } from '../format-tokens';
 import { Icon } from '../relay/Icon';
 import { SegmentedControl } from '../relay/SegmentedControl';
-import { formatModelName } from '../relay/StepRunner';
 import { EditorialBarHeader, EditorialBarRow, hatchStyle, ModelGlyph, type ModelGlyphShape } from './EditorialBarRow';
 import { API_VALUE_LABEL, clockSpan, costText, dollars, percent } from './format';
 import {
@@ -30,6 +30,9 @@ const MEASURE_ITEMS: readonly { readonly value: RoutesMeasure; readonly label: s
   { value: 'time', label: 'Time' },
   { value: 'tokens', label: 'Tokens' },
 ];
+
+const toolAndEffort = (row: { readonly runner: string; readonly effort: string | null }): string[] =>
+  [ownerLabel('aiTool', row.runner), ...(row.effort === null ? [] : [ownerLabel('effort', row.effort)])];
 
 const ROUTES_GRID = 'sm:grid-cols-[minmax(0,220px)_minmax(120px,1fr)_48px_64px_72px_82px_104px]';
 
@@ -97,7 +100,7 @@ function FrontierSvg({ points, config }: { readonly points: readonly FrontierPoi
     <svg
       viewBox={`0 0 ${config.width} ${config.height}`}
       role="img"
-      aria-label="Cost vs. first-pass quality: each model moves from its first-pass dispatch (hollow) to its effective cost and pass rate after repairs (filled). Higher and farther left is better."
+      aria-label="Cost vs. first-pass quality: each model moves from its first try (hollow) to its effective cost and pass rate after repairs (filled). Higher and farther left is better."
       preserveAspectRatio="xMidYMid meet"
       className={config.className}
     >
@@ -177,13 +180,13 @@ function FrontierLeaderboard({ points, mean }: {
           <span>Rework tax</span>
         </li>
         {points.map((p) => {
-          const meta = [p.runner, p.effort].filter((part) => part !== null).join(' · ');
+          const meta = toolAndEffort(p).join(' · ');
           return (
             <li key={p.key} className="border-b border-edge py-3">
               <div className="flex items-center justify-between gap-2.5">
                 <span className="flex min-w-0 items-center gap-2.5 text-[15px] font-semibold text-foreground">
                   <ModelGlyph shape={p.shape} color={p.color} />
-                  <span className="truncate">{formatModelName(p.model)}</span>
+                  <span className="truncate">{modelLabel(p.model)}</span>
                   <span className="shrink-0 text-xs font-normal text-muted-foreground">{meta}</span>
                 </span>
                 <span className="shrink-0 font-mono text-[13px] font-medium whitespace-nowrap tabular-nums" style={{ color: p.color }}>
@@ -231,13 +234,13 @@ function renderRouteRow(item: RouteBarItem, axisMax: number, mode: RoutesCountMo
       ? `${compactTokens(item.solidValue)} first pass${mode === 'with_rework' ? `, ${compactTokens(item.reworkValue)} rework` : ''}`
       : `${dollars(item.solidValue)} first pass${mode === 'with_rework' ? `, ${dollars(item.reworkValue)} rework` : ''}`;
   const costVal = costText(item.totalCostUsd, row.costSource);
-  const subParts = [row.stepName, row.runner, row.effort, row.speed].filter((part) => part !== null);
+  const subParts = [ownerLabel('step', row.stepName), ...toolAndEffort(row), ...(row.speed === null ? [] : [plainLabel(row.speed)])];
   return (
     <EditorialBarRow
       key={item.key}
       gridClass={ROUTES_GRID}
       leading={<ModelGlyph shape={item.shape} color={item.color} />}
-      title={<span title={row.model}>{formatModelName(row.model)}</span>}
+      title={<span>{modelLabel(row.model)}</span>}
       subtitle={subParts.join(' · ')}
       barSegments={[
         { pct: solidPct, color: item.color },
@@ -257,7 +260,7 @@ function renderRouteRow(item: RouteBarItem, axisMax: number, mode: RoutesCountMo
 
 function LowSampleToggle({ count, expanded, onToggle }: { readonly count: number; readonly expanded: boolean; readonly onToggle: () => void }) {
   if (count === 0) return null;
-  const noun = count === 1 ? 'route' : 'routes';
+  const noun = count === 1 ? 'model' : 'models';
   return (
     <button
       type="button"
@@ -267,8 +270,8 @@ function LowSampleToggle({ count, expanded, onToggle }: { readonly count: number
     >
       <Icon name={expanded ? 'chevron-up' : 'chevron-down'} size={14} />
       <span>
-        {`${expanded ? 'Hide' : 'Show'} ${count} low-sample ${noun} `}
-        <span className="text-muted-foreground">· fewer than {LOW_SAMPLE_BELOW} dispatches</span>
+        {`${expanded ? 'Hide' : 'Show'} ${count} rarely used ${noun} `}
+        <span className="text-muted-foreground">· fewer than {LOW_SAMPLE_BELOW} runs</span>
       </span>
     </button>
   );
@@ -288,7 +291,7 @@ function RoutesFooter({ totalDispatches, totalCostUsd }: { readonly totalDispatc
         </span>
       </span>
       <span>
-        {`${API_VALUE_LABEL} · ${totalDispatches} ${totalDispatches === 1 ? 'dispatch' : 'dispatches'} · ${dollars(totalCostUsd)}`}
+        {`${API_VALUE_LABEL} · ${totalDispatches} ${totalDispatches === 1 ? 'run' : 'runs'} · ${dollars(totalCostUsd)}`}
       </span>
     </div>
   );
@@ -298,7 +301,7 @@ function FrontierPlotBlock({ frontier }: { readonly frontier: ReturnType<typeof 
   if (frontier.points.length === 0) {
     return (
       <p role="status" className="caption m-0 py-3 text-muted-foreground">
-        No priced routes with measured first-pass rates in this filter.
+        No priced models with measured first-pass rates in this filter.
       </p>
     );
   }
@@ -354,8 +357,8 @@ export function ModelFrontierSection({ rows }: { readonly rows: readonly Ranking
   const measureHeader = measure === 'time' ? 'Time' : measure === 'tokens' ? 'Tokens' : 'Est. USD';
   const visibleRows = showLowSample ? [...table.primary, ...table.lowSample] : table.primary;
   const emptyMsg = table.lowSample.length > 0
-    ? `All ${table.lowSample.length} routes have fewer than ${LOW_SAMPLE_BELOW} dispatches.`
-    : 'No routes match this filter.';
+    ? `All ${table.lowSample.length} models have fewer than ${LOW_SAMPLE_BELOW} runs.`
+    : 'No models match this filter.';
 
   return (
     <section aria-label="Cost vs. first-pass quality" className="border-t border-edge pt-7 tabular-nums">
@@ -364,22 +367,22 @@ export function ModelFrontierSection({ rows }: { readonly rows: readonly Ranking
         <SegmentedControl size="slim" pressedButtons aria-label="Step role" items={roleItems} value={effectiveRole} onValueChange={choose(STEP_ROLE_ITEMS, setRole)} />
       </div>
       <p className="mt-0.5 mb-5 text-[13.5px] text-muted-foreground">
-        Each model starts at its first dispatch and moves to what a slice really cost once repairs were paid for.{' '}
+        Each model starts at its first try and moves to what a slice really cost once repairs were paid for.{' '}
         <strong className="font-medium text-foreground">Higher and farther left is better.</strong>
       </p>
 
       <FrontierPlotBlock frontier={frontier} />
 
       <div className="mt-9 mb-2 flex flex-wrap items-end justify-between gap-3">
-        <h3 className="m-0 text-base leading-tight font-semibold text-foreground">Routes</h3>
+        <h3 className="m-0 text-base leading-tight font-semibold text-foreground">Models by step</h3>
         <div className="flex flex-wrap items-center gap-2">
           <SegmentedControl size="slim" pressedButtons aria-label="Count" items={COUNT_ITEMS} value={countMode} onValueChange={choose(COUNT_ITEMS, setCountMode)} />
           <SegmentedControl size="slim" pressedButtons aria-label="Measure" items={MEASURE_ITEMS} value={measure} onValueChange={choose(MEASURE_ITEMS, setMeasure)} />
         </div>
       </div>
 
-      <div role="table" aria-label="Routes by spend, first pass solid, rework hatched">
-        <EditorialBarHeader gridClass={ROUTES_GRID} subjectLabel="Step · route" ticks={table.ticks} columns={['Runs', '1st pass', 'Time', measureHeader, 'Tokens · cache']} />
+      <div role="table" aria-label="Models by spend, first pass solid, rework hatched">
+        <EditorialBarHeader gridClass={ROUTES_GRID} subjectLabel="Step · model" ticks={table.ticks} columns={['Runs', '1st pass', 'Time', measureHeader, 'Tokens · reused']} />
         {visibleRows.length === 0
           ? <p role="status" className="caption m-0 border-b border-edge py-3 text-muted-foreground">{emptyMsg}</p>
           : visibleRows.map((item) => renderRouteRow(item, table.axisMax, countMode, measure))}

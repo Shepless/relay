@@ -11,8 +11,8 @@ export function Recommendations({ suggestions, projectId }: { readonly suggestio
   const summary = totalGroups === 0
     ? null
     : items.length < totalGroups
-      ? `${suggestions.length} advisor checks grouped into ${totalGroups} · top ${items.length} by impact`
-      : `${suggestions.length} advisor ${suggestions.length === 1 ? 'check' : 'checks'} grouped into ${totalGroups} · ranked by impact`;
+      ? `${suggestions.length} findings grouped into ${totalGroups} · top ${items.length} by impact`
+      : `${suggestions.length} ${suggestions.length === 1 ? 'finding' : 'findings'} grouped into ${totalGroups} · ranked by impact`;
 
   return (
     <section aria-label="Top savings & bottlenecks" className="flex flex-col pt-2 tabular-nums">
@@ -52,9 +52,9 @@ export function Recommendations({ suggestions, projectId }: { readonly suggestio
                   <p className="m-0 max-w-full truncate font-mono text-xs leading-[18px] text-muted-foreground">{item.subject}</p>
                 )}
                 <p className="m-0 pt-0.5 text-[13px] leading-[1.45] text-muted-foreground">{item.suggestion.detail}</p>
-                {item.suggestion.instead !== null && (
+                {item.insteadLabel !== null && (
                   <p className="m-0 pt-0.5 text-xs leading-[18px] text-muted-foreground">
-                    Instead: <code className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[12px] text-foreground">{item.suggestion.instead}</code>
+                    Instead: <span className="text-foreground">{item.insteadLabel}</span>
                   </p>
                 )}
               </div>

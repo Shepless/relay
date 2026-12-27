@@ -1,4 +1,4 @@
-import { readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { ownerLabel, readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useMemo, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { displaySubject, plainTitle } from './display-subject';
@@ -11,7 +11,6 @@ import { SliceStatusBadge, SliceStatusDot, StatusIcon, StatusDot, type StatusTon
 import { useDrilldown } from './efficiency/drilldown';
 import { StepNode } from './StepTrack';
 import { CheckCommand } from './efficiency/CheckTelemetry';
-import { checkRunPhaseLabel } from './efficiency/format';
 import { Button } from './relay/Button';
 import { Icon, type IconName } from './relay/Icon';
 import { HostBadge, ModelBadge } from './relay/StepRunner';
@@ -233,7 +232,7 @@ function ProjectChecks({ projectId, sliceId }: { projectId: string; sliceId: Sli
               <FlatList aria-label="Project checks">
                 {checks.map(({ attempt, check }) => <SliceRow key={check.checkRunId} className="min-h-9 gap-2 text-xs">
                   <StepNode state={check.outcome === 'passed' ? 'done' : 'failed'} label={cap(check.outcome)} />
-                  <span className="min-w-0 flex-1" title={checkRunPhaseLabel(check.phase)}>
+                  <span className="min-w-0 flex-1" title={ownerLabel('checkPhase', check.phase)}>
                     <CheckCommand cwd={check.cwd} command={check.command} />
                   </span>
                   <span className="shrink-0 text-muted-foreground tabular-nums">Attempt {attempt} · {elapsed(check.durationMs)}</span>

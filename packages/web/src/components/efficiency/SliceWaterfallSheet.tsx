@@ -1,4 +1,4 @@
-import { isId, sliceStatusOf, type RpcOutput, type RunId, type SliceId } from '@relay-v3/contract';
+import { isId, modelLabel, ownerLabel, plainLabel, routeLabel, sliceStatusOf, type RpcOutput, type RunId, type SliceId } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/collapsible';
@@ -12,13 +12,12 @@ import { DrillPage } from '../relay/Mobile';
 import { EmptyState } from '../relay/Panel';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { SliceStatusBadge, WorkTypeLabel, workTypeFromSlug } from '../relay/Status';
-import { formatModelName } from '../relay/StepRunner';
 import { DetailHeader, Page } from '../relay/Templates';
 import { stepTranscriptOf, type TranscriptStep } from '../SliceStepTrack';
 import { CheckCommand } from './CheckTelemetry';
 import { useDrilldown } from './drilldown';
 import { EditorialBarHeader, hatchStyle, ModelGlyph, modelVisualOf } from './EditorialBarRow';
-import { checkRunPhaseLabel, clockSpan, costText, DASH, dollars, failureLabel, percent, routeOf, span, storedVerdictLabel } from './format';
+import { clockSpan, costText, DASH, dollars, percent, span } from './format';
 
 type Waterfall = RpcOutput<'efficiency.sliceWaterfall'>;
 type Step = Waterfall['steps'][number];
@@ -91,37 +90,37 @@ function CheckRunItem({ run }: { readonly run: CheckRun }) {
     <li className="flex flex-col gap-1.5 rounded-md border border-edge p-2.5 md:px-3">
       <div className="flex flex-wrap items-center gap-1.5">
         <code className="min-w-0 flex-1 basis-32 truncate font-mono text-xs"><CheckCommand cwd={run.cwd} command={run.command} /></code>
-        <Badge variant="outline">{checkRunPhaseLabel(run.phase)}</Badge>
+        <Badge variant="outline">{ownerLabel('checkPhase', run.phase)}</Badge>
         <Badge variant="outline" className={isFailure ? 'border-destructive/40 text-destructive' : undefined}>
-          {run.classification === null ? run.outcome : `${run.outcome} · ${run.classification}`}
+          {ownerLabel('checkOutcome', run.classification ?? run.outcome)}
         </Badge>
       </div>
       <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-5">
         <Fact label="Duration">{span(run.durationMs)}</Fact>
-        <Fact label="Lease wait">{span(run.leaseWaitMs)}</Fact>
-        <Fact label="CPU time">{span(run.cpuMs)}</Fact>
-        <Fact label="Peak RAM">{orDash(run.peakRssMb, (mb) => `${mb} MB`)}</Fact>
-        <Fact label="Peak procs">{orDash(run.peakProcs, String)}</Fact>
+        <Fact label="Wait">{span(run.leaseWaitMs)}</Fact>
+        <Fact label="Processor time">{span(run.cpuMs)}</Fact>
+        <Fact label="Peak memory">{orDash(run.peakRssMb, (mb) => `${mb} MB`)}</Fact>
+        <Fact label="Peak processes">{orDash(run.peakProcs, String)}</Fact>
       </dl>
     </li>
   );
 }
 
 function StepDetails({ step, onTranscript }: { readonly step: Step; readonly onTranscript: (step: Step) => void }) {
-  const route = step.runner === null || step.model === null ? step.stepType : routeOf({ runner: step.runner, model: step.model, effort: step.effort, speed: null });
+  const model = step.runner === null || step.model === null ? ownerLabel('stepType', step.stepType) : routeLabel({ runner: step.runner, model: step.model, effort: step.effort });
   return (
     <div className="mt-0.5 mb-2 flex flex-col gap-3 rounded-md bg-composer px-3.5 py-3">
       <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2 md:grid-cols-3">
-        <Fact label="Route">{route}</Fact>
+        <Fact label={step.model === null ? 'Kind' : 'Model'}>{model}</Fact>
         <Fact label="Time">{`${span(step.activeMs)} working · ${span(step.waitMs)} waiting`}</Fact>
         <Fact label="Cost">{costText(step.costUsd, step.costSource)}</Fact>
-        <Fact label="Tokens">{`${compactTokens(step.inputTokens)} in · ${compactTokens(step.outputTokens)} out · ${compactTokens(step.cacheReadTokens)} cached`}</Fact>
-        {step.verdict !== null && <Fact label="Verdict">{storedVerdictLabel(step.verdict)}</Fact>}
-        {step.failureKind !== null && <Fact label="Failure">{failureLabel(step.failureKind)}</Fact>}
+        <Fact label="Tokens">{`${compactTokens(step.inputTokens)} in · ${compactTokens(step.outputTokens)} out · ${compactTokens(step.cacheReadTokens)} reused`}</Fact>
+        {step.verdict !== null && <Fact label="Verdict">{plainLabel(step.verdict)}</Fact>}
+        {step.failureKind !== null && <Fact label="Failure">{ownerLabel('failure', step.failureKind)}</Fact>}
       </dl>
       {step.summary !== null && <p className="m-0 line-clamp-4 wrap-anywhere text-xs leading-[18px] text-muted-foreground">{step.summary}</p>}
       {step.checkRuns.length > 0 && (
-        <ul aria-label={`Check runs of ${step.stepName}`} className="m-0 flex list-none flex-col gap-2 p-0">
+        <ul aria-label={`Check runs of ${ownerLabel('step', step.stepName)}`} className="m-0 flex list-none flex-col gap-2 p-0">
           {step.checkRuns.map((run) => <CheckRunItem key={run.checkRunId} run={run} />)}
         </ul>
       )}
@@ -140,19 +139,19 @@ function stepSubtitle(step: Step): ReactNode {
     return (
       <span className="inline-flex items-center gap-1.5">
         <span aria-hidden="true" className="size-1.5 rounded-full bg-destructive" />
-        {step.failureKind !== null ? failureLabel(step.failureKind) : 'failed'}
+        {step.failureKind !== null ? ownerLabel('failure', step.failureKind) : ownerLabel('checkOutcome', step.outcome ?? 'failed')}
       </span>
     );
   }
   if (step.model !== null) {
-    const model = formatModelName(step.model);
-    return step.verdict !== null ? `${model} · ${storedVerdictLabel(step.verdict).toLowerCase()}` : model;
+    const model = modelLabel(step.model);
+    return step.verdict !== null ? `${model} · ${plainLabel(step.verdict).toLowerCase()}` : model;
   }
   if (step.waitMs > step.activeMs && step.activeMs === 0) {
     return (
       <span className="inline-flex items-center gap-1.5">
         <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
-        waiting
+        Waiting
       </span>
     );
   }
@@ -160,17 +159,18 @@ function stepSubtitle(step: Step): ReactNode {
     return (
       <span className="inline-flex items-center gap-1.5">
         <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
-        passed
+        Passed
       </span>
     );
   }
-  return step.stepType;
+  return ownerLabel('stepType', step.stepType);
 }
 
 function StepRow({ step, bar, onTranscript }: { readonly step: Step; readonly bar: Bar; readonly onTranscript: (step: Step) => void }) {
   const visual = stepVisualOf(step);
   const isHatched = step.stepType === 'repair';
-  const label = `${step.stepName}: ${span(step.activeMs)} working, ${span(step.waitMs)} waiting`;
+  const name = ownerLabel('step', step.stepName);
+  const label = `${name}: ${span(step.activeMs)} working, ${span(step.waitMs)} waiting`;
   const costDisplay = formatStepCost(step.costUsd, step.costSource);
 
   return (
@@ -186,7 +186,7 @@ function StepRow({ step, bar, onTranscript }: { readonly step: Step; readonly ba
             {visual.shape !== null && <ModelGlyph shape={visual.shape} color={visual.color} />}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px] leading-[18px] font-medium text-foreground">
-                {step.attempt > 1 ? `${step.stepName} · try ${step.attempt}` : step.stepName}
+                {step.attempt > 1 ? `${name} · try ${step.attempt}` : name}
               </span>
               <span className="block truncate text-xs leading-4 text-muted-foreground">{stepSubtitle(step)}</span>
             </span>
@@ -237,9 +237,9 @@ function Summary({ slice }: { readonly slice: Waterfall }) {
   const totalTokens = summary.inputTokens + summary.outputTokens + summary.cacheReadTokens + summary.cacheWriteTokens;
   const items = [
     { label: 'Wall time', value: clockSpan(summary.deliveryMs), sub: `${clockSpan(workingMs)} working · ${clockSpan(waitingMs)} waiting` },
-    { label: 'Cost', value: formatStepCost(summary.costUsd, summary.costSource), sub: summary.costSource === 'unknown' ? 'No runner cost reported' : null },
+    { label: 'Cost', value: formatStepCost(summary.costUsd, summary.costSource), sub: summary.costSource === 'unknown' ? 'No cost reported' : null },
     { label: 'Tries', value: tries, sub: triesSub },
-    { label: 'Tokens', value: compactTokens(totalTokens), sub: summary.cacheHitRate === null ? 'Cache not reported' : `${percent(summary.cacheHitRate)} from cache` },
+    { label: 'Tokens', value: compactTokens(totalTokens), sub: summary.cacheHitRate === null ? 'Reuse not reported' : `${percent(summary.cacheHitRate)} reused` },
   ];
 
   return (
@@ -362,7 +362,7 @@ function WaterfallSkeleton({ embedded }: { readonly embedded: boolean }) {
 }
 
 const transcriptStepOf = (step: Step): TranscriptStep => ({
-  name: step.stepName, agent: step.runner, status: step.endedAt === null ? 'running' : step.outcome ?? step.state, sessionId: step.sessionId ?? null, startedAt: step.createdAt, endedAt: step.endedAt,
+  name: ownerLabel('step', step.stepName), agent: step.runner, status: step.endedAt === null ? 'running' : step.outcome ?? step.state, sessionId: step.sessionId ?? null, startedAt: step.createdAt, endedAt: step.endedAt,
 });
 
 function SliceBody({ read, runId, onChooseRun, onTranscript, embedded }: {

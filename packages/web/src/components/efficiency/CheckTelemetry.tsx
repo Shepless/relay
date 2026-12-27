@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { ownerLabel, type RpcOutput } from '@relay-v3/contract';
 import { useMemo, useState, type ReactNode } from 'react';
 import { cn } from '../../ui/cn';
 import { Icon } from '../relay/Icon';
@@ -134,10 +134,10 @@ function consolidateCheckStats(stats: readonly CheckStat[]): ConsolidatedCheck[]
 
 function subtitleOf(item: ConsolidatedCheck): string {
   const parts: string[] = [];
-  if (item.initialRuns > 0) parts.push(`${item.initialRuns} initial`);
-  if (item.mergeRetestRuns > 0) parts.push(`${item.mergeRetestRuns} retest`);
-  if (item.baselineRuns > 0) parts.push(`${item.baselineRuns} baseline`);
-  if (item.timedOut > 0) parts.push(`${item.timedOut} ${item.timedOut === 1 ? 'timeout' : 'timeouts'}`);
+  if (item.initialRuns > 0) parts.push(`${ownerLabel('checkPhase', 'initial')}: ${item.initialRuns}`);
+  if (item.mergeRetestRuns > 0) parts.push(`${ownerLabel('checkPhase', 'merge_retest')}: ${item.mergeRetestRuns}`);
+  if (item.baselineRuns > 0) parts.push(`${ownerLabel('checkPhase', 'baseline')}: ${item.baselineRuns}`);
+  if (item.timedOut > 0) parts.push(`${ownerLabel('checkOutcome', 'timed_out')}: ${item.timedOut}`);
   return parts.join(' · ');
 }
 
@@ -157,17 +157,17 @@ function DetailFact({ label, value }: { readonly label: string; readonly value: 
 }
 
 function CheckDetail({ item }: { readonly item: ConsolidatedCheck }) {
-  const outcomes = `${item.passed} pass · ${item.failed} fail · ${item.timedOut} timeout`;
+  const outcomes = `${item.passed} passed · ${item.failed} failed · ${item.timedOut} ran out of time`;
   const runsIn = item.cwd === undefined || item.cwd === '.' ? './' : `${item.cwd}/`;
   return (
     <dl className="m-0 mb-2 grid grid-cols-2 gap-x-4 gap-y-2 rounded-md bg-composer px-3.5 py-3 sm:grid-cols-5">
-      <DetailFact label="CPU budget" value={item.avgCpuBudget === null ? DASH : `${fixed(item.avgCpuBudget)} cores`} />
-      <DetailFact label="Parallelism" value={fixed(item.cpuParallelism)} />
-      <DetailFact label="Peak procs" value={item.peakProcs ?? DASH} />
-      <DetailFact label="Timed out" value={`${item.timedOut} of ${item.runs}`} />
+      <DetailFact label="Processors allowed" value={item.avgCpuBudget === null ? DASH : `${fixed(item.avgCpuBudget)} cores`} />
+      <DetailFact label="Processors used" value={fixed(item.cpuParallelism)} />
+      <DetailFact label="Peak processes" value={item.peakProcs ?? DASH} />
+      <DetailFact label="Ran out of time" value={`${item.timedOut} of ${item.runs}`} />
       <DetailFact label="Runs in" value={<span className="font-mono">{runsIn}</span>} />
       <DetailFact label="Outcomes" value={outcomes} />
-      <DetailFact label="Max lease wait" value={clockSpan(item.maxLeaseWaitMs)} />
+      <DetailFact label="Longest wait" value={clockSpan(item.maxLeaseWaitMs)} />
     </dl>
   );
 }
@@ -182,16 +182,16 @@ function CheckRow({ item, axisMax, expanded, onToggle }: {
   if (item.initialDurationMs > 0) segments.push({ pct: (item.initialDurationMs / axisMax) * 100 });
   if (item.mergeRetestDurationMs > 0) segments.push({ pct: (item.mergeRetestDurationMs / axisMax) * 100, hatched: true });
   const barLabel = [
-    item.initialDurationMs > 0 ? `${clockSpan(item.initialDurationMs)} initial and baseline` : null,
-    item.mergeRetestDurationMs > 0 ? `${clockSpan(item.mergeRetestDurationMs)} merge retest` : null,
+    item.initialDurationMs > 0 ? `${clockSpan(item.initialDurationMs)} first runs and before changes` : null,
+    item.mergeRetestDurationMs > 0 ? `${clockSpan(item.mergeRetestDurationMs)} re-runs before merging` : null,
   ].filter(Boolean).join(', ') || 'No duration recorded';
 
   const cmdLabel = item.cwd === undefined || item.cwd === '.' ? item.command : `${item.cwd}/${item.command}`;
   const failLabel = failPctText(item);
   const avgMax = `${clockSpan(item.avgDurationMs)} / ${clockSpan(item.maxDurationMs)}`;
-  const lease = clockSpan(item.avgLeaseWaitMs);
+  const wait = clockSpan(item.avgLeaseWaitMs);
   const ram = formatRam(item.peakRssMb);
-  const spoken = `${cmdLabel} · ${item.runs} ${item.runs === 1 ? 'run' : 'runs'} · ${failLabel} · avg ${clockSpan(item.avgDurationMs)} max ${clockSpan(item.maxDurationMs)} · lease ${lease} · ${ram}`;
+  const spoken = `${cmdLabel} · ${item.runs} ${item.runs === 1 ? 'run' : 'runs'} · ${failLabel} · avg ${clockSpan(item.avgDurationMs)} max ${clockSpan(item.maxDurationMs)} · wait ${wait} · ${ram}`;
 
   return (
     <div role="row" className="border-b border-edge">
@@ -228,11 +228,11 @@ function CheckRow({ item, axisMax, expanded, onToggle }: {
           {avgMax}
         </span>
         <span className="order-3 text-left text-[12.5px] whitespace-nowrap text-foreground tabular-nums sm:order-none sm:text-right sm:text-[13.5px]">
-          <span className="mr-1 text-muted-foreground sm:hidden">Lease</span>
-          {lease}
+          <span className="mr-1 text-muted-foreground sm:hidden">Wait</span>
+          {wait}
         </span>
         <span className="order-3 text-left text-[12.5px] whitespace-nowrap text-muted-foreground tabular-nums sm:order-none sm:text-right sm:text-[13.5px]">
-          <span className="mr-1 sm:hidden">RAM</span>
+          <span className="mr-1 sm:hidden">Memory</span>
           {ram}
         </span>
         <Icon name="chevron-right" size={14} className={cn('order-1 shrink-0 justify-self-end text-muted-foreground transition-transform duration-150 sm:order-none', expanded && 'rotate-90')} />
@@ -244,7 +244,7 @@ function CheckRow({ item, axisMax, expanded, onToggle }: {
 
 /**
  * Efficiency v2 **Check suite health**: merges `initial`, `merge_retest`, and `baseline` check stats into one
- * expandable editorial bar-row per `(cwd, command)` with fail `%`, avg/max duration, lease wait, and peak RAM.
+ * expandable editorial bar-row per `(cwd, command)` with fail `%`, avg/max duration, wait, and peak memory.
  */
 export function CheckTelemetry({ stats }: { readonly stats: readonly CheckStat[] }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
@@ -266,7 +266,7 @@ export function CheckTelemetry({ stats }: { readonly stats: readonly CheckStat[]
     <section aria-label="Check suite health" className="pt-8 tabular-nums">
       <div className="mb-2 flex flex-wrap items-end justify-between gap-x-5 gap-y-1">
         <h3 className="m-0 text-base leading-tight font-semibold text-foreground">Check suite health</h3>
-        <span className="text-[12.5px] text-muted-foreground">One row per command · initial, merge retest &amp; baseline merged</span>
+        <span className="text-[12.5px] text-muted-foreground">One row per command · all of its runs together</span>
       </div>
       {rows.length === 0 ? (
         <p role="status" className="caption m-0 py-3 text-muted-foreground">No check runs in this window.</p>
@@ -277,7 +277,7 @@ export function CheckTelemetry({ stats }: { readonly stats: readonly CheckStat[]
               gridClass={CHECKS_GRID}
               subjectLabel="Command"
               ticks={ticks}
-              columns={['Runs', 'Fail', 'Avg / max', 'Lease', 'Peak RAM', '']}
+              columns={['Runs', 'Fail', 'Avg / max', 'Wait', 'Peak memory', '']}
             />
             {rows.map((item) => (
               <CheckRow
@@ -293,11 +293,11 @@ export function CheckTelemetry({ stats }: { readonly stats: readonly CheckStat[]
             <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                 <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={{ backgroundColor: 'color-mix(in srgb, var(--foreground) 58%, transparent)' }} />
-                Initial &amp; baseline
+                First runs &amp; before changes
               </span>
               <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
                 <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={hatchStyle()} />
-                Merge retest
+                Re-runs before merging
               </span>
             </span>
             <span>Fail counts failed + timed out over runs that ran</span>

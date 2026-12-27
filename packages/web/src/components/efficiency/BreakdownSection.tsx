@@ -1,11 +1,11 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { ownerLabel, type RpcOutput } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { followLink, settingsOverlayHref, useLocation } from '../../layouts/nav';
 import { Skeleton } from '../relay/Extras';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { EditorialBar, EditorialBarHeader, EditorialBarRow, hatchStyle, niceAxisMax, type BarSegment } from './EditorialBarRow';
 import { API_VALUE_LABEL, clockSpan, costText, DASH, dollars } from './format';
-import { EditorialKpi } from './KpiStrip';
+import { CATEGORY_LABEL, EditorialKpi } from './KpiStrip';
 
 type Report = RpcOutput<'efficiency.report'>;
 type Spend = Report['spend'];
@@ -96,9 +96,9 @@ function checksPhaseItem(byPhase: ReadonlyMap<PhaseRow['phase'], PhaseRow>, time
   const testPhase = phaseEntry(byPhase, 'test');
   if (checksTotalMs <= 0 && !testPhase.present) return null;
   const parts = [
-    timeSplit.initialCheckMs > 0 ? 'initial' : null,
-    timeSplit.mergeRetestMs > 0 ? 'merge retest' : null,
-    timeSplit.baselineCheckMs > 0 ? 'baseline' : null,
+    timeSplit.initialCheckMs > 0 ? ownerLabel('checkPhase', 'initial').toLowerCase() : null,
+    timeSplit.mergeRetestMs > 0 ? ownerLabel('checkPhase', 'merge_retest').toLowerCase() : null,
+    timeSplit.baselineCheckMs > 0 ? ownerLabel('checkPhase', 'baseline').toLowerCase() : null,
   ].filter((part): part is string => part !== null);
   return {
     key: 'checks',
@@ -116,14 +116,14 @@ function waitsPhaseItem(timeSplit: TimeSplit): FusedPhaseItem | null {
   const waitMs = timeSplit.checkLeaseWaitMs + timeSplit.queueWaitMs + timeSplit.holdWaitMs + timeSplit.llmWaitMs;
   if (waitMs <= 0) return null;
   const parts = [
-    timeSplit.checkLeaseWaitMs > 0 ? 'lease' : null,
-    timeSplit.queueWaitMs > 0 ? 'queue' : null,
-    timeSplit.holdWaitMs > 0 ? 'hold' : null,
-    timeSplit.llmWaitMs > 0 ? 'model wait' : null,
+    timeSplit.checkLeaseWaitMs > 0 ? 'for a check slot' : null,
+    timeSplit.queueWaitMs > 0 ? 'in the queue' : null,
+    timeSplit.holdWaitMs > 0 ? 'on hold' : null,
+    timeSplit.llmWaitMs > 0 ? 'for the model' : null,
   ].filter((part): part is string => part !== null);
   return {
     key: 'waits',
-    label: 'Lease, queue & hold waits',
+    label: 'Waiting',
     subtitle: parts.join(' · '),
     solidMs: 0,
     taxMs: waitMs,
@@ -135,13 +135,13 @@ function waitsPhaseItem(timeSplit: TimeSplit): FusedPhaseItem | null {
 
 const SIMPLE_PHASES: readonly (readonly [PhaseRow['phase'], string, boolean?])[] = [
   ['build', 'Build'],
-  ['lead_chat', 'Lead Chat'],
+  ['lead_chat', CATEGORY_LABEL.lead_chat],
   ['repair', 'Repair', true],
   ['review', 'Review'],
   ['merge', 'Merge'],
-  ['playbook', 'Playbooks'],
-  ['release', 'Release'],
-  ['worker', 'Workers'],
+  ['playbook', CATEGORY_LABEL.playbook],
+  ['release', CATEGORY_LABEL.release],
+  ['worker', CATEGORY_LABEL.worker],
 ];
 
 function buildPhaseRows(spend: Spend, timeSplit: TimeSplit): FusedPhaseItem[] {
@@ -208,7 +208,7 @@ function Diagnosis({ figures, readyShare }: { readonly figures: Parallelism; rea
   if (readyShare < SLOT_BOUND_SHARE) {
     return (
       <>
-        Slices wait on each other, not on this host.{' '}
+        Slices wait on each other, not on this computer.{' '}
         <strong className="font-medium text-foreground">Wider milestones would help; more slots would not.</strong>
       </>
     );
@@ -351,7 +351,7 @@ export function BreakdownSection({ spend, timeSplit }: { readonly spend: Spend; 
           />
         </div>
         <p className="mt-0.5 mb-5 text-[13.5px] text-muted-foreground">
-          Solid is work that moved a slice forward. <strong className="font-medium text-foreground">Hatched is the tax</strong>: repairs, merge retests and time spent waiting.
+          Solid is work that moved a slice forward. <strong className="font-medium text-foreground">Hatched is the tax</strong>: repairs, re-runs before merging and time spent waiting.
         </p>
 
         {rows.length === 0 ? (
@@ -389,12 +389,12 @@ export function BreakdownSection({ spend, timeSplit }: { readonly spend: Spend; 
             </span>
             <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
               <span aria-hidden="true" className="inline-block h-2 w-3.5 rounded-[2px]" style={hatchStyle()} />
-              Repair, retest &amp; wait tax
+              Repair, re-run &amp; wait tax
             </span>
           </span>
           <span className="tabular-nums">
             {`${API_VALUE_LABEL} · total ${costText(spend.totalCostUsd, spend.costSource)}`}
-            {spend.uncostedTurns > 0 ? ` · ${spend.uncostedTurns} uncosted turns` : ''}
+            {spend.uncostedTurns > 0 ? ` · ${spend.uncostedTurns} turns without cost data` : ''}
           </span>
         </div>
       </section>
