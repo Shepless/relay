@@ -125,8 +125,8 @@ test('active slice card renders formatted model, effort, brand icon and raw slug
 });
 
 const WORKER = '55555555-3333-4444-8555-666666666666';
-test('an active slice running on a remote worker and a local one each badge their machine, reading the workers once', async () => {
-  const work = { ...WORK, active: [railSlice(1, 'Far', { currentStep: 'build', activeWorkerId: WORKER }), railSlice(2, 'Near', { currentStep: 'build' })] };
+test('an active slice running on a remote worker and a local one each badge their machine, one between retries badges none, and the workers are read once', async () => {
+  const work = { ...WORK, active: [railSlice(1, 'Far', { currentStep: 'build', activeWorkerId: WORKER }), railSlice(2, 'Near', { currentStep: 'build' }), railSlice(3, 'Retry', { currentStep: 'build', nextRetryAt: 5 })] };
   const { sent, say } = renderRail({ work, agents: [] });
   const calls = sent.filter((frame) => frame.type === 'rpc.call');
   expect(calls).toEqual([expect.objectContaining({ call: { name: 'global.workers', input: { op: 'list' } } })]);
@@ -136,6 +136,8 @@ test('an active slice running on a remote worker and a local one each badge thei
   expect(texts('Active')[0]).not.toContain('This computer');
   expect(texts('Active')[1]).toContain('This computer');
   expect(texts('Active')[1]).not.toMatch(/studio-mac|Remote worker/);
+  expect(texts('Active')[2]).toContain('Retry');
+  expect(texts('Active')[2]).not.toMatch(/This computer|Remote worker/);
 });
 
 test('the Architecture review under way is one Active card: its pass agent is not listed again, and it opens and cancels', () => {

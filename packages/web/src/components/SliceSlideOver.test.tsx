@@ -68,6 +68,8 @@ async function open(plan = PLAN) {
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
     /** The plan view with the slice carrying `over`. */
     showPlan: (over: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'plan')?.subId, rev: (rev += 1), view: { name: 'plan', value: { milestones: [{ milestoneId: '33333333-3333-4333-8333-333333333333', code: 'M6', title: 'Work', purpose: '', status: 'active', slices: [{ sliceId: SLICE, title: 'Gate cards', state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', releaseId: null, deps: [], ...over }] }] } } }),
+    /** The work rail with the slice carrying `over`. */
+    showRail: (over: object) => say({ type: 'view.patch', subId: sent.findLast((message) => message.view?.name === 'workRail')?.subId, rev: (rev += 1), view: { name: 'workRail', value: { active: [{ sliceId: SLICE, milestoneId: '33333333-3333-4333-8333-333333333333', milestoneCode: 'M6', milestoneTitle: 'Work', title: 'Gate cards', state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature', queuedSeq: null, updatedAt: 0, ...over }], queued: [], playbooks: [], gates: [] } } }),
     show: (value: Detail) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'slice')?.subId, rev: (rev += 1), view: { name: 'slice', value } }),
   };
   if (named('roadmap.item').length > 0) await screen.answer('roadmap.item', { title: '**Gate cards**', plan });
@@ -261,7 +263,7 @@ test('on desktop Put back asks why in a panel above the tabs\' content and sends
   expect(screen.calls('pipeline.putBack')).toEqual([{ sliceId: SLICE, reason: 'Needs a new plan' }]);
   expect(panel('Put back')).toBeUndefined();
 });
-test('Timeline keeps one row per dispatch and links its transcript when the worker session arrives mid-step', async () => {
+test('Timeline keeps one row per dispatch and links its transcript when the worker session arrives mid-step, naming its machine only once it has a slot', async () => {
   const screen = await open();
   const sessionId = '66666666-6666-4666-8666-666666666666' as SessionId;
   const step = { name: 'build', type: 'agent', status: 'running', startedAt: 300, attempt: 2, dispatchId: '88888888-8888-4888-8888-888888888888' as DispatchId, sessionId: null };
@@ -284,6 +286,10 @@ test('Timeline keeps one row per dispatch and links its transcript when the work
   expect(Array.from(timeline.children, row => row.textContent?.replace(row.querySelector('time')?.textContent ?? '', ''))).toEqual([
     'Queue · queued', 'Attempt 1Running', 'Dispatch · build', 'Buildattempt 2This computerTranscript',
   ]);
+  await screen.showRail({ waitingFor: 'agent_slot' });
+  expect(timeline.textContent).not.toContain('This computer');
+  await screen.showRail({ waitingFor: null });
+  expect(timeline.textContent).toContain('This computer');
   const opener = timeline.querySelector<HTMLButtonElement>('li[data-step="build"] button[aria-label="Open build transcript"]')!;
   act(() => opener.click());
   expect(screen.transcripts()).toEqual([sessionId]);

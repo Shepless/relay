@@ -133,7 +133,8 @@ function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker }:
       actions={onViewCode && <Button size="sm" variant="ghost" icon="code" onClick={() => onViewCode(slice.sliceId)}>View code</Button>}>
       <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={waiting}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
-      {showSteps && !waiting && <HostBadge worker={worker} />}
+      {/* Between retries or queued for a slot, the step is on no machine yet. */}
+      {showSteps && status.kind === 'building' && !waiting && <HostBadge worker={worker} />}
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </ItemCard>
   );
