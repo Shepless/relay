@@ -78,7 +78,7 @@ const Actions = ({ onClose, closeLabel, children }: { readonly onClose: () => vo
   </div>
 );
 
-/** Adds a Linux machine: set it up over SSH, run a command on it, or approve one that asked to join. */
+/** Adds a Linux or macOS machine: set it up over SSH, run a command on it, or approve one that asked to join. */
 export function PairWorker({ open, onClose, state, onState }: {
   readonly open: boolean; readonly onClose: () => void; readonly state: State | null; readonly onState: (state: State) => void;
 }) {
@@ -107,7 +107,7 @@ export function PairWorker({ open, onClose, state, onState }: {
   const fields = { name, setName, serverUrl, setServerUrl };
   const shared = { fields, state, send, busy, onClose, onFailure: setFailure };
   return (
-    <Modal size="dialog" open={open} onOpenChange={(next) => !next && onClose()} title="Add a worker" description="Join a Linux machine to this Relay server">
+    <Modal size="dialog" open={open} onOpenChange={(next) => !next && onClose()} title="Add a worker" description="Join a Linux or macOS machine to this Relay server">
       <div className="flex min-w-0 flex-col gap-4 p-4">
         <SegmentedControl aria-label="How to add the machine" size="sm" block items={MODES} value={mode} onValueChange={(next) => { setMode(next as Mode); setFailure(null); }} />
         {mode === 'ssh' && <SshMode {...shared} />}

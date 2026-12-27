@@ -114,7 +114,7 @@ function WorkerList({ state, loadError, projects, onRetry, onChange, onState }: 
     if (loadError === null) return <div aria-busy="true" className="max-md:px-4"><Skeleton className="h-24 w-full rounded-lg" /></div>;
     return <EmptyState tone="error" size="panel" icon="circle-alert" title="Couldn't read workers" description={loadError} action={<Button size="sm" icon="refresh-cw" onClick={onRetry}>Retry</Button>} />;
   }
-  if (state.workers.length === 0) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux machine to run builds and checks on it." />;
+  if (state.workers.length === 0) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux or macOS machine to run builds and checks on it." />;
   return (
     <ul aria-label="Workers" className="flex min-w-0 flex-col gap-3 max-md:px-4">
       {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} projects={projects} onChange={onChange} onState={onState} />)}

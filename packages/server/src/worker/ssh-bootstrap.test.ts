@@ -48,7 +48,7 @@ test('stops at the first failure or when the worker never connects, and refuses 
   expect(workerOrigin('http://a;rm')).toBeNull();
 });
 
-test('fails with the command to run when the machine would stop the worker after SSH disconnects', async () => {
+test('accepts Linux and macOS only, and on Linux fails when the worker would stop after SSH disconnects', async () => {
   const { calls, options } = setup();
   await bootstrapOverSsh(options);
   const home = mkdtempSync(join(tmpdir(), 'relay-ssh-bootstrap-'));
@@ -60,12 +60,16 @@ test('fails with the command to run when the machine would stop the worker after
     mkdirSync(join(home, '.relay/bin'), { recursive: true });
     mkdirSync(join(home, '.local/bin'), { recursive: true });
     program('.relay/bin/relay', 'exit 0'); // a refused linger is only a warning there
-    const start = (linger: string) => {
+    const remote = (step: number, os: string, linger = 'no') => {
+      program('.local/bin/uname', `echo ${os}`);
       program('.local/bin/loginctl', `echo Linger=${linger}`);
-      return spawnSync('sh', ['-c', calls[3]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
+      return spawnSync('sh', ['-c', calls[step]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
     };
-    expect(start('yes').status).toBe(0);
-    const refused = start('no');
+    expect([remote(0, 'Linux').status, remote(0, 'Darwin').status]).toEqual([0, 0]);
+    expect(remote(0, 'FreeBSD')).toMatchObject({ status: 1, stderr: expect.stringContaining('Linux or macOS only') });
+    expect(remote(3, 'Darwin').status).toBe(0); // no linger on macOS
+    expect(remote(3, 'Linux', 'yes').status).toBe(0);
+    const refused = remote(3, 'Linux');
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain('sudo loginctl enable-linger');
   } finally {

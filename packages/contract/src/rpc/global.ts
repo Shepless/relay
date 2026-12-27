@@ -401,7 +401,7 @@ export const GLOBAL_PROCEDURES = {
   ),
   /**
    * The remote worker machines and where each project's work runs: list them, issue a pairing code, change a project's
-   * routing, let a worker work for a project or stop it, revoke one, set a Linux machine up over SSH, approve or deny
+   * routing, let a worker work for a project or stop it, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
    * `signInCancel`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
    * server started); `pairing` comes back only from `pair`, `logs` only from `logs`. No answer ever holds a worker's credential.

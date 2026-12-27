@@ -1,4 +1,4 @@
-// Sets a Linux machine up as a worker over SSH, from this computer: the same installer and `relay worker` commands the
+// Sets a Linux or macOS machine up as a worker over SSH, from this computer: the same installer and `relay worker` commands the
 // owner would type there. The pairing code goes down the connection's standard input, never into a command line.
 import { spawn } from 'node:child_process';
 
@@ -60,9 +60,9 @@ const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** `script` as the remote login shell will run it, with a POSIX `sh` whatever that shell is. */
 const remote = (script: string): string =>
-  `sh -lc ${quote(`set -e\nPATH="$HOME/.local/bin:/usr/local/bin:$PATH"\nexport XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"\n${script}`)}`;
+  `sh -lc ${quote(`set -e\nPATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"\n[ "$(uname -s)" != Linux ] || export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"\n${script}`)}`;
 
-const CHECK = `[ "$(uname -s)" = Linux ] || { echo "A Relay worker runs on Linux only" >&2; exit 1; }`;
+const CHECK = `case "$(uname -s)" in Linux|Darwin) ;; *) echo "A Relay worker runs on Linux or macOS only" >&2; exit 1 ;; esac`;
 const RELAY = '"$HOME/.relay/bin/relay"';
 
 /** Installs the server's own release when it is one, else the latest. */
@@ -71,13 +71,15 @@ trap 'rm -f "$file"' EXIT
 curl -fsSL ${INSTALLER} -o "$file"
 ${/^\d+\.\d+\.\d+$/.test(version) ? `RELAY_VERSION=${version} ` : ''}sh "$file" --no-service`;
 
-/** Without linger the machine stops the service soon after this SSH session closes, so a refusal fails the setup. */
+/** Without linger a Linux machine stops the service soon after this SSH session closes, so a refusal fails the setup. */
 const START = `${RELAY} worker service install
-user=$(id -un)
-loginctl show-user "$user" -p Linger | grep -qx Linger=yes || {
-  echo "The worker would stop when SSH disconnects. On that machine run: sudo loginctl enable-linger $user - then try again" >&2
-  exit 1
-}`;
+if [ "$(uname -s)" = Linux ]; then
+  user=$(id -un)
+  loginctl show-user "$user" -p Linger | grep -qx Linger=yes || {
+    echo "The worker would stop when SSH disconnects. On that machine run: sudo loginctl enable-linger $user - then try again" >&2
+    exit 1
+  }
+fi`;
 
 export interface BootstrapOptions {
   readonly host: string;
