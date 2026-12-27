@@ -558,7 +558,7 @@ export class LeaseArbiter {
  */
 function placementFor(waiter: Waiter, survey: Survey | undefined, localLoad: number | undefined): Placement | undefined {
   const choice = waiter.remote ? survey?.(waiter.tool, waiter.need) : undefined;
-  if (choice?.worker && (localLoad === undefined || choice.worker.load <= localLoad)) return { worker: choice.worker };
+  if (choice?.worker) return { worker: choice.worker };
   return localLoad === undefined ? undefined : {};
 }
 

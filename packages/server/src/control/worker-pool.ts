@@ -29,13 +29,13 @@ export interface LoadReading {
 }
 
 /**
- * How loaded a machine is, 0 (idle) to 1: its tightest of slot share, processor and memory. Infinity when it has no
+ * How loaded a machine is, 0 (idle) to 1: its tighter of slot share and processor (memory only saturates: file caching routinely fills it). Infinity when it has no
  * free slot or its processor or memory is saturated, so it never wins against a machine with room.
  */
 export function loadScore({ jobs, slots, cpuPercent = 0, memUsedRatio = 0 }: LoadReading): number {
   const share = jobs / slots;
   if (share >= 1 || cpuPercent / 100 >= SATURATED || memUsedRatio >= SATURATED) return Infinity;
-  return Math.max(share, cpuPercent / 100, memUsedRatio);
+  return Math.max(share, cpuPercent / 100);
 }
 
 const telemetryLoad = (telemetry: WorkerTelemetry | undefined): Pick<LoadReading, 'cpuPercent' | 'memUsedRatio'> =>

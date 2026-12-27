@@ -93,15 +93,16 @@ test('headroom-balanced-placement: live processor and memory steer jobs to the l
   telemetry.set('one', reading(60, 100));
   telemetry.set('two', reading(10, 500));
   telemetry.set('three', reading(95, 100)); // processor saturated
-  expect(workers.survey()().worker).toMatchObject({ id: 'two', load: 0.5 });
+  expect(workers.survey()().worker).toMatchObject({ id: 'two', load: 0.1 });
   telemetry.set('two', reading(10, 950)); // now memory saturated
   expect(workers.survey()().worker?.id).toBe('one');
   telemetry.set('one', reading(90, 100));
   expect(workers.survey()()).toEqual({ qualified: true, worker: undefined });
 });
 
-test('a full or saturated machine scores as no room, otherwise by its tightest of slots, processor and memory', () => {
-  expect(loadScore({ jobs: 1, slots: 4, cpuPercent: 20, memUsedRatio: 0.3 })).toBe(0.3);
+test('a full or saturated machine scores as no room, otherwise by its tighter of slots and processor (memory only saturates)', () => {
+  expect(loadScore({ jobs: 1, slots: 4, cpuPercent: 20, memUsedRatio: 0.65 })).toBe(0.25);
+  expect(loadScore({ jobs: 0, slots: 4, cpuPercent: 40, memUsedRatio: 0.65 })).toBe(0.4);
   expect(loadScore({ jobs: 3, slots: 4 })).toBe(0.75);
   expect([loadScore({ jobs: 4, slots: 4 }), loadScore({ jobs: 0, slots: 4, cpuPercent: 90 }), loadScore({ jobs: 0, slots: 4, memUsedRatio: 0.9 })]).toEqual([Infinity, Infinity, Infinity]);
 });

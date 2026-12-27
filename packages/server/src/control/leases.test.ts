@@ -438,7 +438,7 @@ test('unified-worker-pool: a main computer under pressure or out of disk never h
   expect(answers()).toEqual([granted('p-d', 'd1')]);
 });
 
-test('headroom-balanced-placement: the least busy of this computer and the workers wins either way, and a saturated worker is skipped', () => {
+test('headroom-balanced-placement: a worker with room is preferred even when busier than this computer, and a saturated worker is skipped', () => {
   const { answers, askRemote, release, store, leases, pressure, telemetries } = arbiter({ cores: 64, vars: { RELAY_AGENT_CAP: '4' } });
   addWorker(store, 'one');
   const place = (requestId: string) => {
@@ -450,15 +450,14 @@ test('headroom-balanced-placement: the least busy of this computer and the worke
   pressure.reading = { ...pressure.reading, cpuPercent: 70 };
   telemetries.set('one', busy(20));
   const [onWorker] = place('r1');
-  expect(workerOf(onWorker)).toBe('one'); // this computer is busier
+  expect(workerOf(onWorker)).toBe('one');
   release('p-a', leaseOf(onWorker));
 
   pressure.reading = { ...pressure.reading, cpuPercent: 20 };
   telemetries.set('one', busy(70));
-  const [here] = place('r2');
-  expect(workerOf(here)).toBeUndefined(); // the worker is busier
-  expect(budgetOf(here)).toBeDefined();
-  release('p-a', leaseOf(here));
+  const [busier] = place('r2');
+  expect(workerOf(busier)).toBe('one'); // remote first, though the worker is busier
+  release('p-a', leaseOf(busier));
 
   telemetries.set('one', busy(95));
   pressure.reading = { ...pressure.reading, cpuPercent: 80 };
