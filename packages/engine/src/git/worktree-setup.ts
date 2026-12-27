@@ -1,8 +1,9 @@
 // Sets a build worktree of this computer's repository up by the project's saved build recipe (`execution/workspace-setup`).
+import { ENVIRONMENT_FILE } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { prepareWorkspace, WorktreeSetupError, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
 import { prepareEnvironment } from '../execution/environment';
-import { runGit } from './git';
+import { gitStatus } from './git';
 import { RecipeStore } from '../recipes/store';
 
 const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []);
@@ -24,9 +25,15 @@ export function prepareWorktree(repoDir: string, worktreePath: string, recipe: B
   return prepareWorkspace(worktreePath, recipe, { ...install, seedRepoDir: repoDir });
 }
 
-/** Whether the project carries a tools file at `commit`: then its worktree is set up only once placed, with those tools. */
-export async function declaresEnvironment(repoDir: string, commit: string): Promise<boolean> {
-  return (await runGit(repoDir, ['ls-tree', '--name-only', commit, '--', 'relay.environment.json'])).trim() !== '';
+/**
+ * Whether the project carries a tools file at `commit` (`dir` being no repository carries none): then its worktree is set up
+ * only once placed, with those tools, and its jobs go only to a machine that fits. A commit that cannot be read throws.
+ */
+export async function declaresEnvironment(dir: string, commit: string): Promise<boolean> {
+  const listed = await gitStatus(dir, ['ls-tree', '--name-only', commit, '--', ENVIRONMENT_FILE]);
+  if (listed.code === 0) return listed.output.trim() !== '';
+  if (/not a git repository/i.test(listed.output)) return false;
+  throw new Error(`Could not read ${ENVIRONMENT_FILE} at ${commit}: ${listed.output.trim()}`);
 }
 
 /**

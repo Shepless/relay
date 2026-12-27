@@ -1,9 +1,10 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { effectiveProviderKey, isId, serverToEngine, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
+import { effectiveProviderKey, isId, serverToEngine, type MachineNeed, type EngineToServer, type InboxHead, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine, type WorkerRunnableAiTool } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillQuestionSummaries, backfillToolCallSummaries, snoozeTimer, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { LeaseError, type LeaseGrant, type Leased, type ResourceBudget } from '../pipeline/containment';
+import { noMachine } from '../pipeline/machine-need';
 import { RELEASE_NOT_YET } from '../release/store';
 import { CardReconciler } from './card-reconciler';
 import { AutoCleanupScheduler } from '../files/cleanup';
@@ -40,6 +41,7 @@ type RpcCall = Extract<ServerToEngine, { type: 'rpc.call' }>;
 type RpcAnswer = Extract<EngineToServer, { type: 'rpc.answer' }>['answer'];
 type LeaseKind = Extract<EngineToServer, { type: 'lease.renew' }>['kind'];
 type LeaseDenial = Extract<ServerToEngine, { type: 'lease.deny' }>['reason'];
+type LeaseDenyDetail = Extract<ServerToEngine, { type: 'lease.deny' }>['detail'];
 export type LeaseAnswer =
   | {
       readonly granted: true;
@@ -49,15 +51,15 @@ export type LeaseAnswer =
       readonly workerId?: string | undefined;
       readonly cancelled?: AbortSignal | undefined;
     }
-  | { readonly granted: false; readonly reason: LeaseDenial };
+  | { readonly granted: false; readonly reason: LeaseDenial; readonly detail?: LeaseDenyDetail };
 
 /** Whether work can run on a remote worker: an AI turn names the tool it needs there, a check run just says `true`. */
 export type RemoteAsk = boolean | WorkerRunnableAiTool;
 
 /** Global concurrency lease client backed by `EngineSession` IPC. */
 export interface LeaseClient {
-  /** `remote`: the work can run on a remote worker, so the grant may name one. */
-  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote?: RemoteAsk): Promise<LeaseAnswer>;
+  /** `remote`: the work can run on a remote worker, so the grant may name one. `need`: only a machine that fits it may be granted. */
+  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote?: RemoteAsk, need?: MachineNeed): Promise<LeaseAnswer>;
   /** Aborting `signal` gives up on the reply: it answers `expired`, and a grant that still arrives is released. */
   renewLease(leaseId: string, kind: LeaseKind, signal?: AbortSignal): Promise<'granted' | LeaseDenial>;
   releaseLease(leaseId: string): void;
@@ -78,6 +80,13 @@ function grantOf(
   };
 }
 
+/** The grant `answer` gives, else why there is none. */
+function granted(answer: LeaseAnswer, kind: LeaseKind, need: MachineNeed | undefined): Extract<LeaseAnswer, { granted: true }> {
+  if (answer.granted) return answer;
+  if (answer.reason === 'no_match' && need) throw noMachine(need, answer.detail);
+  throw new LeaseError(`Could not acquire ${kind} lease (${answer.reason})`);
+}
+
 /** Runs `run` once `signal` aborts, at once if it already has; never without a signal. */
 function whenAborted(signal: AbortSignal | undefined, run: () => void): void {
   if (signal?.aborted) run();
@@ -95,6 +104,8 @@ function whenAborted(signal: AbortSignal | undefined, run: () => void): void {
  *
  * `remote` work may be granted a slot on a remote worker (`workerId`). Such a lease is always strict, as its work cannot
  * move here, and the server cancelling it loses it at once.
+ *
+ * Work with a `need` is granted a fitting machine only; when there is none this rejects with `NoMachineError`.
  */
 export async function withLease<T>(
   leases: LeaseClient | undefined,
@@ -102,12 +113,13 @@ export async function withLease<T>(
   runId: string,
   work: (grant: LeaseGrant) => Promise<T>,
   signal?: AbortSignal,
-  { strict = false, renewMs = LEASE_RENEW_MS, remote = false }: { readonly strict?: boolean; readonly renewMs?: number; readonly remote?: RemoteAsk } = {},
+  { strict = false, renewMs = LEASE_RENEW_MS, remote = false, need }: {
+    readonly strict?: boolean; readonly renewMs?: number; readonly remote?: RemoteAsk; readonly need?: MachineNeed | undefined;
+  } = {},
 ): Promise<T> {
   if (!leases) return work({ leaseId: null, budget: undefined, waitMs: 0 });
   const asked = Date.now();
-  const acquired = await leases.requestLease(kind, runId, signal, remote);
-  if (!acquired.granted) throw new LeaseError(`Could not acquire ${kind} lease (${acquired.reason})`);
+  const acquired = granted(await leases.requestLease(kind, runId, signal, remote, need), kind, need);
   const { workerId, cancelled } = acquired;
   const isStrict = strict || workerId !== undefined;
   const lost = new AbortController();
@@ -149,7 +161,7 @@ export async function withLease<T>(
         leaseId = null;
       }
       if (!active || reacquireStop.signal.aborted) return;
-      const reacquired = await leases.requestLease(kind, runId, reacquireStop.signal);
+      const reacquired = await leases.requestLease(kind, runId, reacquireStop.signal, false, need);
       if (!reacquired.granted) return;
       if (active) leaseId = reacquired.leaseId;
       else leases.releaseLease(reacquired.leaseId);
@@ -461,7 +473,7 @@ export class EngineSession {
       this.placements.get(leaseId)?.abort();
       this.placements.delete(leaseId);
     },
-    'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, { granted: false, reason }),
+    'lease.deny': ({ requestId, reason, detail }) => this.answerLease(requestId, { granted: false, reason, detail }),
     'worker.job': (message) => this.options.remoteJobs?.receive(message),
     'rpc.call': (message) => this.track(this.call(message)),
     'view.sub': ({ subId, view }) => this.subscribe(subId, view),
@@ -529,12 +541,13 @@ export class EngineSession {
   }
 
   /** Asks the server for a global concurrency lease; if aborted while waiting, releases any late grant so no slot leaks. */
-  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote: RemoteAsk = false): Promise<LeaseAnswer> {
+  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal, remote: RemoteAsk = false, need?: MachineNeed): Promise<LeaseAnswer> {
     if (this.draining || signal?.aborted) return Promise.resolve({ granted: false, reason: 'expired' });
     const requestId = randomUUID();
     const id = isId('run', runId) ? runId : (randomUUID() as RunId);
     const placement = typeof remote === 'string' ? { remoteTool: remote } : remote ? { remote } : {};
-    return this.awaitLease(requestId, { type: 'lease.request', requestId, kind, runId: id, ...placement }, signal);
+    const needs = need ? { need: { os: [...need.os], ...(need.arch ? { arch: [...need.arch] } : {}), ...(need.labels ? { labels: [...need.labels] } : {}) } } : {};
+    return this.awaitLease(requestId, { type: 'lease.request', requestId, kind, runId: id, ...placement, ...needs }, signal);
   }
 
   /**

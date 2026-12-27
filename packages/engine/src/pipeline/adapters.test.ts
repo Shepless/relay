@@ -800,10 +800,20 @@ test('a blocked repair is judged on what it committed during its turn too, and r
   expect(sh(build.path, 'status', '--porcelain')).toBe('');
 });
 
-test('a conflict resolution sets a deferred worktree up on the clean build before replaying it, beating its heartbeat', async () => {
+test.each([
+  { where: 'sets a deferred worktree up on the clean build before replaying it, beating its heartbeat', foreign: false },
+  { where: 'runs here without the project\'s tools or setup when this computer cannot run them', foreign: true },
+])('a conflict resolution $where', async ({ foreign }) => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const conn = reviewRun();
+  if (foreign) commit(repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: [process.platform === 'linux' ? 'darwin' : 'linux'] }) }, 'declare tools');
+  const asked: unknown[] = [];
+  const leases: LeaseClient = {
+    requestLease: async (kind, _runId, _signal, _remote, need) => { asked.push(need); return { granted: true, leaseId: kind }; },
+    renewLease: async () => 'granted', releaseLease: () => undefined,
+  };
+  let prompted = '';
   conn.db.exec(`UPDATE runs SET pipeline_json = '{"usesWorktree":true}';
     UPDATE step_dispatches SET step_name = 'resolve_conflict', step_type = 'repair' WHERE id = '${DISPATCH}';`);
   const log = join(root, 'setup.log');
@@ -816,13 +826,14 @@ test('a conflict resolution sets a deferred worktree up on the clean build befor
   let conflict = '';
   let beats = 0;
   const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), worktrees,
+    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), worktrees, leases,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     spawn: () => mockRunner(14, {
       notification: () => undefined,
-      request: (method) => {
+      request: (method, params) => {
         if (method === 'session/prompt') {
+          prompted = (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
           conflict = readFileSync(join(build.path, 'shared.txt'), 'utf8');
           writeIn(build.path, 'shared.txt', 'one\nBOTH\nthree\n');
         }
@@ -838,9 +849,66 @@ test('a conflict resolution sets a deferred worktree up on the clean build befor
 
   expect(result).toMatchObject({ outcome: 'succeeded', summary: expect.stringContaining('resolved 1 conflicted files') });
   expect(conflict).toContain('<<<<<<<');
-  // Set up once, with nothing uncommitted and no conflict marker in sight.
-  expect(readFileSync(log, 'utf8')).toBe('one\nBUILD\nthree\n');
-  expect(beats).toBe(1);
+  expect(asked).toEqual([undefined]);
+  expect(prompted.includes('not set up on this computer')).toBe(foreign);
+  // Set up once, with nothing uncommitted and no conflict marker in sight; never where the project cannot run.
+  expect(existsSync(log) ? readFileSync(log, 'utf8') : null).toBe(foreign ? null : 'one\nBUILD\nthree\n');
+  expect(beats).toBe(foreign ? 0 : 1);
+});
+
+test('a slice no computer can run holds in plain words before any turn or check, spending nothing, and Resume asks again with the same needs', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  commit(repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: ['linux', 'darwin'], requires: ['xcode-16'] }) }, 'declare tools');
+  // The repository folder sits on a branch without the file: the needs are main's, which the build is made from.
+  sh(repo, 'checkout', '--quiet', '-b', 'old', 'HEAD~1');
+  // The host's answers: it grants a kind only once a computer that fits it is there.
+  const fits = new Set<string>();
+  const asked: { kind: string; need: unknown }[] = [];
+  const pipelineLeases: LeaseClient = {
+    requestLease: async (kind, _runId, _signal, _remote, need) => {
+      asked.push({ kind, need });
+      return fits.has(kind) ? { granted: true, leaseId: kind } : { granted: false, reason: 'no_match', detail: { cause: 'missing_label', missing: ['xcode-16'] } };
+    },
+    renewLease: async () => 'granted', releaseLease: () => undefined,
+  };
+  let turns = 0;
+  const engine = assembleEngine({
+    root, repo, pipelineLeases,
+    async onTurn({ cwd, prompt, callTool }) {
+      turns += 1;
+      if (prompt.includes('Review the change')) return void await callTool('verdict', { verdict: 'approve', summary: 'Clean' });
+      writeIn(cwd, 'app.js', 'export const done = true;\n');
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, 'true');
+  addPlannedSlice(engine.conn, 's-need', 'feature', 'Add app.js');
+  const sliceId = 's-need' as SliceId;
+  const held = () => waitUntil(() => sliceRow(engine.conn, sliceId).hold !== null);
+  const spent = () => engine.conn.prepare('SELECT coalesce(sum(input_tokens + output_tokens), 0) AS n FROM step_dispatches').get()?.['n'];
+
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId });
+  await held();
+  expect(sliceRow(engine.conn, sliceId).hold).toMatchObject({
+    code: 'owner_requested',
+    reason: expect.stringMatching(/^No computer that can run this project is available\. It needs Linux or macOS labelled xcode-16\..*Missing: xcode-16\..*press Resume\.$/),
+  });
+  expect(asked).toEqual([{ kind: 'agent', need: { os: ['linux', 'darwin'], labels: ['xcode-16'] } }]);
+  expect([turns, spent()]).toEqual([0, 0]);
+
+  // A computer for the turns appears, none for the check: the build runs, then the check holds with nothing recorded.
+  fits.add('agent');
+  await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId });
+  await held();
+  expect(asked.at(-1)).toEqual({ kind: 'test', need: { os: ['linux', 'darwin'], labels: ['xcode-16'] } });
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM check_runs').get()?.['n']).toBe(0);
+  expect(turns).toBe(1);
+
+  fits.add('test');
+  await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId });
+  await waitUntil(() => sliceRow(engine.conn, sliceId).state === 'completed' || sliceRow(engine.conn, sliceId).hold !== null);
+  expect(sliceRow(engine.conn, sliceId)).toMatchObject({ state: 'completed', hold: null });
 });
 
 test('a repair that changes nothing fails rather than claiming the files its slice already built', async () => {

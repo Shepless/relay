@@ -76,8 +76,11 @@ afterAll(() => {
   expect(installed, 'the test worker installed tools on this computer').toBe(false);
 });
 
-/** A slice with a committed build, whose check passes only on a worker given exactly the recipe's files. */
-async function slice() {
+/**
+ * A slice with a committed build, whose check passes only on a worker given exactly the recipe's files. `needsMachine`: the
+ * project asks for a machine this computer is not, so its local leases are refused.
+ */
+async function slice({ needsMachine = false } = {}) {
   const { repo, root: dir, cleanup } = tempRepo();
   const conn = testProject();
   const [runId, dispatchId] = [randomUUID(), randomUUID()];
@@ -85,6 +88,7 @@ async function slice() {
   conn.prepare("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, 's1', 'Check', '[]', 'active', 1, 1)").run(runId);
   conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES (?, ?, 'test', 'command', 'running', 1, 1)").run(dispatchId, runId);
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Pass', 'tests', 0)");
+  if (needsMachine) commit(repo, { 'relay.environment.json': JSON.stringify({ version: 1, os: [process.platform], requires: ['gpu'] }) }, 'declare tools');
   const worktrees = testWorktrees(conn, dir, repo);
   const worktree = await worktrees.createBuild(runId, 'slice');
   const prepared = vi.spyOn(worktrees, 'toolsEnv');
@@ -99,10 +103,13 @@ async function slice() {
   const asked: RemoteAsk[] = [];
   const released: string[] = [];
   const lost = new AbortController();
+  let held = 0;
   const leases: LeaseClient = {
     async requestLease(_kind, _id, _signal, remote = false) {
-      expect(released).toHaveLength(asked.length); // never two slots at once
+      expect(released).toHaveLength(held); // never two slots at once
       asked.push(remote);
+      if (!remote && needsMachine) return { granted: false, reason: 'no_match' };
+      held += 1;
       return remote ? { granted: true, leaseId: 'remote', workerId, cancelled: lost.signal } : { granted: true, leaseId: 'local' };
     },
     renewLease: async () => 'granted',
@@ -263,3 +270,33 @@ test('a build that cannot be sent runs here', async () => {
     close();
   }
 });
+
+test('a project needing a machine this computer is not never falls back here: the worker\'s result stands, a lost worker is replaced, an unsendable build holds', async () => {
+  if (worker.killed) await startWorker();
+  const built = await slice({ needsMachine: true });
+  const { repo, conn, asked, check, worktree, prepared, close } = built;
+  try {
+    // a check that could not run on the worker keeps that result rather than run where the project cannot
+    expect(await check(jobsFor(repo), '', undefined, [{ cwd: '.', command: `if [ -f .env ]; then ${MISSING}; fi` }])).toMatchObject({ passed: false });
+    expect(asked).toEqual([true, false]);
+    expect(prepared).not.toHaveBeenCalled();
+    expect(conn.prepare('SELECT DISTINCT worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all()).toEqual([{ worker_id: workerId }]);
+
+    // the attempt after a lost worker asks for another fitting machine, never this one
+    const run = turns(built, () => undefined);
+    expect(await run('review', '[rule]', true)).toMatchObject({ outcome: 'succeeded', ranOn: workerId });
+    expect(asked.slice(2)).toEqual(['claude']);
+
+    // a build that cannot be sent holds, saying why, with nothing run here
+    writeFileSync(join(worktree.path, 'left-over.txt'), '');
+    await expect(check(jobsFor(repo))).rejects.toThrow(/^No computer that can run this project is available\..*uncommitted files/);
+    expect(await run('repair', 'Fix it')).toMatchObject({
+      outcome: 'failed', hold: { code: 'owner_requested', reason: expect.stringContaining('uncommitted files') }, ranOn: null,
+    });
+    // the turn is granted a worker, cannot be sent there, and is then refused here
+    expect(asked.slice(3)).toEqual([false, 'claude', false]);
+    expect(prepared).not.toHaveBeenCalled();
+  } finally {
+    close();
+  }
+}, 20_000);

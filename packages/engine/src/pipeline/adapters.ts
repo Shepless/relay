@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's deployment binding). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-docker`, over `host.release.job`.
-import { enabledSteps, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, selectChecksForDiff, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, selectChecksForDiff, WORKER_RUNNABLE_AI_TOOLS, type DeploymentTarget, type MachineNeed, type DispatchHandoffKind, type DispatchId, type ProjectCheck, type StepOutputKind, type StepSlotConfig, type WorkerRunnableAiTool, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -35,6 +35,7 @@ import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { LeaseGrant, Leased, ResourceBudget } from './containment';
+import { needAt, NoMachineError, runsHere } from './machine-need';
 import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
@@ -176,6 +177,8 @@ const RELEASE_SOURCE = `SELECT r.title, r.idempotency_key AS releaseKey,
 const failed = (summary: string, route?: StepSlotConfig, failureKind?: FailureKind): StepResult =>
   ({ outcome: 'failed', summary, ...(route ? { route } : {}), ...(failureKind ? { failureKind } : {}) });
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** A step no machine could take: no route is named, so no model attempt is spent and nothing is ruled. */
+const heldForMachine = (error: NoMachineError): StepResult => ({ outcome: 'failed', summary: error.message, hold: error.hold });
 
 /** The last thing the agent said in `sessionId`, from its newest items. */
 export function lastWords(reads: ChatReads, sessionId: string): string {
@@ -222,16 +225,19 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   const mergeQueue = new MergeQueue({
     conn: deps.conn,
     worktrees: deps.worktrees,
-    retest: async (worktree, context, batchPaths) => {
-      await setUpBuild(deps, worktree, context);
-      return retestPinned(deps, worktree, context, batchPaths);
-    },
+    retest: (worktree, context, batchPaths) => retestPinned(deps, worktree, context, batchPaths),
     track: (sliceId, call) => calls.track(sliceId, call),
   });
   const model = calls.step(modelStep(deps));
   const merge: StepAdapter = {
     async run(context) {
-      const merged = await mergeQueue.run(context);
+      let merged: StepResult;
+      try {
+        merged = await mergeQueue.run(context);
+      } catch (error) {
+        if (error instanceof NoMachineError) return heldForMachine(error);
+        throw error;
+      }
       // A workflow with no check never confirms a resolved conflict (`checkStep`): the landed merge is what forgets its rollback refs.
       // The commit is already on main, so a failed ref deletion must not fail the step; a stale ref is only clutter.
       if (merged.outcome === 'succeeded') await clearResolution(deps.worktrees, context.runId).catch(() => null);
@@ -328,7 +334,9 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
 }
 
 /** What running the project check reaches: the worktree's changed files, for a docs-only fast pass and to scope the checks to a diff. */
-type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases' | 'remoteJobs'> & { readonly worktrees: Pick<Worktrees, 'changedFiles' | 'toolsEnv'> };
+type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases' | 'remoteJobs'> & {
+  readonly worktrees: Pick<Worktrees, 'changedFiles' | 'toolsEnv' | 'setUpIfPending' | 'finishAdoptions'>;
+};
 
 /** What an unrecorded run (an A/B replay) checks like the Control did: the files its build changed and the step whose limits hold it. */
 interface CheckScope { readonly changedFiles: readonly string[]; readonly step: Pick<WorkflowStep, 'timeout_ms' | 'idle_timeout_ms'> }
@@ -358,12 +366,24 @@ function beating(now: () => number, heartbeat: () => void): () => void {
 }
 
 /** Runs the setup a build's worktree still owes, if any, before a step uses it here; its output beats the step's heartbeat. */
-const setUpBuild = ({ worktrees, now }: Pick<LiveDeps, 'worktrees' | 'now'>, build: Worktree, { signal, heartbeat }: Pick<StepContext, 'signal' | 'heartbeat'>): Promise<void> =>
+const setUpBuild = ({ worktrees, now }: { readonly worktrees: Pick<Worktrees, 'setUpIfPending'>; readonly now: () => number }, build: Worktree, { signal, heartbeat }: Pick<StepContext, 'signal' | 'heartbeat'>): Promise<void> =>
   worktrees.setUpIfPending(build, { signal, onOutput: beating(now, heartbeat) });
 
 const SET_WAITING = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.waitingFor', ?) WHERE id = ?`;
 const CLEAR_WAITING = `UPDATE step_dispatches SET config_json = json_remove(config_json, '$.waitingFor')
   WHERE id = ? AND json_extract(config_json, '$.waitingFor') IS NOT NULL`;
+
+/**
+ * Readies the build a check is about to read, and answers what machine the check needs. With no need the setup the build
+ * owes runs now; with one it is left to `env`, asked only once this computer has been granted the check.
+ */
+async function readyToCheck(deps: CheckDeps, cwd: string, record: CheckRecord | undefined, signal: AbortSignal, heartbeat: () => void): Promise<MachineNeed | undefined> {
+  // Without a lease client there is nothing to place: everything runs here.
+  const need = deps.leases ? await needAt(cwd) : undefined;
+  if (record && need) await deps.worktrees.finishAdoptions(record.worktree);
+  else if (record) await setUpBuild(deps, record.worktree, { signal, heartbeat });
+  return need;
+}
 
 /** `lease`, with dispatch `dispatchId` marked as waiting for `slot` until the lease is granted, refused or cancelled. */
 function markingWait(conn: SqlConnection, dispatchId: string, slot: 'test_slot' | 'agent_slot', lease: Leased): Leased {
@@ -392,8 +412,11 @@ function markingWait(conn: SqlConnection, dispatchId: string, slot: 'test_slot' 
 }
 
 /** A slice step's `agent` lease, its wait shown on the step's dispatch; `remoteTool` lets it be placed on a worker that has it. */
-function agentLease({ conn, leases }: LiveDeps, { runId, dispatchId }: Pick<StepContext, 'runId' | 'dispatchId'>, remoteTool?: WorkerRunnableAiTool): Leased {
-  return markingWait(conn, dispatchId, 'agent_slot', (work, signal) => withLease(leases, 'agent', runId, work, signal, { remote: remoteTool ?? false }));
+function agentLease(
+  { conn, leases }: LiveDeps, { runId, dispatchId }: Pick<StepContext, 'runId' | 'dispatchId'>,
+  { remoteTool, need }: { readonly remoteTool?: WorkerRunnableAiTool; readonly need?: MachineNeed | undefined } = {},
+): Leased {
+  return markingWait(conn, dispatchId, 'agent_slot', (work, signal) => withLease(leases, 'agent', runId, work, signal, { remote: remoteTool ?? false, need }));
 }
 
 /**
@@ -403,6 +426,7 @@ function agentLease({ conn, leases }: LiveDeps, { runId, dispatchId }: Pick<Step
  * unless a `scope` (nothing recorded) gives the changed files and step limits directly.
  */
 export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord, scope?: CheckScope): Promise<CheckRun> {
+  const need = await readyToCheck(deps, cwd, record, signal, heartbeat);
   const { diff, limits } = checkScope(deps, record, scope);
   const startedAt = deps.now();
   const docs = await docsOnlyChange(deps, record, diff);
@@ -413,11 +437,14 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
   const changed = diff ? await diff() : undefined;
   const selected = diff && checks.length > 1 ? selectChecksForDiff(checks, changed).selected : checks;
   const lease = (remote: boolean): Leased => {
-    const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased, { remote });
+    const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased, { remote, need });
     return record ? markingWait(deps.conn, record.dispatchId, 'test_slot', testLease) : testLease;
   };
   // Prepared only when the checks run here, never for a worker that brings its own.
-  const env = () => deps.worktrees.toolsEnv(cwd, { signal, onOutput: beating(deps.now, heartbeat) });
+  const env = async () => {
+    if (record && need) await setUpBuild(deps, record.worktree, { signal, heartbeat });
+    return deps.worktrees.toolsEnv(cwd, { signal, onOutput: beating(deps.now, heartbeat) });
+  };
   const options = {
     checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
     idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms, onOutput: beating(deps.now, heartbeat),
@@ -523,8 +550,14 @@ function checkStep(deps: LiveDeps): StepAdapter {
     async run({ sliceId, runId, dispatchId, step, signal, heartbeat }) {
       const build = deps.worktrees.buildFor(runId);
       if (!build) return failed(`Run ${runId} has no build worktree to check`, undefined, 'did_not_run');
-      await setUpBuild(deps, build, { signal, heartbeat });
-      const ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree: build });
+      let ran: CheckRun;
+      try {
+        ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree: build });
+      } catch (error) {
+        // A recovered build is kept: the check has not run on it, and runs when the owner resumes.
+        if (error instanceof NoMachineError) return heldForMachine(error);
+        throw error;
+      }
       const recovered = new RuntimeStore(deps.conn).inMergeRecovery(runId) && await pendingResolution(deps.worktrees, runId);
       if (ran.passed) {
         if (recovered) await clearResolution(deps.worktrees, runId);
@@ -554,6 +587,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
       try {
         return await placedTurn(deps, context, routed);
       } catch (error) {
+        if (error instanceof NoMachineError) return heldForMachine(error);
         return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : abortKind(context, 'runner_error'));
       }
     },
@@ -606,29 +640,67 @@ async function withoutResult(
 }
 
 /**
- * The step's turn where its `agent` lease places it: on a worker, else here. A lost worker ends it `requeue` (an
- * interruption, never a failure); a turn that could not be sent, or follows such a loss, runs here.
+ * What machine a step's turn needs: the tools file at the commit it starts from. A turn outside a build worktree needs none.
  */
-async function placedTurn(deps: LiveDeps, context: StepContext, routed: Routed): Promise<StepResult> {
-  const here = (): Promise<StepResult> => agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget), context.signal);
+async function turnNeed({ conn, worktrees, leases }: LiveDeps, context: StepContext, source: StepSource): Promise<MachineNeed | undefined> {
+  if (!leases || source.usesWorktree !== 1) return undefined;
+  const build = worktrees.buildFor(context.runId);
+  if (build) return needAt(build.path);
+  // The commit the build will be made from (`createBuild`): the milestone tip, else `main`, never whatever the repo has checked out.
+  return needAt(worktrees.project.repoDir, (await milestoneBase(conn, worktrees, source.sliceId)) ?? await worktrees.mainHead());
+}
+
+/**
+ * Whether a turn that runs here whatever the project needs (a conflict resolution, a replan) goes without the project's
+ * tools: this computer cannot run them, or the file cannot say (it may be the very thing in conflict).
+ */
+async function toolsAbsent(deps: LiveDeps, context: StepContext, source: StepSource): Promise<boolean> {
+  try {
+    const need = await turnNeed(deps, context, source);
+    return need !== undefined && !runsHere(need);
+  } catch (error) {
+    if (error instanceof NoMachineError) return true;
+    throw error;
+  }
+}
+
+/**
+ * The step's turn where its `agent` lease places it: on a worker, else here. A lost worker ends it `requeue` (an
+ * interruption, never a failure); a turn that could not be sent, or follows such a loss, runs here. A project that needs
+ * a kind of machine is only ever granted one that fits, here included.
+ */
+async function placedTurn(deps: LiveDeps, context: StepContext, routed: Routed, recovery?: RecoveryTurn): Promise<StepResult> {
+  // A replan changes nothing and cannot travel, so it asks for no machine.
+  if (context.step.step_name === REPLAN) {
+    const absent = await toolsAbsent(deps, context, routed.source);
+    return agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, { budget, toolsAbsent: absent }), context.signal);
+  }
+  const need = await turnNeed(deps, context, routed.source);
+  const here = (note?: string): Promise<StepResult> =>
+    agentLease(deps, context, { need })(({ budget }) => runTurn(deps, context, routed, { budget, recovery }), context.signal).catch((error: unknown) => {
+      throw note && error instanceof NoMachineError ? error.because(note) : error;
+    });
   const remote = deps.remoteJobs;
   if (!remote || !canTravel(deps, context, routed.source)) return here();
   const tool = WORKER_RUNNABLE_AI_TOOLS.find((each) => each === routed.route.runner);
-  if (!tool || context.lostWorker || (await staysHere(deps, routed)) !== null) return here();
+  // With a need, this computer may be no fallback for a lost worker: another fitting one is asked for.
+  if (!tool || (context.lostWorker && !need)) return here();
+  const stays = await staysHere(deps, routed);
+  if (stays !== null) return here(`This step can only run on this computer, because ${stays}.`);
   let lost: AbortSignal | undefined;
   /** The turn's result once its work is in hand: a worker lost after that changes nothing. */
   let settled: StepResult | undefined;
   const onLost = (signal: AbortSignal | undefined): void => { lost = signal; };
   try {
-    return await agentLease(deps, context, tool)(async (grant) => {
-      if (!grant.workerId) return runTurn(deps, context, routed, grant.budget);
+    return await agentLease(deps, context, { remoteTool: tool, need })(async (grant) => {
+      if (!grant.workerId) return runTurn(deps, context, routed, { budget: grant.budget, recovery });
       onLost(grant.lost);
       setWorker(deps, context.dispatchId, grant.workerId);
-      settled = await runTurn(deps, context, routed, undefined, undefined, { remote, grant, onLost });
+      settled = await runTurn(deps, context, routed, { recovery, placed: { remote, grant, onLost } });
       return settled;
     }, context.signal);
   } catch (error) {
-    return settled ?? withoutResult(deps, context, routed.route, error, lost?.aborted === true, here);
+    return settled ?? withoutResult(deps, context, routed.route, error, lost?.aborted === true, () => here(reasonOf(error)));
   }
 }
 
@@ -660,6 +732,8 @@ async function rebaseRepair(deps: LiveDeps, context: StepContext): Promise<StepR
   try {
     return await recover(deps, context, build, prepareRebase);
   } catch (error) {
+    // Nothing ran on the rebased build: it is kept for when a machine fits.
+    if (error instanceof NoMachineError) return heldForMachine(error);
     const undone = await undoRecovery(deps, context.runId, build, error);
     return failed(`Could not repair the rebased build (${undone}): ${reasonOf(error)}`, error instanceof RecoveryError ? error.route : undefined);
   }
@@ -693,22 +767,39 @@ async function recover(
   deps: LiveDeps, context: StepContext, build: Worktree,
   prepare: typeof prepareResolution,
 ): Promise<StepResult> {
-  const title = (deps.conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined)?.title;
-  const message = sliceCommitMessage(title, context.sliceId);
+  const source = deps.conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined;
+  const message = sliceCommitMessage(source?.title, context.sliceId);
   const { targetCommit, onto } = await recoveryTarget(deps, context.sliceId);
-  // Before the replay: a setup run on its conflict markers would fail, and be owed again after every rollback.
-  await setUpBuild(deps, build, context);
+  const absent = await readyToReplay(deps, context, build, source);
   const prepared = await prepare(deps.worktrees, build, message, context.signal, targetCommit);
   const conflicted = prepared.conflicted.length > 0 ? prepared.conflicted : undefined;
   const repairs = context.step.step_name === REBASE_REPAIR;
   if (!conflicted && !repairs) return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, null, 'replayed cleanly');
   const routed = routeModelStep(deps, context);
   if ('outcome' in routed) throw new Error(routed.summary ?? 'No model can run the recovery now');
-  const turn = await agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget, { onto, conflicted }), context.signal);
+  const turn = await recoveryTurn(deps, context, routed, { onto, conflicted }, absent);
   // A repair turn that failed (its scope guard reverted it, or its runner failed) keeps the rebased build for the next attempt.
   if (!conflicted) return turn.outcome === 'failed' ? turn : { ...turn, summary: `Rebased onto ${onto} at ${prepared.main.slice(0, 12)} and repaired: ${turn.summary ?? ''}`.trim() };
   if (turn.outcome === 'failed') throw new RecoveryError(turn.summary ?? 'The Coder could not resolve the conflict', routed.route);
   return recovered(prepared, await finishResolution(prepared.build, prepared.main, message, context.signal), onto, turn, `resolved ${conflicted.length} conflicted files`);
+}
+
+/** Readies the build for a recovery's replay; true when the project's tools cannot run here, so no setup is run. */
+async function readyToReplay(deps: LiveDeps, context: StepContext, build: Worktree, source: StepSource | undefined): Promise<boolean> {
+  const absent = source !== undefined && await toolsAbsent(deps, context, source);
+  // Before the replay: a setup run on its conflict markers would fail, and be owed again after every rollback.
+  if (absent) await deps.worktrees.finishAdoptions(build);
+  else await setUpBuild(deps, build, context);
+  return absent;
+}
+
+/**
+ * A recovery's Coder turn. A conflict is resolved here, with or without the project's tools: the check after it goes where
+ * they are. A repair of the rebased build is an ordinary turn, placed where the project can run.
+ */
+function recoveryTurn(deps: LiveDeps, context: StepContext, routed: Routed, recovery: RecoveryTurn, absent: boolean): Promise<StepResult> {
+  if (!recovery.conflicted) return placedTurn(deps, context, routed, recovery);
+  return agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, { budget, recovery, toolsAbsent: absent }), context.signal);
 }
 
 /** A recovery target's name, in the step's summary and its Coder's prompt. */
@@ -768,6 +859,14 @@ interface Placed {
   readonly onLost: (lost: AbortSignal) => void;
 }
 
+/** How one turn runs: its `budget` here, what it recovers, the worker it is `placed` on, and whether the project's tools are missing. */
+interface TurnOptions {
+  readonly budget?: ResourceBudget | undefined;
+  readonly recovery?: RecoveryTurn | undefined;
+  readonly placed?: Placed;
+  readonly toolsAbsent?: boolean;
+}
+
 /** A remote turn ready to start: its job, the `spawn` that starts it and the prompt made for the worker's folders. */
 interface Sent {
   readonly job: RemoteTurn;
@@ -823,13 +922,14 @@ interface TurnPlan {
 }
 
 async function planTurn(
-  deps: LiveDeps, context: StepContext, { source, route }: Routed, place: Workplace, buildTree: Worktree | undefined, recovery: RecoveryTurn | undefined,
+  deps: LiveDeps, context: StepContext, { source, route }: Routed, place: Workplace, buildTree: Worktree | undefined, { recovery, toolsAbsent: absent }: TurnOptions,
 ): Promise<TurnPlan> {
   const conflicted = recovery?.conflicted;
   // Read before the turn: the agent may commit, and a repair is judged and rolled back against where it started.
   const builds = buildTree ? { ...buildTree, preTurnHead: await revParse(buildTree.path, 'HEAD') } : undefined;
   const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
-  const ask = recovery && conflicted ? resolveTask(conflicted, recovery.onto) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed, recovery?.onto);
+  const asked = recovery && conflicted ? resolveTask(conflicted, recovery.onto) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed, recovery?.onto);
+  const ask = absent ? `${asked}\n\n${NO_TOOLS_HERE}` : asked;
   if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
   const audience = conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build';
   const task = (inputs?: JobInputs): Promise<string> =>
@@ -840,13 +940,15 @@ async function planTurn(
 /** The step's ACP session: here, or on the worker its turn was `sent` to. */
 async function startSession(
   deps: LiveDeps, context: StepContext, { route, launch }: Routed,
-  { sent, sessionId, agentName, place, budget }: { sent: Sent | undefined; sessionId: string; agentName: string; place: Workplace; budget: ResourceBudget | undefined },
+  { sent, sessionId, agentName, place, budget, toolsAbsent: absent }: {
+    sent: Sent | undefined; sessionId: string; agentName: string; place: Workplace; budget: ResourceBudget | undefined; toolsAbsent: boolean | undefined;
+  },
 ): Promise<AcpSession> {
   // A worker's own sign-in failing says nothing about this computer's subscription.
   const { onAuthFailed, ...hooks } = sessionHooks(deps);
   const external = sent ? { servers: [] } : await externalFor(deps.externalMcp, 'delivery');
   // The project's own tools, as a remote worker gets them; a turn sent to a worker is given that worker's.
-  const tools = sent ? {} : await deps.worktrees.toolsEnv(place.cwd, { signal: context.signal, onOutput: beating(deps.now, context.heartbeat) });
+  const tools = sent || absent ? {} : await deps.worktrees.toolsEnv(place.cwd, { signal: context.signal, onOutput: beating(deps.now, context.heartbeat) });
   return AcpSession.start({
     conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: { ...launch.launch.env, ...tools }, externalMcp: external.servers,
     dialect: dialectFor(launch.providerKey), agentName, command: [launch.launch.command, ...launch.launch.args],
@@ -864,22 +966,21 @@ async function startSession(
  * here is contained by `budget`. A turn `placed` on a worker lands what it committed there on the build, after which it is
  * judged exactly as a local one.
  */
-async function runTurn(
-  deps: LiveDeps, context: StepContext, routed: Routed, budget?: ResourceBudget, recovery?: RecoveryTurn, placed?: Placed,
-): Promise<StepResult> {
+async function runTurn(deps: LiveDeps, context: StepContext, routed: Routed, options: TurnOptions): Promise<StepResult> {
+  const { budget, recovery, placed, toolsAbsent: absent } = options;
   const { source, route } = routed;
-  const place = await workplace(deps, context, source, placed !== undefined);
+  const place = await workplace(deps, context, source, placed !== undefined || absent === true);
   const buildTree = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
   const agent = stepIdentity(context.step, buildTree !== undefined);
   const sessionId = randomUUID();
-  const planned = (): Promise<TurnPlan> => planTurn(deps, context, routed, place, buildTree, recovery);
+  const planned = (): Promise<TurnPlan> => planTurn(deps, context, routed, place, buildTree, options);
   // A worker is sent its prompt with the job, so it is planned first; here the runner starts before anything is read.
   let plan = placed ? await planned() : undefined;
   const sent = placed && place.build && plan
     ? await sendTurn(deps, context, routed, place.build, placed, { sessionId, instructions: agent.instructions, task: plan.task })
     : undefined;
   try {
-    const acp = await startSession(deps, context, routed, { sent, sessionId, agentName: agent.name, place, budget });
+    const acp = await startSession(deps, context, routed, { sent, sessionId, agentName: agent.name, place, budget, toolsAbsent: absent });
     return await whileSession(acp, context.signal, async () => {
       plan ??= await planned();
       sent?.record();
@@ -1005,6 +1106,8 @@ function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewSco
   lines.push('Review the diff and read the code. Do not re-run checks, builds, linters or tests: Relay runs them.');
   return lines.join('\n');
 }
+
+const NO_TOOLS_HERE = "The project's own tools are not set up on this computer: do not try to build, test or install anything. Relay runs the project check afterwards on a computer that has them.";
 
 const TICK_TASKS = 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply';
 

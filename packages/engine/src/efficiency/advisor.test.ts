@@ -446,7 +446,7 @@ test('recording a slice\'s check raises at most one alert by itself', async () =
   const worktree = { id: 'w', path: dir, baseCommit: 'base' } as unknown as Worktree;
   const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
   const check = (now: number) => runCheck(
-    { conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => now, leases, worktrees: { changedFiles: async () => ['a.ts'], toolsEnv: async () => ({}) } },
+    { conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => now, leases, worktrees: { changedFiles: async () => ['a.ts'], toolsEnv: async () => ({}), setUpIfPending: async () => undefined, finishAdoptions: async () => undefined } },
     dir, new AbortController().signal, () => undefined, { sliceId: 's1', runId: 'r', dispatchId: 'd', step, worktree },
   );
   const wait = conn.prepare("INSERT INTO check_runs (command, outcome, duration_ms, cpu_ms, cpu_budget, created_at) VALUES ('npm test', 'passed', 70000, 70000, 4, ?)");

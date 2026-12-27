@@ -1,6 +1,6 @@
 // Runs a slice's check, or its AI turn, on the worker its lease was granted on. Main owns the lease and the evidence; the
 // worker gets only a pinned commit and the build recipe's files. A check that brings no result, or cannot run there for want of
-// a tool, module or install, runs again here under a fresh lease.
+// a tool, module or install, runs again here under a fresh lease, unless this computer does not fit what the job needs.
 import {
   isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
 } from '@relay-v3/contract';
@@ -18,6 +18,7 @@ import { revParse, runGit } from '../git/git';
 import { readBuildRecipe } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { LeaseGrant, Leased } from './containment';
+import { NoMachineError } from './machine-need';
 import { remoteCapture } from './remote-capture';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 
@@ -116,6 +117,9 @@ export async function placedChecks(
     return { ran: await runChecksHere(options, work => work(grant)), collision: undefined };
   };
   let lost: AbortSignal | undefined;
+  /** What the worker's run came to, when this computer is then tried instead. */
+  let fromWorker: (() => Awaited<ReturnType<typeof dispatch>>) | undefined;
+  let unsent = '';
   const place = () => lease(true)(async grant => {
     if (!grant.workerId) return local(grant);
     lost = grant.lost;
@@ -130,18 +134,29 @@ export async function placedChecks(
       const placed = await place();
       // one check that could not run there would hold the slice, whatever the others came to
       if (!sent || rollupOf(placed.ran) !== 'did_not_run') return placed;
+      fromWorker = () => placed;
       const unbooted = placed.ran.find(({ result }) => result.classification === 'did_not_run');
       console.error(`relay-engine: a check could not run on a worker, so it runs here: ${unbooted?.result.summary ?? ''}`);
     } catch (error) {
       options.signal.throwIfAborted();
       // the connection's end and the lease's cancellation arrive apart, in either order
       if (!(error instanceof RemoteJobError) && !lost?.aborted) throw error;
+      fromWorker = () => { throw error; };
       console.error('relay-engine: a check on a worker brought no result:', error);
     }
+  } else {
+    unsent = 'The build has uncommitted files, so it cannot be sent to a worker.';
   }
   // The rerun takes a lease of its own: a worker's slot never stands in for one here. A loss made good here is deliberately
   // not counted towards the runner's hold: the check still gets its result, so there is nothing for the owner to do.
-  return lease(false)(local, options.signal);
+  return lease(false)(local, options.signal).catch((error: unknown) => refusedHere(error, fromWorker, unsent));
+}
+
+/** What stands when this computer may not take a check over: the worker's run, else the refusal saying why it was never sent. */
+function refusedHere<T>(error: unknown, fromWorker: (() => T) | undefined, unsent: string): T {
+  if (!(error instanceof NoMachineError)) throw error;
+  if (fromWorker) return fromWorker();
+  throw unsent ? error.because(unsent) : error;
 }
 
 export interface RemoteTurn {
