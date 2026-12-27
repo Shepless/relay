@@ -39,6 +39,7 @@ test('a fresh repository shows what is ready, says why a start failed, and a ret
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Lead could not start. No signed-in subscription is available.');
   await press('Try again');
   expect(deliver).toHaveBeenLastCalledWith(expect.stringContaining('Draft starter Living Docs'));
+  expect(deliver.mock.lastCall?.[0]).toMatch(/tools beyond Relay's base[\s\S]*propose a slice that adds relay\.environment\.json and its setup script[\s\S]*reviewed change/);
   expect(deliver.mock.lastCall?.[0]).not.toContain('.relay/');
   expect(wire.calls('project.onboarding')).toEqual([{ op: 'get' }, { op: 'complete' }]);
   expect(document.querySelector('section')).toBeNull();

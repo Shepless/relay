@@ -16,8 +16,9 @@ function onboardingPrompt(readiness: Readiness): string {
     return [
       'Onboard this repository into Relay.',
       '1. Audit the code: structure and stack, how it builds and tests, and how to preview it. Compare that with the saved checks and preview setup, and tell me what is missing or wrong.',
-      '2. Draft starter Living Docs from what the code actually does: architecture, conventions, and how to run and verify it.',
-      '3. Draft House Rules that every agent should follow, and ask me to approve them.',
+      '2. Check whether this project needs tools beyond Relay\'s base (Git, Node, a browser and the AI tools), such as another language or SDK. If it does, propose a slice that adds relay.environment.json and its setup script at the repository root, so I get them as an ordinary reviewed change. The file is strict JSON: "version": 1, "os" (from "linux", "darwin", "win32"), "setup" (the script\'s path, run with sh from the checkout; it installs into $RELAY_TOOLS and ends by checking the tools work) and "path" (folders under $RELAY_TOOLS to put on PATH). If it does not, add neither.',
+      '3. Draft starter Living Docs from what the code actually does: architecture, conventions, and how to run and verify it.',
+      '4. Draft House Rules that every agent should follow, and ask me to approve them.',
     ].join('\n');
   }
   return [
