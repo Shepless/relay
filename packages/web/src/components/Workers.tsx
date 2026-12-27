@@ -1,4 +1,4 @@
-import type { RpcInput, RpcOutput } from '@relay-v3/contract';
+import { compareSemver, parseSemver, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
@@ -117,7 +117,7 @@ function WorkerList({ state, loadError, onRetry, onChange, onState }: {
   if (state.workers.length === 0) return <EmptyState size="panel" icon="server" description="No worker machines yet. Add a Linux or macOS machine to run builds and checks on it." />;
   return (
     <ul aria-label="Workers" className="flex min-w-0 flex-col gap-2 max-md:px-4">
-      {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} onChange={onChange} onState={onState} />)}
+      {state.workers.map((worker) => <WorkerCard key={worker.id} worker={worker} serverVersion={state.serverVersion} onChange={onChange} onState={onState} />)}
     </ul>
   );
 }
@@ -143,6 +143,7 @@ function headlineOf({ status, paused, lastSeenAt, running, slots, telemetry, cap
   if (online && telemetry) facts.push(`CPU ${Math.round(telemetry.cpuPercent)}%`, `RAM ${gb(telemetry.memUsedMb)} / ${gb(telemetry.memTotalMb)} GB`);
   if (status !== 'revoked' && capabilities) {
     facts.push(`${capabilities.os} ${capabilities.arch}`, `${capabilities.cpuCores} cores`, `${Math.round(capabilities.memoryMb / 1024)} GB`);
+    if (capabilities.version) facts.push(capabilities.version.startsWith('v') ? capabilities.version : `v${capabilities.version}`);
   }
   return facts;
 }
@@ -171,15 +172,34 @@ function Headline({ worker, expanded, onToggle }: { readonly worker: Worker; rea
   );
 }
 
-function WorkerCard({ worker, onChange, onState }: {
-  readonly worker: Worker; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
+/** An online worker behind the server (or one that reports no version yet but can be told to update) can be updated by hand. */
+function canUpdate(worker: Worker, serverVersion: string): boolean {
+  if (worker.status !== 'online' || !worker.capabilities) return false;
+  const { version, diagnostics } = worker.capabilities;
+  if (!version) return diagnostics === true;
+  const running = parseSemver(version);
+  const latest = parseSemver(serverVersion);
+  return running !== null && latest !== null && compareSemver(running, latest) < 0;
+}
+
+function WorkerCard({ worker, serverVersion, onChange, onState }: {
+  readonly worker: Worker; readonly serverVersion: string; readonly onChange: (change: Change) => void; readonly onState: (state: State) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const socket = useTransport();
+  const update = () => {
+    setUpdating(true);
+    setUpdateError(null);
+    void socket.call('global.workers', { op: 'update', workerId: worker.id })
+      .then(onState, (error: unknown) => setUpdateError(`Update failed: ${messageOf(error)}`))
+      .finally(() => setUpdating(false));
+  };
   const reprobe = () => {
     setProbing(true);
     setProbeError(null);
@@ -190,6 +210,14 @@ function WorkerCard({ worker, onChange, onState }: {
   return (
     <li aria-label={worker.name} className="flex min-w-0 flex-col rounded-lg border border-edge bg-card">
       <Headline worker={worker} expanded={expanded} onToggle={() => setExpanded((open) => !open)} />
+      {(canUpdate(worker, serverVersion) || updateError !== null) && (
+        <div className="flex min-w-0 flex-col gap-2 px-3.5 pb-2">
+          {canUpdate(worker, serverVersion) && (
+            <div><Button size="sm" icon="download" loading={updating} onClick={update}>Update</Button></div>
+          )}
+          {updateError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{updateError}</p>}
+        </div>
+      )}
       {expanded && worker.status !== 'revoked' && (
         <div className="flex min-w-0 flex-col gap-3 border-t border-hairline px-3.5 py-3">
           <Capabilities capabilities={worker.capabilities} />

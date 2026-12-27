@@ -27,6 +27,7 @@ async function render() {
   const calls = () => sent.filter((message) => message.call?.name === 'global.workers');
   return {
     inputs: () => calls().map((message) => message.call?.input),
+    fail: (message: string) => say({ type: 'rpc.error', callId: calls().at(-1)?.callId, error: { code: 'failed', message } }),
     answer: (output: object, call = -1) => say({ type: 'rpc.answer', callId: calls().at(call)?.callId, answer: { name: 'global.workers', output } }),
   };
 }
@@ -162,4 +163,21 @@ test('an online worker is re-probed on request, and its log sheet reads, refresh
   expect(screen.inputs().at(-1)).toEqual({ op: 'logs', workerId: BOX });
   await screen.answer({ ...STATE, logs: { workerId: BOX, lines: [], truncated: false, fetchedAt: 2 } });
   expect(document.body.textContent).toContain('has not logged anything');
+});
+
+test('a worker shows its version and offers Update only while behind the server, surfacing a failed update', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  const running = (version: string) => ({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, version } }] });
+  await screen.answer(running('3.93.0'));
+  expect(named('box').textContent).toContain('v3.93.0');
+  expect(button('Update')).toBeUndefined();
+
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await screen.answer(running('3.92.1'));
+  expect(named('box').textContent).toContain('v3.92.1');
+  await click(button('Update'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'update', workerId: BOX });
+  await screen.fail('worker is busy');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('worker is busy');
 });
