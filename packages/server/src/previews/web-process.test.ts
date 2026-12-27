@@ -199,8 +199,8 @@ test('a service never sees the updater\'s secrets or the container\'s NODE_ENV=p
   const [plain, explicit] = status.services ?? [];
 
   expect(await answer(await adapter.upstream('p'))).toMatchObject({ updater: null, docker: null, nodeEnv: null });
-  const own = await answer(`http://127.0.0.1:${explicit?.port}/`);
-  expect(own).toMatchObject({ updater: null, docker: null, nodeEnv: 'development' });
+  // start() only waits for the entry service, so the side service may still be binding its port
+  await expect.poll(() => answer(`http://127.0.0.1:${explicit?.port}/`).catch(() => null)).toMatchObject({ updater: null, docker: null, nodeEnv: 'development' });
   expect(plain?.port).not.toBe(explicit?.port);
 });
 
