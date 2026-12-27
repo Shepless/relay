@@ -235,9 +235,14 @@ function RowActions({
             Continue sign-in
           </Button>
         ) : subscription.auth.signedIn ? (
-          <Button size="sm" icon="refresh-cw" loading={busy} onClick={() => onAction({ op: 'probe' })}>
-            Refresh
-          </Button>
+          <>
+            <Button size="sm" icon="refresh-cw" loading={busy} onClick={() => onAction({ op: 'probe' })}>
+              Refresh
+            </Button>
+            <Button size="sm" icon="eraser" disabled={busy} onClick={onSignOut}>
+              Sign out
+            </Button>
+          </>
         ) : (
           <Button variant="primary" size="sm" icon="key-round" disabled={busy} onClick={() => onAction({ op: 'auth', tab: 'interactive' })}>
             Sign in

@@ -1,7 +1,7 @@
 import { compareSemver, missingInstallableTools, parseSemver, WORKER_BASE_PROVISION_TOOLS, WORKER_RUNNABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerProvisionableTool } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { messageOf } from '../transport/error';
-import { useTransport } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
 import { PairWorker } from './PairWorker';
@@ -12,7 +12,7 @@ import { Chip, Skeleton } from './relay/Extras';
 import { Icon } from './relay/Icon';
 import { EmptyState, FlatGroup } from './relay/Panel';
 import { StatusIcon, type StatusTone } from './relay/Status';
-import { AI_TOOL_LABELS, WorkerAiTools } from './WorkerSignIn';
+import { AI_TOOL_LABELS, LocalAiTools, WorkerAiTools } from './WorkerSignIn';
 import { duration } from './SliceStepTrack';
 import { formatBytes } from './files-grouping';
 import { ago } from './work-index';
@@ -403,6 +403,7 @@ function LocalCard({ host, onChange, onState }: { readonly host: NonNullable<Sta
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
   const socket = useTransport();
+  const subscriptions = useLastReady(useView({ name: 'subscriptions' }))?.subscriptions ?? [];
   const provision = useProvision({ op: 'provisionLocal', tools: missingBaseTools(host.capabilities) }, host.provisioning, onState);
   const reprobe = () => {
     setProbing(true);
@@ -421,6 +422,7 @@ function LocalCard({ host, onChange, onState }: { readonly host: NonNullable<Sta
           <Capabilities capabilities={host.capabilities} />
           <MachineLabels labels={host.labels} onSave={(labels) => onChange({ op: 'setLabels', labels })} />
           <InstallMissing offered={missingBaseTools(host.capabilities).length > 0} provision={provision} />
+          {host.capabilities !== null && <LocalAiTools capabilities={host.capabilities} subscriptions={subscriptions} onState={onState} />}
           <ButtonGroup>
             <Button size="sm" variant="ghost" icon="refresh-cw" loading={probing} onClick={reprobe}>Re-probe</Button>
           </ButtonGroup>

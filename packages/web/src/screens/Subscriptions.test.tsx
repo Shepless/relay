@@ -181,6 +181,11 @@ test('signed-in cards show secretHints badges, Re-authenticate, Manage token / A
   expect(drawer().textContent).toContain('Manage token / API key');
   expect(drawer().textContent).toContain('Saved credentials');
   click(drawer(), 'Close');
+  // the visible Sign out button opens the same confirmation as the menu item
+  click(claude, 'Sign out');
+  expect(drawer().textContent).toContain('Sign out of Claude Code?');
+  click(drawer(), 'Cancel');
+  expect(screen.calls('global.subscriptions.signIn')).toEqual([]);
   // Sign out… requires confirmation and calls op: 'logout'
   await pick('Claude Code actions', 'Sign out…');
   expect(drawer().textContent).toContain('Sign out of Claude Code?');

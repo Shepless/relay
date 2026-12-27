@@ -271,6 +271,21 @@ test('the main host heads the list like a worker card, and offers re-probing and
   expect(card.textContent).toContain('24 cores');
 });
 
+test('the main host lists its AI tools and signs a signed-in one out of its local subscriptions, then re-reads the host', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  const tools = [{ name: 'claude', ready: true, signedIn: true }, { name: 'codex', ready: true, signedIn: false }];
+  const capabilities = { ...STATE.workers[0]!.capabilities, tools };
+  const localHost = { name: 'mac', version: '3.93.0', running: 0, slots: 8, telemetry: null, capabilities, provisioning: false, labels: [] };
+  await screen.answer({ ...STATE, localHost });
+  await click(named('mac').querySelector('button[aria-expanded]') as HTMLElement);
+  expect(named('Sign in to Codex')).not.toBeNull();
+  expect(named('mac').textContent).toContain('Signed out');
+  await click(named('Sign out of Claude'));
+  await act(async () => undefined);
+  expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });
+});
+
 test('remote workers hide Copilot and offer an AI tool Update only while behind the newest version', async () => {
   vi.useFakeTimers();
   const screen = await render();

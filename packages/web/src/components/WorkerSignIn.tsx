@@ -1,9 +1,10 @@
 // A worker's AI tools: installing a missing one, whether each is signed in there, and the sheet that signs one in with the same steps a
 // subscription on this computer uses. The sign-in runs on the worker, which keeps its own credential.
 import { compareSemver, parseSemver, providerAuthSpec, WORKER_RUNNABLE_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { openSettings } from '../layouts/nav';
 import { Button, IconButton } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Column } from './relay/Layout';
@@ -193,5 +194,50 @@ function WorkerSignInSheet({ worker, tool, onState, onClose }: {
         {body()}
       </Column>
     </Sheet>
+  );
+}
+
+/** The main host's AI tools: each tool's sign-in as the host reports it, signing a signed-in one out of the matching local subscriptions. */
+export function LocalAiTools({ capabilities, subscriptions, onState }: {
+  readonly capabilities: NonNullable<Worker['capabilities']>;
+  readonly subscriptions: readonly { readonly id: string; readonly providerKey: string }[];
+  readonly onState: (state: State) => void;
+}) {
+  const socket = useTransport();
+  const [pending, setPending] = useState<WorkerAiTool | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const signOut = (tool: WorkerAiTool): void => {
+    setPending(tool);
+    setError(null);
+    Promise.all(subscriptions.filter((each) => each.providerKey === tool).map((each) => socket.call('global.subscriptions.signIn', { op: 'logout', id: each.id })))
+      .then(() => socket.call('global.workers', { op: 'reprobeLocal' }))
+      .then(onState, (failure: unknown) => setError(`Could not sign out of ${AI_TOOL_LABELS[tool]}: ${messageOf(failure)}`))
+      .finally(() => setPending(null));
+  };
+  return (
+    <div className="flex min-w-0 flex-col border-t border-hairline pt-1">
+      {WORKER_RUNNABLE_AI_TOOLS.map((tool) => {
+        const probed = capabilities.tools.find((each) => each.name === tool);
+        if (probed?.ready !== true || probed.signedIn === undefined) return <LocalToolRow key={tool} tool={tool}><ToolStatus tone="planned" label={probed?.ready === true ? 'Installed' : 'Not installed'} /></LocalToolRow>;
+        return (
+          <LocalToolRow key={tool} tool={tool}>
+            <ToolStatus tone={probed.signedIn ? 'completed' : 'planned'} label={probed.signedIn ? 'Signed in' : 'Signed out'} />
+            {probed.signedIn
+              ? <Button size="sm" loading={pending === tool} disabled={pending !== null} aria-label={`Sign out of ${AI_TOOL_LABELS[tool]}`} onClick={() => signOut(tool)}>Sign out</Button>
+              : <Button size="sm" aria-label={`Sign in to ${AI_TOOL_LABELS[tool]}`} onClick={() => openSettings('subscriptions')}>Sign in</Button>}
+          </LocalToolRow>
+        );
+      })}
+      {error !== null && <p role="alert" className="small wrap-anywhere text-destructive">{error}</p>}
+    </div>
+  );
+}
+
+function LocalToolRow({ tool, children }: { readonly tool: WorkerAiTool; readonly children: ReactNode }) {
+  return (
+    <div className="flex min-h-11 min-w-0 items-center gap-3 md:min-h-8">
+      <span className="small min-w-0 flex-1 truncate">{AI_TOOL_LABELS[tool]}</span>
+      {children}
+    </div>
   );
 }

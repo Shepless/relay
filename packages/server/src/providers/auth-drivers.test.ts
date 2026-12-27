@@ -232,6 +232,12 @@ test('AgyAuthDriver drives agy acp --login, maps SUBSCRIPTION_REQUIRED, and logs
   await manager.logout({ subscription: sub, env: { HOME: '/tmp/agy-home' }, runProgram, probeAcp, signInCommand: null });
   expect(runProgram).toHaveBeenLastCalledWith('/opt/bin/agy', ['logout'], 15_000, { HOME: '/tmp/agy-home' });
 
+  // A non-zero `agy logout` (headless keyring error) still counts when the tool probes as signed out.
+  const keyringFail = vi.fn(async () => ({ code: 1, stdout: '', stderr: 'org.freedesktop.secrets was not provided' }));
+  const signedOut = { ...probeAnswer([]), signedIn: false };
+  await manager.logout({ subscription: sub, env: {}, runProgram: keyringFail, probeAcp: vi.fn(async () => signedOut), signInCommand: null });
+  await expect(manager.logout({ subscription: sub, env: {}, runProgram: keyringFail, probeAcp: vi.fn(async () => ({ ...signedOut, signedIn: true })), signInCommand: null })).rejects.toThrow(/logout failed/);
+
   await manager.close();
 });
 

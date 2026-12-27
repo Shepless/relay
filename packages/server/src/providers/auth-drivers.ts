@@ -342,7 +342,13 @@ export class AgyAuthDriver implements AuthDriver {
 
   async logout(ctx: AuthDriverContext): Promise<void> {
     const command = ctx.subscription.launch.command || 'agy';
-    await runBestEffortLogout(ctx, command, ['logout']);
+    try {
+      await runBestEffortLogout(ctx, command, ['logout']);
+    } catch (error) {
+      // Headless Linux cannot reach a keyring (org.freedesktop.secrets), so `agy logout` exits non-zero yet the tool may be signed out.
+      const probe = await ctx.probeAcp().catch(() => null);
+      if (probe?.signedIn !== false) throw error;
+    }
   }
 }
 
