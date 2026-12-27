@@ -187,6 +187,17 @@ test('a check that could not run, with none failing, leaves the baseline as it w
   expect(baselines(conn)).toEqual([expect.objectContaining({ outcome: 'failed' })]);
 });
 
+test('the repository check prepares the project tools once its lease is granted, and every check sees them', async () => {
+  const { conn, blobs } = projectWith([{ cwd: '.', command: 'test "$PROJECT_TOOL" = ready' }]);
+  const order: string[] = [];
+  const env = vi.fn(async () => { order.push('env'); return { PROJECT_TOOL: 'ready' }; });
+  const lease: Leased = async (work) => { order.push('lease'); return work({ leaseId: null, budget: undefined, waitMs: 0 }); };
+
+  expect(await checkRepository(conn, repo.repo, { blobs, lease, env })).toMatchObject({ passed: true });
+  expect(env).toHaveBeenCalledTimes(1);
+  expect(order).toEqual(['lease', 'env']);
+});
+
 test('when main moves while the checks run, the runs are kept but no baseline is, and the call rejects', async () => {
   const { conn, blobs } = projectWith([{ cwd: '.', command: 'true' }]);
   const moved = checkRepository(conn, repo.repo, { blobs, lease: async (work) => { const done = await work({ leaseId: null, budget: undefined, waitMs: 0 }); commit(repo.repo, { 'b.txt': 'b' }); return done; } });

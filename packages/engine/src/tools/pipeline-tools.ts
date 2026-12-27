@@ -6,7 +6,9 @@ import { formatCheckLabel, isId, type EngineToServer, type Id, type MilestoneId,
 import { readProjectChecks, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import type { RoadmapChange } from '../acp/stream';
 import { loadLivingDocs } from '../files/docs';
-import { runChecks, type RanCheck } from '../execution/check-execution';
+import type { RanCheck } from '../execution/check-execution';
+import { runChecksHere } from '../pipeline/remote';
+import type { Worktrees } from '../git/worktrees';
 import { checkRepository, insertCheckRun, parallelOf, type CheckBlobs } from '../pipeline/project-check';
 import type { Leased } from '../pipeline/containment';
 import { RELEASED } from '../pipeline/revert';
@@ -52,6 +54,8 @@ export interface PipelineToolPlaces {
   /** Writes `update` into chat `sessionId`'s turn in flight (false when it has none): a roadmap change shows there as a card. */
   readonly post?: (sessionId: string, update: RoadmapChange) => boolean;
   readonly now?: () => number;
+  /** Prepares the project's declared tools, so `tests_run` checks see them as a slice's checks do. */
+  readonly worktrees?: Pick<Worktrees, 'toolsEnv'>;
 }
 
 export function text(args: Args, key: string): string {
@@ -154,10 +158,13 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
   };
 
+  const toolsFor = (dir: string, signal?: AbortSignal) => () => places.worktrees?.toolsEnv(dir, signal ? { signal } : {}) ?? Promise.resolve({});
   /** Runs every check in a slice's copy, each kept as a check run of that slice. */
   const checkCopy = async (checks: readonly ProjectCheck[], sliceId: string | null, dir: string, lease: Leased, signal?: AbortSignal) => {
     checkAborted(signal);
-    const ran = await runChecks({ checks, rootDir: dir, lease, signal, parallel: parallelOf(conn, now) });
+    const ran = await runChecksHere(
+      { checks, rootDir: dir, signal: signal ?? new AbortController().signal, env: toolsFor(dir, signal), parallel: parallelOf(conn, now) }, lease,
+    );
     checkAborted(signal);
     const at = now();
     return conn.transaction(() => ran.map((each) => ({
@@ -171,7 +178,7 @@ export function pipelineTools(places: PipelineToolPlaces): ToolParts {
     for (const { sliceId, dir } of where) {
       checkAborted(signal);
       const runs = dir === repoDir
-        ? (await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, ...(signal ? { signal } : {}) })).runs
+        ? (await checkRepository(conn, repoDir, { sliceId, now, blobs, lease, env: toolsFor(repoDir, signal), ...(signal ? { signal } : {}) })).runs
         : await checkCopy(checks, sliceId, dir, lease, signal);
       for (const run of runs) ran.push({ sliceId, where: dir === repoDir ? 'project' : 'copy', run });
     }

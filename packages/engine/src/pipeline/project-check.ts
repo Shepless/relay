@@ -4,9 +4,10 @@
 // repository at a time: a caller that asks while one is running waits for that run's answer.
 import { formatCheckLabel } from '@relay-v3/contract';
 import { readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { rollupOf, runChecks, type CheckResult, type ParallelRun, type RanCheck } from '../execution/check-execution';
+import { rollupOf, type CheckResult, type ParallelRun, type RanCheck } from '../execution/check-execution';
 import { revParse } from '../git/git';
 import type { Leased } from './containment';
+import { runChecksHere } from './remote';
 
 const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, cwd, outcome, exit_code, classification, counts_known,
     passed, failed, duration_ms, output_hash, created_at, lease_wait_ms, cpu_budget, cpu_ms, peak_rss_mb, peak_procs, host_load_before,
@@ -130,6 +131,8 @@ interface RepositoryCheckOptions {
   readonly blobs: CheckBlobs;
   /** Runs the checks under one `test` lease, contained by its budget; without it they run unleased. */
   readonly lease?: Leased;
+  /** Prepares the project's declared tools for the run, asked once its lease is granted; without it the checks see only the engine's environment. */
+  readonly env?: () => Promise<Readonly<Record<string, string>>>;
 }
 
 /** The run of each repository now in flight, so a second caller waits for it rather than racing it in the same folder. */
@@ -153,7 +156,10 @@ async function checkOnce(conn: SqlConnection, repoDir: string, options: Reposito
   const checks = readProjectChecks(conn);
   if (checks.length === 0) throw new Error('The project has no check command: set one in Project settings');
   const before = await revParse(repoDir, 'HEAD');
-  const ran = await runChecks({ checks, rootDir: repoDir, lease: options.lease, signal, parallel: parallelOf(conn, now) });
+  const ran = await runChecksHere(
+    { checks, rootDir: repoDir, signal: signal ?? new AbortController().signal, env: options.env ?? (() => Promise.resolve({})), parallel: parallelOf(conn, now) },
+    options.lease ?? ((work) => work({ leaseId: null, budget: undefined, waitMs: 0 })),
+  );
   if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
   const at = now();
   const runs = conn.transaction(() => ran.map((each) => ({

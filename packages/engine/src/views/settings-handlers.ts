@@ -133,7 +133,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
         if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
         if (checkCommand(conn) === null) throw new Error('The project has no check command: set one in Project settings');
-        await checkRepository(conn, repoDir, check);
+        await checkRepository(conn, repoDir, { ...check, ...(worktrees ? { env: () => worktrees.toolsEnv(repoDir, check.signal ? { signal: check.signal } : {}) } : {}) });
       }
       const checks = readProjectChecks(conn);
       const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);
