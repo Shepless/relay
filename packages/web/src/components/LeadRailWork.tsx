@@ -18,7 +18,7 @@ import { Icon } from './relay/Icon';
 import { ItemCard } from './relay/ItemCard';
 import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
-import { ModelBadge, StepRunner, WorkerName } from './relay/StepRunner';
+import { HostBadge, ModelBadge, StepRunner } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
 import { duration, RailSliceTrack, slotWaitLabel, StepGlyph } from './SliceStepTrack';
 import { useWorkerNames } from './worker-names';
@@ -126,13 +126,14 @@ function sliceElapsedMs(now: number | undefined, start: number | undefined) {
 function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker }: SliceCardProps) {
   const elapsedMs = sliceElapsedMs(now, slice.stepStartedAt);
   const showSteps = now !== undefined && slice.currentStep;
+  const waiting = slotWaitLabel(slice.waitingFor, status);
   return (
     <ItemCard singleLine kind="slice" title={sliceTitle(slice)} cue={cue ?? (elapsedMs === undefined ? undefined : duration(elapsedMs))} onClick={() => onOpenSlice(slice.sliceId)}
       indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}
       actions={onViewCode && <Button size="sm" variant="ghost" icon="code" onClick={() => onViewCode(slice.sliceId)}>View code</Button>}>
-      <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={slotWaitLabel(slice.waitingFor, status)}
+      <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={waiting}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
-      {worker !== undefined && <WorkerName name={worker} />}
+      {showSteps && !waiting && <HostBadge worker={worker} />}
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </ItemCard>
   );

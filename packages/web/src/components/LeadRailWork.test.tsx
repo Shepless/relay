@@ -125,7 +125,7 @@ test('active slice card renders formatted model, effort, brand icon and raw slug
 });
 
 const WORKER = '55555555-3333-4444-8555-666666666666';
-test('an active slice running on a remote worker names its machine, reading the workers once; a local one does not', async () => {
+test('an active slice running on a remote worker and a local one each badge their machine, reading the workers once', async () => {
   const work = { ...WORK, active: [railSlice(1, 'Far', { currentStep: 'build', activeWorkerId: WORKER }), railSlice(2, 'Near', { currentStep: 'build' })] };
   const { sent, say } = renderRail({ work, agents: [] });
   const calls = sent.filter((frame) => frame.type === 'rpc.call');
@@ -133,6 +133,8 @@ test('an active slice running on a remote worker names its machine, reading the 
   const worker = { id: WORKER, name: 'studio-mac', status: 'online', capabilities: null, createdAt: 0, lastSeenAt: null, projectIds: [], running: 1, slots: 1, signIns: [] };
   await say({ type: 'rpc.answer', callId: calls[0]?.callId, answer: { name: 'global.workers', output: { workers: [worker], projects: [], requests: [], setups: [] } } });
   expect(texts('Active')[0]).toContain('studio-mac');
+  expect(texts('Active')[0]).not.toContain('This computer');
+  expect(texts('Active')[1]).toContain('This computer');
   expect(texts('Active')[1]).not.toMatch(/studio-mac|Remote worker/);
 });
 

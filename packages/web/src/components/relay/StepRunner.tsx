@@ -69,12 +69,14 @@ export function ModelBadge({ model, runner, effort, size = 16, className = 'flex
   );
 }
 
-/** The remote worker machine a step runs or ran on. */
-export function WorkerName({ name }: { readonly name: string }) {
+/** The machine a step runs or ran on: the named remote worker, or this computer when `worker` is left out. */
+export function HostBadge({ worker }: { readonly worker?: string | undefined }) {
+  const remote = worker !== undefined;
+  const name = worker ?? 'This computer';
   return (
-    <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-      <Icon name="server" size={12} />
-      <span className="sr-only">Remote worker: </span>
+    <span className="inline-flex w-fit max-w-full min-w-0 items-center gap-1 rounded-full border border-edge bg-secondary px-2 py-0.5 text-[11.5px] text-muted-foreground">
+      <Icon name={remote ? 'server' : 'monitor'} size={12} />
+      {remote && <span className="sr-only">Remote worker: </span>}
       <span className="truncate" title={name}>{name}</span>
     </span>
   );

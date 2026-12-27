@@ -14,7 +14,7 @@ import { CheckCommand } from './efficiency/CheckTelemetry';
 import { checkRunPhaseLabel } from './efficiency/format';
 import { Button } from './relay/Button';
 import { Icon, type IconName } from './relay/Icon';
-import { ModelBadge, WorkerName } from './relay/StepRunner';
+import { HostBadge, ModelBadge } from './relay/StepRunner';
 import { useWorkerNames } from './worker-names';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
@@ -475,7 +475,8 @@ function TimelineStepHeader({ step, worker, onOpen }: { step: RunStep; worker: s
             className="inline-flex min-w-0 items-center gap-1"
           />
         )}
-        {worker !== undefined && <WorkerName name={worker} />}
+        {/* Only a dispatched step ran on a machine: a gate or a run's stand-in step did not. */}
+        {step.dispatchId != null && <HostBadge worker={worker} />}
         {took !== null && <span>{took}</span>}
       </div>
       {step.sessionId != null && <TranscriptButton inline name={step.name} onOpen={() => onOpen(step)} />}
