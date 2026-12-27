@@ -62,6 +62,7 @@ import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
 import type { ProjectServices } from './ws/project-served';
 import { PolledViewService } from './ws/server-view';
+import { createWorkerLink } from './worker/link';
 import { systemViews, viewOfTable } from './ws/system-views';
 import { workflowServices } from './ws/workflows-served';
 
@@ -575,6 +576,7 @@ const stopUpdateChecks = repeat(15 * 60_000, readUpdate);
 // quotas stay current without anyone pressing Refresh; a read still running when the next tick comes is joined, not repeated
 const stopUsageRefresh = repeat(15 * 60_000, () => void subscriptions.refreshIdleUsage());
 const watchUpdateStatus = updateStatusWatch(() => store.settings.get().updateConnectionId, refreshUpdateStatus);
+const workerLink = createWorkerLink({ workers: store.workers });
 const MCP_TABLES: ReadonlySet<string> = new Set(['mcp_servers', 'mcp_oauth']);
 const vapid = await loadVapidKeys(home);
 const push = new WebPush(store, vapid, undefined, Date.now, env.vapidSubject);
@@ -614,6 +616,7 @@ conn.onChange((change) => {
   if (HOST_INBOX_TABLES.has(table) || (table === 'projects' && store.projects.get(String(entityId)) === undefined)) sweepInbox();
   // a preview's row is keyed by its project
   if (table === 'previews') return mux.projectChanged('preview', String(entityId));
+  if (table === 'workers') workerLink.recheck(String(entityId));
   // a workflow row may be a global default or any project's override: every followed project's list is re-read
   if (table === 'workflows') mux.projectChangedAll('projectWorkflows');
   watchUpdateStatus(change);
@@ -669,7 +672,7 @@ const handle = guardedHandler({
     isProjectIcon: (path) => publicProjectIcon(store.projects, path) !== null,
   },
 });
-const upgrade = guardedUpgrade(auth, (req, socket, head, sessionId) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer, sessionId)), previews.upgrades);
+const upgrade = guardedUpgrade(auth, (req, socket, head, sessionId) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer, sessionId)), previews.upgrades, workerLink);
 const server = new LiveHttpServer((req, res) => void handle(req, res), (req, socket, head) => void upgrade(req, socket, head));
 const access: HostAccessService = new HostAccessService({ store: store.hostAccess, box: new SecretBox(hostKey, 1, 'host_access'), env: env.access, auth, sessions: {
   revocations: store.revokedSessions,
@@ -694,6 +697,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   stopUpdateChecks();
   stopUsageRefresh();
   snoozes.close();
+  workerLink.close();
   await server.close();
   // one teardown failing never keeps the others, or the database, from being closed
   for (const result of await Promise.allSettled([supervisor.shutdown(), releases instanceof LocalDockerReleases ? releases.shutdown() : undefined, subscriptions.close(), webProcesses.stopAll(), consoles.stopAll(), previews.closeAll()])) {

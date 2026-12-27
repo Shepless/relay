@@ -1,0 +1,132 @@
+import type { WorkerCapabilities, WorkerId } from '@relay-v3/contract';
+import { openGlobalStore } from '@relay-v3/storage';
+import { createServer, request, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, expect, test, vi } from 'vitest';
+import { localProvider } from '../auth/provider';
+import { guardedUpgrade } from '../index';
+import { createWorkerLink, workerTransportAllowed } from './link';
+
+const id = '11111111-1111-4111-8111-111111111111' as WorkerId;
+const credential = 'long-random-credential';
+const capabilities: WorkerCapabilities = { os: 'linux', arch: 'x64', cpuCores: 4, memoryMb: 8000, tools: [], browser: { ready: false }, webgl: { ready: false } };
+const auth = { type: 'auth', protocol: 1, workerId: id, credential, capabilities };
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+/** A server with one paired worker, its link's timers held here so a test fires them itself. */
+async function host() {
+  const { conn, store } = openGlobalStore(':memory:');
+  store.workers.create({ id, name: 'box', credential });
+  store.workers.setStatus(id, 'online');
+  const timers = new Set<{ run: () => void; ms: number }>();
+  const link = createWorkerLink({
+    workers: store.workers,
+    schedule: (run, ms) => {
+      const timer = { run, ms };
+      timers.add(timer);
+      return () => void timers.delete(timer);
+    },
+  });
+  conn.onChange(({ table, entityId }) => table === 'workers' && link.recheck(String(entityId)));
+  const upgrade = guardedUpgrade(localProvider(), () => undefined, undefined, link);
+  const server: Server = createServer();
+  server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  cleanups.push(() => conn.db.close(), () => void server.close(), () => link.close());
+  const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/worker`;
+
+  /** A worker's side of one connection: `closed` resolves with the server's close code. */
+  const connect = async () => {
+    const socket = new WebSocket(url);
+    const received: unknown[] = [];
+    socket.addEventListener('message', (event) => received.push(JSON.parse(String(event.data))));
+    const closed = new Promise<number>((resolve) => socket.addEventListener('close', (event) => resolve(event.code)));
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve);
+      socket.addEventListener('error', reject);
+    });
+    const send = (frame: unknown) => socket.send(JSON.stringify(frame));
+    return { send, received, closed };
+  };
+  const signedIn = async () => {
+    const worker = await connect();
+    worker.send(auth);
+    await vi.waitFor(() => expect(worker.received).toEqual([{ type: 'auth.ok' }]));
+    return worker;
+  };
+  const status = () => store.workers.list()[0]?.status;
+  const fire = (ms: number) => [...timers].filter((timer) => timer.ms === ms).forEach((timer) => timer.run());
+  return { store, link, timers, connect, signedIn, status, fire, url };
+}
+
+test('a worker is let in only by signing in with its first frame, before the deadline', async () => {
+  const { connect, status, fire, timers } = await host();
+  expect(status()).toBe('offline'); // left over online from before this server started
+
+  for (const [frame, code] of [
+    [{ type: 'heartbeat' }, 4400],
+    [{ ...auth, credential: 'wrong' }, 4401],
+  ] as const) {
+    const worker = await connect();
+    worker.send(frame);
+    expect(await worker.closed).toBe(code);
+  }
+  const slow = await connect();
+  fire(10_000);
+  expect(await slow.closed).toBe(4408);
+  expect([status(), timers.size]).toEqual(['offline', 0]);
+});
+
+test('a newer connection fences the old one, and 20 seconds of silence drops the worker', async () => {
+  const { signedIn, status, fire, timers, store } = await host();
+  const first = await signedIn();
+  expect(store.workers.list()[0]?.capabilities).toEqual(capabilities);
+
+  const second = await signedIn();
+  expect(await first.closed).toBe(4409);
+  expect([status(), timers.size]).toEqual(['online', 1]);
+
+  const before = [...timers][0];
+  second.send({ type: 'heartbeat' });
+  await vi.waitFor(() => expect([...timers][0]).not.toBe(before));
+  fire(20_000);
+  expect(await second.closed).toBe(4408);
+  expect([status(), timers.size]).toEqual(['offline', 0]);
+});
+
+test('revoking disconnects a signed-in worker at once, and it never signs in again', async () => {
+  const { signedIn, connect, status, store } = await host();
+  const worker = await signedIn();
+  store.workers.revoke(id);
+  expect(await worker.closed).toBe(4401);
+  expect(status()).toBe('revoked');
+  const again = await connect();
+  again.send(auth);
+  expect(await again.closed).toBe(4401);
+});
+
+test('plain connections are taken from private and Tailscale addresses only; a proxy must report HTTPS', async () => {
+  const privately = ['127.0.0.1', '::1', '::ffff:192.168.1.4', '10.1.2.3', '172.31.0.9', '100.64.0.1', '100.127.255.254', 'fd7a:115c:a1e0::1', 'fe80::1'];
+  for (const address of privately) expect(workerTransportAllowed({}, address), address).toBe(true);
+  for (const address of ['8.8.8.8', '::ffff:8.8.8.8', '172.32.0.1', '100.128.0.1', '2001:db8::1', undefined]) {
+    expect(workerTransportAllowed({}, address), address).toBe(false);
+    expect(workerTransportAllowed({ 'x-forwarded-proto': 'https' }, address), address).toBe(false);
+  }
+  expect(workerTransportAllowed({ 'x-forwarded-for': '8.8.8.8', 'x-forwarded-proto': 'https' }, '127.0.0.1')).toBe(true);
+  expect(workerTransportAllowed({ forwarded: 'for=8.8.8.8;proto=https' }, '127.0.0.1')).toBe(true);
+  for (const headers of [
+    { 'x-forwarded-for': '8.8.8.8' }, { 'cf-connecting-ip': '8.8.8.8' }, { 'x-forwarded-proto': 'http' },
+    { 'x-forwarded-proto': 'https, http' }, { forwarded: 'for=8.8.8.8;proto=http' },
+  ]) expect(workerTransportAllowed(headers, '127.0.0.1'), JSON.stringify(headers)).toBe(false);
+
+  const { url } = await host();
+  const status = await new Promise((resolve, reject) => {
+    const headers = { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'x-forwarded-proto': 'http' };
+    request(url.replace('ws:', 'http:'), { headers }).on('response', (res) => resolve(res.statusCode)).on('error', reject).end();
+  });
+  expect(status).toBe(403);
+});

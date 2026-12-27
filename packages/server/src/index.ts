@@ -10,6 +10,7 @@ import { json } from './http/router';
 import type { PreviewUpgrade } from './previews/manager';
 import type { PreviewRouteProber } from './previews/route-probe';
 import { isOwnOrigin, refuseUpgrade } from './previews/proxy';
+import { WORKER_LINK_PATH, type WorkerLink } from './worker/link';
 
 export { bearerProvider, localProvider, type AuthProvider } from './auth/provider';
 export { cloudflareAccessProvider } from './auth/cloudflare';
@@ -141,7 +142,7 @@ function sameOrigin(req: IncomingMessage): boolean {
 }
 
 /** What an upgrade is for, or the status that refuses it before any sign-in check. */
-function upgradeTarget(req: IncomingMessage, previews: PreviewUpgrade | undefined): 'preview' | 'relay' | number {
+function upgradeTarget(req: IncomingMessage, previews: PreviewUpgrade | undefined): 'preview' | 'relay' | 'worker' | number {
   let path: string;
   try {
     path = new URL(req.url ?? '/', 'http://relay').pathname;
@@ -149,8 +150,10 @@ function upgradeTarget(req: IncomingMessage, previews: PreviewUpgrade | undefine
     return 400;
   }
   const preview = previews?.match(req) === true;
-  if (!preview && path !== '/ws') return 404;
+  const worker = !preview && path === WORKER_LINK_PATH;
+  if (!preview && !worker && path !== '/ws') return 404;
   if (!sameOrigin(req)) return 403;
+  if (worker) return 'worker';
   return preview ? 'preview' : 'relay';
 }
 
@@ -167,8 +170,16 @@ interface Held {
  * the cookie session that let the socket in; `endSession` cuts that session's preview sockets when it is logged out, and
  * `disconnectRemote` every preview socket that is not a direct local one, when who is let in changes. Both also cut an
  * upgrade still signing in, so one admitted by the old rules never reaches `accept` or a preview.
+ *
+ * A worker's upgrade (`workers`) goes straight to its link instead: a machine has no user sign-in, and these rules never
+ * cut it — the link checks the transport and the worker's own credential.
  */
-export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage, socket: Duplex, head: Buffer, sessionId?: string) => void, previews?: PreviewUpgrade) {
+export function guardedUpgrade(
+  auth: AuthProvider,
+  accept: (req: IncomingMessage, socket: Duplex, head: Buffer, sessionId?: string) => void,
+  previews?: PreviewUpgrade,
+  workers?: Pick<WorkerLink, 'accept'>,
+) {
   /** Sockets these rules can still cut: every upgrade while it signs in, and each preview socket until it closes. */
   const sockets = new Map<Duplex, Held>();
   const track = (req: IncomingMessage, socket: Duplex): Held => {
@@ -183,6 +194,7 @@ export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage
     const refuse = (status: number): void => refuseUpgrade(socket, status);
     const target = upgradeTarget(req, previews);
     if (typeof target === 'number') return refuse(target);
+    if (target === 'worker') return workers ? workers.accept(req, socket, head) : refuse(404);
     // tracked before the sign-in check, so one admitted by rules that change while it is being checked is cut too
     const held = track(req, socket);
     const admitted = await admit(auth, req);

@@ -28,8 +28,11 @@ export const isLoopback = (address: string | undefined): boolean => address !== 
 
 const FORWARD_HEADERS = ['x-forwarded-for', 'forwarded', 'cf-connecting-ip'] as const;
 
+/** Whether a proxy says it passed the request on for someone else. */
+export const isForwarded = (headers: IncomingHttpHeaders): boolean => FORWARD_HEADERS.some((name) => headers[name] !== undefined);
+
 /** Loopback without proxy headers: a reverse proxy on this machine forwards remote users and must not pass as local. */
-export const isDirectLocal = ({ headers, remoteAddress }: AuthRequest): boolean => isLoopback(remoteAddress) && FORWARD_HEADERS.every((name) => headers[name] === undefined);
+export const isDirectLocal = ({ headers, remoteAddress }: AuthRequest): boolean => isLoopback(remoteAddress) && !isForwarded(headers);
 
 /** Local development: whoever reaches the server directly from this machine is the owner, and nobody else is let in. */
 export function localProvider(): AuthProvider {
