@@ -36,6 +36,39 @@ export const INBOX_TYPES = {
 
 export type InboxAlertKey = (typeof INBOX_TYPES)[keyof typeof INBOX_TYPES]['alertKey'];
 
+/** The groups the Inbox sorts what needs the owner into, in the order they are shown. */
+export const INBOX_GROUPS = ['decisions', 'releases', 'blocked', 'system', 'reminders'] as const;
+export type InboxGroup = (typeof INBOX_GROUPS)[number];
+
+export const INBOX_GROUP_LABELS: Readonly<Record<InboxGroup, string>> = {
+  decisions: 'Decisions & approvals',
+  releases: 'Releases',
+  blocked: 'Blocked work',
+  system: 'System & access',
+  reminders: 'Reminders',
+};
+
+/** The types that ask the owner to act. */
+export const ACTION_INBOX_TYPES = [
+  'question', 'approval', 'release', 'held_build', 'failed_run', 'sign_in', 'preview_down', 'reminder',
+] as const satisfies readonly (keyof typeof INBOX_TYPES)[];
+
+const ACTION_GROUPS: Readonly<Record<(typeof ACTION_INBOX_TYPES)[number], InboxGroup>> = {
+  question: 'decisions',
+  approval: 'decisions',
+  release: 'releases',
+  held_build: 'blocked',
+  failed_run: 'blocked',
+  sign_in: 'system',
+  preview_down: 'system',
+  reminder: 'reminders',
+};
+
+const GROUP_OF_ALERT = new Map<InboxAlertKey, InboxGroup>(ACTION_INBOX_TYPES.map((type) => [INBOX_TYPES[type].alertKey, ACTION_GROUPS[type]]));
+
+/** The group an item of this type is listed under; a type that asks for no action falls in with the system's notices. */
+export const inboxGroupOf = (alertKey: InboxAlertKey): InboxGroup => GROUP_OF_ALERT.get(alertKey) ?? 'system';
+
 /** The owner's alert switches, one per type, grouped by the priority their name starts with. */
 export const INBOX_ALERT_KEYS = Object.values(INBOX_TYPES).map((rule) => rule.alertKey) as [InboxAlertKey, ...InboxAlertKey[]];
 

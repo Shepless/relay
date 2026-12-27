@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import {
-  canDismiss, compareInboxItems, INBOX_ALERT_KEYS, INBOX_PRIORITIES, INBOX_TYPES, inboxDestination, isBlockingAlert,
-  type InboxDestination, type InboxPriority,
+  ACTION_INBOX_TYPES, canDismiss, compareInboxItems, INBOX_ALERT_KEYS, INBOX_GROUP_LABELS, INBOX_GROUPS, INBOX_PRIORITIES, INBOX_TYPES,
+  inboxDestination, inboxGroupOf, isBlockingAlert, type InboxDestination, type InboxGroup, type InboxPriority,
 } from './index';
 
 const item = (priority: InboxPriority, occurredAt: number, entityId: string, kind = 'slice') => ({ priority, occurredAt, kind, entityId, occurrence: '1' });
@@ -22,6 +22,19 @@ test('every type rings a switch grouped under its own priority, and no live bloc
   expect(Object.entries(INBOX_TYPES).filter(([, rule]) => rule.blocker).map(([type]) => type))
     .toEqual(['question', 'approval', 'release', 'held_build', 'preview_down', 'sign_in']);
   expect(canDismiss({ canDismiss: false, alertKey: 'normalReport' })).toBe(false);
+});
+
+test('every type that asks for action has its group, shown in one fixed order', () => {
+  const grouped: Partial<Record<InboxGroup, string[]>> = {};
+  for (const type of ACTION_INBOX_TYPES) (grouped[inboxGroupOf(INBOX_TYPES[type].alertKey)] ??= []).push(type);
+  expect(INBOX_GROUPS.map((group) => [INBOX_GROUP_LABELS[group], grouped[group]])).toEqual([
+    ['Decisions & approvals', ['question', 'approval']],
+    ['Releases', ['release']],
+    ['Blocked work', ['held_build', 'failed_run']],
+    ['System & access', ['sign_in', 'preview_down']],
+    ['Reminders', ['reminder']],
+  ]);
+  expect(inboxGroupOf('normalReport')).toBe('system');
 });
 
 test('each item opens somewhere real, an old run with no chat in the run inspector', () => {
