@@ -1,7 +1,7 @@
 import { navigate, projectHref } from '../layouts/nav';
 import { displaySubject, plainTitle } from './display-subject';
 import { isInFlight, needsOwner, sliceStatusOf, type RunId, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
-import { Children, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement } from 'react';
+import { Children, isValidElement, useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { useMediaQuery } from '../ui/use-media-query';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
@@ -99,6 +99,8 @@ const readable = (name: string) => sentence(name.replace(/[_-]/g, ' '));
 
 interface MetadataProps {
   readonly workflow: ReactElement;
+  /** The machine badge, beside the work type. */
+  readonly host?: ReactNode;
   readonly stepType?: string | undefined;
   readonly activeModel: string | undefined;
   readonly activeRunner: string | undefined;
@@ -106,13 +108,14 @@ interface MetadataProps {
   readonly waiting?: string | undefined;
 }
 
-function WorkMetadata({ workflow, stepType, activeModel, activeRunner, activeEffort, waiting }: MetadataProps) {
+function WorkMetadata({ workflow, host, stepType, activeModel, activeRunner, activeEffort, waiting }: MetadataProps) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
       <span className="inline-flex max-w-full overflow-hidden text-foreground/80 *:text-inherit">
         {workflow}
       </span>
-      {waiting ? <span>{waiting}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} />}
+      {host}
+      {waiting ? <span className="ml-auto">{waiting}</span> : <StepRunner stepType={stepType} model={activeModel} runner={activeRunner} effort={activeEffort} className="ml-auto flex min-w-0 items-center gap-1" />}
     </div>
   );
 }
@@ -132,9 +135,9 @@ function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker }:
       indicator={showSteps ? null : <SliceStatusIcon status={status} className={status.kind === 'building' ? 'text-foreground' : ''} />}
       actions={onViewCode && <Button size="sm" variant="ghost" icon="code" onClick={() => onViewCode(slice.sliceId)}>View code</Button>}>
       <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={waiting}
-        workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
-      {/* Between retries or queued for a slot, the step is on no machine yet. */}
-      {showSteps && status.kind === 'building' && !waiting && <HostBadge worker={worker} />}
+        workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />}
+        // Between retries or queued for a slot, the step is on no machine yet.
+        host={showSteps && status.kind === 'building' && !waiting && <HostBadge worker={worker} />} />
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </ItemCard>
   );
