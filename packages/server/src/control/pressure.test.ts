@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { availableMemoryReader, createSustainedLoadWatch, HostPressureMonitor, parseCpuList, usableCpus, type PressureReading } from './pressure';
+import { availableMemoryReader, HostPressureMonitor, parseCpuList, usableCpus } from './pressure';
 
 const GB = 1024 ** 3;
 
@@ -157,59 +157,4 @@ test('Cpus_allowed_list and MemAvailable are parsed from /proc, with fallbacks o
   // Linux never makes the macOS sampler, so never runs vm_stat
   expect(mac).not.toHaveBeenCalled();
   expect(availableMemoryReader({ ...readers, platform: 'darwin' })).toBe(sampler);
-});
-
-test('a sustained load starts after 30 s of pressure, only worsens, and clears on recovery and when sampling stops', () => {
-  const clock = { now: 0 };
-  const onChange = vi.fn();
-  const watch = createSustainedLoadWatch({ now: () => clock.now, onChange });
-  const at = (ms: number, level: PressureReading['level']): void => {
-    clock.now = ms;
-    watch.sample({ level, cpuPercent: 94.4, load1m: 6.2, loadPerCore: 1.55, memAvailableBytes: 2 * GB, memTotalBytes: 16 * GB, diskFreeBytes: 20 * GB });
-  };
-
-  at(0, 'saturated');
-  at(20_000, 'saturated');
-  at(22_000, 'elevated'); // a brief spike is no sustained load
-  at(100_000, 'saturated');
-  at(129_999, 'saturated');
-  expect(watch.current()).toBeNull();
-  expect(onChange).not.toHaveBeenCalled();
-  at(130_000, 'saturated');
-  expect(watch.current()).toEqual({ level: 'saturated', since: 130_000, title: 'High host load', body: 'CPU 94% · load 6.20 · 2.0 GB RAM free · 20.0 GB disk free' });
-
-  at(132_000, 'critical');
-  at(134_000, 'saturated'); // the same episode never steps back down
-  expect(watch.current()).toMatchObject({ level: 'critical', since: 130_000, title: 'Critical host pressure' });
-  expect(onChange).toHaveBeenCalledTimes(2);
-
-  at(136_000, 'normal');
-  expect(watch.current()).toBeNull();
-  at(200_000, 'critical');
-  at(230_000, 'critical');
-  watch.clear();
-  expect(watch.current()).toBeNull();
-  expect(onChange).toHaveBeenCalledTimes(5);
-});
-
-test('after a restart a load still there is the same episode at once, and one that is gone ends it', () => {
-  const reading = (level: PressureReading['level']): PressureReading =>
-    ({ level, cpuPercent: 94, load1m: 6, loadPerCore: 1.5, memAvailableBytes: 2 * GB, memTotalBytes: 16 * GB, diskFreeBytes: 20 * GB });
-  const onChange = vi.fn();
-  const restarted = () => createSustainedLoadWatch({ now: () => 500_000, onChange, resume: () => ({ level: 'critical', since: 130_000 }) });
-
-  const still = restarted();
-  still.clear(); // sampling stopped before it said anything
-  expect(still.current()).toBeUndefined();
-  still.sample(reading('saturated'));
-  expect(still.current()).toMatchObject({ level: 'critical', since: 130_000 });
-  still.sample(reading('normal'));
-  still.sample(reading('saturated')); // what ended does not resume again
-  expect(still.current()).toBeNull();
-  expect(onChange).toHaveBeenCalledTimes(2);
-
-  const gone = restarted();
-  gone.sample(reading('normal'));
-  expect(gone.current()).toBeNull();
-  expect(onChange).toHaveBeenCalledTimes(3);
 });

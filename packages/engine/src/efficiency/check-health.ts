@@ -21,7 +21,7 @@ const INLINE_BYTES = 3_800;
 /** A longer folder and command, or file path, goes to a blob; under it, a full history stays within 4 KiB. */
 const INLINE_NAME_BYTES = 512;
 /** The raised alert, without the dismissed findings. An oversized one names the report instead, which lists those too. */
-export const CHECK_ALERT_KEY = 'health:checks';
+const CHECK_ALERT_KEY = 'health:checks';
 /** The last check run folded into the histories. */
 const CURSOR_KEY = 'health:checksCursor';
 /** One history each: a command in one folder on one processor grant, and a test file seen to flake this week. */

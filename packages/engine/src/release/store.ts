@@ -75,14 +75,7 @@ export const releaseMembers = (release: string): string => `SELECT id FROM slice
 export const RELEASE_NOT_YET = `coalesce(CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.notYet') END, 0) = 1`;
 
 /** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */
-export const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
-
-/**
- * Whether completed slice `alias` is worth telling the owner to release: a quick task, or the milestone has nothing
- * left to build. A train cut by hand may still carry any ready slice.
- */
-export const workFinished = (alias: string): string => `(${alias}.milestone_id IS NULL OR NOT EXISTS (
-    SELECT 1 FROM slices AS o WHERE o.milestone_id = ${alias}.milestone_id AND o.state NOT IN ('completed', 'released')))`;
+const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
 
 /**
  * Under `auto_on_milestone` only: the pending release of a just-completed slice's milestone, created when that slice

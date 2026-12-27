@@ -41,18 +41,18 @@ const RELEASE_ASKS = `${card('$.approval.releaseId')} = r.id`;
 const RELEASE_ASKED = `(${askedBy('release', 'r.id', RELEASE_ASKS)} OR ${askedBy('release', 'r.milestone_id', RELEASE_ASKS)})`;
 
 const QUESTION_KIND = `CASE WHEN ${card('$.questionKind')} = 'approval' THEN 'approval' ELSE 'question' END`;
-export const QUESTION_COLUMNS = `i.id, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,
+const QUESTION_COLUMNS = `i.id, i.session_id AS sessionId, ${card('$.title')} AS title, ${QUESTION_KIND} AS kind, ${CHAT_TITLE} AS chat,
     ${card('$.binding.kind')} AS boundKind, ${card('$.binding.id')} AS boundId, ${card('$.approval.releaseId')} AS releaseId,
     CASE WHEN ${card('$.binding.kind')} = 'playbook' THEN ${keptBy(card('$.binding.id'))} END AS kept, i.ordinal`;
-export const QUESTION_OCCURRENCE = "i.updated_at || ':' || i.revision";
+const QUESTION_OCCURRENCE = "i.updated_at || ':' || i.revision";
 const QUESTIONS = statementsOf({
   columns: QUESTION_COLUMNS,
   table: 'items AS i', index: 'items_open_recent', joins: 'CROSS JOIN sessions AS c ON c.id = i.session_id',
   where: OPEN_QUESTION, at: 'i.updated_at', id: 'i.id', kind: QUESTION_KIND, entityId: 'CAST(i.id AS TEXT)', eligible: ANSWERABLE,
-  occurrence: QUESTION_OCCURRENCE, high: '1',
+  occurrence: QUESTION_OCCURRENCE,
 });
 
-export interface QuestionRow {
+interface QuestionRow {
   id: number; ordinal: number; occurrence: string; sessionId: SessionRef; at: number; title: string | null; kind: 'question' | 'approval';
   chat: string; boundKind: string | null; boundId: string | null; releaseId: string | null; kept: string | null;
 }
@@ -75,17 +75,17 @@ function questionActions({ id, kind, boundKind }: QuestionRow): InboxActions {
   return [approve, { verb: 'open', label: 'Review' }];
 }
 
-export const questionItem = (row: QuestionRow): Candidate => ({
+const questionItem = (row: QuestionRow): Candidate => ({
   kind: row.kind, entityId: String(row.id), occurrence: row.occurrence,
   title: plain(row.title, row.kind === 'approval' ? 'Approval needed' : 'Question'), subtitle: plain(row.chat, ''), occurredAt: row.at,
   sessionId: row.sessionId, ordinal: row.ordinal, ...boundTo(row), ...capabilities(row.kind, questionActions(row)),
 });
 
 const HELD = statementsOf({
-  columns: 's.id AS sliceId, s.title, s.state, s.hold_code AS code, s.hold_message AS reason, s.hold_since AS since',
+  columns: 's.id AS sliceId, s.title, s.state, s.hold_code AS code, substr(s.hold_message, 1, 200) AS reason, s.hold_since AS since',
   table: 'slices AS s', index: 'slices_hold_recent', where: 's.hold_code IS NOT NULL', at: 's.hold_since', id: 's.id',
   kind: "'slice'", entityId: 's.id', eligible: `s.${OWNER_HELD} AND NOT ${HOLD_ASKED}`,
-  occurrence: "s.hold_code || ':' || s.hold_since", high: '1',
+  occurrence: "s.hold_code || ':' || s.hold_since",
 });
 
 /** Holds that trying again can clear; any other one wants the owner to look first. */
@@ -94,7 +94,7 @@ const RETRYABLE: ReadonlySet<string> = new Set(['no_model', 'no_reviewer', 'esca
 type HeldRow = SliceHold & { occurrence: string; sliceId: SliceRef; title: string; state: LifecycleState };
 const heldItem = (row: HeldRow): Candidate => ({
   kind: 'slice', entityId: row.sliceId, occurrence: row.occurrence, title: plain(row.title, 'Build'),
-  subtitle: sliceStatusOf({ ...row, hold: row }).label, occurredAt: row.since, sliceId: row.sliceId,
+  subtitle: plain(`${sliceStatusOf({ ...row, hold: row }).label}: ${row.reason}`, ''), occurredAt: row.since, sliceId: row.sliceId,
   attachment: { kind: 'code', label: 'View code', sliceId: row.sliceId },
   ...capabilities('held_build', RETRYABLE.has(row.code) ? [{ verb: 'retry', label: 'Try again' }] : openAction('Open build')),
 });
@@ -104,7 +104,7 @@ const PARKED = statementsOf({
     CASE WHEN json_valid(r.pipeline_json) THEN json_extract(r.pipeline_json, '$.title') END AS title, substr(r.objective, 1, 200) AS objective`,
   table: 'runs AS r', index: 'runs_thinking_recent', where: "r.slice_id IS NULL AND r.workflow_kind = 'thinking' AND r.state = 'awaiting_gate'",
   at: 'r.updated_at', id: 'r.id', kind: "'playbook'", entityId: 'r.id', occurrence: "'Waiting for approval:' || r.updated_at",
-  eligible: `NOT ${GATE_ASKED}`, high: '1',
+  eligible: `NOT ${GATE_ASKED}`,
 });
 
 interface ParkedRow { runId: RunRef; occurrence: string; at: number; sessionId: SessionRef | null; title: string | null; objective: string; kept: string | null }
@@ -125,7 +125,7 @@ const RELEASES = statementsOf({
   columns: `r.id AS releaseId, r.state, coalesce(m.title, r.title) AS title, nullif(r.version, '') AS version, ${RELEASE_NOT_YET} AS notYet`,
   table: 'releases AS r', index: 'releases_open_recent', joins: 'LEFT JOIN milestones AS m ON m.id = r.milestone_id',
   where: 'r.released_at IS NULL', at: 'r.updated_at', id: 'r.id', kind: "'release'", entityId: 'r.id',
-  occurrence: RELEASE_OCCURRENCE, high: '1',
+  occurrence: RELEASE_OCCURRENCE,
   eligible: `${RELEASE_HELD} OR (r.state = 'awaiting_gate' AND NOT ${RELEASE_ASKED})`,
 });
 

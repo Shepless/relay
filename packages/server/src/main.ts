@@ -18,7 +18,7 @@ import { cliInstallerOf } from './control/cli-installer';
 import { IntegrationsService } from './control/integrations';
 import { LeaseArbiter } from './control/leases';
 import { HOST_INBOX_TABLES, HostInbox, type InboxAlert } from './control/host-inbox';
-import { createSustainedLoadWatch, HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
+import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
 import { projectIconRoutes, publicProjectIcon, publicProjectIconPath } from './http/project-icon';
 import { answerHostCall, globalHandlers, hostAccessHandlers, hostEnvironmentHandlers, hostInfoReader, integrationHandlers, mcpBindingServices, mcpHandlers, serverHandlers } from './control/rpcs';
 import { McpServersService } from './control/mcp-servers';
@@ -348,16 +348,8 @@ const leases = new LeaseArbiter(store, {
 let sweepInbox = (): void => undefined;
 /** Sends the Inbox items that now alert; set with {@link sweepInbox}. */
 let sendAlerts: (alerts: readonly InboxAlert[]) => void = () => undefined;
-let updateAvailable: string | null = null;
-const loadWatch = createSustainedLoadWatch({ now: Date.now, onChange: () => sweepInbox(), resume: () => hostInbox.loadEpisode() });
-pressure.onSample(() => {
-  leases.tick();
-  loadWatch.sample(pressure.current());
-});
-pressure.onStop(loadWatch.clear);
-const hostInbox = new HostInbox({
-  store, updateAvailable: () => updateAvailable, sustainedLoad: loadWatch.current, joinRequests: () => workerControl.joinRequests(),
-});
+pressure.onSample(() => leases.tick());
+const hostInbox = new HostInbox({ store, joinRequests: () => workerControl.joinRequests() });
 
 const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');
 const supervisor: EngineSupervisor = new EngineSupervisor({
@@ -504,15 +496,10 @@ const hostPlane = {
 const hostInfo = hostInfoReader(hostPlane, () => {
   hostView.changed();
   serverView.changed();
-  readUpdate();
 });
-/** Looks for a newer release, whether or not any device is subscribed: Home lists it either way. */
+/** Looks for a newer release, whether or not any device is subscribed: Home lists it. */
 const readUpdate = (): void => {
-  void hostInfo({ waitForUpdate: true }).then((info) => {
-    if (info.updateAvailable === updateAvailable) return;
-    updateAvailable = info.updateAvailable;
-    sweepInbox();
-  }).catch(logNotifyFailure);
+  void hostInfo({ waitForUpdate: true }).catch(logNotifyFailure);
 };
 const workerLink = createWorkerLink({ workers: store.workers });
 const workerSignIns = createWorkerSignIns({ link: workerLink });

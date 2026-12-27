@@ -5,7 +5,6 @@ import { systemViews } from '../ws/system-views';
 import { controlStore, fakeEngines, fakeTools } from './fixture';
 import { HostInbox, type InboxAlert } from './host-inbox';
 import { globalInbox } from './inbox-head';
-import type { SustainedLoad } from './pressure';
 import { SubscriptionService } from './subscriptions';
 
 const NOW = 10_000;
@@ -13,9 +12,8 @@ const NOW = 10_000;
 function host() {
   const clock = { now: NOW };
   const store = controlStore(clock);
-  const state = { update: null as string | null, load: null as SustainedLoad | null | undefined };
-  const make = () => new HostInbox({ store, now: () => clock.now, updateAvailable: () => state.update, sustainedLoad: () => state.load });
-  return { clock, store, state, make, inbox: make() };
+  const make = () => new HostInbox({ store, now: () => clock.now });
+  return { clock, store, make, inbox: make() };
 }
 
 function signIn(store: GlobalStore, signedIn: boolean): void {
@@ -23,24 +21,10 @@ function signIn(store: GlobalStore, signedIn: boolean): void {
   store.subscriptions.replaceQuotaWindows('claude', [], NOW, signedIn);
 }
 
-/** A tool server that passed its test, with its OAuth sign-in as `oauth` says. */
-function toolServer(store: GlobalStore, oauth: { status: 'connected' | 'auth_required'; lastError: string | null }): void {
-  store.mcpServers.save({
-    id: 'docs', name: 'Docs', slug: 'docs', transport: 'http', url: 'https://x.test/mcp', authMode: 'oauth', command: null, args: [], defaultScope: 'all_agents', entries: [],
-  });
-  store.mcpServers.recordTest('docs', { status: 'connected', toolCount: 1, toolNames: ['search'], httpKind: 'http', error: null });
-  store.mcpServers.saveOauth('docs', {
-    ...oauth, issuer: null, authorizationEndpoint: null, tokenEndpoint: null, registrationEndpoint: null, resource: null, clientId: null,
-    clientRegistration: null, redirectUri: null, scope: null, grantedAt: null, obtainedAt: null, expiresAt: null,
-  }, []);
-}
-
-/** A signed-in subscription that then lapsed, a registry that fails its test, and `p-a`'s preview crashed. */
+/** A signed-in subscription that then lapsed, and `p-a`'s preview crashed. */
 function breakThings(store: GlobalStore): void {
   signIn(store, true);
   signIn(store, false);
-  store.integrations.save({ id: 'reg', integrationKey: 'docker-registry', label: 'GHCR', config: { registry: 'ghcr.io', username: 'me' } });
-  store.integrations.recordTest('reg', { status: 'error', error: 'denied' });
   store.previews.save({ projectId: 'p-a', state: 'failed', url: null, pinned: false, config: null, lastActiveAt: 900 });
 }
 
@@ -52,29 +36,16 @@ const refOf = (inbox: HostInbox, kind: string) => {
 };
 
 test('each broken thing is one item, sent once across restarts, gone once it recovers; a crashed preview counts in its project', () => {
-  const { store, state, make, inbox } = host();
-  // never signed in to is not broken
-  toolServer(store, { status: 'auth_required', lastError: null });
+  const { store, make, inbox } = host();
+  // a broken connection or registry is shown in Connections, not here
+  store.integrations.save({ id: 'reg', integrationKey: 'docker-registry', label: 'GHCR', config: { registry: 'ghcr.io', username: 'me' } });
+  store.integrations.recordTest('reg', { status: 'error', error: 'denied' });
   expect(inbox.sweep()).toEqual([]);
   breakThings(store);
-  toolServer(store, { status: 'auth_required', lastError: 'Sign in again: the server revoked this sign-in' });
-  state.update = 'v9';
-  state.load = { level: 'saturated', since: 5_000, title: 'High host load', body: 'CPU 95%' };
 
-  expect(sent(inbox.sweep()).sort()).toEqual([
-    'host:connection:highSignIn', 'host:connection:highSignIn', 'host:high_load:normalHighLoad', 'host:host_update:normalHostUpdate', 'host:sign_in:highSignIn', 'p-a:preview_down:highPreviewDown',
-  ]);
-  expect(inbox.view().items.map(({ item }) => item.entityId)).toEqual(expect.arrayContaining(['mcp:docs', 'registry:reg']));
+  expect(sent(inbox.sweep()).sort()).toEqual(['host:sign_in:highSignIn', 'p-a:preview_down:highPreviewDown']);
   expect(inbox.sweep()).toEqual([]);
-  // a restart knows neither the update nor the load yet: neither is sent again once it does
-  const { load } = state;
-  state.update = null;
-  state.load = undefined;
   const restarted = make();
-  expect(restarted.sweep()).toEqual([]);
-  expect(restarted.loadEpisode()).toEqual({ level: 'saturated', since: 5_000 });
-  state.update = 'v9';
-  state.load = load;
   expect(restarted.sweep()).toEqual([]);
 
   const view = systemViews(store, () => 'cold', undefined, undefined, () => NOW, restarted)('globalInbox') as { value: ReturnType<typeof globalInbox> };
@@ -82,12 +53,7 @@ test('each broken thing is one item, sent once across restarts, gone once it rec
   expect(view.value.projects).toEqual([{ projectId: 'p-a', syncedAt: null, stale: false, counts: { high: 1 }, items: [] }]);
 
   signIn(store, true);
-  store.integrations.recordTest('reg', { status: 'connected', error: null });
-  toolServer(store, { status: 'connected', lastError: null });
-  state.load = null;
-  state.update = null;
   expect(restarted.sweep()).toEqual([]);
-  expect(restarted.loadEpisode()).toBeNull();
   expect(listed(restarted)).toEqual(['preview_down']);
   // lost again later is a new alert
   signIn(store, false);
@@ -103,26 +69,19 @@ test('signing out on purpose is not an expired sign-in', async () => {
   expect(listed(inbox)).toEqual([]);
 });
 
-test('triage holds for the listed version only, refuses Done on a blocker, and a snooze sends again when it runs out', () => {
-  const { clock, store, state, inbox } = host();
+test('a snooze holds for the listed version only, sends again when it runs out or is lifted, and nothing is put away', () => {
+  const { clock, store, inbox } = host();
   breakThings(store);
-  state.update = 'v9';
   inbox.sweep();
   const preview = refOf(inbox, 'preview_down');
-  const update = refOf(inbox, 'host_update');
   const triage = (input: RpcInput<'global.inbox.triage'>) => () => inbox.triage(input);
 
   expect(triage({ op: 'archive', ...preview })).toThrow('still stops work');
-  expect(triage({ op: 'archive', ...update, occurrence: 'v8' })).toThrow('no longer there');
-  expect(triage({ op: 'archive', kind: 'question', entityId: '1', occurrence: '1' })).toThrow('no longer there');
+  expect(triage({ op: 'snooze', ...preview, occurrence: 'old', until: NOW + 1 })).toThrow('no longer there');
   expect(triage({ op: 'snooze', ...preview, until: NOW })).toThrow('within the next year');
 
-  inbox.triage({ op: 'archive', ...update });
   inbox.triage({ op: 'snooze', ...preview, until: NOW + 1_000 });
-  expect(inbox.view()).toMatchObject({
-    snoozed: [{ projectId: 'p-a', item: { kind: 'preview_down' }, until: NOW + 1_000 }],
-    done: [{ item: { kind: 'host_update' }, at: NOW }],
-  });
+  expect(inbox.view()).toMatchObject({ snoozed: [{ projectId: 'p-a', item: { kind: 'preview_down' }, until: NOW + 1_000 }], done: [] });
   expect(globalInbox(store.inboxHead, NOW, inbox.view()).projects).toEqual([]);
   expect(inbox.earliestSnooze(NOW)).toBe(NOW + 1_000);
   expect(inbox.sweep()).toEqual([]);
@@ -130,9 +89,15 @@ test('triage holds for the listed version only, refuses Done on a blocker, and a
   clock.now = NOW + 1_000;
   expect(sent(inbox.sweep())).toEqual(['p-a:preview_down:highPreviewDown']);
   expect(inbox.sweep()).toEqual([]);
-  inbox.triage({ op: 'unarchive', ...update });
-  expect(listed(inbox)).toContain('host_update');
-  expect(inbox.sweep()).toEqual([]);
+  inbox.triage({ op: 'snooze', ...preview, until: NOW + 5_000 });
+  inbox.triage({ op: 'unsnooze', ...preview });
+  expect(listed(inbox)).toEqual(['preview_down', 'sign_in']);
+
+  // resolved: gone, with no history left behind
+  signIn(store, true);
+  store.previews.save({ projectId: 'p-a', state: 'stopped', url: null, pinned: false, config: null, lastActiveAt: 900 });
+  inbox.sweep();
+  expect(inbox.view()).toEqual({ items: [], snoozed: [], done: [] });
 });
 
 const question = (entityId: string, over: Partial<InboxHead['items'][number]> = {}): InboxHead['items'][number] => ({

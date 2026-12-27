@@ -653,8 +653,12 @@ test('a Lead reply or question marks its chat unread and is told once, stamped u
 test('reading a chat from the Inbox moves only as far as what was viewed', async () => {
   const engine = testEngine();
   made.push(engine);
-  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, last_notify_ordinal)
-    VALUES ('${LEAD_CHAT}', 'Lead', 'claude', 'Plan', 'idle', 1, 1, 4)`);
+  // the Inbox lists a chat only for a reminder that came due
+  engine.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, last_notify_ordinal, last_urgent_ordinal)
+    VALUES ('${LEAD_CHAT}', 'Lead', 'claude', 'Plan', 'idle', 1, 1, 4, 4);
+    INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (1, '${LEAD_CHAT}', 1, 'system', 'done', 1);
+    INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('${LEAD_CHAT}', 1, 'r', 4, 'assistant_message', '{"text":"a"}', 1, 1);
+    INSERT INTO agent_mail (recipient_session_id, kind, body, created_at, wake_turn_id) VALUES ('${LEAD_CHAT}', 'reminder', 'b', 1, 1)`);
   const cursor = () => (engine.conn.prepare('SELECT last_read_ordinal AS at FROM sessions').get() as { at: number }).at;
   const markRead = (upToOrdinal?: number) => rpc(engine, 'chat.inbox', { op: 'markRead', kind: 'chat', entityId: LEAD_CHAT, occurrence: '4', ...(upToOrdinal === undefined ? {} : { upToOrdinal }) });
   await markRead(3); // the reply at 4 had not reached the screen

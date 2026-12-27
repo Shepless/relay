@@ -1,7 +1,7 @@
 // What every Inbox source is made of. A source is one statement that seeks an index newest first, joins the owner's sparse
 // `inbox_state` by primary key and reads only inline columns (never `blobs/`). Rows not to be listed (snoozed, done, or
 // ineligible in a way no index can tell) are passed over a page at a time, up to a bound; a source that stops there or
-// fills its share says where, so the next read carries on from that place. Finished and failed work leaves the Inbox
+// fills its share says where, so the next read carries on from that place. Failed work leaves the Inbox
 // after its window of days; what still stops work never does. For the exact totals, SQL alone counts what a source holds
 // past what it lists.
 import {
@@ -16,23 +16,20 @@ export type Candidate = Omit<InboxItem, 'readAt'>;
 export type SessionRef = NonNullable<Candidate['sessionId']>;
 export type SliceRef = NonNullable<Candidate['sliceId']>;
 export type RunRef = NonNullable<Candidate['runId']>;
-export type MilestoneRef = NonNullable<Extract<NonNullable<InboxItem['attachment']>, { kind: 'code' }>['milestoneId']>;
 export type InboxActions = Candidate['actions'];
-export type SourceName = Exclude<InboxCursor['source'], 'archived' | 'snoozed'>;
+export type SourceName = Extract<InboxCursor['source'], 'question' | 'slice' | 'parkedPlaybook' | 'release' | 'failedPlaybook' | 'urgentChat'>;
 
 /** The most items one source lists at a time. */
 export const LISTED = 50;
 /** Rows one statement reads, and how many statements one read of a source may take to pass over what is not listed. */
 const PAGE = 100;
 const PAGES = 5;
-export const TITLE_CHARS = 200;
-/** How many days finished and failed work stays listed, unless its source says less. */
+const TITLE_CHARS = 200;
+/** How many days failed work and reminders stay listed. */
 const WINDOW_DAYS = 30;
-/** How many days Low history stays listed. */
-export const LOW_WINDOW_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Whether time `at` (an SQL expression) is within the last `days`. */
-export const within = (at: string, days: number): string => `${at} >= $now - ${days * DAY_MS}`;
+/** Whether time `at` (an SQL expression) is within the window. */
+const within = (at: string): string => `${at} >= $now - ${WINDOW_DAYS * DAY_MS}`;
 /** Before every row: a first page starts here. */
 const NEWEST = { at: Number.MAX_SAFE_INTEGER, id: '' };
 
@@ -92,41 +89,30 @@ interface Read {
   readonly occurrence: string;
   /** What the index cannot tell: a row for which this is not true is visited, counted against the page and passed over. */
   readonly eligible?: string;
-  /** How rows are found for entity ids `?` (one JSON array); by `id` when left out. */
-  readonly match?: string;
-  /** Whether it is finished or failed work, which leaves after `windowDays`. */
+  /** Whether it is failed or said, which leaves after the window; what still stops work never does. */
   readonly window?: true;
-  readonly windowDays?: number;
-  /** Of the listed rows, which count at each priority; none when left out. */
-  readonly high?: string;
-  readonly normal?: string;
-  readonly low?: string;
 }
 
 export interface Statements {
   readonly page: string;
   readonly rows: string;
-  /** How many rows are listed in all at each priority: the page's own conditions, with no row read out. */
+  /** How many rows are listed in all: the page's own conditions, with no row read out. Every one is High. */
   readonly totals: string;
-  /** Whether any of its rows can count as High. */
-  readonly holdsHigh: boolean;
 }
 
 export function statementsOf(read: Read): Statements {
-  const { columns, table, index, joins = '', at, id, kind, entityId, occurrence, eligible = '1', high = '0', normal = '0', low = '0' } = read;
-  const { match = `${id} IN (SELECT value FROM json_each(?))` } = read;
-  const where = read.window ? `${read.where} AND ${within(at, read.windowDays ?? WINDOW_DAYS)}` : read.where;
+  const { columns, table, index, joins = '', at, id, kind, entityId, occurrence, eligible = '1' } = read;
+  const where = read.window ? `${read.where} AND ${within(at)}` : read.where;
   const select = `SELECT ${columns}, ${at} AS at, ${id} AS cursorId, ${occurrence} AS occurrence, coalesce(${eligible}, 0) AS eligible`;
   const from = `FROM ${table}${index ? ` INDEXED BY ${index}` : ''} ${joins} LEFT JOIN inbox_state AS x ON x.kind = ${kind} AND x.entity_id = ${entityId}`;
   const same = `x.occurrence = ${occurrence}`;
   const hidden = `coalesce(${same} AND (x.archived_at IS NOT NULL OR x.snoozed_until > $now), 0)`;
   return {
-    holdsHigh: read.high !== undefined,
     page: `${select}, ${hidden} AS hidden, CASE WHEN ${same} THEN x.read_at END AS readAt, x.snoozed_until AS snoozedUntil, x.archived_at AS archivedAt
   ${from}
   WHERE ${where} AND (${at}, ${id}) < (?, ?) ORDER BY ${at} DESC, ${id} DESC LIMIT ${PAGE}`,
-    rows: `${select} FROM ${table} ${joins} WHERE ${where} AND ${match}`,
-    totals: `SELECT count(*) FILTER (WHERE ${high}) AS high, count(*) FILTER (WHERE ${normal}) AS normal, count(*) FILTER (WHERE ${low}) AS low
+    rows: `${select} FROM ${table} ${joins} WHERE ${where} AND ${id} IN (SELECT value FROM json_each(?))`,
+    totals: `SELECT count(*) AS high, 0 AS normal, 0 AS low
   ${from} WHERE ${where} AND ${at} < ${NEWEST.at} AND (${eligible}) AND NOT ${hidden}`,
   };
 }
@@ -169,8 +155,6 @@ export interface Source {
   readonly folds?: true;
   read(conn: Conn, now: number, after?: InboxCursor): Part;
   totals(conn: Conn, now: number): Totals;
-  /** Whether it can list a High item. */
-  readonly holdsHigh: boolean;
   /** The kinds of the items it lists. */
   readonly kinds: readonly string[];
   /** Its items among `entityIds` as they now stand, hidden by the owner or not, without those it would not list. */
@@ -212,5 +196,5 @@ export function sourceOf<Row extends object>(
   const find = (conn: Conn, entityIds: readonly string[], now: number): Candidate[] =>
     (conn.prepare(sql.rows).all(named(sql.rows, now), JSON.stringify(entityIds)) as unknown as (Row & PageRow)[]).filter((row) => row.eligible).map(itemOf);
   const totals = (conn: Conn, now: number): Totals => conn.prepare(sql.totals).get(named(sql.totals, now)) as unknown as Totals;
-  return { ...listens, holdsHigh: sql.holdsHigh, read, find, totals };
+  return { ...listens, read, find, totals };
 }
