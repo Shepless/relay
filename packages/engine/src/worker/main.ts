@@ -12,6 +12,7 @@ import { createWorkerJobs } from './jobs';
 import { claimHome, prepareHome, readPairing, resetJobs, savePairing, workerHome } from './credential';
 import { createSignInHost, type SignInHostOptions } from './auth';
 import { createLogRing } from './log-ring';
+import { createSupervision } from './supervision';
 import { askToJoin, pause, redeemPairingCode, runLink, type LinkOptions, type WorkerSession } from './link';
 import { freshCapabilities, probeCapabilities, type Capabilities } from './probe';
 
@@ -113,11 +114,14 @@ async function run(deps: WorkerDeps): Promise<number> {
     ring.add(`${message} ${error instanceof Error ? error.message : String(error)}`);
     console.error(message, error);
   };
+  const supervision = createSupervision(deps.home, { report });
+  process.on('exit', supervision.abandon);
   try {
     ring.add('Relay worker starting');
+    await supervision.sweep(); // before the folders its processes are working in are cleared
     await resetJobs(deps.home);
     const probed = freshCapabilities(loggedProbe(deps.probe ?? probeCapabilities, (line) => ring.add(line)));
-    const agents = createWorkerAgents({ mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)) });
+    const agents = createWorkerAgents({ mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)), supervise: supervision.track });
     // An AI tool whose sign-in failed in a job here is reported as not ready, until it is signed in again.
     const capabilities: Capabilities = Object.assign(async () => agents.capabilities(await probed()), {
       async setSignedIn(tool: WorkerAiTool, signedIn: boolean) {
@@ -131,9 +135,9 @@ async function run(deps: WorkerDeps): Promise<number> {
         return agents.capabilities(found);
       },
     });
-    const signIns = createSignInHost({ report, ...deps.signIn, capabilities });
+    const signIns = createSignInHost({ report, ...deps.signIn, capabilities, supervise: supervision.track });
     // one per machine: a run's checks and turns share its folder, so they take turns in it
-    const jobs = createWorkerJobs(deps.home);
+    const jobs = createWorkerJobs(deps.home, supervision.track);
     const transfer = { home: deps.home, jobs, pairing, fetch: deps.fetch, lookup: deps.lookup };
     const agentJobs = createAgentJobs({ ...transfer, agents, report });
     const checkJobs = createCheckJobs(transfer);
@@ -167,6 +171,9 @@ async function run(deps: WorkerDeps): Promise<number> {
     await Promise.all([checkJobs.settled(), agentJobs.settled()]); // exiting sooner would leave a stopped job's processes behind
     return 0;
   } finally {
+    // the claim is kept until this run's processes are gone
+    await supervision.stop().catch((error: unknown) => report('relay-worker: could not stop every job process:', error));
+    process.off('exit', supervision.abandon);
     claim.release();
   }
 }

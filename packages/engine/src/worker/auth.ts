@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkerSession } from './link';
 import { probeSignedIn, type Capabilities } from './probe';
+import type { Supervise } from './supervision';
 
 /** Outlasts the server's longest sign-in (a 15 minute device code), in case its cancel never arrives. */
 const MAX_LIFE_MS = 16 * 60_000;
@@ -20,6 +21,7 @@ export interface SignInHostOptions {
   readonly capabilities: Pick<Capabilities, 'setSignedIn'>;
   readonly start?: (command: string, args: readonly string[], cwd: string) => ChildProcess;
   readonly signedIn?: typeof probeSignedIn;
+  readonly supervise?: Supervise;
   /** Where a failure is noted. */
   readonly report?: (message: string, error: unknown) => void;
 }
@@ -44,7 +46,7 @@ function kill(child: ChildProcess): void {
 const allowed = ({ tool, args }: RunFrame): boolean =>
   WORKER_SIGN_IN_COMMANDS[tool].some((command) => command.length === args.length && command.every((part, index) => part === args[index]));
 
-export function createSignInHost({ capabilities, start = startProgram, signedIn = probeSignedIn, report = console.error }: SignInHostOptions) {
+export function createSignInHost({ capabilities, start = startProgram, signedIn = probeSignedIn, supervise, report = console.error }: SignInHostOptions) {
   const running = new Map<string, ChildProcess>();
 
   const run = (frame: RunFrame, session: WorkerSession): void => {
@@ -55,6 +57,7 @@ export function createSignInHost({ capabilities, start = startProgram, signedIn 
     const cwd = mkdtempSync(join(tmpdir(), 'relay-sign-in-'));
     const child = start(tool, args, cwd);
     running.set(signInId, child);
+    const forget = supervise?.(child.pid, cwd);
     const stop = (): void => kill(child);
     session.signal.addEventListener('abort', stop, { once: true });
     const life = setTimeout(stop, MAX_LIFE_MS);
@@ -74,6 +77,7 @@ export function createSignInHost({ capabilities, start = startProgram, signedIn 
       clearTimeout(life);
       session.signal.removeEventListener('abort', stop);
       running.delete(signInId);
+      forget?.();
       rmSync(cwd, { recursive: true, force: true });
       exit(code);
     };

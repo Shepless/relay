@@ -5,6 +5,7 @@ import { workerChunks, type JobId, type ServerFrame, type WorkerCapabilities, ty
 import { RpcError } from '../acp/rpc';
 import { isAcpAuthError, runnerLaunch, spawnRunner, type RunnerProcess } from '../execution/agent-launch';
 import { wholeMachineBudget } from './budget';
+import type { Supervise } from './supervision';
 import { openToolForward, type ToolForward } from './tool-forward';
 
 /** Characters of input held for a tool not yet started, or of one unfinished line either way. */
@@ -39,6 +40,7 @@ export interface AgentOptions {
   /** relay-mcp as this machine starts it. */
   readonly mcpCommand: readonly string[];
   readonly spawn?: typeof spawnRunner;
+  readonly supervise?: Supervise;
 }
 
 /** Calls `line` with each whole line of the text pushed in; one that outgrows the bound is dropped. */
@@ -85,7 +87,7 @@ function refusesSignIn(line: string): boolean {
   return typeof error?.code === 'number' && isAcpAuthError(new RpcError(error.code, String(error.message)));
 }
 
-export function createWorkerAgents({ mcpCommand, spawn = spawnRunner }: AgentOptions) {
+export function createWorkerAgents({ mcpCommand, spawn = spawnRunner, supervise }: AgentOptions) {
   /** AI tools whose sign-in failed here, until `signedIn` or a restart of the worker clears them. */
   const signedOut = new Set<string>();
   const problem = (runner: string): string => `${runner} is not signed in on this worker: sign in there, then restart the worker`;
@@ -116,6 +118,8 @@ export function createWorkerAgents({ mcpCommand, spawn = spawnRunner }: AgentOpt
         return signal.aborted ? { status: 'cancelled', exitCode: null } : failed(error instanceof Error ? error.message : String(error));
       }
 
+      const forget = supervise?.(child.pid, dir);
+
       /** This turn's own refusal: another turn of the same tool may be signed out while this one works. */
       let refused = false;
       const scan = lineReader((line) => {
@@ -141,6 +145,7 @@ export function createWorkerAgents({ mcpCommand, spawn = spawnRunner }: AgentOpt
           feed = () => undefined;
           // before the last output is read: nothing the tool left behind may call once it has exited
           tools.close();
+          forget?.();
           const outcome: AgentOutcome = signal.aborted ? { status: 'cancelled', exitCode }
             : refused ? { status: 'failed', exitCode, error: problem(runner) }
               : error !== undefined ? { status: 'failed', exitCode, error }

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { isDependencyFile, prepareWorkspace, validateRecipePaths, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
 import { JOB_REF, unpackBundle } from '../git/bundle';
 import { runGit } from '../git/git';
+import type { Supervise } from './supervision';
 
 /** What earlier jobs left in the run's folder, kept beside the checkout. */
 interface WarmState {
@@ -32,6 +33,8 @@ export interface RunWorkspace {
   readonly dir: string;
   /** Where the run's check logs are kept, outside the checkout. */
   readonly logDir: string;
+  /** Notes a process group started for the job. */
+  readonly supervise?: Supervise | undefined;
 }
 
 /**

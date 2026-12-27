@@ -10,7 +10,16 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 test('runs each folder on a share of this machine and answers ordered, capped, counted results', async () => {
   const dir = join(root, 'tree');
   for (const folder of ['a', 'b']) mkdirSync(join(dir, folder), { recursive: true });
+  const open = new Set<string>();
+  let launched = 0;
   const { ran, collided } = await runWorkerChecks({
+    supervise: (pid, at) => {
+      const group = `${pid} ${at}`;
+      open.add(group);
+      launched += 1;
+      expect(at).toBe(dir);
+      return () => void open.delete(group);
+    },
     dir, logDir: join(root, 'logs'), timeoutMs: 30_000, signal: new AbortController().signal, parallel: true, cpuCores: 2,
     checks: [
       { cwd: 'a', command: 'echo "cores=$RELAY_CPU_BUDGET"' },
@@ -24,4 +33,6 @@ test('runs each folder on a share of this machine and answers ordered, capped, c
   expect(ran[2]!.result.durationMs).toBeGreaterThanOrEqual(0);
   expect(ran[2]!.result.counts).toMatchObject({ passed: 2, failed: 1 });
   expect(collided).toBe(false);
+  expect(launched).toBeGreaterThanOrEqual(3); // a failed folder may be tried again alone
+  expect(open.size).toBe(0);
 });

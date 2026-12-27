@@ -41,8 +41,15 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `);
 
+/** Each supervised group: where it works and whether it was let go. */
+const supervised: { dir: string; over: boolean }[] = [];
 const agents = createWorkerAgents({
   mcpCommand: ['worker-mcp'],
+  supervise: (pid, dir) => {
+    const group = { dir, over: pid === undefined };
+    supervised.push(group);
+    return () => { group.over = true; };
+  },
   spawn: (_command, _args, cwd, env, budget) => spawnRunner(process.execPath, [AGENT], cwd, env, budget),
 });
 
@@ -92,8 +99,10 @@ test('runs the tool in the worker folder with its Relay calls answered by main, 
   expect(await first.session.prompt('Build it', 'step')).toMatchObject({ state: 'done' });
   const [said] = first.said();
   expect(JSON.parse(said!)).toEqual({ cwd: root, command: 'worker-mcp', status: 200, listed: ['tools'], here: root, cores: String(availableParallelism()) });
+  expect(supervised).toEqual([{ dir: root, over: false }]);
   first.stop();
   expect(await first.outcome()).toMatchObject({ status: 'cancelled' });
+  expect(supervised).toEqual([{ dir: root, over: true }]);
 
   const capabilities = { tools: [{ name: 'claude', ready: true }, { name: 'codex', ready: true }] } as unknown as WorkerCapabilities;
   expect(agents.capabilities(capabilities)).toEqual(capabilities);

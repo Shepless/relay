@@ -3,6 +3,7 @@
 // promise settles only once that is done.
 import type { JobId, RunId } from '@relay-v3/contract';
 import type { InstallOptions } from '../execution/workspace-setup';
+import type { Supervise } from './supervision';
 import { prepareRunWorkspace, type RunWorkspace, type WorkspaceInput } from './workspace';
 
 interface JobOptions extends Pick<InstallOptions, 'onOutput' | 'timeoutMs'> {
@@ -20,7 +21,7 @@ export interface WorkerJobs {
   cancel(jobId: JobId): void;
 }
 
-export function createWorkerJobs(home: string): WorkerJobs {
+export function createWorkerJobs(home: string, supervise?: Supervise): WorkerJobs {
   const running = new Map<JobId, AbortController>();
   /** Each run's last queued job, settled or not. */
   const tails = new Map<RunId, Promise<unknown>>();
@@ -34,9 +35,9 @@ export function createWorkerJobs(home: string): WorkerJobs {
       const stopped = AbortSignal.any([signal, own.signal]);
       const done = (tails.get(runId) ?? Promise.resolve()).then(async () => {
         stopped.throwIfAborted();
-        const workspace = await prepareRunWorkspace(home, input, { ...install, signal: stopped });
+        const workspace = await prepareRunWorkspace(home, input, { ...install, signal: stopped, onLaunch: supervise });
         stopped.throwIfAborted();
-        return execute(workspace, stopped);
+        return execute({ ...workspace, supervise }, stopped);
       });
       const tail: Promise<void> = done.then(() => undefined, () => undefined).then(() => {
         running.delete(jobId);

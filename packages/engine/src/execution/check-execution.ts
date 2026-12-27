@@ -74,6 +74,8 @@ interface RunChecksOptions {
   /** Kills a check that prints nothing for this long. */
   readonly idleTimeoutMs?: number | undefined;
   readonly onOutput?: (chunk: string) => void;
+  /** Told of each check's process group as it starts; the answer is called once it is over. */
+  readonly onLaunch?: CommandOptions['onLaunch'];
   readonly now?: () => number;
   /** Where each check that does not pass keeps its full log, one file per check, overwritten by the next run. */
   readonly logDir?: string | undefined;
@@ -323,7 +325,11 @@ async function runOne(
   if (!folder.ok) return { result: notRun('did_not_run', folder.reason), last: false };
   const result = await runCommand({
     command: check.command, cwd: folder.dir, repoRoot: folder.root, checkDeps: true, signal, budget, leaseWaitMs: takeWait(),
-    ...(overlaps === undefined ? {} : { onLaunch: () => overlaps.start(index) }),
+    onLaunch: (pid) => {
+      const over = options.onLaunch?.(pid);
+      const apart = overlaps?.start(index);
+      return () => { apart?.(); over?.(); };
+    },
     ...logAt(options.logDir, index, probe),
     ...listEnv(check, listFile),
     ...limitsOf(remaining, idleTimeoutMs, onOutput),

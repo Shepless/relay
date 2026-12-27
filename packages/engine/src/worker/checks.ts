@@ -4,6 +4,7 @@ import type { ProjectCheck } from '@relay-v3/contract';
 import { runChecks, type RanCheck } from '../execution/check-execution';
 import type { Leased } from '../pipeline/containment';
 import { wholeMachineBudget } from './budget';
+import type { Supervise } from './supervision';
 
 export interface WorkerCheckRun {
   readonly checks: readonly ProjectCheck[];
@@ -18,6 +19,7 @@ export interface WorkerCheckRun {
   /** Whether separate folders may run side by side (the project's setting). */
   readonly parallel: boolean;
   readonly cpuCores?: number;
+  readonly supervise?: Supervise | undefined;
 }
 
 export interface WorkerCheckResult {
@@ -28,7 +30,7 @@ export interface WorkerCheckResult {
 }
 
 export async function runWorkerChecks(run: WorkerCheckRun): Promise<WorkerCheckResult> {
-  const { checks, dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, onOutput, parallel, cpuCores } = run;
+  const { checks, dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, onOutput, parallel, cpuCores, supervise } = run;
   let collided = false;
   // shared out between side-by-side folders
   const budget = wholeMachineBudget(cpuCores);
@@ -36,6 +38,7 @@ export async function runWorkerChecks(run: WorkerCheckRun): Promise<WorkerCheckR
   const ran = await runChecks({
     checks, rootDir: dir, logDir, timeoutMs, signal, idleTimeoutMs, changedFiles, lease: wholeMachine,
     ...(onOutput ? { onOutput } : {}),
+    ...(supervise ? { onLaunch: (pid: number | undefined) => supervise(pid, dir) } : {}),
     ...(parallel ? { parallel: () => ({ onCollision: () => { collided = true; } }) } : {}),
   });
   return { ran, collided };

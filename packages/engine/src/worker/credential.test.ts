@@ -1,9 +1,7 @@
-import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, expect, test } from 'vitest';
+import { afterAll, expect, test, vi } from 'vitest';
 import { claimHome, readPairing, savePairing, workerHome, type PairedWorker } from './credential';
 
 const root = mkdtempSync(join(tmpdir(), 'relay-worker-cred-'));
@@ -35,24 +33,29 @@ test('the credential is saved owner-only, and a file others can reach or a damag
   expect(workerHome({}, '/home/me')).toBe(join('/home/me', '.relay-worker'));
 });
 
-test('a second claim on a home is refused until release, and a socket file left by a crash is taken over', async () => {
+test('off Linux one home has one claim, whatever the temporary folder or alias, and a dead owner is taken over', async () => {
   const home = join(root, 'claimed');
   mkdirSync(home);
-  const socket = join(tmpdir(), `relay-worker-${createHash('sha256').update(realpathSync(home)).digest('hex').slice(0, 24)}.sock`);
+  const alias = join(root, 'alias');
+  symlinkSync(home, alias);
+  vi.stubEnv('TMPDIR', join(root, 'tmp-a'));
   const first = await claimHome(home, 'darwin');
   expect(first).not.toBeNull();
-  expect(await claimHome(home, 'darwin')).toBeNull();
+  vi.stubEnv('TMPDIR', join(root, 'tmp-b'));
+  expect(await claimHome(alias, 'darwin')).toBeNull();
+  vi.unstubAllEnvs();
   first!.release();
-  expect(existsSync(socket)).toBe(false);
+  const claim = (): string => join(home, readdirSync(home).sort().at(-1)!);
+  const second = await claimHome(alias, 'darwin');
+  expect(second).not.toBeNull();
 
-  // closing removes the path it listened on, so moving the file aside first leaves a socket nothing answers, as a crash does
-  const dead = createServer();
-  await new Promise<void>((done) => dead.listen(socket, done));
-  renameSync(socket, `${socket}.aside`);
-  await new Promise((done) => dead.close(done));
-  renameSync(`${socket}.aside`, socket);
-  const recovered = await claimHome(home, 'darwin');
-  expect(recovered).not.toBeNull();
+  // a crash leaves the claim unreleased; its owner's ID may since belong to another process
+  writeFileSync(claim(), JSON.stringify({ pid: process.pid, started: 'an earlier process' }));
+  const takers = await Promise.all([claimHome(home, 'darwin'), claimHome(home, 'darwin')]);
+  expect(takers.filter(Boolean)).toHaveLength(1);
+  expect(readdirSync(home)).toHaveLength(1);
+  takers.find(Boolean)!.release();
+
+  writeFileSync(claim(), 'not a claim'); // unclear ownership is never taken over
   expect(await claimHome(home, 'darwin')).toBeNull();
-  recovered!.release();
 });

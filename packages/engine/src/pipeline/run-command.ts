@@ -35,7 +35,7 @@ export interface CommandOptions {
   /** Each chunk of output as it arrives. */
   readonly onOutput?: (chunk: string) => void;
   /** Called as the process is launched; what it answers is called once the process is over, before its log is written. */
-  readonly onLaunch?: () => () => void;
+  readonly onLaunch?: (pid: number | undefined) => () => void;
   /**
    * Refuses to run when `package.json` is in `cwd` but `node_modules` is not (the install is missing), unless the command
    * runs in a subfolder (`cd …`, `--prefix …`) or a subfolder holds its own install (a monorepo): `classify` judges those.
@@ -138,7 +138,7 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
   const child = spawn(contained.file, contained.args, {
     cwd: options.cwd, env: contained.env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const over = options.onLaunch?.();
+  const over = options.onLaunch?.(child.pid);
   contained.cgroup?.attach(child.pid);
   const sampler = new ProcSampler(child.pid, options.sampling);
   const group = new ProcessGroup(child.pid);

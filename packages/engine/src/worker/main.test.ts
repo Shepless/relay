@@ -1,9 +1,12 @@
 import { build } from 'esbuild';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import { runWorker, type WorkerDeps } from './main';
+import { createSupervision } from './supervision';
 
 const root = mkdtempSync(join(tmpdir(), 'relay-worker-main-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -58,9 +61,15 @@ test('pairs, then starts with only its own files, clearing leftover jobs and ref
   const long = (async function* () { yield 'x'.repeat(65); })();
   await expect(runWorker(['pair', 'https://relay.example'], { ...deps, stdin: long })).rejects.toThrow('too long to be a pairing code');
   expect(await runWorker(['pair', 'https://relay.example'], deps)).toBe(0);
-  mkdirSync(join(home, 'jobs', 'stale'), { recursive: true });
-  writeFileSync(join(home, 'jobs', 'stale', 'left'), '');
+  const stale = join(home, 'jobs', 'stale');
+  mkdirSync(stale, { recursive: true });
+  writeFileSync(join(stale, 'left'), '');
+  // what a killed daemon leaves: a job's process still running in its folder, and the note of it
+  const left = spawn('sleep', ['60'], { cwd: stale, detached: true, stdio: 'ignore' });
+  const ended = once(left, 'exit');
+  createSupervision(home).track(left.pid, stale);
   expect(await runWorker([], deps)).toBe(0);
+  expect(await ended).toEqual([null, 'SIGTERM']);
   if (process.platform === 'linux') {
     expect(second).toBe(1);
     expect(lines).toContain('A Relay worker is already running on this machine.');
@@ -71,7 +80,8 @@ test('pairs, then starts with only its own files, clearing leftover jobs and ref
   const log = (sent.at(-1) as unknown as { lines: string[] }).lines.join('\n');
   for (const said of ['Connected', 'started (agent)', 'Job 22222222-2222-4222-8222-222222222222 failed', 'Probe finished']) expect(log).toContain(said);
   expect(log).not.toContain('secret');
-  expect(readdirSync(home).sort()).toEqual(['credential.json', 'jobs']);
+  expect(readdirSync(home).sort()).toEqual(process.platform === 'linux' ? ['credential.json', 'jobs', 'supervised'] : ['claim.2', 'credential.json', 'jobs', 'supervised']);
+  expect(readdirSync(join(home, 'supervised'))).toEqual([]);
   expect(existsSync(join(home, 'jobs', 'stale'))).toBe(false);
 });
 
