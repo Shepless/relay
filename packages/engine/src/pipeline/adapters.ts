@@ -815,7 +815,7 @@ async function sendTurn(
 ): Promise<Sent> {
   let job: RemoteTurn | undefined;
   try {
-    job = await openRemoteTurn(remote, { conn: deps.conn, build, runId: context.runId, grant, signal: context.signal, onAlive: beating(deps.now, context.heartbeat) });
+    job = await openRemoteTurn(remote, { conn: deps.conn, build, runId: context.runId, dispatchId: context.dispatchId, grant, signal: context.signal, onAlive: beating(deps.now, context.heartbeat) });
     onLost(job.lost);
     // `canTravel` has seen that there is a records folder
     const inputs = jobInputs({ recordsDir: deps.recordsDir as string, repoDir: deps.worktrees.project.repoDir, worktreeDir: build.path, jobDir: job.dir });

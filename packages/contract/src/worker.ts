@@ -181,6 +181,36 @@ export const workerAgentInput = object({
 });
 export type WorkerAgentInput = Infer<typeof workerAgentInput>;
 
+/** The most one capture report names: the runner's own capture limit, and enough issues to act on. */
+export const WORKER_CAPTURE_LIMITS = { captures: 12, issues: 200, detail: 500 } as const;
+
+/** A `visual_qa` run the main computer asks of the worker whose turn called it. The worker's runner judges the values. */
+const workerCaptureRequest = object({
+  target: text(2000),
+  /** A saved design, which only the main computer has: the job file holding it. */
+  design: optional(jobFileName),
+  title: optional(text(500)),
+  viewports: optional(listOf(string(), 8)),
+  tints: optional(listOf(string(), 16)),
+  tintAttr: optional(string()),
+  fullPage: optional(boolean()),
+  waitForSelector: optional(string()),
+});
+export type WorkerCaptureRequest = Infer<typeof workerCaptureRequest>;
+
+/** The job file a worker sends capture `captureId`'s report or screenshot `name` back as. */
+export const workerCaptureFile = (captureId: number, name: string): string => `capture-${captureId}-${name}`;
+
+/** How a worker's capture ended, sent back as the job file `workerCaptureFile(id, 'report.json')`. */
+export const workerCaptureReport = object({
+  error: optional(object({ code: oneOf(['browser_unavailable', 'invalid_request', 'capture_failed']), detail: string() })),
+  captures: listOf(object({ viewport: oneOf(['desktop', 'mobile']), tint: nullable(string()), file: jobFileName }), WORKER_CAPTURE_LIMITS.captures),
+  issues: listOf(object({
+    kind: string(), viewport: nullable(oneOf(['desktop', 'mobile'])), tint: nullable(string()), selector: string(), detail: string(),
+  }), WORKER_CAPTURE_LIMITS.issues),
+});
+export type WorkerCaptureReport = Infer<typeof workerCaptureReport>;
+
 const measured = nullable(number({ min: 0 }));
 /** How a check job's commands ended, in order. A log stays on the worker, so none is named. */
 export const workerCheckReport = object({
@@ -205,6 +235,7 @@ export const workerCheckReport = object({
 });
 export type WorkerCheckReport = Infer<typeof workerCheckReport>;
 
+const captureId = number({ integer: true, min: 1 });
 const chunk = text(WORKER_LIMITS.chunk);
 const signInId = text(WORKER_LIMITS.signIn);
 const aiTool = oneOf(WORKER_AI_TOOLS);
@@ -236,6 +267,8 @@ const workerFrame = discriminated(
   object({ type: literal('job.output'), jobId, stream: oneOf(['stdout', 'stderr']), chunk }),
   /** A tool call the job's AI tool made, with its session's token; the main computer answers it. */
   object({ type: literal('job.tool'), ...toolPiece, path: oneOf(WORKER_TOOL_PATHS), token: text(256) }),
+  /** Capture `captureId` is over and whatever it made has been sent as job files. */
+  object({ type: literal('job.captured'), jobId, captureId }),
   /** A job's end, bound to the commit it started from. `resultCommit` is what it produced, null when it wrote nothing. */
   object({
     type: literal('job.done'),
@@ -261,6 +294,8 @@ const serverFrame = discriminated(
   object({ type: literal('job.start'), jobId, runId, inputCommit: commitSha, work }),
   object({ type: literal('job.input'), jobId, chunk }),
   object({ type: literal('job.cancel'), jobId }),
+  /** Runs Visual QA in the agent job's working folder; `job.captured` follows. */
+  object({ type: literal('job.capture'), jobId, captureId, request: workerCaptureRequest }),
   /** Ends an agent job's AI tool and has the worker send its work back; `job.done` follows. */
   object({ type: literal('job.finish'), jobId }),
   /** One of `WORKER_SIGN_IN_COMMANDS`, run for as long as this connection lasts. */

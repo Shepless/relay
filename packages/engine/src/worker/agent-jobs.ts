@@ -8,6 +8,7 @@ import { unpackFiles } from '../execution/staged-files';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { revParse, runGit } from '../git/git';
 import type { AgentTurn, createWorkerAgents } from './agent';
+import { captureOnWorker } from './capture';
 import { jobFiles, type JobFilesOptions } from './job-files';
 import type { WorkerJobs } from './jobs';
 import type { WorkerSession } from './link';
@@ -21,6 +22,8 @@ interface Running {
   readonly turn: AgentTurn;
   readonly cancel: AbortController;
   readonly finish: AbortController;
+  /** Set while the AI tool runs: takes a capture it asked for. */
+  capture?: ((frame: Extract<ServerFrame, { type: 'job.capture' }>) => void) | undefined;
 }
 
 interface AgentJobsOptions extends JobFilesOptions {
@@ -43,8 +46,9 @@ export function createAgentJobs({ home, jobs, agents, ...transfer }: AgentJobsOp
   const ends = new Set<Promise<void>>();
 
   /** Runs the job's turn and answers the commit it ended on. */
-  const execute = async (start: Start, { turn, finish }: Running, session: WorkerSession, signal: AbortSignal): Promise<string> => {
+  const execute = async (start: Start, job: Running, session: WorkerSession, signal: AbortSignal): Promise<string> => {
     const { jobId, runId, inputCommit } = start;
+    const { turn, finish } = job;
     const files = jobFiles(transfer, jobId, signal);
     const incoming = join(home, 'jobs', 'incoming', jobId);
     const fetched = async (name: string): Promise<string> => {
@@ -75,7 +79,23 @@ export function createAgentJobs({ home, jobs, agents, ...transfer }: AgentJobsOp
             await writeFile(join(dir, '.git', 'info', 'exclude'), input.commit.exclude);
           }
           clearInterval(alive);
-          const outcome = await turn.run(dir, AbortSignal.any([stopped, finish.signal]));
+          const ending = AbortSignal.any([stopped, finish.signal]);
+          const turnOver = new AbortController();
+          const shooting = new Set<Promise<void>>();
+          job.capture = ({ captureId, request }) => {
+            const shot: Promise<void> = captureOnWorker({
+              captureId, request, dir, scratch: incoming, files, signal: AbortSignal.any([ending, turnOver.signal]),
+            })
+              .catch((error: unknown) => console.error(`relay-worker: capture ${captureId} of job ${jobId} failed:`, error))
+              .then(() => session.send({ type: 'job.captured', jobId, captureId }))
+              .finally(() => shooting.delete(shot));
+            shooting.add(shot);
+          };
+          const outcome = await turn.run(dir, ending).finally(async () => {
+            job.capture = undefined;
+            turnOver.abort();
+            await Promise.all(shooting);
+          });
           stopped.throwIfAborted();
           if (!finish.signal.aborted && outcome.status !== 'succeeded') throw new Error(outcome.error ?? 'The AI tool failed');
           if (!input.commit) return inputCommit;
@@ -125,6 +145,7 @@ export function createAgentJobs({ home, jobs, agents, ...transfer }: AgentJobsOp
       if (frame.type === 'job.cancel') job.cancel.abort();
       else if (frame.type === 'job.finish') job.finish.abort();
       else if (frame.type === 'job.input' || frame.type === 'job.tool.result') job.turn.receive(frame);
+      else if (frame.type === 'job.capture') job.capture?.(frame);
       return true;
     },
     /** Resolves once every job has ended, its processes gone; their connection must have ended first. */

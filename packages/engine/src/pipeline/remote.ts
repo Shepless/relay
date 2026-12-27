@@ -17,6 +17,7 @@ import { revParse, runGit } from '../git/git';
 import { readBuildRecipe } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { LeaseGrant, Leased } from './containment';
+import { remoteCapture } from './remote-capture';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 
 type Options = Parameters<typeof runChecks>[0] & { signal: AbortSignal; timeoutMs: number };
@@ -144,6 +145,8 @@ interface RemoteTurnInput {
   readonly conn: SqlConnection;
   readonly build: Worktree;
   readonly runId: string;
+  /** The step's dispatch, whose `visual_qa` calls run on the worker while the turn does. */
+  readonly dispatchId: string;
   readonly grant: LeaseGrant;
   /** Stops the turn; a lost worker does so through `lost`. */
   readonly signal: AbortSignal;
@@ -151,7 +154,7 @@ interface RemoteTurnInput {
 }
 
 /** One AI turn's job on the worker its `agent` lease is on. Refused when the build holds work that cannot be sent. */
-export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, grant, signal, onAlive }: RemoteTurnInput): Promise<RemoteTurn> {
+export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, dispatchId, grant, signal, onAlive }: RemoteTurnInput): Promise<RemoteTurn> {
   const { leaseId, lost } = grant;
   if (!leaseId || !lost || !isId('run', runId)) throw new Error('Invalid remote placement');
   if (await runGit(build.path, ['status', '--porcelain', '--untracked-files=normal'], signal)) {
@@ -164,6 +167,8 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, g
   const link = remote.open(leaseId, jobId, onAlive);
   const gone = AbortSignal.any([link.lost, lost]);
   let keeps = false;
+  let over = false;
+  let withdraw = (): void => undefined;
   return {
     dir,
     lost: gone,
@@ -174,11 +179,13 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, g
       const input: WorkerAgentInput = { recipe, staged, inputs, ...(commit ? { commit } : {}) };
       await writeFile(join(dir, WORKER_AGENT_FILES.input), JSON.stringify(input), { mode: 0o600 });
       keeps = commit !== undefined;
+      withdraw = remote.offerCapture(dispatchId, remoteCapture({ link, dir, over: () => over || gone.aborted || signal.aborted }));
       return remoteSpawn({ lost: gone, send: (frame) => link.send(frame), listen: (heard) => link.listen(heard) }, { jobId, runId, inputCommit, runner }, tools);
     },
     async collect(worktrees) {
       const waiting = AbortSignal.any([signal, gone]);
       waiting.throwIfAborted();
+      over = true;
       link.send({ type: 'job.finish', jobId });
       const done = await new Promise<Awaited<typeof link.done>>((resolve, reject) => {
         const stop = (): void => reject(waiting.reason as Error);
@@ -193,6 +200,8 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, g
       await worktrees.adopt(build, { file: join(dir, WORKER_AGENT_FILES.result), jobId, inputCommit, tip }, signal);
     },
     async close() {
+      over = true;
+      withdraw();
       link.close();
       await rm(dir, { recursive: true, force: true, maxRetries: 3 });
     },

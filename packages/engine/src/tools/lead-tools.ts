@@ -10,7 +10,7 @@ import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import { runVisualQa } from '../visual-qa/runner';
-import type { BrowserDriver, TintAttr, ViewportName } from '../visual-qa/types';
+import type { BrowserDriver, TintAttr, ViewportName, VisualQaRequest } from '../visual-qa/types';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { settleCards, supersedeOpenQuestions } from '../views/chat-queue';
 import { tookOverFrom } from '../views/handover-cutover';
@@ -19,12 +19,13 @@ import { projectHandlers, releasesSource } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
 import type { ReminderEngine } from '../pipeline/reminders';
 import type { ArchitectureService } from '../architecture/service';
+import type { RemoteCapture, RemoteJobs } from '../pipeline/remote-jobs';
 import { readActiveDispatches } from './active-dispatches';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
-import { hideFromRemoteSteps } from './remote-bridge';
+import { hideFromRemoteSteps, onWorker } from './remote-bridge';
 import { assertSavedRecord, keepRecord } from './records';
 import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall, type PipelineToolPlaces } from './pipeline-tools';
@@ -59,6 +60,8 @@ interface LeadToolPlaces {
   readonly snapshots: () => Readonly<Snapshots>;
   /** The browser `artifact` "visual_qa" drives; the real headless Chromium unless a test hands in its own. */
   readonly visualQaDriver?: BrowserDriver;
+  /** Where a step on a remote worker has its `visual_qa` captured; without it every capture runs here. */
+  readonly remoteJobs?: Pick<RemoteJobs, 'captureFor'>;
   readonly now?: () => number;
 }
 
@@ -104,6 +107,20 @@ function looksLikeRecord(path: string): boolean {
 }
 /** Visual QA screenshots are kept in this folder of the records. */
 const QA_DIR = 'qa';
+
+/** The `visual_qa` arguments as a request takes them; the runner validates every value, so a bad viewport, tint or selector comes back as its `invalid_request` result. */
+function visualQaOptions(args: Args): Omit<VisualQaRequest, 'target' | 'root' | 'outDir'> {
+  const title = optionalText(args, 'title');
+  const selector = optionalText(args, 'waitForSelector');
+  return {
+    ...(title === undefined ? {} : { title }),
+    ...(args.viewports === undefined ? {} : { viewports: args.viewports as ViewportName[] }),
+    ...(args.tints === undefined ? {} : { tints: args.tints as string[] }),
+    ...(args.tintAttr === undefined ? {} : { tintAttr: args.tintAttr as TintAttr }),
+    ...(args.fullPage === undefined ? {} : { fullPage: args.fullPage === true }),
+    ...(selector === undefined ? {} : { waitForSelector: selector }),
+  };
+}
 
 /** One question as `ask_user` takes it: what it asks, its options (none: a written answer), and whether several may be picked. */
 function questionOf(raw: unknown, at: number): Update {
@@ -156,24 +173,21 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
       attachments.attachRecord('slices', slice.sliceId, revision, path, 'Visual QA');
     }
   };
+  /** Where `caller`'s captures run. A step on a worker is captured there, never falling back to this computer's copy of the build. */
+  const captureFor = (caller: ToolCaller): RemoteCapture => {
+    if (!onWorker(conn, caller)) return (request) => runVisualQa(request, places.visualQaDriver ?? cdpBrowserDriver());
+    const remote = places.remoteJobs?.captureFor(caller.dispatchId as string);
+    if (!remote) throw new Error('The step has ended: its screenshots are not kept');
+    return remote;
+  };
   /** Checks and screenshots `target` in a real browser; each capture is kept in the records' `qa/` folder and shown on the turn's card (nowhere outside a chat turn, the run standing). */
   const visualQa: ToolHandler = async (args, caller) => {
-    const driver = places.visualQaDriver ?? cdpBrowserDriver();
-    // the runner validates every value, so a bad viewport, tint or selector comes back as its `invalid_request` result
-    const title = optionalText(args, 'title');
-    const selector = optionalText(args, 'waitForSelector');
+    const capture = captureFor(caller);
     const target = text(args, 'target');
     // a saved design ("designs/x.html", as `save_design` answers) lives in the records, not the repo; the runner still keeps it inside that root
-    const root = target.startsWith('designs/') && looksLikeRecord(target) ? places.recordsDir : places.repoDir;
-    const result = await runVisualQa({
-      target, root, outDir: join(places.recordsDir, QA_DIR),
-      ...(title === undefined ? {} : { title }),
-      ...(args.viewports === undefined ? {} : { viewports: args.viewports as ViewportName[] }),
-      ...(args.tints === undefined ? {} : { tints: args.tints as string[] }),
-      ...(args.tintAttr === undefined ? {} : { tintAttr: args.tintAttr as TintAttr }),
-      ...(args.fullPage === undefined ? {} : { fullPage: args.fullPage === true }),
-      ...(selector === undefined ? {} : { waitForSelector: selector }),
-    }, driver);
+    const design = target.startsWith('designs/') && looksLikeRecord(target);
+    const request = { ...visualQaOptions(args), target, root: design ? places.recordsDir : places.repoDir, outDir: join(places.recordsDir, QA_DIR) };
+    const result = await capture(request, design);
     if (!result.ok) return result;
     const captures = result.captures.map(({ viewport, tint, file }) => ({ viewport, tint, path: `${QA_DIR}/${basename(file)}` }));
     for (const { path } of captures) showArtifact(caller, { type: 'screenshot', title: recordTitleOf(path), path });

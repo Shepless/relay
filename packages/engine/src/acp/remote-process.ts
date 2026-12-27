@@ -102,6 +102,7 @@ class RemoteProcess implements RunnerProcess {
     if (this.ended || !('jobId' in frame) || frame.jobId !== this.job.jobId) return;
     if (frame.type === 'job.done') this.done(frame);
     else if (frame.type === 'job.tool') this.toolPiece(frame);
+    else if (frame.type !== 'job.output') return; // a capture's end is its asker's, not the process's
     else if (frame.stream === 'stderr') process.stderr.write(frame.chunk);
     else this.output(frame.chunk);
   }

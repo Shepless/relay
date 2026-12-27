@@ -10,12 +10,15 @@ const MAIN_COPY_TOOLS: readonly string[] = ['tests_run', 'git_status', 'preview'
 /** Whether a dispatch runs on a worker, through its primary key. */
 const REMOTE_DISPATCH = 'SELECT 1 AS yes FROM step_dispatches WHERE id = ? AND worker_id IS NOT NULL';
 
+/** Whether `caller`'s step runs on a worker. */
+export const onWorker = (conn: SqlConnection, { dispatchId }: ToolCaller): boolean =>
+  dispatchId !== null && conn.prepare(REMOTE_DISPATCH).get(dispatchId) !== undefined;
+
 /** `handlers` with the tools that act on the main computer's copy hidden from a session whose step runs on a worker. */
 export function hideFromRemoteSteps(conn: SqlConnection, handlers: Readonly<Record<string, ToolHandler>>): Record<string, ToolHandler> {
-  const remote = ({ dispatchId }: ToolCaller): boolean => dispatchId !== null && conn.prepare(REMOTE_DISPATCH).get(dispatchId) !== undefined;
   return Object.fromEntries(Object.entries(handlers).map(([name, handler]) => {
     if (!MAIN_COPY_TOOLS.includes(name)) return [name, handler];
-    const shownTo = (caller: ToolCaller): boolean => !remote(caller) && (handler.shownTo?.(caller) ?? true);
+    const shownTo = (caller: ToolCaller): boolean => !onWorker(conn, caller) && (handler.shownTo?.(caller) ?? true);
     return [name, Object.assign((args: Readonly<Record<string, unknown>>, caller: ToolCaller) => handler(args, caller), { shownTo })];
   }));
 }

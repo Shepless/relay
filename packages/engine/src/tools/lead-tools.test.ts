@@ -21,6 +21,7 @@ import { addRevertSlice } from '../pipeline/revert';
 import { rpc } from '../views/fixture';
 import { assembleLeadTools } from './lead-tools';
 import type { BrowserDriver } from '../visual-qa/types';
+import type { RemoteCapture, RemoteJobs } from '../pipeline/remote-jobs';
 import { HostBridge } from './preview';
 
 /** The built relay-mcp program (`dist/`, made by `npm run build` before the tests in `npm run check`). */
@@ -65,7 +66,7 @@ function pipelineCalls(conn: SqlConnection): { handlers: Partial<RpcHandlerMap>;
  * in memory, its primary Lead chat open on `opus`. Each runner keeps the relay-mcp server it is given in `session/new`
  * (and its token), as the real one does, records each prompt it is sent and runs it through `onPrompt`.
  */
-async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDriver?: BrowserDriver) {
+async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDriver?: BrowserDriver, remoteJobs?: Pick<RemoteJobs, 'captureFor'>) {
   const prompts: string[] = [];
   const opened: { method: string; relayMcp: McpServer; token: string }[] = [];
   const spawnRunner = (): RunnerProcess => {
@@ -110,7 +111,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
   const assembled = assembleLeadTools({
     reminders: new ReminderEngine({ conn, blobs, onMail: () => undefined, now: () => 42 }),
     architecture: { checkDeep: () => Promise.resolve(null), startAnalyzeAsync: () => { throw new Error('unused'); } },
-    conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}),
+    conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}), ...(remoteJobs ? { remoteJobs } : {}),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
     worktrees: { remove: () => Promise.resolve() },
   });
@@ -1149,7 +1150,8 @@ test('a worker\'s visual_qa captures attach to the slice its dispatch builds (on
       drainErrors: () => [], close: () => Promise.resolve(),
     }),
   };
-  const engine = await leadEngine(async () => undefined, driver);
+  let onWorker: RemoteCapture | undefined = (request) => Promise.resolve({ ok: true, captures: [{ viewport: 'desktop', tint: null, file: join(request.outDir, 'far-desktop.png') }], issues: [] });
+  const engine = await leadEngine(async () => undefined, driver, { captureFor: () => onWorker });
   const roadmap = new RoadmapStore(engine.conn, () => 1);
   roadmap.addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
   roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
@@ -1166,6 +1168,13 @@ test('a worker\'s visual_qa captures attach to the slice its dispatch builds (on
   await shoot({ role: 'worker', sessionId: 'w', dispatchId: 'd1' as never });
   await shoot({ role: 'worker', sessionId: 'w', dispatchId: 'd1' as never });
   expect(attached()).toEqual([{ path: 'qa/home-mobile-dark.png', note: 'Visual QA' }]);
+
+  // a step on a worker is captured there, and is refused rather than captured here once its turn is over
+  engine.conn.db.exec("UPDATE step_dispatches SET worker_id = 'box' WHERE id = 'd1'");
+  await expect(shoot({ role: 'worker', sessionId: 'w', dispatchId: 'd1' as never })).resolves.toMatchObject({ ok: true, value: { captures: [{ path: 'qa/far-desktop.png' }] } });
+  onWorker = undefined;
+  await expect(shoot({ role: 'worker', sessionId: 'w', dispatchId: 'd1' as never })).resolves.toMatchObject({ ok: false, error: expect.stringContaining('The step has ended') });
+  expect(attached()).toHaveLength(2);
 });
 
 /** `architecture_read`'s default answer to a Lead, for a stored view of roughly Relay's own size. */
