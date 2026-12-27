@@ -1,6 +1,7 @@
 import type { DispatchId, ResolvedMcpServer, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks, type SqlConnection } from '@relay-v3/storage';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -50,7 +51,7 @@ test('a review step is prompted with its core mechanics, its brief, the rules an
   const prompts: string[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     assemble: promptAssembler(conn, { recordsDir: join(dir, 'records'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
@@ -101,7 +102,7 @@ test('a review step\'s prompt names the slice\'s attached records, one missing f
   const prompts: string[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), recordsDir: join(dir, 'records'),
-    worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     spawn: () => mockRunner(9, {
@@ -135,7 +136,7 @@ test('a delivery step starts with only the external MCP servers enabled for all 
   const attached: string[][] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     externalMcp: externalMcp({ enabled: () => enabled, resolve }),
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
@@ -170,7 +171,7 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
   };
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => void events.push('setup'), changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => void events.push('setup'), changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     leases,
@@ -213,7 +214,7 @@ test('a check queued for its test lease is marked as waiting on its dispatch unt
   };
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, leases,
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => undefined, changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }), setUpIfPending: async () => undefined, changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
   } as unknown as LiveDeps);
   const step = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
   const check = (signal: AbortSignal) => adapters.steps.command.run({
@@ -261,6 +262,7 @@ test('a docs-only revert (docs, .relay records, .gitignore) and no test proofs t
       project: { repoDir: root },
       buildFor: () => ({ id: 'w1', path: root }),
       setUpIfPending: async () => undefined,
+      toolsEnv: async () => ({}),
       changedFiles: async () => { clock = 12; return ['docs/guide.md', '.relay/records/plan.json', 'web/.gitignore']; },
     } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -549,7 +551,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   const spawned: { budget: unknown; setUps: number }[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => { setUps += 1; }, changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => { setUps += 1; }, changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     leases,
@@ -586,7 +588,7 @@ function checkStepOver(checks: { cwd: string; command: string }[], changed: () =
   conn.transaction(() => writeProjectChecks(conn, checks));
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Tests pass', 'tests', 0)");
   const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
-  const worktrees = { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => undefined, changedFiles: async () => changed() } as unknown as Worktrees;
+  const worktrees = { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), setUpIfPending: async () => undefined, changedFiles: async () => changed(), toolsEnv: async () => ({}) } as unknown as Worktrees;
   const blobs = new BlobStore(join(dir, 'blobs'));
   const adapters = liveAdapters({
     conn, blobs, now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }), leases,
@@ -622,6 +624,34 @@ test('a slice build runs the root checks and the subfolder checks its diff touch
   expect(await run()).toMatchObject({ outcome: 'failed', failureKind: 'tests_failed', summary: expect.stringMatching(/^The project check in ticket fetcher: [\s\S]*fetcher broke/) });
   expect(recorded().slice(2).map(({ cwd, outcome }) => [cwd, outcome])).toEqual([['.', 'passed'], ['game', 'passed'], ['ticket fetcher', 'failed']]);
   expect(met()).toBe(0);
+});
+
+test('a project with a tools file is not set up at worktree creation, and its setup and checks then run with the prepared tools', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(() => { // the prepared tool folders are read-only
+    execFileSync('chmod', ['-R', 'u+w', root]);
+    cleanup();
+  });
+  const conn = reviewRun();
+  const log = join(root, 'install.log');
+  conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)")
+    .run(JSON.stringify({ install: [`echo "$TOOL_HOME" >> '${log}'`] }));
+  commit(repo, {
+    'relay.environment.json': JSON.stringify({ version: 1, os: ['linux', 'darwin'], setup: 'setup.sh', path: ['bin'], env: { TOOL_HOME: 'bin' } }),
+    'setup.sh': 'mkdir -p "$RELAY_TOOLS/bin"',
+  }, 'declare tools');
+  const worktrees = testWorktrees(conn, root, repo, {}, join(root, 'environments'));
+  const build = await worktrees.createBuild('r1', 'relay/s1/r1');
+  expect(existsSync(log)).toBe(false);
+
+  await worktrees.setUpIfPending(build);
+  const home = readFileSync(log, 'utf8').trim();
+  expect(home).toMatch(/environments\/[0-9a-f]+\/bin$/);
+
+  conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: `test "$TOOL_HOME" = '${home}'` }]));
+  const leases: LeaseClient = { requestLease: async (kind) => ({ granted: true, leaseId: kind }), renewLease: async () => 'granted', releaseLease: () => undefined };
+  const ran = await runCheck({ conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, leases, worktrees }, build.path, new AbortController().signal, () => undefined);
+  expect(ran.passed).toBe(true);
 });
 
 /** A command that passes only when the changed-file list holds exactly `expected` (NUL-separated in the file `$RELAY_CHANGED_FILES` names). */
@@ -852,7 +882,7 @@ test('a build is recorded as handed the plan, a repair the failed review it fixe
   cleanups.push(cleanup);
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: repo, baseCommit: 'base' }), setUpIfPending: async () => undefined, changedFiles: async () => [] } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: repo, baseCommit: 'base' }), setUpIfPending: async () => undefined, changedFiles: async () => [], toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
     spawn: () => mockRunner(11, {
@@ -1023,7 +1053,7 @@ test('routeModelStep stamps the chosen route before runnerLaunch fails and prese
   const signedOutAgy = { ...agy, auth: { ...agy.auth, signedIn: false } };
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-    worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
+    worktrees: { project: { repoDir: dir }, toolsEnv: async () => ({}) } as unknown as Worktrees,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     snapshots: () => ({
       workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog: multiCatalog },

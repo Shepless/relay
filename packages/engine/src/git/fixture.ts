@@ -61,8 +61,8 @@ export function tempRepo(): { root: string; repo: string; cleanup: () => void } 
   return { root, repo, cleanup };
 }
 
-export function testWorktrees(conn: SqlConnection, root: string, repo: string, install: InstallOptions = {}): Worktrees {
-  return new Worktrees(conn, { repoDir: repo, mainBranch: 'main', worktreeRoot: join(root, 'worktrees') }, () => 1, install);
+export function testWorktrees(conn: SqlConnection, root: string, repo: string, install: InstallOptions = {}, toolsRoot?: string): Worktrees {
+  return new Worktrees(conn, { repoDir: repo, mainBranch: 'main', worktreeRoot: join(root, 'worktrees'), ...(toolsRoot ? { toolsRoot } : {}) }, () => 1, install);
 }
 
 type CommandResult = Awaited<ReturnType<RunCommand>>;

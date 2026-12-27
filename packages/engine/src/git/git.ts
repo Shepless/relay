@@ -20,6 +20,8 @@ export interface GitProject {
   readonly repoDir: string;
   readonly mainBranch: string;
   readonly worktreeRoot: string;
+  /** Where the project's declared tools (`relay.environment.json`) are prepared; without it a project's tools are not used on this computer. */
+  readonly toolsRoot?: string;
 }
 
 /** The outcome of one git command that may fail for an expected reason (a conflict, a ref that is not an ancestor). */

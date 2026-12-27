@@ -328,7 +328,7 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
 }
 
 /** What running the project check reaches: the worktree's changed files, for a docs-only fast pass and to scope the checks to a diff. */
-type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases' | 'remoteJobs'> & { readonly worktrees: Pick<Worktrees, 'changedFiles'> };
+type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases' | 'remoteJobs'> & { readonly worktrees: Pick<Worktrees, 'changedFiles' | 'toolsEnv'> };
 
 /** What an unrecorded run (an A/B replay) checks like the Control did: the files its build changed and the step whose limits hold it. */
 interface CheckScope { readonly changedFiles: readonly string[]; readonly step: Pick<WorkflowStep, 'timeout_ms' | 'idle_timeout_ms'> }
@@ -416,8 +416,9 @@ export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal
     const testLease: Leased = (work, leased) => withLease(deps.leases, 'test', record?.dispatchId ?? '', work, leased, { remote });
     return record ? markingWait(deps.conn, record.dispatchId, 'test_slot', testLease) : testLease;
   };
+  const env = await deps.worktrees.toolsEnv(cwd, { signal, onOutput: beating(deps.now, heartbeat) });
   const options = {
-    checks: selected, rootDir: cwd, signal, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
+    checks: selected, rootDir: cwd, signal, env, parallel: parallelOf(deps.conn, deps.now), changedFiles: changed, logDir: await checkLogDir(record),
     idleTimeoutMs: limits?.idle_timeout_ms || undefined, timeoutMs: limits?.timeout_ms, onOutput: beating(deps.now, heartbeat),
   };
   return executeChecks(deps, record, docs, options, lease);
@@ -843,8 +844,10 @@ async function startSession(
   // A worker's own sign-in failing says nothing about this computer's subscription.
   const { onAuthFailed, ...hooks } = sessionHooks(deps);
   const external = sent ? { servers: [] } : await externalFor(deps.externalMcp, 'delivery');
+  // The project's own tools, as a remote worker gets them; a turn sent to a worker is given that worker's.
+  const tools = sent ? {} : await deps.worktrees.toolsEnv(place.cwd, { signal: context.signal, onOutput: beating(deps.now, context.heartbeat) });
   return AcpSession.start({
-    conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: launch.launch.env, externalMcp: external.servers,
+    conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: { ...launch.launch.env, ...tools }, externalMcp: external.servers,
     dialect: dialectFor(launch.providerKey), agentName, command: [launch.launch.command, ...launch.launch.args],
     // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
     caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),

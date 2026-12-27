@@ -41,7 +41,7 @@ interface PlaybookRunnerOptions {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
   /** A workflow that `usesWorktree` works in one copy per run, removed when the run stops being driven. */
-  readonly worktrees: Pick<Worktrees, 'project' | 'createBuild' | 'buildFor' | 'removeForRun' | 'changedFiles'>;
+  readonly worktrees: Pick<Worktrees, 'project' | 'createBuild' | 'buildFor' | 'removeForRun' | 'changedFiles' | 'toolsEnv'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: RelayMcp;
   /** External MCP servers a playbook step's session starts with. */

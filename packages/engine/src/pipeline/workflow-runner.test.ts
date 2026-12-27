@@ -360,7 +360,7 @@ describe('live model steps', () => {
     const cwds: string[] = [];
     const agent = (name: string, role: string) => ({ name, role, instructions: '', tools: [] as never[], custom: false });
     const flow = workflow('research', { usesWorktree: true });
-    const worktrees = { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }), setUpIfPending: async () => undefined } as unknown as Worktrees;
+    const worktrees = { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }), setUpIfPending: async () => undefined, toolsEnv: async () => ({}) } as unknown as Worktrees;
     const live = liveSteps(conn, clock, worktrees, flow, { agents: [agent('Researcher', 'researcher'), agent('Coder', 'coder')], onPrompt: (cwd) => cwds.push(cwd) });
     const runner = testRunner(conn, live.steps, clock);
     addSlice(conn, 's1');
@@ -1092,7 +1092,7 @@ describe('dual parallel review', () => {
     const live = liveAdapters({
       conn, blobs: new BlobStore('/nonexistent/relay-blobs'), now: clock.now,
       deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
-      worktrees: { project: { repoDir: '/nonexistent' } } as unknown as Worktrees,
+      worktrees: { project: { repoDir: '/nonexistent' }, toolsEnv: async () => ({}) } as unknown as Worktrees,
       tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
       snapshots: () => ({
         workflows: { type: 'snapshot.workflows', workflows: [flow], catalog: multiCatalog },

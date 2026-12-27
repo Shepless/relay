@@ -1,6 +1,8 @@
 // Sets a build worktree of this computer's repository up by the project's saved build recipe (`execution/workspace-setup`).
 import type { SqlConnection } from '@relay-v3/storage';
 import { prepareWorkspace, WorktreeSetupError, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
+import { prepareEnvironment } from '../execution/environment';
+import { runGit } from './git';
 import { RecipeStore } from '../recipes/store';
 
 const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []);
@@ -20,4 +22,21 @@ export function readBuildRecipe(conn: SqlConnection): BuildRecipe {
 /** Sets the worktree up, seeded from the repository. */
 export function prepareWorktree(repoDir: string, worktreePath: string, recipe: BuildRecipe, install: InstallOptions = {}): Promise<void> {
   return prepareWorkspace(worktreePath, recipe, { ...install, seedRepoDir: repoDir });
+}
+
+/** Whether the project carries a tools file at `commit`: then its worktree is set up only once placed, with those tools. */
+export async function declaresEnvironment(repoDir: string, commit: string): Promise<boolean> {
+  return (await runGit(repoDir, ['ls-tree', '--name-only', commit, '--', 'relay.environment.json'])).trim() !== '';
+}
+
+/**
+ * The project's declared tools as `repoDir`'s commands should see them (prepared once, then found in `toolsRoot`); empty when
+ * it declares none or this computer keeps no tools folder.
+ */
+export async function projectToolsEnv(
+  checkoutDir: string, toolsRoot: string | undefined, options: Pick<InstallOptions, 'signal' | 'onOutput' | 'onLaunch'> = {},
+): Promise<Readonly<Record<string, string>>> {
+  if (toolsRoot === undefined) return {};
+  const prepared = await prepareEnvironment(checkoutDir, { toolsRoot, platform: process.platform, arch: process.arch, ...options });
+  return prepared?.env ?? {};
 }

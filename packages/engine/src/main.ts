@@ -137,7 +137,7 @@ const target = await resolveTargetBranch(conn, repoDir).catch((error: unknown) =
   return null;
 });
 const worktrees = new Worktrees(conn, {
-  repoDir, worktreeRoot: join(projectDir, 'worktrees'),
+  repoDir, worktreeRoot: join(projectDir, 'worktrees'), toolsRoot: join(projectDir, 'environments'),
   get mainBranch(): string { return target?.mainBranch ?? 'main'; },
 }, Date.now, {
   // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.

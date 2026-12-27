@@ -44,7 +44,7 @@ interface AbTestRunnerOptions {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
   /** Each trial's throwaway worktree, made and removed around it; a run's leftovers are removed when it is driven again. */
-  readonly worktrees: Pick<Worktrees, 'createReplay' | 'remove' | 'removeForRun' | 'changedFiles'>;
+  readonly worktrees: Pick<Worktrees, 'createReplay' | 'remove' | 'removeForRun' | 'changedFiles' | 'toolsEnv'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: RelayMcp;
   /** The host's latest pushes: the project's workflows, the subscriptions and the agents. */

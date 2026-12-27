@@ -10,7 +10,7 @@ import { isDependencyFile, type InstallOptions } from '../execution/workspace-se
 import { adoptReturned, dropAdoptions, finishAdoption, isUnfinished, pendingAdoptions, type Adoption, type AdoptTarget, type ReturnedWork } from './adopt';
 import { RepoEventBus } from './events';
 import { SerialQueue } from './serial-queue';
-import { prepareWorktree, readBuildRecipe } from './worktree-setup';
+import { declaresEnvironment, prepareWorktree, projectToolsEnv, readBuildRecipe } from './worktree-setup';
 
 /**
  * `creating` until git has the folder; a build is then `ready`, a look clone `busy` or `idle`. A build whose commits
@@ -103,10 +103,13 @@ export class Worktrees {
    * is set up yet: the worktree is marked for `setUpIfPending`.
    */
   async createBuild(runId: string, branch: string, baseCommit?: string, { deferSetup = false }: { readonly deferSetup?: boolean } = {}): Promise<Worktree> {
-    const recipe = deferSetup ? undefined : readBuildRecipe(this.conn);
-    const worktree = this.reserve({ kind: 'build', runId, branch }, baseCommit ?? await this.mainHead());
+    const base = baseCommit ?? await this.mainHead();
+    // A project with its own tools is set up once placed on the machine that will run it, with the tools of that machine.
+    const later = deferSetup || await declaresEnvironment(this.project.repoDir, base);
+    const recipe = later ? undefined : readBuildRecipe(this.conn);
+    const worktree = this.reserve({ kind: 'build', runId, branch }, base);
     // Marked before git makes the folder, so no crash can leave a ready copy that looks set up and is not.
-    if (deferSetup) this.setSetupPending(worktree, true);
+    if (later) this.setSetupPending(worktree, true);
     return this.add(worktree, 'ready', recipe && ((path) => prepareWorktree(this.project.repoDir, path, recipe, this.install)));
   }
 
@@ -130,8 +133,14 @@ export class Worktrees {
   private async setUpOwed(worktree: Worktree, options: Pick<InstallOptions, 'signal' | 'onOutput'>): Promise<void> {
     await this.finishAdoptions(worktree);
     if (this.conn.prepare(SETUP_PENDING).get(worktree.id) === undefined) return;
-    await prepareWorktree(this.project.repoDir, worktree.path, readBuildRecipe(this.conn), { ...this.install, ...options });
+    const env = await this.toolsEnv(worktree.path, options);
+    await prepareWorktree(this.project.repoDir, worktree.path, readBuildRecipe(this.conn), { ...this.install, ...options, env: { ...this.install.env, ...env } });
     this.setSetupPending(worktree, false);
+  }
+
+  /** The project's declared tools as commands run in `path` should see them: prepared on first use, then found in the cache. */
+  toolsEnv(path: string, options: Pick<InstallOptions, 'signal' | 'onOutput'> = {}): Promise<Readonly<Record<string, string>>> {
+    return projectToolsEnv(path, this.project.toolsRoot, { ...options, onLaunch: this.install.onLaunch });
   }
 
   private setSetupPending(worktree: Worktree, pending: boolean): void {
