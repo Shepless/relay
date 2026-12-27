@@ -27,8 +27,13 @@ test('authenticates first, beats while connected, drops the old session and back
   const sockets: FakeSocket[] = [];
   const sessions: WorkerSession[] = [];
   const stop = new AbortController();
+  const samplers: { disposed: boolean }[] = [];
   const running = runLink({
-    pairing, capabilities: async () => capabilities, signal: stop.signal, log: () => undefined, sampleTelemetry: () => telemetry,
+    pairing, capabilities: async () => capabilities, signal: stop.signal, log: () => undefined, openTelemetry: () => {
+      const opened = { disposed: false };
+      samplers.push(opened);
+      return { sample: () => telemetry, dispose: () => void (opened.disposed = true) };
+    },
     onFrame: (_frame, session) => void sessions.push(session),
     open: (url) => {
       const socket = new FakeSocket(url);
@@ -48,6 +53,7 @@ test('authenticates first, beats while connected, drops the old session and back
   expect(sessions[0]!.signal.aborted).toBe(false);
   first.emit('close');
   expect(sessions[0]!.signal.aborted).toBe(true);
+  expect(samplers[0]!.disposed).toBe(true);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(sockets).toHaveLength(2);
   // what the dropped session still says reaches neither connection
@@ -66,6 +72,7 @@ test('authenticates first, beats while connected, drops the old session and back
   stop.abort();
   await running;
   expect(sockets.at(-1)!.closed).toBe(true);
+  expect(samplers.map((opened) => opened.disposed)).toEqual(sockets.map(() => true));
   expect(vi.getTimerCount()).toBe(0);
 });
 
@@ -78,20 +85,21 @@ test('samples CPU as the busy share across every time bucket since the last beat
     [core(130, 10, 70, 1000, 0), core(110, 10, 50, 1000, 20)],
   ];
   let read = 0;
-  const sample = createTelemetrySampler({
+  const { sample } = createTelemetrySampler({
     cpus: () => snapshots[read++]!,
     totalmem: () => 16 * 1024 ** 3,
-    availableMemory: () => 4.5 * 1024 ** 3,
+    availableMemory: { read: () => 4.5 * 1024 ** 3, dispose: () => undefined },
     loadavg: () => [1.23456, 0, 0],
   });
   expect(sample()).toEqual({ cpuPercent: 25, memUsedMb: 11_776, memTotalMb: 16_384, load1m: 1.23 });
   // no time elapsed between reads: reported idle rather than dividing by zero
   expect(sample().cpuPercent).toBe(0);
-  // Linux's free memory is already MemAvailable; macOS counts reclaimable inactive pages, falling back when vm_stat fails
-  const readers = { vmStat: () => 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:      100.\nPages inactive:  300.\n', freemem: () => 7 };
-  expect(availableMemoryOf('linux', readers)()).toBe(7);
-  expect(availableMemoryOf('darwin', readers)()).toBe(400 * 16_384);
-  expect(availableMemoryOf('darwin', { ...readers, vmStat: () => '' })()).toBe(7);
+  // Linux's free memory is already MemAvailable and never makes the macOS sampler; macOS reads through it
+  const sampler = { read: () => 400, dispose: () => undefined };
+  const mac = vi.fn(() => sampler);
+  expect(availableMemoryOf('linux', { freemem: () => 7, mac }).read()).toBe(7);
+  expect(mac).not.toHaveBeenCalled();
+  expect(availableMemoryOf('darwin', { freemem: () => 7, mac })).toBe(sampler);
 });
 
 test('plain HTTP is used only to private addresses, and pairing never follows a redirect', async () => {

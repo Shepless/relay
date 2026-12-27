@@ -726,6 +726,7 @@ const stop = async (exitCode = 0): Promise<void> => {
   if (stopping) return;
   stopping = true;
   clearInterval(previewSweep);
+  pressure.dispose();
   stopUpdateChecks();
   stopUsageRefresh();
   snoozes.close();

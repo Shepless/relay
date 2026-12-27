@@ -1,5 +1,5 @@
-import { vmStatAvailableBytes, type RpcOutput } from '@relay-v3/contract';
-import { execFileSync } from 'node:child_process';
+import type { RpcOutput } from '@relay-v3/contract';
+import { createMacMemorySampler, type MemorySampler } from '@relay-v3/storage';
 import { readFileSync, statfsSync } from 'node:fs';
 import { availableParallelism, cpus, freemem, loadavg, totalmem } from 'node:os';
 
@@ -33,6 +33,8 @@ export interface HostReadings {
   load1m(): number;
   memory(): { readonly availableBytes: number; readonly totalBytes: number };
   diskFreeBytes(): number;
+  /** Ends whatever the readings keep running. */
+  dispose?(): void;
 }
 
 interface MonitorOptions {
@@ -119,6 +121,11 @@ export class HostPressureMonitor implements HostPressure {
       this.stopTimer = null;
       for (const listener of this.stopListeners) listener();
     }
+  }
+
+  /** For shutdown: ends any reading in flight. */
+  dispose(): void {
+    this.options.readings.dispose?.();
   }
 
   get running(): boolean {
@@ -240,48 +247,28 @@ function memAvailableOf(meminfo: string): number | null {
   return line ? Number(line[1]) * 1024 : null;
 }
 
-/** How long a macOS `vm_stat` reading is trusted: the hard-floor check asks on every lease request. */
-const VM_STAT_TTL_MS = 2_000;
-/** `vm_stat` answers in a few milliseconds; past this it is stuck, and the reading falls back. */
-const VM_STAT_TIMEOUT_MS = 1_000;
-
 interface MemoryReaders {
   readonly platform: NodeJS.Platform;
   readonly meminfo: () => string;
-  readonly vmStat: () => string;
   readonly freemem: () => number;
-  readonly now: () => number;
+  /** Made only on macOS. */
+  readonly mac: () => MemorySampler;
 }
 
 /**
  * Available memory in bytes, meaning what the host can hand out before it is under pressure: `MemAvailable` on Linux,
- * free plus inactive pages from `vm_stat` on macOS (read at most every 2 s), else `os.freemem()`. On macOS
- * `os.freemem()` leaves out reclaimable cache, so an idle Mac would read as full; it stays only as the fallback when
- * `vm_stat` cannot be read.
+ * free plus inactive pages from the cached `vm_stat` sampler on macOS, else `os.freemem()`. On macOS `os.freemem()`
+ * leaves out reclaimable cache, so an idle Mac would read as full; the sampler uses it only as its fallback.
  */
-export function availableMemoryReader({ platform, meminfo, vmStat, freemem, now }: MemoryReaders): () => number {
-  if (platform !== 'darwin') return () => memAvailableOf(meminfo()) ?? freemem();
-  let cached = { at: -Infinity, bytes: 0 };
-  return () => {
-    const at = now();
-    if (at - cached.at >= VM_STAT_TTL_MS) cached = { at, bytes: vmStatAvailableBytes(vmStat()) ?? freemem() };
-    return cached.bytes;
-  };
-}
-
-function runVmStat(): string {
-  try {
-    return execFileSync('vm_stat', { encoding: 'utf8', timeout: VM_STAT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    // no reading this time: the caller falls back to `os.freemem()`, which errs toward caution (lower)
-    return '';
-  }
+export function availableMemoryReader({ platform, meminfo, freemem, mac }: MemoryReaders): MemorySampler {
+  if (platform === 'darwin') return mac();
+  return { read: () => memAvailableOf(meminfo()) ?? freemem(), dispose: () => undefined };
 }
 
 /** This host's readings: CPU times over the `usable` cores, {@link availableMemoryReader}, and `home`'s free disk. */
 export function nodeHostReadings(home: string, usable: readonly number[]): HostReadings {
-  const availableBytes = availableMemoryReader({
-    platform: process.platform, meminfo: () => readOrEmpty('/proc/meminfo'), vmStat: runVmStat, freemem, now: Date.now,
+  const available = availableMemoryReader({
+    platform: process.platform, meminfo: () => readOrEmpty('/proc/meminfo'), freemem, mac: () => createMacMemorySampler({ freemem }),
   });
   return {
     cpuTimes: () => {
@@ -297,7 +284,8 @@ export function nodeHostReadings(home: string, usable: readonly number[]): HostR
       return { idleMs, totalMs };
     },
     load1m: () => loadavg()[0] ?? 0,
-    memory: () => ({ availableBytes: availableBytes(), totalBytes: totalmem() }),
+    memory: () => ({ availableBytes: available.read(), totalBytes: totalmem() }),
+    dispose: available.dispose,
     diskFreeBytes: () => {
       const disk = statfsSync(home);
       return disk.bavail * disk.bsize;

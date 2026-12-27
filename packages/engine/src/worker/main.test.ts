@@ -81,7 +81,7 @@ test('the daemon bundle carries only the shared execution code, no project store
     platform: 'node', format: 'esm', logLevel: 'silent',
   });
   const inputs = Object.keys(metafile.inputs);
-  expect(inputs.filter((path) => /packages\/(storage\/src\/(?!cdp\/)|server\/)|engine\/src\/(?!worker\/|visual-qa\/|execution\/|git\/(?:bundle|git)\.ts|acp\/rpc\.ts|tools\/http\.ts|pipeline\/(?:containment|run-command|log-excerpt|output-tap|proc-metrics)\.ts)/.test(path))).toEqual([]);
+  expect(inputs.filter((path) => /packages\/(storage\/src\/(?!cdp\/|host-memory\.ts)|server\/)|engine\/src\/(?!worker\/|visual-qa\/|execution\/|git\/(?:bundle|git)\.ts|acp\/rpc\.ts|tools\/http\.ts|pipeline\/(?:containment|run-command|log-excerpt|output-tap|proc-metrics)\.ts)/.test(path))).toEqual([]);
   expect(Object.values(metafile.inputs).flatMap((input) => input.imports).filter((from) => from.path.includes('sqlite'))).toEqual([]);
 });
 

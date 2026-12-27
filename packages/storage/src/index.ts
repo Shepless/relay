@@ -6,6 +6,7 @@ export { GLOBAL_MIGRATIONS } from './migrations/global';
 export { PROJECT_MIGRATIONS } from './migrations/project';
 export { GlobalStore, openGlobalStore } from './global/store';
 export { snoozeTimer } from './snooze-timer';
+export { createMacMemorySampler, type MemorySampler } from './host-memory';
 export type { HostAccess, HostAccessPatch } from './global/host-access';
 export { openProjectDatabase } from './project/database';
 export { readProjectChecks, writeProjectChecks } from './project/checks';

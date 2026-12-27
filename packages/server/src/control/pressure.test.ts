@@ -148,18 +148,15 @@ test('Cpus_allowed_list and MemAvailable are parsed from /proc, with fallbacks o
   expect(parseCpuList('99999999999999999999')).toEqual([]);
   expect(usableCpus('Name:\trelay\nCpus_allowed_list:\t2-4\nMems_allowed:\t1\n')).toEqual([2, 3, 4]);
   expect(usableCpus('').length).toBeGreaterThan(0);
-  const vmStat = vi.fn(() => 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:      100.\nPages inactive:  300.\n');
-  const clock = { now: 0 };
-  const readers = { meminfo: () => 'MemTotal:       16000000 kB\nMemAvailable:    2048 kB\n', vmStat, freemem: () => 7, now: () => clock.now };
-  expect(availableMemoryReader({ ...readers, platform: 'linux' })()).toBe(2048 * 1024);
-  expect(availableMemoryReader({ ...readers, platform: 'linux', meminfo: () => 'MemTotal: 1 kB\n' })()).toBe(7);
-  // macOS counts reclaimable inactive pages, read at most every 2 s, and falls back to free memory when vm_stat fails
-  const darwin = availableMemoryReader({ ...readers, platform: 'darwin' });
-  expect([darwin(), darwin()]).toEqual([400 * 16_384, 400 * 16_384]);
-  expect(vmStat).toHaveBeenCalledTimes(1);
-  clock.now = 2_000;
-  vmStat.mockReturnValueOnce('');
-  expect(darwin()).toBe(7);
+  const meminfo = () => 'MemTotal:       16000000 kB\nMemAvailable:    2048 kB\n';
+  const sampler = { read: () => 400, dispose: () => undefined };
+  const mac = vi.fn(() => sampler);
+  const readers = { meminfo, freemem: () => 7, mac };
+  expect(availableMemoryReader({ ...readers, platform: 'linux' }).read()).toBe(2048 * 1024);
+  expect(availableMemoryReader({ ...readers, platform: 'linux', meminfo: () => 'MemTotal: 1 kB\n' }).read()).toBe(7);
+  // Linux never makes the macOS sampler, so never runs vm_stat
+  expect(mac).not.toHaveBeenCalled();
+  expect(availableMemoryReader({ ...readers, platform: 'darwin' })).toBe(sampler);
 });
 
 test('a sustained load starts after 30 s of pressure, only worsens, and clears on recovery and when sampling stops', () => {

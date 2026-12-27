@@ -3,9 +3,8 @@
 import {
   parseServerFrame, WORKER_PATHS, workerIdentity, workerJoinAnswer, workerJoinRequest, workerPairRequest, type ServerFrame,
   type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerTelemetry,
-  vmStatAvailableBytes,
 } from '@relay-v3/contract';
-import { execFileSync } from 'node:child_process';
+import { createMacMemorySampler, type MemorySampler } from '@relay-v3/storage/host-memory';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import * as os from 'node:os';
@@ -71,45 +70,38 @@ export async function redeemPairingCode(
 
 const MB = 1024 * 1024;
 
-/** `vm_stat` answers in a few milliseconds; past this it is stuck, and the reading falls back. */
-const VM_STAT_TIMEOUT_MS = 1_000;
-
 interface HostReader extends Pick<typeof os, 'cpus' | 'totalmem' | 'loadavg'> {
   /** Bytes the machine can hand out before it is under pressure. */
-  availableMemory(): number;
+  readonly availableMemory: MemorySampler;
 }
 
 /**
  * Available memory on `platform`: `os.freemem()` is `MemAvailable` on Linux, but on macOS it counts free pages alone,
- * so an idle Mac whose memory sits in file cache would read as full and never get work. There it is free plus inactive
- * pages from `vm_stat`, with `os.freemem()` only as the fallback when `vm_stat` cannot be read.
+ * so an idle Mac whose memory sits in file cache would read as full and never get work. There it is the cached
+ * `vm_stat` sampler, so a slow reading never delays a heartbeat.
  */
-export function availableMemoryOf(platform: NodeJS.Platform, read: { vmStat: () => string; freemem: () => number }): () => number {
-  if (platform !== 'darwin') return read.freemem;
-  return () => vmStatAvailableBytes(read.vmStat()) ?? read.freemem();
+export function availableMemoryOf(platform: NodeJS.Platform, read: { freemem: () => number; mac: () => MemorySampler }): MemorySampler {
+  if (platform === 'darwin') return read.mac();
+  return { read: read.freemem, dispose: () => undefined };
 }
 
-function runVmStat(): string {
-  try {
-    return execFileSync('vm_stat', { encoding: 'utf8', timeout: VM_STAT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    // no reading this beat: the caller falls back to `os.freemem()`, which errs toward caution (lower)
-    return '';
-  }
-}
-
-const thisHost: HostReader = {
+const thisHost = (): HostReader => ({
   cpus: os.cpus, totalmem: os.totalmem, loadavg: os.loadavg,
-  availableMemory: availableMemoryOf(process.platform, { vmStat: runVmStat, freemem: os.freemem }),
-};
+  availableMemory: availableMemoryOf(process.platform, { freemem: os.freemem, mac: () => createMacMemorySampler({ freemem: os.freemem }) }),
+});
+
+interface TelemetrySampler {
+  sample(): WorkerTelemetry;
+  dispose(): void;
+}
 
 /**
  * Reads live load on any host `node:os` supports. CPU is the busy share since the previous call (the first call covers
  * uptime). Memory in use is total minus {@link availableMemoryOf}, so it means "memory under pressure" on Linux and macOS.
  */
-export function createTelemetrySampler(host: HostReader = thisHost): () => WorkerTelemetry {
+export function createTelemetrySampler(host: HostReader = thisHost()): TelemetrySampler {
   let previous = cpuTimes(host);
-  return () => {
+  const sample = (): WorkerTelemetry => {
     const now = cpuTimes(host);
     const total = now.total - previous.total;
     const busy = total > 0 ? 1 - (now.idle - previous.idle) / total : 0;
@@ -118,11 +110,12 @@ export function createTelemetrySampler(host: HostReader = thisHost): () => Worke
     const memTotalMb = Math.max(1, Math.round(totalBytes / MB));
     return {
       cpuPercent: Math.min(100, Math.max(0, Math.round(busy * 1000) / 10)),
-      memUsedMb: Math.min(memTotalMb, Math.max(0, Math.round((totalBytes - host.availableMemory()) / MB))),
+      memUsedMb: Math.min(memTotalMb, Math.max(0, Math.round((totalBytes - host.availableMemory.read()) / MB))),
       memTotalMb,
       load1m: Math.max(0, Math.round((host.loadavg()[0] ?? 0) * 100) / 100),
     };
   };
+  return { sample, dispose: () => host.availableMemory.dispose() };
 }
 
 function cpuTimes(host: HostReader): { idle: number; total: number } {
@@ -153,8 +146,8 @@ export interface LinkOptions {
   readonly signal: AbortSignal;
   readonly open?: (url: string) => WebSocket;
   readonly lookup?: Lookup;
-  /** Live load sent with each heartbeat; defaults to reading this machine. */
-  readonly sampleTelemetry?: () => WorkerTelemetry;
+  /** Live load sent with each heartbeat, opened per connection and disposed with it; defaults to reading this machine. */
+  readonly openTelemetry?: () => TelemetrySampler;
 }
 
 /** Runs one connection until it ends; true when the server accepted this worker on it. */
@@ -165,7 +158,7 @@ function connect(url: string, capabilities: WorkerCapabilities, options: LinkOpt
     const ended = new AbortController();
     let accepted = false;
     let heartbeat: NodeJS.Timeout | undefined;
-    const sample = options.sampleTelemetry ?? createTelemetrySampler();
+    const telemetry = (options.openTelemetry ?? createTelemetrySampler)();
     const send = (frame: WorkerFrame): void => {
       if (!ended.signal.aborted) socket.send(JSON.stringify(frame));
     };
@@ -175,6 +168,7 @@ function connect(url: string, capabilities: WorkerCapabilities, options: LinkOpt
       ended.abort();
       clearTimeout(deadline);
       clearInterval(heartbeat);
+      telemetry.dispose();
       signal.removeEventListener('abort', stop);
       socket.close();
       if (!signal.aborted) log(why);
@@ -184,7 +178,7 @@ function connect(url: string, capabilities: WorkerCapabilities, options: LinkOpt
     const deadline = setTimeout(() => end('The server did not answer in time'), HANDSHAKE_MS);
     const beat = (): void => {
       if (socket.bufferedAmount > MAX_BUFFERED_BYTES) return end('The connection stopped accepting data');
-      send({ type: 'heartbeat', telemetry: sample() });
+      send({ type: 'heartbeat', telemetry: telemetry.sample() });
     };
     const receive = (data: unknown): void => {
       if (ended.signal.aborted) return;
