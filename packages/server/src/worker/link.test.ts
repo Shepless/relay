@@ -129,7 +129,7 @@ test('revoking disconnects a signed-in worker at once, and it never signs in aga
 });
 
 test('a re-probe stores what the worker found, its log comes back, and neither waits past its limit or the connection', async () => {
-  const { signedIn, link, store, fire, timers } = await host();
+  const { signedIn, link, store, fire, timers, status } = await host();
   await expect(link.logs(id)).rejects.toMatchObject({ code: 'conflict' });
   const worker = await signedIn();
   const asked = async (type: string) =>
@@ -151,6 +151,14 @@ test('a re-probe stores what the worker found, its log comes back, and neither w
   worker.send({ type: 'logs_result', requestId: logs.requestId, lines: ['Connected'], truncated: true });
   expect(await reading).toEqual({ lines: ['Connected'], truncated: true });
   expect(timers.size).toBe(1); // only the silence timer is left
+
+  const installing = link.installTool(id, 'codex');
+  const install = await asked('install_tool');
+  expect(install).toMatchObject({ tool: 'codex' });
+  worker.send({ type: 'tool_installed', requestId: install.requestId, tool: 'codex', ok: false, error: 'npm failed', capabilities: { ...capabilities, cpuCores: 64 } });
+  expect(await installing).toEqual({ ok: false, error: 'npm failed' });
+  expect([store.workers.list()[0]?.capabilities?.cpuCores, status()]).toEqual([64, 'online']);
+  expect(timers.size).toBe(1);
 
   const late = expect(link.logs(id)).rejects.toThrow('did not answer');
   fire(15_000);

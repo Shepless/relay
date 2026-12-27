@@ -31,7 +31,7 @@ interface WorkerControlOptions {
   /** The jobs each worker is running now, as the lease arbiter holds them. */
   readonly load?: () => ReadonlyMap<string, number>;
   readonly signIns?: WorkerSignIns;
-  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'telemetry'>;
+  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'installTool' | 'telemetry'>;
   readonly now?: () => number;
   /** Runs `run` once after `ms`; returns the call that cancels it. */
   readonly schedule?: (run: () => void, ms: number) => () => void;
@@ -47,8 +47,11 @@ type SignInOp = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInCode
 const isSignInOp = (input: RpcInput<'global.workers'>): input is SignInOp =>
   input.op === 'signIn' || input.op === 'signInCode' || input.op === 'signInCancel';
 
-type DiagnoseOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' }>;
-const isDiagnoseOp = (input: RpcInput<'global.workers'>): input is DiagnoseOp => input.op === 'reprobe' || input.op === 'logs';
+/** The ops the worker machine itself answers. */
+type MachineOp = Extract<RpcInput<'global.workers'>, { op: 'reprobe' | 'logs' | 'installTool' }>;
+const isMachineOp = (input: RpcInput<'global.workers'>): input is MachineOp =>
+  input.op === 'reprobe' || input.op === 'logs' || input.op === 'installTool';
+type MachineAnswer = Pick<RpcOutput<'global.workers'>, 'logs' | 'installResult'>;
 
 const scheduleTimeout = (run: () => void, ms: number): (() => void) => {
   const timer = setTimeout(run, ms);
@@ -169,19 +172,26 @@ export function createWorkerControl({
     return signIns.start(worker, input.tool, input.methodId);
   };
 
-  /** Re-probes a worker, or answers its recent log. */
-  const diagnose = async (input: DiagnoseOp): Promise<RpcOutput<'global.workers'>['logs']> => {
+  /** Re-probes a worker, answers its recent log, or has it install an AI tool. */
+  const askMachine = async (input: MachineOp): Promise<MachineAnswer> => {
     const worker = find(input.workerId);
     if (worker.status === 'revoked') throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
     if (!link) throw new CodedError('notFound', 'This server cannot reach workers');
     if (worker.status !== 'online') throw new CodedError('conflict', `${worker.name} is offline; try again once it has reconnected`);
-    if (!worker.capabilities?.diagnostics) throw new CodedError('conflict', `Update ${worker.name} to re-probe it or read its logs from here`);
-    if (input.op === 'reprobe') return void (await link.reprobe(worker.id));
-    return { workerId: worker.id, ...(await link.logs(worker.id, input.lines ?? DEFAULT_LOG_LINES)), fetchedAt: now() };
+    const can = worker.capabilities;
+    if (!can?.diagnostics || (input.op === 'installTool' && !can.toolInstall)) {
+      throw new CodedError('conflict', `Update ${worker.name} to re-probe it, read its logs or install tools on it from here`);
+    }
+    if (input.op === 'reprobe') {
+      await link.reprobe(worker.id);
+      return {};
+    }
+    if (input.op === 'installTool') return { installResult: { workerId: worker.id, tool: input.tool, ...(await link.installTool(worker.id, input.tool)) } };
+    return { logs: { workerId: worker.id, ...(await link.logs(worker.id, input.lines ?? DEFAULT_LOG_LINES)), fetchedAt: now() } };
   };
 
   /** Applies a change; a revoked worker's socket is then closed by the server's watch on the `workers` table. */
-  const apply = (input: Exclude<RpcInput<'global.workers'>, SignInOp | DiagnoseOp>): Pairing | undefined => {
+  const apply = (input: Exclude<RpcInput<'global.workers'>, SignInOp | MachineOp>): Pairing | undefined => {
     switch (input.op) {
       case 'list':
         return undefined;
@@ -216,13 +226,13 @@ export function createWorkerControl({
 
   const manage: RpcHandler<'global.workers'> = async (input) => {
     let pairing: Pairing | undefined;
-    let logs: RpcOutput<'global.workers'>['logs'];
+    let answered: MachineAnswer = {};
     if (isSignInOp(input)) await signIn(input);
-    else if (isDiagnoseOp(input)) logs = await diagnose(input);
+    else if (isMachineOp(input)) answered = await askMachine(input);
     else pairing = apply(input);
     return {
       workers: listed(), requests: joins.waiting(), setups: [...setups.values()],
-      ...(pairing ? { pairing } : {}), ...(logs ? { logs } : {}),
+      ...(pairing ? { pairing } : {}), ...answered,
     };
   };
 

@@ -1,7 +1,7 @@
 // Where remote worker daemons connect. A worker opens one WebSocket outward to this server, signs in with its own
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
-import { parseWorkerFrame, WORKER_LIMITS, type ServerFrame, type WorkerFrame, type WorkerJobFrame, type WorkerTelemetry } from '@relay-v3/contract';
+import { parseWorkerFrame, WORKER_LIMITS, type ServerFrame, type WorkerFrame, type WorkerInstallableAiTool, type WorkerJobFrame, type WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
@@ -22,6 +22,8 @@ const MAX_PENDING = 32;
 const REPROBE_MS = 180_000;
 /** How long it has to send its log. */
 const LOGS_MS = 15_000;
+/** How long an install and the scan after it have: past the worker's own limit on the install. */
+const INSTALL_MS = 180_000;
 
 /** Why the server closed a worker's socket. */
 const CLOSE = { violation: 4400, unauthorized: 4401, silent: 4408, replaced: 4409, shutdown: 1001 } as const;
@@ -59,7 +61,7 @@ export function workerTransportAllowed(headers: IncomingHttpHeaders, remoteAddre
 
 type AuthFrame = Extract<WorkerFrame, { type: 'auth' }>;
 type SignInReply = Extract<WorkerFrame, { type: `signin.${string}` }>;
-type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' }>;
+type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' | 'tool_installed' }>;
 /** What a listener hears. Each kind rules out the others' ids, so matching its own id is all a listener needs to tell them apart. */
 type WorkerReply =
   | (SignInReply & { readonly jobId?: undefined; readonly requestId?: undefined })
@@ -170,7 +172,8 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
       if (frame.telemetry && connection.session) telemetries.set(connection.session.id, frame.telemetry);
       return;
     }
-    if ((frame.type === 'signin.checked' || frame.type === 'reprobed') && connection.session) workers.setCapabilities(connection.session.id, frame.capabilities);
+    // stored on arrival, so an answer that comes after the asker gave up is not lost
+    if ((frame.type === 'signin.checked' || frame.type === 'reprobed' || frame.type === 'tool_installed') && connection.session) workers.setCapabilities(connection.session.id, frame.capabilities);
     for (const hear of [...connection.listeners]) hear(frame);
   };
 
@@ -229,6 +232,11 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     /** Has a worker scan its machine again and stores what it found. */
     async reprobe(workerId: string): Promise<void> {
       await ask(workerId, (requestId) => ({ type: 'reprobe', requestId }), 'reprobed', REPROBE_MS);
+    },
+    /** Has a worker install an AI tool; what it then finds is stored whether or not the install worked. */
+    async installTool(workerId: string, tool: WorkerInstallableAiTool): Promise<{ ok: boolean; error: string | null }> {
+      const answer = await ask(workerId, (requestId) => ({ type: 'install_tool', requestId, tool }), 'tool_installed', INSTALL_MS);
+      return { ok: answer.ok, error: answer.error };
     },
     /** A worker's latest daemon log lines. */
     async logs(workerId: string, lines: number = WORKER_LIMITS.logLines): Promise<{ lines: readonly string[]; truncated: boolean }> {

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import { runWorker, type WorkerDeps } from './main';
 import { createSupervision } from './supervision';
@@ -75,6 +75,9 @@ test('pairs, then starts with only its own files, clearing leftover jobs and ref
     expect(lines).toContain('A Relay worker is already running on this machine.');
   }
   expect(await runWorker([], deps)).toBe(0); // the claim ended with the run
+  // installed tools are found first, and a second start does not list the folder twice
+  expect(process.env.PATH!.split(delimiter).filter((folder) => folder === join(home, 'tools', 'bin'))).toHaveLength(1);
+  expect(process.env.PATH!.startsWith(join(home, 'tools', 'bin'))).toBe(true);
   expect(sent.map((frame) => frame.type)).toEqual(['auth', 'job.done', 'reprobed', 'logs_result']);
   expect(probes).toBe(2); // one to connect, and the one asked for
   const log = (sent.at(-1) as unknown as { lines: string[] }).lines.join('\n');

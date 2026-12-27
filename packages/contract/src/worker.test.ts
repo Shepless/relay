@@ -29,10 +29,12 @@ test('every frame is read in its own direction only', () => {
   const telemetry = { cpuPercent: 12.5, memUsedMb: 2048, memTotalMb: 8192, load1m: 0.4 };
   const up: unknown[] = [auth, { type: 'heartbeat' }, { type: 'heartbeat', telemetry }, { type: 'job.output', jobId, stream: 'stderr', chunk: '\0'.repeat(WORKER_LIMITS.chunk) }, done,
     { type: 'job.tool', jobId, callId: 1, path: '/call', token: 't', chunk: '{}', last: true },
+    { type: 'tool_installed', requestId: 'r', tool: 'codex', ok: false, error: 'npm failed', capabilities },
   ];
   const down: unknown[] = [
     { type: 'auth.ok' }, check, { ...check, work: { kind: 'agent', runner: 'claude' } }, { type: 'job.input', jobId, chunk: '{}\n' }, { type: 'job.cancel', jobId },
     { type: 'job.tool.result', jobId, callId: 1, status: 200, chunk: '{}', last: true },
+    { type: 'install_tool', requestId: 'r', tool: 'claude' },
   ];
   for (const frame of up) {
     expect(fromWorker(frame)).toEqual({ ok: true, frame: frame as WorkerFrame });
@@ -55,6 +57,7 @@ test('unknown frames, bad IDs, bad commit hashes and oversized frames are refuse
   const down: unknown[] = [
     { type: 'job.cancel', jobId: '../x' }, { ...check, runId: '1' }, { ...check, inputCommit: 'HEAD' }, { ...check, work: { kind: 'deploy' } },
     { ...check, work: { ...check.work, checks: [] } }, { ...check, work: { ...check.work, checks: [{ cwd: '../up', command: 'x' }] } },
+    { type: 'install_tool', requestId: 'r', tool: 'agy' }, { type: 'install_tool', requestId: 'r', tool: 'left-pad' },
   ];
   for (const frame of down) expect(fromServer(frame).ok, JSON.stringify(frame)).toBe(false);
   expect(parseWorkerFrame('{')).toEqual({ ok: false, reason: 'frame is not JSON' });

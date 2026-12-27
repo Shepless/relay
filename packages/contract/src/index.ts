@@ -62,9 +62,9 @@ export {
   isLoopbackUrl, mcpIpProblem, mcpSlugOf, mcpUrlProblem, oauthUrlProblem, resolvedMcpServer, type McpRoleScope, type McpServer, type McpSessionKind, type ResolvedMcpServer,
 } from './mcp';
 export {
-  parseServerFrame, parseWorkerFrame, WORKER_AI_TOOLS, WORKER_HOME, WORKER_LIMITS, WORKER_PATHS, WORKER_SIGN_IN_COMMANDS, WORKER_TOOL_PATHS, workerChunks, workerIdentity,
+  parseServerFrame, parseWorkerFrame, WORKER_AI_TOOLS, WORKER_HOME, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, WORKER_PATHS, WORKER_SIGN_IN_COMMANDS, WORKER_TOOL_PATHS, workerChunks, workerIdentity,
   workerJoinAnswer, workerJoinRequest, workerPairRequest, type WorkerTelemetry,
   WORKER_AGENT_FILES, workerAgentInput, WORKER_CHECK_FILES, WORKER_JOBS_FOLDER, workerCheckInput, workerCaptureFile, workerCaptureReport, WORKER_CAPTURE_LIMITS, type WorkerCaptureReport, type WorkerCaptureRequest, workerCheckReport,
-  type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerToolPath,
+  type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerInstallableAiTool, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerToolPath,
   type ServerJobFrame, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport, type WorkerJobFrame,
 } from './worker';

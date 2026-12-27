@@ -14,7 +14,7 @@ const SECRETS: readonly (readonly [RegExp, string])[] = [
 ];
 
 /** `text` with every secret removed: those known by value, then whatever looks like one. */
-function scrub(text: string, known: readonly string[]): string {
+export function scrub(text: string, known: readonly string[]): string {
   let clean = stripVTControlCharacters(text);
   for (const secret of known) clean = clean.replaceAll(secret, REDACTED);
   return SECRETS.reduce((out, [pattern, kept]) => out.replace(pattern, kept), clean);

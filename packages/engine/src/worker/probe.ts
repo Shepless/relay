@@ -179,7 +179,7 @@ export async function probeCapabilities({ run = execProbe, browser = cdpBrowserD
     const [tools, features] = await Promise.all([Promise.all(TOOLS.map((tool) => probeTool(tool, root, run))), probeBrowser(browser)]);
     return {
       os: platform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
-      tools, ...features, diagnostics: true,
+      tools, ...features, diagnostics: true, toolInstall: true,
     };
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
@@ -190,6 +190,8 @@ export interface Capabilities {
   (): Promise<WorkerCapabilities>;
   /** Probes the machine again now, however new the last answer is. */
   refresh(): Promise<WorkerCapabilities>;
+  /** Settles once no probe is running, so a `refresh` after it sees every change made before this call. */
+  idle(): Promise<void>;
   /** Records a newer answer about one AI tool without probing the whole machine again. */
   setSignedIn(tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities>;
 }
@@ -206,6 +208,7 @@ export function freshCapabilities(probe: () => Promise<WorkerCapabilities>, now:
   const current = async (): Promise<WorkerCapabilities> => (!last || now() - last.at > PROBE_MAX_AGE_MS ? refresh() : last.found);
   return Object.assign(current, {
     refresh,
+    idle: async (): Promise<void> => void (await probing?.catch(() => undefined)),
     async setSignedIn(tool: WorkerAiTool, signedIn: boolean): Promise<WorkerCapabilities> {
       if (!last) await current();
       // whatever its age: the owner is waiting on this answer, and an old probe is redone at the next connection

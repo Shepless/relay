@@ -1,7 +1,7 @@
 import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
-import { WORKER_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerName, workerTelemetry } from '../worker';
+import { WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerName, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -402,8 +402,8 @@ export const GLOBAL_PROCEDURES = {
   /**
    * The remote worker machines, shared by every project and balanced automatically: list them, issue a pairing code, revoke one, set a Linux or macOS machine up over SSH, approve or deny
    * one asking to join, sign one of its AI tools in (`signIn`, `signInCode` with the owner's one-time code,
-   * `signInCancel`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
-   * server started); `pairing` comes back only from `pair`, `logs` only from `logs`. No answer ever holds a worker's credential.
+   * `signInCancel`), probe an online one again (`reprobe`) or read its daemon's recent log lines (`logs`), or install an AI tool on it (`installTool`). Every op answers the state as it now stands (`requests` waiting, `setups` run or running since the
+   * server started); `pairing` comes back only from `pair`, `logs` only from `logs`, `installResult` only from `installTool`. No answer ever holds a worker's credential.
    */
   'global.workers': procedure(
     discriminated(
@@ -421,6 +421,7 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('signInCancel'), workerId, tool: oneOf(WORKER_AI_TOOLS) }),
       object({ op: literal('reprobe'), workerId }),
       object({ op: literal('logs'), workerId, lines: optional(workerLogCount) }),
+      object({ op: literal('installTool'), workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS) }),
     ),
     object({
       workers: array(object({
@@ -449,6 +450,7 @@ export const GLOBAL_PROCEDURES = {
       /** A single-use code, when it stops working, and the command to run on the worker machine (it then asks for the code). */
       pairing: optional(object({ code: refine(name, (code) => (code.length <= WORKER_LIMITS.code ? null : 'too long')), expiresAt: timestamp, command: name })),
       logs: optional(object({ workerId, ...workerLogFields, fetchedAt: timestamp })),
+      installResult: optional(object({ workerId, tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS), ok: boolean(), error: nullable(string()) })),
     }),
   ),
   /** Host-wide token and cache burn over the last 7, 30 or 90 UTC days (default 30), read from the host's ledger so no project engine wakes. */

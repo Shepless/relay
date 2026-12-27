@@ -123,6 +123,7 @@ test('re-probe and logs reach only an online worker that answers them, and an en
     link: {
       reprobe: async (id) => void asked.push(['reprobe', id]),
       logs: async (id, lines) => (asked.push(['logs', id, lines]), { lines: ['Connected'], truncated: false }),
+      installTool: async (id, tool) => (asked.push(['installTool', id, tool]), { ok: false, error: 'npm failed' }),
       telemetry: () => telemetry,
     },
   });
@@ -144,10 +145,15 @@ test('re-probe and logs reach only an online worker that answers them, and an en
   const call = { type: 'host.call', callId: 1, call: { name: 'global.workers', input: { op: 'logs', workerId } } };
   expect(await answerHostCall(routes, 'p-a', engineToServer.parse(call) as Extract<EngineToServer, { type: 'host.call' }>))
     .toMatchObject({ answer: { output: { logs: { workerId, lines: ['Connected'], truncated: false, fetchedAt: 5 } } } });
-  expect(asked).toEqual([['reprobe', workerId], ['logs', workerId, 200]]);
+  const install = { op: 'installTool', workerId, tool: 'claude' } as const;
+  await expect(manage(install)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('Update') });
+  store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true, toolInstall: true });
+  expect((await manage(install)).installResult).toEqual({ workerId, tool: 'claude', ok: false, error: 'npm failed' });
+  expect(asked).toEqual([['reprobe', workerId], ['logs', workerId, 200], ['installTool', workerId, 'claude']]);
 
   await manage({ op: 'revoke', workerId });
   await refused('revoked');
+  await expect(manage(install)).rejects.toMatchObject({ code: 'conflict', message: expect.stringContaining('revoked') });
 });
 
 test('signing a worker in runs the tool there, takes the owner\'s code and ends once the worker says it is signed in', async () => {

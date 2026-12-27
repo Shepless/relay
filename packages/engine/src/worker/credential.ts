@@ -13,6 +13,8 @@ const FILE = WORKER_HOME.pairing;
 const NEXT = `${FILE}.next`;
 /** Holds job files; emptied at every start. */
 const JOBS = 'jobs';
+/** Holds the AI tools Relay installed for this worker; kept between starts. */
+export const TOOLS_FOLDER = 'tools';
 /** A numbered claim on the home, off Linux. */
 const CLAIM = /^claim\.(\d+)$/;
 const CLAIM_ATTEMPTS = 5;
@@ -52,7 +54,7 @@ export async function readPairing(home: string): Promise<PairedWorker | null> {
 export async function prepareHome(home: string): Promise<void> {
   await mkdir(home, { recursive: true, mode: 0o700 });
   const found = await readdir(home);
-  if (!found.includes(FILE) && found.some((name) => name !== NEXT && name !== JOBS && name !== SUPERVISED && !name.startsWith('claim.'))) {
+  if (!found.includes(FILE) && found.some((name) => name !== NEXT && name !== JOBS && name !== TOOLS_FOLDER && name !== SUPERVISED && !name.startsWith('claim.'))) {
     throw new Error(`${home} already holds other files; set ${WORKER_HOME.variable} to a new folder`);
   }
   await chmod(home, 0o700);

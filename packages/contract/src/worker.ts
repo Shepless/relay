@@ -30,6 +30,10 @@ export const WORKER_LIMITS = {
 export const WORKER_AI_TOOLS = ['claude', 'codex', 'agy'] as const;
 export type WorkerAiTool = (typeof WORKER_AI_TOOLS)[number];
 
+/** The AI tools Relay can install on a worker, from a fixed list of packages the worker knows. */
+export const WORKER_INSTALLABLE_AI_TOOLS = ['claude', 'codex'] as const;
+export type WorkerInstallableAiTool = (typeof WORKER_INSTALLABLE_AI_TOOLS)[number];
+
 /** The only programs a worker runs for a sign-in, argument for argument: the server can ask for nothing else. */
 export const WORKER_SIGN_IN_COMMANDS: Readonly<Record<WorkerAiTool, readonly (readonly string[])[]>> = {
   claude: [['auth', 'login', '--claudeai'], ['auth', 'login', '--console'], ['auth', 'login', '--sso'], ['auth', 'status']],
@@ -111,6 +115,8 @@ export const workerCapabilities = object({
   webgl: feature,
   /** The daemon answers `reprobe` and `logs`: an older one would drop its connection on either. */
   diagnostics: optional(boolean()),
+  /** The daemon answers `install_tool`: an older one would drop its connection on it. */
+  toolInstall: optional(boolean()),
 });
 export type WorkerCapabilities = Infer<typeof workerCapabilities>;
 
@@ -248,6 +254,7 @@ const captureId = number({ integer: true, min: 1 });
 const chunk = text(WORKER_LIMITS.chunk);
 const signInId = text(WORKER_LIMITS.signIn);
 const aiTool = oneOf(WORKER_AI_TOOLS);
+const installableTool = oneOf(WORKER_INSTALLABLE_AI_TOOLS);
 
 const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
 
@@ -298,6 +305,8 @@ const workerFrame = discriminated(
   object({ type: literal('reprobed'), requestId, capabilities: workerCapabilities }),
   /** Answers `logs`; the worker has already scrubbed secrets from every line. */
   object({ type: literal('logs_result'), requestId, ...workerLogFields }),
+  /** Answers `install_tool`, whether or not it worked, with what a fresh scan then found. */
+  object({ type: literal('tool_installed'), requestId, tool: installableTool, ok: boolean(), error: nullable(text(500)), capabilities: workerCapabilities }),
 );
 export type WorkerFrame = Infer<typeof workerFrame>;
 
@@ -323,6 +332,8 @@ const serverFrame = discriminated(
   object({ type: literal('reprobe'), requestId }),
   /** Asks for the daemon's latest log lines. */
   object({ type: literal('logs'), requestId, lines: workerLogCount }),
+  /** Installs one of `WORKER_INSTALLABLE_AI_TOOLS` into the worker's own tools folder; `tool_installed` follows. */
+  object({ type: literal('install_tool'), requestId, tool: installableTool }),
   object({ type: literal('job.tool.result'), ...toolPiece, status: number({ integer: true }) }),
 );
 export type ServerFrame = Infer<typeof serverFrame>;

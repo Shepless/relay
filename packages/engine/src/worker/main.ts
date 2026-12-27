@@ -3,13 +3,15 @@
 import { WORKER_LIMITS, type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame } from '@relay-v3/contract';
 import { realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { delimiter, join as joinPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { relayMcpCommand } from '../execution/agent-launch';
 import { createWorkerAgents } from './agent';
 import { createAgentJobs } from './agent-jobs';
 import { createCheckJobs } from './check-jobs';
 import { createWorkerJobs } from './jobs';
-import { claimHome, prepareHome, readPairing, resetJobs, savePairing, workerHome } from './credential';
+import { createToolInstalls, type ToolInstallOptions } from './install';
+import { claimHome, prepareHome, readPairing, resetJobs, savePairing, TOOLS_FOLDER, workerHome } from './credential';
 import { createSignInHost, type SignInHostOptions } from './auth';
 import { createLogRing } from './log-ring';
 import { createSupervision } from './supervision';
@@ -32,6 +34,7 @@ export interface WorkerDeps {
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly hostname?: () => string;
   readonly signIn?: Omit<SignInHostOptions, 'capabilities'>;
+  readonly install?: Pick<ToolInstallOptions, 'run'>;
 }
 
 async function readCode(stdin: WorkerDeps['stdin']): Promise<string> {
@@ -89,6 +92,13 @@ function noted(frame: WorkerFrame): string | null {
   return null;
 }
 
+/** Puts the tools installed for this worker first on `PATH`, which its probes, sign-ins and jobs all inherit. */
+function useOwnTools(home: string): void {
+  const bin = joinPath(home, TOOLS_FOLDER, 'bin');
+  const rest = (process.env.PATH ?? '').split(delimiter).filter((folder) => folder !== '' && folder !== bin);
+  process.env.PATH = [bin, ...rest].join(delimiter);
+}
+
 /** The capabilities as probed, saying in the log what each probe found. */
 function loggedProbe(probe: () => Promise<WorkerCapabilities>, log: (line: string) => void) {
   return async (): Promise<WorkerCapabilities> => {
@@ -118,6 +128,7 @@ async function run(deps: WorkerDeps): Promise<number> {
   process.on('exit', supervision.abandon);
   try {
     ring.add('Relay worker starting');
+    useOwnTools(deps.home);
     await supervision.sweep(); // before the folders its processes are working in are cleared
     await resetJobs(deps.home);
     const probed = freshCapabilities(loggedProbe(deps.probe ?? probeCapabilities, (line) => ring.add(line)));
@@ -134,7 +145,9 @@ async function run(deps: WorkerDeps): Promise<number> {
         for (const tool of found.tools) if (tool.signedIn) agents.signedIn(tool.name);
         return agents.capabilities(found);
       },
+      idle: () => probed.idle(),
     });
+    const installs = createToolInstalls({ home: deps.home, capabilities, supervise: supervision.track, log, ...deps.install });
     const signIns = createSignInHost({ report, ...deps.signIn, capabilities, supervise: supervision.track });
     // one per machine: a run's checks and turns share its folder, so they take turns in it
     const jobs = createWorkerJobs(deps.home, supervision.track);
@@ -143,6 +156,7 @@ async function run(deps: WorkerDeps): Promise<number> {
     const checkJobs = createCheckJobs(transfer);
     const onFrame = (frame: ServerFrame, session: WorkerSession): void => {
       if (frame.type === 'logs') return session.send({ type: 'logs_result', requestId: frame.requestId, ...ring.tail(frame.lines) });
+      if (installs.handle(frame, session)) return;
       if (frame.type === 'reprobe') {
         // left unanswered on failure: the server gives up on its own
         void capabilities.refresh().then(
