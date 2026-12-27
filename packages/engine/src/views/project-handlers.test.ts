@@ -43,9 +43,9 @@ const settle = (): Promise<void> => new Promise(setImmediate);
  * and now run again, approved it.
  */
 /** What a step that ran nothing spent, as the lists read it. */
-const UNUSED = { effort: null, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, costUsd: 0, partialTelemetry: false };
+const UNUSED = { effort: null, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, costUsd: 0, partialTelemetry: false, workerId: null };
 /** What seeded dispatch `d1` spent and was handed: the compact summary only, never its inline text. */
-const BUILD_USE = { effort: 'high', inputTokens: 120, outputTokens: 30, cacheReadTokens: 10, cacheWriteTokens: 5, thoughtTokens: 2, costUsd: 0.5, partialTelemetry: true,
+const BUILD_USE = { workerId: 'w1', effort: 'high', inputTokens: 120, outputTokens: 30, cacheReadTokens: 10, cacheWriteTokens: 5, thoughtTokens: 2, costUsd: 0.5, partialTelemetry: true,
   handoff: { kind: 'plan', tokens: 9, preview: 'Do the build', fromStep: null } };
 const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Views', 1, 1, 1);
   INSERT INTO slices (id, milestone_id, title, position, state, spec_markdown, created_at, updated_at)
@@ -63,7 +63,7 @@ const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_a
     VALUES ('d1', '${RUN}', 'build', 'agent', 1, 'claude', 'opus', 'feature', 'delivery', 'succeeded', 0.5, 1000, 'done', NULL, 10, 20, 20),
       ('d0', '${RUN}', 'review', 'review', 1, NULL, NULL, 'feature', 'delivery', 'succeeded', 0, 0, 'done', NULL, 22, 24, 24),
       ('d2', '${RUN}', 'review', 'review', 2, NULL, NULL, 'feature', 'delivery', NULL, 0, 0, 'running', 'approve', 25, 25, NULL);
-  UPDATE step_dispatches SET effort = 'high', input_tokens = 120, output_tokens = 30, cache_read_tokens = 10, cache_write_tokens = 5, thought_tokens = 2,
+  UPDATE step_dispatches SET worker_id = 'w1', effort = 'high', input_tokens = 120, output_tokens = 30, cache_read_tokens = 10, cache_write_tokens = 5, thought_tokens = 2,
     telemetry_quality = 'partial',
     config_json = '{"handoff":{"kind":"plan","tokens":9,"preview":"Do the build","fromStep":null,"inlineText":"Do the build in full"}}' WHERE id = 'd1';
   INSERT INTO check_runs (id, slice_id, dispatch_id, acceptance_check_id, command, outcome, passed, failed, created_at)

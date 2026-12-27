@@ -166,7 +166,7 @@ const statusSql = (alias = ''): string => {
 /** A step's worker session (the dispatch's latest, through `sessions_dispatch`), its agent (else the runner the route stamped) and the
  * attempt's times. */
 const STEP_SESSION = 's.id AS sessionId, coalesce(s.agent_name, d.runner_kind) AS agent, d.created_at AS startedAt, d.ended_at AS endedAt, '
-  + 'd.runner_kind AS runner, d.model_id AS model, d.summary AS summary, d.attempt AS attempt, d.effort AS effort, '
+  + 'd.worker_id AS workerId, d.runner_kind AS runner, d.model_id AS model, d.summary AS summary, d.attempt AS attempt, d.effort AS effort, '
   + 'd.input_tokens AS inputTokens, d.output_tokens AS outputTokens, d.cache_read_tokens AS cacheReadTokens, d.cache_write_tokens AS cacheWriteTokens, '
   + 'd.thought_tokens AS thoughtTokens, d.cost_usd AS costUsd, d.telemetry_quality = \'partial\' AS partialTelemetry, '
   // Only the compact parts of `$.handoff`: its inline text and blob are read by `pipeline.dispatchHandoff`, never by a list.
@@ -225,7 +225,7 @@ type Check = SliceDetail['checks'][number];
 type StepRow = {
   dispatchId: string; name: string; type: string; status: string; durationMs: number | null;
   sessionId: SessionId | null; agent: string | null; startedAt: number; endedAt: number | null;
-  runner: string | null; model: string | null; summary: string | null; attempt: number; effort: string | null;
+  runner: string | null; model: string | null; summary: string | null; attempt: number; effort: string | null; workerId: string | null;
   inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; thoughtTokens: number; costUsd: number;
   partialTelemetry: number; handoffKind: HandoffKind | null; handoffTokens: number | null; handoffPreview: string | null; handoffFrom: string | null;
 };

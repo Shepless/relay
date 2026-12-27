@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentProps } from 'react';
 import { cn } from '../../ui/cn';
 import { BrandIcon } from './BrandIcon';
 import { modelBrandOf } from './brands';
+import { Icon } from './Icon';
 
 /** Steps Relay runs itself (a project check, the merge and its queue's rebase re-test): no model is involved. */
 const isRelayStep = (stepType: string | undefined) => stepType === 'command' || stepType === 'merge';
@@ -64,6 +65,17 @@ export function ModelBadge({ model, runner, effort, size = 16, className = 'flex
       <BrandIcon name={modelBrandOf(model, runner ?? '')} size={size} />
       <span className="truncate" title={model}>{label}</span>
       {effortLabel && <span className="shrink-0"> · {effortLabel}</span>}
+    </span>
+  );
+}
+
+/** The remote worker machine a step runs or ran on. */
+export function WorkerName({ name }: { readonly name: string }) {
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+      <Icon name="server" size={12} />
+      <span className="sr-only">Remote worker: </span>
+      <span className="truncate" title={name}>{name}</span>
     </span>
   );
 }

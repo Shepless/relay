@@ -14,7 +14,8 @@ import { CheckCommand } from './efficiency/CheckTelemetry';
 import { checkRunPhaseLabel } from './efficiency/format';
 import { Button } from './relay/Button';
 import { Icon, type IconName } from './relay/Icon';
-import { ModelBadge } from './relay/StepRunner';
+import { ModelBadge, WorkerName } from './relay/StepRunner';
+import { useWorkerNames } from './worker-names';
 import { StepHandoffPill } from './StepHandoffPill';
 import { StepTokenBadge } from './StepTokenBadge';
 import { duration, elapsed, SliceStepTrack, ModelPill, TimelineRow, TranscriptButton, useNow, useRailSlice, type TranscriptStep } from './SliceStepTrack';
@@ -455,7 +456,7 @@ function outcomeOf(summary: string | null | undefined): { readonly line: string;
   return { line: long ? displaySubject(text, '', LONG) : plainTitle(text), full: long ? text : null };
 }
 
-function TimelineStepHeader({ step, onOpen }: { step: RunStep; onOpen: (step: TranscriptStep) => void }) {
+function TimelineStepHeader({ step, worker, onOpen }: { step: RunStep; worker: string | undefined; onOpen: (step: TranscriptStep) => void }) {
   const took = step.startedAt == null || step.endedAt == null ? null : duration(step.endedAt - step.startedAt);
   return (
     <header className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
@@ -472,6 +473,7 @@ function TimelineStepHeader({ step, onOpen }: { step: RunStep; onOpen: (step: Tr
             className="inline-flex min-w-0 items-center gap-1"
           />
         )}
+        {worker !== undefined && <WorkerName name={worker} />}
         {took !== null && <span>{took}</span>}
       </div>
       {step.sessionId != null && <TranscriptButton inline name={step.name} onOpen={() => onOpen(step)} />}
@@ -488,11 +490,11 @@ function RevisionMetadata({ revision, diff }: { revision: Revision; diff: Diff |
   </span>;
 }
 
-function TimelineStep({ projectId, step, onOpen, children }: { readonly projectId: string; readonly step: RunStep; readonly onOpen: (step: TranscriptStep) => void; readonly children?: ReactNode }) {
+function TimelineStep({ projectId, step, worker, onOpen, children }: { readonly projectId: string; readonly step: RunStep; readonly worker?: string | undefined; readonly onOpen: (step: TranscriptStep) => void; readonly children?: ReactNode }) {
   const outcome = outcomeOf(step.summary);
   return (
     <TimelineRow name={step.name} status={step.status}>
-      <TimelineStepHeader step={step} onOpen={onOpen} />
+      <TimelineStepHeader step={step} worker={worker} onOpen={onOpen} />
       <div className="flex flex-wrap items-center gap-x-3 empty:hidden [&_button]:rounded-none [&_button]:px-0 [&_button]:ring-0 [&_button>b]:text-inherit">
         <StepTokenBadge step={step} />
         {children}
@@ -549,6 +551,7 @@ function Attempt({ run, number, waiting, children }: { run: Run; number: number;
 type TimelineProps = Pick<SliceTabPanelProps, 'projectId' | 'runs' | 'detail' | 'status' | 'diff' | 'onOpenTranscript'>;
 
 function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }: TimelineProps) {
+  const workers = useWorkerNames(runs?.flatMap((run) => (run.steps ?? []).map((step) => step.workerId)) ?? []);
   if (runs === null) return <div aria-busy="true" aria-label="Loading runs"><Skeleton className="shimmer h-24" /></div>;
   const gate = currentGate(detail, status, runs[0]);
   const events = unmatchedEvents(detail.events, runs).filter(event => event !== gate?.event);
@@ -567,7 +570,7 @@ function TimelineTab({ projectId, runs, detail, status, diff, onOpenTranscript }
     const edit = steps.findLast(step => step.status === 'succeeded' && (step.type === 'agent' || step.type === 'repair'));
     rows.push({ at: run.startedAt, row: <Attempt key={run.runId} run={run} number={index + 1} waiting={waiting}>{!edit && metadata}</Attempt> });
     steps.forEach((step, n) => rows.push({ at: step.startedAt ?? run.startedAt,
-      row: <TimelineStep key={step.dispatchId ?? `${run.runId}-${n}`} projectId={projectId} step={step} onOpen={onOpenTranscript}>{step === edit && metadata}</TimelineStep>,
+      row: <TimelineStep key={step.dispatchId ?? `${run.runId}-${n}`} projectId={projectId} step={step} worker={workers.get(step.workerId ?? '')} onOpen={onOpenTranscript}>{step === edit && metadata}</TimelineStep>,
     }));
   }
   if (gate) rows.push({ at: gate.event.at, row: <TimelineStep key="gate" projectId={projectId} step={gate.step} onOpen={onOpenTranscript} /> });

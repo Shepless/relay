@@ -56,6 +56,8 @@ const stepFields = {
   thoughtTokens: optional(count),
   costUsd: optional(number({ min: 0 })),
   partialTelemetry: optional(boolean()),
+  /** The remote worker that runs or ran the attempt; null for this computer's. */
+  workerId: optional(nullable(string())),
   handoff: optional(stepHandoffSummary),
 };
 

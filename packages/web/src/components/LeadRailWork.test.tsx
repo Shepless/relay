@@ -8,7 +8,7 @@ import { TransportProvider } from '../transport/react';
 import { TooltipProvider } from '../ui/tooltip';
 import { LeadRail } from './LeadRail';
 import type { RunningAgent } from './lead-chat-state';
-type Sent = { readonly type: string; readonly subId?: string; readonly view?: { readonly name: string } };
+type Sent = { readonly type: string; readonly callId?: string; readonly subId?: string; readonly view?: { readonly name: string } };
 const MILESTONE = '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b';
 const sliceId = (n: number) => `${n.toString(16)}b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f` as SliceId;
 const held = (code: string, reason: string) => ({ hold: { code, reason, since: 0 } });
@@ -56,7 +56,8 @@ function renderRail(fed: Fed = BUSY) {
     act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: 1, view: { name, value } })));
   };
   patch('workRail', fed.work);
-  return { sent, opened, coded, agents };
+  const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
+  return { sent, opened, coded, agents, say };
 }
 const rail = () => document.querySelector('aside[aria-label="Lead panel"]');
 const section = (title: string) => rail()?.querySelector(`section[aria-label="${title}"]`);
@@ -121,6 +122,18 @@ test('active slice card renders formatted model, effort, brand icon and raw slug
   expect(active[0]?.textContent).toContain(' · XHigh');
   expect(active[1]?.querySelector('[data-provider-logo="claude"]')).not.toBeNull();
   expect(active[1]?.querySelector('[title="opus"]')?.textContent).toBe('Opus');
+});
+
+const WORKER = '55555555-3333-4444-8555-666666666666';
+test('an active slice running on a remote worker names its machine, reading the workers once; a local one does not', async () => {
+  const work = { ...WORK, active: [railSlice(1, 'Far', { currentStep: 'build', activeWorkerId: WORKER }), railSlice(2, 'Near', { currentStep: 'build' })] };
+  const { sent, say } = renderRail({ work, agents: [] });
+  const calls = sent.filter((frame) => frame.type === 'rpc.call');
+  expect(calls).toEqual([expect.objectContaining({ call: { name: 'global.workers', input: { op: 'list' } } })]);
+  const worker = { id: WORKER, name: 'studio-mac', status: 'online', capabilities: null, createdAt: 0, lastSeenAt: null, projectIds: [], running: 1, slots: 1, signIns: [] };
+  await say({ type: 'rpc.answer', callId: calls[0]?.callId, answer: { name: 'global.workers', output: { workers: [worker], projects: [], requests: [], setups: [] } } });
+  expect(texts('Active')[0]).toContain('studio-mac');
+  expect(texts('Active')[1]).not.toMatch(/studio-mac|Remote worker/);
 });
 
 test('the Architecture review under way is one Active card: its pass agent is not listed again, and it opens and cancels', () => {

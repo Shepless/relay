@@ -454,11 +454,12 @@ async function executeChecks(
   options: Parameters<typeof runChecks>[0] & { signal: AbortSignal }, lease: (remote: boolean) => Leased,
 ): Promise<CheckRun> {
   if (record && deps.remoteJobs) {
-    const placed = await placedChecks(deps.conn, record.runId, deps.remoteJobs, { ...options, timeoutMs: record.step.timeout_ms }, lease);
+    const placed = await placedChecks(deps.conn, record.runId, deps.remoteJobs, { ...options, timeoutMs: record.step.timeout_ms }, lease,
+      (workerId) => setWorker(deps, record.dispatchId, workerId));
     options.signal.throwIfAborted();
     await assertUnmoved(record);
     placed.collision?.onCollision();
-    recordChecks(deps, record, placed.ran, docs, placed.workerId);
+    recordChecks(deps, record, placed.ran, docs);
     return outcomeOf(placed.ran);
   }
   const ran = await runChecks({ ...options, lease: lease(false) });
@@ -495,13 +496,9 @@ function outcomeOf(ran: readonly RanCheck[]): CheckRun {
 }
 
 /** Keeps each run in `check_runs` (its output as a blob) and, when every check that ran passed, marks met the slice's test- and check-proved checks and, on a docs-only change (`docs`, its files), those its doc paths prove. */
-function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[], docs: readonly string[] | null, workerId?: string): void {
+function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[], docs: readonly string[] | null): void {
   const { conn, blobs, now } = deps;
   conn.transaction(() => {
-    if (workerId) {
-      conn.prepare('UPDATE step_dispatches SET worker_id = ? WHERE id = ?').run(workerId, record.dispatchId);
-      conn.changed('step_dispatches', record.dispatchId);
-    }
     for (const { check, result } of ran) {
       insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
     }
@@ -582,7 +579,7 @@ async function staysHere(deps: LiveDeps, { launch }: Routed): Promise<string | n
 }
 
 /** Stamps which worker runs the dispatch (null: this computer), which is what hides the main-copy tools from its agent. */
-function setWorker({ conn }: LiveDeps, dispatchId: string, workerId: string | null): void {
+function setWorker({ conn }: Pick<LiveDeps, 'conn'>, dispatchId: string, workerId: string | null): void {
   conn.transaction(() => {
     conn.prepare('UPDATE step_dispatches SET worker_id = ? WHERE id = ?').run(workerId, dispatchId);
     conn.changed('step_dispatches', dispatchId);

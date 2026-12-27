@@ -132,6 +132,8 @@ test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-ch
     const passes = name === 'end-to-end-remote-check';
     let cut = false;
     const result = await check(jobsFor(repo), passes ? '' : HANGS, () => {
+      // the dispatch names its worker while the check is still running there
+      if (!cut) expect(conn.prepare('SELECT worker_id AS id FROM step_dispatches').get()).toEqual({ id: workerId });
       if (passes || cut) return;
       cut = true;
       // a dead worker is noticed on its connection, before any lease is cancelled

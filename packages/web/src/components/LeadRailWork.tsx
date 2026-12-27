@@ -18,9 +18,10 @@ import { Icon } from './relay/Icon';
 import { ItemCard } from './relay/ItemCard';
 import { StatusRow } from './relay/Panel';
 import { SliceStatusIcon, STEP_STATUS_TONE, WorkTypeLabel, workTypeFromSlug } from './relay/Status';
-import { ModelBadge, StepRunner } from './relay/StepRunner';
+import { ModelBadge, StepRunner, WorkerName } from './relay/StepRunner';
 import { S1StepTrack, StepNode } from './StepTrack';
 import { duration, RailSliceTrack, slotWaitLabel, StepGlyph } from './SliceStepTrack';
+import { useWorkerNames } from './worker-names';
 
 type WorkRailSlice = ViewValue<'workRail'>['active'][number];
 type RailPlaybook = ViewValue<'workRail'>['playbooks'][number];
@@ -82,6 +83,8 @@ interface SliceCardProps extends RailSlice {
   readonly onOpenSlice: (sliceId: SliceId) => void;
   /** Offers the build's changes: only a build with a worktree has them. */
   readonly onViewCode?: (sliceId: SliceId) => void;
+  /** The remote worker running the live step. */
+  readonly worker?: string | undefined;
 }
 
 function sliceTitle({ title, sliceCode }: WorkRailSlice) {
@@ -120,7 +123,7 @@ function sliceElapsedMs(now: number | undefined, start: number | undefined) {
   return now !== undefined && start !== undefined ? now - start : undefined;
 }
 
-function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode }: SliceCardProps) {
+function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode, worker }: SliceCardProps) {
   const elapsedMs = sliceElapsedMs(now, slice.stepStartedAt);
   const showSteps = now !== undefined && slice.currentStep;
   return (
@@ -129,6 +132,7 @@ function SliceCard({ slice, status, cue, now, onOpenSlice, onViewCode }: SliceCa
       actions={onViewCode && <Button size="sm" variant="ghost" icon="code" onClick={() => onViewCode(slice.sliceId)}>View code</Button>}>
       <WorkMetadata stepType={currentStepType(slice)} activeModel={slice.activeModel} activeRunner={slice.activeRunner} activeEffort={slice.activeEffort} waiting={slotWaitLabel(slice.waitingFor, status)}
         workflow={<WorkTypeLabel type={workTypeFromSlug(slice.workflowSlug)} label={readable(slice.workflowSlug)} />} />
+      {worker !== undefined && <WorkerName name={worker} />}
       {showSteps && <RailSliceTrack elapsedMs={elapsedMs} slice={slice} status={status} />}
     </ItemCard>
   );
@@ -315,10 +319,11 @@ interface ActiveProps {
 export function ActiveWork({ running, playbooks, abTests, agents, architecture, ticking, onOpenSlice, onOpenPlaybook, onOpenAgent, onViewCode, projectId }: ActiveProps) {
   const count = running.length + playbooks.length + abTests.length + agents.length + (architecture ? 1 : 0);
   const now = useNow(ticking);
+  const workers = useWorkerNames(running.map((item) => item.slice.activeWorkerId));
   return (
     <WorkGroup title="Active" count={count}>
       {running.map((item) => (
-        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} onViewCode={onViewCode} />
+        <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} onViewCode={onViewCode} worker={workers.get(item.slice.activeWorkerId ?? '')} />
       ))}
       {playbooks.map((run) => (
         <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} />

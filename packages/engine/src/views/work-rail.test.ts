@@ -390,6 +390,9 @@ test('an active slice carries its running dispatch and its step\'s place among i
   expect(workRailSource(engine.conn).load().active[0]).toMatchObject({
     activeRunner: 'claude', activeModel: 'live-model', activeEffort: 'medium', stepNames: ['investigate', 'approve'], stepStartedAt: 7, stepIndex: 2, stepTotal: 2,
   });
+  expect(workRailSource(engine.conn).load().active[0]).not.toHaveProperty('activeWorkerId');
+  engine.conn.db.exec("UPDATE step_dispatches SET worker_id = 'w1' WHERE id = 'd1'");
+  expect(workRailSource(engine.conn).load().active[0]).toMatchObject({ activeWorkerId: 'w1' });
 });
 
 test('during retry backoff the rail keeps the latest start for the current step without showing a live runner', () => {

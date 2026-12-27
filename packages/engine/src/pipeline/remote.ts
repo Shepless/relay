@@ -90,20 +90,28 @@ async function dispatch(remote: RemoteJobs, conn: SqlConnection, runId: string, 
     const report = await readReport(dir);
     signal.throwIfAborted();
     if (await revParse(rootDir, 'HEAD') !== inputCommit) throw new BuildMovedError();
-    return { workerId, ran: checkedResults(checks, report.ran, grant.waitMs), collision: report.collided ? parallel : undefined };
+    return { ran: checkedResults(checks, report.ran, grant.waitMs), collision: report.collided ? parallel : undefined };
   } finally {
     // retried: a transfer cut off just now may still be removing its own half-received file
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
-/** Runs the checks where `lease` places them; `workerId` says which worker's results they are, undefined for this computer's. */
-export async function placedChecks(conn: SqlConnection, runId: string, remote: RemoteJobs, options: Options, lease: (remote: boolean) => Leased) {
-  const local = async (grant: LeaseGrant) => ({ ran: await runChecks({ ...options, lease: work => work(grant) }), workerId: undefined, collision: undefined });
+/** Runs the checks where `lease` places them; `placedOn` hears the worker as they are sent to it, and null if they are then run here instead. */
+export async function placedChecks(
+  conn: SqlConnection, runId: string, remote: RemoteJobs, options: Options, lease: (remote: boolean) => Leased, placedOn: (workerId: string | null) => void,
+) {
+  let sent = false;
+  const local = async (grant: LeaseGrant) => {
+    if (sent) placedOn(null);
+    return { ran: await runChecks({ ...options, lease: work => work(grant) }), collision: undefined };
+  };
   let lost: AbortSignal | undefined;
   const place = () => lease(true)(async grant => {
     if (!grant.workerId) return local(grant);
     lost = grant.lost;
+    sent = true;
+    placedOn(grant.workerId);
     return dispatch(remote, conn, runId, options, grant);
   }, options.signal);
 

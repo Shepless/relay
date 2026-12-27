@@ -69,6 +69,8 @@ const scopeMilestone = object({
 });
 const activeDispatch = {
   activeRunner: optional(name), activeModel: optional(string()), activeEffort: optional(string()),
+  /** The remote worker running the live step; absent for this computer's. */
+  activeWorkerId: optional(string()),
 };
 const scopeSlice = object({
   ...activeDispatch,
