@@ -330,7 +330,7 @@ function leadParity() {
     conn, blobs, repoDir: repo, recordsDir, post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },
-    worktrees: { remove: () => Promise.resolve() },
+    worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
   });
   // as main.ts serves them: every Lead tool, and the verdict
   const server = new ToolServer({ ...assembled.handlers, verdict: verdictTool(conn, () => 42) });

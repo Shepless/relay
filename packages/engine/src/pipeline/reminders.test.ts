@@ -255,7 +255,7 @@ test('reminder MCP tool enforces session scoping for non-Lead chats and allows L
   const assembled = assembleLeadTools({
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: () => false,
     snapshots: () => ({ workflows: null, quota: null, config: null }), bridge, projectId: 'p1',
-    procedures: { answer: () => Promise.reject(new Error('unused')) }, worktrees: { remove: () => Promise.resolve() },
+    procedures: { answer: () => Promise.reject(new Error('unused')) }, worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
     now: clock.now, reminders,
     architecture: { checkDeep: () => Promise.resolve(null), startAnalyzeAsync: () => { throw new Error('unused'); } },
   });

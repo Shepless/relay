@@ -6,6 +6,7 @@ import { formatCheckLabel } from '@relay-v3/contract';
 import { readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { rollupOf, type CheckResult, type ParallelRun, type RanCheck } from '../execution/check-execution';
 import { revParse } from '../git/git';
+import type { Worktrees } from '../git/worktrees';
 import type { Leased } from './containment';
 import { runChecksHere } from './remote';
 
@@ -133,6 +134,11 @@ interface RepositoryCheckOptions {
   readonly lease?: Leased;
   /** Prepares the project's declared tools for the run, asked once its lease is granted; without it the checks see only the engine's environment. */
   readonly env?: () => Promise<Readonly<Record<string, string>>>;
+}
+
+/** How a standalone check of `dir` prepares the project's declared tools, as a slice's checks do; without `worktrees`, it adds none. */
+export function standaloneToolsEnv(worktrees: Pick<Worktrees, 'toolsEnv'> | undefined, dir: string, signal?: AbortSignal): NonNullable<RepositoryCheckOptions['env']> {
+  return () => worktrees?.toolsEnv(dir, signal ? { signal } : {}) ?? Promise.resolve({});
 }
 
 /** The run of each repository now in flight, so a second caller waits for it rather than racing it in the same folder. */

@@ -391,20 +391,23 @@ function fakeLeases(deny?: 'disk') {
   return { leases, requests, released };
 }
 
-test('tests_run runs each check, on the repository and on a slice copy, under a test lease and its budget', async () => {
+test('tests_run runs each check, on the repository and on a slice copy, under a test lease and its budget, with the project tools of each place', async () => {
   const { root, conn, blobs, repo, recordsDir } = project();
   const copy = join(root, 'copy');
   mkdirSync(copy);
   conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-1', '${S3}', 'Three', '{}', 'running', 1, 1);
     INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-1', 'run-1', 'build', '${copy}', 'b', 'c', 'ready', 1);
-    INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test "$RELAY_CPU_BUDGET" = 2');`);
+    INSERT OR REPLACE INTO project_checks (position, command) VALUES (0, 'test "$RELAY_CPU_BUDGET" = 2 && test "$PROJECT_TOOL" = ready');`);
   const { leases, requests, released } = fakeLeases();
-  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
+  const prepared: string[] = [];
+  const worktrees = { toolsEnv: (dir: string) => { prepared.push(dir); return Promise.resolve({ PROJECT_TOOL: 'ready' }); } };
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, recordsDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, worktrees, now: () => 7 }));
 
   expect(await call(tools, 'tests_run')).toMatchObject({ results: [{ where: 'project', passed: true }] });
   expect(await call(tools, 'tests_run', { sliceId: S3 })).toMatchObject({ results: [{ sliceId: S3, where: 'copy', passed: true }] });
   expect(requests).toEqual(['test', 'test']);
   expect(released).toEqual(['lease-1', 'lease-2']);
+  expect(prepared).toEqual([repo, copy]);
   expect(conn.prepare('SELECT cpu_budget AS cpuBudget FROM check_runs ORDER BY id').all()).toEqual([{ cpuBudget: 2 }, { cpuBudget: 2 }]);
 });
 

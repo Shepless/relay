@@ -715,7 +715,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly projectId: string;
   /** Answers a procedure as the server's call would be (`EngineSession.answer`): the pipeline's and the chats'. */
   readonly procedures: { answer<N extends RpcName>(name: N, input: RpcInput<N>): Promise<RpcOutput<N>> };
-  readonly worktrees: Pick<Worktrees, 'remove'>;
+  readonly worktrees: Pick<Worktrees, 'remove' | 'toolsEnv'>;
   /** Global concurrency leases `tests_run` runs the project check under. */
   readonly leases?: LeaseClient;
   readonly reminders: Pick<ReminderEngine, 'set' | 'list' | 'cancel' | 'clearSent'>;

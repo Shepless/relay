@@ -79,7 +79,7 @@ function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testE
     conn: engine.conn, blobs: engine.blobs, repoDir: repo, recordsDir: join(engine.dir, 'records'),
     post: () => false, snapshots: () => engine.session.snapshots, now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => engine.session.answer(name, input) },
-    worktrees: { remove: () => Promise.resolve() },
+    worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
   }).handlers);
 }
 

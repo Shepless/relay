@@ -16,7 +16,7 @@ import { checkInside } from '../release/detect';
 import type { Leased } from '../pipeline/containment';
 import { detectProjectChecks } from '../pipeline/detect-check';
 import { resolveCheckCwd } from '../execution/check-execution';
-import { checkCommand, checkRepository, readParallelChecks, setParallelChecks, type CheckBlobs } from '../pipeline/project-check';
+import { checkCommand, checkRepository, readParallelChecks, setParallelChecks, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
 
@@ -133,7 +133,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
         if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
         if (checkCommand(conn) === null) throw new Error('The project has no check command: set one in Project settings');
-        await checkRepository(conn, repoDir, { ...check, ...(worktrees ? { env: () => worktrees.toolsEnv(repoDir, check.signal ? { signal: check.signal } : {}) } : {}) });
+        await checkRepository(conn, repoDir, { ...check, env: standaloneToolsEnv(worktrees, repoDir, check.signal) });
       }
       const checks = readProjectChecks(conn);
       const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);

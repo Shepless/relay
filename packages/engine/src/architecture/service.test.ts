@@ -1316,7 +1316,7 @@ function architectureReader(
     snapshots: () => ({ workflows: null, quota: null, config: null }), now: () => 1,
     bridge: new HostBridge(() => undefined), projectId: 'p1',
     procedures: { answer: (name, args) => (handlers as Record<string, (a: unknown) => Promise<unknown>>)[name]!(args) as never },
-    worktrees: { remove: () => Promise.resolve() },
+    worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
   });
   const server = new ToolServer(assembled.handlers);
   const token = server.grant({ role: 'lead', sessionId: 'lead', dispatchId: null });

@@ -113,7 +113,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>, visualQaDrive
     architecture: { checkDeep: () => Promise.resolve(null), startAnalyzeAsync: () => { throw new Error('unused'); } },
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update), ...(visualQaDriver ? { visualQaDriver } : {}), ...(remoteJobs ? { remoteJobs } : {}),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
-    worktrees: { remove: () => Promise.resolve() },
+    worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
   });
   const tools = new ToolServer(assembled.handlers);
   const session: EngineSession = new EngineSession({
@@ -1189,7 +1189,7 @@ async function architectureSummaryOf(view: object) {
     conn, blobs, repoDir: dir, recordsDir: join(dir, 'records'), post: () => true,
     snapshots: () => ({ workflows: null, quota: null, config: null }), now: () => 1,
     bridge: new HostBridge(() => undefined), projectId: 'p1', procedures: { answer: () => Promise.resolve(view as never) },
-    worktrees: { remove: () => Promise.resolve() },
+    worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
   });
   const tools = new ToolServer(assembled.handlers);
   const result = await tools.call(tools.grant({ role: 'lead', sessionId: 'lead', dispatchId: null }), 'architecture_read', {});

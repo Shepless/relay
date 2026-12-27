@@ -52,7 +52,7 @@ function setup() {
       ('${OTHER}', 'Researcher', 'claude', 'idle', 1, 1), ('${OLDER}', 'Lead', 'claude', 'closed', 1, 1)`);
   const lead = assembleLeadTools({
     conn, blobs, repoDir: dir, recordsDir: `${dir}/records`, post: () => true, snapshots: () => ({ workflows: null, quota: null, config: null }),
-    bridge: new HostBridge(() => undefined), projectId: 'p1', worktrees: { remove: () => Promise.resolve() },
+    bridge: new HostBridge(() => undefined), projectId: 'p1', worktrees: { remove: () => Promise.resolve(), toolsEnv: () => Promise.resolve({}) },
     procedures: { answer: (name, input) => session.answer(name, input) },
     reminders: {} as never, architecture: {} as never, handovers: runner as HandoverRunner,
   });
