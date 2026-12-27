@@ -5,7 +5,8 @@
 import { effectiveProviderKey, isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge, type WorkerRunnableAiTool } from '@relay-v3/contract';
 import { isExecutableFile, signalProcessGroup } from '@relay-v3/storage/cdp';
 import { spawn } from 'node:child_process';
-import { delimiter, dirname, join } from 'node:path';
+import { closeSync, openSync, readSync } from 'node:fs';
+import { delimiter, dirname, join, sep } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { RpcError } from '../acp/rpc';
 import { contain, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
@@ -37,9 +38,13 @@ export interface RunnerLaunch {
   readonly toolBridge: ToolBridge;
 }
 
-/** Whether `program` is an executable file in one of `path`'s folders. */
-function onPath(program: string, path: string): boolean {
-  return path.split(delimiter).some((folder) => folder !== '' && isExecutableFile(join(folder, program)));
+/** `program`'s file: as given when it names a path, else the first executable of that name in `path`'s folders; null when none. */
+function findProgram(program: string, path: string): string | null {
+  if (program.includes('/') || program.includes(sep)) return program;
+  for (const folder of path.split(delimiter)) {
+    if (folder !== '' && isExecutableFile(join(folder, program))) return join(folder, program);
+  }
+  return null;
 }
 
 /** Built-in tool `runner`'s default launch: the installed one on `path`, else through `npx -y`; null for any other tool. */
@@ -47,7 +52,7 @@ function defaultLaunchFor(runner: RunnerKind, path = process.env.PATH ?? ''): La
   const known = Object.hasOwn(BUILT_IN_LAUNCHES, runner) ? BUILT_IN_LAUNCHES[runner as WorkerRunnableAiTool] : undefined;
   if (!known) return null;
   const { installed, npx } = known;
-  const [command = '', ...args] = npx === null || onPath(installed[0] ?? '', path) ? installed : ['npx', '-y', npx];
+  const [command = '', ...args] = npx === null || findProgram(installed[0] ?? '', path) !== null ? installed : ['npx', '-y', npx];
   return { command, args, env: {} };
 }
 
@@ -76,15 +81,31 @@ export function runnerLaunch(
   return { launch, ...providerAndBridge(runner, subscription) };
 }
 
+/** The interpreter and its flags a `#!/usr/bin/env <name>` script starts with; null for any other file. */
+function envInterpreter(file: string): readonly string[] | null {
+  const head = Buffer.alloc(256);
+  let read = 0;
+  try {
+    const fd = openSync(file, 'r');
+    try { read = readSync(fd, head, 0, head.length, 0); } finally { closeSync(fd); }
+  } catch {
+    return null; // unreadable here: spawn reports the real error
+  }
+  const line = /^#!\s*\S*\/env\s+(?:-S\s+)?(\S.*)$/.exec(head.toString('utf8', 0, read).split('\n')[0] ?? '');
+  return line?.[1] ? line[1].trim().split(/\s+/) : null;
+}
+
 /**
- * `wanted` PATH with this machine's own folders first. The AI tool and the interpreter it starts with (`#!/usr/bin/env
- * node`) are found there, so a project pinning an old Node cannot break it; the project's tools sit underneath, still
- * found by the commands the tool runs.
+ * `command` found on this machine's own PATH rather than `env`'s, with the interpreter a `#!/usr/bin/env` script asks
+ * for found there too, so a project pinning an old Node cannot break the AI tool. The tool's own env keeps the
+ * project-first PATH, so the commands it runs still get the project's tools. As given when the machine has neither.
  */
-function machinePathFirst(machine: string | undefined, wanted: string): string {
-  const own = (machine ?? '').split(delimiter).filter(Boolean);
-  const rest = wanted.split(delimiter).filter((folder) => folder !== '' && !own.includes(folder));
-  return [...own, ...rest].join(delimiter);
+function onMachine(command: string, args: readonly string[], machinePath: string): { file: string; args: readonly string[] } {
+  const file = findProgram(command, machinePath);
+  if (file === null) return { file: command, args };
+  const [name, ...flags] = envInterpreter(file) ?? [];
+  const interpreter = name === undefined ? null : findProgram(name, machinePath);
+  return interpreter === null ? { file, args } : { file: interpreter, args: [...flags, file, ...args] };
 }
 
 /** How long a runner process group gets after SIGTERM before SIGKILL escalation. */
@@ -101,10 +122,12 @@ export function spawnRunner(
 ): RunnerProcess {
   const problems = launchConfigProblems({ command, args, env });
   if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
-  const merged: NodeJS.ProcessEnv = { ...process.env, ...env, ...(env.PATH === undefined ? {} : { PATH: machinePathFirst(process.env.PATH, env.PATH) }) };
+  const merged: NodeJS.ProcessEnv = { ...process.env, ...env };
+  const machinePath = process.env.PATH ?? '';
+  const start = env.PATH === undefined || env.PATH === machinePath ? { file: command, args } : onMachine(command, args, machinePath);
   const run = budget === undefined
-    ? { file: command, args, env: merged, cgroup: null }
-    : contain(command, args, merged, budget, containment);
+    ? { file: start.file, args: start.args, env: merged, cgroup: null }
+    : contain(start.file, start.args, merged, budget, containment);
   const child = spawn(run.file, run.args, { cwd, env: run.env, detached: true, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
   run.cgroup?.attach(child.pid);
   let escalation: NodeJS.Timeout | undefined;

@@ -2,7 +2,7 @@ import { parseServerFrame, parseWorkerFrame, type JobId, type RunId, type Worker
 import { BlobStore } from '@relay-v3/storage';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { afterAll, expect, test, vi } from 'vitest';
 import { DISPATCH, dispatchProject } from '../acp/fixture';
 import { remoteSpawn, type WorkerJobLink } from '../acp/remote-process';
@@ -145,23 +145,34 @@ test('refuses to start a tool whose input outgrew the bound while the way to its
   expect(spawn).not.toHaveBeenCalled();
 });
 
-test('commands the tool runs see the project compiler while the tool itself starts on the machine\'s own node, not a project\'s older one', async () => {
+test('commands the tool runs see the project\'s tools, its pinned node included, while the tool itself starts on the machine\'s own node', async () => {
   const tools = join(root, 'project-tools');
+  const machine = join(root, 'machine-tools');
   mkdirSync(tools);
+  mkdirSync(machine);
   // A project pinning an old Node: starting anything with it fails, as an old runtime would on a modern CLI.
   for (const [name, body] of [['node', 'echo "old node" >&2; exit 9'], ['projectcc', 'echo project-compiler']] as const) {
     writeFileSync(join(tools, name), `#!/bin/sh\n${body}\n`);
     chmodSync(join(tools, name), 0o755);
   }
-  const script = join(root, 'child.mjs');
-  writeFileSync(script, "import { execFileSync } from 'node:child_process'; process.stdout.write(execFileSync('projectcc', { encoding: 'utf8' }));");
-  const sent: WorkerFrame[] = [];
-  // Started by name, as an installed AI tool is: found on PATH, which the project's folder must not lead.
-  const turn = createWorkerAgents({
-    mcpCommand: ['worker-mcp'], lapsed: async () => capabilities,
-    spawn: (_command, _args, cwd, env, budget) => spawnRunner('node', [script], cwd, env, budget),
-  }).turn({ jobId: '44444444-4444-4444-8444-444444444446' as JobId, runner: 'claude', send: (frame) => void sent.push(frame) });
-  const projectPath = [tools, process.env.PATH ?? ''].join(delimiter);
-  expect(await turn.run(root, new AbortController().signal, { PATH: projectPath })).toMatchObject({ status: 'succeeded' });
-  expect(sent).toContainEqual(expect.objectContaining({ type: 'job.output', chunk: 'project-compiler\n' }));
+  // An installed AI tool as npm lays one out: a script that asks `env` for node, found by name on the machine's PATH.
+  writeFileSync(join(machine, 'fake-acp'), `#!/usr/bin/env node
+import { execFileSync, spawnSync } from 'node:child_process';
+const pinned = spawnSync('node', ['--version'], { encoding: 'utf8' });
+process.stdout.write(execFileSync('projectcc', { encoding: 'utf8' }) + pinned.stderr + pinned.status);
+`);
+  chmodSync(join(machine, 'fake-acp'), 0o755);
+  vi.stubEnv('PATH', [machine, dirname(process.execPath), process.env.PATH ?? ''].join(delimiter));
+  try {
+    const sent: WorkerFrame[] = [];
+    const turn = createWorkerAgents({
+      mcpCommand: ['worker-mcp'], lapsed: async () => capabilities,
+      spawn: (_command, _args, cwd, env, budget) => spawnRunner('fake-acp', [], cwd, env, budget),
+    }).turn({ jobId: '44444444-4444-4444-8444-444444444446' as JobId, runner: 'claude', send: (frame) => void sent.push(frame) });
+    const projectPath = [tools, process.env.PATH ?? ''].join(delimiter);
+    expect(await turn.run(root, new AbortController().signal, { PATH: projectPath })).toMatchObject({ status: 'succeeded' });
+    expect(sent).toContainEqual(expect.objectContaining({ type: 'job.output', chunk: 'project-compiler\nold node\n9' }));
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
