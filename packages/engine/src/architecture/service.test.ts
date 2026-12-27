@@ -22,6 +22,11 @@ import { SCANNER_VERSION, type ArchitectureScanSnapshot } from './scanner';
 import { latestSnapshotRow, parseStoredSnapshot, readSuppressions, saveSnapshotRow } from './store';
 import { architectureHandlers, ArchitectureService } from './service';
 
+// These waits span real git processes and scans, which a loaded check host slows well past Vitest's 1 s wait and 5 s test
+// limits. A passing run returns as soon as its condition holds, so the headroom costs nothing.
+vi.setConfig({ testTimeout: 30_000 });
+const eventually = (check: () => unknown) => vi.waitFor(check, { timeout: 15_000 });
+
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).reverse().forEach((fn) => fn()));
 
@@ -445,7 +450,7 @@ test('merges start at most one deep AI refresh a day, only while the toggle is o
 
   await service.setAutoRefresh(true);
   await merge({ [LOGIN]: 'export const login = 2;\n', 'docs/notes.md': 'Notes\n' });
-  await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
+  await eventually(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const refreshed = await service.get();
   expect(refreshed.lastAutoRefreshAt).toBeGreaterThan(1_000);
   // One Reader per part, each given only its own files and their earlier findings, then the design check and synthesis.
@@ -470,7 +475,7 @@ test.each(['setAutoRefresh', 'setEnabled'] as const)('%s(false) while the daily 
   whilePlanning(() => service[turnOff](false));
   const removed = vi.spyOn(worktrees, 'remove');
   await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
-  await vi.waitFor(() => expect(removed).toHaveBeenCalled());
+  await eventually(() => expect(removed).toHaveBeenCalled());
   // A second plan takes far longer than the refresh needs to act on the first.
   expect(await service.planDeep()).toMatchObject({ state: 'ready' });
   expect(prompts).toHaveLength(1);
@@ -484,12 +489,12 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
   const { service, conn, prompts, clock, merge } = await reviewedProject(async () => audit);
   const chat = leadChat(conn);
   await merge({ [LOGIN]: 'export const login = 1;\n' });
-  await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
+  await eventually(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   const { lastAutoRefreshAt } = await service.get();
   expect(prompts).toHaveLength(5);
 
   await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
-  await vi.waitFor(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
+  await eventually(async () => expect((await service.get()).changedFilesSinceReview).toBe(0));
   expect(prompts).toHaveLength(6);
   expect(prompts[5]).toContain('This is an incremental review');
   expect((await service.get()).lastAutoRefreshAt).toBe(lastAutoRefreshAt);
@@ -512,7 +517,7 @@ test('a Fast update after an audit keeps untouched findings, and keeps a later m
   expect((await service.analyze(undefined, 'deep')).review).toMatchObject({ depth: 'deep' });
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   const fast = service.analyze();
-  await vi.waitFor(() => expect(prompts).toHaveLength(6));
+  await eventually(() => expect(prompts).toHaveLength(6));
   expect(prompts[5]).toContain('This is an incremental review');
   await merge({ [HOME]: 'export const home = 1;\n' });
 
@@ -542,10 +547,10 @@ test('each depth runs on its own model, and coverage counts the unique scanned f
 
 test('a failed daily refresh is retried once after a short wait, then waits out the day', async () => {
   const { service, prompts, clock, merge } = await reviewedProject(async () => 'not JSON');
-  const failedRun = () => vi.waitFor(async () => expect((await service.get()).checking).toMatchObject({ active: false, error: expect.any(String) }));
+  const failedRun = () => eventually(async () => expect((await service.get()).checking).toMatchObject({ active: false, error: expect.any(String) }));
   // Both of the audit's passes fail, so the run does.
   await merge({ [LOGIN]: 'export const login = 1;\n' });
-  await vi.waitFor(() => expect(prompts).toHaveLength(3));
+  await eventually(() => expect(prompts).toHaveLength(3));
   await failedRun();
   await merge({ [LOGIN]: 'export const login = 2;\n' });
   await service.get();
@@ -553,7 +558,7 @@ test('a failed daily refresh is retried once after a short wait, then waits out 
 
   clock.now += 16 * 60_000;
   await merge({ [LOGIN]: 'export const login = 3;\n' });
-  await vi.waitFor(() => expect(prompts).toHaveLength(5));
+  await eventually(() => expect(prompts).toHaveLength(5));
   await failedRun();
   clock.now += 16 * 60_000;
   await merge({ [LOGIN]: 'export const login = 4;\n' });
@@ -654,7 +659,7 @@ test('a Deep audit asked for during a Fast review is refused, not answered with 
   await service.setAutoRefresh(false);
   await merge({ [LOGIN]: 'export const login = 1;\n' });
   const fast = service.analyze();
-  await vi.waitFor(() => expect(prompts).toHaveLength(2));
+  await eventually(() => expect(prompts).toHaveLength(2));
   await expect(service.analyze(undefined, 'deep')).rejects.toThrow('A Fast review is already running');
   release(NO_QUALITY);
   expect((await fast).review).toMatchObject({ depth: 'fast' });
@@ -674,7 +679,7 @@ test('a review asked for another window leaves the running review\'s checking pr
   });
   cleanups.push(() => { void service.close(); });
   const first = service.analyze(30);
-  await vi.waitFor(() => expect(asked).toBeGreaterThan(0));
+  await eventually(() => expect(asked).toBeGreaterThan(0));
   const running = (await service.get(30)).checking;
   expect(running.total).toBeGreaterThan(0);
   const second = service.analyze(90);
@@ -799,7 +804,7 @@ test('an ACP architecture review grants only one-time reads and stays out of cha
             answers.push(await runner.peer.request('session/request_permission', { sessionId: 'review', toolCall, options }));
           }
           runner.peer.notify('session/update', { sessionId: 'review', update: { sessionUpdate: 'tool_call', toolCallId: 'read-home', title: `Read ${join(repoDir, HOME)}`, kind: 'read', locations: [{ path: join(repoDir, HOME) }], status: 'completed' } });
-          await vi.waitFor(async () => expect((await service.get(30)).checking.steps?.find((s) => s.id === 'read')?.label).toBe(`Reading ${HOME}…`));
+          await eventually(async () => expect((await service.get(30)).checking.steps?.find((s) => s.id === 'read')?.label).toBe(`Reading ${HOME}…`));
           runner.peer.notify('session/update', { sessionId: 'review', update: {
             sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ systemSummary: 'Shows pages.', roles: webRoles, findings: [], approaches: [] }) },
           } });
@@ -2368,8 +2373,8 @@ test('an automatic audit of more than 8 groups is skipped with its reason, while
   // Added inside a known part, so the system map stays as drawn.
   const bulk = Object.fromEntries(Array.from({ length: 360 }, (_, i) => [`packages/web/src/bulk/f${i}.ts`, `export const v${i} = ${i};\n`]));
   await merge({ ...bulk, [HOME]: 'export const home = () => "ok";\n// touched\n' });
-  await vi.waitFor(async () => expect((await service.get()).deepPlan).toBeDefined());
-  await vi.waitFor(async () => expect(prompts.length).toBeGreaterThan(audited));
+  await eventually(async () => expect((await service.get()).deepPlan).toBeDefined());
+  await eventually(async () => expect(prompts.length).toBeGreaterThan(audited));
   const view = await service.get();
   expect(view.deepPlan).toMatchObject({ state: 'confirm', reason: expect.stringContaining('at most 8 groups') });
   expect(view.lastAutoRefreshAt).toBeNull();
@@ -2381,7 +2386,7 @@ test('an automatic audit that outgrows its limit between planning and starting s
   const { service, repoDir, prompts, merge, whilePlanning } = await reviewedProject(async () => NO_QUALITY);
   whilePlanning(async () => addGroups(repoDir, 9));
   await merge({ [HOME]: 'export const home = () => "ok";\n// touched\n' });
-  await vi.waitFor(async () => expect((await service.get()).checking).toMatchObject({ active: false, error: expect.stringContaining('Confirm the plan') }));
+  await eventually(async () => expect((await service.get()).checking).toMatchObject({ active: false, error: expect.stringContaining('Confirm the plan') }));
   expect(prompts).toHaveLength(1);
 });
 
