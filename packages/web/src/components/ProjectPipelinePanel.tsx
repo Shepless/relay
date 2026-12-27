@@ -10,7 +10,7 @@ import { ProjectMcpPanel } from './ProjectMcpPanel';
 import { Button } from './relay/Button';
 import { Callout, Skeleton } from './relay/Extras';
 import { ChoiceCards } from './relay/ChoiceCards';
-import { Input } from './relay/Form';
+import { Input, Switch } from './relay/Form';
 import { EmptyState } from './relay/Panel';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { ghHint, useHostTools } from './host-tools';
@@ -72,6 +72,7 @@ function CodeAndPrs({ answer: { settings, status }, target, busy, set }: { reado
         </div>
       )}
       <DeliveryMode settings={settings} target={target} github={status?.github} busy={busy} set={set} />
+      <AutoPush settings={settings} target={target} busy={busy} set={set} />
     </>
   );
 }
@@ -134,6 +135,28 @@ function DeliveryMode({ settings, target, github, busy, set }: { readonly settin
       )}
     </>
   );
+}
+
+function AutoPush({ settings, target, busy, set }: { readonly settings: Settings; readonly target: string; readonly busy: boolean; readonly set: Save }) {
+  const on = settings.autoPush ?? true;
+  return (
+    <StageSettingRow
+      label="Auto-push to remote"
+      description={autoPushNote(settings.deliveryMode ?? 'direct', target, on)}
+      control={<Switch aria-label="Auto-push to remote" checked={on} disabled={busy} onCheckedChange={(autoPush) => set({ autoPush })} />}
+    />
+  );
+}
+
+/** What the Auto-push switch does under delivery mode `mode`. */
+function autoPushNote(mode: Mode, target: string, on: boolean): string {
+  if (mode === 'pull_request') {
+    return on ? 'Work merged locally is pushed to origin. Pull requests push their own branches either way.'
+      : 'Off: GitHub pull requests still push their own branches.';
+  }
+  if (!on) return 'Off: merged work stays on this computer until you push it.';
+  const branches = mode === 'milestone_branch' ? `the milestone branch after each slice, and ${target} when the milestone lands` : `${target} after each merge`;
+  return `Pushes ${branches} to origin, if the project has one. A failed push never undoes a merge.`;
 }
 
 /** The live `gh` sign-in that the pull-request choices depend on; the host's own `gh` check wins while it is not ready. */

@@ -47,6 +47,7 @@ import consentBlobs from './045_consent_blobs';
 import priorityInbox from './046_priority_inbox';
 import inboxComparisons from './047_inbox_comparisons';
 import remoteWork from './048_remote_work';
+import autoPush from './049_auto_push';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -98,4 +99,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 46, name: 'priority_inbox', sql: priorityInbox },
   { version: 47, name: 'inbox_comparisons', sql: inboxComparisons },
   { version: 48, name: 'remote_work', sql: remoteWork },
+  { version: 49, name: 'auto_push', sql: autoPush },
 ];

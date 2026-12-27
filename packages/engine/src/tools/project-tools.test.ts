@@ -129,7 +129,7 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   expect(setup.items).toEqual([
     { id: 'check', title: 'The project check', done: true, state: null, note: null, checks: [{ cwd: '.', command: 'true' }], detected: null, detectedChecks: [] },
     { id: 'release', title: 'How the project is released', done: true, state: null, note: null, source: 'saved', problem: null,
-      delivery: { deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'manual', byItself: false, pullRequests: false } },
+      delivery: { deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'manual', autoPush: true, byItself: false, pullRequests: false } },
     { id: 'rules', title: 'House rules', done: true, state: null, note: null },
     { id: 'docs', title: 'Living Docs', done: false, state: 'not_now', note: 'After M2' },
   ]);

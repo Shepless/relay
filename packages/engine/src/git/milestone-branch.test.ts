@@ -53,6 +53,7 @@ test('a milestone branch is named for its code, else its id, and fast-forwards o
 });
 
 test('landing directly refuses unfinished slices, fast-forwards the target, and tidies the branch away', async () => {
+  const origin = addOrigin(repo.root, repo.repo);
   const { conn, worktrees, deps } = await milestone(fakeGitHub(() => undefined).run);
   addSlice(conn, 's2', 'active');
   expect(await landMilestoneBranch(deps, 'm1', 'direct', never)).toEqual({ ok: false, reason: '1 slice(s) of the milestone are still queued or active' });
@@ -60,7 +61,8 @@ test('landing directly refuses unfinished slices, fast-forwards the target, and 
 
   const from = sh(repo.repo, 'rev-parse', 'main');
   const landing = await landMilestoneBranch(deps, 'm1', 'direct', never);
-  expect(landing).toMatchObject({ ok: true, mode: 'direct', from, paths: ['m.txt'] });
+  expect(landing).toMatchObject({ ok: true, mode: 'direct', from, paths: ['m.txt'], warning: '' });
+  expect(sh(origin, 'rev-parse', 'main')).toBe(sh(repo.repo, 'rev-parse', 'main'));
   expect(sh(repo.repo, 'log', '-1', '--format=%s', 'main')).toBe('milestone work');
   expect(read(repo.repo, 'm.txt')).toBe('m');
   expect(sh(repo.repo, 'branch', '--list', BRANCH)).toBe('');

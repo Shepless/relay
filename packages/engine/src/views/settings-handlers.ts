@@ -34,17 +34,17 @@ const SETTING = {
   rules: `SELECT house_rules AS value, (SELECT CAST(value AS INTEGER) FROM standing_consents WHERE key = 'import:v2') AS importedAt
     FROM project_settings WHERE id = 1`,
   release: `SELECT target_branch AS targetBranch, delivery_mode AS deliveryMode, pr_merge_mode AS prMergeMode,
-    milestone_merge_mode AS milestoneMergeMode, release_policy AS releasePolicy FROM project_settings WHERE id = 1`,
+    milestone_merge_mode AS milestoneMergeMode, release_policy AS releasePolicy, auto_push AS autoPush FROM project_settings WHERE id = 1`,
   /** A slice in the merge queue is landing on the branch the target names now. */
   merging: 'SELECT EXISTS (SELECT 1 FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL) AS busy',
 } as const;
 /**
- * The five delivery and release settings in one statement, a setting left out keeping its value; the two older columns
+ * The six delivery and release settings in one statement, a setting left out keeping its value; the two older columns
  * (`release_by_itself`, `merge_pull_requests`) are then re-derived from the policy and the mode, so they never disagree.
  */
 const SET_RELEASE = `UPDATE project_settings SET target_branch = coalesce(?, target_branch), delivery_mode = coalesce(?, delivery_mode),
   pr_merge_mode = coalesce(?, pr_merge_mode), milestone_merge_mode = coalesce(?, milestone_merge_mode),
-  release_policy = coalesce(?, release_policy) WHERE id = 1`;
+  release_policy = coalesce(?, release_policy), auto_push = coalesce(?, auto_push) WHERE id = 1`;
 const SYNC_LEGACY = `UPDATE project_settings SET release_by_itself = release_policy = 'auto_on_milestone',
   merge_pull_requests = delivery_mode = 'pull_request' WHERE id = 1`;
 /** The newest baseline, through the primary key read backwards. */
@@ -82,11 +82,11 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   const releaseSettings = (): ReleaseSettings => {
     const row = conn.prepare(SETTING.release).get() as {
       targetBranch: string | null; deliveryMode: 'direct' | 'pull_request' | 'milestone_branch'; prMergeMode: 'manual' | 'auto';
-      milestoneMergeMode: 'direct' | 'pull_request'; releasePolicy: 'manual' | 'auto_on_milestone';
+      milestoneMergeMode: 'direct' | 'pull_request'; releasePolicy: 'manual' | 'auto_on_milestone'; autoPush: number;
     };
     const { targetBranch, ...modes } = row;
     return {
-      ...(targetBranch === null ? {} : { targetBranch }), ...modes,
+      ...(targetBranch === null ? {} : { targetBranch }), ...modes, autoPush: row.autoPush === 1,
       byItself: row.releasePolicy === 'auto_on_milestone', pullRequests: row.deliveryMode === 'pull_request',
     };
   };
@@ -168,7 +168,8 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         conn.transaction(() => {
           // Checked again here: a slice may have joined the merge queue while the branch and GitHub were being checked.
           if (changes.targetBranch !== undefined) refuseWhileMerging();
-          conn.prepare(SET_RELEASE).run(changes.targetBranch ?? null, mode, changes.prMergeMode ?? null, changes.milestoneMergeMode ?? null, policy);
+          conn.prepare(SET_RELEASE).run(changes.targetBranch ?? null, mode, changes.prMergeMode ?? null, changes.milestoneMergeMode ?? null, policy,
+            changes.autoPush === undefined ? null : Number(changes.autoPush));
           conn.prepare(SYNC_LEGACY).run();
           conn.changed('project_settings', 1);
         });

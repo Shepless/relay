@@ -25,6 +25,8 @@ export interface SliceDelivery {
   /** A pull request only because a quick task has no milestone branch to join. */
   readonly standsInForBranch: boolean;
   readonly autoMerge: boolean;
+  /** Whether a branch this slice lands on locally is then pushed to `origin`. */
+  readonly autoPush: boolean;
 }
 
 interface Row {
@@ -35,10 +37,11 @@ interface Row {
   readonly branchName: string | null;
   readonly mode: DeliveryMode;
   readonly prMergeMode: string;
+  readonly autoPush: number;
 }
 
 const SLICE_DELIVERY = `SELECT s.title, s.spec_markdown AS plan, m.id AS milestoneId, m.code, m.branch_name AS branchName,
-    p.delivery_mode AS mode, p.pr_merge_mode AS prMergeMode
+    p.delivery_mode AS mode, p.pr_merge_mode AS prMergeMode, p.auto_push AS autoPush
   FROM slices AS s JOIN project_settings AS p ON p.id = 1 LEFT JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
 
 function targetOf({ mode, milestoneId, code, branchName }: Row): DeliveryTarget {
@@ -57,5 +60,6 @@ export function readSliceDelivery(conn: SqlConnection, sliceId: string): SliceDe
     target: targetOf(row),
     standsInForBranch: standalone && row.mode === 'milestone_branch',
     autoMerge: row.prMergeMode === 'auto',
+    autoPush: row.autoPush === 1,
   };
 }

@@ -334,14 +334,35 @@ const slice = (conn: SqlConnection, id: string): unknown =>
   conn.prepare('SELECT delivery_branch AS branch, pr_number AS number, pr_url AS url, pr_state AS state, landed_branch AS landed FROM slices WHERE id = ?').get(id);
 const setSettings = (conn: SqlConnection, set: string): unknown => conn.db.exec(`UPDATE project_settings SET ${set} WHERE id = 1`);
 
-test('direct mode records the target branch as where a slice landed', async () => {
+test('auto-push-merge-and-batch, auto-push-failure-safe: a direct merge records the target branch and pushes it to origin, unless off or there is none', async () => {
   const conn = testProject();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue } = testQueue(conn, worktrees);
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
-  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' } });
-  expect(await runner.run('s1')).toEqual({ status: 'done' });
+  const merge = async (sliceId: string): Promise<string> => {
+    await startBuilds(conn, runner, worktrees, { [sliceId]: { [`${sliceId}.txt`]: sliceId } });
+    expect(await runner.run(sliceId)).toEqual({ status: 'done' });
+    return (conn.prepare("SELECT summary FROM step_dispatches WHERE step_name = 'merge' ORDER BY rowid DESC LIMIT 1").get() as { summary: string }).summary;
+  };
+
+  expect(await merge('s1')).toBe('Merged as tested');
   expect(slice(conn, 's1')).toMatchObject({ landed: 'main', state: null, number: null });
+
+  const origin = addOrigin(repo.root, repo.repo);
+  expect(await merge('s2')).toBe('Merged as tested');
+  const pushed = sh(repo.repo, 'rev-parse', 'main');
+  expect(sh(origin, 'rev-parse', 'main')).toBe(pushed);
+
+  setSettings(conn, 'auto_push = 0');
+  expect(await merge('s3')).toBe('Merged as tested');
+  expect(sh(origin, 'rev-parse', 'main')).toBe(pushed);
+
+  // Someone else's commit on origin: the push is rejected, never forced, and the local merge stands.
+  setSettings(conn, 'auto_push = 1');
+  const theirs = colleaguePush(repo.root, repo.repo, origin, 'main');
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  expect(await merge('s4')).toMatch(/^Merged as tested\. Warning: merged locally, but main could not be pushed to origin \(.*rejected/);
+  expect([sh(origin, 'rev-parse', 'main'), read(repo.repo, 's4.txt'), sliceRow(conn, 's4').hold]).toEqual([theirs, 's4', null]);
 });
 
 test('pull_request mode pushes the slice, opens, edits and auto-merges its pull request, and moves main only to what GitHub merged at once', async () => {
@@ -604,6 +625,8 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
   live.mergeQueue.on('landed', (event) => landed.push(event));
   // A quick task in a milestone-branch project goes by pull request, so it is never stacked onto the milestone's slices.
   const quick: Record<string, Record<string, string>> = mode === 'direct' ? {} : { q: { 'q.txt': 'q' } };
+  const origin = addOrigin(repo.root, repo.repo);
+  sh(origin, 'config', 'core.logAllRefUpdates', 'always');
   const { runner, go } = await lineUp(conn, worktrees, live.steps.merge, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, ...quick }, { lands: preview });
 
   await go();
@@ -618,6 +641,9 @@ test.each(['direct', 'milestone_branch'])('slices queued on one %s lane merge in
   expect(landed.map(({ sliceId }) => sliceId)).toEqual(mode === 'direct' ? ['s1', 's2'] : []);
   expect(conn.prepare("SELECT summary FROM step_dispatches WHERE step_name = 'merge' AND outcome = 'succeeded' ORDER BY rowid DESC LIMIT 1").get())
     .toEqual({ summary: expect.stringContaining('Merged in batch with Slice s1') });
+  // One push for the whole batch; a milestone branch's is recorded, so its combined pull request may push over it.
+  expect(sh(origin, 'reflog', 'show', '--format=%H', branch).split('\n')).toEqual([sh(repo.repo, 'rev-parse', branch)]);
+  if (mode === 'milestone_branch') expect(conn.prepare("SELECT pr_pushed_sha AS sha FROM milestones WHERE id = 'm1'").get()).toEqual({ sha: sh(repo.repo, 'rev-parse', branch) });
   expect(sh(repo.repo, 'branch', '--list', 'relay/s*')).toBe('');
   if (mode === 'milestone_branch') expect([runtimeRow(conn, 'q').merge_queue_seq, read(preview, 'q.txt')]).toEqual([expect.any(Number), null]);
 });

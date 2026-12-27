@@ -77,6 +77,7 @@ const DELIVERY_SETTINGS: Readonly<Record<string, (value: string) => ReleaseChang
   pr_merge_mode: (value) => ({ prMergeMode: oneOf(value, ['manual', 'auto']) }),
   milestone_merge_mode: (value) => ({ milestoneMergeMode: oneOf(value, ['direct', 'pull_request']) }),
   release_policy: (value) => ({ releasePolicy: oneOf(value, ['manual', 'auto_on_milestone']) }),
+  auto_push: (value) => ({ autoPush: onOff(value) }),
 };
 /** Every setting the project itself keeps. */
 const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', 'file_retention_days', 'parallel_checks', ...Object.keys(DELIVERY_SETTINGS), ...Object.keys(PROJECT_COLUMNS)]);

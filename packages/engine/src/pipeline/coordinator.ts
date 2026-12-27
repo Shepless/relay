@@ -79,7 +79,7 @@ const OVERRIDES_IMAGES: ReadonlySet<string> = new Set(['go', 'set_images']);
 
 type Landed = Awaited<ReturnType<PipelineHandlers['release.landMilestone']>>;
 /** A finished landing: what its caller is answered, and the target branch's move when it landed directly. */
-type Landing = { readonly answer: Landed; readonly range: string | null };
+type Landing = { readonly answer: Landed; readonly range: string | null; readonly warning?: string };
 type MergeMode = Landed['mode'];
 /** A landing under way: how it lands, and the stored attempt its waiting chats are recorded under, once any waits. */
 type RunningLanding = { readonly how: MergeMode; readonly done: Promise<Landing>; attempt: string | null };
@@ -357,7 +357,8 @@ export class PipelineCoordinator {
     if (!landed.ok) throw new Error(landed.reason);
     if (landed.mode === 'direct') {
       this.milestoneLanded(milestoneId);
-      return { answer: { mode: how, prUrl: null, prNumber: null }, range: `${landed.from.slice(0, 12)}..${landed.to.slice(0, 12)}` };
+      const warning = !landed.warning ? {} : { warning: landed.warning.replace(/^\. /, '') };
+      return { answer: { mode: how, prUrl: null, prNumber: null, ...warning }, range: `${landed.from.slice(0, 12)}..${landed.to.slice(0, 12)}`, ...warning };
     }
     return { answer: { mode: how, prUrl: landed.pullRequest.url, prNumber: landed.pullRequest.number }, range: null };
   }
@@ -366,7 +367,7 @@ export class PipelineCoordinator {
   private reportLanding(milestoneId: string, done: Promise<Landing>, attempt: string): void {
     const finish = (end: LandingEnd): void => this.wake(this.watches.finish(attempt, end));
     void done.then(
-      ({ range }) => finish({ range }),
+      ({ range, warning }) => finish({ range, ...(warning === undefined ? {} : { warning }) }),
       // One `close` aborted is left stored, for the next engine to report as interrupted.
       (error: unknown) => { if (!this.closed) finish({ error }); },
     ).catch(fail(`reporting the landing of milestone ${milestoneId}`));

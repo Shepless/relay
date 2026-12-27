@@ -278,7 +278,7 @@ test('settings procedures keep house rules, the check and release settings on pr
 
   expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({ deployment: { target: { integrationKey: 'relay', mode: 'none' }, source: 'detected', problem: null } });
 
-  const settings = { byItself: true, pullRequests: false, deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'auto_on_milestone' };
+  const settings = { byItself: true, pullRequests: false, deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'auto_on_milestone', autoPush: true };
   expect(await rpc(engine, 'release.settings', { op: 'set', changes: { byItself: true } })).toEqual({ settings });
   expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings });
 });
@@ -421,7 +421,8 @@ test('release.settings validates the target branch, keeps all five delivery sett
     status: { checkoutBranch: 'main', checkoutMatchesTarget: false },
   });
   expect(engine.conn.db.prepare('SELECT release_by_itself AS a, merge_pull_requests AS b FROM project_settings').get()).toEqual({ a: 1, b: 0 });
-  expect((await set({ byItself: false })).settings).toMatchObject({ releasePolicy: 'manual', byItself: false, targetBranch: 'staging' });
+  expect((await set({ byItself: false })).settings).toMatchObject({ releasePolicy: 'manual', byItself: false, targetBranch: 'staging', autoPush: true });
+  expect((await set({ autoPush: false })).settings).toMatchObject({ autoPush: false, deliveryMode: 'milestone_branch' });
 
   engine.conn.db.exec(`${SEED}; UPDATE pipeline_runtime SET merge_queue_seq = 1`);
   await expect(set({ targetBranch: 'main' })).rejects.toThrow('being merged');

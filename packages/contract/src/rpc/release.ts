@@ -18,6 +18,8 @@ const releaseSettings = object({
   prMergeMode: optional(prMergeMode),
   milestoneMergeMode: optional(milestoneMergeMode),
   releasePolicy: optional(releasePolicy),
+  /** Push work to `origin` as soon as it lands locally; on unless turned off. */
+  autoPush: optional(boolean()),
   byItself: optional(boolean()),
   pullRequests: optional(boolean()),
 });
@@ -111,7 +113,9 @@ export const RELEASE_PROCEDURES = {
   /** Lands a milestone's own branch on the target branch (directly, or as one combined pull request); `mode` defaults to the project's setting. */
   'release.landMilestone': procedure(
     object({ milestoneId, mode: optional(milestoneMergeMode), async: optional(boolean()), leadSessionId: optional(sessionId) }),
-    object({ mode: milestoneMergeMode, prUrl: nullable(name), prNumber: nullable(count), started: optional(boolean()), alreadyMerged: optional(boolean()) }),
+    object({ mode: milestoneMergeMode, prUrl: nullable(name), prNumber: nullable(count), started: optional(boolean()), alreadyMerged: optional(boolean()),
+      /** Set when the landing is done locally but could not be pushed to `origin`. */
+      warning: optional(string()) }),
   ),
   /** The prepared and shipped releases, newest first; `releaseId` is not a UUID, as migrated v2 ids are like `rel-1`. */
   'release.list': procedure(

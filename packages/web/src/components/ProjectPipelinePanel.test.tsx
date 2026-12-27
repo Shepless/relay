@@ -79,6 +79,19 @@ test('Code & PRs saves each choice through release.settings, badges gh, shows th
     { op: 'set', changes: { milestoneMergeMode: 'pull_request' } }, { op: 'set', changes: { deliveryMode: 'pull_request' } }, { op: 'set', changes: { prMergeMode: 'auto' } },
   ]);
 });
+test('auto-push-ui-setting: Auto-push to remote is on by default, explains each delivery mode and saves the toggle', async () => {
+  const screen = await setup();
+  const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Auto-push to remote"]') as HTMLButtonElement;
+  const section = () => document.querySelector('section')?.textContent;
+  expect([toggle().getAttribute('aria-checked'), section()]).toEqual(['true', expect.stringContaining('Pushes main after each merge')]);
+  act(() => toggle().click());
+  await screen.answer('release.settings', { settings: { targetBranch: 'main', deliveryMode: 'pull_request', autoPush: false }, status: STATUS(true) });
+  expect([toggle().getAttribute('aria-checked'), section()]).toEqual(['false', expect.stringContaining('pull requests still push their own branches')]);
+  act(() => toggle().click());
+  await screen.answer('release.settings', { settings: { targetBranch: 'main', deliveryMode: 'milestone_branch', autoPush: true }, status: STATUS(true) });
+  expect(section()).toContain('the milestone branch after each slice, and main when the milestone lands');
+  expect(screen.calls('release.settings').slice(1)).toEqual([{ op: 'set', changes: { autoPush: false } }, { op: 'set', changes: { autoPush: true } }]);
+});
 test('a failed release.settings read offers another try, and without a status gh reads as not connected', async () => {
   const screen = render();
   await screen.fail('release.settings', 'engine asleep');

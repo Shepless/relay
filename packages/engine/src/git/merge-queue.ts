@@ -12,7 +12,7 @@ import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { backToBranch, changedPaths, currentBranch, gitTest, isAncestor, refOf, revParse, runGit, UNTESTED_REF } from './git';
 import { enableAutoMerge, pushBranch, pushLeaseFor, runCommand, upsertPullRequest, type RunCommand } from './github';
 import { publishBatch, recoverCarried, stackBatch } from './merge-batch';
-import { ensureMilestoneBranch, fastForwardBranch, syncTargetBranch } from './milestone-branch';
+import { ensureMilestoneBranch, fastForwardBranch, pushIfConfigured, syncTargetBranch } from './milestone-branch';
 import type { Worktree, Worktrees } from './worktrees';
 
 /** A slice that reached `main`: the commits main moved between and the paths that changed, for the dirty-path watchers. */
@@ -57,7 +57,10 @@ interface Lane {
   /** Where the lane's branch is checked out when it is a milestone's preview worktree. */
   readonly worktreeDir?: string;
   readonly autoMerge: boolean;
+  readonly autoPush: boolean;
   readonly standsInForBranch: boolean;
+  /** The milestone whose branch this lane is. */
+  readonly milestoneId?: string;
 }
 
 type Members = Parameters<typeof publishBatch>[2];
@@ -76,6 +79,7 @@ const LAST_EDIT_OR_CHECK = `SELECT step_type AS type, outcome, json_extract(conf
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
 const PUSHED = 'SELECT pr_number AS prNumber, pr_pushed_sha AS pushedSha FROM slices WHERE id = ?';
 const SET_PUSHED = 'UPDATE slices SET pr_pushed_sha = ? WHERE id = ?';
+const SET_MILESTONE_PUSHED = 'UPDATE milestones SET pr_pushed_sha = ? WHERE id = ?';
 const SET_LANDED = 'UPDATE slices SET landed_branch = ? WHERE id = ?';
 const SET_LANDED_TIP = 'UPDATE slices SET landed_to = ? WHERE id = ?';
 const SET_DELIVERY = 'UPDATE slices SET delivery_branch = ?, pr_number = ?, pr_url = ?, pr_state = ?, landed_branch = ? WHERE id = ?';
@@ -294,7 +298,10 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     }
     await this.options.worktrees.remove(build, 'merged');
     if (lane.mode === 'direct') for (const range of published.landed) this.emit('landed', { ...range, retested: true });
-    return { outcome: 'succeeded', summary: `Tested ${members.length} slices together and merged` };
+    // Once for the whole batch: the branch moved once.
+    const warning = await this.autoPush(lane);
+    for (const member of members.slice(1)) this.batched.set(member.runId, `${this.batched.get(member.runId) ?? ''}${warning}`);
+    return { outcome: 'succeeded', summary: `Tested ${members.length} slices together and merged${warning}` };
   }
 
   /**
@@ -306,11 +313,11 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const delivery = this.deliveryOf(sliceId);
     const to = delivery.target;
     const target = worktrees.project.mainBranch;
-    const lane = { mode: to.mode, target, autoMerge: delivery.autoMerge, standsInForBranch: delivery.standsInForBranch };
+    const lane = { mode: to.mode, target, autoMerge: delivery.autoMerge, autoPush: delivery.autoPush, standsInForBranch: delivery.standsInForBranch };
     if (to.mode === 'direct') return { ...lane, branch: target, base: await worktrees.mainHead() };
     if (to.mode === 'milestone_branch') {
       const { branch, worktree } = await ensureMilestoneBranch(conn, worktrees, to.milestone);
-      return { ...lane, branch, worktreeDir: worktree.path, base: await revParse(worktrees.project.repoDir, `refs/heads/${branch}`) };
+      return { ...lane, branch, milestoneId: to.milestone.id, worktreeDir: worktree.path, base: await revParse(worktrees.project.repoDir, `refs/heads/${branch}`) };
     }
     const remote = await fetchRemoteTarget(worktrees, this.options.run ?? runCommand);
     return { ...lane, branch: null, base: remote ?? (await worktrees.mainHead()) };
@@ -420,11 +427,24 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
       const range = { sliceId: context.sliceId, from, to: tip, paths: tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip) };
       this.recordLanding(lane, range);
       if (lane.mode === 'direct') landed = range;
+      summary += await this.autoPush(lane);
     }
     worktrees.setState(build, 'merged');
     await worktrees.remove(build, 'merged');
     if (landed) this.emit('landed', { ...landed, retested });
     return { outcome: 'succeeded', summary };
+  }
+
+  /**
+   * Pushes the branch a slice landed on when the project does so by itself; answers the warning to add to the summary.
+   * What a milestone's branch now holds on `origin` is recorded, as its combined pull request pushes over exactly that.
+   */
+  private async autoPush(lane: Lane): Promise<string> {
+    if (!lane.autoPush || lane.branch === null || lane.mode === 'pull_request') return '';
+    const { conn, worktrees } = this.options;
+    const { pushed, warning } = await pushIfConfigured(worktrees.project.repoDir, lane.branch, this.options.run ?? runCommand);
+    if (pushed !== null && lane.milestoneId !== undefined) conn.transaction(() => conn.prepare(SET_MILESTONE_PUSHED).run(pushed, lane.milestoneId!));
+    return warning;
   }
 
   /**

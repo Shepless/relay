@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { keepMail } from './mail';
 
 /** How a landing ended: the target's move, why it failed, or `interrupted` when its engine stopped before it could tell. */
-export type LandingEnd = { readonly range: string | null } | { readonly error: unknown } | 'interrupted';
+export type LandingEnd = { readonly range: string | null; readonly warning?: string } | { readonly error: unknown } | 'interrupted';
 
 const OPEN = "INSERT INTO lead_background (kind, work_key, started_at, detail) VALUES ('landing', ?, ?, ?)";
 const WATCH = "INSERT OR IGNORE INTO lead_watch (kind, work_key, session_id) VALUES ('landing', ?, ?)";
@@ -20,7 +20,7 @@ function sentenceOf(name: string, end: LandingEnd): string {
     return `Landing milestone ${name} was interrupted by an engine restart, so its outcome is unverified. Check the target branch before landing it again.`;
   }
   if ('error' in end) return `Landing milestone ${name} failed: ${end.error instanceof Error ? end.error.message : String(end.error)}`;
-  return `Milestone ${name} landed on the target branch${end.range ? ` (commits ${end.range})` : ''}.`;
+  return `Milestone ${name} landed on the target branch${end.range ? ` (commits ${end.range})` : ''}.${end.warning ? ` ${end.warning}` : ''}`;
 }
 
 export class LandingWatch {

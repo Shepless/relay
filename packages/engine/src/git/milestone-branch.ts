@@ -94,6 +94,23 @@ async function checksOut(repoDir: string, ref: string): Promise<boolean> {
   return (await currentBranch(repoDir)) === ref;
 }
 
+/**
+ * Pushes local `branch` to `origin` after work landed on it: never forced, so nothing on `origin` is overwritten. Silent
+ * without an `origin`. A push that fails (offline, rejected) never undoes the landing: `warning` is what to add to the
+ * step's summary, empty otherwise. `pushed`: the commit `origin` now holds, or null when nothing went up.
+ */
+export async function pushIfConfigured(repo: string, branch: string, run: RunCommand): Promise<{ readonly pushed: string | null; readonly warning: string }> {
+  if (!(await run('git', ['remote', 'get-url', 'origin'], repo)).ok) return { pushed: null, warning: '' };
+  const tip = await revParse(repo, `refs/heads/${branch}`);
+  const result = await run('git', ['push', '--quiet', 'origin', `${tip}:refs/heads/${branch}`], repo);
+  if (result.ok) return { pushed: tip, warning: '' };
+  // The URL git quotes may carry a token; the rejection line says more than the command git was given.
+  const lines = result.reason.replace(/\/\/[^/\s@]+@/g, '//').split('\n').map((line) => line.trim()).filter(Boolean);
+  const why = (lines.find((line) => /rejected|fatal:/.test(line)) ?? lines[0] ?? 'unknown error').slice(0, 200);
+  console.warn(`relay-engine: could not push ${branch} to origin: ${why}`);
+  return { pushed: null, warning: `. Warning: merged locally, but ${branch} could not be pushed to origin (${why})` };
+}
+
 /** What bringing the local target up to origin's did: the move it made, if any, and why it does not hold all of origin's commits (null once it does). */
 interface TargetSync {
   readonly moved: { readonly from: string; readonly to: string } | null;
@@ -119,7 +136,7 @@ export async function syncTargetBranch(repo: string, run: RunCommand, target: st
 
 /** What landing a milestone did: its commits' move on the target branch (direct), or the combined pull request (pull_request). */
 type MilestoneLanding =
-  | { readonly ok: true; readonly mode: 'direct'; readonly from: string; readonly to: string; readonly paths: readonly string[] }
+  | { readonly ok: true; readonly mode: 'direct'; readonly from: string; readonly to: string; readonly paths: readonly string[]; readonly warning: string }
   | { readonly ok: true; readonly mode: 'pull_request'; readonly pullRequest: PullRequestRef }
   | { readonly ok: false; readonly reason: string };
 
@@ -131,6 +148,8 @@ interface MilestoneLandingDeps {
   /** Runs the project's tests in the milestone worktree rebased onto the target branch. */
   retest(worktree: Worktree, signal: AbortSignal): Promise<{ readonly passed: boolean; readonly summary: string }>;
 }
+
+const AUTO_PUSH = 'SELECT auto_push AS autoPush FROM project_settings WHERE id = 1';
 
 const refuse = (reason: string): MilestoneLanding => ({ ok: false, reason });
 
@@ -173,7 +192,9 @@ async function landDirect(deps: MilestoneLandingDeps, milestone: MilestoneRow, b
     retargetSlices(conn, milestone.id, branch, target, tip === main ? null : { from: main, to: tip, paths }, deps.now());
     conn.changed('milestones', milestone.id);
   });
-  return { ok: true, mode: 'direct', from: main, to: tip, paths };
+  const autoPush = (conn.prepare(AUTO_PUSH).get() as { autoPush: number }).autoPush === 1;
+  const warning = autoPush ? (await pushIfConfigured(repo, target, deps.run)).warning : '';
+  return { ok: true, mode: 'direct', from: main, to: tip, paths, warning };
 }
 
 /**

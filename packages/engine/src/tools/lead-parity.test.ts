@@ -531,7 +531,7 @@ const PLAN: readonly Plan[] = [
       notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'pitch', accent: 'amber', 'notifyEvents.failures': 'off',
       leadDefault: JSON.stringify(SLOT), architectureModel: JSON.stringify(SLOT), architectureDeepModel: 'null', architectureReaderModel: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2', governorMaxParallelSlices: '6',
       updateConnectionId: 'c1', file_retention_days: '14',
-      target_branch: 'main', delivery_mode: 'milestone_branch', pr_merge_mode: 'auto', milestone_merge_mode: 'direct', release_policy: 'auto_on_milestone',
+      target_branch: 'main', delivery_mode: 'milestone_branch', pr_merge_mode: 'auto', milestone_merge_mode: 'direct', release_policy: 'auto_on_milestone', auto_push: 'off',
     }).map(([setting, value]) => ({ action: 'set_setting', setting, value })),
   },
   {

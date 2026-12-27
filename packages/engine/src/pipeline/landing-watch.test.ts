@@ -59,11 +59,11 @@ describe('a detached milestone landing', () => {
     await land('a');
     // A handover moves `b`'s watch to its successor.
     conn.db.exec("UPDATE lead_watch SET session_id = 'c' WHERE session_id = 'b'");
-    finish({ ok: true, mode: 'direct', from: 'a'.repeat(40), to: 'b'.repeat(40) } as Landed);
+    finish({ ok: true, mode: 'direct', from: 'a'.repeat(40), to: 'b'.repeat(40), warning: '. Warning: main could not be pushed' } as Landed);
     await vi.waitFor(() => expect(woken).toHaveLength(2), { interval: 1 });
 
     expect(atStart).toEqual([['a']]);
-    const body = 'Milestone "Engine" landed on the target branch (commits aaaaaaaaaaaa..bbbbbbbbbbbb).';
+    const body = 'Milestone "Engine" landed on the target branch (commits aaaaaaaaaaaa..bbbbbbbbbbbb). Warning: main could not be pushed';
     expect(mail(conn)).toEqual([{ recipient: 'a', body }, { recipient: 'c', body }]);
     expect(woken).toEqual(['a', 'c']);
     expect(conn.prepare('SELECT count(*) AS n FROM lead_background').get()).toEqual({ n: 0 });
