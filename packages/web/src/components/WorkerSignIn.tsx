@@ -1,13 +1,13 @@
-// A worker's AI tools: whether each is signed in there, and the sheet that signs one in with the same steps a
+// A worker's AI tools: installing a missing one, whether each is signed in there, and the sheet that signs one in with the same steps a
 // subscription on this computer uses. The sign-in runs on the worker, which keeps its own credential.
-import { providerAuthSpec, WORKER_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool } from '@relay-v3/contract';
+import { providerAuthSpec, WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, type RpcInput, type RpcOutput, type WorkerAiTool, type WorkerInstallableAiTool } from '@relay-v3/contract';
 import { useState } from 'react';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
 import { Button, IconButton } from './relay/Button';
 import { Callout } from './relay/Extras';
 import { Column } from './relay/Layout';
-import { StatusIcon } from './relay/Status';
+import { StatusIcon, type StatusTone } from './relay/Status';
 import { Sheet } from './relay/Templates';
 import { ActiveInteractionStep, buildInteractionFooter, FlowSpinnerBox, isActiveAuthFlow, MethodPicker } from './SubscriptionAuthSheet';
 
@@ -17,33 +17,81 @@ type SignInInput = Extract<RpcInput<'global.workers'>, { op: 'signIn' | 'signInC
 
 const LABELS: Readonly<Record<WorkerAiTool, string>> = { claude: 'Claude', codex: 'Codex', agy: 'Gemini' };
 
-/** One row per AI tool this worker can be signed in to, each opening its sign-in sheet. */
+const isInstallable = (tool: WorkerAiTool): tool is WorkerInstallableAiTool => (WORKER_INSTALLABLE_AI_TOOLS as readonly WorkerAiTool[]).includes(tool);
+
+/** Has the worker install a missing AI tool; one at a time, keeping why the last one failed. */
+function useInstallTool(worker: Worker, onState: (state: State) => void) {
+  const socket = useTransport();
+  const [installing, setInstalling] = useState<WorkerInstallableAiTool | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const install = (tool: WorkerInstallableAiTool): void => {
+    setInstalling(tool);
+    setInstallError(null);
+    const failed = (reason: string) => setInstallError(`Could not install ${LABELS[tool]}: ${reason}`);
+    socket.call('global.workers', { op: 'installTool', workerId: worker.id, tool })
+      .then((state) => {
+        onState(state);
+        if (state.installResult?.ok === false) failed(state.installResult.error ?? 'the worker gave no reason');
+      }, (failure: unknown) => failed(messageOf(failure)))
+      .finally(() => setInstalling(null));
+  };
+  return { installing, installError, install };
+}
+
+/** One row per AI tool: install a missing one where Relay can, or open an installed one's sign-in sheet. */
 export function WorkerAiTools({ worker, onState }: { readonly worker: Worker; readonly onState: (state: State) => void }) {
   const [open, setOpen] = useState<WorkerAiTool | null>(null);
-  // a tool that is not installed, or a worker too old to report a sign-in, has nothing to offer here
-  const tools = WORKER_AI_TOOLS.flatMap((tool) => {
-    const probed = worker.capabilities?.tools.find((each) => each.name === tool);
-    return probed?.ready && probed.signedIn !== undefined ? [{ tool, signedIn: probed.signedIn }] : [];
-  });
-  if (tools.length === 0) return null;
+  const { installing, installError, install } = useInstallTool(worker, onState);
+  const { capabilities } = worker;
+  if (capabilities === null) return null;
+  const offline = worker.status !== 'online';
+
+  const controls = (tool: WorkerAiTool) => {
+    const probed = capabilities.tools.find((each) => each.name === tool);
+    if (!probed?.ready) {
+      return (
+        <>
+          <ToolStatus tone="planned" label="Not installed" />
+          {isInstallable(tool) && (
+            <Button size="sm" disabled={offline || installing !== null} loading={installing === tool} aria-label={`Install ${LABELS[tool]} on ${worker.name}`} onClick={() => install(tool)}>Install</Button>
+          )}
+        </>
+      );
+    }
+    // a worker too old to report a sign-in cannot be signed in from here
+    if (probed.signedIn === undefined) return <ToolStatus tone="completed" label="Installed" />;
+    return (
+      <>
+        <ToolStatus tone={probed.signedIn ? 'completed' : 'planned'} label={probed.signedIn ? 'Signed in' : 'Signed out'} />
+        {probed.signedIn ? (
+          <IconButton size="sm" icon="rotate-ccw" label={`Sign in to ${LABELS[tool]} on ${worker.name} again`} disabled={offline} onClick={() => setOpen(tool)} />
+        ) : (
+          <Button size="sm" disabled={offline} aria-label={`Sign in to ${LABELS[tool]} on ${worker.name}`} onClick={() => setOpen(tool)}>Sign in</Button>
+        )}
+      </>
+    );
+  };
+
   return (
     <div className="flex min-w-0 flex-col border-t border-hairline pt-1">
-      {tools.map(({ tool, signedIn }) => (
+      {WORKER_AI_TOOLS.map((tool) => (
         <div key={tool} className="flex min-h-11 min-w-0 items-center gap-3 md:min-h-8">
           <span className="small min-w-0 flex-1 truncate">{LABELS[tool]}</span>
-          <span className="small inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">
-            <StatusIcon tone={signedIn ? 'completed' : 'planned'} size={14} />
-            {signedIn ? 'Signed in' : 'Signed out'}
-          </span>
-          {signedIn ? (
-            <IconButton size="sm" icon="rotate-ccw" label={`Sign in to ${LABELS[tool]} on ${worker.name} again`} disabled={worker.status !== 'online'} onClick={() => setOpen(tool)} />
-          ) : (
-            <Button size="sm" disabled={worker.status !== 'online'} aria-label={`Sign in to ${LABELS[tool]} on ${worker.name}`} onClick={() => setOpen(tool)}>Sign in</Button>
-          )}
+          {controls(tool)}
         </div>
       ))}
+      {installError !== null && <p role="alert" className="small wrap-anywhere text-destructive">{installError}</p>}
       {open !== null && <WorkerSignInSheet worker={worker} tool={open} onState={onState} onClose={() => setOpen(null)} />}
     </div>
+  );
+}
+
+function ToolStatus({ tone, label }: { readonly tone: StatusTone; readonly label: string }) {
+  return (
+    <span className="small inline-flex items-center gap-1.5 whitespace-nowrap text-muted-foreground">
+      <StatusIcon tone={tone} size={14} />
+      {label}
+    </span>
   );
 }
 

@@ -101,6 +101,29 @@ test('signing a worker\'s tool in shows the device code the worker was given, an
   expect(screen.inputs().at(-1)).toEqual({ op: 'signInCancel', workerId: BOX, tool: 'codex' });
 });
 
+test('a missing AI tool is installed from the card where Relay can, and offers sign-in once it is there', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  const reporting = (tools: object[]) => ({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, tools } }] });
+  await screen.answer(reporting([]));
+  await expand();
+  expect(named('box').textContent).toContain('GeminiNot installed');
+  expect(named('Install Codex on box')).not.toBeNull();
+  expect(named('Install Gemini on box')).toBeNull();
+
+  await click(named('Install Claude on box'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'installTool', workerId: BOX, tool: 'claude' });
+  expect((named('Install Codex on box') as HTMLButtonElement).disabled).toBe(true);
+  await screen.answer({ ...reporting([]), installResult: { workerId: BOX, tool: 'claude', ok: false, error: 'npm failed' } });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('npm failed');
+
+  await click(named('Install Claude on box'));
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await screen.answer({ ...reporting([{ name: 'claude', ready: true, signedIn: false }]), installResult: { workerId: BOX, tool: 'claude', ok: true, error: null } });
+  expect(named('Install Claude on box')).toBeNull();
+  expect(named('Sign in to Claude on box')).not.toBeNull();
+});
+
 test('an online worker is re-probed on request, and its log sheet reads, refreshes and copies', async () => {
   vi.useFakeTimers();
   const copied: string[] = [];
