@@ -149,7 +149,7 @@ test('the Inbox filters by project or Host, triages each item where it lives, an
   });
   const inbox = () => document.querySelector<HTMLElement>('section[aria-label="Inbox"]')!;
   const titles = () => Array.from(inbox().querySelectorAll('h4'), (heading) => heading.textContent).sort();
-  const headings = () => Array.from(inbox().querySelectorAll('[data-slot="flat-group-bar"] > button'), (bar) => bar.textContent);
+  const headings = () => Array.from(inbox().querySelectorAll('[data-slot="flat-group-bar"] [aria-expanded]'), (bar) => bar.textContent);
   const badges = () => Array.from(document.querySelectorAll('ul[aria-label="Projects"] > li'), (row) => row.querySelector('[data-high]')?.firstChild?.textContent);
   const pill = (label: string) => act(() => Array.from(inbox().querySelectorAll<HTMLButtonElement>('[aria-label="Project"] button')).find((each) => each.textContent === label)!.click());
   expect(headings()).toEqual(['High5', 'Low1']);

@@ -221,20 +221,22 @@ export function FlatGroup({ variant = 'plain', ...props }: FlatGroupProps) {
 function BarGroup({ label, count, tone, icon, leading, expanded = true, onToggle, actions, className, children }: Omit<FlatGroupProps, 'variant'>) {
   return (
     <section aria-label={label} className={cn('flex min-w-0 shrink-0 flex-col gap-1 pt-2 first:pt-0', className)}>
-      <h2 data-slot="flat-group-bar" className="flex h-9 shrink-0 items-center gap-2 rounded-lg border border-edge bg-card/70 has-[>button:first-child:hover]:bg-secondary">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={onToggle}
-          className="flex h-full min-w-0 flex-1 cursor-pointer touch-target items-center gap-2 rounded-lg px-2.5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
-        >
-          <Icon name="chevron-down" size={14} className={cn('shrink-0 text-muted-foreground transition-transform duration-150', !expanded && '-rotate-90')} />
-          {leading ?? <RowLead tone={tone} icon={icon} size={14} animate={false} />}
-          <span className="min-w-0 truncate text-[13px] font-semibold">{label}</span>
-          {count != null ? <span className="inline-flex h-[18px] min-w-5 shrink-0 items-center justify-center rounded-full bg-secondary px-1.5 text-[11px] font-bold tabular-nums text-muted-foreground">{count}</span> : null}
-        </button>
+      <div data-slot="flat-group-bar" className="flex h-9 shrink-0 items-center gap-2 rounded-lg border border-edge bg-card/70 has-[>h3>button:hover]:bg-secondary">
+        <h3 className="m-0 h-full min-w-0 flex-1">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={onToggle}
+            className="flex size-full min-w-0 cursor-pointer touch-target items-center gap-2 rounded-lg px-2.5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+          >
+            <Icon name="chevron-down" size={14} className={cn('shrink-0 text-muted-foreground transition-transform duration-150', !expanded && '-rotate-90')} />
+            {leading ?? <RowLead tone={tone} icon={icon} size={14} animate={false} />}
+            <span className="min-w-0 truncate text-[13px] font-semibold">{label}</span>
+            {count != null ? <span className="inline-flex h-[18px] min-w-5 shrink-0 items-center justify-center rounded-full bg-secondary px-1.5 text-[11px] font-bold tabular-nums text-muted-foreground">{count}</span> : null}
+          </button>
+        </h3>
         {actions ? <span className="flex shrink-0 items-center gap-2 pr-1">{actions}</span> : null}
-      </h2>
+      </div>
       {children}
     </section>
   );

@@ -38,7 +38,6 @@ test('what is snoozed, dismissed or answered moves at once with live counts, and
   // High first, and alone open
   expect(Array.from(document.querySelectorAll('section'), (each) => [each.getAttribute('aria-label'), bar(each.getAttribute('aria-label')!).getAttribute('aria-expanded')]))
     .toEqual([['High', 'true'], ['Normal', 'false']]);
-  expect(Array.from(document.querySelectorAll('[data-slot="flat-group-bar"] svg.lucide-arrow-up, [data-slot="flat-group-bar"] svg.lucide-arrow-right'))).toHaveLength(2);
   expect(titles()).toEqual(['Any day?']);
   await toggle('High');
   expect(titles()).toEqual([]);
@@ -83,17 +82,21 @@ test('a snoozed item is back in To do once the server lists the same occurrence 
 test('counts past what is carried decrement by one, a capped Done shows a plus, and only Normal and Low clear at once', async () => {
   const cleared: string[] = [];
   function Capped() {
-    return <InboxPanel rows={ROWS} snoozed={[]} done={[{ projectId: 'p1', item: item('Old'), at: 1, how: 'done' }]} doneHasMore
-      totals={{ high: 1, normal: 60, low: 0 }} onClearPriority={(priority) => cleared.push(priority)} actions={useInboxActions()} />;
+    return <InboxPanel rows={[...ROWS, { projectId: 'p1', item: item('Tidy', { priority: 'low' }) }]} snoozed={[]} done={[{ projectId: 'p1', item: item('Old'), at: 1, how: 'done' }]} doneHasMore
+      totals={{ high: 1, normal: 60, low: 1 }} onClearPriority={(priority) => cleared.push(priority)} actions={useInboxActions()} />;
   }
   renderOnWire(<Capped />);
-  expect(tabs()).toEqual(['To do61', 'Snoozed', 'Done1+']);
-  expect(all().filter((each) => each.textContent === 'Clear all').map((each) => each.getAttribute('aria-label'))).toEqual(['Clear all Normal']);
+  for (const [label, icon] of [['High', 'arrow-up'], ['Normal', 'arrow-right'], ['Low', 'arrow-down']] as const) {
+    expect(bar(label).querySelector(`svg.lucide-${icon}`), label).not.toBeNull();
+    expect(bar(label).closest('h3')!.textContent).toBe(bar(label).textContent); // Clear all is no part of the heading
+  }
+  expect(tabs()).toEqual(['To do62', 'Snoozed', 'Done1+']);
+  expect(all().filter((each) => each.textContent === 'Clear all').map((each) => each.getAttribute('aria-label'))).toEqual(['Clear all Normal', 'Clear all Low']);
   await press('Clear all Normal');
   expect(cleared).toEqual(['normal']);
   expect(bar('Normal').getAttribute('aria-expanded')).toBe('false'); // clearing leaves the group shut
   await toggle('Normal');
   await press('Dismiss');
-  expect(tabs()).toEqual(['To do60', 'Snoozed', 'Done1+']);
+  expect(tabs()).toEqual(['To do61', 'Snoozed', 'Done1+']);
   expect(bar('Normal').textContent).toBe('Normal59');
 });

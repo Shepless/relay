@@ -54,8 +54,8 @@ function UnreadDot({ row: { item }, state }: PartProps) {
   return <span aria-label="Unread" role="img" className="size-1.5 shrink-0 rounded-full bg-primary" />;
 }
 
-/** Where the item is from, what it is and how old it is. */
-function Tags({ row: { item, project, iconUrl, projectId }, message }: PartProps) {
+/** Where the item is from, what it is and, while it waits, how old it is: elsewhere its note says when. */
+function Tags({ row: { item, project, iconUrl, projectId }, state, message }: PartProps) {
   return (
     <>
       {project !== undefined && (
@@ -64,8 +64,8 @@ function Tags({ row: { item, project, iconUrl, projectId }, message }: PartProps
           <span className="truncate">{project}</span>
         </span>
       )}
-      <span className="inline-flex h-[22px] max-w-full shrink-0 items-center truncate rounded-full border border-edge bg-secondary px-1.5 font-medium">{item.badge}</span>
-      <span className="shrink-0 text-xs tabular-nums whitespace-nowrap text-muted-foreground">{ago(item.occurredAt)}</span>
+      <span className="inline-flex h-[22px] max-w-full min-w-0 items-center rounded-full border border-edge bg-secondary px-1.5 font-medium"><span className="truncate">{item.badge}</span></span>
+      {state.view === 'todo' && <span className="shrink-0 text-xs tabular-nums whitespace-nowrap text-muted-foreground">{ago(item.occurredAt)}</span>}
     </>
   );
 }
@@ -161,28 +161,36 @@ function CardBody(props: BodyProps) {
   );
 }
 
-/** Whether a waiting compact row draws a button of its own, leaving no room for a detail. */
+/** Whether a compact row draws a button of its own on its second line. */
 const hasButton = ({ item, projectId }: InboxRowData): boolean => item.actions.some(({ verb }) => verb !== 'open') || attachmentOf(item, projectId) !== undefined;
 
+/** What a compact row says after its tags, on what is left of the line. */
+function CompactDetail({ row, state, className }: Pick<PartProps, 'row' | 'state'> & { readonly className: string | false }) {
+  const detail = detailOf(row.item, state);
+  if (detail === '' && !row.stale) return null;
+  return <p className={cn('m-0 flex-1 truncate text-xs text-muted-foreground tabular-nums', state.view === 'todo' ? 'min-w-0' : 'min-w-24', className)}>{row.stale && <Stale />}{row.stale && detail !== '' && ' · '}{detail}</p>;
+}
+
+/**
+ * Two lines at every width: the second never wraps, its project and badge give way first. What puts the item away or
+ * brings it back stands beside both lines; where it is narrow and the second line is full, beside the title alone.
+ */
 function CompactBody(props: BodyProps) {
   const { row, actions, state, message } = props;
-  // where it is narrow, a row with a button drops its detail to stay at two lines
-  const crowded = state.view === 'todo' && hasButton(row) && !row.stale;
-  const detail = detailOf(row.item, state);
+  const todo = state.view === 'todo';
+  const buttoned = todo && hasButton(row);
+  const full = !todo || buttoned;
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <Title row={row} state={state} message={message} clip />
-        <div className={cn('flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]', THROUGH)}>
-          <Tags row={row} state={state} message={message} />
-          {(detail !== '' || row.stale) && (
-            <p className={cn('m-0 min-w-0 flex-1 truncate text-xs text-muted-foreground tabular-nums', crowded && 'hidden @lg:block')}>{row.stale && <Stale />}{row.stale && detail !== '' && ' · '}{detail}</p>
-          )}
-          {state.view === 'todo' ? <Buttons {...props} /> : <AsideButtons row={row} actions={actions} state={state} />}
-          <Attachment row={row} />
-        </div>
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
+      <Title row={row} state={state} message={message} clip />
+      <div className={cn('row-start-2 flex min-w-0 items-center gap-1.5 text-[11px] [&_button]:shrink-0', full && 'col-span-2 @lg:col-span-1', THROUGH)}>
+        <Tags row={row} state={state} message={message} />
+        <CompactDetail row={row} state={state} className={buttoned && 'hidden @lg:block'} />
+        {todo && <><Buttons {...props} /><Attachment row={row} /></>}
       </div>
-      {state.view === 'todo' && <span className="relative flex shrink-0"><PutAway row={row} actions={actions} /></span>}
+      <span className={cn('relative col-start-2 row-start-1 flex', full ? '@lg:row-span-2' : 'row-span-2')}>
+        {todo ? <PutAway row={row} actions={actions} /> : <AsideButtons row={row} actions={actions} state={state} />}
+      </span>
     </div>
   );
 }
