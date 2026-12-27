@@ -12,6 +12,11 @@ export interface UninstallDeps {
   readonly out: (line: string) => void;
   serviceInstalled(): Promise<boolean>;
   removeService(): Promise<void>;
+  /** The helper-machine service, which runs from the same app files. */
+  workerInstalled(): Promise<boolean>;
+  removeWorker(): Promise<void>;
+  /** The worker's saved pairing, or null when this machine is not paired. */
+  readonly workerPairing: string | null;
   readPid(): Promise<number | null>;
   kill(pid: number): void;
   alive(pid: number): boolean;
@@ -73,6 +78,19 @@ async function stopRelay(deps: UninstallDeps): Promise<boolean> {
   return true;
 }
 
+/** Removes both services before the app files they run from. The pairing may sit in a folder the user chose, so it is only named. */
+async function removeServices(deps: UninstallDeps): Promise<void> {
+  if (await deps.serviceInstalled()) {
+    await deps.removeService();
+    deps.out('Relay service removed.');
+  }
+  if (await deps.workerInstalled()) {
+    await deps.removeWorker();
+    deps.out('Relay worker service removed.');
+  }
+  if (deps.workerPairing) deps.out(`Kept this machine's worker pairing in ${deps.workerPairing}; delete that file to forget it.`);
+}
+
 async function removeAppFiles(deps: UninstallDeps): Promise<void> {
   const { layout, home, platform } = deps;
   const entries = [layout.versionsDir, layout.toolsDir, layout.currentLink, `${layout.currentLink}.next`, join(layout.installDir, 'bin', 'relay'), layout.pidFile, layout.stateFile, layout.lockFile];
@@ -100,10 +118,7 @@ export async function uninstallRelay(deps: UninstallDeps, flags: UninstallFlags)
     const refusal = await purgeRefusal(deps, flags);
     if (refusal) return out(refusal), 1;
   }
-  if (await deps.serviceInstalled()) {
-    await deps.removeService();
-    out('Relay service removed.');
-  }
+  await removeServices(deps);
   // A Relay that is still running keeps using these files and its data home, so a failed stop leaves everything in place.
   if (!(await stopRelay(deps))) return 1;
   const homebrew = deps.mode === 'homebrew';

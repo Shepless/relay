@@ -5,8 +5,9 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
+import { WORKER_HOME } from '@relay-v3/contract';
 import { realClock } from '../updater/health';
-import { LAUNCHD_LABEL, SERVICE_UNIT, plistPath, unitPath, type Layout } from './runtime';
+import { LAUNCHD_LABEL, SERVICE_UNIT, WORKER_UNIT, plistPath, unitPath, type Layout } from './runtime';
 
 export interface CommandResult {
   readonly code: number;
@@ -105,6 +106,28 @@ WantedBy=default.target
 `;
 }
 
+/**
+ * The worker's unit. It runs the daemon itself (no wrapper in between), and `KillMode=control-group` makes systemd
+ * kill every process any job started when the service stops or the daemon dies, so nothing needs a watchdog.
+ */
+export function renderWorkerUnit(nodePath: string, entry: string, path: string, workerHome?: string): string {
+  return `[Unit]
+Description=Relay worker
+After=network-online.target
+
+[Service]
+ExecStart=${quoteUnit(nodePath)} ${quoteUnit(entry)} run
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=20
+Environment=${quoteUnit(`PATH=${path}`)}
+${workerHome ? `Environment=${quoteUnit(`${WORKER_HOME.variable}=${workerHome}`)}\n` : ''}
+[Install]
+WantedBy=default.target
+`;
+}
+
 export function renderLaunchdPlist(nodePath: string, entry: string, home: string, path: string): string {
   const args = [nodePath, entry, 'serve'].map((arg) => `    <string>${xml(arg)}</string>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -149,19 +172,56 @@ async function mustRun(ctx: ServiceContext, cmd: string, args: readonly string[]
   if (result.code !== 0) throw new Error(`${cmd} ${args.join(' ')} failed with exit code ${result.code}`);
 }
 
+async function installUnit(ctx: ServiceContext, unit: string, text: string): Promise<string | null> {
+  await mkdir(dirname(unitPath(ctx.home, unit)), { recursive: true });
+  await writeFile(unitPath(ctx.home, unit), text);
+  await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
+  await mustRun(ctx, 'systemctl', ['--user', 'enable', unit]);
+  // `enable --now` leaves an already-running unit on the old binary and PATH; `restart` also starts a stopped one
+  await mustRun(ctx, 'systemctl', ['--user', 'restart', unit]);
+  // linger keeps the user service running after logout; polkit may refuse it, which only costs that
+  const linger = await ctx.run('loginctl', ['enable-linger', ctx.user]);
+  return linger.code === 0 ? null : 'Could not enable linger: Relay will stop when you log out (try `sudo loginctl enable-linger $USER`).';
+}
+
+async function uninstallUnit(ctx: ServiceContext, unit: string): Promise<void> {
+  await ctx.run('systemctl', ['--user', 'disable', '--now', unit]);
+  await rm(unitPath(ctx.home, unit), { force: true });
+  await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
+}
+
+async function unitStatus(ctx: ServiceContext, unit: string): Promise<ServiceStatus> {
+  const installed = await readFile(unitPath(ctx.home, unit)).then(() => true, () => false);
+  const enabled = (await ctx.run('systemctl', ['--user', 'is-enabled', unit])).code === 0;
+  const active = (await ctx.run('systemctl', ['--user', 'is-active', unit])).code === 0;
+  return { installed, enabled, active };
+}
+
+/** The `relay worker service` actions. Helper machines are Linux only. */
+export function workerService(ctx: ServiceContext, workerHome?: string) {
+  const linux = (): void => {
+    if (ctx.platform !== 'linux') throw new Error('A Relay worker runs on Linux only');
+  };
+  return {
+    async install(): Promise<string | null> {
+      linux();
+      const entry = join(dirname(ctx.entry), 'relay-worker.mjs');
+      return installUnit(ctx, WORKER_UNIT, renderWorkerUnit(ctx.nodePath, entry, servicePathOf(ctx), workerHome));
+    },
+    async status(): Promise<ServiceStatus> {
+      linux();
+      return unitStatus(ctx, WORKER_UNIT);
+    },
+    async uninstall(): Promise<void> {
+      linux();
+      await uninstallUnit(ctx, WORKER_UNIT);
+    },
+  };
+}
+
 /** Writes the unit or agent and starts it; returns a non-fatal warning (e.g. linger refused) when there is one. */
 export async function installService(ctx: ServiceContext): Promise<string | null> {
-  if (ctx.platform === 'linux') {
-    await mkdir(dirname(unitPath(ctx.home)), { recursive: true });
-    await writeFile(unitPath(ctx.home), renderSystemdUnit(ctx.nodePath, ctx.entry, servicePathOf(ctx)));
-    await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
-    await mustRun(ctx, 'systemctl', ['--user', 'enable', SERVICE_UNIT]);
-    // `enable --now` leaves an already-running unit on the old binary and PATH; `restart` also starts a stopped one
-    await mustRun(ctx, 'systemctl', ['--user', 'restart', SERVICE_UNIT]);
-    // linger keeps the user service running after logout; polkit may refuse it, which only costs that
-    const linger = await ctx.run('loginctl', ['enable-linger', ctx.user]);
-    return linger.code === 0 ? null : 'Could not enable linger: Relay will stop when you log out (try `sudo loginctl enable-linger $USER`).';
-  }
+  if (ctx.platform === 'linux') return installUnit(ctx, SERVICE_UNIT, renderSystemdUnit(ctx.nodePath, ctx.entry, servicePathOf(ctx)));
   if (ctx.platform === 'darwin') {
     await mkdir(dirname(plistPath(ctx.home)), { recursive: true });
     await mkdir(logDir(ctx.home), { recursive: true });
@@ -174,12 +234,7 @@ export async function installService(ctx: ServiceContext): Promise<string | null
 }
 
 export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus> {
-  if (ctx.platform === 'linux') {
-    const installed = await readFile(unitPath(ctx.home)).then(() => true, () => false);
-    const enabled = (await ctx.run('systemctl', ['--user', 'is-enabled', SERVICE_UNIT])).code === 0;
-    const active = (await ctx.run('systemctl', ['--user', 'is-active', SERVICE_UNIT])).code === 0;
-    return { installed, enabled, active };
-  }
+  if (ctx.platform === 'linux') return unitStatus(ctx, SERVICE_UNIT);
   if (ctx.platform === 'darwin') {
     // a job can stay loaded after its plist is deleted by hand; it still counts as installed so uninstall boots it out
     const active = (await ctx.run('launchctl', ['print', guiTarget(ctx)])).code === 0;
@@ -190,12 +245,7 @@ export async function serviceStatus(ctx: ServiceContext): Promise<ServiceStatus>
 }
 
 export async function uninstallService(ctx: ServiceContext): Promise<void> {
-  if (ctx.platform === 'linux') {
-    await ctx.run('systemctl', ['--user', 'disable', '--now', SERVICE_UNIT]);
-    await rm(unitPath(ctx.home), { force: true });
-    await mustRun(ctx, 'systemctl', ['--user', 'daemon-reload']);
-    return;
-  }
+  if (ctx.platform === 'linux') return uninstallUnit(ctx, SERVICE_UNIT);
   if (ctx.platform === 'darwin') {
     await stopService(ctx);
     await rm(plistPath(ctx.home), { force: true });

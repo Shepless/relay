@@ -46,6 +46,7 @@ test('packs a checksummed tarball that runs from a clean directory without node_
   const dist = join(work, 'dist');
   mkdirSync(join(dist, 'web', 'icons'), { recursive: true });
   for (const file of REQUIRED_RELEASE_FILES) writeFileSync(join(work, file), '');
+  writeFileSync(join(dist, 'relay-worker.mjs'), '');
   writeFileSync(join(dist, 'relay-cli.mjs'), "console.log('v9.9.9');\n");
   writeFileSync(join(dist, 'relay-server.mjs'), '');
   writeFileSync(join(dist, 'relay-server.mjs.map'), '{}');

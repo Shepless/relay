@@ -14,6 +14,8 @@ export const WORKER_LIMITS = {
   frame: 512 * 1024,
   /** Characters of process input or output one frame carries; a longer stream is split. */
   chunk: 64 * 1024,
+  /** Characters in a pairing code. */
+  code: 64,
   needs: 32,
   tools: 128,
 } as const;
@@ -27,6 +29,17 @@ const workerId = branded('worker id', (value: string): value is WorkerId => isId
 const jobId = branded('job id', (value: string): value is JobId => isId('job', value));
 /** A full lowercase commit hash: never a short one, a branch or anything Git would have to resolve. */
 const commitSha = branded('40-character commit hash', (value: string): value is string => /^[0-9a-f]{40}$/.test(value));
+
+/** Where a worker reaches the server: it redeems a pairing code once over HTTP, then opens its WebSocket. */
+export const WORKER_PATHS = { pair: '/api/worker/pair', link: '/api/worker/link' } as const;
+
+/** Where a worker keeps its pairing on its own machine: `folder` in the user's home unless `variable` names another place. */
+export const WORKER_HOME = { variable: 'RELAY_WORKER_HOME', folder: '.relay-worker', pairing: 'credential.json' } as const;
+
+/** The pairing exchange: the single-use code goes up in the request body, the worker's lasting identity comes back. */
+export const workerPairRequest = object({ code: text(WORKER_LIMITS.code) });
+export const workerIdentity = object({ workerId, credential: text(256) });
+export type WorkerIdentity = Infer<typeof workerIdentity>;
 
 /** A probed tool's or need's name, such as `git` or `openscad`. */
 const toolName = branded('tool name', (value: string): value is string => /^[a-z0-9][a-z0-9._+-]{0,63}$/.test(value));

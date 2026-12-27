@@ -1,5 +1,6 @@
 // What the `relay` CLI learns about the machine it runs on: the Node it needs, how Relay was installed, where its files
 // live, whether a running Relay answers, and a best-effort browser opener. Every read of the machine is injected.
+import { WORKER_HOME } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -9,6 +10,7 @@ export const MIN_NODE = [22, 20, 0] as const;
 const INSTALL_MODES = ['native-systemd', 'native-launchd', 'native-direct', 'homebrew', 'docker'] as const;
 export type InstallMode = (typeof INSTALL_MODES)[number];
 export const SERVICE_UNIT = 'relay.service';
+export const WORKER_UNIT = 'relay-worker.service';
 export const LAUNCHD_LABEL = 'dev.relay.server';
 const DEFAULT_PORT = 4170;
 const HOMEBREW_PREFIXES = ['/opt/homebrew/', '/usr/local/Cellar/', '/home/linuxbrew/.linuxbrew/'];
@@ -62,6 +64,9 @@ export function layoutOf(env: Env, home: string = homedir()): Layout {
   };
 }
 
+/** The file a paired worker keeps its credential in; it exists only while this machine is paired. */
+export const workerPairingFile = (env: Env, home: string = homedir()): string => join(env[WORKER_HOME.variable] || join(home, WORKER_HOME.folder), WORKER_HOME.pairing);
+
 export const isInstallMode = (value: string | undefined): value is InstallMode => INSTALL_MODES.some((mode) => mode === value);
 
 /** A TCP port from text: a whole number in 1..65535, else null. */
@@ -104,8 +109,8 @@ export const realProbe = (scriptPath: string, env: Env = process.env): Probe => 
 
 const sidecarConfigured = (env: Env): boolean => Boolean((env['RELAY_DOCKER_URL'] || env['RELAY_UPDATER_URL']) && (env['RELAY_DOCKER_TOKEN'] || env['RELAY_UPDATER_TOKEN']));
 
-export function unitPath(home: string): string {
-  return join(home, '.config', 'systemd', 'user', SERVICE_UNIT);
+export function unitPath(home: string, unit: string = SERVICE_UNIT): string {
+  return join(home, '.config', 'systemd', 'user', unit);
 }
 
 export function plistPath(home: string): string {

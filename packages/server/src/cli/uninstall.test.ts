@@ -6,7 +6,7 @@ import { uninstallFlagsOf, uninstallRelay, type UninstallDeps } from './uninstal
 const HOME = '/home/ann';
 const layout = layoutOf({}, HOME);
 
-function harness(over: { mode?: InstallMode; platform?: NodeJS.Platform; serviceInstalled?: boolean; pid?: number | null; stubborn?: boolean; interactive?: boolean; answer?: boolean; layout?: UninstallDeps['layout']; killError?: string } = {}) {
+function harness(over: { mode?: InstallMode; platform?: NodeJS.Platform; serviceInstalled?: boolean; worker?: boolean; pid?: number | null; stubborn?: boolean; interactive?: boolean; answer?: boolean; layout?: UninstallDeps['layout']; killError?: string } = {}) {
   const lines: string[] = [];
   const removed: string[] = [];
   const emptied: string[] = [];
@@ -21,6 +21,9 @@ function harness(over: { mode?: InstallMode; platform?: NodeJS.Platform; service
     out: (line) => void lines.push(line),
     serviceInstalled: async () => over.serviceInstalled ?? false,
     removeService: async () => void events.push('removeService'),
+    workerInstalled: async () => over.worker ?? false,
+    removeWorker: async () => void (events.push('removeWorker'), ops.push('removeWorker')),
+    workerPairing: over.worker ? '/home/ann/.relay-worker/credential.json' : null,
     readPid: async () => over.pid ?? null,
     kill: (pid) => {
       if (over.killError) throw Object.assign(new Error(over.killError), { code: over.killError });
@@ -37,13 +40,15 @@ function harness(over: { mode?: InstallMode; platform?: NodeJS.Platform; service
   return { deps, lines, removed, emptied, events, ops };
 }
 
-test('uninstall removes the service, stops a running pid and app files, and keeps data and backups', async () => {
-  const h = harness({ serviceInstalled: true, pid: 77 });
+test('uninstall removes both services before the app files they run from, stops a running pid and app files, and keeps data and backups', async () => {
+  const h = harness({ serviceInstalled: true, worker: true, pid: 77 });
   expect(await uninstallRelay(h.deps, { purge: false, yes: false })).toBe(0);
-  expect(h.events).toEqual(['removeService', 'kill 77']);
+  expect(h.events).toEqual(['removeService', 'removeWorker', 'kill 77']);
   expect(h.removed).toEqual([layout.versionsDir, layout.toolsDir, layout.currentLink, `${layout.currentLink}.next`, join(layout.installDir, 'bin', 'relay'), layout.pidFile, layout.stateFile, layout.lockFile]);
   expect(h.emptied).toEqual([join(layout.installDir, 'bin'), layout.installDir]);
+  expect(h.ops[0]).toBe('removeWorker');
   expect(h.lines.join('\n')).toContain(`Kept your data in ${layout.dataHome}`);
+  expect(h.lines.join('\n')).toContain('worker pairing in /home/ann/.relay-worker/credential.json');
 });
 
 test('macOS uninstall also clears the launchd logs; Linux does not', async () => {

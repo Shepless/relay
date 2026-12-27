@@ -15,6 +15,7 @@ const NODE_PROGRAMS = {
   'relay-migrate-v2-to-v3': 'packages/storage/src/migrator/cli.ts',
   'relay-docker': 'packages/server/src/updater/main.ts',
   'relay-visual-qa': 'packages/engine/src/visual-qa/cli.ts',
+  'relay-worker': 'packages/engine/src/worker/main.ts',
 };
 const CLI_PROGRAM = { 'relay-cli': 'packages/server/src/cli/main.ts' };
 

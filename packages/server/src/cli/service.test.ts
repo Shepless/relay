@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { plistPath, unitPath } from './runtime';
-import { installService, renderLaunchdPlist, renderSystemdUnit, restartService, serviceStatus, startService, stopService, uninstallService, type ServiceContext } from './service';
+import { installService, renderLaunchdPlist, renderSystemdUnit, restartService, serviceStatus, startService, stopService, uninstallService, workerService, type ServiceContext } from './service';
 
 function context(platform: NodeJS.Platform, fail: (line: string) => boolean = () => false, overrides: Partial<ServiceContext> = {}) {
   const calls: string[] = [];
@@ -131,4 +131,17 @@ test('launchd stop waits for the agent to be gone and fails loudly when it never
 test('a failing restart aborts the install and other platforms are refused', async () => {
   await expect(installService(context('linux', (line) => line.includes('restart')).ctx)).rejects.toThrow(/restart relay.service failed/);
   await expect(installService(context('win32').ctx)).rejects.toThrow(/no user service for win32/);
+});
+
+test('the worker unit runs the daemon itself and takes every child process down with it, on Linux only', async () => {
+  const { ctx, calls } = context('linux');
+  expect(await workerService(ctx, '/srv/worker').install()).toBeNull();
+  const unit = readFileSync(unitPath(ctx.home, 'relay-worker.service'), 'utf8');
+  expect(unit).toContain('ExecStart="/usr/bin/node" "/home/me/.relay/current/dist/relay-worker.mjs" run\n');
+  expect(unit).toContain('KillMode=control-group\n');
+  expect(unit).toContain('Environment="RELAY_WORKER_HOME=/srv/worker"\n');
+  expect(calls).toContain('systemctl --user restart relay-worker.service');
+  await workerService(ctx).uninstall();
+  expect(existsSync(unitPath(ctx.home, 'relay-worker.service'))).toBe(false);
+  await expect(workerService(context('darwin').ctx).install()).rejects.toThrow('Linux only');
 });

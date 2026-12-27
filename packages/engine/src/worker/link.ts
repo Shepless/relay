@@ -1,0 +1,152 @@
+// The worker's side of the wire. Every connection is opened from here (the worker listens on nothing). The socket is
+// the session: when it closes its signal aborts, so whatever that session was asked to do is dropped, never resumed.
+import {
+  parseServerFrame, WORKER_PATHS, workerIdentity, workerPairRequest, type ServerFrame, type WorkerCapabilities,
+  type WorkerFrame, type WorkerIdentity,
+} from '@relay-v3/contract';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { BlockList, isIP } from 'node:net';
+import type { PairedWorker } from './credential';
+
+const HANDSHAKE_MS = 10_000;
+/** Well inside the 20 seconds of silence after which the server drops a worker. */
+const HEARTBEAT_MS = 5_000;
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_MS = 30_000;
+/** Unsent bytes beyond this mean the connection is dead but not yet closed. */
+const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+
+/** Where plain HTTP is accepted: this machine, private networks and Tailscale (100.64/10), all encrypted or local. */
+const PRIVATE = new BlockList();
+for (const [net, bits] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['169.254.0.0', 16], ['100.64.0.0', 10]] as const) {
+  PRIVATE.addSubnet(net, bits, 'ipv4');
+}
+PRIVATE.addAddress('::1', 'ipv6');
+PRIVATE.addSubnet('fc00::', 7, 'ipv6');
+PRIVATE.addSubnet('fe80::', 10, 'ipv6');
+
+type Lookup = (host: string) => Promise<readonly string[]>;
+const resolveHost: Lookup = async (host) => (await dnsLookup(host, { all: true })).map((found) => found.address);
+
+/** The server's address, refused unless it is HTTPS, or plain HTTP to a name that resolves only to private addresses. */
+async function serverUrl(server: string, path: string, lookup: Lookup): Promise<URL> {
+  const url = new URL(path, server);
+  if (url.username !== '' || url.password !== '') throw new Error('The server address must not carry a user name or password');
+  if (url.protocol === 'https:') return url;
+  if (url.protocol !== 'http:') throw new Error('The server address must start with https:// or http://');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addresses = isIP(host) ? [host] : await lookup(host);
+  if (addresses.length > 0 && addresses.every((address) => PRIVATE.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4'))) return url;
+  throw new Error(`Plain HTTP is only allowed to a private or Tailscale address; use https:// for ${url.host}`);
+}
+
+/** Trades a single-use pairing code for this worker's identity. Redirects are refused so the code goes nowhere else. */
+export async function redeemPairingCode(
+  server: string, code: string, fetchFn: typeof fetch = fetch, lookup: Lookup = resolveHost,
+): Promise<WorkerIdentity> {
+  const url = await serverUrl(server, WORKER_PATHS.pair, lookup);
+  const answer = await fetchFn(url, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(HANDSHAKE_MS),
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(workerPairRequest.parse({ code })),
+  });
+  if (!answer.ok) throw new Error(`The server refused the pairing code (HTTP ${answer.status}); codes work once and expire`);
+  return workerIdentity.parse(await answer.json());
+}
+
+/** One authenticated connection, as the code handling its frames sees it. */
+export interface WorkerSession {
+  /** Aborts when the connection ends: everything started for this session stops then. */
+  readonly signal: AbortSignal;
+  /** Does nothing once the session has ended, so a late result never reaches a newer connection. */
+  send(frame: WorkerFrame): void;
+}
+
+export interface LinkOptions {
+  readonly pairing: PairedWorker;
+  /** Asked before each connection. */
+  readonly capabilities: () => Promise<WorkerCapabilities>;
+  readonly onFrame: (frame: ServerFrame, session: WorkerSession) => void;
+  readonly log: (line: string) => void;
+  /** Ends the link for good. */
+  readonly signal: AbortSignal;
+  readonly open?: (url: string) => WebSocket;
+  readonly lookup?: Lookup;
+}
+
+/** Runs one connection until it ends; true when the server accepted this worker on it. */
+function connect(url: string, capabilities: WorkerCapabilities, options: LinkOptions): Promise<boolean> {
+  const { pairing, signal, log } = options;
+  return new Promise((done) => {
+    const socket = (options.open ?? ((to) => new WebSocket(to)))(url);
+    const ended = new AbortController();
+    let accepted = false;
+    let heartbeat: NodeJS.Timeout | undefined;
+    const send = (frame: WorkerFrame): void => {
+      if (!ended.signal.aborted) socket.send(JSON.stringify(frame));
+    };
+    const session: WorkerSession = { signal: ended.signal, send };
+    const end = (why: string): void => {
+      if (ended.signal.aborted) return;
+      ended.abort();
+      clearTimeout(deadline);
+      clearInterval(heartbeat);
+      signal.removeEventListener('abort', stop);
+      socket.close();
+      if (!signal.aborted) log(why);
+      done(accepted);
+    };
+    const stop = (): void => end('Stopping');
+    const deadline = setTimeout(() => end('The server did not answer in time'), HANDSHAKE_MS);
+    const beat = (): void => {
+      if (socket.bufferedAmount > MAX_BUFFERED_BYTES) return end('The connection stopped accepting data');
+      send({ type: 'heartbeat' });
+    };
+    const receive = (data: unknown): void => {
+      if (ended.signal.aborted) return;
+      const read = parseServerFrame(String(data));
+      if (!read.ok) return end(`The server sent something this worker cannot read: ${read.reason}`);
+      if (accepted) return options.onFrame(read.frame, session);
+      if (read.frame.type !== 'auth.ok') return end('The server sent work before accepting this worker');
+      accepted = true;
+      clearTimeout(deadline);
+      heartbeat = setInterval(beat, HEARTBEAT_MS);
+      log('Connected');
+    };
+    signal.addEventListener('abort', stop, { once: true });
+    socket.addEventListener('open', () => send({ type: 'auth', protocol: 1, workerId: pairing.workerId, credential: pairing.credential, capabilities }));
+    socket.addEventListener('message', (event) => receive(event.data));
+    socket.addEventListener('close', (event) => end(`Disconnected (${event.code})`));
+    socket.addEventListener('error', () => end('The connection failed'));
+  });
+}
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((done) => {
+    if (signal.aborted) return done();
+    const wake = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', wake);
+      done();
+    };
+    const timer = setTimeout(wake, ms);
+    signal.addEventListener('abort', wake, { once: true });
+  });
+}
+
+/** Stays connected until `signal` aborts, waiting longer after each failure up to 30 seconds. */
+export async function runLink(options: LinkOptions): Promise<void> {
+  let failures = 0;
+  while (!options.signal.aborted) {
+    let accepted = false;
+    try {
+      const capabilities = await options.capabilities();
+      const url = await serverUrl(options.pairing.server, WORKER_PATHS.link, options.lookup ?? resolveHost);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      if (!options.signal.aborted) accepted = await connect(url.href, capabilities, options);
+    } catch (error) {
+      options.log(error instanceof Error ? error.message : String(error));
+    }
+    failures = accepted ? 0 : failures + 1;
+    await pause(Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, failures - 1)), options.signal);
+  }
+}

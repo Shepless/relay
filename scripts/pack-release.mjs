@@ -16,6 +16,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
  */
 export const REQUIRED_RELEASE_FILES = ['dist/relay-cli.mjs', 'dist/relay-server.mjs', 'dist/relay-engine.mjs', 'dist/relay-mcp.mjs', 'dist/web/index.html'];
 
+/** Packed into every release but not needed to boot Relay, so installing an older release without it still works. */
+const PACKED_PROGRAMS = ['dist/relay-worker.mjs'];
+
 /** The release version: RELAY_VERSION, else the latest git tag (either may carry a `v`), else the root package.json version (e.g. no .git in Docker). */
 export function releaseVersion(env = process.env, root = ROOT) {
   const fromEnv = env.RELAY_VERSION?.trim();
@@ -41,7 +44,7 @@ export function normalizePermissions(dir, isRoot = true) {
 
 /** Packs `dist` into `out`; returns the tarball path and its SHA-256. */
 export function packRelease({ dist, out, version }) {
-  for (const file of REQUIRED_RELEASE_FILES) {
+  for (const file of [...REQUIRED_RELEASE_FILES, ...PACKED_PROGRAMS]) {
     if (!existsSync(join(dist, file.slice('dist/'.length)))) throw new Error(`The release is missing ${file}`);
   }
   const staging = mkdtempSync(join(tmpdir(), 'relay-pack-'));

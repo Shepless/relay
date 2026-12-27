@@ -8,21 +8,23 @@ import { createInterface } from 'node:readline/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { WORKER_HOME } from '@relay-v3/contract';
 import { backupRelay, restoreDatabases } from '../updater/backup';
 import { realClock } from '../updater/health';
 import { noDataMessage, readToken, resetAccess, storedPort } from './auth-cli';
 import { commandOf, installRelayService, launchArgsOf, startRelay } from './launch';
 import { releasePidFile } from './pid-file';
-import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, pidAlive, portOf, detectInstallMode, realProbe, type InstallMode } from './runtime';
+import { fetchHealth, layoutOf, MIN_NODE, nodeVersionOk, openBrowser, pidAlive, portOf, detectInstallMode, realProbe, workerPairingFile, type InstallMode } from './runtime';
 import { applyUpdate, latestRelease, parseApplyArgs, serverControlFor, spawnApply, stageRelease, type DirectOps } from './self-update';
 import { uninstallFlagsOf, uninstallRelay } from './uninstall';
-import { execRun, installService, restartService, serviceContextOf, serviceStatus, startService, uninstallService } from './service';
+import { execRun, installService, restartService, serviceContextOf, serviceStatus, startService, uninstallService, workerService } from './service';
+import { readSecret, workerCommand } from './worker';
 
 /** Replaced by esbuild's `define` in scripts/build.mjs. */
 declare const __RELAY_BUILD_VERSION__: string | undefined;
 const VERSION = typeof __RELAY_BUILD_VERSION__ === 'string' ? __RELAY_BUILD_VERSION__ : '0.0.0-dev';
 const SCRIPT = fileURLToPath(import.meta.url);
-const HELP = `relay [start] [path] [--no-open] | serve | service install [--no-open]|status|uninstall | uninstall [--purge] [--yes] | update [--check] [--version <v>] | auth token|reset | --version`;
+const HELP = `relay [start] [path] [--no-open] | serve | service install [--no-open]|status|uninstall | uninstall [--purge] [--yes] | update [--check] [--version <v>] | auth token|reset | worker pair <server-url>|run|service install|status|uninstall | --version`;
 const env = process.env;
 const layout = layoutOf(env);
 const globalDbPath = join(layout.dataHome, layout.globalDbName);
@@ -33,6 +35,9 @@ const mode = (): InstallMode => detectInstallMode(realProbe(SCRIPT));
 const localPort = (): number => portOf(env, () => storedPort(layout.dataHome, globalDbPath));
 
 const serviceContext = () => serviceContextOf(layout, SCRIPT);
+
+const helper = () => workerService(serviceContext(), env[WORKER_HOME.variable]);
+const pairingFile = workerPairingFile(env);
 
 const serverEntry = (): string => join(dirname(SCRIPT), 'relay-server.mjs');
 const isNativeService = (m: InstallMode): boolean => m === 'native-systemd' || m === 'native-launchd';
@@ -115,6 +120,9 @@ async function uninstall(argv: readonly string[]): Promise<number> {
       out,
       serviceInstalled: async () => supported && (await serviceStatus(ctx)).installed,
       removeService: () => uninstallService(ctx),
+      workerInstalled: async () => ctx.platform === 'linux' && (await helper().status()).installed,
+      removeWorker: () => helper().uninstall(),
+      workerPairing: existsSync(pairingFile) ? pairingFile : null,
       readPid: direct.readPid,
       kill: direct.kill,
       alive: direct.alive,
@@ -198,6 +206,29 @@ async function auth(action: string | undefined): Promise<number> {
   return 0;
 }
 
+const workerEntry = join(dirname(SCRIPT), 'relay-worker.mjs');
+
+/** Runs `relay-worker.mjs` until it exits; `input` reaches it on standard input, never as an argument or variable. */
+function runWorkerProgram(args: readonly string[], input?: string): Promise<number> {
+  const child = spawn(process.execPath, [workerEntry, ...args], { stdio: [input === undefined ? 'inherit' : 'pipe', 'inherit', 'inherit'] });
+  child.stdin?.end(`${input}\n`);
+  const forward = (signal: NodeJS.Signals) => () => void child.kill(signal);
+  process.on('SIGINT', forward('SIGINT'));
+  process.on('SIGTERM', forward('SIGTERM'));
+  return new Promise((done, fail) => {
+    child.on('error', fail);
+    child.on('exit', (code) => done(code ?? 1));
+  });
+}
+
+const worker = (argv: readonly string[]): Promise<number> => workerCommand(argv, {
+  out,
+  run: runWorkerProgram,
+  readCode: () => readSecret('Pairing code: ', process.stdin, process.stdout),
+  paired: () => existsSync(pairingFile),
+  service: helper(),
+});
+
 const version = (): number => (out(`v${VERSION}`), 0);
 const COMMANDS: Readonly<Record<string, (rest: readonly string[]) => Promise<number> | number>> = {
   start,
@@ -206,6 +237,7 @@ const COMMANDS: Readonly<Record<string, (rest: readonly string[]) => Promise<num
   uninstall,
   update,
   auth: (rest) => auth(rest[0]),
+  worker,
   '--version': version,
   '-v': version,
   '_apply-update': applyDetached,
