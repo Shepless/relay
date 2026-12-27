@@ -154,9 +154,10 @@ const BASE_FLAGS = [
 
 /**
  * For containers and Linux hosts only, which cannot be relied on to have the user namespaces Chromium's sandbox needs, a
- * GPU or a large /dev/shm. A native Mac keeps its sandbox and its GPU, so 3D drawing is reported as the machine does it.
+ * GPU or a large /dev/shm, so WebGL is drawn in software (SwiftShader). A native Mac keeps its sandbox and its GPU, so
+ * 3D drawing is reported as the machine does it.
  */
-const LINUX_FLAGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+const LINUX_FLAGS = ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 
 /** A loopback host (`localhost`, an IPv4 `127.x.x.x`, or `[::1]`) with an optional port. */
 const LOOPBACK_HOST_PORT = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::(\d{1,5}))?$/i;

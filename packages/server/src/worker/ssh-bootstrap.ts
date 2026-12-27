@@ -60,7 +60,7 @@ const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** `script` as the remote login shell will run it, with a POSIX `sh` whatever that shell is. */
 const remote = (script: string): string =>
-  `sh -lc ${quote(`set -e\nPATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"\n[ "$(uname -s)" != Linux ] || export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"\n${script}`)}`;
+  `sh -lc ${quote(`set -e\nPATH="$HOME/.relay/node/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"\n[ "$(uname -s)" != Linux ] || export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"\n${script}`)}`;
 
 /** A Mac's LaunchAgent can only load into a graphical login session, so that is checked before a pairing code is spent. */
 const CHECK = `case "$(uname -s)" in Linux|Darwin) ;; *) echo "A Relay worker runs on Linux or macOS only" >&2; exit 1 ;; esac
@@ -70,20 +70,58 @@ if [ "$(uname -s)" = Darwin ] && ! launchctl print "gui/$(id -u)" >/dev/null 2>&
 fi`;
 const RELAY = '"$HOME/.relay/bin/relay"';
 
+/** The Node put on a Linux machine that has none new enough for Relay (`engines.node`), in the user's home so no sudo. */
+const NODE_VERSION = 'v22.22.0';
+const NODE_DIST = `https://nodejs.org/dist/${NODE_VERSION}`;
+
+/** Unpacked beside its final place and moved in only once verified and seen to run, so a failure leaves nothing half-done. */
+const ENSURE_NODE = `node_ok() {
+  command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=20)?0:1)'
+}
+if [ "$(uname -s)" = Linux ] && ! node_ok; then
+  case "$(uname -m)" in
+    x86_64) arch=x64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) echo "No Node.js download for $(uname -m). Install Node.js 22.20 or later on that machine, then try again" >&2; exit 1 ;;
+  esac
+  mkdir -p "$HOME/.relay"
+  (
+    staging=$(mktemp -d "$HOME/.relay/.node-XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    name=node-${NODE_VERSION}-linux-$arch
+    curl -fsSL ${NODE_DIST}/$name.tar.gz -o "$staging/$name.tar.gz"
+    curl -fsSL ${NODE_DIST}/SHASUMS256.txt -o "$staging/SHASUMS256.txt"
+    (cd "$staging" && grep " $name.tar.gz\\$" SHASUMS256.txt | sha256sum -c - >/dev/null) || { echo "The Node.js download did not match its SHA-256 checksum" >&2; exit 1; }
+    tar -xzf "$staging/$name.tar.gz" -C "$staging"
+    "$staging/$name/bin/node" -v >/dev/null || { echo "The downloaded Node.js does not run on that machine. Install Node.js 22.20 or later there, then try again" >&2; exit 1; }
+    rm -rf "$HOME/.relay/node"
+    mv "$staging/$name" "$HOME/.relay/node"
+  )
+  PATH="$HOME/.relay/node/bin:$PATH"
+fi`;
+
 /** Installs the server's own release when it is one, else the latest. */
-const install = (version: string): string => `file=$(mktemp)
+const install = (version: string): string => `${ENSURE_NODE}
+file=$(mktemp)
 trap 'rm -f "$file"' EXIT
 curl -fsSL ${INSTALLER} -o "$file"
 ${/^\d+\.\d+\.\d+$/.test(version) ? `RELAY_VERSION=${version} ` : ''}sh "$file" --no-service`;
 
-/** Without linger a Linux machine stops the service soon after this SSH session closes, so a refusal fails the setup. */
+/**
+ * Without linger a Linux machine stops the service soon after this SSH session closes. It is switched on here when the user is
+ * root or has password-less sudo; otherwise the setup fails with what to run.
+ */
 const START = `${RELAY} worker service install
 if [ "$(uname -s)" = Linux ]; then
   user=$(id -un)
-  loginctl show-user "$user" -p Linger | grep -qx Linger=yes || {
-    echo "The worker would stop when SSH disconnects. On that machine run: sudo loginctl enable-linger $user - then try again" >&2
-    exit 1
-  }
+  lingers() { loginctl show-user "$user" -p Linger | grep -qx Linger=yes; }
+  if ! lingers; then
+    if [ "$(id -u)" = 0 ]; then loginctl enable-linger "$user" || true; else sudo -n loginctl enable-linger "$user" || true; fi
+    lingers || {
+      echo "The worker would stop when SSH disconnects. On that machine run: sudo loginctl enable-linger $user - then try again" >&2
+      exit 1
+    }
+  fi
 fi`;
 
 export interface BootstrapOptions {

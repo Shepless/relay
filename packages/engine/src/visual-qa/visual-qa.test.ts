@@ -65,11 +65,11 @@ test('static HTML closes the loopback proxy bypass; a URL bypasses only its own 
   expect(allowHostOf(new URL('https://[::1]/x'))).toBe('[::1]:443');
 });
 
-test('a native Mac keeps the browser sandbox and GPU; Linux and its containers drop them; both keep the network fence', () => {
+test('a native Mac keeps the browser sandbox and GPU; Linux drops the sandbox and draws 3D in software; both keep the network fence', () => {
   const mac = chromiumFlags('/tmp/p', {}, 'darwin');
   const linux = chromiumFlags('/tmp/p', {}, 'linux');
-  const dropped = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
-  expect(linux.filter((flag) => !mac.includes(flag))).toEqual(dropped);
+  const added = ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+  expect(linux.filter((flag) => !mac.includes(flag))).toEqual(added);
   expect(mac.filter((flag) => !linux.includes(flag))).toEqual([]);
   expect(mac).toEqual(expect.arrayContaining(['--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp']));
 });
@@ -349,4 +349,24 @@ test.skipIf(!findChromiumBinary().path)('real Chromium: flags rigid 100vh fixed 
   );
   const safe = await runVisualQa({ target: 'designs/safe.html', root, outDir: out, viewports: ['mobile'] });
   expect(safe.ok ? safe.issues : safe).toEqual([]);
+}, 60_000);
+
+test.skipIf(!findChromiumBinary().path)('real Chromium: a WebGL context draws and its pixels read back', async () => {
+  const page = await cdpBrowserDriver().open(AbortSignal.timeout(30_000));
+  if ('unavailable' in page) throw new Error(page.unavailable);
+  try {
+    await page.load({ kind: 'html', html: '<canvas width="4" height="4"></canvas>' });
+    const pixel = await page.evaluate(`(() => {
+      const gl = document.querySelector('canvas').getContext('webgl');
+      if (!gl) return null;
+      gl.clearColor(1, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const out = new Uint8Array(4);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+      return Array.from(out);
+    })()`);
+    expect(pixel).toEqual([255, 0, 0, 255]);
+  } finally {
+    await page.close();
+  }
 }, 60_000);

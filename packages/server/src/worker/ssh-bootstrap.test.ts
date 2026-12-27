@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -53,7 +53,7 @@ test('stops at the first failure or when the worker never connects, and refuses 
   expect(workerOrigin('http://a;rm')).toBeNull();
 });
 
-test('accepts Linux and logged-in macOS only, and on Linux fails when the worker would stop after SSH disconnects', async () => {
+test('accepts Linux and logged-in macOS only, and on Linux switches linger on or fails when the worker would stop after SSH disconnects', async () => {
   const { calls, options } = setup();
   await bootstrapOverSsh(options);
   const home = mkdtempSync(join(tmpdir(), 'relay-ssh-bootstrap-'));
@@ -71,6 +71,13 @@ test('accepts Linux and logged-in macOS only, and on Linux fails when the worker
       return spawnSync('sh', ['-c', calls[step]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
     };
     program('.local/bin/launchctl', '[ "$1 $2" = "print gui/$(id -u)" ]');
+    // `enable-linger` works only where sudo (or being root) allows it, and then `show-user` reports it
+    const lingerable = (allowed: boolean): void => {
+      rmSync(join(home, 'lingering'), { force: true });
+      program('.local/bin/sudo', `[ "$1" = -n ] || exit 9\nshift\n${allowed ? 'exec "$@"' : 'exit 1'}`);
+      program('.local/bin/id', 'case "$1" in -u) echo 1000 ;; *) echo me ;; esac');
+      program('.local/bin/loginctl', `if [ "$1" = enable-linger ]; then echo "$2" >> "$HOME/enabled"; ${allowed ? ': > "$HOME/lingering"' : 'exit 1'}; exit 0; fi\nif [ -f "$HOME/lingering" ]; then echo Linger=yes; else echo Linger=no; fi`);
+    };
     expect([remote(0, 'Linux').status, remote(0, 'Darwin').status]).toEqual([0, 0]);
     program('.local/bin/launchctl', 'exit 113'); // a Mac nobody is logged in to
     expect(remote(0, 'Darwin')).toMatchObject({ status: 1, stderr: expect.stringContaining('logged in') });
@@ -78,9 +85,58 @@ test('accepts Linux and logged-in macOS only, and on Linux fails when the worker
     expect(remote(0, 'FreeBSD')).toMatchObject({ status: 1, stderr: expect.stringContaining('Linux or macOS only') });
     expect(remote(3, 'Darwin').status).toBe(0); // no linger on macOS
     expect(remote(3, 'Linux', 'yes').status).toBe(0);
-    const refused = remote(3, 'Linux');
+    const linux = () => (program('.local/bin/uname', 'echo Linux'), spawnSync('sh', ['-c', calls[3]!.args.at(-1)!], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' }));
+    lingerable(true);
+    expect(linux().status).toBe(0);
+    expect(readFileSync(join(home, 'enabled'), 'utf8')).toBe('me\n');
+    lingerable(false);
+    const refused = linux();
     expect(refused.status).toBe(1);
-    expect(refused.stderr).toContain('sudo loginctl enable-linger');
+    expect(refused.stderr).toContain('sudo loginctl enable-linger me');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('installs a checksummed Node in the home folder only when a Linux machine has none new enough', async () => {
+  const { calls, options } = setup();
+  await bootstrapOverSsh(options);
+  const script = calls[1]!.args.at(-1)!;
+  const home = mkdtempSync(join(tmpdir(), 'relay-ssh-node-'));
+  const bin = join(home, '.local/bin');
+  const program = (name: string, body: string): void => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  try {
+    mkdirSync(bin, { recursive: true });
+    program('uname', 'if [ "$1" = -m ]; then echo aarch64; else echo Linux; fi');
+    // the system's Node is too old: its version check fails
+    program('node', 'exit 1');
+    // serves a Node tarball and its checksum list, and an installer that records which `node` it finds
+    program('curl', `echo "$2" >> "$HOME/fetched"
+case "$2" in
+  *.tar.gz) d=$(mktemp -d); name=$(basename "$2" .tar.gz); mkdir -p "$d/$name/bin"; printf '#!/bin/sh\\nexit 0\\n' > "$d/$name/bin/node"; chmod +x "$d/$name/bin/node"; tar -czf "$4" -C "$d" "$name"; rm -rf "$d" ;;
+  */SHASUMS256.txt) cd "$(dirname "$4")"; if [ -f "$HOME/tampered" ]; then echo "0000  node-v22.22.0-linux-arm64.tar.gz" > "$4"; else sha256sum node-*.tar.gz > "$4"; fi ;;
+  *) echo 'command -v node > "$HOME/used"' > "$4" ;;
+esac`);
+    // macOS has no `sha256sum`, and this test runs the Linux branch there too
+    program('sha256sum', `[ "$1" = -c ] && { read -r sum file; [ "$(shasum -a 256 "$file" | cut -d ' ' -f 1)" = "$sum" ]; exit; }\nexec shasum -a 256 "$@"`);
+    const run = () => spawnSync('sh', ['-c', script], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
+
+    writeFileSync(join(home, 'tampered'), '');
+    expect(run()).toMatchObject({ status: 1, stderr: expect.stringContaining('checksum') });
+    expect(existsSync(join(home, '.relay/node'))).toBe(false);
+    rmSync(join(home, 'tampered'));
+
+    expect(run()).toMatchObject({ status: 0 });
+    expect(readFileSync(join(home, 'fetched'), 'utf8')).toContain('https://nodejs.org/dist/v22.22.0/node-v22.22.0-linux-arm64.tar.gz');
+    expect(readFileSync(join(home, 'used'), 'utf8').trim()).toBe(join(home, '.relay/node/bin/node'));
+
+    // already there and first on PATH: nothing more is downloaded
+    rmSync(join(home, 'fetched'));
+    expect(run().status).toBe(0);
+    expect(readFileSync(join(home, 'fetched'), 'utf8')).not.toContain('nodejs.org');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
