@@ -123,7 +123,8 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   setCheck(conn);
   // Whether a merge is worth holding back for a neighbour: only once it has to be tested again, on a local branch.
   const shares = (id: string): Promise<boolean> => queue.awaitsSharedCheck(id, String(runtimeRow(conn, id).run_id), 'merge');
-  expect(await shares('s2')).toBe(false);
+  while (sliceRow(conn, 's1').step !== 'merge') await runner.advance('s1');
+  expect(await shares('s1')).toBe(false);
 
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(s1Tip);
@@ -161,6 +162,28 @@ test('a build rebased by a merge recovery its check has not confirmed is re-test
 
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
   expect(retested).toHaveLength(1);
+  expect(landed.map(({ retested: again }) => again)).toEqual([true]);
+});
+
+test('with a project check, a build its workflow never tested is checked before it lands, even on an unmoved main', async () => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { queue, landed, retested } = testQueue(conn, worktrees, [false]);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, testClock());
+  addSlice(conn, 's1');
+  runner.start('s1', { ...FLOW, steps: FLOW.steps.filter((step) => step.step_type !== 'command') });
+  const runId = String(runtimeRow(conn, 's1').run_id);
+  commit((await worktrees.createBuild(runId, 'relay/s1')).path, { 'a.txt': 'a' }, 's1');
+  const main = sh(repo.repo, 'rev-parse', 'main');
+  while (sliceRow(conn, 's1').step !== 'merge') await runner.advance('s1');
+  expect(await queue.awaitsSharedCheck('s1', runId, 'merge')).toBe(true);
+
+  // The first check fails and nothing lands; the next passes.
+  await runner.advance('s1');
+  expect([sh(repo.repo, 'rev-parse', 'main'), retested.length]).toEqual([main, 1]);
+  expect(await runner.run('s1')).toEqual({ status: 'done' });
+  expect(retested).toHaveLength(2);
   expect(landed.map(({ retested: again }) => again)).toEqual([true]);
 });
 
