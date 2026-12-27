@@ -6,10 +6,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { snapshot, V2_PACKS, writeV2Home, writeV2Packs } from './fixture';
 import { importV2Setup } from './import-setup';
 import { backfillV2Setup, migrateV2ToV3 } from './index';
+
+// Disk and SQLite imports take 5–7 s on a heavily loaded host, past Vitest's 5 s default.
+vi.setConfig({ testTimeout: 15_000 });
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '../../../../scripts/import-v2-setup.mjs');
 const roots: string[] = [];

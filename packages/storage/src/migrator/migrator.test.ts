@@ -3,11 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isId } from '@relay-v3/contract';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { plainConnection } from '../global/fixture';
 import { migrate, migrateV2ToV3, PROJECT_MIGRATIONS } from '../index';
 import { migratedProjectDb } from '../project/fixture';
 import { snapshot, V2_FOUNDATION_DESCRIPTION, V2_PACKS, writeV2Home, writeV2Packs } from './fixture';
+
+// Disk and SQLite imports take 5–7 s on a heavily loaded host, past Vitest's 5 s default.
+vi.setConfig({ testTimeout: 15_000 });
 
 const NOW = () => 1_000_000;
 const roots: string[] = [];
