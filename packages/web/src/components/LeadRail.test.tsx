@@ -9,8 +9,9 @@ afterEach(() => { unmountPages(); vi.unstubAllGlobals(); localStorage.removeItem
 const noop = () => undefined;
 const props = { projectId: 'p', runningAgents: [], leadChats: [], onOpenSlice: noop, onViewCode: noop, onOpenAgent: noop, onOpenMessage: noop, onOpenPlaybook: noop };
 function desktop() { vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === XL_UP, addEventListener: noop, removeEventListener: noop })); }
-function mountRail() {
+function mountRail(panel: string | null = 'inbox') {
   desktop();
+  window.location.hash = panel === null ? '' : `#/p/p/lead?panel=${panel}`;
   return renderOnWire(<LeadRail {...props} />);
 }
 function dock() {
@@ -52,12 +53,14 @@ const report = (entityId: string, over: object) => ({
 });
 const inbox = { items: [report('Check the deploy', {}), report('Elsewhere', { sessionId: '99999999-2222-4333-8444-555555555555' })], counts: { high: 2, normal: 0, low: 0 }, more: [], snoozed: [] };
 
-test('the panel opens on Inbox, keeps its tab in the address and has no Source tab', async () => {
-  const wire = mountRail();
-  expect(tabs().map((tab) => tab.textContent)).toEqual(['Inbox', 'Agents', 'Terminal']);
+test('the panel opens on Agents, keeps its tab in the address and has no Source tab', async () => {
+  const wire = mountRail(null);
+  expect(tabs().map((tab) => tab.textContent)).toEqual(['Agents', 'Inbox', 'Terminal']);
   await wire.show('inbox', inbox);
-  expect(tabs()[0]!.textContent).toBe('Inbox2 high priority');
+  expect(tabs()[1]!.textContent).toBe('Inbox2 high priority');
   act(() => tabs()[1]!.click());
+  expect(window.location.hash).toBe('#/p/p/lead?panel=inbox');
+  act(() => tabs()[0]!.click());
   expect(window.location.hash).toBe('#/p/p/lead?panel=agents');
   await wire.show('workRail', { active: [], queued: [], playbooks: [],
     gates: [{ releaseId: 'rel-1', milestoneCode: 'M127', milestoneTitle: 'Source', version: 'v1.2.0', updatedAt: 0 }] });
@@ -69,6 +72,7 @@ const PLAN = { sessionId: CHAT, title: 'Plan', role: 'lead', state: 'idle', done
 
 test('a card about a Lead message goes to it, with no button to open the chat', async () => {
   desktop();
+  window.location.hash = '#/p/p/lead?panel=inbox';
   const opened: Array<readonly [SessionId, number]> = [];
   const wire = renderOnWire(
     <LeadRail {...props} leadChats={[PLAN]}
@@ -94,12 +98,14 @@ test('Open on a waiting or failed playbook opens it over Lead, its chat open or 
   const pressAll = () => Array.from(document.querySelectorAll('button')).filter((each) => each.textContent === 'Open').forEach((each) => act(() => each.click()));
   const onOpenPlaybook = (runId: RunId) => void told.push(runId);
   desktop();
+  window.location.hash = '#/p/p/lead?panel=inbox';
   await renderOnWire(<LeadRail {...props} leadChats={[PLAN]} onOpenPlaybook={onOpenPlaybook} />).show('inbox', { ...inbox, items });
   pressAll();
   expect(told).toEqual(runs);
   unmountPages();
   vi.unstubAllGlobals();
   told.length = 0;
+  window.location.hash = '#/p/p/lead?panel=inbox';
   await renderOnWire(<LeadActivity {...props} open onOpenChange={(open) => void told.push(`open: ${open}`)} onOpenPlaybook={onOpenPlaybook} />).show('inbox', { ...inbox, items: items.slice(0, 1) });
   pressAll();
   expect(told).toEqual(['open: false', runs[0]]);

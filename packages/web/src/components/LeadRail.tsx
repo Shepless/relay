@@ -27,11 +27,11 @@ const LeadTerminal = lazy(() => import('./LeadTerminal'));
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 
-const LEAD_TABS = ['inbox', 'agents', 'terminal'] as const;
+const LEAD_TABS = ['agents', 'inbox', 'terminal'] as const;
 type LeadTab = (typeof LEAD_TABS)[number];
 
 /**
- * The panel tab the address names (`?panel=`), null when it names none. Docked, that is Inbox; below `xl` the sheet is
+ * The panel tab the address names (`?panel=`), null when it names none. Docked, that is Agents; below `xl` the sheet is
  * open exactly while one is named, so a link can open it.
  */
 export function useLeadPanel(projectId: string) {
@@ -274,11 +274,11 @@ export function LeadShortcuts({ projectId, runningAgents, onPick }: LeadShortcut
   const { high } = useRailInbox(projectId);
   return (
     <>
-      <Button variant="toolbar" icon="inbox" title="Inbox" aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
-        <HighCount count={high} />
-      </Button>
       <Button variant="toolbar" icon="bot" title="Agents" aria-label={activeCount ? `Agents, ${activeCount} running` : 'Agents'} onClick={() => onPick('agents')}>
         <RunningCount count={activeCount} />
+      </Button>
+      <Button variant="toolbar" icon="inbox" title="Inbox" aria-label={high ? `Inbox, ${high} high priority` : 'Inbox'} onClick={() => onPick('inbox')}>
+        <HighCount count={high} />
       </Button>
       <IconButton variant="toolbar" icon="terminal" label="Terminal" onClick={() => onPick('terminal')} />
     </>
@@ -291,11 +291,11 @@ function useRailView(props: LeadRailProps) {
   const inbox = useRailInbox(props.projectId);
   const actions = useInboxActions();
   const panel = useLeadPanel(props.projectId);
-  const tab = panel.tab ?? 'inbox';
+  const tab = panel.tab ?? 'agents';
   return {
     header: <SegmentedControl block aria-label="Inspector" size="slim" value={tab} onValueChange={(next) => panel.show(next as LeadTab)} items={[
-      { value: 'inbox', label: <><Icon name="inbox" />Inbox<HighCount count={inbox.high} /></> },
       { value: 'agents', label: <><Icon name="bot" />Agents<RunningCount count={facts.activeCount} /></> },
+      { value: 'inbox', label: <><Icon name="inbox" />Inbox<HighCount count={inbox.high} /></> },
       { value: 'terminal', label: <><Icon name="terminal" />Terminal</> },
     ]} />,
     panel: tab === 'terminal' ? (
