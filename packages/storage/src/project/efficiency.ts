@@ -283,8 +283,9 @@ const SELECT_STALE = `SELECT id, run_id AS runId, created_at AS createdAt, last_
   SELECT id, run_id, created_at, last_heartbeat_at
   FROM step_dispatches WHERE ended_at IS NULL AND last_heartbeat_at IS NULL AND created_at < ?`;
 
+/** Thinking tokens are already inside output tokens, so the token total never adds them. */
 const SELECT_RUN_MEASURES = `SELECT total(active_ms) AS activeMs, total(wait_ms) AS waitMs, total(held_ms) AS heldMs,
-    total(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + thought_tokens) AS tokens,
+    total(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) AS tokens,
     total(cost_usd) AS costUsd
   FROM step_dispatches WHERE run_id = ?`;
 

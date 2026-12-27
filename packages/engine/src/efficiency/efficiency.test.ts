@@ -1,5 +1,5 @@
 import type { WorkflowStep } from '@relay-v3/contract';
-import { BlobStore } from '@relay-v3/storage';
+import { BlobStore, EfficiencyStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -170,12 +170,12 @@ test('a release dispatch rolls its turns up when it ends, reported and estimated
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, state, created_at, updated_at) VALUES ('s1', 'writer', 'acp', 'gemini-4-neon', 'd1', 'open', 1, 1);
     INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, model_id, input_tokens, cost_usd, cost_source, active_ms, telemetry_quality)
       VALUES ('s1', 'd1', 1, 'task', 'done', 1, 'claude-opus-5-5', 10, 0.5, 'reported', 400, 'full'),
-        ('s1', 'd1', 2, 'task', 'done', 1, 'gemini-4-neon', 1000000, 3, 'estimated', 600, 'partial');`);
+        ('s1', 'd1', 2, 'task', 'done', 1, 'gemini-4-neon', 1000000, 7, 'estimated', 600, 'partial');`);
 
   expect(conn.transaction(() => new ReleaseStore(conn).finishDispatch('rel', 'd1', 'succeeded', null, 5))).toBe(true);
   expect(conn.prepare(`SELECT outcome, input_tokens AS inputTokens, cost_usd AS costUsd, cost_source AS costSource,
       active_ms AS activeMs, telemetry_quality AS quality FROM step_dispatches WHERE id = 'd1'`).get())
-    .toEqual({ outcome: 'succeeded', inputTokens: 1_000_010, costUsd: 3.5, costSource: 'mixed', activeMs: 1_000, quality: 'partial' });
+    .toEqual({ outcome: 'succeeded', inputTokens: 1_000_010, costUsd: 7.5, costSource: 'mixed', activeMs: 1_000, quality: 'partial' });
 });
 
 const stepOf = (wf: ReturnType<typeof workflow>, type: WorkflowStep['step_type']): WorkflowStep => {
@@ -254,6 +254,9 @@ test('settling a model dispatch records real time, cache and cost on step_dispat
     activeMs: 2_000, waitMs: 300,
   });
   expect(Number(slice?.costUsd)).toBeCloseTo(Number(dispatch?.costUsd) + 0.25, 6);
+
+  // The 150 thinking tokens are part of the 600 output tokens, so the run total leaves them out.
+  expect(new EfficiencyStore(conn).runMeasures(String(dispatch?.runId)).tokens).toBe(6_800);
 
   const { rankings, steps } = readEfficiency(conn, { since: 0, until: clock.now() + 1 });
   expect(rankings[0]).toMatchObject({

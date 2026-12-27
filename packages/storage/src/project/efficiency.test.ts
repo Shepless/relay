@@ -105,6 +105,8 @@ test('the watchdog finds running dispatches gone quiet, and run measures add up 
     { id: 'just-started', ended: false, createdAt: cutOff + 5 },
     { id: 'finished', run: 'r1', heartbeatAt: cutOff - 1_000, cost: 0.5, activeMs: 300, tokens: [10, 20, 5] },
   ]);
+  // Thinking tokens sit inside output tokens, so they add nothing to a run's total.
+  db.exec("UPDATE step_dispatches SET output_tokens = 7, thought_tokens = 4 WHERE id = 'finished'");
 
   const stale = await withinBudget(db, { maxQueries: 1 }, (counted) => new EfficiencyStore(plainConnection(counted)).findStaleDispatches(cutOff));
   expect(stale).toEqual([
@@ -113,7 +115,7 @@ test('the watchdog finds running dispatches gone quiet, and run measures add up 
   ]);
 
   const measures = (runId: string) => withinBudget(db, { maxQueries: 1 }, (counted) => new EfficiencyStore(plainConnection(counted)).runMeasures(runId));
-  expect(await measures('r1')).toEqual({ activeMs: 1300, waitMs: 0, heldMs: 0, tokens: 35, costUsd: 1.5 });
+  expect(await measures('r1')).toEqual({ activeMs: 1300, waitMs: 0, heldMs: 0, tokens: 42, costUsd: 1.5 });
   expect(await measures('missing')).toEqual({ activeMs: 0, waitMs: 0, heldMs: 0, tokens: 0, costUsd: 0 });
   db.close();
 });
@@ -126,14 +128,15 @@ test('a dispatch costs each turn on its own: reported dollars stay, unreported t
     INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('s', 'Coder', 'agy', 'open', 1, 1);
     INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, model_id, input_tokens, cost_usd, cost_source, telemetry_quality) VALUES
       ('s', 'mixed', 1, 'task', 'done', 1, 'gemini-4-neon', 1000, 0.5, 'reported', 'full'),
-      ('s', 'mixed', 2, 'task', 'done', 1, 'gemini-4-neon', 1000000, 3, 'estimated', 'partial'),
+      ('s', 'mixed', 2, 'task', 'done', 1, 'gemini-4-neon', 1000000, 7, 'estimated', 'partial'),
       ('s', 'unpriced', 3, 'task', 'done', 1, 'gemini-4-neon', 1000000, 0, NULL, 'full');`);
   const telemetry = (id: string) =>
     withinBudget(db, { maxQueries: 1 }, (counted) => new EfficiencyStore(plainConnection(counted)).dispatchTelemetry(id));
 
   const mixed = await telemetry('mixed');
   expect(mixed).toMatchObject({ turnCount: 2, inputTokens: 1_001_000, costSource: 'mixed', telemetryQuality: 'partial' });
-  expect(mixed.costUsd).toBeCloseTo(3.5, 9);
+  // The saved $7 stands, though today's price for those tokens is $3.
+  expect(mixed.costUsd).toBeCloseTo(7.5, 9);
   expect(await telemetry('unpriced')).toMatchObject({ turnCount: 1, costUsd: 0, costSource: null });
   expect(await telemetry('none')).toMatchObject({ turnCount: 0, costUsd: 0, costSource: null, telemetryQuality: null });
 });
