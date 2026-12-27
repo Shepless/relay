@@ -15,6 +15,8 @@ export interface AdoptTarget {
   readonly path: string;
   readonly branch: string;
   readonly runId: string;
+  /** Told of a result just before its files move, so what it changes for the build is recorded before a crash could hide it. */
+  readonly beforeLanding?: (adoption: Adoption) => Promise<void>;
 }
 
 /** What a worker sent back: the bundle file, the job it answers, the commit that job started from and the commit it ended on. */
@@ -48,7 +50,8 @@ async function standing({ path, branch }: AdoptTarget): Promise<string | null> {
 }
 
 /** Files and index first, the branch last (and only from the input commit); then the result needs no ref of its own. */
-async function land(repoDir: string, { path, branch }: AdoptTarget, adoption: Adoption): Promise<void> {
+async function land(repoDir: string, { path, branch, beforeLanding }: AdoptTarget, adoption: Adoption): Promise<void> {
+  await beforeLanding?.(adoption);
   await runGit(path, ['read-tree', '--reset', '-u', adoption.tip]);
   await runGit(path, ['update-ref', `refs/heads/${branch}`, adoption.tip, adoption.inputCommit]);
   await forget(repoDir, adoption);

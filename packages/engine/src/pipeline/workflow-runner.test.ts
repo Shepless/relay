@@ -833,6 +833,27 @@ describe('dual parallel review', () => {
     expect(loadReviewHistory(conn, runId, A)).toEqual({ round: 1, previous: null, scopeWarnedFiles: [] });
   });
 
+  test('remote-turn-interrupt-handling: a reviewer whose worker is lost makes the whole dual round run again, at no cost', async () => {
+    const conn = testProject();
+    const { adapters } = scriptedAdapters();
+    let started = 0;
+    const review: StepAdapter = {
+      async run(context) {
+        const route = started++ === 0 ? A : B;
+        context.routed(route);
+        if (route === A) return { outcome: 'requeue', route, summary: 'The link to the worker was lost' };
+        return { outcome: 'succeeded', route, verdict: 'approve', summary: 'Fine' };
+      },
+    };
+    const runner = testRunner(conn, { ...adapters, review });
+    addSlice(conn, 's1');
+    runner.start('s1', dual());
+    for (let i = 0; i < 3; i++) await runner.advance('s1');
+    expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ outcome: 'interrupted' }, { outcome: 'interrupted' }]);
+    expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0 });
+  });
+
   test('an engine restart mid-review interrupts the lane that already finished too, so resume is a clean round 1', async () => {
     const conn = testProject();
     const clock = testClock();

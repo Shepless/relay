@@ -477,12 +477,14 @@ export class WorkflowRunner {
       // Each lane runs to its first await before the next starts, so a lane sees the route its peer was just given.
       const ends = await Promise.all(opened.map((first, lane) => this.runLane(rt, step, lane, first, shared)));
       const interrupted = ends.find((end) => this.interrupting.has(end.id));
-      if (interrupted) {
+      const requeued = ends.find((end) => end.result.outcome === 'requeue');
+      if (interrupted || requeued) {
+        const why = interrupted ? this.interrupting.get(interrupted.id) ?? 'interrupted' : requeued?.result.summary ?? 'Run again';
         this.conn.transaction(() => {
-          this.store.interruptDispatches(ends.map(({ id }) => id), this.interrupting.get(interrupted.id) ?? 'interrupted', this.now());
+          this.store.interruptDispatches(ends.map(({ id }) => id), why, this.now());
           for (const { id } of ends) this.conn.changed('step_dispatches', id);
         });
-        return false;
+        return !interrupted;
       }
       // The last lane finishes with the settle: a restart never finds a round whose lanes all ended but that never ruled.
       this.commit(() => {
@@ -504,7 +506,7 @@ export class WorkflowRunner {
       shared.current[lane] = open.id;
       const peers = this.peerRoutes(lane, shared.current);
       const result = await this.execute(rt, step, open.id, open.attempt, { reserved: [...shared.kept, ...peers], failed: shared.crashed });
-      if (shared.current.some((id) => this.interrupting.has(id))) return { id: open.id, attempt: open.attempt, result, recorded: false };
+      if (result.outcome === 'requeue' || shared.current.some((id) => this.interrupting.has(id))) return { id: open.id, attempt: open.attempt, result, recorded: false };
       const crashed = result.outcome === 'failed' && result.verdict === undefined && result.route !== undefined && isRunnerAbort(result.failureKind);
       const taken = [...priorFailed, ...shared.crashed, ...shared.kept, ...this.peerRoutes(lane, shared.current), ...(result.route ? [result.route] : [])];
       if (!crashed || !hasFallbackSlot(step.models, taken)) {

@@ -5,7 +5,7 @@
 import { effectiveProviderKey, isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription, type ToolBridge } from '@relay-v3/contract';
 import { isExecutableFile, signalProcessGroup } from '@relay-v3/storage/cdp';
 import { spawn } from 'node:child_process';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { RpcError } from '../acp/rpc';
 import { contain, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
@@ -152,3 +152,8 @@ export const refusesAccount = (message: string): boolean => AUTH_ERROR_PATTERN.t
 export const isAccountError = (error: unknown): boolean =>
   error instanceof AccountError
   || (error instanceof RpcError && (error.code === AUTH_REQUIRED || error.code === QUOTA_EXCEEDED || refusesAccount(error.message)));
+
+/** relay-mcp as a runner starts it: this Node running `relay-mcp.mjs`, built into the same folder as `engineFile`. */
+export function relayMcpCommand(engineFile: string): readonly string[] {
+  return [process.execPath, join(dirname(engineFile), 'relay-mcp.mjs')];
+}

@@ -441,6 +441,38 @@ test('a deferred setup survives a restart, stays owed when it fails, and runs on
   expect(read(repo.root, 'npm.log')).toBe(`${build.id} run build\n`);
 });
 
+test('adopted work that changes a dependency file leaves the setup owed again, also when its landing was cut off', async () => {
+  const { conn, runId, worktrees } = setup({ install: ['echo ran >> ../../installs.log'] });
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+  const installs = () => read(join(build.path, '../..'), 'installs.log')?.split('\n').filter(Boolean).length;
+  const lock = join(repo.repo, '.git/refs/heads/relay/s1.lock');
+  let inputCommit = build.baseCommit;
+  const returned = async (jobId: string, files: Record<string, string>) => {
+    const tip = commit(repo.repo, files);
+    const file = join(repo.root, `${jobId}.bundle`);
+    await createBundle(repo.repo, { file, ref: JOB_REF(jobId), tip, base: inputCommit });
+    const work = { file, jobId, inputCommit, tip };
+    inputCommit = tip;
+    return work;
+  };
+
+  await worktrees.adopt(build, await returned('job-1', { 'src.txt': 'work' }));
+  await worktrees.setUpIfPending(build);
+  expect(installs()).toBe(1);
+  await worktrees.adopt(build, await returned('job-2', { 'app/package-lock.json': APP_LOCK }));
+  await worktrees.setUpIfPending(build);
+  await worktrees.setUpIfPending(build);
+  expect(installs()).toBe(2);
+
+  const cutOff = await returned('job-3', { 'requirements/dev.txt': 'pytest' });
+  writeFileSync(lock, '');
+  await expect(worktrees.adopt(build, cutOff)).rejects.toThrow(/lock/);
+  const restarted = testWorktrees(conn, repo.root, repo.repo);
+  await restarted.recover();
+  await restarted.setUpIfPending(build);
+  expect([sh(build.path, 'rev-parse', 'HEAD'), installs()]).toEqual([cutOff.tip, 3]);
+});
+
 test('an adoption cut off between the files and the branch is finished on restart, never committed as a reversal', async () => {
   const { conn, runId, worktrees } = setup();
   const build = await worktrees.createBuild(runId, 'relay/s1');

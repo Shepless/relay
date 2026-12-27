@@ -3,19 +3,10 @@
 import { isId, type JobId, type RunId } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join, posix } from 'node:path';
-import { LOCKFILES, prepareWorkspace, validateRecipePaths, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
+import { join } from 'node:path';
+import { isDependencyFile, prepareWorkspace, validateRecipePaths, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
 import { JOB_REF, unpackBundle } from '../git/bundle';
 import { runGit } from '../git/git';
-
-/** Files whose content decides what the recipe's installs would do, besides the lockfiles. */
-const MANIFESTS = new Set([
-  'package.json', 'npm-shrinkwrap.json', 'pnpm-workspace.yaml', '.npmrc', '.yarnrc', '.yarnrc.yml',
-  'pyproject.toml', 'uv.lock', 'poetry.lock', 'Pipfile', 'Pipfile.lock', 'setup.py', 'setup.cfg',
-  'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum', 'Gemfile', 'Gemfile.lock',
-]);
-/** pip's lists go by many names: `requirements-dev.txt`, `test-requirements.in`, `requirements/base.txt`. */
-const REQUIREMENTS = /requirements[^/]*(?:\/[^/]+)?\.(?:txt|in)$/;
 
 /** What earlier jobs left in the run's folder, kept beside the checkout. */
 interface WarmState {
@@ -112,10 +103,6 @@ async function suppliedFiles({ copy, link }: BuildRecipe, stagedFilesDir: string
 /** The install commands and the content of every tracked dependency file, as one hash. */
 async function installFingerprint(dir: string, recipe: BuildRecipe, signal: AbortSignal | undefined): Promise<string> {
   const tracked = (await runGit(dir, ['ls-tree', '-r', '-z', '--full-tree', 'HEAD'], signal)).split('\0')
-    .filter((line) => {
-      const path = line.slice(line.indexOf('\t') + 1);
-      const name = posix.basename(path);
-      return MANIFESTS.has(name) || LOCKFILES.has(name) || REQUIREMENTS.test(path);
-    });
+    .filter((line) => isDependencyFile(line.slice(line.indexOf('\t') + 1)));
   return createHash('sha256').update(JSON.stringify([recipe.install, tracked])).digest('hex');
 }

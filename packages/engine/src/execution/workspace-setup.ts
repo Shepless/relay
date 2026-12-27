@@ -44,7 +44,22 @@ export class WorktreeSetupError extends Error {
 }
 
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
-export const LOCKFILES: ReadonlySet<string> = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
+const LOCKFILES: ReadonlySet<string> = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
+/** Files whose content decides what the recipe's installs would do, besides the lockfiles. */
+const MANIFESTS = new Set([
+  'package.json', 'npm-shrinkwrap.json', 'pnpm-workspace.yaml', '.npmrc', '.yarnrc', '.yarnrc.yml',
+  'pyproject.toml', 'uv.lock', 'poetry.lock', 'Pipfile', 'Pipfile.lock', 'setup.py', 'setup.cfg',
+  'Cargo.toml', 'Cargo.lock', 'go.mod', 'go.sum', 'Gemfile', 'Gemfile.lock',
+]);
+/** pip's lists go by many names: `requirements-dev.txt`, `test-requirements.in`, `requirements/base.txt`. */
+const REQUIREMENTS = /requirements[^/]*(?:\/[^/]+)?\.(?:txt|in)$/;
+
+/** Whether a tracked file's content decides what the recipe's installs would do: once one changes, they are owed again. */
+export function isDependencyFile(path: string): boolean {
+  const name = posix.basename(path);
+  return MANIFESTS.has(name) || LOCKFILES.has(name) || REQUIREMENTS.test(path);
+}
+
 const TAIL_CHARS = 4000;
 /** One shell argument: a double- or single-quoted string (which may hold spaces) or a bare word. */
 const WORD = String.raw`(?:"[^"\n]+"|'[^'\n]+'|[^\s;&|()]+)`;

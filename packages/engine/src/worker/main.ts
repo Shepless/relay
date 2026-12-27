@@ -1,14 +1,18 @@
 // `relay-worker`: the standalone daemon on a helper machine. It needs no Relay database and no engine: a private
 // pairing file, a folder for job files and one outbound connection. `relay worker` is the way people run it.
-import { WORKER_LIMITS, type ServerFrame, type WorkerCapabilities } from '@relay-v3/contract';
+import { WORKER_LIMITS, type ServerFrame, type WorkerAiTool, type WorkerCapabilities } from '@relay-v3/contract';
 import { realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { relayMcpCommand } from '../execution/agent-launch';
+import { createWorkerAgents } from './agent';
+import { createAgentJobs } from './agent-jobs';
 import { createCheckJobs } from './check-jobs';
+import { createWorkerJobs } from './jobs';
 import { claimHome, prepareHome, readPairing, resetJobs, savePairing, workerHome } from './credential';
 import { createSignInHost, type SignInHostOptions } from './auth';
 import { askToJoin, pause, redeemPairingCode, runLink, type LinkOptions, type WorkerSession } from './link';
-import { freshCapabilities, probeCapabilities } from './probe';
+import { freshCapabilities, probeCapabilities, type Capabilities } from './probe';
 
 const USAGE = 'usage: relay-worker run | join <server-url> | pair <server-url> (the pairing code is read from standard input)';
 /** How often a waiting join request asks for the owner's answer. */
@@ -76,15 +80,6 @@ async function join(server: string, deps: WorkerDeps): Promise<number> {
   return 1;
 }
 
-/** This version runs only check jobs, and says so rather than leaving the server waiting. */
-function refuseJob(frame: ServerFrame, session: WorkerSession): void {
-  if (frame.type !== 'job.start') return;
-  session.send({
-    type: 'job.done', jobId: frame.jobId, status: 'failed', inputCommit: frame.inputCommit, resultCommit: null, exitCode: null,
-    error: 'This worker version cannot run AI tools yet',
-  });
-}
-
 async function run(deps: WorkerDeps): Promise<number> {
   const pairing = await readPairing(deps.home);
   if (!pairing) return deps.out('This machine is not paired; run `relay worker pair <server-url>` first.'), 1;
@@ -92,17 +87,29 @@ async function run(deps: WorkerDeps): Promise<number> {
   if (!claim) return deps.out('A Relay worker is already running on this machine.'), 1;
   try {
     await resetJobs(deps.home);
-    const capabilities = freshCapabilities(deps.probe ?? probeCapabilities);
+    const probed = freshCapabilities(deps.probe ?? probeCapabilities);
+    const agents = createWorkerAgents({ mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)) });
+    // An AI tool whose sign-in failed in a job here is reported as not ready, until it is signed in again.
+    const capabilities: Capabilities = Object.assign(async () => agents.capabilities(await probed()), {
+      async setSignedIn(tool: WorkerAiTool, signedIn: boolean) {
+        if (signedIn) agents.signedIn(tool);
+        return agents.capabilities(await probed.setSignedIn(tool, signedIn));
+      },
+    });
     const signIns = createSignInHost({ ...deps.signIn, capabilities });
-    const checkJobs = createCheckJobs({ home: deps.home, pairing, fetch: deps.fetch, lookup: deps.lookup });
+    // one per machine: a run's checks and turns share its folder, so they take turns in it
+    const jobs = createWorkerJobs(deps.home);
+    const transfer = { home: deps.home, jobs, pairing, fetch: deps.fetch, lookup: deps.lookup };
+    const agentJobs = createAgentJobs({ ...transfer, agents });
+    const checkJobs = createCheckJobs(transfer);
     const onFrame = (frame: ServerFrame, session: WorkerSession): void => {
-      if (!signIns.handle(frame, session) && !checkJobs.handle(frame, session)) refuseJob(frame, session);
+      if (!signIns.handle(frame, session) && !agentJobs.handle(frame, session)) checkJobs.handle(frame, session);
     };
     await runLink({
       pairing, capabilities, onFrame, log: deps.out, signal: deps.signal,
       ...(deps.open ? { open: deps.open } : {}), ...(deps.lookup ? { lookup: deps.lookup } : {}),
     });
-    await checkJobs.settled(); // exiting sooner would leave a stopped check's processes behind
+    await Promise.all([checkJobs.settled(), agentJobs.settled()]); // exiting sooner would leave a stopped job's processes behind
     return 0;
   } finally {
     claim.release();

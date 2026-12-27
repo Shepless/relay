@@ -1,18 +1,23 @@
-import type { ServerToEngine } from '@relay-v3/contract';
+import type { DispatchId, ServerToEngine } from '@relay-v3/contract';
 import { BlobStore, writeProjectChecks } from '@relay-v3/storage';
 import { build } from 'esbuild';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import { commit, tempRepo, testWorktrees } from '../git/fixture';
+import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
+import { sliceCommitMessage } from '../git/merge-queue';
+import { subscription } from '../routing/fixture';
+import { ToolServer } from '../tools/server';
+import { verdictTool } from '../tools/verdict';
 import { RecipeStore } from '../recipes/store';
 import type { LeaseClient } from '../views/session';
 import { savePairing } from '../worker/credential';
-import { runCheck } from './adapters';
+import { liveAdapters, runCheck } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
+import { RuntimeStore } from './runtime';
 import { createRemoteJobs, RemoteJobError, type RemoteJobs } from './remote-jobs';
 
 /** The real server side of remote jobs in a process of its own: the engine reaches it only over IPC, as in production. */
@@ -47,11 +52,40 @@ const SERVER = `
 /** Runs on, even past its killed worker, until its folder is removed. */
 const HANGS = ` && node -e "setInterval(() => require('node:fs').existsSync('change.txt') || process.exit(), 50)"`;
 
+/** What a turn that runs on this computer fails with. */
+const HERE = 'This turn was run on this computer';
+
 const root = mkdtempSync(join(tmpdir(), 'relay-remote-check-'));
 const jobsDir = join(root, 'jobs');
 const workerId = randomUUID();
 let server: ChildProcess;
 let worker: ChildProcess;
+let startWorker: () => Promise<void>;
+
+/**
+ * Stands in for the worker's `claude-agent-acp`: its prompt says what it does. It reaches Relay as relay-mcp would, with the
+ * address and token the worker gave its session.
+ */
+const AGENT = `#!/usr/bin/env node
+const { writeFileSync } = require('node:fs');
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+let env;
+require('node:readline').createInterface({ input: process.stdin }).on('line', async (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'session/new') {
+    env = Object.fromEntries(params.mcpServers[0].env.map(({ name, value }) => [name, value]));
+    return send({ id, result: { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] } });
+  }
+  if (method !== 'session/prompt') return void (id !== undefined && send({ id, result: {} }));
+  const [{ text }] = params.prompt;
+  const call = (name, args) => fetch(env.RELAY_TOOL_URL + '/call', { method: 'POST', headers: { authorization: 'Bearer ' + env.RELAY_TOOL_TOKEN }, body: JSON.stringify({ name, arguments: args }) });
+  if (text.includes('[write]')) writeFileSync('built.txt', 'built on the worker');
+  if (text.includes('[stray]')) writeFileSync('stray.ts', 'out of scope');
+  if (text.includes('[rule]')) await call('verdict', { verdict: 'approve', summary: 'Reads well on the worker' });
+  if (text.includes('[cut]')) return void call('task_done', { task: 1 });
+  send({ id, result: { stopReason: 'end_turn' } });
+});
+`;
 
 /** The first message from the server that has `key`. */
 const said = (key: string) => new Promise<Record<string, unknown>>((resolve) => {
@@ -73,9 +107,19 @@ beforeAll(async () => {
   const { port } = await said('port');
   const home = join(root, 'home');
   await savePairing(home, { workerId, credential: 'secret', server: `http://127.0.0.1:${String(port)}` } as Parameters<typeof savePairing>[1]);
-  const online = said('online');
-  worker = fork(join(root, 'worker.mjs'), ['run'], { execArgv: [], silent: true, env: { ...process.env, RELAY_WORKER_HOME: home } });
-  await online;
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'claude-agent-acp'), AGENT, { mode: 0o755 });
+  // the worker user's own git settings, which would drop the build's file or fail its commit
+  writeFileSync(join(root, 'ignored'), 'built.txt\n');
+  writeFileSync(join(root, 'gitconfig'), `[core]\n\texcludesFile = ${join(root, 'ignored')}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n`);
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: join(root, 'gitconfig'), RELAY_WORKER_HOME: home, PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}` };
+  startWorker = async () => {
+    const online = said('online');
+    worker = fork(join(root, 'worker.mjs'), ['run'], { execArgv: [], silent: true, env });
+    await online;
+  };
+  await startWorker();
 }, 60_000);
 afterAll(() => {
   worker?.kill('SIGKILL');
@@ -123,7 +167,7 @@ async function slice() {
     return runCheck({ conn, blobs, worktrees, leases, remoteJobs, now: Date.now }, worktree.path, new AbortController().signal, onOutput,
       { worktree, step, sliceId: 's1', runId, dispatchId });
   };
-  return { repo, conn, blobs, lost, asked, check, worktree, close: () => { conn.db.close(); cleanup(); } };
+  return { repo, dir, conn, blobs, leases, worktrees, runId, lost, asked, check, worktree, close: () => { conn.db.close(); cleanup(); } };
 }
 
 const jobsFor = (repoDir: string, workersOnly = false): RemoteJobs => {
@@ -162,8 +206,71 @@ test.each(['remote-check-cancelled-lease', 'end-to-end-remote-check', 'remote-ch
   }
 }, 20_000);
 
+/** The slice's model steps as the live adapters run them, on the worker; one that runs here fails, saying so. */
+function turns({ repo, dir, conn, blobs, leases, worktrees, runId }: Awaited<ReturnType<typeof slice>>, cut: () => void, workersOnly = false) {
+  conn.db.exec(`UPDATE runs SET workflow_slug = 'feature', workflow_kind = 'delivery', pipeline_json = '{"usesWorktree":true,"steps":[]}';
+    UPDATE slices SET spec_markdown = 'Build the thing.';`);
+  writeFileSync(join(repo, '.git/info/exclude'), '.env\nconfig\n'); // the recipe's files are never part of a build
+  const catalog = [{ runner: 'claude', model: 'opus', available: true }];
+  const tools = new ToolServer({ verdict: verdictTool(conn), task_done: cut });
+  const adapters = liveAdapters({
+    conn, blobs, worktrees, leases, remoteJobs: jobsFor(repo, workersOnly), recordsDir: join(dir, 'records'), now: Date.now,
+    deployment: () => Promise.resolve({ integrationKey: 'relay', mode: 'none' }),
+    tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => { throw new Error(HERE); },
+  });
+  let attempt = 0;
+  return async (type: 'agent' | 'repair' | 'review', brief: string) => {
+    const dispatchId = randomUUID() as DispatchId;
+    conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'running', 1, 1)").run(dispatchId, runId, type, type, ++attempt);
+    const step = workflow('feature').steps.find((each) => each.step_type === type)!;
+    const result = await adapters.steps[type].run({
+      sliceId: 's1', runId, dispatchId, step: { ...step, brief, models: [{ runner: 'claude', model: 'opus' }] }, attempt: 1, triedRoutes: [], failedRoutes: [],
+      mergeQueueSeq: null, decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+    });
+    // as the runner ends it
+    if (result.outcome === 'requeue') new RuntimeStore(conn).endDispatches([dispatchId], 'interrupted', result.summary ?? '', 1);
+    return { ...result, ranOn: (conn.prepare('SELECT worker_id AS id FROM step_dispatches WHERE id = ?').get(dispatchId) as { id: string | null }).id };
+  };
+}
+
+test('remote-turn-parity and remote-turn-interrupt-handling', async () => {
+  if (worker.killed) await startWorker(); // the check tests ended the last one
+  const built = await slice();
+  try {
+    const { worktree, repo } = built;
+    const run = turns(built, () => void worker.kill('SIGKILL'));
+
+    const build = await run('agent', '[write]');
+    expect(build).toMatchObject({ outcome: 'succeeded', ranOn: workerId, headCommit: sh(worktree.path, 'rev-parse', 'HEAD') });
+    expect(sh(worktree.path, 'log', '-1', '--format=%an')).toBe('Relay Test');
+    expect(sh(worktree.path, 'log', '-1', '--format=%B')).toBe(sliceCommitMessage('Slice s1', 's1').trim());
+    expect(sh(worktree.path, 'show', '--name-only', '--format=', 'HEAD')).toBe('built.txt');
+    expect(sh(worktree.path, 'status', '--porcelain')).toBe('');
+    expect(sh(repo, 'for-each-ref', 'refs/relay')).toBe('');
+
+    expect(await run('repair', 'Change nothing')).toMatchObject({ outcome: 'failed', failureKind: 'empty_build', ranOn: workerId });
+    expect(await run('review', '[rule]')).toMatchObject({ outcome: 'succeeded', verdict: 'approve', summary: 'Reads well on the worker', ranOn: workerId });
+
+    expect(await run('repair', '[stray]')).toMatchObject({ outcome: 'failed', failureKind: 'scope_violation', ranOn: workerId });
+    expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);
+    expect(sh(worktree.path, 'status', '--porcelain')).toBe('');
+
+    // a step that keeps losing its worker is not sent for ever: it runs here, or is held when only workers may run it
+    for (let loss = 0; loss < 3; loss++) expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'requeue' });
+    expect(await run('repair', '[cut]')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
+    expect(await turns(built, () => undefined, true)('repair', '[cut]')).toMatchObject({ failureKind: 'did_not_run', summary: expect.stringContaining('lost its worker 3 times') });
+    expect(sh(worktree.path, 'rev-parse', 'HEAD')).toBe(build.headCommit);
+    expect(readdirSync(jobsDir)).toEqual([]);
+  } finally {
+    built.close();
+  }
+}, 20_000);
+
 test('a build that cannot be sent runs here, and a workers-only project never does', async () => {
-  const { repo, asked, check, worktree, close } = await slice();
+  const built = await slice();
+  const { repo, asked, check, worktree, close } = built;
   try {
     symlinkSync(tmpdir(), join(repo, 'config/outside'));
     expect(await check(jobsFor(repo))).toMatchObject({ passed: false, summary: expect.stringContaining('local') });
@@ -179,6 +286,8 @@ test('a build that cannot be sent runs here, and a workers-only project never do
     writeFileSync(join(worktree.path, 'left-over.txt'), '');
     await expect(check(gone)).rejects.toThrow('uncommitted files');
     expect(asked).toHaveLength(5);
+    expect(await turns(built, () => undefined)('repair', 'Fix it')).toMatchObject({ outcome: 'failed', summary: expect.stringContaining(HERE), ranOn: null });
+    expect(await turns(built, () => undefined, true)('review', 'Read it')).toMatchObject({ failureKind: 'did_not_run', summary: expect.stringContaining('uncommitted files') });
   } finally {
     close();
   }

@@ -1,15 +1,21 @@
-// Runs a slice's check on the worker its lease was granted on. Main owns the lease and the evidence; the worker gets only a
-// pinned commit and the build recipe's files. Whenever that brings no result, the check runs again under a fresh lease.
-import { isId, WORKER_CHECK_FILES, workerCheckReport, type JobId, type WorkerCheckInput, type WorkerCheckReport } from '@relay-v3/contract';
+// Runs a slice's check, or its AI turn, on the worker its lease was granted on. Main owns the lease and the evidence; the
+// worker gets only a pinned commit and the build recipe's files. A check that brings no result runs again under a fresh lease.
+import {
+  isId, WORKER_AGENT_FILES, WORKER_CHECK_FILES, workerCheckReport, type JobId, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport,
+} from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { remoteSpawn } from '../acp/remote-process';
+import type { SpawnRunner } from '../acp/session';
+import type { ToolServer } from '../tools/server';
 import { runChecks, type RanCheck } from '../execution/check-execution';
 import { packFiles } from '../execution/staged-files';
 import { createBundle, JOB_REF } from '../git/bundle';
 import { revParse, runGit } from '../git/git';
 import { readBuildRecipe } from '../git/worktree-setup';
+import type { Worktree, Worktrees } from '../git/worktrees';
 import type { LeaseGrant, Leased } from './containment';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 
@@ -119,4 +125,76 @@ export async function placedChecks(conn: SqlConnection, runId: string, remote: R
   // "Workers only" is never overridden: wait for a worker again, or say why none can do it.
   if (!problem.lost) throw problem;
   return place();
+}
+
+export interface RemoteTurn {
+  /** Where this job's files go: the prompt's inputs are staged here before `start`. */
+  readonly dir: string;
+  /** Aborts when the worker is gone. */
+  readonly lost: AbortSignal;
+  /** Packs the job and answers the session's `spawn`, which starts it on the worker. */
+  start(job: Pick<WorkerAgentInput, 'inputs' | 'commit'> & { readonly runner: string }, tools: ToolServer): Promise<SpawnRunner>;
+  /** Ends the finished turn's job and lands the commits it sends back on the build. */
+  collect(worktrees: Pick<Worktrees, 'adopt'>): Promise<void>;
+  /** Stops a job still running and removes its files. */
+  close(): Promise<void>;
+}
+
+interface RemoteTurnInput {
+  readonly conn: SqlConnection;
+  readonly build: Worktree;
+  readonly runId: string;
+  readonly grant: LeaseGrant;
+  /** Stops the turn; a lost worker does so through `lost`. */
+  readonly signal: AbortSignal;
+  readonly onAlive: () => void;
+}
+
+/** One AI turn's job on the worker its `agent` lease is on. Refused when the build holds work that cannot be sent. */
+export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, grant, signal, onAlive }: RemoteTurnInput): Promise<RemoteTurn> {
+  const { leaseId, lost } = grant;
+  if (!leaseId || !lost || !isId('run', runId)) throw new Error('Invalid remote placement');
+  if (await runGit(build.path, ['status', '--porcelain', '--untracked-files=normal'], signal)) {
+    throw new RemoteJobError('The build has uncommitted files, so it cannot be sent to a worker', false);
+  }
+  const inputCommit = await revParse(build.path, 'HEAD');
+  const jobId = randomUUID() as JobId;
+  const dir = join(remote.jobsDir, jobId);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const link = remote.open(leaseId, jobId, onAlive);
+  const gone = AbortSignal.any([link.lost, lost]);
+  let keeps = false;
+  return {
+    dir,
+    lost: gone,
+    async start({ runner, inputs, commit }, tools) {
+      const recipe = readBuildRecipe(conn);
+      await createBundle(build.path, { file: join(dir, WORKER_AGENT_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
+      const staged = await packFiles(remote.repoDir, recipe, join(dir, WORKER_AGENT_FILES.staged), signal);
+      const input: WorkerAgentInput = { recipe, staged, inputs, ...(commit ? { commit } : {}) };
+      await writeFile(join(dir, WORKER_AGENT_FILES.input), JSON.stringify(input), { mode: 0o600 });
+      keeps = commit !== undefined;
+      return remoteSpawn({ lost: gone, send: (frame) => link.send(frame), listen: (heard) => link.listen(heard) }, { jobId, runId, inputCommit, runner }, tools);
+    },
+    async collect(worktrees) {
+      const waiting = AbortSignal.any([signal, gone]);
+      waiting.throwIfAborted();
+      link.send({ type: 'job.finish', jobId });
+      const done = await new Promise<Awaited<typeof link.done>>((resolve, reject) => {
+        const stop = (): void => reject(waiting.reason as Error);
+        waiting.addEventListener('abort', stop, { once: true });
+        void link.done.then(resolve, reject).finally(() => waiting.removeEventListener('abort', stop));
+      });
+      if (done.status !== 'succeeded' || done.inputCommit !== inputCommit) {
+        throw new RemoteJobError(`The worker could not send its work back: ${done.error ?? done.status}`, false);
+      }
+      const tip = done.resultCommit;
+      if (!keeps || tip === null || tip === inputCommit) return;
+      await worktrees.adopt(build, { file: join(dir, WORKER_AGENT_FILES.result), jobId, inputCommit, tip }, signal);
+    },
+    async close() {
+      link.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    },
+  };
 }

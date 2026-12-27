@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { backToBranch, changedPaths, clearRunRefs, currentBranch, gitStatus, gitTest, revParse, runGit, type GitProject } from './git';
-import type { InstallOptions } from '../execution/workspace-setup';
+import { isDependencyFile, type InstallOptions } from '../execution/workspace-setup';
 import { adoptReturned, dropAdoptions, finishAdoption, isUnfinished, pendingAdoptions, type Adoption, type AdoptTarget, type ReturnedWork } from './adopt';
 import { RepoEventBus } from './events';
 import { SerialQueue } from './serial-queue';
@@ -59,10 +59,6 @@ const FREE_LOOKS = "UPDATE worktrees SET state = 'idle' WHERE kind = 'look' AND 
 
 const MILESTONE_PREFIX = 'milestone-';
 const milestoneWorktreeId = (milestoneId: string): string => `${MILESTONE_PREFIX}${milestoneId}`;
-
-/** A run's build as somewhere to land returned work; undefined for none, or one with no branch. */
-const adoptTarget = (worktree: Worktree | undefined): AdoptTarget | undefined =>
-  worktree?.branch && worktree.runId ? { path: worktree.path, branch: worktree.branch, runId: worktree.runId } : undefined;
 
 /** What a new worktree is: its kind, the run it serves, and the branch a build commits to. */
 interface WorktreeSpec {
@@ -284,21 +280,35 @@ export class Worktrees {
    * the post-turn rules see them as they would local work.
    */
   async adopt(worktree: Worktree, work: ReturnedWork, signal?: AbortSignal): Promise<void> {
-    const target = adoptTarget(worktree);
+    const target = this.adoptTarget(worktree);
     if (!target) throw new Error(`Worktree ${worktree.id} is not a run's build: nothing to adopt onto`);
     await this.finishAdoptions(worktree);
     await adoptReturned(this.project.repoDir, target, work, signal);
     this.landed(target);
   }
 
-  private async finishAdoptions(worktree: Worktree): Promise<void> {
-    const target = adoptTarget(worktree);
+  /**
+   * A run's build as somewhere to land returned work; undefined for none, or one with no branch. Returned work that
+   * changes a dependency file was installed only on its worker, so landing it leaves this folder's setup owed again.
+   */
+  private adoptTarget(worktree: Worktree | undefined): AdoptTarget | undefined {
+    if (!worktree?.branch || !worktree.runId) return undefined;
+    const { path, branch, runId } = worktree;
+    const beforeLanding = async ({ inputCommit, tip }: Adoption): Promise<void> => {
+      if ((await changedPaths(path, inputCommit, tip)).some(isDependencyFile)) this.setSetupPending(worktree, true);
+    };
+    return { path, branch, runId, beforeLanding };
+  }
+
+  /** Finishes landing returned work that was cut off, before anything reads where the build stands. */
+  async finishAdoptions(worktree: Worktree): Promise<void> {
+    const target = this.adoptTarget(worktree);
     if (!target) return;
     for (const adoption of await pendingAdoptions(this.project.repoDir, target.runId)) await this.finish(target, adoption);
   }
 
   private async assertNoneLanding(worktree: Worktree): Promise<void> {
-    const target = adoptTarget(worktree);
+    const target = this.adoptTarget(worktree);
     if (!target) return;
     for (const adoption of await pendingAdoptions(this.project.repoDir, target.runId)) {
       if (await isUnfinished(target, adoption)) throw new Error(`Not committing in ${target.path}: the returned work of job ${adoption.jobId} is only half landed there`);
@@ -434,7 +444,7 @@ export class Worktrees {
       return [];
     });
     for (const adoption of pending) {
-      await this.finish(adoptTarget(this.buildFor(adoption.runId)), adoption)
+      await this.finish(this.adoptTarget(this.buildFor(adoption.runId)), adoption)
         .catch((error: unknown) => console.error(`relay-engine: landing the returned work of ${adoption.runId}:`, error));
     }
   }

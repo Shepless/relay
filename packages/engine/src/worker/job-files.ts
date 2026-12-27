@@ -2,7 +2,7 @@
 // against its SHA-256. The credential rides a header, and a redirect is refused so it goes nowhere else.
 import { WORKER_FILE_HEADERS, type JobId } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, openAsBlob } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { PairedWorker } from './credential';
@@ -22,7 +22,15 @@ export function jobFiles({ pairing, fetch: fetchFn = fetch, lookup }: JobFilesOp
     if (!answer.ok) throw new Error(`The server refused the job file ${name} (HTTP ${answer.status})`);
     return answer;
   };
+  const put = async (name: string, body: Buffer | Blob, sha256: string): Promise<void> => {
+    await request(name, { method: 'PUT', body, headers: { [WORKER_FILE_HEADERS.sha256]: sha256 } });
+  };
   return {
+    async uploadFile(name: string, path: string): Promise<void> {
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+      await put(name, await openAsBlob(path), hash.digest('hex'));
+    },
     async download(name: string, to: string): Promise<void> {
       const answer = await request(name, {});
       if (!answer.body) throw new Error(`The job file ${name} came without a body`);
@@ -42,7 +50,7 @@ export function jobFiles({ pairing, fetch: fetchFn = fetch, lookup }: JobFilesOp
     },
     async upload(name: string, content: string): Promise<void> {
       const body = Buffer.from(content);
-      await request(name, { method: 'PUT', body, headers: { [WORKER_FILE_HEADERS.sha256]: createHash('sha256').update(body).digest('hex') } });
+      await put(name, body, createHash('sha256').update(body).digest('hex'));
     },
   };
 }

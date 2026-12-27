@@ -6,6 +6,8 @@ import { enabledSteps, formatCheckLabel, isModelStepType, MAX_PROJECT_CHECKS, se
 import { EfficiencyStore, readProjectChecks, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
 import { externalFor, type ExternalMcp } from '../acp/external-mcp';
@@ -32,13 +34,14 @@ import { routeStep, sameRoute, type Availability } from '../routing/router';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
-import type { Leased, ResourceBudget } from './containment';
+import type { LeaseGrant, Leased, ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
-import { BuildMovedError, placedChecks } from './remote';
-import type { RemoteJobs } from './remote-jobs';
+import { BuildMovedError, openRemoteTurn, placedChecks, type RemoteTurn } from './remote';
+import { jobInputs, type JobInputs } from './job-inputs';
+import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 import { insertCheckRun, parallelOf } from './project-check';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { CheckoutRefusedError, clearResolution, finishResolution, pendingResolution, prepareRebase, prepareResolution, rollbackResolution, type Prepared } from './resolve-conflict';
@@ -388,9 +391,9 @@ function markingWait(conn: SqlConnection, dispatchId: string, slot: 'test_slot' 
   };
 }
 
-/** A slice step's `agent` lease, its wait shown on the step's dispatch. */
-function agentLease({ conn, leases }: LiveDeps, { runId, dispatchId }: Pick<StepContext, 'runId' | 'dispatchId'>): Leased {
-  return markingWait(conn, dispatchId, 'agent_slot', (work, signal) => withLease(leases, 'agent', runId, work, signal));
+/** A slice step's `agent` lease, its wait shown on the step's dispatch; `remote` lets it be placed on a worker. */
+function agentLease({ conn, leases }: LiveDeps, { runId, dispatchId }: Pick<StepContext, 'runId' | 'dispatchId'>, remote = false): Leased {
+  return markingWait(conn, dispatchId, 'agent_slot', (work, signal) => withLease(leases, 'agent', runId, work, signal, { remote }));
 }
 
 /**
@@ -550,7 +553,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
       const routed = routeModelStep(deps, context);
       if ('outcome' in routed) return routed;
       try {
-        return await agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget), context.signal);
+        return await placedTurn(deps, context, routed);
       } catch (error) {
         return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : abortKind(context, 'runner_error'));
       }
@@ -563,6 +566,88 @@ interface Routed { readonly source: StepSource; readonly route: StepSlotConfig; 
 /** A review's runner abort (`no_verdict`, `runner_error`): the runner switches reviewer on it. Undefined for any other step. */
 const abortKind = ({ step }: Pick<StepContext, 'step'>, kind: 'no_verdict' | 'runner_error'): FailureKind | undefined =>
   (step.step_type === 'review' ? kind : undefined);
+
+const REMOTE_STEPS: ReadonlySet<string> = new Set(['agent', 'review', 'repair']);
+
+/** Whether the step is a delivery build, repair or review in the slice's worktree: what a worker can run. */
+const canTravel = ({ remoteJobs, recordsDir }: LiveDeps, { step }: StepContext, source: StepSource): boolean =>
+  remoteJobs !== undefined && recordsDir !== undefined && source.workflowKind === 'delivery' && source.usesWorktree === 1
+  && REMOTE_STEPS.has(step.step_type) && step.step_name !== REPLAN;
+
+const WORKER_LOST = 'The link to the worker was lost, so the step runs again';
+/** Losing its worker costs a step no retry, so a step that itself brings workers down is no longer sent after this many losses. */
+const MAX_WORKER_LOSSES = 3;
+/** Losses of a run's step (a dual review's round is one) since it last succeeded or was held as unable to run. */
+const WORKER_LOSSES = `SELECT count(DISTINCT coalesce(json_extract(config_json, '$.round'), id)) AS n FROM step_dispatches
+  WHERE run_id = ?1 AND step_name = ?2 AND outcome = 'interrupted' AND last_error = ?3 AND attempt > (
+    SELECT coalesce(max(attempt), 0) FROM step_dispatches
+    WHERE run_id = ?1 AND step_name = ?2 AND (outcome = 'succeeded' OR failure_kind = 'did_not_run'))`;
+
+/** Why this turn is not sent to a worker (its session cannot reach one: `refuseRemote` in `acp/session`; or it keeps losing them), or null when it can be. */
+async function staysHere(deps: LiveDeps, { runId, step }: StepContext, { launch }: Routed): Promise<string | null> {
+  const { n: losses } = deps.conn.prepare(WORKER_LOSSES).get(runId, step.step_name, WORKER_LOST) as { n: number };
+  if (losses >= MAX_WORKER_LOSSES) return `step ${step.step_name} lost its worker ${losses} times`;
+  if (launch.toolBridge === 'cli' || dialectFor(launch.providerKey).mcpConfigFile) return `${launch.providerKey} reaches Relay's tools through this computer`;
+  const external = await externalFor(deps.externalMcp, 'delivery');
+  return external.servers.length > 0 ? 'external MCP servers are only reachable from this computer' : null;
+}
+
+/** Stamps which worker runs the dispatch (null: this computer), which is what hides the main-copy tools from its agent. */
+function setWorker({ conn }: LiveDeps, dispatchId: string, workerId: string | null): void {
+  conn.transaction(() => {
+    conn.prepare('UPDATE step_dispatches SET worker_id = ? WHERE id = ?').run(workerId, dispatchId);
+    conn.changed('step_dispatches', dispatchId);
+  });
+}
+
+/** A turn that never started on its worker, so it can still run elsewhere. */
+class NotSentError extends Error {}
+
+/** A remote turn that brought no result: an interruption, a run here instead, or its error. */
+async function withoutResult(
+  deps: LiveDeps, context: StepContext, route: StepSlotConfig, error: unknown, lost: boolean, here: () => Promise<StepResult>,
+): Promise<StepResult> {
+  context.signal.throwIfAborted();
+  if (lost || (error instanceof NotSentError && error.cause instanceof RemoteJobError && error.cause.lost)) {
+    return { outcome: 'requeue', route, summary: WORKER_LOST };
+  }
+  if (!(error instanceof NotSentError)) throw error;
+  if (await deps.remoteJobs?.workersOnly()) return failed(error.message, route, 'did_not_run');
+  console.error('relay-engine: a turn could not start on its worker, so it runs here:', error);
+  setWorker(deps, context.dispatchId, null);
+  return here();
+}
+
+/**
+ * The step's turn where its `agent` lease places it: on a worker, else here. A lost worker ends it `requeue` (an
+ * interruption, never a failure); a turn that could not be sent, or whose step keeps losing its worker, runs here, unless
+ * the project runs only on workers.
+ */
+async function placedTurn(deps: LiveDeps, context: StepContext, routed: Routed): Promise<StepResult> {
+  const here = (): Promise<StepResult> => agentLease(deps, context)(({ budget }) => runTurn(deps, context, routed, budget), context.signal);
+  const remote = deps.remoteJobs;
+  if (!remote || !canTravel(deps, context, routed.source)) return here();
+  const unreachable = await staysHere(deps, context, routed);
+  if (unreachable !== null) {
+    if (await remote.workersOnly()) return failed(`This project runs only on workers, but ${unreachable}`, routed.route, 'did_not_run');
+    return here();
+  }
+  let lost: AbortSignal | undefined;
+  /** The turn's result once its work is in hand: a worker lost after that changes nothing. */
+  let settled: StepResult | undefined;
+  const onLost = (signal: AbortSignal | undefined): void => { lost = signal; };
+  try {
+    return await agentLease(deps, context, true)(async (grant) => {
+      if (!grant.workerId) return runTurn(deps, context, routed, grant.budget);
+      onLost(grant.lost);
+      setWorker(deps, context.dispatchId, grant.workerId);
+      settled = await runTurn(deps, context, routed, undefined, undefined, { remote, grant, onLost });
+      return settled;
+    }, context.signal);
+  } catch (error) {
+    return settled ?? withoutResult(deps, context, routed.route, error, lost?.aborted === true, here);
+  }
+}
 
 /**
  * A merge-conflict resolution: the build squashed and replayed onto its fresh target (main, or its milestone branch), the Coder's turn on what
@@ -693,35 +778,138 @@ function sessionHooks({ onAuthFailed, onTurnUsage }: LiveDeps): Pick<AcpSessionO
   return { ...(onAuthFailed ? { onAuthFailed } : {}), ...(onTurnUsage ? { onTurnUsage } : {}) };
 }
 
-/** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a worktree build step is contained by `budget`. */
-async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget, recovery?: RecoveryTurn): Promise<StepResult> {
+/** Where a turn placed on a worker runs, and who is told how its loss is noticed. */
+interface Placed {
+  readonly remote: RemoteJobs;
+  readonly grant: LeaseGrant;
+  readonly onLost: (lost: AbortSignal) => void;
+}
+
+/** A remote turn ready to start: its job, the `spawn` that starts it and the prompt made for the worker's folders. */
+interface Sent {
+  readonly job: RemoteTurn;
+  readonly spawn: AcpSessionOptions['spawn'];
+  readonly prompt: string;
+  /** Records the docs the prompt gave whole, once its session exists. */
+  readonly record: () => void;
+}
+
+/** How a worker commits as this computer would: whoever git names here, leaving out what git ignores here alone. */
+async function commitSettings(dir: string): Promise<{ name: string; email: string; exclude: string }> {
+  const git = async (...args: string[]): Promise<string> => (await runGit(dir, args)).trim();
+  const [, name = 'Relay', email = 'relay@localhost'] = /^(.*) <(.*)> \d+ \S+$/.exec(await git('var', 'GIT_COMMITTER_IDENT')) ?? [];
+  // `config` exits with an error when the key is unset: git then reads its default file
+  const own = await git('config', '--path', 'core.excludesFile').catch(() => join(process.env['XDG_CONFIG_HOME'] || join(homedir(), '.config'), 'git', 'ignore'));
+  const files = [own, await git('rev-parse', '--path-format=absolute', '--git-path', 'info/exclude')];
+  const rules = await Promise.all(files.map((file) => readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  })));
+  return { name, email, exclude: rules.join('\n') };
+}
+
+/** Makes the worker's prompt and packs its job. Any failure is a `NotSentError`: nothing has run yet. */
+async function sendTurn(
+  deps: LiveDeps, context: StepContext, { source, route }: Routed, build: Worktree, { remote, grant, onLost }: Placed,
+  { sessionId, instructions, task }: { sessionId: string; instructions: string; task: (inputs: JobInputs) => Promise<string> },
+): Promise<Sent> {
+  let job: RemoteTurn | undefined;
+  try {
+    job = await openRemoteTurn(remote, { conn: deps.conn, build, runId: context.runId, grant, signal: context.signal, onAlive: beating(deps.now, context.heartbeat) });
+    onLost(job.lost);
+    // `canTravel` has seen that there is a records folder
+    const inputs = jobInputs({ recordsDir: deps.recordsDir as string, repoDir: deps.worktrees.project.repoDir, worktreeDir: build.path, jobDir: job.dir });
+    let record: () => void = () => undefined;
+    const input = { sessionId, instructions, task: await task(inputs), inputs, onRecord: (later: () => void) => { record = later; } };
+    const prompt = deps.assemble ? await deps.assemble(input) : await inputs.rewrite(await promptOf(deps, input));
+    const commit = context.step.step_type === 'review' ? undefined : { message: sliceCommitMessage(source.title, context.sliceId), ...await commitSettings(build.path) };
+    const spawn = await job.start({ runner: route.runner, inputs: inputs.staged(), ...(commit ? { commit } : {}) }, deps.tools.server);
+    return { job, spawn, prompt, record };
+  } catch (error) {
+    await job?.close();
+    context.signal.throwIfAborted();
+    throw new NotSentError(`The turn could not be sent to a worker: ${reasonOf(error)}`, { cause: error });
+  }
+}
+
+/** What one turn works from: the build as it stood before it, what its build committed, and its task's text. */
+interface TurnPlan {
+  readonly builds: TurnBuild | undefined;
+  readonly buildFiles: readonly string[];
+  readonly task: (inputs?: JobInputs) => Promise<string>;
+}
+
+async function planTurn(
+  deps: LiveDeps, context: StepContext, { source, route }: Routed, place: Workplace, buildTree: Worktree | undefined, recovery: RecoveryTurn | undefined,
+): Promise<TurnPlan> {
   const conflicted = recovery?.conflicted;
-  const place = await workplace(deps, context, source);
+  // Read before the turn: the agent may commit, and a repair is judged and rolled back against where it started.
+  const builds = buildTree ? { ...buildTree, preTurnHead: await revParse(buildTree.path, 'HEAD') } : undefined;
+  const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
+  const ask = recovery && conflicted ? resolveTask(conflicted, recovery.onto) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed, recovery?.onto);
+  if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
+  const audience = conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build';
+  const task = (inputs?: JobInputs): Promise<string> =>
+    buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, audience, ask, inputs);
+  return { builds, buildFiles: scope.buildFiles, task };
+}
+
+/** The step's ACP session: here, or on the worker its turn was `sent` to. */
+async function startSession(
+  deps: LiveDeps, context: StepContext, { route, launch }: Routed,
+  { sent, sessionId, agentName, place, budget }: { sent: Sent | undefined; sessionId: string; agentName: string; place: Workplace; budget: ResourceBudget | undefined },
+): Promise<AcpSession> {
+  // A worker's own sign-in failing says nothing about this computer's subscription.
+  const { onAuthFailed, ...hooks } = sessionHooks(deps);
+  const external = sent ? { servers: [] } : await externalFor(deps.externalMcp, 'delivery');
+  return AcpSession.start({
+    conn: deps.conn, blobs: deps.blobs, spawn: sent?.spawn ?? deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: launch.launch.env, externalMcp: external.servers,
+    dialect: dialectFor(launch.providerKey), agentName, command: [launch.launch.command, ...launch.launch.args],
+    // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
+    caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
+    ...hooks, ...(!sent && onAuthFailed ? { onAuthFailed } : {}),
+  }, context.signal).catch((error: unknown) => {
+    context.signal.throwIfAborted();
+    throw sent ? new NotSentError(`The turn could not start on its worker: ${reasonOf(error)}`, { cause: error }) : error;
+  });
+}
+
+/**
+ * Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a worktree build step
+ * here is contained by `budget`. A turn `placed` on a worker lands what it committed there on the build, after which it is
+ * judged exactly as a local one.
+ */
+async function runTurn(
+  deps: LiveDeps, context: StepContext, routed: Routed, budget?: ResourceBudget, recovery?: RecoveryTurn, placed?: Placed,
+): Promise<StepResult> {
+  const { source, route } = routed;
+  const place = await workplace(deps, context, source, placed !== undefined);
   const buildTree = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
   const agent = stepIdentity(context.step, buildTree !== undefined);
   const sessionId = randomUUID();
-  const external = await externalFor(deps.externalMcp, 'delivery');
-  const acp = await AcpSession.start({
-    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, toolBridge: launch.toolBridge, route, now: deps.now, cwd: place.cwd, env: launch.launch.env, externalMcp: external.servers,
-    dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
-    // Only a worktree build/repair runner is contained by the `agent` lease's budget; review/replan/main-checkout steps run uncontained.
-    caller: { role: 'worker', sessionId, dispatchId: context.dispatchId }, ...(place.writable && budget ? { budget } : {}),
-    ...sessionHooks(deps),
-  }, context.signal);
-  return whileSession(acp, context.signal, async () => {
-    // Read before the turn: the agent may commit, and a repair is judged and rolled back against where it started.
-    const builds = buildTree ? { ...buildTree, preTurnHead: await revParse(buildTree.path, 'HEAD') } : undefined;
-    const scope = await buildScope(deps, context, place.build, builds, conflicted !== undefined, route);
-    const ask = recovery && conflicted ? resolveTask(conflicted, recovery.onto) : stepTask(deps, context, builds !== undefined, scope.buildFiles, scope.reviewed, recovery?.onto);
-    if (!conflicted) recordDispatchHandoff(deps.conn, deps.blobs, context.dispatchId, { ...handoffOf(deps.conn, context), text: ask });
-    const task = await buildSliceTask(deps.conn, deps.recordsDir, { id: context.sliceId, title: source.title, plan: source.plan }, conflicted ? 'none' : context.step.step_type === 'review' ? 'review' : 'build', ask);
-    const end = await acp.prompt(await promptOf(deps, { sessionId, instructions: agent.instructions, task }), 'step');
-    const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
-    const ran = { route, usage };
-    if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
-    const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
-    return { ...withLastWords(await turnOutcome(deps, context, source, { builds, buildFiles: scope.buildFiles, conflicted }), said), ...ran };
-  });
+  const planned = (): Promise<TurnPlan> => planTurn(deps, context, routed, place, buildTree, recovery);
+  // A worker is sent its prompt with the job, so it is planned first; here the runner starts before anything is read.
+  let plan = placed ? await planned() : undefined;
+  const sent = placed && place.build && plan
+    ? await sendTurn(deps, context, routed, place.build, placed, { sessionId, instructions: agent.instructions, task: plan.task })
+    : undefined;
+  try {
+    const acp = await startSession(deps, context, routed, { sent, sessionId, agentName: agent.name, place, budget });
+    return await whileSession(acp, context.signal, async () => {
+      plan ??= await planned();
+      sent?.record();
+      const end = await acp.prompt(sent?.prompt ?? await promptOf(deps, { sessionId, instructions: agent.instructions, task: await plan.task() }), 'step');
+      sent?.job.lost.throwIfAborted(); // a lost worker ends the turn as failed: that is an interruption, not a failure
+      const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
+      const ran = { route, usage };
+      if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
+      const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
+      await sent?.job.collect(deps.worktrees);
+      return { ...withLastWords(await turnOutcome(deps, context, source, { builds: plan.builds, buildFiles: plan.buildFiles, conflicted: recovery?.conflicted }), said), ...ran };
+    });
+  } finally {
+    await sent?.job.close();
+  }
 }
 
 /** Real turn telemetry and estimated cost for a dispatch, falling back to `end.usage` when no turn row was recorded. */
@@ -745,10 +933,15 @@ function withLastWords<T extends Pick<StepResult, 'outcome' | 'summary'>>(result
 }
 
 /** Where a model step works, the build worktree it works in, and whether it is a build/repair step that writes in the worktree. */
-async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; writable: boolean; build?: Worktree }> {
+type Workplace = { cwd: string; writable: boolean; build?: Worktree };
+
+async function workplace({ conn, worktrees, now }: LiveDeps, context: StepContext, source: StepSource, elsewhere: boolean): Promise<Workplace> {
   if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, writable: false };
-  const build = worktrees.buildFor(context.runId) ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, await milestoneBase(conn, worktrees, source.sliceId));
-  await setUpBuild({ worktrees, now }, build, context);
+  const build = worktrees.buildFor(context.runId)
+    ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`, await milestoneBase(conn, worktrees, source.sliceId), { deferSetup: elsewhere });
+  // Work run on a worker needs no setup here: it stays owed until something on this computer uses the folder.
+  if (elsewhere) await worktrees.finishAdoptions(build);
+  else await setUpBuild({ worktrees, now }, build, context);
   return { cwd: build.path, writable: context.step.step_type !== 'review' && context.step.step_name !== REPLAN, build };
 }
 

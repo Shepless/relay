@@ -62,7 +62,7 @@ export {
 export {
   parseServerFrame, parseWorkerFrame, unmetWorkerNeeds, WORKER_AI_TOOLS, WORKER_HOME, WORKER_LIMITS, WORKER_PATHS, WORKER_SIGN_IN_COMMANDS, WORKER_TOOL_PATHS, workerChunks, workerIdentity,
   workerJoinAnswer, workerJoinRequest, workerPairRequest, workerRouting,
-  WORKER_CHECK_FILES, WORKER_JOBS_FOLDER, workerCheckInput, workerCheckReport,
+  WORKER_AGENT_FILES, workerAgentInput, WORKER_CHECK_FILES, WORKER_JOBS_FOLDER, workerCheckInput, workerCheckReport,
   type ServerFrame, type WorkerAiTool, type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerRouting, type WorkerToolPath,
-  type ServerJobFrame, type WorkerCheckInput, type WorkerCheckReport, type WorkerJobFrame,
+  type ServerJobFrame, type WorkerAgentInput, type WorkerCheckInput, type WorkerCheckReport, type WorkerJobFrame,
 } from './worker';

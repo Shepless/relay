@@ -9,7 +9,7 @@ import type { RanCheck } from '../execution/check-execution';
 import { unpackFiles } from '../execution/staged-files';
 import { runWorkerChecks } from './checks';
 import { jobFiles, type JobFilesOptions } from './job-files';
-import { createWorkerJobs } from './jobs';
+import type { WorkerJobs } from './jobs';
 import type { WorkerSession } from './link';
 
 type Start = Extract<ServerFrame, { type: 'job.start' }>;
@@ -24,8 +24,7 @@ const reported = ({ check, result }: RanCheck): WorkerCheckReport['ran'][number]
   return { check: { cwd: check.cwd, command: check.command }, result: { passed, classification, exitCode, signal, output, summary, counts, durationMs, ...(telemetry ? { telemetry } : {}) } };
 };
 
-export function createCheckJobs({ home, ...transfer }: JobFilesOptions & { readonly home: string }) {
-  const jobs = createWorkerJobs(home);
+export function createCheckJobs({ home, jobs, ...transfer }: JobFilesOptions & { readonly home: string; readonly jobs: WorkerJobs }) {
   const running = new Map<string, AbortController>();
   const ends = new Set<Promise<void>>();
 

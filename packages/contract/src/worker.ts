@@ -145,16 +145,41 @@ export const WORKER_CHECK_FILES = { input: 'input.json', bundle: 'source.bundle'
 /** The folder of a project's data that holds one folder per remote job, named by its id: the engine fills it, the server serves it. */
 export const WORKER_JOBS_FOLDER = 'worker-jobs';
 
+/** How a job's working folder is set up. */
+const jobSetup = {
+  recipe: object({ install: array(string()), link: array(string()), copy: array(string()) }),
+  /** The recipe's `copy` and `link` files, in the order their contents follow each other in the `staged` file. */
+  staged: array(object({ path: string(1), kind: oneOf(['file', 'executable', 'folder']), size: count })),
+};
+
 /** What a check job needs beyond its `job.start` frame. */
 export const workerCheckInput = object({
   parallel: boolean(),
   idleTimeoutMs: optional(number({ integer: true, min: 1 })),
   changedFiles: optional(array(string())),
-  recipe: object({ install: array(string()), link: array(string()), copy: array(string()) }),
-  /** The recipe's `copy` and `link` files, in the order their contents follow each other in the `staged` file. */
-  staged: array(object({ path: string(1), kind: oneOf(['file', 'executable', 'folder']), size: count })),
+  ...jobSetup,
 });
 export type WorkerCheckInput = Infer<typeof workerCheckInput>;
+
+/** An agent job's files in its job folder; `result` is the bundle of the commits it sends back. */
+export const WORKER_AGENT_FILES = { input: 'input.json', bundle: 'source.bundle', staged: 'staged.bin', result: 'result.bundle' } as const;
+
+/** A file name with no folder part, as the job file routes accept it. */
+const jobFileName = branded('job file name', (value: string): value is string => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value));
+
+/** What an agent job needs beyond its `job.start` frame. */
+export const workerAgentInput = object({
+  ...jobSetup,
+  /** Files the prompt names, fetched from the job's folder into `../inputs` beside the working folder. */
+  inputs: array(jobFileName),
+  /** How to commit what the turn leaves, and as whom; left out for a turn whose work is not kept (a review). */
+  commit: optional(object({
+    message: string(1), name: string(1), email: string(1),
+    /** Git's ignore rules that live outside the tracked files there, so the same paths stay out of the commit here. */
+    exclude: string(),
+  })),
+});
+export type WorkerAgentInput = Infer<typeof workerAgentInput>;
 
 const measured = nullable(number({ min: 0 }));
 /** How a check job's commands ended, in order. A log stays on the worker, so none is named. */
@@ -236,6 +261,8 @@ const serverFrame = discriminated(
   object({ type: literal('job.start'), jobId, runId, inputCommit: commitSha, work }),
   object({ type: literal('job.input'), jobId, chunk }),
   object({ type: literal('job.cancel'), jobId }),
+  /** Ends an agent job's AI tool and has the worker send its work back; `job.done` follows. */
+  object({ type: literal('job.finish'), jobId }),
   /** One of `WORKER_SIGN_IN_COMMANDS`, run for as long as this connection lasts. */
   object({ type: literal('signin.run'), signInId, tool: aiTool, args: listOf(text(WORKER_LIMITS.signIn), 8) }),
   object({ type: literal('signin.input'), signInId, chunk }),

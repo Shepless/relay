@@ -86,6 +86,8 @@ export interface AgentPrompt {
   readonly onAssembled?: (attachedDocs: readonly string[]) => void;
   /** Set for a remote job: indexed docs are staged and no path into this computer is left. Fails with `MissingInputError`. */
   readonly inputs?: JobInputs | undefined;
+  /** Handed the recording of the docs given whole instead of running it, when the session does not exist yet. */
+  readonly onRecord?: (record: () => void) => void;
 }
 
 /** Makes an agent's prompt and records the docs it was given whole; session `sessionId` must already exist. */
@@ -97,7 +99,7 @@ const hashOf = (text: string): string => createHash('sha256').update(text).diges
 
 export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transaction'>, sources: PromptSources): PromptAssembler {
   const now = sources.now ?? Date.now;
-  return async ({ sessionId, instructions, task, onAssembled, inputs }) => {
+  return async ({ sessionId, instructions, task, onAssembled, inputs, onRecord }) => {
     const [globalRules, projectRules, docs] = await Promise.all([sources.globalRules(), sources.projectRules(), loadLivingDocs(sources.recordsDir)]);
     const input = { instructions, globalRules, projectRules, docs, recordsDir: sources.recordsDir, task };
     let prompt = assemblePrompt(input);
@@ -111,9 +113,11 @@ export function promptAssembler(conn: Pick<SqlConnection, 'prepare' | 'transacti
     if (prompt.included.length === 0) return text;
     const at = now();
     const delivered = conn.prepare(DELIVERED);
-    conn.transaction(() => {
+    const record = (): void => conn.transaction(() => {
       for (const doc of prompt.included) delivered.run(sessionId, doc.path, hashOf(doc.body), at);
     });
+    if (onRecord) onRecord(record);
+    else record();
     return text;
   };
 }
