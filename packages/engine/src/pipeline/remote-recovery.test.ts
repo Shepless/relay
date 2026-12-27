@@ -1,6 +1,6 @@
 // The server, the worker daemon and the project engine as three real processes, each killed at every hand-over point. The
-// next engine recovers as `main.ts` does, and the step is run again only if it brought no result: the work must be accepted
-// once, leaving git and the job's state clean.
+// next engine recovers as `main.ts` does, and the step is run again unless it was recorded as done, even when its returned work
+// has already landed: the work must be accepted once, leaving git and the job's state clean.
 import { WORKER_AGENT_FILES, WORKER_CHECK_FILES } from '@relay-v3/contract';
 import { openProjectDatabase, writeProjectChecks } from '@relay-v3/storage';
 import { build } from 'esbuild';
@@ -58,13 +58,15 @@ const ENGINE = `
     if (!type) return 'recovered';
     const dispatchId = randomUUID();
     conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'running', 1, 1)").run(dispatchId, runId, type, type, attempt);
+    // as the runner ends it: stopped, it is interrupted at once and whatever it still brings back is not recorded
+    const end = (outcome) => new RuntimeStore(conn).endDispatches([dispatchId], outcome, '', 1);
+    stopping.signal.addEventListener('abort', () => end('interrupted'));
     const step = workflow('feature').steps.find((each) => each.step_type === type);
     const result = await adapters.steps[type].run({
       sliceId: 's1', runId, dispatchId, step: { ...step, brief, models: step.models }, attempt, triedRoutes: [], failedRoutes: [],
       mergeQueueSeq: null, lostWorker: false, decisions: [], signal: stopping.signal, heartbeat: () => undefined, routed: () => undefined,
     });
-    // as the runner ends it
-    new RuntimeStore(conn).endDispatches([dispatchId], result.outcome === 'succeeded' ? 'succeeded' : 'interrupted', result.summary ?? '', 1);
+    end(result.outcome === 'requeue' ? 'interrupted' : result.outcome);
     return result.outcome;
   };
   run().catch((error) => error.message).then((outcome) => {
@@ -77,7 +79,7 @@ const ENGINE = `
 /** Holds a `git update-ref` of a branch while armed: an adoption whose files have moved and whose branch has not. */
 const GIT = (git: string): string => `#!/bin/sh
 case " $* " in *" update-ref refs/heads/"*)
-  if rm "$TRAP/arm" 2>/dev/null; then : > "$TRAP/reached"; while [ ! -e "$TRAP/release" ]; do sleep 0.02; done; fi;;
+  if rm "$TRAP/arm" 2>/dev/null; then : > "$TRAP/reached"; while [ -d "$TRAP" ] && [ ! -e "$TRAP/release" ]; do sleep 0.02; done; fi;;
 esac
 exec ${git} "$@"
 `;
@@ -113,7 +115,9 @@ const alive = (child: ChildProcess): boolean => child.exitCode === null && child
 async function kill(child: ChildProcess): Promise<void> {
   if (!alive(child)) return;
   const gone = new Promise((resolve) => child.once('exit', resolve));
-  child.kill('SIGKILL');
+  // an engine leads a group of its own, so what it started goes too, as its service manager would see to
+  if (child === engine) process.kill(-child.pid!, 'SIGKILL');
+  else child.kill('SIGKILL');
   await gone;
 }
 
@@ -191,7 +195,7 @@ function project({ step, trap }: Point) {
   const conn = openProjectDatabase(join(dir, 'project.db'));
   conn.prepare("INSERT INTO runs (id, slice_id, objective, workflow_slug, workflow_kind, pipeline_json, state, created_at, updated_at) VALUES (?, 's1', 'Build', 'feature', 'delivery', '{\"usesWorktree\":true,\"steps\":[]}', 'active', 1, 1)").run(runId);
   const check = 'test "$(cat change.txt)" = slice' + (trap === 'check'
-    ? ` && if rm '${held}/arm' 2>/dev/null; then : > '${held}/reached'; while [ ! -e '${held}/release' ]; do sleep 0.02; done; fi` : '');
+    ? ` && if rm '${held}/arm' 2>/dev/null; then : > '${held}/reached'; while [ -d '${held}' ] && [ ! -e '${held}/release' ]; do sleep 0.02; done; fi` : '');
   conn.transaction(() => writeProjectChecks(conn, [{ cwd: '.', command: check }]));
   const ready = testWorktrees(conn, dir, repo).createBuild(runId, 'slice').then((worktree) => {
     commit(worktree.path, { 'change.txt': 'slice' });
@@ -204,7 +208,6 @@ function project({ step, trap }: Point) {
 /** Starts an engine on the project; `ended` resolves with the step's outcome, undefined when the engine died without one. */
 function startEngine({ dir, repo, runId, held }: ReturnType<typeof project>, step: Step | undefined, brief: string, attempt: number) {
   const env = { ...process.env, TRAP: held, PATH: `${join(root, 'shim')}${delimiter}${process.env['PATH'] ?? ''}` };
-  // a group of its own, so killing it takes what it started too, as its service manager would
   const child = fork(join(root, 'engine.mjs'), [JSON.stringify({ dir, repo, jobsDir, runId, workerId, step, brief, attempt })], { execArgv: [], env, detached: true });
   engine = child;
   let outcome: string | undefined;
@@ -226,22 +229,28 @@ async function held({ held: trap }: Project, at: Point['trap']): Promise<unknown
   if (typeof at === 'string') {
     return vi.waitFor(() => expect(existsSync(join(trap, 'reached'))).toBe(true), { timeout: 10_000, interval: 10 });
   }
-  const stalled = said(server, 'stalled');
+  let stalled = false;
+  void said(server, 'stalled').then(() => { stalled = true; });
   server.send(at);
-  return stalled;
+  return vi.waitFor(() => expect(stalled).toBe(true), { timeout: 10_000, interval: 10 });
 }
 
 /** Kills `victim` under the running engine; a server's going is what the engine sees as its channel closing. */
 async function strike(victim: Victim, running: ChildProcess): Promise<void> {
-  if (victim === 'engine') return void process.kill(-running.pid!, 'SIGKILL');
+  if (victim === 'engine') return kill(running);
   if (victim === 'worker') return kill(worker);
   await kill(server);
   running.disconnect();
 }
 
+/** What the slice's database says became of an attempt: null while it is still open, as a killed engine leaves it. */
+const recorded = ({ conn }: Project, attempt: number): unknown =>
+  (conn.prepare('SELECT outcome FROM step_dispatches WHERE attempt = ?').get(attempt) as { outcome: unknown }).outcome;
+
 /** One accepted result: the step's commit or passed check once, with git and the job's state clean. */
 function expectAcceptedOnce({ repo, conn }: Project, step: Step, path: string, head: string): void {
   expect(conn.prepare('SELECT count(*) AS n FROM step_dispatches WHERE ended_at IS NULL').get()).toEqual({ n: 0 });
+  expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE outcome = 'succeeded'").get()).toEqual({ n: 1 });
   expect(existsSync(jobsDir) ? readdirSync(jobsDir) : []).toEqual([]);
   expect(sh(repo, 'for-each-ref', 'refs/relay')).toBe('');
   expect(sh(repo, 'status', '--porcelain', '--untracked-files=no')).toBe('');
@@ -258,7 +267,6 @@ function expectAcceptedOnce({ repo, conn }: Project, step: Step, path: string, h
 
 test.each(CASES)('the $victim killed $name leaves one accepted result and a clean project', async (at) => {
   const slice = project(at);
-  const release = (): void => writeFileSync(join(slice.held, 'release'), '');
   try {
     const { path, head } = await slice.ready;
     const brief = at.trap === 'turn' ? `[write] [hold:${Buffer.from(slice.held).toString('base64url')}]` : '[write]';
@@ -267,19 +275,21 @@ test.each(CASES)('the $victim killed $name leaves one accepted result and a clea
     const first = startEngine(slice, at.step, brief, 1);
     await reached;
     await strike(at.victim, first.child);
-    release(); // a held check or git goes on; one whose engine is gone has nothing left to tell
-    const outcome = await first.ended;
+    writeFileSync(join(slice.held, 'release'), ''); // a held check or git goes on; one whose engine is gone has nothing left to tell
+    await first.ended;
     if (at.victim !== 'engine') {
       expect(first.child.exitCode).toBe(0);
       await startHosts();
     }
 
-    // a result already in hand, or returned work already landing, is not asked for again
-    const again = outcome !== 'succeeded' && at.trap !== 'adoption';
-    expect(await startEngine(slice, again ? at.step : undefined, brief, 2).ended).toBe(again ? 'succeeded' : 'recovered');
+    // without its worker a check finishes on this computer, and work already back still lands; any other death leaves the step unfinished
+    const done = at.victim === 'worker' && (at.step !== 'agent' || at.trap === 'adoption');
+    expect(recorded(slice, 1)).toBe(done ? 'succeeded' : at.victim === 'engine' ? null : 'interrupted');
+    // an unfinished step is asked for again, even one whose returned work the recovery lands
+    expect(await startEngine(slice, done ? undefined : at.step, brief, 2).ended).toBe(done ? 'recovered' : 'succeeded');
     expectAcceptedOnce(slice, at.step, path, head);
   } finally {
-    release();
-    slice.cleanup();
+    if (engine) await kill(engine);
+    slice.cleanup(); // a check, git or turn still held lets go once its trap is gone
   }
 }, 30_000);

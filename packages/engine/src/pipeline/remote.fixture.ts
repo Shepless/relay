@@ -48,11 +48,11 @@ export const SERVER = `
  */
 export const AGENT = `#!/usr/bin/env node
 const { existsSync, unlinkSync, writeFileSync } = require('node:fs');
-// "[hold:<folder, base64url so it is not taken for a file to send>]" stops the turn once, while the folder is armed, until it is released
+// "[hold:<folder, base64url so it is not taken for a file to send>]" stops the turn once, while the folder is armed, until it is released or gone
 const hold = async (folder) => {
   try { unlinkSync(folder + '/arm'); } catch { return; }
   writeFileSync(folder + '/reached', '');
-  await new Promise((done) => { const timer = setInterval(() => existsSync(folder + '/release') && done(clearInterval(timer)), 20); });
+  await new Promise((done) => { const timer = setInterval(() => (existsSync(folder + '/release') || !existsSync(folder)) && done(clearInterval(timer)), 20); });
 };
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
 let env;
