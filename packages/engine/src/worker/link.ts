@@ -3,7 +3,9 @@
 import {
   parseServerFrame, WORKER_PATHS, workerIdentity, workerJoinAnswer, workerJoinRequest, workerPairRequest, type ServerFrame,
   type WorkerCapabilities, type WorkerFrame, type WorkerIdentity, type WorkerJoinAnswer, type WorkerJoinRequest, type WorkerTelemetry,
+  vmStatAvailableBytes,
 } from '@relay-v3/contract';
+import { execFileSync } from 'node:child_process';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import * as os from 'node:os';
@@ -69,14 +71,43 @@ export async function redeemPairingCode(
 
 const MB = 1024 * 1024;
 
-type OsReader = Pick<typeof os, 'cpus' | 'totalmem' | 'freemem' | 'loadavg'>;
+/** `vm_stat` answers in a few milliseconds; past this it is stuck, and the reading falls back. */
+const VM_STAT_TIMEOUT_MS = 1_000;
+
+interface HostReader extends Pick<typeof os, 'cpus' | 'totalmem' | 'loadavg'> {
+  /** Bytes the machine can hand out before it is under pressure. */
+  availableMemory(): number;
+}
+
+/**
+ * Available memory on `platform`: `os.freemem()` is `MemAvailable` on Linux, but on macOS it counts free pages alone,
+ * so an idle Mac whose memory sits in file cache would read as full and never get work. There it is free plus inactive
+ * pages from `vm_stat`, with `os.freemem()` only as the fallback when `vm_stat` cannot be read.
+ */
+export function availableMemoryOf(platform: NodeJS.Platform, read: { vmStat: () => string; freemem: () => number }): () => number {
+  if (platform !== 'darwin') return read.freemem;
+  return () => vmStatAvailableBytes(read.vmStat()) ?? read.freemem();
+}
+
+function runVmStat(): string {
+  try {
+    return execFileSync('vm_stat', { encoding: 'utf8', timeout: VM_STAT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    // no reading this beat: the caller falls back to `os.freemem()`, which errs toward caution (lower)
+    return '';
+  }
+}
+
+const thisHost: HostReader = {
+  cpus: os.cpus, totalmem: os.totalmem, loadavg: os.loadavg,
+  availableMemory: availableMemoryOf(process.platform, { vmStat: runVmStat, freemem: os.freemem }),
+};
 
 /**
  * Reads live load on any host `node:os` supports. CPU is the busy share since the previous call (the first call covers
- * uptime). Memory in use is total minus free: on Linux free is MemAvailable, but on macOS it excludes reclaimable cache,
- * so the figure there runs high and reads as "memory claimed" rather than "memory under pressure".
+ * uptime). Memory in use is total minus {@link availableMemoryOf}, so it means "memory under pressure" on Linux and macOS.
  */
-export function createTelemetrySampler(host: OsReader = os): () => WorkerTelemetry {
+export function createTelemetrySampler(host: HostReader = thisHost): () => WorkerTelemetry {
   let previous = cpuTimes(host);
   return () => {
     const now = cpuTimes(host);
@@ -87,14 +118,14 @@ export function createTelemetrySampler(host: OsReader = os): () => WorkerTelemet
     const memTotalMb = Math.max(1, Math.round(totalBytes / MB));
     return {
       cpuPercent: Math.min(100, Math.max(0, Math.round(busy * 1000) / 10)),
-      memUsedMb: Math.min(memTotalMb, Math.max(0, Math.round((totalBytes - host.freemem()) / MB))),
+      memUsedMb: Math.min(memTotalMb, Math.max(0, Math.round((totalBytes - host.availableMemory()) / MB))),
       memTotalMb,
       load1m: Math.max(0, Math.round((host.loadavg()[0] ?? 0) * 100) / 100),
     };
   };
 }
 
-function cpuTimes(host: OsReader): { idle: number; total: number } {
+function cpuTimes(host: HostReader): { idle: number; total: number } {
   let idle = 0;
   let total = 0;
   for (const { times } of host.cpus()) {

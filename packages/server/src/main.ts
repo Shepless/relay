@@ -338,6 +338,7 @@ const leases = new LeaseArbiter(store, {
   send: (projectId, answer) => supervisor.send(projectId, answer),
   waiting: (anyone) => pressure.setDemand('waiters', anyone),
   placementEnded: (leaseId) => jobRelay.leaseEnded(leaseId),
+  telemetries: () => workerLink.telemetries(),
   now: Date.now,
 });
 /** Re-reads the Inbox's host items and sends what is now due; set once notifications can go out. */

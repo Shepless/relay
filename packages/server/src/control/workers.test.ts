@@ -131,11 +131,13 @@ test('routing and authorization change one project, revoking ends both, and an e
 test('re-probe and logs reach only an online worker that answers them, and an engine reads the log too', async () => {
   const { store } = setup();
   const asked: unknown[] = [];
+  const telemetry = { cpuPercent: 12.5, memUsedMb: 2048, memTotalMb: 8192, load1m: 0.4 };
   const control = createWorkerControl({
     workers: store.workers, now: () => 5,
     link: {
       reprobe: async (id) => void asked.push(['reprobe', id]),
       logs: async (id, lines) => (asked.push(['logs', id, lines]), { lines: ['Connected'], truncated: false }),
+      telemetry: () => telemetry,
     },
   });
   const manage = control.handlers['global.workers'];
@@ -150,6 +152,7 @@ test('re-probe and logs reach only an online worker that answers them, and an en
   await refused('Update');
   store.workers.setCapabilities(workerId, { ...capabilities(false), diagnostics: true });
 
+  expect((await manage({ op: 'list' })).workers[0]).toMatchObject({ telemetry });
   await manage({ op: 'reprobe', workerId });
   const routes = { handlers: control.handlers } as unknown as HostRoutes;
   const call = { type: 'host.call', callId: 1, call: { name: 'global.workers', input: { op: 'logs', workerId } } };

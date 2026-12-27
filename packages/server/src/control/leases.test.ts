@@ -7,6 +7,7 @@ import { addWorker, controlStore, routeProjects, testGovernor } from './fixture'
 const RUN = 'run-1' as RunId;
 
 function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWaitMs?: number } = {}) {
+  const telemetries = new Map<string, { cpuPercent: number; memUsedMb: number; memTotalMb: number; load1m: number }>();
   const clock = { now: 1_000 };
   const { governor, pressure } = testGovernor(options.cores ?? 1, options.vars ?? { RELAY_AGENT_CAP: '1', RELAY_CHAT_CAP: '1' });
   const sent: [string, ServerToEngine][] = [];
@@ -21,6 +22,7 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
     send: (projectId, answer) => sent.push([projectId, answer]),
     waiting: (anyone) => waiting.push(anyone),
     placementEnded: (leaseId) => placementsEnded.push(leaseId),
+    telemetries: () => telemetries,
     now: () => clock.now,
   });
   /** The answers sent since the last call. */
@@ -30,7 +32,7 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
   const release = (projectId: string, leaseId: string) => leases.receive(projectId, { type: 'lease.release', leaseId });
   const askRemote = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
     leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN, remote: true });
-  return { clock, pressure, governor, leases, answers, ask, askRemote, release, waiting, store, placementsEnded };
+  return { clock, pressure, governor, leases, answers, ask, askRemote, release, waiting, store, placementsEnded, telemetries };
 }
 
 type Grant = Extract<ServerToEngine, { type: 'lease.grant' }>;
@@ -432,6 +434,36 @@ test('unified-worker-pool: a main computer under pressure or out of disk never h
   ]);
   leases.receive('p-b', { type: 'lease.release', leaseId: leaseOf(first[0]) });
   expect(answers()).toEqual([granted('p-d', 'd1')]);
+});
+
+test('headroom-balanced-placement: the least busy of this computer and the workers wins either way, and a saturated worker is skipped', () => {
+  const { answers, askRemote, release, store, leases, pressure, telemetries } = arbiter({ cores: 64, vars: { RELAY_AGENT_CAP: '4' } });
+  routeProjects(store, ['p-a']);
+  addWorker(store, 'one', []);
+  const place = (requestId: string) => {
+    askRemote('p-a', requestId);
+    return answers();
+  };
+  const busy = (cpuPercent: number) => ({ cpuPercent, memUsedMb: 100, memTotalMb: 1000, load1m: 0 });
+
+  pressure.reading = { ...pressure.reading, cpuPercent: 70 };
+  telemetries.set('one', busy(20));
+  const [onWorker] = place('r1');
+  expect(workerOf(onWorker)).toBe('one'); // this computer is busier
+  release('p-a', leaseOf(onWorker));
+
+  pressure.reading = { ...pressure.reading, cpuPercent: 20 };
+  telemetries.set('one', busy(70));
+  const [here] = place('r2');
+  expect(workerOf(here)).toBeUndefined(); // the worker is busier
+  expect(budgetOf(here)).toBeDefined();
+  release('p-a', leaseOf(here));
+
+  telemetries.set('one', busy(95));
+  pressure.reading = { ...pressure.reading, cpuPercent: 80 };
+  const [skipped] = place('r3');
+  expect(workerOf(skipped)).toBeUndefined(); // saturated worker is skipped though this computer is busier
+  expect(leases.status().leases[0]).toMatchObject({ kind: 'agent', active: 1 });
 });
 
 test('lease-arbiter-remote-integration: a full or unfit pool falls back to this computer, except for a remote_only project', () => {

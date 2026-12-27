@@ -1,7 +1,7 @@
 // Where remote worker daemons connect. A worker opens one WebSocket outward to this server, signs in with its own
 // credential in the first frame and then heartbeats; the socket is the session, so nothing of it outlives the socket.
 // No user sign-in applies here: the credential is the only way in.
-import { parseWorkerFrame, WORKER_LIMITS, type ServerFrame, type WorkerFrame, type WorkerJobFrame } from '@relay-v3/contract';
+import { parseWorkerFrame, WORKER_LIMITS, type ServerFrame, type WorkerFrame, type WorkerJobFrame, type WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
@@ -111,6 +111,8 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
   const connections = new Set<Connection>();
   /** The one live session of each signed-in worker. */
   const sessions = new Map<string, Connection>();
+  /** The latest live load each signed-in worker reported; gone with its session. */
+  const telemetries = new Map<string, WorkerTelemetry>();
   let pending = 0;
 
   // no socket survives a restart, so a worker still marked online is left over from one that ended uncleanly
@@ -124,6 +126,7 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     if (!session) pending -= 1;
     else if (sessions.get(session.id) === connection) {
       sessions.delete(session.id);
+      telemetries.delete(session.id);
       workers.setStatus(session.id, 'offline');
     }
     connection.gone.abort();
@@ -163,7 +166,10 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     if (parsed.frame.type === 'auth') return signIn(connection, parsed.frame);
     armSilence(connection);
     const { frame } = parsed;
-    if (frame.type === 'heartbeat') return; // only needs to be heard
+    if (frame.type === 'heartbeat') {
+      if (frame.telemetry && connection.session) telemetries.set(connection.session.id, frame.telemetry);
+      return;
+    }
     if ((frame.type === 'signin.checked' || frame.type === 'reprobed') && connection.session) workers.setCapabilities(connection.session.id, frame.capabilities);
     for (const hear of [...connection.listeners]) hear(frame);
   };
@@ -249,6 +255,14 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
           return () => void connection.listeners.delete(hear);
         },
       };
+    },
+    /** A signed-in worker's latest reported load; undefined while offline or before its first report. */
+    telemetry(workerId: string): WorkerTelemetry | undefined {
+      return telemetries.get(workerId);
+    },
+    /** Every signed-in worker's latest reported load, live. */
+    telemetries(): ReadonlyMap<string, WorkerTelemetry> {
+      return telemetries;
     },
     /** Called when a worker's row changes: one revoked or removed is disconnected at once. */
     recheck(workerId: string): void {

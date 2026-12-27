@@ -176,6 +176,11 @@ export class ResourceGovernor {
     return this.current.parallelSlices;
   }
 
+  /** The host's live pressure, for comparing this computer's headroom with a worker's. */
+  get pressure(): HostPressure {
+    return this.options.pressure;
+  }
+
   get level(): PressureLevel {
     return this.options.pressure.current().level;
   }

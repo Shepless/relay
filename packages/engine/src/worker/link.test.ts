@@ -1,7 +1,7 @@
 import type { WorkerCapabilities } from '@relay-v3/contract';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { PairedWorker } from './credential';
-import { createTelemetrySampler, redeemPairingCode, runLink, type WorkerSession } from './link';
+import { availableMemoryOf, createTelemetrySampler, redeemPairingCode, runLink, type WorkerSession } from './link';
 
 const pairing = { server: 'https://relay.example', workerId: '11111111-1111-4111-8111-111111111111', credential: 'secret-credential' } as PairedWorker;
 const capabilities: WorkerCapabilities = { os: 'linux', arch: 'x64', cpuCores: 4, memoryMb: 8000, tools: [], browser: { ready: true }, webgl: { ready: true } };
@@ -81,12 +81,17 @@ test('samples CPU as the busy share across every time bucket since the last beat
   const sample = createTelemetrySampler({
     cpus: () => snapshots[read++]!,
     totalmem: () => 16 * 1024 ** 3,
-    freemem: () => 4.5 * 1024 ** 3,
+    availableMemory: () => 4.5 * 1024 ** 3,
     loadavg: () => [1.23456, 0, 0],
   });
   expect(sample()).toEqual({ cpuPercent: 25, memUsedMb: 11_776, memTotalMb: 16_384, load1m: 1.23 });
   // no time elapsed between reads: reported idle rather than dividing by zero
   expect(sample().cpuPercent).toBe(0);
+  // Linux's free memory is already MemAvailable; macOS counts reclaimable inactive pages, falling back when vm_stat fails
+  const readers = { vmStat: () => 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:      100.\nPages inactive:  300.\n', freemem: () => 7 };
+  expect(availableMemoryOf('linux', readers)()).toBe(7);
+  expect(availableMemoryOf('darwin', readers)()).toBe(400 * 16_384);
+  expect(availableMemoryOf('darwin', { ...readers, vmStat: () => '' })()).toBe(7);
 });
 
 test('plain HTTP is used only to private addresses, and pairing never follows a redirect', async () => {

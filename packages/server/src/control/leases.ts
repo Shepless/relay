@@ -1,8 +1,8 @@
-import type { EngineToServer, ServerToEngine } from '@relay-v3/contract';
+import type { EngineToServer, ServerToEngine, WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceBudget, type ResourceGovernor } from './governor';
-import { WorkerPool, type Choice } from './worker-pool';
+import { loadScore, WorkerPool, type Choice } from './worker-pool';
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
 type Answer = Extract<ServerToEngine, { type: 'lease.grant' | 'lease.deny' }>;
@@ -21,6 +21,8 @@ interface ArbiterOptions {
   /** Told when a lease on a remote worker ends, however it does. */
   readonly placementEnded?: (leaseId: string) => void;
   readonly now: () => number;
+  /** Each online worker's latest live processor and memory; absent for one that has not reported. */
+  readonly telemetries?: () => ReadonlyMap<string, WorkerTelemetry>;
 }
 
 const KINDS = ['agent', 'chat', 'test'] as const satisfies readonly LeaseKind[];
@@ -96,7 +98,7 @@ export class LeaseArbiter {
     private readonly store: GlobalStore,
     private readonly options: ArbiterOptions,
   ) {
-    this.pool = new WorkerPool(store.workers);
+    this.pool = new WorkerPool(store.workers, options.telemetries);
   }
 
   receive(projectId: string, message: LeaseMessage): void {
@@ -369,10 +371,10 @@ export class LeaseArbiter {
 
   /** The waiters of `kind` that could be granted now, in queue order, each with where. */
   private readyWaiters(kind: LeaseKind, survey: Survey | undefined, capacity: number): Map<Waiter, Placement> {
-    const localRoom = this.localRoom(kind, capacity);
+    const localLoad = this.localLoad(kind, capacity);
     const ready = new Map<Waiter, Placement>();
     for (const waiter of this.waiters[kind]) {
-      const placement = placementFor(waiter, survey, localRoom);
+      const placement = placementFor(waiter, survey, localLoad);
       if (placement) ready.set(waiter, placement);
     }
     return ready;
@@ -390,8 +392,12 @@ export class LeaseArbiter {
     return [...this.held.values()].filter((lease) => lease.kind === kind && lease.workerId === undefined);
   }
 
-  private localRoom(kind: LeaseKind, capacity: number): boolean {
-    return this.localLeases(kind).length < capacity && (kind !== 'test' || this.freeSlot() !== undefined);
+  /** This computer's {@link loadScore} from its live pressure and share of `capacity`; undefined when it has no room. */
+  private localLoad(kind: LeaseKind, capacity: number): number | undefined {
+    const jobs = this.localLeases(kind).length;
+    if (jobs >= capacity || (kind === 'test' && this.freeSlot() === undefined)) return undefined;
+    const { cpuPercent, memAvailableBytes, memTotalBytes } = this.options.governor.pressure.current();
+    return loadScore({ jobs, slots: capacity, cpuPercent, memUsedRatio: memTotalBytes > 0 ? 1 - memAvailableBytes / memTotalBytes : 0 });
   }
 
   /** Takes the place in `global.db`, remembers the lease and answers; false when the scope turned out to be full. */
@@ -482,14 +488,17 @@ export class LeaseArbiter {
 }
 
 /**
- * A worker with a free slot for a job that can run remotely, else this computer if it has room; a `remote_only` project
- * only ever waits for a worker.
+ * Where a job that can run remotely goes: whichever of the best worker and this computer has more live headroom (a
+ * tie goes to the worker), and the one that has room if only one does; a `remote_only` project only ever waits for a
+ * worker. `localLoad` is undefined while this computer has no free slot. A saturated worker is never offered, but a
+ * saturated computer (`localLoad` Infinity) still takes the job when no worker can: its own pressure already shrinks
+ * its slots through the governor's `capFor`, so it is throttled rather than refused.
  */
-function placementFor(waiter: Waiter, survey: Survey | undefined, localRoom: boolean): Placement | undefined {
+function placementFor(waiter: Waiter, survey: Survey | undefined, localLoad: number | undefined): Placement | undefined {
   const choice = waiter.remote ? survey?.(waiter.projectId) : undefined;
-  if (choice?.worker) return { worker: choice.worker };
+  if (choice?.worker && (localLoad === undefined || choice.worker.load <= localLoad)) return { worker: choice.worker };
   if (choice?.mode === 'remote_only') return undefined;
-  return localRoom ? {} : undefined;
+  return localLoad === undefined ? undefined : {};
 }
 
 /** A decayed hold score as it stands at `now`. */

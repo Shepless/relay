@@ -50,7 +50,7 @@ async function host() {
       socket.addEventListener('error', reject);
     });
     const send = (frame: unknown) => socket.send(JSON.stringify(frame));
-    return { send, received, closed };
+    return { send, received, closed, close: () => socket.close() };
   };
   const signedIn = async () => {
     const worker = await connect();
@@ -96,6 +96,25 @@ test('a newer connection fences the old one, and 20 seconds of silence drops the
   fire(20_000);
   expect(await second.closed).toBe(4408);
   expect([status(), timers.size]).toEqual(['offline', 0]);
+});
+
+test('a worker\'s latest reported load is kept while it is connected and cleared when it disconnects', async () => {
+  const { signedIn, link, timers } = await host();
+  const worker = await signedIn();
+  expect(link.telemetry(id)).toBeUndefined();
+  const first = { cpuPercent: 12.5, memUsedMb: 2048, memTotalMb: 8192, load1m: 0.4 };
+  const second = { ...first, cpuPercent: 80 };
+  worker.send({ type: 'heartbeat', telemetry: first });
+  worker.send({ type: 'heartbeat', telemetry: second });
+  await vi.waitFor(() => expect(link.telemetry(id)).toEqual(second));
+  // an older worker's bare heartbeat does not erase it: wait until it re-arms the silence timer, so it was handled
+  const before = [...timers][0];
+  worker.send({ type: 'heartbeat' });
+  await vi.waitFor(() => expect([...timers][0]).not.toBe(before));
+  expect([...link.telemetries()]).toEqual([[id, second]]);
+
+  worker.close();
+  await vi.waitFor(() => expect(link.telemetries().size).toBe(0));
 });
 
 test('revoking disconnects a signed-in worker at once, and it never signs in again', async () => {

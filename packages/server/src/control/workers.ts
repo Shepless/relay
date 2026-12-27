@@ -15,7 +15,7 @@ import { workerSlots } from './worker-pool';
 const CODE_TTL_MS = 10 * 60_000;
 /** Codes that may be waiting at once; issuing past this voids the oldest. */
 const MAX_CODES = 8;
-const DEFAULT_NAME = 'Linux worker';
+const DEFAULT_NAME = 'Remote worker';
 /** Log lines read when none are asked for. */
 const DEFAULT_LOG_LINES = 200;
 /** SSH setups running at once, and how many finished or running ones are kept to show. */
@@ -31,7 +31,7 @@ interface WorkerControlOptions {
   /** The jobs each worker is running now, as the lease arbiter holds them. */
   readonly load?: () => ReadonlyMap<string, number>;
   readonly signIns?: WorkerSignIns;
-  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs'>;
+  readonly link?: Pick<WorkerLink, 'reprobe' | 'logs' | 'telemetry'>;
   readonly now?: () => number;
   /** Runs `run` once after `ms`; returns the call that cancels it. */
   readonly schedule?: (run: () => void, ms: number) => () => void;
@@ -223,6 +223,7 @@ export function createWorkerControl({
       running: running.get(worker.id) ?? 0,
       slots: worker.capabilities ? workerSlots(worker.capabilities) : 0,
       signIns: signIns?.list(worker.id) ?? [],
+      telemetry: link?.telemetry?.(worker.id) ?? null,
     }));
   };
 
