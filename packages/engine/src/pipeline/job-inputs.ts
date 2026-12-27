@@ -9,8 +9,8 @@ import { assertSavedRecord, projectFileLocation, projectUploadsDir } from '../to
 const WORKER_INPUTS_DIR = '../inputs';
 
 export class MissingInputError extends Error {
-  constructor(path: string) {
-    super(`A remote job cannot be given ${path}`);
+  constructor(path: string, options?: ErrorOptions) {
+    super(`A remote job cannot be given ${path}`, options);
     this.name = 'MissingInputError';
   }
 }
@@ -38,9 +38,12 @@ interface Root {
   readonly map: (rest: string) => Promise<string> | string;
 }
 
-/** A path ends at white space, a quote or a bracket; punctuation that closes a sentence is not part of it. */
-const PATH_TAIL = /^(?:\/[^\s`'"()<>[\]{}|]*)?/;
-const TRAILING = /(?::\d+)*[.,:;!?*]*$/;
+/** A path ends at white space, a comma, a quote or a bracket; punctuation that closes a sentence is not part of it. */
+const PATH_TAIL = /^(?:\/[^\s,`'"()<>[\]{}|]*)?/;
+/** Nor is the place in the file it points to: `:12`, `:12:5`, `:3-9` or `#top` (but `brief#2.pdf` is a name). */
+const TRAILING = /(?:#[\w-]+|(?::\d+(?:-\d+)?)+)?[.:;!?*]*$/;
+/** Inside a longer path (`packages/srv/app`) it is another folder; after a flag (`-I/srv/app`) or an escaped line break it is not. */
+const NOT_INSIDE_PATH = String.raw`(?:(?<![\w.-])|(?<=(?:^|\s)-[A-Za-z]|\\[nrt]))`;
 /** The folder's name goes on (`repo-old`, `repo.bak`): another folder, not this one. */
 const NOT_LONGER_NAME = String.raw`(?![\w-]|\.\w)`;
 
@@ -51,32 +54,34 @@ export function jobInputs({ recordsDir, repoDir, worktreeDir, jobDir }: JobInput
   const names = new Map<string, Promise<string>>();
   const staged: string[] = [];
 
-  const copy = async (file: string, n: number): Promise<string> => {
+  const copy = async (file: string, n: number, check: () => Promise<boolean>): Promise<string> => {
+    if (!(await check())) throw new MissingInputError(file);
     const name = `${n}-${basename(file).replace(/[^A-Za-z0-9._-]/g, '-').slice(-100)}`;
     await mkdir(jobDir, { recursive: true, mode: 0o700 });
-    await copyFile(file, join(jobDir, name));
+    // The file may be unreadable, or gone since the check.
+    await copyFile(file, join(jobDir, name)).catch((cause: unknown) => {
+      throw new MissingInputError(file, { cause });
+    });
     staged.push(name);
     return name;
   };
-  const stage = async (file: string): Promise<string> => {
+  /** Numbers `file` before anything is awaited, so files added at once are named in the order asked, not as the disk answers. */
+  const stage = async (file: string, check: () => Promise<boolean>): Promise<string> => {
     let name = names.get(file);
-    if (name === undefined) names.set(file, (name = copy(file, names.size + 1)));
+    if (name === undefined) names.set(file, (name = copy(file, names.size + 1, check)));
     return `${WORKER_INPUTS_DIR}/${await name}`;
   };
 
   const add = async (path: string): Promise<string> => {
     const location = projectFileLocation(recordsDir, path);
-    if (location === undefined || !(await assertSavedRecord(recordsDir, path).then(() => true, () => false))) throw new MissingInputError(path);
-    return stage(location.file);
+    if (location === undefined) throw new MissingInputError(path);
+    return stage(location.file, () => assertSavedRecord(recordsDir, path).then(() => true, () => false));
   };
 
   /** A file in Git's own folder (a failed check's full log) is in no checkout, so it is staged like a record. */
-  const addGitFile = async (file: string): Promise<string> => {
-    const inside = await Promise.all([realpath(join(repoDir, '.git')), realpath(file)])
-      .then(async ([git, real]) => real.startsWith(git + sep) && (await stat(real)).isFile(), () => false);
-    if (!inside) throw new MissingInputError(file);
-    return stage(file);
-  };
+  const addGitFile = (file: string): Promise<string> => stage(file, () =>
+    Promise.all([realpath(join(repoDir, '.git')), realpath(file)])
+      .then(async ([git, real]) => real.startsWith(git + sep) && (await stat(real)).isFile()).catch(() => false));
 
   const inCheckout = (rest: string): string => rest.slice(1) || (rest === '' ? '.' : './');
   const unstageable = (dir: string) => (rest: string): never => {
@@ -107,7 +112,7 @@ export function jobInputs({ recordsDir, repoDir, worktreeDir, jobDir }: JobInput
 
   const rewrite = async (text: string): Promise<string> => {
     const known = await spelled();
-    const found = new RegExp(`(?:${known.map((root) => escape(root.dir)).join('|')})${NOT_LONGER_NAME}`, 'g');
+    const found = new RegExp(`${NOT_INSIDE_PATH}(?:${known.map((root) => escape(root.dir)).join('|')})${NOT_LONGER_NAME}`, 'g');
     let out = '';
     let done = 0;
     for (const match of text.matchAll(found)) {

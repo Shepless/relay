@@ -30,7 +30,7 @@ function project() {
   mkdirSync(worktreeDir, { recursive: true });
   const inputs = jobInputs({ recordsDir, repoDir, worktreeDir, jobDir });
   const staged = (name: string): string => readFileSync(join(jobDir, name), 'utf8');
-  return { dataDir, recordsDir, repoDir, worktreeDir, log, inputs, staged };
+  return { dataDir, recordsDir, repoDir, worktreeDir, jobDir, log, inputs, staged };
 }
 
 test('a remote prompt names staged copies of its records, docs and logs, and no path on this computer', async () => {
@@ -57,6 +57,19 @@ test('a remote prompt names staged copies of its records, docs and logs, and no 
   expect(staged('4-check.log')).toBe('boom');
 });
 
+test('a path is known by where it starts and ends, and files added at once are numbered in the order asked', async () => {
+  const { recordsDir, repoDir, inputs } = project();
+  const [home, brief] = await Promise.all([inputs.add('designs/home.html'), inputs.add('uploads/the brief.pdf')]);
+  expect([home, brief]).toEqual(['../inputs/1-home.html', '../inputs/2-the-brief.pdf']);
+  const page = `${recordsDir}/designs/home.html`;
+  for (const [text, expected] of [
+    [`${page}:3-9, ${page}:12:5.`, `${home}:3-9, ${home}:12:5.`],
+    [`${page}#top,${page}`, `${home}#top,${home}`],
+    [`see packages${repoDir}/foo.ts`, `see packages${repoDir}/foo.ts`],
+    [`file://${repoDir}/foo.ts -I${repoDir}/lib "a\\n${repoDir}/b.ts"`, 'file://foo.ts -Ilib "a\\nb.ts"'],
+  ] as const) expect(await inputs.rewrite(text)).toBe(expected);
+});
+
 test('an input that cannot be staged fails the prompt, so the step stays local', async () => {
   const { dataDir, recordsDir, repoDir, inputs } = project();
   const conn = testProject();
@@ -66,4 +79,8 @@ test('an input that cannot be staged fails the prompt, so the step stays local',
   for (const path of [`${recordsDir}/reports/gone.md`, `${dataDir}/project.db`, `${repoDir}/.git/gone.log`]) {
     await expect(inputs.rewrite(`Read ${path}`)).rejects.toThrow(MissingInputError);
   }
+  // A file that passed the check but cannot be copied (here a folder has its place).
+  const late = project();
+  mkdirSync(join(late.jobDir, '1-home.html'), { recursive: true });
+  await expect(late.inputs.add('designs/home.html')).rejects.toThrow(MissingInputError);
 });
