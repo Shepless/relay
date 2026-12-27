@@ -147,8 +147,9 @@ function ReviewRow({ title, note, control }: { readonly title: ReactNode; readon
 const OUTCOME_NOTES = { passed: 'Passes', failed: 'Fails today', did_not_run: 'Could not run here', timed_out: 'Too slow to try' } as const;
 
 /** Which of the detected checks adding the project turns on, and why not the others. */
-function checksNote(trial: ReviewTrial, unpassed: number, keepUnpassed: boolean, environment: boolean): string {
-  if (environment) return 'All of them are turned on. They are not tried until the tools this project sets up are ready.';
+function checksNote(trial: ReviewTrial, unpassed: number, keepUnpassed: boolean, environment: InspectedEnvironment | undefined): string {
+  if (environment?.status === 'invalid') return 'All of them are turned on. They cannot be tried until the environment file is fixed.';
+  if (environment !== undefined) return 'All of them are turned on. They are not tried until the tools this project sets up are ready.';
   if (trial.state.status === 'running') return 'Trying each one once.';
   if (unpassed === 0) return 'Relay runs these after every build.';
   if (keepUnpassed) return 'All of them are turned on. One that fails blocks every build.';
@@ -186,8 +187,8 @@ function TryChecks({ path, trial, disabled }: { readonly path: string; readonly 
       title="Try these checks"
       note={
         <>
-          <span className="wrap-anywhere">Runs this repository's own scripts on the host, directly in {path}. They can change files there, so only run code you trust.</span>
-          {state.status === 'unavailable' ? <span role="alert" className="text-destructive wrap-anywhere">{state.message}</span> : null}
+          <span className="block wrap-anywhere">Runs this repository's own scripts on the host, directly in {path}. They can change files there, so only run code you trust.</span>
+          {state.status === 'unavailable' ? <span role="alert" className="block text-destructive wrap-anywhere">{state.message}</span> : null}
         </>
       }
       control={<Button size="sm" className="shrink-0" disabled={disabled} onClick={running ? skip : run}>{running ? 'Skip' : state.status === 'idle' ? 'Run checks' : 'Run again'}</Button>}
@@ -200,14 +201,14 @@ const OS_NAMES = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' } as const;
 /** Where the project runs and which script prepares its tools, or why its environment file cannot be used. */
 function EnvironmentRow({ environment }: { readonly environment: InspectedEnvironment }) {
   if (environment.status === 'invalid') return <ReviewRow title="Environment file has a problem" note={<span role="alert" className="text-destructive wrap-anywhere">{environment.reason}</span>} />;
-  const arch = environment.arch === undefined ? '' : ` (${environment.arch.join(', ')})`;
+  const arch = environment.arch?.length ? ` (${environment.arch.join(', ')})` : '';
   return (
     <ReviewRow
       title="Brings its own environment"
       note={
         <>
-          <span>Runs on {environment.os.map((os) => OS_NAMES[os]).join(', ')}{arch}</span>
-          <span className="wrap-anywhere">{environment.setup === undefined ? 'No setup script.' : `Setup script: ${environment.setup}`}</span>
+          <span className="block">Runs on {environment.os.map((os) => OS_NAMES[os]).join(', ')}{arch}</span>
+          <span className="block wrap-anywhere">{environment.setup === undefined ? 'No setup script.' : `Setup script: ${environment.setup}`}</span>
         </>
       }
     />
@@ -227,7 +228,7 @@ function Detected({ found, choices, trial, disabled, onChange }: ChoiceProps & {
         title={checks.length === 0 ? 'No checks detected' : `${checks.length} ${checks.length === 1 ? 'check' : 'checks'}`}
         note={checks.length === 0 ? 'You can add one in Project settings.' : (
           <>
-            {checksNote(trial, unpassed, choices.keepUnpassed, bringsEnvironment(found))}
+            {checksNote(trial, unpassed, choices.keepUnpassed, found.environment)}
             <CheckList found={found} trial={trial.state} />
           </>
         )}
