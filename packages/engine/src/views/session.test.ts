@@ -449,7 +449,7 @@ test('the Inbox head is reported on wake, within 250 ms under sustained writes, 
   const { session, conn, sent } = engine();
   const heads = () => sent.flatMap((message) => (message.type === 'sync.inbox' ? [message.head] : []));
   await session.receive({ type: 'lifecycle.wake', projectId: 'p1' });
-  expect(heads()).toEqual([{ items: [], counts: { needs: 0, ready: 0, unread: 0 } }]);
+  expect(heads()).toEqual([{ items: [], counts: { needs: 0, ready: 0, unread: 0, high: 0 } }]);
 
   const roadmap = new RoadmapStore(conn, () => 1);
   roadmap.addMilestone({ id: 'm1', title: 'Engine', position: 1 });
@@ -471,7 +471,7 @@ test('the Inbox head is reported on wake, within 250 ms under sustained writes, 
   await session.drain();
   expect(sent.slice(-3).map((message) => message.type)).toEqual(['sync.inbox', 'sync.summary', 'lifecycle.drained']);
   const last = heads().at(-1);
-  expect(last?.counts).toEqual({ needs: 3, ready: 0, unread: 0 });
+  expect(last?.counts).toEqual({ needs: 3, ready: 0, unread: 0, high: 3 });
   expect(last?.items.map((item) => [item.entityId, item.snoozedUntil])).toEqual([['s4', null], ['s3', null], ['s2', null], ['later', 1000]]);
 });
 

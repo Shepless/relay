@@ -36,7 +36,7 @@ export const activityOf = (items: readonly InboxItem[]): InboxItem[] => items.fi
 
 /** A finished build of a milestone with nothing left to do: these are counted together rather than listed one by one. */
 const isRoutine = (item: InboxItem): boolean =>
-  item.kind === 'completion' && item.subtitle !== 'Quick task' && !item.subtitle.endsWith('Pull request open');
+  item.kind === 'completion' && !item.subtitle.startsWith('Quick task') && !item.subtitle.endsWith('Pull request open');
 
 export type ActivityEntry =
   | { readonly type: 'item'; readonly item: InboxItem }
@@ -94,9 +94,13 @@ const SOURCES: Readonly<Record<Source, { readonly tab: InboxTab; readonly label:
   slice: { tab: 'needs', label: 'builds on hold' },
   parkedPlaybook: { tab: 'needs', label: 'playbook approvals' },
   release: { tab: 'needs', label: 'releases' },
-  train: { tab: 'needs', label: 'work to release' },
   failedPlaybook: { tab: 'activity', label: 'failed playbooks' },
-  completion: { tab: 'activity', label: 'finished builds' },
+  completion: { tab: 'activity', label: 'finished work' },
+  shipped: { tab: 'activity', label: 'shipped releases' },
+  finishedPlaybook: { tab: 'activity', label: 'finished playbooks' },
+  comparison: { tab: 'activity', label: 'model comparisons' },
+  urgentChat: { tab: 'activity', label: 'urgent replies' },
+  mainCheck: { tab: 'activity', label: 'main check failures' },
   chat: { tab: 'activity', label: 'replies' },
   archived: { tab: 'done', label: 'items marked done' },
   snoozed: { tab: 'needs', label: 'snoozed items' },

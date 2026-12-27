@@ -75,7 +75,7 @@ export const releaseMembers = (release: string): string => `SELECT id FROM slice
 export const RELEASE_NOT_YET = `coalesce(CASE WHEN json_valid(data_json) THEN json_extract(data_json, '$.notYet') END, 0) = 1`;
 
 /** Single Active Train invariant: no release is open (`updated_at >= 0` steers SQLite to SEARCH `releases_open`). */
-const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
+export const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE} AND updated_at >= 0)`;
 
 /**
  * Whether completed slice `alias` is worth telling the owner to release: a quick task, or the milestone has nothing
@@ -83,21 +83,6 @@ const NO_OPEN_RELEASE = `NOT EXISTS (SELECT 1 FROM releases WHERE ${OPEN_RELEASE
  */
 export const workFinished = (alias: string): string => `(${alias}.milestone_id IS NULL OR NOT EXISTS (
     SELECT 1 FROM slices AS o WHERE o.milestone_id = ${alias}.milestone_id AND o.state NOT IN ('completed', 'released')))`;
-
-/** The newest unpinned ready slice of finished work that `index` holds under `key`, an equality on its first column. */
-const newestReady = (index: string, key: string): string => `SELECT * FROM (SELECT s.id, s.completed_at AS at FROM slices AS s INDEXED BY ${index}
-    WHERE ${key} AND s.state = 'completed' AND s.release_id IS NULL AND ${readySlice('s')} AND ${workFinished('s')} ORDER BY s.completed_at DESC, s.id DESC LIMIT 1)`;
-
-/**
- * The id of the newest ready slice of finished work, null while a release is open. Each way `readySlice` can hold is one
- * index key under which every slice is ready, so no unready slice waiting ahead of it is visited. The conditions stand in
- * the CASE and the last key, not beside the rows: there SQLite would test them again on every row.
- */
-export const NEXT_TRAIN_HEAD = `CASE WHEN ${NO_OPEN_RELEASE} THEN (SELECT id FROM (
-    ${newestReady('slices_unpinned_landed', 's.landed_branch IS NULL')}
-    UNION ALL ${newestReady('slices_unpinned_landed', `s.landed_branch = ${TARGET}`)}
-    UNION ALL ${newestReady('slices_unpinned_apart', `s.on_own_branch = CASE WHEN ${TARGET} IS NULL THEN 0 END`)}
-  ) ORDER BY at DESC, id DESC LIMIT 1) END`;
 
 /**
  * Under `auto_on_milestone` only: the pending release of a just-completed slice's milestone, created when that slice

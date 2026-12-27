@@ -31,7 +31,7 @@ test('each item opens somewhere real, an old run with no chat in the run inspect
     [{ kind: 'failedPlaybook', entityId: 'r', runId: 'r', sessionId: 's' }, { to: 'chat', sessionId: 's' }],
     [{ kind: 'slice', entityId: 'x', sliceId: 'x' }, { to: 'slice', sliceId: 'x' }],
     [{ kind: 'trigger', entityId: 't', runId: 'r' }, { to: 'triggers', triggerId: 't', runId: 'r' }],
-    [{ kind: 'train', entityId: 'x', releaseId: 'v', sessionId: 's' }, { to: 'releases', releaseId: 'v' }],
+    [{ kind: 'release', entityId: 'x', releaseId: 'v', sessionId: 's' }, { to: 'releases', releaseId: 'v' }],
     [{ kind: 'checks', entityId: 'checks' }, { to: 'efficiency' }],
     [{ kind: 'preview_down', entityId: 'p' }, { to: 'preview' }],
     [{ kind: 'sign_in', entityId: 'claude' }, { to: 'settings', section: 'subscriptions' }],

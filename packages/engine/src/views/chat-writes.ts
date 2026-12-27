@@ -562,7 +562,7 @@ export class ChatWrites {
     this.conn.transaction(() => {
       const now = this.now();
       const at = op === 'snooze' ? snoozeEnd(input.until, now) : write === 'markRead' || write === 'archive' ? now : null;
-      const standing = inboxStanding(this.conn, kind, entityId);
+      const standing = inboxStanding(this.conn, kind, entityId, now);
       if (standing?.occurrence !== occurrence) throw new Error('That item has changed since you saw it');
       if (op === 'archive' && standing.blocker) throw new Error('This still waits on you, so it cannot be marked done. Snooze it instead');
       // A chat's occurrence is the position of its newest reply.

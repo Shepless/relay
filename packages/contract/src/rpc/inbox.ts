@@ -67,7 +67,10 @@ const asideSnoozed = object({ item: inboxItem, until: timestamp });
 
 /** Where the read of one source stopped: the place its next page starts after. */
 export const inboxCursor = object({
-  source: oneOf(['question', 'slice', 'parkedPlaybook', 'failedPlaybook', 'release', 'train', 'completion', 'chat', 'trigger', 'checks', 'archived', 'snoozed']),
+  source: oneOf([
+    'question', 'slice', 'parkedPlaybook', 'release', 'failedPlaybook', 'finishedPlaybook', 'comparison', 'urgentChat', 'chat', 'trigger',
+    'mainCheck', 'checks', 'completion', 'shipped', 'archived', 'snoozed',
+  ]),
   at: timestamp, id: name,
 });
 

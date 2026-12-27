@@ -98,7 +98,7 @@ export function inboxDestination({ kind, entityId, sessionId, sliceId, runId, re
   const fixed = Object.hasOwn(FIXED, kind) ? FIXED[kind] : undefined;
   if (fixed) return fixed;
   if (kind === 'trigger') return { to: 'triggers', triggerId: entityId, ...(runId === undefined ? {} : { runId }) };
-  if (kind === 'release' || kind === 'train') return { to: 'releases', ...(releaseId === undefined ? {} : { releaseId }) };
+  if (kind === 'release') return { to: 'releases', ...(releaseId === undefined ? {} : { releaseId }) };
   // A card or a playbook is answered in its chat, even when it is about one build.
   if (sessionId !== undefined) return { to: 'chat', sessionId };
   if (sliceId !== undefined) return { to: 'slice', sliceId };

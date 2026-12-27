@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type InboxCursor, type ProjectInbox, type RpcHandlerMap, type ViewPatch } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, isBlockingAlert, type EngineToServer, type InboxCursor, type ProjectInbox, type RpcHandlerMap, type ViewPatch } from '@relay-v3/contract';
 import { backfillQuestionSummaries, BlobStore, ItemPayloads, migrate, openConnection, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import type { SQLInputValue } from 'node:sqlite';
 import { afterEach, expect, test, vi } from 'vitest';
 import { EngineSession } from '../index';
-import { ReleaseStore } from '../release/store';
 import { rpc, testEngine } from './fixture';
 import { inboxHeadSource, inboxSource, inboxStanding } from './inbox';
 
@@ -30,7 +29,7 @@ function seed(conn: SqlConnection) {
   const slice = (n: number, title: string, state: string, updated: number, milestone: string | null = id(900)) =>
     `('${id(n)}', ${milestone === null ? 'NULL' : `'${milestone}'`}, '${title}', ${n}, '${state}', 1, ${updated})`;
   const run = (n: number, state: string, at: number, ended: number | null, trigger: string | null = null) =>
-    `('${id(n)}', 'Look into it', '{"title":"Audit"}', '${state}', 'thinking', 1, ${at}, ${ended ?? 'NULL'}, ${trigger === null ? 'NULL' : `'${trigger}'`})`;
+    `('${id(n)}', 'Look into it', '{"title":"Audit","initiatedBy":"${trigger === null ? 'owner' : 'trigger'}"}', '${state}', 'thinking', 1, ${at}, ${ended ?? 'NULL'}, ${trigger === null ? 'NULL' : `'${trigger}'`})`;
   conn.db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('${id(900)}', 'Inbox', 1, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at, ended_at, last_notify_ordinal) VALUES
@@ -57,84 +56,185 @@ function seed(conn: SqlConnection) {
 }
 
 type Engine = ReturnType<typeof testEngine>;
-/** The seeded milestone is unfinished, so only as a quick task does `Built` raise the release hint. */
-const alone = (engine: Engine, n = 12): void => void engine.conn.db.prepare('UPDATE slices SET milestone_id = NULL WHERE id = ?').run(id(n));
 const load = (engine: Engine, now = 1000, after?: InboxCursor): ProjectInbox => inboxSource(engine.conn, () => now, after).load();
-const listed = (inbox: ProjectInbox): string[] => inbox.items.map((item) => `${item.bucket} ${item.kind} ${item.title}`);
+const listed = (inbox: ProjectInbox): string[] => inbox.items.map((item) => `${item.priority} ${item.kind} ${item.title}`);
 
-test('lists every source once, needs first and newest first, with plain titles', () => {
+test('lists every source once, by priority then newest, each saying what it shows and allows', () => {
   const inbox = load(seeded());
   expect(listed(inbox)).toEqual([
-    'needs_you question Ship it?',
-    'needs_you approval Run it',
-    'needs_you slice Held build',
-    'needs_you release Train',
-    'needs_you playbook Audit',
-    'ready_to_land release Inbox',
-    'activity completion Built',
-    'activity completion Quick fix',
-    'activity playbook Audit',
-    'activity trigger Nightly',
-    'activity chat Unread chat',
+    'high question Ship it?',
+    'high approval Run it',
+    'high slice Held build',
+    'high release Train',
+    'high playbook Audit',
+    'high release Train',
+    'high release Inbox',
+    'high playbook Audit',
+    'normal trigger Nightly',
+    'normal playbook Audit',
+    'normal chat Unread chat',
+    'low completion Quick fix',
   ]);
-  expect(inbox.items.find((item) => item.title === 'Quick fix')).toMatchObject({ subtitle: 'Quick task', sliceId: id(13) });
-  expect(inbox.items.find((item) => item.kind === 'slice')).toMatchObject({ subtitle: 'Needs decision' });
-  expect(inbox.counts).toEqual({ needs: 5, ready: 1, unread: 5 });
+  for (const item of inbox.items) {
+    expect(item).toMatchObject({ badge: expect.any(String), canSnooze: true, alertKey: expect.any(String) });
+    expect(item.actions?.length).toBeGreaterThanOrEqual(1);
+    expect(item.canDismiss).toBe(!isBlockingAlert(item.alertKey!));
+  }
+  expect(inbox.items.find((item) => item.kind === 'slice')).toMatchObject({ subtitle: 'Needs decision', attachment: { kind: 'code', sliceId: id(10) } });
+  expect(inbox.items.filter((item) => item.kind === 'release').map((item) => [item.subtitle, item.attachment])).toEqual(
+    [['Release is on hold', undefined], ['You said not yet', undefined], ['Release is waiting for your go-ahead', undefined]]);
+  expect(inbox.items.find((item) => item.title === 'Quick fix')).toMatchObject({
+    subtitle: 'Quick task', attachment: { kind: 'code', label: 'View code', sliceId: id(13) }, canDismiss: true,
+  });
+  expect(inbox.counts).toEqual({ needs: 5, ready: 2, unread: 5, high: 8 });
   expect(inbox.more).toEqual([]);
 });
 
 test('finds the current occurrence of every listed item, hidden or not, and of nothing it would not list', () => {
   const engine = seeded();
-  const current = ({ kind, entityId }: { kind: string; entityId: string }) => inboxStanding(engine.conn, kind, entityId)?.occurrence ?? null;
+  const current = ({ kind, entityId }: { kind: string; entityId: string }) => inboxStanding(engine.conn, kind, entityId, 1000)?.occurrence ?? null;
   const check = () => {
     const { items } = load(engine);
     expect(items.map(current)).toEqual(items.map((item) => item.occurrence));
   };
   check();
-  alone(engine);
-  engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'"); // lists the train
+  engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'"); // lists what shipped
   check();
-  engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at) VALUES ('train', 'next', 'x', 1)");
-  expect(current({ kind: 'train', entityId: 'next' })).toBe(`${id(12)}:60`);
-  expect([['question', '3'], ['question', '4'], ['approval', '1'], ['slice', id(11)], ['completion', id(14)], ['other', '1']]
-    .map(([kind = '', entityId = '']) => current({ kind, entityId }))).toEqual([null, null, null, null, null, null]);
+  expect([['question', '3'], ['question', '4'], ['approval', '1'], ['slice', id(11)], ['completion', id(12)], ['milestone', id(900)], ['other', '1']]
+    .map(([kind = '', entityId = '']) => current({ kind, entityId }))).toEqual([null, null, null, null, null, null, null]);
 });
 
-test('hints at a release for a finished milestone or quick task, never for part of a milestone', () => {
+test('makes one card a finished milestone or quick task, normal while it can ship or waits to merge, and none for a build', () => {
   const engine = seeded();
   const { db } = engine.conn;
-  db.exec("UPDATE releases SET released_at = 1, state = 'released'");
-  const hint = () => load(engine).items.filter((item) => item.kind === 'train').map((item) => item.subtitle);
-  expect(hint()).toEqual(['Quick fix']); // the newer `Built` waits on its milestone
-  expect(inboxStanding(engine.conn, 'train', 'next')?.occurrence).toBe(`${id(13)}:50`);
+  const units = () => load(engine).items.filter((item) => item.kind === 'completion' || item.kind === 'milestone')
+    .map((item) => [item.priority, item.title, item.badge, item.actions?.[0]?.verb]);
   db.exec(`DELETE FROM slices WHERE id = '${id(13)}'`);
-  for (const state of ['planned', 'queued', 'active']) {
-    db.prepare("UPDATE slices SET state = ?, hold_code = NULL, hold_message = NULL, hold_since = NULL WHERE id IN (?, ?, ?)").run(state, id(10), id(11), id(14));
-    expect(hint()).toEqual([]);
-    expect(inboxStanding(engine.conn, 'train', 'next')).toBeNull();
-  }
-  db.exec("UPDATE slices SET state = 'completed' WHERE state <> 'completed'");
-  expect(hint()).toEqual(['Inbox']);
+  expect(units()).toEqual([]); // the milestone still has work
+  db.exec("UPDATE slices SET state = 'completed', hold_code = NULL, hold_message = NULL, hold_since = NULL, updated_at = 90 WHERE state <> 'completed'");
+  expect(units()).toEqual([]); // its own release card stands for it
+  db.exec("UPDATE releases SET milestone_id = NULL WHERE id = 'gate'");
+  expect(units()).toEqual([['low', 'Inbox', 'Milestone done', 'open']]); // another open release blocks a new one
+  db.exec("UPDATE releases SET released_at = 95, state = 'released'");
+  expect(units()).toEqual([['normal', 'Inbox', 'Ready to cut', 'start_release']]);
+  expect(load(engine).items.filter((item) => item.badge === 'Shipped').map((item) => [item.priority, item.actions?.[0]?.label, item.attachment]))
+    .toEqual([['low', 'Open release', undefined], ['low', 'Open release', undefined], ['low', 'Open release', undefined]]);
+  db.exec(`UPDATE slices SET pr_state = 'open' WHERE id = '${id(10)}'`);
+  expect(units()).toEqual([['normal', 'Inbox', 'Awaiting merge', 'open']]);
+  // Putting that away does not hide that the work can ship once it is merged, for a milestone or a quick task.
+  db.exec(`INSERT INTO slices (id, title, position, state, pr_state, created_at, updated_at) VALUES ('quick', 'Quick', 1, 'completed', 'open', 1, 91)`);
+  const archive = db.prepare('INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at) VALUES (?, ?, ?, 1)');
+  for (const item of load(engine).items.filter(({ badge }) => badge === 'Awaiting merge')) archive.run(item.kind, item.entityId, item.occurrence);
+  expect(units()).toEqual([]);
+  db.exec("UPDATE slices SET pr_state = 'merged' WHERE pr_state = 'open'");
+  expect(units()).toEqual([['normal', 'Quick', 'Ready to cut', 'start_release'], ['normal', 'Inbox', 'Ready to cut', 'start_release']]);
+  db.exec("DELETE FROM slices WHERE id = 'quick'; DELETE FROM inbox_state");
+  db.exec(`UPDATE slices SET pr_state = 'closed' WHERE id = '${id(10)}'`);
+  expect(units()).toEqual([['low', 'Inbox', 'Milestone done', 'open']]);
+  db.exec(`UPDATE slices SET pr_state = NULL, release_id = 'gate'; UPDATE releases SET released_at = NULL, state = 'held' WHERE id = 'gate'`);
+  expect(units()).toEqual([]); // pinned to an open release
 });
 
-test('the next train stays snoozed or archived across older eligible slices until newer work finishes', () => {
+test('a run Lead started is one card until Lead reports it, and a deleted trigger never turns old results into cards', () => {
   const engine = seeded();
-  alone(engine);
-  engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'");
-  const trains = () => {
-    const inbox = load(engine);
-    expect(inbox.more).toEqual([]);
-    return inbox.items.filter((item) => item.kind === 'train');
+  const { db } = engine.conn;
+  db.exec(`UPDATE runs SET pipeline_json = '{"title":"Audit","initiatedBy":"lead"}', lead_session_id = '${LEAD}' WHERE id = '${id(23)}';
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, summary, created_at, updated_at, ended_at)
+      VALUES ('d', '${id(23)}', 'think', 'agent', 'ended', 'succeeded', 'Kept report "Audit": reports/audit.md', 1, 1, 1)`);
+  const audit = () => load(engine).items.filter((item) => item.kind === 'playbook' && item.priority === 'normal');
+  const chat = () => load(engine).items.find((item) => item.kind === 'chat');
+  expect(audit()).toMatchObject([{ badge: 'Report ready', attachment: { kind: 'report', label: 'View report', path: 'reports/audit.md' } }]);
+  db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (7, '${LEAD}', 1, 'system', 'done', 30);
+    INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES (90, '${LEAD}', 7, 'r', 4, 'assistant_message', '{"text":"a"}', 30, 30);
+    INSERT INTO agent_mail (run_id, recipient_session_id, kind, body, created_at, wake_turn_id) VALUES ('${id(23)}', '${LEAD}', 'report', 'done', 20, 7);
+    UPDATE sessions SET last_urgent_ordinal = 4, last_reply_preview = 'Audit done' WHERE id = '${LEAD}'`);
+  expect(audit()).toEqual([]);
+  expect(chat()).toMatchObject({ priority: 'high', badge: 'Reply', subtitle: 'Audit done', canDismiss: true });
+  expect(load(engine).counts.high).toBe(9);
+
+  db.exec(`DELETE FROM workflow_triggers`);
+  expect(load(engine).items.filter((item) => item.kind === 'trigger' || item.kind === 'playbook' && item.priority === 'normal')).toEqual([]);
+});
+
+test('a failure or a wait Lead reports is one High card: the reply for a run that ended, the blocker itself while it is live', () => {
+  const engine = seeded();
+  const { db } = engine.conn;
+  const high = () => {
+    const { items, counts } = load(engine);
+    const cards = items.filter((item) => item.priority === 'high');
+    expect(counts.high).toBe(cards.length);
+    return cards.map((item) => `${item.kind} ${item.entityId}`);
   };
-  const first = trains();
-  expect(first).toMatchObject([{ bucket: 'ready_to_land', subtitle: 'Built' }]);
-  engine.conn.db.prepare("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('train', 'next', ?, 2000)").run(first[0]!.occurrence);
-  expect(trains()).toEqual([]);
-  engine.conn.db.exec("UPDATE inbox_state SET snoozed_until = NULL, archived_at = 900 WHERE kind = 'train'");
-  expect(trains()).toEqual([]);
-  alone(engine, 14);
-  engine.conn.db.prepare("UPDATE slices SET state = 'completed', updated_at = 1100 WHERE id = ?").run(id(14));
-  expect(trains()).toMatchObject([{ subtitle: 'Still planned', occurredAt: 1100 }]);
+  db.exec(`UPDATE runs SET pipeline_json = '{"title":"Audit","initiatedBy":"lead"}', lead_session_id = '${LEAD}' WHERE id IN ('${id(20)}', '${id(21)}');
+    INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, slice_id, release_id, created_at, updated_at) VALUES
+      ('build', 'o', '{}', 'active', 'delivery', '${id(10)}', NULL, 1, 1), ('ship', 'o', '{}', 'active', 'release', NULL, 'held', 1, 1)`);
+  const alone = high();
+  expect(alone).toEqual(expect.arrayContaining([`playbook ${id(20)}`, `playbook ${id(21)}`, `slice ${id(10)}`, 'release held']));
+  /** Lead's turn `n`, a reply to `mail` (each a kind and the run it is about), urgent when it carried any. */
+  const reply = (n: number, ...mail: [kind: string, run: string | null][]) => {
+    db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (${n}, '${LEAD}', ${n}, 'system', 'done', 90);
+      INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES ('${LEAD}', ${n}, 'r${n}', ${n}, 'assistant_message', '{"text":"a"}', 90, 90);
+      UPDATE sessions SET last_urgent_ordinal = ${mail.length ? n : 'last_urgent_ordinal'}, last_notify_ordinal = ${n} WHERE id = '${LEAD}'`);
+    const send = db.prepare('INSERT INTO agent_mail (run_id, recipient_session_id, kind, body, created_at, wake_turn_id) VALUES (?, ?, ?, ?, 80, ?)');
+    for (const [kind, run] of mail) send.run(run, LEAD, kind, 'b', n);
+  };
+  const read = () => db.exec(`UPDATE sessions SET last_read_ordinal = last_notify_ordinal WHERE id = '${LEAD}'`);
+  const chat = `chat ${LEAD}`;
+
+  reply(11, ['report', id(20)], ['report', 'build'], ['report', 'ship']);
+  expect(high()).toEqual(alone); // the parked run, held build and held release each stay one card
+  reply(12, ['reminder', null]);
+  expect(high().sort()).toEqual([...alone, chat].sort());
+  read();
+  reply(13, ['report', id(21)]);
+  const reported = [...alone.filter((card) => card !== `playbook ${id(21)}`), chat].sort();
+  expect(high().sort()).toEqual(reported); // the failed run is Lead's reply now
+  reply(14, ['report', id(20)]);
+  expect(high().sort()).toEqual(reported); // a newer report of a blocker does not hide the unread failure
+  read();
+  const parked = high();
+  const chats = () => load(engine).items.filter((item) => item.kind === 'chat').map((item) => [item.priority, item.badge]);
+  reply(15); // an ordinary answer
+  reply(16, ['report', 'build']);
+  expect(chats()).toEqual([['normal', 'Reply']]); // the blocker's report does not hide the unread answer
+  expect(high()).toEqual(parked);
+  read();
+  reply(17, ['report', 'build']);
+  expect([chats(), high()]).toEqual([[], parked]);
+  db.exec(`UPDATE slices SET hold_code = NULL, hold_message = NULL, hold_since = NULL WHERE id = '${id(10)}'`);
+  expect(high()).toContain(chat); // nothing else stands for it any more
+});
+
+test('lists a finished comparison and a failing main check, and drops finished work after 30 days but no blocker', () => {
+  const engine = seeded();
+  const { db } = engine.conn;
+  db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at)
+      VALUES ('${id(40)}', 'A/B', '{"card":{"runId":"${id(40)}","workflowTitle":"Bugfix","initiatedBy":"owner"}}', 'completed', 'delivery', 1, 45, 45);
+    INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('abcdef123456', 'failed', 46)`);
+  expect(load(engine).items.filter((item) => item.kind === 'comparison' || item.kind === 'main_check').map((item) => [item.priority, item.title]))
+    .toEqual([['normal', 'The main branch check is failing'], ['normal', 'Bugfix']]);
+  const mainCheck = () => load(engine).items.find((item) => item.kind === 'main_check');
+  const first = mainCheck()!.occurrence;
+  db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('second', 'failed', 47)");
+  expect(mainCheck()).toMatchObject({ occurrence: first, subtitle: 'At commit second' }); // still the same failure
+  db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('fixed', 'passed', 48), ('third', 'failed', 49)");
+  expect(mainCheck()).toMatchObject({ occurrence: 'third' });
+  const month = 30 * 24 * 60 * 60 * 1000;
+  expect(load(engine, month + 60).items.map((item) => item.kind).sort())
+    .toEqual(['approval', 'main_check', 'playbook', 'question', 'release', 'release', 'release', 'slice']);
+  expect(inboxStanding(engine.conn, 'comparison', id(40), month + 60)).toBeNull();
+});
+
+test('a release keeps its snooze through edits to its notes or version, until a step is tried again', () => {
+  const engine = seeded();
+  const { db } = engine.conn;
+  const release = () => load(engine).items.find((item) => item.releaseId === 'held');
+  db.exec(`INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('release', 'held', '${release()!.occurrence}', 5000)`);
+  db.exec("UPDATE releases SET notes = 'New', version = '2.0', updated_at = 900 WHERE id = 'held'");
+  expect(release()).toBeUndefined();
+  db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, release_id, created_at, updated_at) VALUES ('r', 'o', '{}', 'active', 'release', 'held', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d', 'r', 'publish', 'command', 'running', 1, 1)`);
+  expect(release()).toMatchObject({ readAt: null });
 });
 
 test('hides done and snoozed items, marks read ones, and forgets all of it once the item changes', () => {
@@ -156,22 +256,22 @@ test('hides done and snoozed items, marks read ones, and forgets all of it once 
 test('what one client marks done, snoozes or answers is listed for every other, which can take it back', async () => {
   const engine = seeded();
   const act = (op: 'archive' | 'unarchive', kind: string, entityId: string, occurrence: string) => rpc(engine, 'chat.inbox', { op, kind, entityId, occurrence });
-  await act('archive', 'completion', id(12), '60');
+  await act('archive', 'completion', id(13), '50');
   await rpc(engine, 'chat.inbox', { op: 'snooze', until: 5000, kind: 'slice', entityId: id(10), occurrence: 'needs_decision:80' });
   new ItemPayloads(engine.conn, engine.blobs, () => 300).write(2, '{"title":"Run it","questionKind":"approval","state":"answered","answer":"Yes"}');
 
   const other = load(engine);
-  expect(other.done).toMatchObject([{ how: 'answered', answer: 'Yes', at: 300, item: { title: 'Run it' } }, { how: 'answered', item: { title: 'Done' } }, { how: 'done', item: { title: 'Built', occurrence: '60' } }]);
+  expect(other.done).toMatchObject([{ how: 'answered', answer: 'Yes', at: 300, item: { title: 'Run it' } }, { how: 'answered', item: { title: 'Done' } }, { how: 'done', item: { title: 'Quick fix', occurrence: '50' } }]);
   expect(other.snoozed).toMatchObject([{ until: 5000, item: { title: 'Held build' } }]);
-  await act('unarchive', 'completion', id(12), other.done[2]!.item.occurrence);
-  expect(listed(load(engine))).toContain('activity completion Built');
+  await act('unarchive', 'completion', id(13), other.done[2]!.item.occurrence);
+  expect(listed(load(engine))).toContain('low completion Quick fix');
   expect(load(engine).done.map(({ how }) => how)).toEqual(['answered', 'answered']);
 });
 
 test('no live blocker can be marked done, though each can be snoozed', async () => {
   const engine = seeded();
-  const blockers = load(engine).items.filter((item) => item.bucket !== 'activity');
-  expect(blockers.map((item) => item.kind)).toEqual(['question', 'approval', 'slice', 'release', 'playbook', 'release']);
+  const blockers = load(engine).items.filter((item) => item.canDismiss === false);
+  expect(blockers.map((item) => item.kind)).toEqual(['question', 'approval', 'slice', 'release', 'playbook', 'release', 'release']);
   for (const { kind, entityId, occurrence } of blockers) {
     await expect(rpc(engine, 'chat.inbox', { op: 'archive', kind, entityId, occurrence })).rejects.toThrow('cannot be marked done');
     await rpc(engine, 'chat.inbox', { op: 'snooze', kind, entityId, occurrence, until: 5000 });
@@ -237,7 +337,7 @@ test('upgrading old blob approvals folds current waits once, keeps a changed gat
       backfillQuestionSummaries(engine.conn, engine.blobs);
       const inbox = load(engine);
       expect(reads).not.toHaveBeenCalled();
-      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'release Train', 'playbook Audit']);
+      expect(needing(inbox)).toEqual(['approval Ship', 'approval Old gate', 'approval Hold', 'question Ship it?', 'approval Run it', 'release Train', 'playbook Audit', 'release Train']);
       expect(inbox.items.slice(0, 3).map((item) => item.occurrence)).toEqual(['212:1', '211:1', '210:1']);
       await engine.session.receive({ type: 'lifecycle.wake', projectId: 'p' });
       expect(engine.sent.filter((message) => message.type === 'sync.summary').at(-1)?.summary.needs).toBe(5);
@@ -270,13 +370,16 @@ test('an approval card stands for the very hold, gate or release it asks about, 
   approvalCard(engine, 211, { title: 'Settle gate', binding: { kind: 'playbook', id: id(20) }, approval: { gate: { gateStep: 'sign-off', revision: 0 } } });
   approvalCard(engine, 212, { title: 'Release it', binding: { kind: 'release', id: id(900) }, approval: { releaseId: 'gate' } });
   const folded = ['Release it', 'Settle gate', 'Settle hold', 'Earlier release', 'Earlier gate', 'Two builds', 'Earlier hold'].map((title) => `approval ${title}`);
-  const others = ['question Ship it?', 'approval Run it', 'release Train'];
+  const others = ['question Ship it?', 'approval Run it', 'release Train', 'release Train'];
   expect(needing(load(engine))).toEqual([...folded, ...others]);
   expect(load(engine).items.find((item) => item.title === 'Settle hold')).toMatchObject({ sliceId: id(10) });
   expect(await needs()).toBe(before + 6); // seven cards, one of them in the held build's place
 
   engine.conn.db.exec("INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until) VALUES ('approval', '210', '210:2', 2000), ('approval', '211', '211:2', 2000)");
   expect(needing(load(engine))).toEqual([...folded.filter((title) => !/Settle/.test(title)), ...others]);
+  approvalCard(engine, 213, { title: 'Ship later', binding: { kind: 'release', id: 'later' }, approval: { releaseId: 'later' } }); // bound by the release itself
+  expect(needing(load(engine)).filter((title) => title === 'release Train')).toHaveLength(1);
+  expect(load(engine).items.find((item) => item.title === 'Ship later')).toMatchObject({ releaseId: 'later', actions: [{ verb: 'approve', cardId: 213 }, { label: 'Open release' }] });
 });
 
 /** Adds open questions `from`..`to`, each `n` asked at time `n`, and hides those `hidden` says. */
@@ -312,7 +415,7 @@ test('a second client can restore an archived question past 50 newer answers and
   expect(next.done).toMatchObject([{ how: 'done', item: ref }]);
   const { kind, entityId, occurrence } = next.done[0]!.item;
   await rpc(engine, 'chat.inbox', { op: 'unarchive', kind, entityId, occurrence });
-  expect(listed(load(engine))).toContain('needs_you question Ship it?');
+  expect(listed(load(engine))).toContain('high question Ship it?');
 });
 
 test('passes over pages of hidden items to what is still open, and says where to carry on when it stops', () => {
@@ -348,24 +451,11 @@ test('the head counts every open question past what it carries, without the hidd
   askMany(engine, 1001, 1125, (n) => n % 5 === 0);
   const source = inboxHeadSource(engine.conn, () => 1000);
   const head = source.load();
-  expect(head.items).toHaveLength(50);
-  expect(head.counts).toEqual({ needs: 105, ready: 1, unread: 5 }); // 100 of the 125, and the 5 seeded
+  // every High item rides along, snoozed ones too, beside the 4 others
+  expect([head.items.filter((item) => item.priority === 'high').length, head.items.length]).toEqual([69, 73]);
+  expect(head.counts).toEqual({ needs: 105, ready: 2, unread: 5, high: 108 }); // 100 of the 125, and the 5 seeded
   engine.conn.db.exec(`UPDATE items SET payload_json = '{"title":"Q1001","state":"answered"}' WHERE id = 1001`);
   expect(source.update(head, new Map([['question_cards', new Set([1001])]])).counts.needs).toBe(104);
-});
-
-test('a batch pinned to a release never pushes out newly finished work', () => {
-  const engine = seeded();
-  const add = engine.conn.db.prepare("INSERT INTO slices (id, title, position, state, created_at, updated_at) VALUES (?, ?, 1, 'completed', 1, ?)");
-  for (let n = 0; n < 30; n += 1) add.run(id(2000 + n), `Old ${n}`, 100 + n);
-  engine.conn.db.prepare("INSERT INTO slices (id, title, position, state, pr_state, created_at, updated_at) VALUES (?, 'Just done', 1, 'active', 'open', 1, 1)").run(id(3000));
-  engine.conn.db.prepare("UPDATE slices SET state = 'completed', updated_at = 500 WHERE id = ?").run(id(3000));
-  engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'");
-  engine.conn.transaction(() => new ReleaseStore(engine.conn).cutTrain('none', 'Train', 900));
-
-  const done = load(engine).items.filter((item) => item.kind === 'completion');
-  expect(done).toHaveLength(25);
-  expect(done.slice(0, 2)).toMatchObject([{ title: 'Just done', occurredAt: 500, subtitle: 'Quick task · Pull request open' }, { title: 'Old 29', occurredAt: 129 }]);
 });
 
 /** `engine`'s connection, noting each statement the Inbox reads and how many rows it answered. */
@@ -403,7 +493,7 @@ test('the head counts all that waits behind a deep hidden prefix, by as few stat
     INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at)
       SELECT 'slice', 's' || n, 'needs_decision:' || (200 + n - (n <= 55)), 900 FROM n WHERE n > 50
       UNION ALL SELECT 'playbook', 'r' || n, 'Waiting for approval:' || (200 + n - (n <= 55)), 900 FROM n WHERE n > 50
-      UNION ALL SELECT 'release', 'l' || n, iif(n % 2, 'held:', 'awaiting_gate:') || (200 + n - (n <= 55)), 900 FROM n WHERE n > 50`);
+      UNION ALL SELECT 'release', 'l' || n, iif(n % 2, 'held:', 'awaiting_gate:') || (n <= 55), 900 FROM n WHERE n > 50`);
   const { conn, reads } = watched(engine);
   const source = inboxHeadSource(conn, () => 1000);
   const cost = () => {
@@ -419,10 +509,10 @@ test('the head counts all that waits behind a deep hidden prefix, by as few stat
     return { counts, ...cost() };
   };
   // needs: the 5 seeded, 55 builds, 55 Playbooks and the odd 28 of 55 releases, the even 27 being ready beside the 1 seeded
-  const counts = { needs: 5 + 55 + 55 + 28, ready: 1 + 27, unread: 5 };
+  const counts = { needs: 5 + 55 + 55 + 28, ready: 2 + 27, unread: 5, high: 173 };
   const few = behind(1001, 1600, () => source.load());
   expect(few.counts).toEqual(counts);
-  expect(few.statements).toBe(18); // five pages of questions, one of each other source, and four counts
+  expect(few.statements).toBe(22); // five pages of questions, one of each other source, and four counts
   expect(few.rows).toBeLessThanOrEqual(1000);
   source.load();
   const plans = reads.filter(({ sql }) => sql.includes('count(*) FILTER')).flatMap(({ sql }) => (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map(({ detail }) => detail));
@@ -458,83 +548,9 @@ test('lists triggers by when their result came, and reads no row of those alread
   const inbox = inboxSource(conn, () => 1000).load();
   const results = inbox.items.filter((item) => item.kind === 'trigger').map((item) => item.title);
   expect([results.length, ...results.slice(0, 2)]).toEqual([50, 'T0', 'T59']);
-  expect(inbox.more.map((cursor) => cursor.source)).toEqual(['completion', 'trigger']);
+  expect(inbox.more.map((cursor) => cursor.source)).toEqual(['finishedPlaybook', 'trigger', 'completion']); // triggered runs are passed over a bounded number at a time
   expect(reads.find(({ sql }) => sql.includes('workflow_triggers_unread'))?.rows).toBe(61); // the unread ones alone
-  expect(reads.find(({ sql }) => sql.includes('slices_unpinned_recent'))?.rows).toBe(0);
-  expect(reads).toHaveLength(13); // one statement a source, and three for what was set aside
-});
-
-test('stops looking for a shippable slice after a bounded number of rows, yet acts on the train listed past them until a newer one', async () => {
-  const engine = seeded();
-  alone(engine);
-  engine.conn.db.exec("UPDATE releases SET released_at = 1, state = 'released'; UPDATE project_settings SET target_branch = 'main'");
-  const slice = engine.conn.db.prepare("INSERT INTO slices (id, title, position, state, landed_branch, created_at, updated_at) VALUES (?, 'Waits', 1, 'completed', 'elsewhere', 1, ?)");
-  engine.conn.transaction(() => {
-    for (let n = 0; n < 700; n += 1) slice.run(id(6000 + n), 1000 + n);
-  });
-  const { conn, reads } = watched(engine);
-  const cursor = inboxSource(conn, () => 1000).load().more.find(({ source }) => source === 'train');
-  expect(reads.filter(({ sql }) => sql.includes('slices_unpinned_recent')).map(({ rows }) => rows)).toEqual([100, 100, 100, 100, 100]);
-  const trains = () => load(engine, 1000, cursor).items;
-  const [train] = trains();
-  expect(train).toMatchObject({ kind: 'train', subtitle: 'Built' });
-  const act = (op: 'archive' | 'unarchive') => rpc(engine, 'chat.inbox', { op, kind: 'train', entityId: 'next', occurrence: train!.occurrence });
-  await act('archive');
-  expect(trains()).toEqual([]);
-  await act('unarchive');
-  expect(trains()).toEqual([train]);
-
-  engine.conn.db.prepare("UPDATE slices SET landed_branch = 'main' WHERE id = ?").run(id(6000)); // the oldest that waited, still newer than the train
-  await expect(act('archive')).rejects.toThrow('has changed');
-});
-
-test('acting on the train visits as few rows however many newer finished slices cannot ship, on a named target branch or none', () => {
-  const engine = seeded();
-  const { db } = engine.conn;
-  db.exec("UPDATE releases SET released_at = 1, state = 'released'; UPDATE milestones SET branch_name = 'milestone/inbox'");
-  let visited = 0;
-  alone(engine);
-  db.function('visit', () => (visited += 1));
-  const prepared: string[] = [];
-  const conn = {
-    prepare: (sql: string) => {
-      prepared.push(sql);
-      return db.prepare(sql.replaceAll('s.release_id IS NULL AND', 's.release_id IS NULL AND visit() AND'));
-    },
-  };
-  const find = () => {
-    visited = 0;
-    return { occurrence: inboxStanding(conn, 'train', 'next')?.occurrence ?? null, visited };
-  };
-  const waiting = db.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, landed_branch, created_at, updated_at) VALUES (?, '${id(900)}', 'Waits', 1, 'completed', 'milestone/inbox', 1, ?)`);
-  const target = db.prepare('UPDATE project_settings SET target_branch = ?');
-  /** What is found, and the rows visited for it, on each kind of target once slices up to `to` wait ahead of the train. */
-  let added = 0;
-  const after = (to: number) => {
-    engine.conn.transaction(() => {
-      for (; added < to; added += 1) waiting.run(id(6000 + added), 1000 + added);
-    });
-    return ['main', null].map((branch) => {
-      target.run(branch);
-      return find();
-    });
-  };
-  const few = after(10);
-  expect(few.map(({ occurrence }) => occurrence)).toEqual([`${id(12)}:60`, `${id(12)}:60`]);
-  expect(Math.max(...few.map((found) => found.visited))).toBeLessThanOrEqual(4); // one a seek, and the slice itself
-  expect(after(700)).toEqual(few);
-
-  const plan = (db.prepare(`EXPLAIN QUERY PLAN ${prepared[0]}`).all('next') as { detail: string }[]).map(({ detail }) => detail).join('\n');
-  expect(plan.match(/SEARCH s USING .*slices_unpinned_(landed \(landed_branch|apart \(on_own_branch)=\?\)/g)).toHaveLength(3);
-  expect(plan).toMatch(/SEARCH s USING INDEX \S+ \(id=\?\)/);
-
-  db.exec("UPDATE slices SET landed_branch = 'milestone/inbox', milestone_id = (SELECT id FROM milestones) WHERE state = 'completed'"); // nothing can ship
-  for (const branch of ['main', null]) {
-    target.run(branch);
-    expect(find()).toEqual({ occurrence: null, visited: 0 });
-  }
-  db.exec("UPDATE milestones SET branch_name = NULL; UPDATE releases SET released_at = NULL WHERE id = 'held'"); // all can, but a release is open
-  expect(find()).toEqual({ occurrence: null, visited: 0 });
+    expect(reads).toHaveLength(21); // one statement a source, four more past triggered runs, and three for what was set aside
 });
 
 test('every read seeks its index in order, with no scan, sort or blob', () => {
@@ -569,9 +585,9 @@ test('the live view runs nothing for streamed chat text, and for any other commi
   expect(writeAlone).toEqual([0, 1]);
   expect(prepare.mock.calls.filter(([sql]) => /^\s*SELECT/.test(sql) && /\bitems\b/.test(sql))).toEqual([]); // nor any look at what was written
 
-  expect(await after(touch('runs', id(23)))).toEqual([3, 1]);
-  expect(await after(touch('sessions', LEAD))).toEqual([2, 1]);
-  expect(await after(() => payloads.write(1, '{"title":"Ship it?","state":"answered"}'))).toEqual([5, 2]);
+  expect(await after(touch('runs', id(23)))).toEqual([7, 1]); // unread chats too, as a reply may report the run
+  expect(await after(touch('sessions', LEAD))).toEqual([6, 1]);
+  expect(await after(() => payloads.write(1, '{"title":"Ship it?","state":"answered"}'))).toEqual([6, 2]);
 });
 
 test('a held build shows again once the chat asking about it is archived, though its card was snoozed', () => {

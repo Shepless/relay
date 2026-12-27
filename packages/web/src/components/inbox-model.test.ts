@@ -18,7 +18,8 @@ describe('project Inbox filters', () => {
       item('ask', { kind: 'question', bucket: 'needs_you' }),
       item('ship', { kind: 'release', bucket: 'ready_to_land' }),
       item('a'),
-      item('quick', { subtitle: 'Quick task' }),
+      item('quick', { subtitle: 'Quick task · Waiting to merge' }),
+      item('quick2', { subtitle: 'Quick task · Waiting to merge' }),
       item('pr', { subtitle: 'Inbox · Pull request open' }),
       item('b', { occurredAt: NOW - 2000 }),
       item('old', { occurredAt: NOW - 3 * 86_400_000 }),
@@ -29,7 +30,7 @@ describe('project Inbox filters', () => {
       entries: section.entries.map((entry) => (entry.type === 'group' ? `${entry.title} [${entry.items.map((each) => each.entityId).join()}]` : entry.item.entityId)),
     }));
     expect(sections).toEqual([
-      { label: 'Today', entries: ['Inbox: 2 builds finished [a,b]', 'quick', 'pr'] },
+      { label: 'Today', entries: ['Inbox: 2 builds finished [a,b]', 'quick', 'quick2', 'pr'] },
       { label: 'Earlier', entries: ['old'] },
     ]);
   });
@@ -39,7 +40,7 @@ describe('project Inbox filters', () => {
     expect(href({ kind: 'question', sessionId: 'c1' as never, sliceId: 's1' as never })).toBe('#/p/p1/lead?chat=c1');
     expect(href({ sliceId: 's1' as never })).toBe('#/p/p1/work?slice=s1');
     expect(href({ kind: 'release', releaseId: 'r1' })).toBe('#/p/p1/releases?release=r1');
-    expect(href({ kind: 'train' })).toBe('#/p/p1/releases');
+    expect(href({ kind: 'release' })).toBe('#/p/p1/releases');
     expect(href({ kind: 'trigger', runId: 'run1' as never })).toBe('#/p/p1/triggers?trigger=x&run=run1');
   });
 });

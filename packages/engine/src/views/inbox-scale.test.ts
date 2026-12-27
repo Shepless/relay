@@ -8,8 +8,8 @@ import { inboxHeadSource, inboxSource } from './inbox';
 let engine: ReturnType<typeof testEngine>;
 
 /**
- * 12,000 finished builds (half released), 60 held ones, and 3,000 done and 200 snoozed Inbox items. The newest 200
- * finished builds are done, so the live list has to read past them.
+ * 12,000 finished quick tasks (half shipped), 12,000 failed Playbook runs, 60 held builds, and 3,000 done and 200
+ * snoozed Inbox items. The newest 200 finished tasks are done, so the live list has to read past them.
  */
 beforeAll(() => {
   engine = testEngine();
@@ -20,37 +20,40 @@ beforeAll(() => {
       SELECT printf('f%05d', n), 'Built', n, iif(n % 2, 'completed', 'released'), iif(n % 2, NULL, 'old'), 1, n FROM n;
     INSERT INTO slices (id, title, position, state, hold_code, hold_message, hold_since, created_at, updated_at)
       SELECT 'h' || n, 'Held', n, 'active', 'needs_decision', 'Pick', n, 1, 1 FROM n WHERE n <= 60;
+    INSERT INTO runs (id, objective, pipeline_json, state, workflow_kind, created_at, updated_at, ended_at)
+      SELECT printf('r%05d', n), 'o', '{}', 'failed', 'thinking', 1, n, n FROM n;
     INSERT INTO inbox_state (kind, entity_id, occurrence, archived_at)
-      SELECT 'completion', printf('f%05d', n), CAST(n AS TEXT), n FROM n WHERE n > 11800 OR n <= 2800;
+      SELECT 'completion', printf('f%05d', n), n || ':ready', n FROM n WHERE n > 11800 OR n <= 2800;
     INSERT INTO inbox_state (kind, entity_id, occurrence, snoozed_until)
-      SELECT 'completion', printf('f%05d', n), CAST(n AS TEXT), 100000 + n FROM n WHERE n BETWEEN 3001 AND 3200`);
+      SELECT 'completion', printf('f%05d', n), n || ':ready', 100000 + n FROM n WHERE n BETWEEN 3001 AND 3200`);
 });
 afterAll(async () => {
   await engine.remove();
 });
 
-/** The one scan allowed: the list of ids a lookup is handed, at most a page long. */
-const allowScans = { json_each: 'the at most 50 ids of one set-aside page' };
+/** The scans allowed: the list of ids a lookup is handed, at most a page long. */
+const allowScans = { json_each: 'the at most 50 ids of one set-aside page', w: 'the same ids, matched as slices and as milestones' };
 const read = <T>(maxQueries: number, work: (db: DatabaseSync) => T) => withinBudget(engine.conn.db, { maxQueries, allowScans }, work);
 
-test('the Project Inbox over 12,000 finished builds reads a bounded page of each list by index', async () => {
-  // ten sources, two more pages past the done builds, two set-aside pages with a lookup each, and the answered questions
-  const inbox = await read(17, (db) => inboxSource(db, () => 1000).load());
+test('the Project Inbox over 12,000 finished tasks and 12,000 failed runs reads a bounded page of each list by index', async () => {
+  // fourteen sources, three more pages past the done and shipped tasks, two set-aside pages with a lookup each, and the answered questions
+  const inbox = await read(22, (db) => inboxSource(db, () => 13000).load());
   const finished = inbox.items.filter((item) => item.kind === 'completion');
-  expect([finished.length, finished[0]?.entityId]).toEqual([25, 'f11800']);
+  expect([finished.length, finished[0]?.entityId]).toEqual([50, 'f11799']);
   expect(inbox.items.filter((item) => item.kind === 'slice')).toHaveLength(50);
-  expect([inbox.done.length, inbox.snoozed.length]).toEqual([50, 50]);
+  expect(inbox.items.filter((item) => item.kind === 'playbook')).toHaveLength(50);
+  expect([inbox.done.length, inbox.snoozed.length]).toEqual([25, 25]); // the shipped half of each page has no card to restore
 
   const cursor = (source: InboxCursor['source']) => inbox.more.find((more) => more.source === source)!;
-  const older = await read(1, (db) => inboxSource(db, () => 1000, cursor('completion')).load());
-  expect(older.items[0]?.entityId).toBe('f11775');
-  const moreDone = await read(2, (db) => inboxSource(db, () => 1000, cursor('archived')).load());
-  expect(moreDone.done[0]?.item.entityId).toBe('f11950');
+  const older = await read(2, (db) => inboxSource(db, () => 13000, cursor('completion')).load());
+  expect(older.items[0]?.entityId).toBe('f11699');
+  const moreDone = await read(2, (db) => inboxSource(db, () => 13000, cursor('archived')).load());
+  expect(moreDone.done[0]?.item.entityId).toBe('f11949');
 });
 
-test('the head the host keeps is read within the same bounds, and counts all the held builds', async () => {
-  // the twelve source pages, and one count for the held builds past their page
-  const head = await read(13, (db) => inboxHeadSource(db, () => 1000).load());
-  expect(head.items).toHaveLength(50);
-  expect(head.counts.needs).toBe(60);
+test('the head the host keeps is read within the same bounds, and counts every High item exactly', async () => {
+  // the fourteen source pages, three more past the done and shipped tasks, and one count each for the held builds and failed runs
+  const head = await read(19, (db) => inboxHeadSource(db, () => 13000).load());
+  expect(head.counts).toMatchObject({ needs: 60, high: 12060 });
+  expect(head.items.filter((item) => item.priority === 'high')).toHaveLength(100);
 });
