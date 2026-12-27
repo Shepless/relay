@@ -6,7 +6,7 @@ import { addWorker, controlStore, testGovernor } from './fixture';
 
 const RUN = 'run-1' as RunId;
 
-function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWaitMs?: number } = {}) {
+function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWaitMs?: number; machine?: { os: string; arch: string } } = {}) {
   const telemetries = new Map<string, { cpuPercent: number; memUsedMb: number; memTotalMb: number; load1m: number }>();
   const clock = { now: 1_000 };
   const { governor, pressure } = testGovernor(options.cores ?? 1, options.vars ?? { RELAY_AGENT_CAP: '1', RELAY_CHAT_CAP: '1' });
@@ -24,15 +24,18 @@ function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWa
     placementEnded: (leaseId) => placementsEnded.push(leaseId),
     telemetries: () => telemetries,
     now: () => clock.now,
+    ...(options.machine ? { machine: options.machine } : {}),
   });
   /** The answers sent since the last call. */
   const answers = () => sent.splice(0);
   const ask = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
     leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN });
   const release = (projectId: string, leaseId: string) => leases.receive(projectId, { type: 'lease.release', leaseId });
+  const askNeed = (projectId: string, requestId: string, need: { os: string[]; arch?: string[]; labels?: string[] }, remote = true) =>
+    leases.receive(projectId, { type: 'lease.request', requestId, kind: 'agent', runId: RUN, need, ...(remote ? { remoteTool: 'claude' as const } : {}) });
   const askRemote = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent', remoteTool: WorkerRunnableAiTool = 'claude') =>
     leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN, ...(kind === 'test' ? { remote: true } : { remoteTool }) });
-  return { clock, pressure, governor, leases, answers, ask, askRemote, release, waiting, store, placementsEnded, telemetries };
+  return { clock, pressure, governor, leases, answers, ask, askNeed, askRemote, release, waiting, store, placementsEnded, telemetries };
 }
 
 type Grant = Extract<ServerToEngine, { type: 'lease.grant' }>;
@@ -517,4 +520,60 @@ test('lease-arbiter-remote-integration: a disconnected worker cancels its leases
   expect(leases.status().leases[0]).toEqual({ kind: 'agent', active: 1, waiting: 0, cap: 1 });
   leases.receive('p-a', { type: 'lease.renew', requestId: 'r2', leaseId, kind: 'agent' });
   expect(answers()).toEqual([['p-a', { type: 'lease.deny', requestId: 'r2', reason: 'expired' }]]);
+});
+
+/** A worker on `os`, running release `version`. */
+function addMachine(store: ReturnType<typeof arbiter>['store'], name: string, os: string, version = 'v3.40.0') {
+  const id = addWorker(store, name, { cores: 2, gb: 2 });
+  store.workers.setCapabilities(id, { ...store.workers.list().find((worker) => worker.id === id)!.capabilities!, os, version });
+  return id;
+}
+
+test('governor-matches-machine-needs: a need picks only matching machines, waits when they are busy and names the cause when none match', () => {
+  const { answers, askNeed, ask, release, store, leases, pressure } = arbiter({ machine: { os: 'linux', arch: 'x64' } });
+  const deny = (requestId: string, detail: object) => ['p-a', { type: 'lease.deny', requestId, reason: 'no_match', detail }];
+
+  // nothing connected: this computer is the wrong OS
+  askNeed('p-a', 'n0', { os: ['darwin'] });
+  expect(answers()).toEqual([deny('n0', { cause: 'none_connected' })]);
+  // a request with no need is unaffected
+  ask('p-a', 'plain');
+  release('p-a', leaseOf(answers()[0]));
+
+  // wrong-OS and outdated workers are excluded; a registered one that is offline is named
+  addMachine(store, 'linux-box', 'linux');
+  askNeed('p-a', 'n1', { os: ['darwin'] });
+  expect(answers()).toEqual([deny('n1', { cause: 'unsupported_os' })]);
+  const old = addMachine(store, 'old-mac', 'darwin', 'v3.1.0');
+  askNeed('p-a', 'n2', { os: ['darwin'] });
+  expect(answers()).toEqual([deny('n2', { cause: 'worker_outdated' })]);
+  store.workers.setStatus(old, 'offline');
+  askNeed('p-a', 'n3', { os: ['darwin'] });
+  expect(answers()).toEqual([deny('n3', { cause: 'worker_outdated' })]);
+  askNeed('p-a', 'n4', { os: ['linux'], labels: ['gpu'] });
+  expect(answers()).toEqual([deny('n4', { cause: 'missing_label', missing: ['gpu'] })]);
+
+  // a matching worker that is busy keeps the request waiting, and it is placed once the slot frees
+  const mac = addMachine(store, 'mac', 'darwin');
+  askNeed('p-a', 'g1', { os: ['darwin'] });
+  const [first] = answers();
+  expect(first?.[1]).toEqual(expect.objectContaining({ type: 'lease.grant', workerId: mac }));
+  askNeed('p-a', 'g2', { os: ['darwin'] });
+  expect(answers()).toEqual([]);
+  release('p-a', leaseOf(first));
+  expect(answers()).toEqual([granted('p-a', 'g2')]);
+
+  // the last match disconnecting refuses the waiter on the next pass
+  askNeed('p-a', 'w1', { os: ['darwin'] });
+  store.workers.setStatus(mac, 'offline');
+  leases.workersChanged();
+  expect(answers().slice(-1)).toEqual([deny('w1', { cause: 'offline' })]);
+
+  // under disk pressure a need is still matched: a worker that fits is used, none that fits is refused at once
+  store.workers.setStatus(mac, 'online');
+  pressure.hardFloor = 'disk';
+  askNeed('p-a', 'd1', { os: ['darwin'] });
+  expect(answers()).toEqual([granted('p-a', 'd1')]);
+  askNeed('p-a', 'd2', { os: ['windows'] });
+  expect(answers()).toEqual([deny('d2', { cause: 'unsupported_os' })]);
 });

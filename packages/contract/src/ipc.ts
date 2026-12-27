@@ -48,6 +48,15 @@ const rpcRefused = object({ type: literal('rpc.error'), callId, error: rpcError 
 /** Which cross-project cap a lease counts against. */
 const leaseKind = oneOf(['agent', 'chat', 'test']);
 
+/** What a job needs of the machine it runs on (see `matchMachine`); a request without it may run anywhere. */
+const machineNeed = object({ os: array(string(1)), arch: optional(array(string(1))), labels: optional(array(string(1))) });
+
+/** Why no machine fits a lease's `need`: the closest any came, and the labels it lacked. */
+const noMatchDetail = object({
+  cause: oneOf(['none_connected', 'offline', 'missing_label', 'worker_outdated', 'unsupported_os']),
+  missing: optional(array(string(1))),
+});
+
 /**
  * What a granted lease may use, as the server's governor sized it: whole cores (and which, for `taskset -c`), an
  * optional memory cap, the `nice` (0–19, unprivileged) and `ionice` class to run at, and the host's load when granted.
@@ -286,9 +295,10 @@ export const serverToEngine = discriminated(
   /**
    * `expired`: a renewal came after the lease had lapsed, so the slot it held is gone. `wait_timeout`: the request
    * waited in the queue longer than the governor allows. `cap`: the project already has as many requests of that kind
-   * waiting as the server queues for one project, or one with the same `requestId` waits already.
+   * waiting as the server queues for one project, or one with the same `requestId` waits already. `no_match`: no machine
+   * (this computer or a worker) fits the request's `need`, and `detail` says why.
    */
-  object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk', 'expired', 'wait_timeout']) }),
+  object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk', 'expired', 'wait_timeout', 'no_match']), detail: optional(noMatchDetail) }),
   object({ type: literal('preview.answer'), callId, answer: previewAnswer }),
   object({ type: literal('preview.error'), callId, error: rpcError }),
   object({ type: literal('host.answer'), callId, answer: hostAnswer }),
@@ -336,7 +346,7 @@ export const engineToServer = discriminated(
   /** The slot may be on a remote worker when an `agent` turn names the AI tool it needs there, or a `test` run says `remote`. */
   object({
     type: literal('lease.request'), requestId: name, kind: leaseKind, runId,
-    remoteTool: optional(oneOf(WORKER_RUNNABLE_AI_TOOLS)), remote: optional(boolean()),
+    remoteTool: optional(oneOf(WORKER_RUNNABLE_AI_TOOLS)), remote: optional(boolean()), need: optional(machineNeed),
   }),
   /** Keeps a long-running lease alive; answered by `lease.grant`, or `lease.deny` with `expired` once it has lapsed. */
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),

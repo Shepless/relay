@@ -1,8 +1,8 @@
-import type { EngineToServer, ServerToEngine, WorkerRunnableAiTool, WorkerTelemetry } from '@relay-v3/contract';
+import { matchMachine, type EngineToServer, type MachineFacts, type MachineNeed, type ServerToEngine, type WorkerRunnableAiTool, type WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceBudget, type ResourceGovernor } from './governor';
-import { loadScore, WorkerPool, type Choice, type WorkKind } from './worker-pool';
+import { closest, loadScore, refusalOf, WorkerPool, type Choice, type NoMatch, type WorkKind } from './worker-pool';
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
 type Answer = Extract<ServerToEngine, { type: 'lease.grant' | 'lease.deny' }>;
@@ -25,6 +25,8 @@ interface ArbiterOptions {
   readonly telemetries?: () => ReadonlyMap<string, WorkerTelemetry>;
   /** Whether a worker is installing its tools now; no job is placed on it while it is. */
   readonly provisioning?: (workerId: string) => boolean;
+  /** What this computer is, for jobs that name a `need`; defaults to the running process's platform and architecture. */
+  readonly machine?: MachineFacts;
 }
 
 const KINDS = ['agent', 'chat', 'test'] as const satisfies readonly LeaseKind[];
@@ -47,6 +49,8 @@ interface Waiter {
   readonly remote: boolean;
   /** The AI tool that worker must have; only an AI turn names one. */
   readonly tool?: WorkerRunnableAiTool | undefined;
+  /** The machine the job needs; absent when it may run anywhere. */
+  readonly need?: MachineNeed | undefined;
   /** Set for the host's own request: told the answer here, as no engine asked, and refused sooner than an engine's. */
   readonly host?: { readonly reply: (answer: Answer) => void; readonly maxWaitMs: number } | undefined;
 }
@@ -67,7 +71,7 @@ interface Held {
 const workKind = (kind: LeaseKind): WorkKind => (kind === 'test' ? 'test' : 'agent');
 
 /** One pass's readings of the pool, one for each AI tool asked for. */
-type Survey = (tool?: WorkerRunnableAiTool) => Choice;
+type Survey = (tool?: WorkerRunnableAiTool, need?: MachineNeed) => Choice;
 
 /** Where a waiter could be granted now: on a worker, or (undefined `worker`) on this computer. */
 interface Placement {
@@ -115,7 +119,7 @@ export class LeaseArbiter {
       // an AI turn can only be placed once it names its tool
       const tool = kind === 'agent' ? message.remoteTool : undefined;
       const remote = kind === 'test' ? message.remote === true : tool !== undefined;
-      return this.request({ projectId, requestId, remote, tool }, kind);
+      return this.request({ projectId, requestId, remote, tool, need: message.need }, kind);
     }
     if (message.type === 'lease.renew') return this.renew(projectId, message.requestId, message.leaseId);
     this.release(projectId, message.leaseId);
@@ -301,10 +305,13 @@ export class LeaseArbiter {
     };
   }
 
-  private request(asker: Pick<Waiter, 'projectId' | 'requestId' | 'remote' | 'tool' | 'host'>, kind: LeaseKind): void {
+  private request(asker: Pick<Waiter, 'projectId' | 'requestId' | 'remote' | 'tool' | 'need' | 'host'>, kind: LeaseKind): void {
     const { projectId, requestId } = asker;
+    // no machine can ever run it as things stand: refused before disk or queue limits say anything misleading
+    const unmet = this.unmet(asker, this.surveys(kind));
+    if (unmet) return this.answer(asker, { type: 'lease.deny', requestId, reason: 'no_match', detail: unmet });
     // a disk past its floor does not ease on its own: the request is refused, not queued, unless a worker can take it
-    if (this.options.governor.floor() === 'disk' && !(asker.remote && this.surveys(kind)(asker.tool).qualified)) {
+    if (this.options.governor.floor() === 'disk' && !(asker.remote && this.surveys(kind)(asker.tool, asker.need).qualified)) {
       return this.answer(asker, { type: 'lease.deny', requestId, reason: 'disk' });
     }
     // one project cannot grow the queues without bound, nor wait twice under one request id
@@ -352,6 +359,7 @@ export class LeaseArbiter {
   }
 
   private grantQueue(kind: LeaseKind): void {
+    this.refuseUnmatched(kind);
     const queue = this.waiters[kind];
     if (queue.length === 0) return;
     const survey = queue.some((waiter) => waiter.remote) ? this.surveys(kind) : undefined;
@@ -366,12 +374,37 @@ export class LeaseArbiter {
   }
 
   private surveys(kind: LeaseKind): Survey {
-    const byTool = new Map<WorkerRunnableAiTool | undefined, () => Choice>();
-    return (tool) => {
-      let survey = byTool.get(tool);
-      if (!survey) byTool.set(tool, (survey = this.pool.survey(workKind(kind), tool)));
+    const byAsk = new Map<string, () => Choice>();
+    return (tool, need) => {
+      const key = `${tool ?? ''}\u0000${need ? JSON.stringify(need) : ''}`;
+      let survey = byAsk.get(key);
+      if (!survey) byAsk.set(key, (survey = this.pool.survey(workKind(kind), tool, need)));
       return survey();
     };
+  }
+
+  /** Why no machine fits `waiter`'s need now (this computer, and the workers it may use); undefined when one does or it names none. */
+  private unmet({ need, remote, tool }: Pick<Waiter, 'need' | 'remote' | 'tool'>, survey: Survey): NoMatch | undefined {
+    if (!need) return undefined;
+    const local = matchMachine(need, this.machine());
+    if (local.ok) return undefined;
+    if (!remote) return refusalOf(local);
+    const choice = survey(tool, need);
+    return choice.qualified ? undefined : closest([refusalOf(local), ...(choice.unmet ? [choice.unmet] : [])]);
+  }
+
+  /** Refuses the waiters whose machine need nothing fits any more, e.g. the last matching worker disconnected. */
+  private refuseUnmatched(kind: LeaseKind): void {
+    if (!this.waiters[kind].some((waiter) => waiter.need)) return;
+    const survey = this.surveys(kind);
+    const now = this.options.now();
+    this.waiters[kind] = this.waiters[kind].filter((waiter) => {
+      const detail = this.unmet(waiter, survey);
+      if (!detail) return true;
+      this.window.add(waiter.projectId, 'waitMs', now - waiter.since, now);
+      this.answer(waiter, { type: 'lease.deny', requestId: waiter.requestId, reason: 'no_match', detail });
+      return false;
+    });
   }
 
   /** Grants, one at a time and fairest first, every waiter there is now a place for. */
@@ -395,15 +428,24 @@ export class LeaseArbiter {
     const localLoad = this.localLoad(kind, capacity);
     const ready = new Map<Waiter, Placement>();
     for (const waiter of this.waiters[kind]) {
-      const placement = placementFor(waiter, survey, localLoad);
+      const placement = placementFor(waiter, survey, this.fitsHere(waiter) ? localLoad : undefined);
       if (placement) ready.set(waiter, placement);
     }
     return ready;
   }
 
+  private machine(): MachineFacts {
+    return this.options.machine ?? { os: process.platform, arch: process.arch };
+  }
+
+  /** Whether this computer is a machine `waiter` may run on. */
+  private fitsHere({ need }: Pick<Waiter, 'need'>): boolean {
+    return !need || matchMachine(need, this.machine()).ok;
+  }
+
   private refuseForDisk(kind: LeaseKind, survey: Survey | undefined): void {
     this.waiters[kind] = this.waiters[kind].filter((waiter) => {
-      if (waiter.remote && survey?.(waiter.tool).qualified) return true;
+      if (waiter.remote && survey?.(waiter.tool, waiter.need).qualified) return true;
       this.answer(waiter, { type: 'lease.deny', requestId: waiter.requestId, reason: 'disk' });
       return false;
     });
@@ -515,7 +557,7 @@ export class LeaseArbiter {
  * its slots through the governor's `capFor`, so it is throttled rather than refused.
  */
 function placementFor(waiter: Waiter, survey: Survey | undefined, localLoad: number | undefined): Placement | undefined {
-  const choice = waiter.remote ? survey?.(waiter.tool) : undefined;
+  const choice = waiter.remote ? survey?.(waiter.tool, waiter.need) : undefined;
   if (choice?.worker && (localLoad === undefined || choice.worker.load <= localLoad)) return { worker: choice.worker };
   return localLoad === undefined ? undefined : {};
 }
