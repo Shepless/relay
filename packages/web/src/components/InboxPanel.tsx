@@ -11,8 +11,8 @@ import { SegmentedControl } from './relay/SegmentedControl';
 
 export type InboxView = InboxRowState['view'];
 
-export type SnoozedRow = InboxRowData & { readonly until: number };
-export type DoneRow = InboxRowData & { readonly at: number; readonly how: 'done' | 'answered'; readonly answer?: string | undefined };
+type SnoozedRow = InboxRowData & { readonly until: number };
+type DoneRow = InboxRowData & { readonly at: number; readonly how: 'done' | 'answered'; readonly answer?: string | undefined };
 
 interface InboxLists {
   /** Waiting, as last reported. */
