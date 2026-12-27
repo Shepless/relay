@@ -3,9 +3,14 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { afterAll, expect, test } from 'vitest';
 
 const INSTALL_SH = join(__dirname, '..', '..', '..', '..', 'install.sh');
+/** A hang fails its test: `spawnSync` blocks the event loop, so Vitest's own timeout cannot end one. */
+const CHILD = { encoding: 'utf8', timeout: 20_000, killSignal: 'SIGKILL' } as const;
+/** Every curl call bounds both its connection and its whole transfer. */
+const BOUNDED = /--connect-timeout \d+ --max-time \d+/;
+const linesOf = (text: string) => text.trim().split('\n');
 
 /** Runs install.sh against a fake curl: the redirect lookup answers `effectiveUrl`, the API answers v9.9.9, any download fails (ending the run). */
 function resolveVersion(effectiveUrl: string) {
@@ -21,7 +26,7 @@ case "$*" in
 esac
 `);
   chmodSync(curl, 0o755);
-  const run = spawnSync('sh', [INSTALL_SH], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_REPO: 'o/r', RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '' } });
+  const run = spawnSync('sh', [INSTALL_SH], { ...CHILD, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_REPO: 'o/r', RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '' } });
   return { out: run.stdout, calls: readFileSync(log, 'utf8') };
 }
 
@@ -29,11 +34,13 @@ test('install.sh resolves the latest tag from the github.com redirect without ca
   const { out, calls } = resolveVersion('https://github.com/o/r/releases/tag/v3.33.0');
   expect(out).toContain('Downloading Relay v3.33.0...');
   expect(calls).not.toContain('api.github.com');
+  for (const call of linesOf(calls)) expect(call).toMatch(BOUNDED);
 });
 
 test('install.sh falls back to the API when the redirect names no release tag', () => {
   const { out, calls } = resolveVersion('https://github.com/o/r/releases');
   expect(calls).toContain('api.github.com');
+  for (const call of linesOf(calls)) expect(call).toMatch(BOUNDED);
   expect(out).toContain('Downloading Relay v9.9.9...');
 });
 
@@ -45,24 +52,41 @@ function fakeNode(dir: string, version: string): void {
   chmodSync(join(dir, 'node'), 0o755);
 }
 
+const RUNTIME_FILES = ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html'];
+const releases = mkdtempSync(join(tmpdir(), 'relay-releases-'));
+const packed = new Map<string, string>();
+afterAll(() => rmSync(releases, { recursive: true, force: true }));
+
+/** The folder holding release `version` without the file `omit`: packed once, then only read. Its worker ships from 3.92.0. */
+function releaseOf(version: string, omit: string): string {
+  const key = `${version} ${omit}`;
+  const known = packed.get(key);
+  if (known) return known;
+  const release = mkdtempSync(join(releases, 'release-'));
+  const dist = join(release, 'pkg', 'dist');
+  mkdirSync(join(dist, 'web'), { recursive: true });
+  const files = version === '1.2.3' ? RUNTIME_FILES : [...RUNTIME_FILES, 'relay-worker.mjs'];
+  for (const file of files) if (file !== omit) writeFileSync(join(dist, file), file === 'relay-cli.mjs' ? '#!/bin/sh\necho "$*" >> "$RELAY_TEST_LOG"\nexit "$RELAY_TEST_EXIT"\n' : '');
+  const tarball = `relay-v${version}.tar.gz`;
+  spawnSync('tar', ['-czf', join(release, tarball), '-C', join(release, 'pkg'), 'dist'], CHILD);
+  writeFileSync(join(release, 'SHA256SUMS.txt'), `${createHash('sha256').update(readFileSync(join(release, tarball))).digest('hex')}  ${tarball}\n`);
+  packed.set(key, release);
+  return release;
+}
+
 /** Runs install.sh end to end against a local release (fake curl copies it) whose `relay` logs the arguments it is run with. */
-function install(nodeVersion: string, args: readonly string[], dir = mkdtempSync(join(tmpdir(), 'relay-install-')), serviceExit = 0, omit = '') {
+function install(nodeVersion: string, args: readonly string[], dir = mkdtempSync(join(tmpdir(), 'relay-install-')), serviceExit = 0, omit = '', version = '1.2.3') {
   fakeNode(dir, nodeVersion);
-  const release = join(dir, 'release');
+  const release = releaseOf(version, omit);
   const relayLog = join(dir, 'relay.log');
+  const curlLog = join(dir, 'curl.log');
   rmSync(relayLog, { force: true });
-  rmSync(join(release, 'pkg'), { recursive: true, force: true });
-  mkdirSync(join(release, 'pkg', 'dist', 'web'), { recursive: true });
-  writeFileSync(join(release, 'pkg', 'dist', 'relay-cli.mjs'), `#!/bin/sh\necho "$*" >> "${relayLog}"\nexit ${serviceExit}\n`);
-  for (const file of ['relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html']) writeFileSync(join(release, 'pkg', 'dist', file), '');
-  if (omit) rmSync(join(release, 'pkg', 'dist', omit));
-  spawnSync('tar', ['-czf', join(release, 'relay-v1.2.3.tar.gz'), '-C', join(release, 'pkg'), 'dist']);
-  const sum = createHash('sha256').update(readFileSync(join(release, 'relay-v1.2.3.tar.gz'))).digest('hex');
-  writeFileSync(join(release, 'SHA256SUMS.txt'), `${sum}  relay-v1.2.3.tar.gz\n`);
-  writeFileSync(join(dir, 'curl'), `#!/bin/sh\nwhile [ "$#" -gt 1 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\ncp "${release}/$(basename "$1")" "$out"\n`);
+  writeFileSync(join(dir, 'curl'), `#!/bin/sh\necho "$*" >> "${curlLog}"\nwhile [ "$#" -gt 1 ]; do [ "$1" = "-o" ] && out="$2"; shift; done\ncp "${release}/$(basename "$1")" "$out"\n`);
   chmodSync(join(dir, 'curl'), 0o755);
-  const run = spawnSync('sh', [INSTALL_SH, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '1.2.3' } });
-  return { status: run.status, stdout: run.stdout, stderr: run.stderr, relayCalls: existsSync(relayLog) ? readFileSync(relayLog, 'utf8') : '' };
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: version, RELAY_TEST_LOG: relayLog, RELAY_TEST_EXIT: String(serviceExit) };
+  const run = spawnSync('sh', [INSTALL_SH, ...args], { ...CHILD, env });
+  const read = (log: string) => (existsSync(log) ? readFileSync(log, 'utf8') : '');
+  return { status: run.status, stdout: run.stdout, stderr: run.stderr, relayCalls: read(relayLog), curlCalls: read(curlLog) };
 }
 
 test('install.sh refuses Node 22.19 with its own version check', () => {
@@ -77,6 +101,8 @@ test('install.sh accepts Node 22.20 and forwards --no-open to `relay service ins
   const quiet = install('22.20.0', ['--no-open']);
   expect(quiet.status).toBe(0);
   expect(quiet.relayCalls).toBe('service install --no-open\n');
+  expect(linesOf(quiet.curlCalls)).toHaveLength(2);
+  for (const call of linesOf(quiet.curlCalls)) expect(call).toMatch(BOUNDED);
 });
 
 test('install.sh keeps the active version directory in place when re-run for that version', () => {
@@ -91,18 +117,17 @@ test('install.sh keeps the active version directory in place when re-run for tha
   expect(again.relayCalls).toBe('service install\n');
 });
 
-test('install.sh refuses a release missing a runtime file, and replaces an active version that is missing one', () => {
-  for (const file of ['relay-cli.mjs', 'relay-server.mjs', 'relay-engine.mjs', 'relay-mcp.mjs', 'web/index.html']) {
-    const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
-    const refused = install('22.20.0', [], dir, 0, file);
-    expect(refused.stderr).toContain('the release is missing its dist files');
-    expect(existsSync(join(dir, 'home', 'versions', '1.2.3'))).toBe(false);
-    install('22.20.0', [], dir);
-    const installed = join(dir, 'home', 'versions', '1.2.3', 'dist', file);
-    rmSync(installed);
-    expect(install('22.20.0', [], dir).status).toBe(0);
-    expect(existsSync(installed)).toBe(true);
-  }
+// one test per file: each is three installs, which together would outlast the default timeout on a loaded machine
+test.each([...RUNTIME_FILES, 'relay-worker.mjs'])('install.sh refuses a release missing %s, and replaces an active version that is missing it', (file) => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-install-'));
+  const run = (omit = '') => install('22.20.0', [], dir, 0, omit, '3.92.0');
+  expect(run(file).stderr).toContain('the release is missing its dist files');
+  expect(existsSync(join(dir, 'home', 'versions', '3.92.0'))).toBe(false);
+  run();
+  const installed = join(dir, 'home', 'versions', '3.92.0', 'dist', file);
+  rmSync(installed);
+  expect(run().status).toBe(0);
+  expect(existsSync(installed)).toBe(true);
 });
 
 test('install.sh takes the self-updater\'s update.lock: a live holder blocks it, a dead one does not, and it is released', () => {
@@ -115,12 +140,12 @@ test('install.sh takes the self-updater\'s update.lock: a live holder blocks it,
   expect(blocked.stderr).toContain(`already running (pid ${process.pid})`);
   expect(existsSync(join(dir, 'home', 'versions', '1.2.3'))).toBe(false);
   expect(readFileSync(lock, 'utf8')).toBe(String(process.pid));
-  writeFileSync(lock, String(spawnSync('true').pid));
+  writeFileSync(lock, String(spawnSync('true', CHILD).pid));
   expect(install('22.20.0', [], dir).status).toBe(0);
   expect(existsSync(lock)).toBe(false);
   // a run that fails while holding the lock releases it too
   writeFileSync(join(dir, 'curl'), '#!/bin/sh\nexit 22\n');
-  const failed = spawnSync('sh', [INSTALL_SH], { encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '2.0.0' } });
+  const failed = spawnSync('sh', [INSTALL_SH], { ...CHILD, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RELAY_INSTALL_DIR: join(dir, 'home'), RELAY_VERSION: '2.0.0' } });
   expect(failed.stderr).toContain('download of relay-v2.0.0.tar.gz failed');
   expect(existsSync(lock)).toBe(false);
 });

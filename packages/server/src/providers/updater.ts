@@ -3,11 +3,12 @@
 // version it came from kept for undo. A CLI runs only its plugin's static self-update, then is probed. A built-in ACP
 // adapter's installed program is reinstalled into `~/.npm-global`, which the host's PATH puts ahead of `/usr/local/bin`; Copilot's CLI,
 // when Relay installed it, into Relay's tools prefix (which leads PATH). Anything else is the owner's own binary, which Relay does not update.
-import { join } from 'node:path';
-import { parsePackageSpec, type PackageSpec, type Subscription } from '@relay-v3/contract';
+import { realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { parsePackageSpec, type LaunchConfig, type PackageSpec, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from './json';
-import { validateLaunch, withSecretEnv } from './launch';
+import { findBinaryOnPath, validateLaunch, withSecretEnv } from './launch';
 import type { ProviderRegistry } from './registry';
 import type { AcpProbe, ProviderPlugin, ProviderTools, StaticCommand } from './types';
 import { installedAdapterOf } from './acp';
@@ -67,8 +68,10 @@ export class ConnectorUpdater {
     const spec = parsePackageSpec(subscription.launch);
     if (spec) return this.switchPackage(subscription, spec, target, secretEnv);
     const plugin = this.providers.serving(subscription);
-    const command = plugin.cliUpdateCommand?.(subscription, target) ?? this.adapterInstallCommand(subscription, target);
+    const command = plugin.cliUpdateCommand?.(subscription, target);
     if (command) return this.selfUpdate(subscription, plugin, command, target, secretEnv);
+    const install = this.adapterInstallCommand(subscription, target);
+    if (install) return this.selfUpdate(subscription, plugin, install, target, secretEnv, (launch, probe) => this.assertInstalledRuns(launch, probe, target));
     throw new Error(`${subscription.label} runs its own program (${subscription.launch.command}): update it yourself, then probe it`);
   }
 
@@ -76,8 +79,23 @@ export class ConnectorUpdater {
   private adapterInstallCommand(subscription: Subscription, target: string): StaticCommand | null {
     const adapter = installedAdapterOf(subscription.launch);
     if (adapter === null) return null;
-    const prefix = join(this.tools.homeDir, '.npm-global');
-    return { command: 'npm', args: ['install', '-g', '--prefix', prefix, '--no-audit', '--no-fund', `${adapter}@${target}`] };
+    return { command: 'npm', args: ['install', '-g', '--prefix', this.adapterPrefix(), '--no-audit', '--no-fund', `${adapter}@${target}`] };
+  }
+
+  private adapterPrefix(): string {
+    return join(this.tools.homeDir, '.npm-global');
+  }
+
+  /** Throws unless `launch` runs the adapter just installed: PATH may find another copy first, which would stay in use. */
+  private assertInstalledRuns(launch: LaunchConfig, probe: AcpProbe, target: string): void {
+    const found = findBinaryOnPath(launch.command, launch.env['PATH'] ?? this.tools.pathEnv);
+    const bin = join(this.adapterPrefix(), 'bin');
+    if (found === null || !sameFolder(dirname(found), bin)) {
+      throw new Error(`${launch.command} runs from ${found ?? 'nowhere on PATH'}, not from ${bin} where the update was installed`);
+    }
+    if (target !== 'latest' && probe.agentVersion !== null && probe.agentVersion !== target) {
+      throw new Error(`${found} answered as version ${probe.agentVersion}, not ${target}`);
+    }
   }
 
   private async switchPackage(subscription: Subscription, spec: PackageSpec, target: string, secretEnv: Readonly<Record<string, string>>): Promise<void> {
@@ -99,7 +117,10 @@ export class ConnectorUpdater {
     this.store.recordProbe(subscription.id, probeRecord(switched, this.providers.serving(subscription), probe));
   }
 
-  private async selfUpdate(subscription: Subscription, plugin: ProviderPlugin, command: StaticCommand, target: string, secretEnv: Readonly<Record<string, string>>): Promise<void> {
+  private async selfUpdate(
+    subscription: Subscription, plugin: ProviderPlugin, command: StaticCommand, target: string, secretEnv: Readonly<Record<string, string>>,
+    verify?: (launch: LaunchConfig, probe: AcpProbe) => void,
+  ): Promise<void> {
     this.begin(subscription, target);
     let probe: AcpProbe;
     const launch = plugin.resolveLaunch(subscription);
@@ -110,6 +131,7 @@ export class ConnectorUpdater {
         : await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS, launch.env);
       if (code !== 0) throw new Error(`${command.command} ${command.args.join(' ')} exited ${code}`);
       probe = await this.tools.probe(withSecretEnv(launch, secretEnv), { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
+      verify?.(launch, probe);
     } catch (error) {
       return this.fail(subscription, `The ${subscription.label} update did not finish: ${messageOf(error)}. Its launch was not changed.`);
     }
@@ -129,6 +151,15 @@ export class ConnectorUpdater {
   private fail(subscription: Subscription, text: string): void {
     this.store.recordVersion(subscription.id, { ...subscription.version, trying: null, note: { text, bad: true, undo: null } });
     this.store.setStatus(subscription.id, subscription.status, subscription.lastError);
+  }
+}
+
+/** Whether two paths name one folder, however each is spelled (a linked home folder). */
+function sameFolder(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
   }
 }
 

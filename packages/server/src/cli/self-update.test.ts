@@ -86,7 +86,7 @@ test('with a token, GitHub is asked with a bearer header and the asset API URLs 
 function releaseFiles(version: string, sumFor?: string, omit?: string) {
   const src = mkdtempSync(join(tmpdir(), 'relay-pack-'));
   mkdirSync(join(src, 'dist', 'web'), { recursive: true });
-  const files = { 'relay-server.mjs': 'server', 'relay-cli.mjs': 'cli', 'relay-engine.mjs': 'engine', 'relay-mcp.mjs': 'mcp', 'web/index.html': 'web' };
+  const files = { 'relay-server.mjs': 'server', 'relay-cli.mjs': 'cli', 'relay-engine.mjs': 'engine', 'relay-mcp.mjs': 'mcp', 'relay-worker.mjs': 'worker', 'web/index.html': 'web' };
   for (const [name, body] of Object.entries(files)) if (name !== omit) writeFileSync(join(src, 'dist', name), body);
   const tarball = join(src, 'out.tar.gz');
   execFileSync('tar', ['-czf', tarball, '-C', src, 'dist']);
@@ -123,7 +123,13 @@ test('a release missing any runtime file is refused and leaves nothing behind', 
     const { release, fetchFn } = releaseFiles('3.33.0', undefined, file);
     await expect(stageRelease({ fetchFn, run, layout }, release)).rejects.toThrow(`The release is missing dist/${file}`);
   }
+  const workerless = releaseFiles('3.92.0', undefined, 'relay-worker.mjs');
+  await expect(stageRelease({ fetchFn: workerless.fetchFn, run, layout }, workerless.release)).rejects.toThrow('The release is missing dist/relay-worker.mjs');
   expect(readdirSync(layout.versionsDir)).toEqual(['3.32.0']);
+  // a release from before the worker existed is complete without it
+  const older = releaseFiles('3.91.2', undefined, 'relay-worker.mjs');
+  await stageRelease({ fetchFn: older.fetchFn, run, layout }, older.release);
+  expect(readdirSync(layout.versionsDir).sort()).toEqual(['3.32.0', '3.91.2']);
 });
 
 test('a SHA-256 mismatch aborts before anything is extracted', async () => {

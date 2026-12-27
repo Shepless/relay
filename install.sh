@@ -35,10 +35,10 @@ if [ -n "${RELAY_VERSION:-}" ]; then
   VERSION="${RELAY_VERSION#v}"
 else
   # github.com's /releases/latest redirect is not rate limited per IP like api.github.com (a shared office NAT exhausts that 60/hour quota)
-  VERSION="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null \
+  VERSION="$(curl -fsSL --connect-timeout 10 --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null \
     | sed -n 's|.*/releases/tag/v\{0,1\}\([^/?#]*\)$|\1|p' | head -n 1)" || VERSION=""
   if [ -z "$VERSION" ]; then
-    VERSION="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
+    VERSION="$(curl -fsSL --connect-timeout 10 --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" \
       | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' | head -n 1)" || VERSION=""
   fi
   [ -n "$VERSION" ] || die "could not find the latest release of $REPO."
@@ -84,11 +84,18 @@ if ! take_lock; then
 fi
 LOCKED=1
 
-# Everything a release needs to boot and serve its UI: REQUIRED_RELEASE_FILES in scripts/pack-release.mjs.
+# v3.92.0 is the first release with the remote worker's program; an older one, picked with RELAY_VERSION, is complete without it.
+case "$VERSION" in
+  [0-2].* | 3.[0-9].* | 3.[1-8][0-9].* | 3.9[01].*) SHIPS_WORKER=0 ;;
+  *) SHIPS_WORKER=1 ;;
+esac
+
+# Everything a release needs to boot and serve its UI (REQUIRED_RELEASE_FILES in scripts/pack-release.mjs), and its worker.
 complete_release() {
   for f in relay-cli.mjs relay-server.mjs relay-engine.mjs relay-mcp.mjs web/index.html; do
     [ -f "$1/dist/$f" ] || return 1
   done
+  [ "$SHIPS_WORKER" = 0 ] || [ -f "$1/dist/relay-worker.mjs" ]
 }
 
 # A running Relay executes from the active version's directory, so a complete one is kept rather than replaced under it.
@@ -98,8 +105,8 @@ else
   STAGING="$(mktemp -d "$HOME_DIR/versions/.staging-$VERSION-XXXXXX")"
 
   echo "Downloading Relay v$VERSION..."
-  curl -fsSL -o "$STAGING/$TARBALL" "$BASE/$TARBALL" || die "download of $TARBALL failed."
-  curl -fsSL -o "$STAGING/SHA256SUMS.txt" "$BASE/SHA256SUMS.txt" || die "download of SHA256SUMS.txt failed."
+  curl -fsSL --connect-timeout 10 --max-time 300 -o "$STAGING/$TARBALL" "$BASE/$TARBALL" || die "download of $TARBALL failed."
+  curl -fsSL --connect-timeout 10 --max-time 60 -o "$STAGING/SHA256SUMS.txt" "$BASE/SHA256SUMS.txt" || die "download of SHA256SUMS.txt failed."
 
   EXPECTED="$(awk -v f="$TARBALL" '{ n=$2; sub(/^\*/, "", n); if (n == f) print $1 }' "$STAGING/SHA256SUMS.txt")"
   [ -n "$EXPECTED" ] || die "SHA256SUMS.txt has no entry for $TARBALL."

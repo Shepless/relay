@@ -145,15 +145,18 @@ export class CdpPage implements BrowserPage {
 }
 
 const BASE_FLAGS = [
-  '--headless=new', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-gpu',
-  '--disable-dev-shm-usage', '--disable-extensions', '--disable-background-networking', '--disable-sync',
+  '--headless=new', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--disable-sync',
   '--disable-component-update', '--disable-default-apps', '--mute-audio', '--hide-scrollbars', '--force-color-profile=srgb',
-  // unprivileged containers lack the user namespaces Chromium's sandbox needs; pages are limited to project HTML and loopback
-  '--no-sandbox',
   // network fence: every request (and WebRTC UDP) dead-ends at a closed local port, so neither static HTML nor a preview
   // can reach the LAN or the internet
   '--proxy-server=http://127.0.0.1:9', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
 ];
+
+/**
+ * For containers and Linux hosts only, which cannot be relied on to have the user namespaces Chromium's sandbox needs, a
+ * GPU or a large /dev/shm. A native Mac keeps its sandbox and its GPU, so 3D drawing is reported as the machine does it.
+ */
+const LINUX_FLAGS = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
 
 /** A loopback host (`localhost`, an IPv4 `127.x.x.x`, or `[::1]`) with an optional port. */
 const LOOPBACK_HOST_PORT = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::(\d{1,5}))?$/i;
@@ -167,7 +170,7 @@ export function allowHostOf(url: URL): string {
  * The Chromium flags for one run. `<-loopback>` removes Chromium's implicit proxy bypass for loopback, so a static HTML
  * page cannot reach services on the host (SSRF); a preview run bypasses only its own exact validated `allowHost`.
  */
-export function chromiumFlags(profile: string, { allowHost }: BrowserOpenOptions = {}): string[] {
+export function chromiumFlags(profile: string, { allowHost }: BrowserOpenOptions = {}, platform: NodeJS.Platform = process.platform): string[] {
   let bypass = '<-loopback>';
   if (allowHost !== undefined) {
     const port = LOOPBACK_HOST_PORT.exec(allowHost)?.[1];
@@ -176,7 +179,7 @@ export function chromiumFlags(profile: string, { allowHost }: BrowserOpenOptions
     }
     bypass += `;${allowHost}`;
   }
-  return [...BASE_FLAGS, `--proxy-bypass-list=${bypass}`, `--user-data-dir=${profile}`];
+  return [...BASE_FLAGS, ...(platform === 'darwin' ? [] : LINUX_FLAGS), `--proxy-bypass-list=${bypass}`, `--user-data-dir=${profile}`];
 }
 
 /** How long Chromium gets to exit once killed. */

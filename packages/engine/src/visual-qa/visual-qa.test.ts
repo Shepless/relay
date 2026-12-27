@@ -1,6 +1,7 @@
 // Visual QA: request validation (SSRF, traversal, capture cap), the capture loop over a fake BrowserDriver, guaranteed
 // teardown, the 1-slot mutex, and (when Chromium is installed) one real-browser smoke run.
 import { CdpClient, findChromiumBinary, type CdpParams } from '@relay-v3/storage/cdp';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,6 +63,15 @@ test('static HTML closes the loopback proxy bypass; a URL bypasses only its own 
   }
   expect(allowHostOf(new URL('http://localhost/x'))).toBe('localhost:80');
   expect(allowHostOf(new URL('https://[::1]/x'))).toBe('[::1]:443');
+});
+
+test('a native Mac keeps the browser sandbox and GPU; Linux and its containers drop them; both keep the network fence', () => {
+  const mac = chromiumFlags('/tmp/p', {}, 'darwin');
+  const linux = chromiumFlags('/tmp/p', {}, 'linux');
+  const dropped = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+  expect(linux.filter((flag) => !mac.includes(flag))).toEqual(dropped);
+  expect(mac.filter((flag) => !linux.includes(flag))).toEqual([]);
+  expect(mac).toEqual(expect.arrayContaining(['--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp']));
 });
 
 /** Minimal WebSocket double for driving `CdpPage` deterministically without Chromium. */
@@ -259,14 +269,14 @@ function isolateProfiles() {
 /** Whether `pid` has gone, or is only a zombie left for its new parent to reap. */
 function goneOrZombie(pid: number): boolean {
   try {
-    const text = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return text.slice(text.lastIndexOf(')') + 2).startsWith('Z');
+    // `ps` is on Linux and macOS alike, and exits non-zero once there is no such process
+    return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim().startsWith('Z');
   } catch {
     return true;
   }
 }
 
-test.runIf(process.platform === 'linux')('a browser that fails after starting has its whole process group and profile removed', async () => {
+test.skipIf(process.platform === 'win32')('a browser that fails after starting has its whole process group and profile removed', async () => {
   const pids = join(root, 'pids');
   const fake = join(root, 'fake-chromium');
   // starts a grandchild, then announces a DevTools address nothing listens on, so the connection fails

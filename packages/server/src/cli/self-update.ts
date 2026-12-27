@@ -143,6 +143,14 @@ async function download(fetchFn: typeof fetch, url: string, file: string, maxByt
 /** Everything a release needs to boot and serve its UI: `REQUIRED_RELEASE_FILES` in `scripts/pack-release.mjs`. */
 const RELEASE_FILES = ['dist/relay-cli.mjs', 'dist/relay-server.mjs', 'dist/relay-engine.mjs', 'dist/relay-mcp.mjs', 'dist/web/index.html'];
 
+/** The first release with the remote worker's program; an older one is complete without it. */
+const FIRST_WORKER_RELEASE = [3, 92, 0] as const;
+
+const releaseFiles = (version: string): readonly string[] => {
+  const parsed = parseSemver(version);
+  return parsed && compareSemver(parsed, FIRST_WORKER_RELEASE) >= 0 ? [...RELEASE_FILES, 'dist/relay-worker.mjs'] : RELEASE_FILES;
+};
+
 const exists = (path: string): Promise<boolean> => readFile(path).then(() => true, () => false);
 
 /** Downloads, verifies the SHA-256, extracts and renames into `versions/<ver>`; any failure leaves no staging folder behind. */
@@ -168,7 +176,7 @@ export async function stageRelease(deps: StageDeps, release: ReleaseInfo): Promi
     await mkdir(unpacked);
     const tar = await deps.run('tar', ['-xzf', archive, '-C', unpacked]);
     if (tar.code !== 0) throw new Error(`tar failed with exit code ${tar.code}`);
-    for (const file of RELEASE_FILES) {
+    for (const file of releaseFiles(release.version)) {
       if (!(await exists(join(unpacked, file)))) throw new Error(`The release is missing ${file}`);
     }
     await rm(final, { recursive: true, force: true });
