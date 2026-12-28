@@ -293,6 +293,7 @@ type Unnamed<T, K extends keyof T> = Omit<T, K> & { readonly identity: Kept<Pick
 type Wait = Unnamed<CheckHealth['waits'][number], 'cwd' | 'command'>;
 type Slowdown = Unnamed<CheckHealth['slowdowns'][number], 'cwd' | 'command'> & Pick<SuiteHistory, 'cpuBudget'>;
 type Flake = Unnamed<CheckHealth['flakes'][number], 'file'>;
+type Machine = Unnamed<NonNullable<CheckHealth['machines']>[number], 'workerId'>;
 
 /** What is kept of one command run in one folder on one processor grant: a fixed size, however often it runs. */
 export interface SuiteHistory {
@@ -313,6 +314,12 @@ export interface SuiteHistory {
 /** One test file, from the repository root, and when each slice last saw it fail and then pass with nothing changed. */
 export interface FlakeHistory {
   readonly identity: Kept<{ readonly file: string }>;
+  readonly slices: Readonly<Record<string, number>>;
+}
+
+/** One worker machine, and when each slice last had its failed check overruled by a passing run on this computer. */
+export interface MachineHistory {
+  readonly identity: { readonly workerId: string };
   readonly slices: Readonly<Record<string, number>>;
 }
 
@@ -403,7 +410,8 @@ export function failingTestFiles(cwd: string, output: string): string[] {
   return [...files];
 }
 
-const flakyTest = ({ identity, slices }: FlakeHistory, now: number): Flake[] => {
+/** A strike history seen on `FLAKY_SLICES` slices this week is a finding: a flaky file, or an unreliable machine. */
+const struck = <I extends object>({ identity, slices }: { readonly identity: I; readonly slices: Readonly<Record<string, number>> }, now: number) => {
   const seen = Object.values(slices).filter((at) => at >= now - HEALTH_WEEK_MS);
   return seen.length < FLAKY_SLICES ? [] : [{ identity, slices: seen.length, lastSeenAt: Math.max(...seen) }];
 };
@@ -415,6 +423,7 @@ export interface CheckFindings {
   readonly waits: readonly Wait[];
   readonly slowdowns: readonly Slowdown[];
   readonly flakes: readonly Flake[];
+  readonly machines: readonly Machine[];
 }
 
 /** Each command's histories, one per grant, in order of its name. */
@@ -427,12 +436,16 @@ function byCommand(suites: Iterable<SuiteHistory>): SuiteHistory[][] {
   return [...commands].sort(([a], [b]) => compareText(a, b)).map(([, grants]) => grants);
 }
 
-export function checkFindingsOf(suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, now: number): CheckFindings {
+export function checkFindingsOf(
+  suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, now: number, machines: Iterable<MachineHistory> = [],
+): CheckFindings {
   const groups = byCommand(suites);
   return {
     waits: groups.flatMap((grants) => foundIn(waitingSuite(grants, now))).sort((a, b) => b.avgDurationMs - a.avgDurationMs),
     slowdowns: groups.flat().flatMap((grant) => foundIn(slowedGrant(grant, now))).sort((a, b) => slowedBy(b) - slowedBy(a)),
-    flakes: [...flakes].flatMap((flake) => flakyTest(flake, now))
+    flakes: [...flakes].flatMap((flake) => struck(flake, now))
+      .sort((a, b) => b.slices - a.slices || compareText(nameKey(a), nameKey(b))),
+    machines: [...machines].flatMap((machine) => struck(machine, now))
       .sort((a, b) => b.slices - a.slices || compareText(nameKey(a), nameKey(b))),
   };
 }
@@ -447,10 +460,10 @@ export function unclearedSuites(suites: Iterable<SuiteHistory>, now: number): Re
 }
 
 /** The findings that are shown: at most `HEALTH_LISTED` of each signal, a command's slowdown on its worst grant only. */
-export function listedFindings({ waits, slowdowns, flakes }: CheckFindings): CheckFindings {
+export function listedFindings({ waits, slowdowns, flakes, machines }: CheckFindings): CheckFindings {
   const worst = new Map<string, Slowdown>();
   for (const slow of slowdowns) if (!worst.has(nameKey(slow))) worst.set(nameKey(slow), slow);
-  return { waits: waits.slice(0, HEALTH_LISTED), slowdowns: [...worst.values()].slice(0, HEALTH_LISTED), flakes: flakes.slice(0, HEALTH_LISTED) };
+  return { waits: waits.slice(0, HEALTH_LISTED), slowdowns: [...worst.values()].slice(0, HEALTH_LISTED), flakes: flakes.slice(0, HEALTH_LISTED), machines: machines.slice(0, HEALTH_LISTED) };
 }
 
 /** The listed findings with their names opened, and only theirs; no model call. */
@@ -460,7 +473,8 @@ export function checkHealthOf(findings: CheckFindings, open: OpenName): CheckHea
       const name = open(identity);
       return name ? [{ ...name, ...stats }] : [];
     });
-  const { waits, slowdowns, flakes } = listedFindings(findings);
+  const { waits, slowdowns, flakes, machines } = listedFindings(findings);
   const timed = slowdowns.map(({ identity, runs, recentMs, baselineMs }) => ({ identity, runs, recentMs, baselineMs }));
-  return { waits: named(waits), slowdowns: named(timed), flakes: named(flakes) };
+  // Left out when none, so a project without a flagged machine keeps its report and stored alert as they were.
+  return { waits: named(waits), slowdowns: named(timed), flakes: named(flakes), ...(machines.length > 0 ? { machines: named(machines) } : {}) };
 }

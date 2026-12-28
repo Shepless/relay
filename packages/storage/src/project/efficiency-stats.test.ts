@@ -237,4 +237,12 @@ test('unchangedRepairs() reads only failed checks whose own command passed next,
   const plan = planOf(db, sql[0] ?? '', [0, 1_000, 0]);
   expect(plan).toMatch(/^SEARCH p USING INTEGER PRIMARY KEY/);
   expect(plan).not.toMatch(/^SCAN|AUTOMATIC|TEMP B-TREE/m);
+
+  // The overruled worker's passed run is read by id within the span and its dispatch by key, never a scan.
+  const overruledRead = readAndPlan(db, (store) => store.overruledRuns({ after: 0, last: 1_000 }));
+  expect(overruledRead.rows).toEqual([{ workerId: 'w', workId: 'r', createdAt: expect.any(Number) }]);
+  const overruledPlan = planOf(db, overruledRead.sql[0] ?? '', [0, 1_000]);
+  expect(overruledPlan).toMatch(/^SEARCH c USING INTEGER PRIMARY KEY/);
+  expect(overruledPlan).toMatch(/SEARCH d USING (INTEGER )?PRIMARY KEY|SEARCH d USING INDEX/);
+  expect(overruledPlan).not.toMatch(/^SCAN|AUTOMATIC|TEMP B-TREE/m);
 });

@@ -311,6 +311,19 @@ function healthProject() {
       dispatch(slice, 'repair', at);
       ran.run(slice, dispatch(slice, 'command', at), cwd, 'passed', 'passed', 1_000, 1_000, null, at);
     },
+    /** On `slice`: `worker`'s failed check is overruled by this computer's pass, then a repair and another pass follow. */
+    overrule: (slice: string, worker: string, output: string, at: number) => {
+      if (!conn.prepare('SELECT 1 FROM slices WHERE id = ?').get(slice)) {
+        addSlice(conn, slice);
+        conn.prepare("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, 'Build', '[]', 'done', 1, 1)").run(slice, slice);
+      }
+      const checked = dispatch(slice, 'command', at);
+      conn.prepare(`UPDATE step_dispatches SET config_json = json_object('overruled', json_object('v', 1, 'workerId', ?)) WHERE id = ?`).run(worker, checked);
+      ran.run(slice, checked, '.', 'failed', 'tests_failed', 1_000, 1_000, blobs.put(output).hash, at);
+      ran.run(slice, checked, '.', 'passed', 'passed', 1_000, 1_000, null, at);
+      dispatch(slice, 'repair', at);
+      ran.run(slice, dispatch(slice, 'command', at), '.', 'passed', 'passed', 1_000, 1_000, null, at);
+    },
     alerts: () => (conn.prepare("SELECT value FROM standing_consents WHERE key = 'health:checks'").all() as { value: string }[]).map(({ value }) => value),
   };
 }
@@ -342,6 +355,23 @@ test('a test file is flaky once three slices saw it fail and pass with nothing c
   flake('s4', 'api', failure, NOW + 4);
   expect(flakes()).toEqual([{ file: 'api/tests/test_a.py', slices: 3, lastSeenAt: NOW + 4 }]);
   expect(readCheckHealth(conn, blobs, NOW + 8 * DAY).flakes).toEqual([]);
+});
+
+test('a worker machine is unreliable once three slices had its failed check overruled, and its test files are never flaky', () => {
+  const { conn, blobs, overrule, evaluate, alerts } = healthProject();
+  const health = (now: number) => (evaluate(now), readCheckHealth(conn, blobs, now));
+  const failure = 'FAILED tests/test_a.py::test_a - assert 0';
+  overrule('s1', 'w1', failure, NOW);
+  overrule('s1', 'w1', failure, NOW + 1); // the same slice again is one strike
+  overrule('s2', 'w1', failure, NOW + 2);
+  overrule('s3', 'w2', failure, NOW + 3);
+  expect(health(NOW + 4).machines).toBeUndefined();
+  overrule('s4', 'w1', failure, NOW + 4);
+  expect(health(NOW + 5)).toMatchObject({ machines: [{ workerId: 'w1', slices: 3, lastSeenAt: NOW + 4 }], flakes: [] });
+  expect(alerts().map((value) => JSON.parse(value).health.machines)).toEqual([[{ workerId: 'w1', slices: 3, lastSeenAt: NOW + 4 }]]);
+  expect(readCheckHealth(conn, blobs, NOW + 8 * DAY).machines).toBeUndefined();
+  conn.transaction(() => dismissCheckAlert(conn, NOW + 6));
+  expect(readAlertHealth(conn, blobs, NOW + 6).machines).toBeUndefined();
 });
 
 test('three distinct failures mentioning one fixture do not make the fixture flaky', () => {

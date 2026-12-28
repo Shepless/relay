@@ -68,6 +68,14 @@ export interface HealthRun {
   readonly createdAt: number;
 }
 
+/** One passing check on this computer that overruled a worker's failure of it. */
+interface OverruledRun {
+  readonly workerId: string;
+  /** The slice it was checked for, or the run when it had none. */
+  readonly workId: string;
+  readonly createdAt: number;
+}
+
 /** One project check that failed its tests and then passed on the next check, though the repair between them committed nothing. */
 interface UnchangedRepair {
   /** The folder the check ran in. */
@@ -330,6 +338,12 @@ const SELECT_UNCHANGED_REPAIRS = `SELECT c.cwd AS cwd, coalesce(c.slice_id, f.ru
         ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1))
   ORDER BY p.id DESC LIMIT ${HEALTH_REPAIRS}`;
 
+/** The passed runs of check steps whose worker's failure this computer overruled, read by id through the bounded span and the dispatch's key. */
+const SELECT_OVERRULED_RUNS = `SELECT json_extract(d.config_json, '$.overruled.workerId') AS workerId, coalesce(c.slice_id, d.run_id) AS workId, c.created_at AS createdAt
+  FROM check_runs AS c CROSS JOIN step_dispatches AS d ON d.id = c.dispatch_id
+  WHERE c.id > ? AND c.id <= ? AND c.outcome = 'passed' AND json_extract(d.config_json, '$.overruled.workerId') IS NOT NULL
+  ORDER BY c.id`;
+
 /** A dispatch's turns, each with the cost saved when it finished. */
 const SELECT_DISPATCH_TURNS = `SELECT input_tokens AS inputTokens, output_tokens AS outputTokens,
     cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
@@ -415,6 +429,11 @@ export class EfficiencyStore {
   /** The checks failed since `since` that passed in `span` after a repair that changed nothing, newest first. */
   unchangedRepairs(span: CheckRunSpan, since: number): UnchangedRepair[] {
     return this.conn.prepare(SELECT_UNCHANGED_REPAIRS).all(span.after, span.last, since) as unknown as UnchangedRepair[];
+  }
+
+  /** The passing runs of `span` that overruled a worker's failure, oldest first. */
+  overruledRuns(span: CheckRunSpan): OverruledRun[] {
+    return this.conn.prepare(SELECT_OVERRULED_RUNS).all(span.after, span.last) as unknown as OverruledRun[];
   }
 
   /** Each runner and model's finished dispatches created in `[since, until)` and how many aborted, highest rate first. */

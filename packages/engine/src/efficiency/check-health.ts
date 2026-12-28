@@ -6,7 +6,7 @@ import { EfficiencyStore, sweepOrphanBlobs, type BlobStore, type SqlConnection }
 import { createHash } from 'node:crypto';
 import {
   addRun, checkFindingsOf, checkHealthOf, failingTestFiles, FLAKY_SLICES, HEALTH_WEEK_MS, listedFindings, unclearedSuites,
-  type CheckFindings, type FlakeHistory, type Kept, type OpenName, type SuiteHistory,
+  type CheckFindings, type FlakeHistory, type Kept, type MachineHistory, type OpenName, type SuiteHistory,
 } from './advisor';
 
 type CheckHealth = RpcOutput<'efficiency.report'>['checkHealth'];
@@ -27,6 +27,8 @@ const CURSOR_KEY = 'health:checksCursor';
 /** One history each: a command in one folder on one processor grant, and a test file seen to flake this week. */
 const SUITE_PREFIX = 'health:suite:';
 const FLAKE_PREFIX = 'health:flake:';
+/** One history for each worker machine whose failed checks this computer overruled. */
+const MACHINE_PREFIX = 'health:machine:';
 /** One row for each finding the owner dismissed, under its signal. */
 const DISMISSED_PREFIX = 'health:dismissed:';
 /** Where older versions kept the seven-day mute; nothing reads it, so a saved one is removed. */
@@ -34,6 +36,7 @@ const OLD_SNOOZE_KEY = 'health:checksSnoozedAt';
 /** Most rows of each kind; the suites run longest ago, and the files seen on fewest slices, go first. */
 const MAX_SUITES = 200;
 const MAX_FLAKES = 500;
+const MAX_MACHINES = 100;
 /** Most slices counted against one file. */
 const MAX_FLAKE_SLICES = 50;
 
@@ -47,7 +50,7 @@ const read = (conn: SqlConnection, key: string): string | undefined => (conn.pre
 const keyOf = (prefix: string, ...parts: readonly (string | number | null)[]): string =>
   `${prefix}${createHash('sha256').update(JSON.stringify(parts)).digest('hex')}`;
 
-type History = SuiteHistory | FlakeHistory;
+type History = SuiteHistory | FlakeHistory | MachineHistory;
 
 /** What the owner saw of a finding when dismissing it; only a slowdown keeps its times. */
 interface Dismissal {
@@ -129,13 +132,15 @@ export const hasCheckAlert = (conn: Pick<SqlConnection, 'prepare'>): boolean => 
  * worse, and a flaky file until it flakes on `FLAKY_SLICES` slices after the dismissal.
  */
 function undismissed(
-  suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, dismissals: ReadonlyMap<string, Dismissal>, now: number,
+  suites: Iterable<SuiteHistory>, flakes: Iterable<FlakeHistory>, machines: Iterable<MachineHistory>,
+  dismissals: ReadonlyMap<string, Dismissal>, now: number,
 ): CheckFindings {
-  const flakedAnew = [...flakes].filter((flake) => {
-    const since = dismissals.get(dismissalKey('flakes', flake))?.dismissedAt;
-    return since === undefined || Object.values(flake.slices).filter((at) => at > since).length >= FLAKY_SLICES;
-  });
-  const found = checkFindingsOf(suites, flakedAnew, now);
+  const struckAnew = <T extends FlakeHistory | MachineHistory>(signal: 'flakes' | 'machines', histories: Iterable<T>) =>
+    [...histories].filter((history) => {
+      const since = dismissals.get(dismissalKey(signal, history))?.dismissedAt;
+      return since === undefined || Object.values(history.slices).filter((at) => at > since).length >= FLAKY_SLICES;
+    });
+  const found = checkFindingsOf(suites, struckAnew('flakes', flakes), now, struckAnew('machines', machines));
   return {
     waits: found.waits.filter((wait) => !dismissals.has(dismissalKey('waits', wait))),
     slowdowns: found.slowdowns.filter((slow) => {
@@ -143,11 +148,15 @@ function undismissed(
       return seen === undefined || slow.recentMs >= seen * WORSE_BY || slow.recentMs - seen >= WORSE_MS;
     }),
     flakes: found.flakes,
+    machines: found.machines,
   };
 }
 
 const keptFindings = (conn: Pick<SqlConnection, 'prepare'>, now: number): CheckFindings =>
-  undismissed(readRows<SuiteHistory>(conn, SUITE_PREFIX).values(), readRows<FlakeHistory>(conn, FLAKE_PREFIX).values(), readDismissals(conn), now);
+  undismissed(
+    readRows<SuiteHistory>(conn, SUITE_PREFIX).values(), readRows<FlakeHistory>(conn, FLAKE_PREFIX).values(),
+    readRows<MachineHistory>(conn, MACHINE_PREFIX).values(), readDismissals(conn), now,
+  );
 
 /**
  * "Not now": remembers exactly the findings the alert shows and takes it down. A command shown as slower is remembered
@@ -155,7 +164,7 @@ const keptFindings = (conn: Pick<SqlConnection, 'prepare'>, now: number): CheckF
  */
 export function dismissCheckAlert(conn: Pick<SqlConnection, 'prepare' | 'changed'>, now: number): void {
   const findings = keptFindings(conn, now);
-  const { waits, slowdowns, flakes } = listedFindings(findings);
+  const { waits, slowdowns, flakes, machines } = listedFindings(findings);
   const slower = new Set(slowdowns.map(({ identity }) => JSON.stringify(identity)));
   const write = conn.prepare(WRITE);
   const remember = (key: string, seen: Omit<Dismissal, 'dismissedAt'> = {}) =>
@@ -165,13 +174,14 @@ export function dismissCheckAlert(conn: Pick<SqlConnection, 'prepare' | 'changed
     if (slower.has(JSON.stringify(slow.identity))) remember(slowdownKey(slow), { baselineMs: slow.baselineMs, recentMs: slow.recentMs });
   }
   for (const flake of flakes) remember(dismissalKey('flakes', flake));
+  for (const machine of machines) remember(dismissalKey('machines', machine));
   conn.prepare(CLEAR).run(CHECK_ALERT_KEY);
   conn.changed('standing_consents', CHECK_ALERT_KEY);
 }
 
 /**
  * Forgets a wait or slowdown once its runs show it has cleared, so its return is new, or its history is gone; one with
- * too few runs to tell stays dismissed. A flaky file's dismissal goes once every strike from before it is over a week old.
+ * too few runs to tell stays dismissed. A flaky file's or machine's dismissal goes once every strike from before it is over a week old.
  */
 function forgetDismissals(conn: SqlConnection, suites: Iterable<SuiteHistory>, now: number): void {
   const { waits, slowdowns } = unclearedSuites(suites, now);
@@ -180,7 +190,8 @@ function forgetDismissals(conn: SqlConnection, suites: Iterable<SuiteHistory>, n
   ]);
   const clear = conn.prepare(CLEAR);
   for (const [key, { dismissedAt }] of readDismissals(conn)) {
-    const over = key.startsWith(`${DISMISSED_PREFIX}flakes:`) ? dismissedAt < now - HEALTH_WEEK_MS : !lasting.has(key);
+    const struck = key.startsWith(`${DISMISSED_PREFIX}flakes:`) || key.startsWith(`${DISMISSED_PREFIX}machines:`);
+    const over = struck ? dismissedAt < now - HEALTH_WEEK_MS : !lasting.has(key);
     if (over) clear.run(key);
   }
 }
@@ -192,7 +203,10 @@ export function readAlertHealth(conn: SqlConnection, blobs: Pick<BlobStore, 'rea
 
 /** Check Health as of the last check a slice finished. */
 export function readCheckHealth(conn: SqlConnection, blobs: Pick<BlobStore, 'read'> | undefined, now: number): CheckHealth {
-  const findings = checkFindingsOf(readRows<SuiteHistory>(conn, SUITE_PREFIX).values(), readRows<FlakeHistory>(conn, FLAKE_PREFIX).values(), now);
+  const findings = checkFindingsOf(
+    readRows<SuiteHistory>(conn, SUITE_PREFIX).values(), readRows<FlakeHistory>(conn, FLAKE_PREFIX).values(), now,
+    readRows<MachineHistory>(conn, MACHINE_PREFIX).values(),
+  );
   return checkHealthOf(findings, nameIn(blobs));
 }
 
@@ -203,27 +217,28 @@ export function readCheckHealth(conn: SqlConnection, blobs: Pick<BlobStore, 'rea
  */
 export function evaluateCheckHealth(conn: SqlConnection, blobs: BlobStore, now: number): void {
   try {
-    const { suites, flakes, last } = foldNewRuns(conn, blobs, now);
+    const { suites, flakes, machines, last } = foldNewRuns(conn, blobs, now);
     try {
-      const findings = undismissed(suites.after.values(), flakes.after.values(), readDismissals(conn), now);
+      const findings = undismissed(suites.after.values(), flakes.after.values(), machines.after.values(), readDismissals(conn), now);
       const health = checkHealthOf(findings, nameIn(blobs));
       conn.transaction(() => {
         saveRows(conn, suites, now);
         saveRows(conn, flakes, now);
+        saveRows(conn, machines, now);
         conn.prepare(WRITE).run(CURSOR_KEY, 'Check health read up to', String(last), now, null);
         conn.prepare(CLEAR).run(OLD_SNOOZE_KEY);
         forgetDismissals(conn, suites.after.values(), now);
         keepAlert(conn, health, now);
       });
     } finally {
-      sweepOrphanBlobs(conn, blobs, [...changedBlobs(suites), ...changedBlobs(flakes)]);
+      sweepOrphanBlobs(conn, blobs, [...changedBlobs(suites), ...changedBlobs(flakes), ...changedBlobs(machines)]);
     }
   } catch (error) {
     console.error('relay-engine: could not evaluate check health:', error);
   }
 }
 
-function foldNewRuns(conn: SqlConnection, blobs: Outputs, now: number): { suites: Folded<SuiteHistory>; flakes: Folded<FlakeHistory>; last: number } {
+function foldNewRuns(conn: SqlConnection, blobs: Outputs, now: number): { suites: Folded<SuiteHistory>; flakes: Folded<FlakeHistory>; machines: Folded<MachineHistory>; last: number } {
   const store = new EfficiencyStore(conn);
   const cursor = read(conn, CURSOR_KEY);
   const span = store.checkRunsSince(cursor === undefined ? null : Number(cursor));
@@ -238,9 +253,11 @@ function foldNewRuns(conn: SqlConnection, blobs: Outputs, now: number): { suites
 
   const flakes = readRows<FlakeHistory>(conn, FLAKE_PREFIX);
   const struck = withStrikes(flakes, store.unchangedRepairs(span, now - HEALTH_WEEK_MS), blobs, now);
+  const machines = readRows<MachineHistory>(conn, MACHINE_PREFIX);
   return {
     suites: { label: 'Check timing history', before: suites, after: withKeptNames(blobs, newest) },
     flakes: { label: 'Flaky test history', before: flakes, after: withKeptNames(blobs, struck) },
+    machines: { label: 'Unreliable machine history', before: machines, after: withMachineStrikes(machines, store.overruledRuns(span), now) },
     last: span.last,
   };
 }
@@ -251,25 +268,47 @@ function withStrikes(
 ): Map<string, FlakeHistory> {
   const next = new Map(flakes);
   for (const { cwd, workId, outputHash, createdAt } of repairs) {
-    // Bound the size of all 50 slice keys even when a work ID is unusually long.
-    const strike = /^[a-zA-Z0-9_-]{1,43}$/.test(workId) ? workId : '#' + createHash('sha256').update(workId).digest('base64url');
+    const strike = sliceKey(workId);
     for (const file of failingTestFiles(cwd, keptOutput(blobs, outputHash) ?? '')) {
       const key = keyOf(FLAKE_PREFIX, file);
       const { identity, slices } = next.get(key) ?? { identity: { file }, slices: {} as FlakeHistory['slices'] };
       next.set(key, { identity, slices: { ...slices, [strike]: Math.max(slices[strike] ?? 0, createdAt) } });
     }
   }
-  const strikes = ({ slices }: FlakeHistory): number => Object.keys(slices).length;
-  const lastSeen = ({ slices }: FlakeHistory): number => Math.max(...Object.values(slices));
-  return new Map([...next]
-    .map(([key, flake]) => [key, thisWeek(flake, now)] as const)
-    .filter(([, flake]) => strikes(flake) > 0)
+  return strongest(next, now, MAX_FLAKES);
+}
+
+/** A slice's key in a strike history; bounds the size of all 50 keys even when a work ID is unusually long. */
+const sliceKey = (workId: string): string =>
+  /^[a-zA-Z0-9_-]{1,43}$/.test(workId) ? workId : '#' + createHash('sha256').update(workId).digest('base64url');
+
+/** This week's strikes, the histories with none left dropped, and the most struck `max` kept. */
+function strongest<T extends FlakeHistory | MachineHistory>(histories: ReadonlyMap<string, T>, now: number, max: number): Map<string, T> {
+  const strikes = ({ slices }: T): number => Object.keys(slices).length;
+  const lastSeen = ({ slices }: T): number => Math.max(...Object.values(slices));
+  return new Map([...histories]
+    .map(([key, history]) => [key, thisWeek(history, now)] as const)
+    .filter(([, history]) => strikes(history) > 0)
     .sort(([, a], [, b]) => strikes(b) - strikes(a) || lastSeen(b) - lastSeen(a))
-    .slice(0, MAX_FLAKES));
+    .slice(0, max));
+}
+
+/** This week's `machines` with each overruled slice counted once against the worker whose failure it overruled. */
+function withMachineStrikes(
+  machines: ReadonlyMap<string, MachineHistory>, runs: ReturnType<EfficiencyStore['overruledRuns']>, now: number,
+): Map<string, MachineHistory> {
+  const next = new Map(machines);
+  for (const { workerId, workId, createdAt } of runs) {
+    const key = keyOf(MACHINE_PREFIX, workerId);
+    const { identity, slices } = next.get(key) ?? { identity: { workerId }, slices: {} as MachineHistory['slices'] };
+    const strike = sliceKey(workId);
+    next.set(key, { identity, slices: { ...slices, [strike]: Math.max(slices[strike] ?? 0, createdAt) } });
+  }
+  return strongest(next, now, MAX_MACHINES);
 }
 
 /** `flake` without the slices that last saw it over a week ago, the newest `MAX_FLAKE_SLICES` kept; itself when none goes. */
-function thisWeek(flake: FlakeHistory, now: number): FlakeHistory {
+function thisWeek<T extends FlakeHistory | MachineHistory>(flake: T, now: number): T {
   const seen = Object.entries(flake.slices);
   const kept = seen.filter(([, at]) => at >= now - HEALTH_WEEK_MS).sort(([, a], [, b]) => b - a).slice(0, MAX_FLAKE_SLICES);
   return kept.length === seen.length ? flake : { ...flake, slices: Object.fromEntries(kept) };
@@ -287,7 +326,7 @@ export function keptOutput(blobs: Pick<BlobStore, 'read'>, hash: string): string
 
 function keepAlert(conn: SqlConnection, health: CheckHealth, now: number): void {
   const kept = read(conn, CHECK_ALERT_KEY);
-  const found = health.waits.length + health.slowdowns.length + health.flakes.length > 0;
+  const found = health.waits.length + health.slowdowns.length + health.flakes.length + (health.machines?.length ?? 0) > 0;
   if (!found) {
     if (kept === undefined) return;
     conn.prepare(CLEAR).run(CHECK_ALERT_KEY);
