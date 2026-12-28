@@ -318,13 +318,13 @@ test.each([
 
 test('Check Health names a machine that fails checks passing elsewhere, falling back when it is not listed', async () => {
   const screen = renderPage();
-  const health = { waits: [], slowdowns: [], flakes: [], machines: [{ workerId: WORKER, slices: 3, lastSeenAt: Date.now() }, { workerId: 'w-gone', slices: 1, lastSeenAt: Date.now() }] };
+  const health = { waits: [], slowdowns: [], flakes: [], machines: [{ workerId: WORKER, slices: 3, lastSeenAt: NOW }, { workerId: 'w-gone', slices: 1, lastSeenAt: NOW }] };
   await screen.answer('efficiency.report', reportOf({ checkHealth: health }));
   await screen.answer('global.workers', { serverVersion: '3.93.0', workers: [{ id: WORKER, name: 'Mac mini', status: 'online', paused: false, labels: [], capabilities: null, createdAt: 0, lastSeenAt: null, telemetry: null, running: 0, slots: 1, signIns: [] }], requests: [], setups: [] });
   const text = section('Check health')?.textContent ?? '';
   expect(text).toContain('Fails checks that pass on another computer');
   expect(text).toContain('Mac mini');
   expect(text).toContain('3 slices affected');
-  expect(text).toContain('A worker computer that is no longer listed');
+  expect(text).toContain('Remote worker');
   expect(text).toContain('1 slice affected');
 });
