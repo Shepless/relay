@@ -60,7 +60,7 @@ export function worktreeHandlers(conn: Pick<SqlConnection, 'prepare'>, service: 
             ...(input.title === undefined ? {} : { title: input.title }),
             ...(input.intent === undefined ? {} : { intent: input.intent }),
           });
-          if (!isId('slice', sliceId)) throw new Error(`The hand-off made no valid slice id (${sliceId})`);
+          if (!isId('slice', sliceId)) throw new Error('The hand-off made no valid slice', { cause: sliceId });
           return { op: 'handOff', sliceId, alreadyHandedOff };
         }
         case 'discard':

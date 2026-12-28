@@ -11,8 +11,8 @@ export async function workingWorkspaceTitle(procedures: Procedures, args: Args):
   const sessionId = idOf(args, 'sessionId', 'session');
   const answer = await procedures['git.workspace']({ op: 'list' });
   const found = answer.op === 'list' ? answer.workspaces.find((each) => each.sessionId === sessionId) : undefined;
-  if (!found) throw new Error(`Chat ${sessionId} has no pairing workspace`);
-  if (found.state !== 'working') throw new Error(`The workspace of chat ${sessionId} was already ${found.state === 'handed_off' ? 'handed off' : 'discarded'}`);
+  if (!found) throw new Error('This chat has no pairing workspace');
+  if (found.state !== 'working') throw new Error(`This chat’s workspace was already ${found.state === 'handed_off' ? 'handed off' : 'discarded'}`);
   return found.title;
 }
 
