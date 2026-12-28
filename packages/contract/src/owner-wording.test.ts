@@ -1,18 +1,25 @@
 import { expect, test } from 'vitest';
 import { serverToClient } from './ipc';
-import {
-  AI_TOOL_LABELS, ARCH_LABELS, CAPABILITY_CHIP_LABELS, CHECK_OUTCOME_LABELS, CHECK_PHASE_LABELS, EFFORT_LABELS, FAILURE_KIND_LABELS, OS_LABELS,
-  RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS, modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, routeLabel, toolLabel,
-} from './owner-labels';
+import * as ownerLabels from './owner-labels';
+import { modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, routeLabel, toolLabel } from './owner-labels';
 import { PROBLEM_REASONS, ProblemError, describeProblem, problem, problemPayload, splitDetails, withDetails } from './owner-problems';
 
 // An identifier leaking through looks like snake_case, a dotted name, a path, or an ID.
-const INTERNAL = /[a-z]+_[a-z]+|[a-z]\.[a-z]+\(|\/home|[0-9a-f]{8}-|\bundefined\b|\bnull\b|\[object/;
+// Relay's own insides, error codes, env vars and schema paths are just as foreign to the owner.
+const INTERNAL = new RegExp([
+  /[a-z]+_[a-z]+|[a-z]\.[a-z]+\(|\/home|[0-9a-f]{8}-|\bundefined\b|\bnull\b|\[object/.source,
+  /\b(lease|leases|dispatch|dispatched|engine|worktree|worktrees)\b|\b(ENOENT|EACCES)\b|\bRELAY_[A-Z0-9_]+|\$\./.source,
+].join('|'), 'i');
+
+// Every exported *_LABELS map, found by name so a new one is scanned without being listed here.
+const LABEL_MAPS = Object.entries(ownerLabels).filter(([name]) => name.endsWith('_LABELS')).map(([, map]) => map as Record<string, string>);
+
+// Typical values a producer fills in: names and folders, never IDs.
+const PARAMS = { name: 'Shop', file: 'notes.md', step: 'Build', attempts: 3, folder: 'docs', branch: 'main' };
 
 test('every label map reads as plain English, and unknown stored values fall back to readable text', () => {
-  const maps = [AI_TOOL_LABELS, ARCH_LABELS, CAPABILITY_CHIP_LABELS, CHECK_OUTCOME_LABELS, CHECK_PHASE_LABELS, EFFORT_LABELS, OS_LABELS,
-    RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS, FAILURE_KIND_LABELS];
-  for (const label of maps.flatMap((map) => Object.values(map))) {
+  expect(LABEL_MAPS.length).toBeGreaterThanOrEqual(11);
+  for (const label of LABEL_MAPS.flatMap((map) => Object.values(map))) {
     expect(label).toMatch(/^[A-Za-z0-9]/);
     expect(label).not.toMatch(INTERNAL);
   }
@@ -41,7 +48,8 @@ test('machines, tools and projects are named for the owner, never by their store
 test('every problem reason gives a plain sentence, with or without its values, and raw text only in details', () => {
   for (const reason of PROBLEM_REASONS) {
     const bare = describeProblem(reason);
-    for (const part of [bare.title, bare.body, bare.nextStep ?? '']) expect(part).not.toMatch(INTERNAL);
+    const filled = describeProblem(reason, PARAMS);
+    for (const part of [bare.title, bare.body, bare.nextStep ?? '', filled.title, filled.body, filled.nextStep ?? '']) expect(part).not.toMatch(INTERNAL);
     expect(bare.details).toBeUndefined();
     expect(bare.body.endsWith('.')).toBe(true);
   }

@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
 import { cn } from '../ui/cn';
 import { heirOf } from './draft-transfer';
@@ -182,7 +183,7 @@ export function useAttachments(upload: Upload, scope?: AttachmentScope) {
       store.add(target, { key, name: file.name, kind, preview, path: null, error: null });
       upload(file).then(
         (path) => store.update(key, { path }),
-        (error: unknown) => store.update(key, { error: error instanceof Error ? error.message : String(error) }),
+        (error: unknown) => store.update(key, { error: messageOf(error) }),
       );
     }
   };

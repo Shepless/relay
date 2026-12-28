@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import type { ChatCard, ModelRoute } from './chat-text';
@@ -112,7 +113,7 @@ export function useCardAction() {
       },
       (failure: unknown) => {
         setPending(false);
-        setError(failure instanceof Error ? failure.message : String(failure));
+        setError(messageOf(failure));
       },
     );
   };

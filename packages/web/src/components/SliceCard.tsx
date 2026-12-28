@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import { HoldHints } from './HoldHints';
 import { isDone, isInFlight, readPlan, sliceStatusOf, type SliceId } from '@relay-v3/contract';
 import { openSettings } from '../layouts/nav';
@@ -190,7 +191,7 @@ function SlicePlan({ sliceId, loadPlan }: { readonly sliceId: SliceId; readonly 
     let current = true;
     loadPlan(sliceId).then(
       (plan) => current && setState({ status: 'ready', plan }),
-      (error: unknown) => current && setState({ status: 'error', message: error instanceof Error ? error.message : String(error) }),
+      (error: unknown) => current && setState({ status: 'error', message: messageOf(error) }),
     );
     return () => {
       current = false;

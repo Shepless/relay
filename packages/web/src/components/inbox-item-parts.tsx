@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import type { InboxItem, RpcOutput } from '@relay-v3/contract';
 import { useCallback, useEffect, useState } from 'react';
 import { useTransport } from '../transport/react';
@@ -35,7 +36,7 @@ export function InlineAnswer({ projectId, item, cardId, onAnswered }: InlineAnsw
         const found = items.find((each): each is Question => each.kind === 'question' && each.id === cardId);
         if (current) setCard({ question: found ?? null });
       },
-      (failure: unknown) => current && setCard({ failure: failure instanceof Error ? failure.message : String(failure) }),
+      (failure: unknown) => current && setCard({ failure: messageOf(failure) }),
     );
     return () => {
       current = false;

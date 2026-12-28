@@ -16,9 +16,12 @@ export interface FailureNote {
   readonly details?: string;
 }
 
+/** The system's own text for a failure: only for matching against known causes or a collapsed details line, never shown as the message. */
+export const rawTextOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
+
 /** Words a failure by its structured reason, else by its category, else a safe fallback; raw text rides only in `details`. */
 export function describeFailure(failure: unknown): FailureNote {
-  const raw = failure instanceof Error ? failure.message : String(failure);
+  const raw = rawTextOf(failure);
   const { reason, params, detail } = problemOf(failure);
   const code = failure instanceof RpcFailure ? failure.code : 'failed';
   const found = describeProblem(reason ?? BY_CODE[code], params, detail ?? (raw === '' ? undefined : raw));

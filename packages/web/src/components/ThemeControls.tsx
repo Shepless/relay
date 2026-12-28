@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import { useRef, useState } from 'react';
 import { ACCENTS, TINTS, type Accent, type Theme, type Tint } from '../styles/theme';
 import { useStore } from '../transport/store';
@@ -88,7 +89,7 @@ export function ThemeControls({ preference }: { readonly preference: ThemePrefer
     setError(null);
     preference.choose(next).catch((failure: unknown) => {
       if (choice !== latest.current[axis]) return;
-      setError(`The theme could not be saved: ${failure instanceof Error ? failure.message : String(failure)}`);
+      setError(messageOf(failure));
     });
   };
   const alert = error === null ? null : <span role="alert" className="text-destructive">{error}</span>;

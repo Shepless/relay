@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import type { RpcOutput } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
@@ -123,7 +124,7 @@ function useDebouncedSearch(search: ChatSearchBarProps['search'], query: string)
     const timer = setTimeout(() => {
       search(query).then(
         (result) => live && setState({ query, result, error: null }),
-        (failure: unknown) => live && setState({ query, result: null, error: failure instanceof Error ? failure.message : String(failure) }),
+        (failure: unknown) => live && setState({ query, result: null, error: messageOf(failure) }),
       );
     }, SEARCH_DEBOUNCE_MS);
     return () => {

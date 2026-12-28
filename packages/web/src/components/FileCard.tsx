@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { formatBytes } from './files-grouping';
@@ -106,7 +107,7 @@ export function useFileMeta(url: string): MetaState {
         setState({ status: 'ready', meta: { kind: fileKindOf(response.headers.get('content-type') ?? ''), size } });
       },
       (failure: unknown) => {
-        if (!abort.signal.aborted) setState({ status: 'failed', error: failure instanceof Error ? failure.message : String(failure) });
+        if (!abort.signal.aborted) setState({ status: 'failed', error: messageOf(failure) });
       },
     );
     return () => abort.abort();

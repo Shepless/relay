@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
@@ -60,7 +61,7 @@ function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, d
   let focusOnReady = true;
   let feed: TerminalFeed | undefined;
   const report = (error: unknown) => {
-    if (!disposed) display.error(error instanceof Error ? error.message : String(error));
+    if (!disposed) display.error(messageOf(error));
   };
   const size = () => ({ cols: term.cols, rows: term.rows });
   // An existing PTY ignores open dimensions, so also sync on attachment.
@@ -146,7 +147,7 @@ function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, d
           try {
             write(current, base64, snapshot);
           } catch (error) {
-            disconnect(String(error));
+            disconnect(messageOf(error));
             return;
           }
         }
@@ -174,7 +175,7 @@ function mountShell(host: HTMLElement, socket: RelaySocket, projectId: string, d
       if (disposed) return;
       attached = true;
       syncVisibility();
-    }).catch(error => disconnect(String(error)));
+    }).catch(error => disconnect(messageOf(error)));
   }
   document.addEventListener('visibilitychange', syncVisibility);
   connect('terminal.open');

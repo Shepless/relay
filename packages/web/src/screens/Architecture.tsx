@@ -1,3 +1,4 @@
+import { rawTextOf } from '../transport/error';
 import type { RpcInput } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArchitectureBar } from '../components/architecture/ArchitectureBar';
@@ -379,7 +380,7 @@ function useArchitectureData(projectId: string) {
     const review = phase === 'analyze';
     // Once the engine has reported progress, its status determines the outcome even if the action reply is lost.
     if (review && reviewObserved.current) return;
-    const message = review ? reviewErrorCopy(error instanceof Error ? error.message : '') : ACTION_ERRORS.scan;
+    const message = review ? reviewErrorCopy(rawTextOf(error)) : ACTION_ERRORS.scan;
     const failure: ActionFailure = { message, update: true, review, retry };
     // The engine may be running a review it never reported: stay active until a status read says.
     if (review) {
@@ -517,13 +518,13 @@ function leadNotice(projectId: string, data: ReturnType<typeof useArchitectureDa
 }
 
 function noticesOf(projectId: string, data: ReturnType<typeof useArchitectureData>, mapped: boolean): readonly ArchitectureNotice[] {
-  const failure = failureOf(data, mapped);
+  const actionFailure = failureOf(data, mapped);
   const updateFailure = mapped ? updateFailureOf(data) : null;
   return [
     updateFailure && updateFailedNotice(updateFailure, () => data.updateMap()),
     isStale(data, mapped) ? staleNotice(() => data.updateMap('fast')) : null,
     data.retryPoll && failureNotice('poll', "Couldn't follow the update's progress.", data.retryPoll),
-    failure && failureNotice('action', failure.message, failure.retry),
+    actionFailure && failureNotice('action', actionFailure.message, actionFailure.retry),
     leadNotice(projectId, data),
   ].filter((notice): notice is ArchitectureNotice => notice !== null);
 }

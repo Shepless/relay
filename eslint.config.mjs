@@ -47,6 +47,26 @@ const SLICE_STATE_COMPARISONS = [
   `BinaryExpression[operator=/^[!=]==?$/]:has(> Literal[${SLICE_ONLY_STATES}].left):has(> ${STATE_EXPR}.right)`,
 ];
 
+// Raw system text reaches the owner only through transport/error.ts (messageOf), which words it.
+const WEB_RAW_ERROR_SELECTORS = [
+  {
+    selector: 'MemberExpression[computed=false][property.name="message"][object.name=/^(e|err|error|cause|caught|failure|reason)$/]',
+    message: 'Do not read .message off a caught error; call messageOf(error) from transport/error.',
+  },
+  {
+    selector: 'CallExpression[callee.name="String"][arguments.0.name=/^(e|err|error|cause|caught|failure|reason)$/]',
+    message: 'Do not String() a caught error; call messageOf(error) from transport/error.',
+  },
+  {
+    selector: 'ConditionalExpression[test.operator="instanceof"][test.right.name="Error"] > MemberExpression.consequent[property.name="message"]',
+    message: 'Do not read .message off a caught error; call messageOf(error) from transport/error.',
+  },
+  {
+    selector: 'MemberExpression[property.name="message"] > TSAsExpression.object',
+    message: 'Do not read .message off a cast error; call messageOf(error) from transport/error.',
+  },
+];
+
 const WEB_SLICE_STATUS_SELECTORS = [
   {
     selector: 'MemberExpression[computed=false][property.name=/^(hold|nextRetryAt)$/]',
@@ -123,6 +143,8 @@ export default defineConfig(
     },
   },
   ...PACKAGES.map(packageOrder),
+  // Flat config replaces no-restricted-syntax per matching block rather than merging it, so each narrower block repeats
+  // the wider block's selectors and appends its own: everywhere, then all of web, then web outside transport/ and tests.
   {
     files: ['packages/*/src/**/*.{ts,tsx}'],
     rules: { 'no-restricted-syntax': ['error', ...LEGACY_HOLD_SELECTORS] },
@@ -130,6 +152,11 @@ export default defineConfig(
   {
     files: [SRC('web')],
     rules: { 'no-restricted-syntax': ['error', ...LEGACY_HOLD_SELECTORS, ...WEB_SLICE_STATUS_SELECTORS] },
+  },
+  {
+    files: [SRC('web')],
+    ignores: [...TESTS, 'packages/web/src/transport/**'],
+    rules: { 'no-restricted-syntax': ['error', ...LEGACY_HOLD_SELECTORS, ...WEB_SLICE_STATUS_SELECTORS, ...WEB_RAW_ERROR_SELECTORS] },
   },
   {
     // contract and web run anywhere a browser or the engine does: no Node modules (contract has no DOM types either).

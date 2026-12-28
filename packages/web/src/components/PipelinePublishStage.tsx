@@ -1,5 +1,6 @@
 // Pipeline stage 2, Builds & Releases: how a release is published (the project's `deployment` binding, saved with one
 // Save) and when Relay cuts one (the `release.settings` policy, saved at once).
+import { messageOf } from '../transport/error';
 import { validateCompanionImages, type CompanionImage, type DetectedCompanion, type IntegrationConnection, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { openSettings } from '../layouts/nav';
@@ -252,7 +253,7 @@ function RegistryAccessTest({ registry, image, companions }: { readonly registry
     setRun({ key, outcome: { kind: 'testing' } });
     socket.call('integrations.connections', { op: 'test', id: registry, image, ...(companions !== null && companions.length > 0 ? { images: companions } : {}) }).then(
       ({ testResult }) => settle(testResult === undefined ? { kind: 'failed', message: 'The registry sent no answer.' } : { kind: 'done', result: testResult }),
-      (failure: unknown) => settle({ kind: 'failed', message: failure instanceof Error ? failure.message : String(failure) }),
+      (failure: unknown) => settle({ kind: 'failed', message: messageOf(failure) }),
     );
   };
   // an answer belongs to the images it was asked about: once they change it is no longer shown

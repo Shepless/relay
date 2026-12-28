@@ -1,3 +1,4 @@
+import { messageOf } from '../transport/error';
 import { effectiveUsagePercent, quotaWindowsFor, type Subscription } from '@relay-v3/contract';
 import { useState } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -30,7 +31,7 @@ export function UsageCard({ threadUsage, onOpenUsage, onDismiss }: { readonly th
     setFailure(null);
     socket
       .call('global.subscriptions.change', { op: 'refreshUsage', force: true })
-      .catch((error: unknown) => setFailure(error instanceof Error ? error.message : 'Could not refresh usage'))
+      .catch((error: unknown) => setFailure(messageOf(error)))
       .finally(() => setRefreshing(false));
   };
   const now = Date.now();
