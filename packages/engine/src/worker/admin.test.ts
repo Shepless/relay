@@ -65,19 +65,21 @@ test.each(['visudo', 'mv'])('a failed %s leaves the rule as it was and removes t
   expect(left()).toEqual({ files: ['owner', 'relay'], relay: RELAY_SUDOERS.policy, owner: FOREIGN });
 });
 
-test('the steps share one budget: once a slow step spends it, the swap is refused and the staged file removed', async () => {
+test('the steps share one budget of whole positive milliseconds: once a slow step spends it, the swap is refused and the staged file removed', async () => {
   const { file, ran, run, left } = machine(`${RELAY_SUDOERS.policy}\n`);
   let clock = 0;
   const timeouts: number[] = [];
   const slow: Sudo = async (args, timeoutMs) => {
     timeouts.push(timeoutMs);
-    if (args[0] === 'visudo') clock += 15_000;
+    // a sub-millisecond clock, as `performance.now()` gives
+    clock += args[0] === 'visudo' ? 15_000 : 12.345;
     return run(args, timeoutMs);
   };
   await expect(dropAdmin({ run: slow, file, now: () => clock })).rejects.toThrow('took too long, so nothing was changed');
   expect(left()).toEqual({ files: ['owner', 'relay'], relay: `${RELAY_SUDOERS.policy}\n`, owner: FOREIGN });
   expect(ran.map((args) => args[0])).toEqual(['cat', 'mktemp', 'sh', 'chown', 'chmod', 'cat', 'visudo', 'rm']);
   expect(timeouts.at(-1)).toBe(2_000);
+  expect(timeouts.slice(1).every((ms) => Number.isInteger(ms) && ms > 0 && ms < 15_000)).toBe(true);
 });
 
 test('drop_admin refused while installs run answers with the reason and the status asked again, running nothing', async () => {

@@ -28,11 +28,14 @@ const sudo: Sudo = (args, timeoutMs) => new Promise((done, fail) => {
 /** One privileged step of a change sharing one budget. */
 type Step = (args: readonly string[]) => Promise<string>;
 
-/** The same `sudo`, each step given only what is left of one shared budget; a step asked for once it is spent is refused. */
+/**
+ * The same `sudo`, each step given only the whole milliseconds left of one shared budget (`execFile` refuses a fractional
+ * timeout and treats 0 as none); a step asked for once under 1 ms is left is refused.
+ */
 function withinBudget(run: Sudo, ms: number, now: () => number): Step {
   const end = now() + ms;
   return (args) => {
-    const left = end - now();
+    const left = Math.floor(end - now());
     return left > 0 ? run(args, left) : Promise.reject(new Error(`Removing the rule took too long, ${UNCHANGED}`));
   };
 }
