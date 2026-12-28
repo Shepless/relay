@@ -128,7 +128,7 @@ export class Worktrees {
    * lets go of it again without it being deleted; only `discardPair` removes it.
    */
   async createPair(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, baseCommit?: string): Promise<Worktree> {
-    if (this.conn.prepare(LIVE_BY_ID).get(`${PAIR_PREFIX}${sessionId}`)) throw new Error(`Conversation ${sessionId} already has a pairing workspace`);
+    if (this.conn.prepare(LIVE_BY_ID).get(`${PAIR_PREFIX}${sessionId}`)) throw new Error('This conversation already has a pairing workspace');
     this.conn.transaction(() => registerWorktreeSession(this.conn, { sessionId, ...link }, this.now()));
     return this.makeBuild({ id: `${PAIR_PREFIX}${sessionId}`, kind: 'build', runId: null, branch: `pair/${sessionId}` }, baseCommit, false);
   }
@@ -274,7 +274,7 @@ export class Worktrees {
     const worktree: Worktree = { id, ...spec, path: join(this.project.worktreeRoot, spec.kind, id), baseCommit: base, state: 'creating' };
     this.conn.transaction(() => {
       if (!isPair(worktree)) this.conn.prepare(INSERT).run(id, spec.runId, spec.kind, worktree.path, spec.branch, base, this.now());
-      else if (this.conn.prepare(REVIVE_PAIR).run(id, worktree.path, spec.branch, base, this.now()).changes === 0) throw new Error(`Pairing workspace ${id} is already live`);
+      else if (this.conn.prepare(REVIVE_PAIR).run(id, worktree.path, spec.branch, base, this.now()).changes === 0) throw new Error('This pairing workspace is already live');
       this.conn.changed('worktrees', id);
     });
     return worktree;
