@@ -383,7 +383,7 @@ function Capabilities({ capabilities, hideCopilot = false }: { readonly capabili
           const wrong = readinessLabel(probe);
           return (
             <span key={probe.name} title={probe.ready ? undefined : probe.problem} className={cn('inline-flex h-6 max-w-full items-center gap-1.5 rounded-sm border px-2 text-xs', probe.ready ? 'border-hairline bg-secondary' : 'border-destructive/30 bg-destructive/5')}>
-              <StatusIcon tone={probe.ready ? 'completed' : 'failed'} size={12} />
+              <StatusIcon tone={probe.ready ? 'completed' : 'failed'} size={14} />
               <span className="truncate font-medium">{toolLabel(probe.name)}{wrong === null ? '' : ` · ${wrong}`}</span>
               {probe.version !== undefined && <span className="text-muted-foreground tabular-nums">{probe.version}</span>}
             </span>
