@@ -56,6 +56,12 @@ test('join requests are decided at the top, and a card is one headline until ope
   await screen.answer({ ...state, requests: [] });
   expect(named('Waiting to join')).toBeNull();
   expect(named('box').textContent).toContain('Needs sign-in'); // online, but no runnable AI tool is signed in
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await screen.answer({ ...state, requests: [], workers: [{ ...state.workers[0], ignoredTools: ['codex'] }] });
+  expect(named('box').textContent).not.toContain('Needs sign-in'); // a tool left signed out on purpose is not a warning
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await screen.answer({ ...state, requests: [] });
+  expect(named('box').textContent).toContain('Needs sign-in');
   await act(async () => vi.advanceTimersByTimeAsync(5000)); // a fresh reading to answer
   const signedIn = [{ name: 'git', version: '2.45', ready: true }, { name: 'python3', ready: false, problem: 'not installed' }, { name: 'codex', version: '0.9.1', ready: true, signedIn: true }, { name: 'copilot', ready: true }];
   await screen.answer({ ...state, requests: [], workers: [{ ...state.workers[0], capabilities: { ...state.workers[0]!.capabilities, tools: signedIn } }] });

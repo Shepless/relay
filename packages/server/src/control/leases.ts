@@ -30,6 +30,8 @@ interface ArbiterOptions {
   readonly machine?: MachineFacts;
 }
 
+/** Why this computer runs fewer jobs than its cores allow. */
+type ThrottleReason = 'cpu' | 'memory' | 'pressure';
 const KINDS = ['agent', 'chat', 'test'] as const satisfies readonly LeaseKind[];
 const DEFAULT_MAX_WAIT_MS = 30 * 60_000;
 /** How many requests of one kind a project may have waiting at once: past it, a request is refused with `cap`. */
@@ -169,6 +171,18 @@ export class LeaseArbiter {
   placementOf(projectId: string, leaseId: string): string | undefined {
     const lease = this.held.get(leaseId);
     return lease?.projectId === projectId ? lease.workerId : undefined;
+  }
+
+  /** This computer's agent-job limit now, its limit when unpressed, and (when lower) why. */
+  localLimit(): { readonly slots: number; readonly baseSlots: number; readonly throttleReason?: ThrottleReason } {
+    const { governor } = this.options;
+    const baseSlots = governor.caps.agent;
+    const slots = governor.capFor('agent');
+    if (slots >= baseSlots) return { slots, baseSlots };
+    const { cpuPercent, memAvailableBytes, memTotalBytes } = governor.pressure.current();
+    const memPercent = memTotalBytes > 0 ? 100 * (1 - memAvailableBytes / memTotalBytes) : 0;
+    const floor = governor.floor();
+    return { slots, baseSlots, throttleReason: floor === 'memory' || (floor === null && memPercent > cpuPercent) ? 'memory' : floor === 'disk' ? 'pressure' : 'cpu' };
   }
 
   /** How many jobs each remote worker is running now. */

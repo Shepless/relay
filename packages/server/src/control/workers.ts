@@ -8,6 +8,7 @@ import { HttpError, type RouteHandlers } from '../http/router';
 import type { WorkerSignIns } from '../worker/auth';
 import type { WorkerLink } from '../worker/link';
 import { bootstrapOverSsh, normalizeSshTarget, runSsh, SSH_STEPS, workerOrigin, type RunSsh } from '../worker/ssh-bootstrap';
+import type { ActiveJob, Overruled } from '../ws/fleet-work';
 import { CodedError } from '../ws/project-served';
 import { machineNameOf, type createLocalHost } from './local-host';
 import type { CliVersions } from './cli-versions';
@@ -26,11 +27,15 @@ const MAX_SETUPS = 8;
 /** An automatic update that could not go yet (release still publishing, jobs running) is tried again this often, for this long; time spent busy does not count. */
 const UPDATE_RETRY_MS = 2 * 60_000;
 const UPDATE_GIVE_UP_MS = 20 * 60_000;
+/** The Workers panel polls every few seconds: running jobs are re-read at most this often, and the slower Check Health counts less often still. */
+const JOBS_FRESH_MS = 5_000;
+const RELIABILITY_FRESH_MS = 60_000;
 
 /** An AI tool as the owner knows it; the base tools (git, node, ...) are already named plainly. */
 const toolLabel = (tool: string): string => (Object.hasOwn(AI_TOOL_LABELS, tool) ? AI_TOOL_LABELS[tool as keyof typeof AI_TOOL_LABELS] : tool);
 
 type Pairing = NonNullable<RpcOutput<'global.workers'>['pairing']>;
+type LiveJob = NonNullable<NonNullable<RpcOutput<'global.workers'>['workers'][number]['liveJobs']>[number]>;
 type Setup = RpcOutput<'global.workers'>['setups'][number];
 type SshSetup = Extract<RpcInput<'global.workers'>, { op: 'sshSetup' }>;
 
@@ -53,6 +58,14 @@ interface WorkerControlOptions {
   readonly sshPublicKey?: () => Promise<string | null>;
   /** This server's uptime, its awake and total project engines, and its disk. */
   readonly hostStats?: () => Pick<NonNullable<RpcOutput<'global.workers'>['localHost']>, 'uptimeMs' | 'activeEngines' | 'totalEngines' | 'disk'>;
+  /** What the open project engines know of the fleet: the jobs running now, the workers whose checks were overruled, and project names. */
+  readonly fleet?: {
+    readonly jobs: () => Promise<readonly ActiveJob[]>;
+    readonly overruled: () => Promise<Overruled>;
+    readonly projectName: (projectId: string) => string;
+  };
+  /** This computer's job limit when unpressed, and why it is lower now. */
+  readonly localLimit?: () => { readonly baseSlots: number; readonly throttleReason?: 'cpu' | 'memory' | 'pressure' };
   /** The newest published version of each AI CLI workers install. */
   readonly cliVersions?: CliVersions;
   /** The machines waiting to join changed. */
@@ -106,7 +119,7 @@ const joinCommand = (serverUrl: string | undefined): string => `relay worker pai
 
 export function createWorkerControl({
   workers, load = () => new Map<string, number>(), signIns, link, now = Date.now, schedule = scheduleTimeout, sleep = sleepFor, ssh = runSsh,
-  version = '', localHost, sshPublicKey, hostStats, cliVersions, onJoinRequests = () => undefined,
+  version = '', localHost, sshPublicKey, hostStats, cliVersions, fleet, localLimit, onJoinRequests = () => undefined,
 }: WorkerControlOptions) {
   /** Unredeemed codes, oldest first. */
   const codes = new Map<string, { readonly name: string; readonly expiresAt: number; readonly redeemed?: (workerId: WorkerId) => void }>();
@@ -278,16 +291,44 @@ export function createWorkerControl({
     }
   };
 
-  const listed = () => {
+  /** Keeps what `read` answered for `ttlMs`; a failed read is not kept, and the last good answer stands in for it. */
+  const cached = <T>(read: () => Promise<T>, empty: T, ttlMs: number): (() => Promise<T>) => {
+    let last: { readonly at: number; readonly value: T } | undefined;
+    return async () => {
+      if (last && now() - last.at < ttlMs) return last.value;
+      try {
+        last = { at: now(), value: await read() };
+      } catch {
+        // a project engine that cannot answer must not blank the machines list
+      }
+      return last?.value ?? empty;
+    };
+  };
+  const liveJobs = fleet ? cached(fleet.jobs, [], JOBS_FRESH_MS) : async () => [];
+  const overruled = fleet ? cached(fleet.overruled, new Map() as Overruled, RELIABILITY_FRESH_MS) : async () => new Map() as Overruled;
+
+  /** The jobs running on one machine (`null`: this computer), as the owner reads them. */
+  const jobsOn = (jobs: readonly ActiveJob[], workerId: string | null): LiveJob[] =>
+    jobs.filter((job) => job.workerId === workerId).map(({ projectId, title, step, startedAt }) => ({ projectId, projectName: fleet?.projectName(projectId) ?? projectId, title, step, startedAt }));
+
+  const listed = async () => {
     const running = load();
-    return workers.list().map((worker) => ({
-      ...worker,
-      running: running.get(worker.id) ?? 0,
-      slots: worker.capabilities ? workerSlots(worker.capabilities) : 0,
-      signIns: signIns?.list(worker.id) ?? [],
-      telemetry: link?.telemetry?.(worker.id) ?? null,
-      provisioning: link?.isProvisioning(worker.id) ?? false,
-    }));
+    const [jobs, strikes] = await Promise.all([liveJobs(), overruled()]);
+    return workers.list().map((worker) => {
+      const slots = worker.capabilities ? workerSlots(worker.capabilities) : 0;
+      const struck = strikes.get(worker.id);
+      return {
+        ...worker,
+        running: running.get(worker.id) ?? 0,
+        slots,
+        baseSlots: slots,
+        liveJobs: jobsOn(jobs, worker.id),
+        ...(struck ? { reliability: { overruledSlices: struck.slices, lastSeenAt: worker.lastSeenAt } } : {}),
+        signIns: signIns?.list(worker.id) ?? [],
+        telemetry: link?.telemetry?.(worker.id) ?? null,
+        provisioning: link?.isProvisioning(worker.id) ?? false,
+      };
+    });
   };
 
   /** Updates an older worker once it is idle, trying again while the release is still being published or it is busy; ends with its connection. */
@@ -332,10 +373,10 @@ export function createWorkerControl({
 
   const availableVersions = (): NonNullable<RpcOutput<'global.workers'>['availableVersions']> => cliVersions?.() ?? [];
 
-  const localView = (): RpcOutput<'global.workers'>['localHost'] => {
+  const localView = (jobs: readonly ActiveJob[]): RpcOutput<'global.workers'>['localHost'] => {
     if (!localHost) return undefined;
     const { running, slots, telemetry, capabilities, provisioning } = localHost.snapshot();
-    return { name: machineNameOf(), version, running, slots, telemetry, capabilities, provisioning, labels: workers.localLabels(), ignoredTools: workers.localIgnoredTools(), ...hostStats?.() };
+    return { name: machineNameOf(), version, running, slots, telemetry, capabilities, provisioning, labels: workers.localLabels(), ignoredTools: workers.localIgnoredTools(), liveJobs: jobsOn(jobs, null), baseSlots: slots, ...localLimit?.(), ...hostStats?.() };
   };
 
   /** Asked once per process; a key that cannot be read or made is not retried on every poll. */
@@ -358,9 +399,9 @@ export function createWorkerControl({
     else if (isMachineOp(input)) answered = await askMachine(input);
     else pairing = apply(input);
     const key = await readPublicKey();
-    const local = localView();
+    const local = localView(await liveJobs());
     return {
-      serverVersion: version, sshPublicKey: key, workers: listed(), availableVersions: availableVersions(), ...(local ? { localHost: local } : {}), requests: joins.waiting(), setups: [...setups.values()],
+      serverVersion: version, sshPublicKey: key, workers: await listed(), availableVersions: availableVersions(), ...(local ? { localHost: local } : {}), requests: joins.waiting(), setups: [...setups.values()],
       ...(pairing ? { pairing } : {}), ...answered,
     };
   };

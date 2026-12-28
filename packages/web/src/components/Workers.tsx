@@ -130,14 +130,14 @@ const gb = (memoryMb: number): string => (memoryMb / 1024).toFixed(1);
 
 const jobsOf = (slots: number): string => (slots === 1 ? 'job' : 'jobs');
 
-/** Online is only useful for agent work once at least one tool Relay can run there is signed in. */
-const signedInToRunnableTool = ({ tools }: NonNullable<Worker['capabilities']>): boolean =>
-  tools.some((tool) => tool.signedIn === true && (WORKER_RUNNABLE_AI_TOOLS as readonly string[]).includes(tool.name));
+/** Online is only useful for agent work once at least one tool Relay can run there is signed in; a tool the owner chose to leave signed out counts as settled. */
+const signedInToRunnableTool = ({ tools }: NonNullable<Worker['capabilities']>, ignoredTools: readonly string[] = []): boolean =>
+  tools.some((tool) => (tool.signedIn === true || ignoredTools.includes(tool.name)) && (WORKER_RUNNABLE_AI_TOOLS as readonly string[]).includes(tool.name));
 
 /** A paused machine reads as parked whatever its connection; one still draining also says how much is left. */
-function statusOf({ status, paused, running, slots, provisioning, capabilities }: Worker): { readonly tone: StatusTone; readonly label: string } {
+function statusOf({ status, paused, running, slots, provisioning, capabilities, ignoredTools }: Worker): { readonly tone: StatusTone; readonly label: string } {
   if (!paused && status === 'online' && provisioning === true) return { tone: 'building', label: 'Setting up' };
-  if (!paused && status === 'online' && capabilities !== null && !signedInToRunnableTool(capabilities)) return { tone: 'needs_user', label: 'Needs sign-in' };
+  if (!paused && status === 'online' && capabilities !== null && !signedInToRunnableTool(capabilities, ignoredTools)) return { tone: 'needs_user', label: 'Needs sign-in' };
   if (!paused || status === 'revoked') return STATUS[status];
   const draining = status === 'online' && running > 0;
   return { tone: 'held', label: draining ? `Paused · Running ${running} of ${slots} ${jobsOf(slots)}` : 'Paused' };

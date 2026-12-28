@@ -206,6 +206,12 @@ test('transient CPU pressure holds agent and test waiters instead of refusing th
   expect(first.every(([, answer]) => answer.type === 'lease.grant')).toBe(true);
   expect(budgetOf(first[0])).toMatchObject({ pressure: 'saturated', nice: 15, ioniceClass: 'idle', hostCpuPercent: 97 });
 
+  // the throttled limit is reported beside the base one, with the pressure that lowers it
+  expect(leases.localLimit()).toEqual({ slots: 2, baseSlots: 8, throttleReason: 'cpu' });
+  pressure.reading = { ...pressure.reading, memAvailableBytes: 1, memTotalBytes: 100 };
+  expect(leases.localLimit().throttleReason).toBe('memory');
+  pressure.reading = { ...pressure.reading, memAvailableBytes: 90, memTotalBytes: 100 };
+
   // still pressed: a tick refuses nobody and grants nothing
   leases.tick();
   expect(answers()).toEqual([]);
@@ -214,6 +220,7 @@ test('transient CPU pressure holds agent and test waiters instead of refusing th
   pressure.reading = { ...pressure.reading, level: 'normal', cpuPercent: 20 };
   leases.tick();
   expect(answers()).toEqual([granted('p-a', 'a3'), granted('p-b', 't2')]);
+  expect(leases.localLimit()).toEqual({ slots: 8, baseSlots: 8 });
 });
 
 test('liveness: with no test lease held and the host above its floors, one test run is granted even while critical', () => {

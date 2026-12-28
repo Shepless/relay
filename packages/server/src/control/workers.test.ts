@@ -467,11 +467,51 @@ test('the main host is listed with live load and capabilities, installs one at a
   expect(installs[0]).toEqual(expect.arrayContaining(['npm', '@anthropic-ai/claude-code@latest']));
   expect(installs).toHaveLength(1);
   expect((await manage({ op: 'list' })).localHost?.provisioning).toBe(false);
-  expect(probe).toHaveBeenCalledTimes(2);
+  // the first look, the re-probe, and the one after the install
+  expect(probe).toHaveBeenCalledTimes(3);
 
   // an install that ran cleanly but left the tool missing from the fresh probe is not reported as done
   const unusable = manage({ op: 'provisionLocal', tools: ['copilot'] });
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
   finish();
   await expect(unusable).rejects.toMatchObject({ message: expect.stringContaining('Couldn’t install GitHub Copilot'), payload: { detail: 'copilot: installed but not usable' } });
+});
+
+test('the Workers answer names each machine\'s running jobs, the main host\'s lowered limit, overruled checks and left-signed-out tools', async () => {
+  const { store } = setup();
+  const toolsDir = await mkdtemp(join(tmpdir(), 'relay-tools-'));
+  onTestFinished(() => rm(toolsDir, { recursive: true, force: true }));
+  const localHost = createLocalHost({
+    toolsDir, run: async () => ({ code: 0, output: '' }), telemetry: () => ({ cpuPercent: 97, memUsedMb: 1, memTotalMb: 8, load1m: 5 }),
+    load: () => ({ running: 1, slots: 2 }), probe: async () => capabilities(true), platform: 'linux', uid: 0,
+  });
+  const clock = { now: 1_000 };
+  const remote = '11111111-1111-4111-8111-111111111111';
+  store.workers.create({ id: remote as never, name: 'box', credential: 'secret' });
+  const jobs = vi.fn(async () => [
+    { projectId: 'p-a', title: 'Fix login', step: 'build', startedAt: 500, workerId: null },
+    { projectId: 'p-b', title: 'Add chart', step: 'checks', startedAt: 700, workerId: remote },
+    { projectId: 'p-gone', title: 'Old', step: 'build', startedAt: 1, workerId: 'someone-else' },
+  ]);
+  const overruled = vi.fn(async () => new Map([[remote, { slices: 3, lastSeenAt: 900 }]]));
+  const control = createWorkerControl({
+    workers: store.workers, localHost, now: () => clock.now,
+    fleet: { jobs, overruled, projectName: (id) => ({ 'p-a': 'Alpha', 'p-b': 'Beta' })[id] ?? id },
+    localLimit: () => ({ baseSlots: 8, throttleReason: 'cpu' }),
+  });
+  const manage = control.handlers['global.workers'];
+
+  const listed = await manage({ op: 'list' });
+  expect(listed.localHost).toMatchObject({ slots: 2, baseSlots: 8, throttleReason: 'cpu', liveJobs: [{ projectName: 'Alpha', title: 'Fix login', step: 'build', startedAt: 500 }] });
+  expect(listed.workers[0]).toMatchObject({ liveJobs: [{ projectName: 'Beta', title: 'Add chart', step: 'checks', startedAt: 700 }], reliability: { overruledSlices: 3 } });
+  // the next poll within a few seconds does not ask the engines again
+  await manage({ op: 'list' });
+  expect(jobs).toHaveBeenCalledTimes(1);
+
+  // leave-signed-out choices are kept per machine, this computer's or a worker's
+  await manage({ op: 'setIgnoredTools', workerId: remote as never, tools: ['agy'] });
+  await manage({ op: 'setIgnoredTools', tools: ['codex'] });
+  const after = await manage({ op: 'list' });
+  expect(after.workers[0]?.ignoredTools).toEqual(['agy']);
+  expect(after.localHost?.ignoredTools).toEqual(['codex']);
 });

@@ -3,6 +3,7 @@ import { CodedError, ProjectScope, replyErrorOf, type ProjectServices } from './
 import { parseClient, safeJson, WatchPresence, type ClientMessage } from './client';
 import type { Peer } from './socket';
 import type { PolledViewName, PolledViewService } from './server-view';
+import { readLiveJobs, readOverruled, type ActiveJob, type Overruled } from './fleet-work';
 import { isSystemView, type SystemViewName } from './system-views';
 
 type RpcCall = Extract<ClientMessage, { type: 'rpc.call' }>['call'];
@@ -265,6 +266,16 @@ export class Multiplexer {
       const failure = this.sendFailure(projectId, { type: 'rpc.call', callId: engineCallId, call: { name, input } as RpcCall }, name);
       if (failure !== undefined) fail(failure);
     });
+  }
+
+  /** The jobs the given open engines are running now, for the Workers view. */
+  liveJobs(projectIds: readonly string[]): Promise<ActiveJob[]> {
+    return readLiveJobs((projectId, name, input) => this.callEngine(projectId, name, input), projectIds);
+  }
+
+  /** The workers whose failed checks the owner overruled, read from the given open engines' Check Health. */
+  overruledChecks(projectIds: readonly string[]): Promise<Overruled> {
+    return readOverruled((projectId, name, input) => this.callEngine(projectId, name, input), projectIds);
   }
 
   /** Hands a message to the project's engine; why it could not be, when its channel refuses it or throws. */

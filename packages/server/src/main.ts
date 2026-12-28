@@ -533,6 +533,16 @@ const workerControl = createWorkerControl({
   hostStats: () => ({
     uptimeMs: Math.floor(process.uptime() * 1000), activeEngines: supervisor.active().length, totalEngines: store.projects.list().length, disk: diskSpace(),
   }), cliVersions,
+  // `mux` is made below; these run only on a later request
+  fleet: {
+    jobs: () => mux.liveJobs(supervisor.active()),
+    overruled: () => mux.overruledChecks(supervisor.active()),
+    projectName: (projectId) => store.projects.get(projectId)?.name ?? projectId,
+  },
+  localLimit: () => {
+    const { baseSlots, throttleReason } = leases.localLimit();
+    return { baseSlots, ...(throttleReason ? { throttleReason } : {}) };
+  },
   workers: store.workers, load: () => leases.workerLoad(), signIns: workerSignIns, version: env.version, onJoinRequests: () => sweepInbox(),
 });
 const handlers = {
