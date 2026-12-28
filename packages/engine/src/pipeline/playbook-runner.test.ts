@@ -23,7 +23,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 const [OPUS, GPT] = [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }] as const;
-const catalog = [OPUS, GPT].map((slot) => ({ ...slot, available: true }));
+const catalog: { runner: 'claude' | 'codex'; model: string; available: boolean }[] = [OPUS, GPT].map((slot) => ({ ...slot, available: true }));
 
 /** A model step of a playbook, on Opus unless it is a review (which runs on another family than the steps before it). */
 const step = (step_name: string, step_type: 'agent' | 'review', extra: Partial<WorkflowStep> = {}): WorkflowStep => ({
@@ -721,7 +721,8 @@ test('one model timing out lets the step carry on with the others and names it; 
   }, wideHost);
   const playbooks = partial.start();
   const first = playbooks.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
-  await waitUntil(() => partial.prompts.length === 2);
+  // Only the hung lane is left unanswered once the other has succeeded.
+  await waitUntil(() => partial.conn.prepare("SELECT 1 FROM step_dispatches WHERE run_id = ? AND outcome = 'succeeded'").get(first) !== undefined);
   const stuck = (partial.conn.prepare("SELECT id FROM step_dispatches WHERE run_id = ? AND outcome IS NULL").get(first) as { id: string }).id;
   playbooks.abort(stuck, 'The step ran out of time');
   await waitUntil(ended(partial.conn, first));
@@ -739,7 +740,8 @@ test('one model timing out lets the step carry on with the others and names it; 
 });
 
 test('a stop while the models wait for a slot interrupts the whole round; a clean shutdown mid-round does too, and the resume re-runs it, making the shared copy once', async () => {
-  const gateOpen = Promise.withResolvers<void>();
+  let openGate = (): void => undefined;
+  const gateOpen = { promise: new Promise<void>((resolve) => (openGate = resolve)), resolve: () => openGate() };
   const h = harness([playbook([wide(3)], { usesWorktree: true })], {
     design: [{ say: 'A.', wait: gateOpen.promise }, { say: 'B.', wait: gateOpen.promise }, { hang: true }, { say: 'A2.' }, { say: 'B2.' }, { say: 'C2.' }],
   }, wideHost);
