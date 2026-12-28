@@ -1,6 +1,6 @@
 import type { EngineToServer, Subscription } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
@@ -752,4 +752,30 @@ test('whileSession stops the runner and drops its abort listener however the wor
   await expect(whileSession(acp, controller.signal, () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
   controller.abort();
   expect(kills).toBe(1);
+});
+
+test('shutting a session down deletes its CLI session file only when a step owns it, never a Lead or pairing chat\'s', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'acp-home-'));
+  const cwd = '/wt/1';
+  const file = join(home, '.claude', 'projects', '-wt-1', 'thread-x.jsonl');
+  try {
+    const shutDown = async (dispatchId: typeof DISPATCH | null): Promise<boolean> => {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, '{}');
+      const conn = dispatchProject();
+      const runner = mockRunner(PID, { notification: () => undefined, request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 'thread-x', configOptions: [{ id: 'model', category: 'model' }] } : {}) });
+      const session = await AcpSession.start({
+        conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
+        route: { runner: 'claude', model: 'opus' }, agentName: 'A', caller: { role: dispatchId === null ? 'lead' : 'worker', sessionId: 's', dispatchId },
+        cwd, command: ['claude-acp'], homeDir: home,
+      });
+      await session.shutdown();
+      conn.db.close();
+      return existsSync(file);
+    };
+    expect(await shutDown(null)).toBe(true);
+    expect(await shutDown(DISPATCH)).toBe(false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

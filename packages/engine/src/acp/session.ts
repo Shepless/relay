@@ -9,6 +9,7 @@ import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { cliToolGuide, writeCliBridge } from './cli-bridge';
+import { cleanupSessionFiles } from './session-cleanup';
 import { makeSessionDir } from './runtime-dir';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
 import { SessionRecords, type TurnContext, type TurnEnd, type TurnUsage } from './records';
@@ -55,6 +56,8 @@ export interface AcpSessionOptions {
   /** Who the session is to the ToolServer; `dispatchId` stamps every turn it runs. */
   readonly caller: ToolCaller;
   readonly cwd: string;
+  /** Where the runner's CLI keeps its session files (default: the user's home); tests point it elsewhere. */
+  readonly homeDir?: string;
   /** The runner's command line, first the program. */
   readonly command: readonly string[];
   /** Environment the runner's launch sets, already checked safe (`launchConfigProblems`). */
@@ -403,9 +406,17 @@ export class AcpSession {
       }
       this.kill();
       await this.exited;
+      this.removeSessionFiles();
     } finally {
       clearTimeout(force);
     }
+  }
+
+  /** A step's session is single-use (`dispatchId` set): its CLI files are deleted. Lead and pairing chats have none; a remote runner's files are on the worker's computer. */
+  private removeSessionFiles(): void {
+    const { caller, route, cwd, spawn, homeDir } = this.options;
+    if (caller.dispatchId === null || spawn.remote === true || this.threadId === null) return;
+    cleanupSessionFiles({ runner: route.runner, externalThreadId: this.threadId, cwd }, homeDir);
   }
 
   /** Ends a session that failed to start. A disposable one may have opened (or copied) a conversation: it is closed, not only killed. */
