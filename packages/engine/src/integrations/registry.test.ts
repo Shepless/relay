@@ -118,7 +118,7 @@ test.each([
     idempotencyKey: 'm1:1', version: 'v1', notes: '', signal: new AbortController().signal, releaseId: 'r1',
   });
   if (outcome === 'resolves') await expect(publishing).resolves.toEqual({ version: 'v1', commitId: null });
-  else await expect(publishing).rejects.toThrow('Release command exited 3');
+  else await expect(publishing).rejects.toThrow('Your release command stopped with an error (exit code 3).');
   expect(events).toEqual([`replay:null:${head}:true`, 'removed']);
   expect(real.countLive('build')).toBe(0);
   expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);

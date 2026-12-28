@@ -25,7 +25,7 @@ function render(page: (socket: RelaySocket) => ReactNode) {
     calls: (name: string) => named(name).map((message) => message.call?.input),
     projects: () => new Set(sent.filter((message) => message.call !== undefined).map((message) => message.projectId ?? (message.call?.input as { projectId?: string }).projectId)),
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
-    fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
+    fail: (name: string, message: string, problem: object = {}) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message, ...problem } }),
     show: (name: string, value: object, rev = 1) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev, view: { name, value } }),
   };
 }
@@ -269,9 +269,9 @@ test('a preview restart that fails after the save says the settings were saved; 
   type('Run command', 'npm run dev');
   click('Save', region('Preview') ?? document);
   await screen.fail('preview.configure', 'disk full');
-  expect(document.body.textContent).toContain('Not saved: disk full');
+  expect(document.body.textContent).toContain('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
   click('Save', region('Preview') ?? document);
-  await screen.fail('preview.configure', 'Saved, but the preview couldn’t restart. “web” stopped.');
+  await screen.fail('preview.configure', 'Saved, but the preview couldn’t restart. “web” stopped.', { reason: 'preview_restart_failed', params: { cause: '“web” stopped.' }, detail: 'The web service exited with 4' });
   expect(document.body.textContent).toContain('Saved, but the preview couldn’t restart. “web” stopped.');
   expect(document.body.textContent).not.toContain('Not saved');
   expect(button('Save', region('Preview') ?? document).disabled).toBe(true);

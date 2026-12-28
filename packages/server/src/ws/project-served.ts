@@ -1,4 +1,4 @@
-import { problem, ProblemError, type ProblemParams, type ProblemPayload, type ProblemReason } from '@relay-v3/contract';
+import { describeProblem, problem, ProblemError, type ProblemParams, type ProblemPayload, type ProblemReason } from '@relay-v3/contract';
 import type { EngineToServer, RpcInput, RpcName, RpcOutput, ServerToEngine, StreamDelta, ViewPatch } from '@relay-v3/contract';
 
 type RpcError = Extract<EngineToServer, { type: 'rpc.error' }>['error'];
@@ -23,10 +23,14 @@ export class CodedError extends Error {
   }
 }
 
-/** The message and payload of a refusal with a known reason, as `new CodedError(code, ...problemArgs(...))` takes them. */
+/**
+ * The message and payload of a refusal with a known reason, as `new CodedError(code, ...problemArgs(...))` takes them.
+ * The message ends with the next step: Lead and a stored last error read only that string.
+ */
 export function problemArgs(reason: ProblemReason, params?: ProblemParams, detail?: string): [message: string, payload: ProblemPayload] {
   const { message, payload } = problem(reason, params, detail);
-  return [message, payload];
+  const { nextStep } = describeProblem(reason, params);
+  return [nextStep === undefined ? message : `${message} ${nextStep}`, payload];
 }
 
 /** A thrown error as a reply carries it: its code, its sentence and, when known, the reason with the raw text in `detail`. */

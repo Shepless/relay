@@ -131,7 +131,7 @@ export type ProblemPayload = Infer<typeof problemPayload>;
 export class ProblemError extends Error {
   constructor(readonly payload: ProblemPayload) {
     const found = describeProblem(payload.reason, payload.params, payload.detail);
-    super([`${found.title}.`, found.body, found.nextStep].filter(Boolean).join(' '));
+    super(`${found.title}. ${found.body}`);
     this.name = 'ProblemError';
   }
 }

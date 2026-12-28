@@ -1,9 +1,10 @@
 // Pipeline stage 3, Preview: how the project's app runs for you to try. Reads the live `preview` view and saves the
 // choice as a `PreviewConfig` through `preview.configure`; the running state and its link sit beside the fields.
-import { describeProblem, type PreviewConfig, type RpcOutput } from '@relay-v3/contract';
+import type { PreviewConfig, RpcOutput } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
+import { RpcFailure } from '../transport/rpc';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { ConnectionStatus } from './McpCard';
 import { PipelineStage, StageRow, StageSettingRow } from './PipelineStage';
@@ -135,7 +136,7 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
       (failure: unknown) => {
         const message = messageOf(failure);
         // the settings are saved before the restart, so a failed restart is not a failed save
-        const restartOnly = message.startsWith(describeProblem('preview_restart_failed').title);
+        const restartOnly = failure instanceof RpcFailure && failure.problem?.reason === 'preview_restart_failed';
         if (restartOnly) saved();
         setState({ busy: false, error: restartOnly ? message : `Not saved: ${message}` });
       },
