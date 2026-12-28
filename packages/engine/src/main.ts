@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { WORKER_JOBS_FOLDER, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BtwRunner } from './acp/btw-runner';
@@ -138,7 +139,7 @@ const target = await resolveTargetBranch(conn, repoDir).catch((error: unknown) =
   return null;
 });
 const worktrees = new Worktrees(conn, {
-  repoDir, worktreeRoot: join(projectDir, 'worktrees'), toolsRoot: join(projectDir, 'environments'),
+  repoDir, worktreeRoot: join(projectDir, 'worktrees'), toolsRoot: join(projectDir, ENVIRONMENTS_FOLDER),
   get mainBranch(): string { return target?.mainBranch ?? 'main'; },
 }, Date.now, {
   // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.

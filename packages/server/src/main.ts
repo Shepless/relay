@@ -37,6 +37,7 @@ import { execRun, restartService, serviceContextOf } from './cli/service';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { LiveHttpServer } from './http/live-server';
+import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { projectDataDir } from './http/layout';
 import { mcpOAuthRoutes } from './http/mcp-oauth';
 import { NotificationService } from './http/notifications';
@@ -514,6 +515,7 @@ const localHost = createLocalHost({
   toolsDir: installLayout.toolsDir,
   run: probeRun,
   version: env.version,
+  environmentRoots: () => store.projects.list().map((project) => ({ root: join(projectDataDir(home, project.id), ENVIRONMENTS_FOLDER), projectId: project.id, projectName: project.name })),
   telemetry: () => {
     const { cpuPercent, load1m, memAvailableBytes, memTotalBytes } = pressure.current();
     const memTotalMb = Math.max(1, Math.floor(memTotalBytes / MB));

@@ -94,7 +94,8 @@ test('a worker is let in only by signing in with its first frame, before the dea
 test('a newer connection fences the old one, and 20 seconds of silence drops the worker', async () => {
   const { signedIn, status, fire, timers, store } = await host();
   const first = await signedIn();
-  expect(store.workers.list()[0]?.capabilities).toEqual(capabilities);
+  // a worker that names no address is shown at the one the server sees it connect from
+  expect(store.workers.list()[0]?.capabilities).toEqual({ ...capabilities, address: '127.0.0.1' });
 
   const second = await signedIn();
   expect(await first.closed).toBe(4409);
@@ -151,9 +152,9 @@ test('a re-probe stores what the worker found, its log comes back, and neither w
 
   const probing = link.reprobe(id);
   const { requestId } = await asked('reprobe');
-  worker.send({ type: 'reprobed', requestId, capabilities: { ...capabilities, cpuCores: 32 } });
+  worker.send({ type: 'reprobed', requestId, capabilities: { ...capabilities, cpuCores: 32, address: '192.168.1.20' } });
   await probing;
-  expect(store.workers.list()[0]?.capabilities?.cpuCores).toBe(32);
+  expect([store.workers.list()[0]?.capabilities?.cpuCores, store.workers.list()[0]?.capabilities?.address]).toEqual([32, '192.168.1.20']);
 
   const reading = link.logs(id, 20);
   const logs = await asked('logs');

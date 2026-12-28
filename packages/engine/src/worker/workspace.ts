@@ -5,6 +5,7 @@ import { isId, type JobId, type RunId } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { ENVIRONMENTS_FOLDER } from '@relay-v3/storage/machine-probe';
 import { prepareEnvironment, type PreparedEnvironment } from '../execution/environment';
 import { isDependencyFile, prepareWorkspace, validateRecipePaths, type BuildRecipe, type InstallOptions } from '../execution/workspace-setup';
 import { JOB_REF, unpackBundle } from '../git/bundle';
@@ -121,7 +122,7 @@ async function suppliedFiles({ copy, link }: BuildRecipe, stagedFilesDir: string
 function prepareTools(
   dir: string, home: string, { platform = process.platform, arch = process.arch, signal, onOutput, onLaunch }: WorkspaceOptions,
 ): Promise<PreparedEnvironment | null> {
-  return prepareEnvironment(dir, { toolsRoot: join(home, 'environments'), platform, arch, signal, onOutput, onLaunch });
+  return prepareEnvironment(dir, { toolsRoot: join(home, ENVIRONMENTS_FOLDER), platform, arch, signal, onOutput, onLaunch });
 }
 
 /**

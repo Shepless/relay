@@ -3,8 +3,8 @@
 // reason. The browser and 3D check needs a browser driver, which lives in the engine, so the caller passes it in as a
 // callback. Node only: no SQLite, so a worker can import it.
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
-import { arch, availableParallelism, platform as osPlatform, tmpdir, totalmem } from 'node:os';
+import { lstat, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { arch, availableParallelism, networkInterfaces, platform as osPlatform, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { WorkerCapabilities } from '@relay-v3/contract';
 
@@ -185,12 +185,67 @@ export async function probeMachine(probeBrowser: () => Promise<BrowserProbe>, { 
   }
 }
 
+/** Total bytes under `folder`; links are counted as themselves, and anything unreadable (or gone meanwhile) counts as zero. */
+async function folderBytes(folder: string): Promise<number> {
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  const sizes = await Promise.all(entries.map((entry) => {
+    const path = join(folder, entry.name);
+    return entry.isDirectory() ? folderBytes(path) : lstat(path).then((info) => info.size, () => 0);
+  }));
+  return sizes.reduce((sum, size) => sum + size, 0);
+}
+
+export type CachedEnv = NonNullable<WorkerCapabilities['cachedEnvs']>[number];
+export interface EnvRoot {
+  readonly root: string;
+  readonly projectId?: string;
+  readonly projectName?: string;
+}
+const READY_SUFFIX = '.ready';
+/** Where a machine keeps its cached project tools, under a worker's home or a project's data folder. */
+export const ENVIRONMENTS_FOLDER = 'environments';
+
+/** The project tool folders kept under each root: one per `<key>.ready` marker whose folder exists, with its size and the marker's last use. A missing or unreadable root has none. */
+export async function scanCachedEnvs(roots: readonly EnvRoot[]): Promise<CachedEnv[]> {
+  const perRoot = await Promise.all(roots.map(async ({ root, projectId, projectName }) => {
+    const names = (await readdir(root).catch(() => [] as string[])).filter((name) => name.endsWith(READY_SUFFIX));
+    const found = await Promise.all(names.map(async (name): Promise<CachedEnv | null> => {
+      const key = name.slice(0, -READY_SUFFIX.length);
+      const [marker, folder] = await Promise.all([stat(join(root, name)).catch(() => null), stat(join(root, key)).catch(() => null)]);
+      if (!marker?.isFile() || !folder?.isDirectory()) return null;
+      return { ...(projectId ? { projectId } : {}), ...(projectName ? { projectName } : {}), key, sizeBytes: await folderBytes(join(root, key)), updatedAt: Math.floor(marker.mtimeMs) };
+    }));
+    return found.filter((each): each is CachedEnv => each !== null);
+  }));
+  return perRoot.flat();
+}
+
+/** The machine's own LAN address: the first non-loopback, non-link-local IPv4 of any interface, else none. */
+export function localAddress(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string | undefined {
+  for (const list of Object.values(interfaces)) {
+    for (const entry of list ?? []) {
+      // Node 18.0–18.3 reported the family as a number
+      if ((entry.family === 'IPv4' || (entry.family as unknown) === 4) && !entry.internal && !entry.address.startsWith('169.254.')) return entry.address;
+    }
+  }
+  return undefined;
+}
+
+export interface MachineFacts {
+  readonly version?: string | undefined;
+  /** Folders of cached project tools to report. */
+  readonly envRoots?: () => readonly EnvRoot[];
+  readonly interfaces?: ReturnType<typeof networkInterfaces>;
+}
+
 /** What this machine is and can do, in the shape a worker reports and the host shows for itself: one source for both. `version` is left out for a build that cannot update itself. */
-export async function probeMachineCapabilities(probeBrowser: () => Promise<BrowserProbe>, options: ProbeEnv & { readonly version?: string | undefined } = {}): Promise<WorkerCapabilities> {
-  const { version, ...env } = options;
-  const found = await probeMachine(probeBrowser, env);
+export async function probeMachineCapabilities(probeBrowser: () => Promise<BrowserProbe>, options: ProbeEnv & MachineFacts = {}): Promise<WorkerCapabilities> {
+  const { version, envRoots, interfaces, ...env } = options;
+  const [found, cachedEnvs] = await Promise.all([probeMachine(probeBrowser, env), scanCachedEnvs(envRoots?.() ?? [])]);
+  const address = localAddress(interfaces);
   return {
     os: osPlatform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
     ...found, diagnostics: true, toolInstall: true, provision: true, ...(version ? { version } : {}),
+    ...(address ? { address } : {}), ...(envRoots ? { cachedEnvs } : {}),
   };
 }

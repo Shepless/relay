@@ -101,6 +101,12 @@ const lacksTools = (found: WorkerCapabilities): boolean => missingInstallableToo
 const scanOf = (frame: WorkerFrame): WorkerCapabilities | undefined =>
   (frame.type === 'signin.checked' || frame.type === 'reprobed' || frame.type === 'tool_installed' || frame.type === 'provision_result' ? frame.capabilities : undefined);
 
+/** The address the socket's other end connects from, without the IPv6 wrapper around an IPv4 one. */
+const peerAddressOf = (socket: Duplex): string | undefined => {
+  const raw = 'remoteAddress' in socket && typeof socket.remoteAddress === 'string' ? socket.remoteAddress : undefined;
+  return raw?.replace(/^::ffff:/, '') || undefined;
+};
+
 /** One connection from its upgrade to its end. */
 interface Connection {
   readonly peer: Peer;
@@ -167,6 +173,12 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     connection.cancelTimer = schedule(() => drop(connection, CLOSE.silent, 'Silent too long'), SILENCE_MS);
   };
 
+  /** What the worker reported, with the address the server sees it connect from when the worker named none. */
+  const withAddress = (connection: Connection, found: WorkerCapabilities): WorkerCapabilities => {
+    const address = found.address ?? peerAddressOf(connection.socket);
+    return address === undefined ? found : { ...found, address };
+  };
+
   const signIn = (connection: Connection, { workerId, credential, capabilities }: AuthFrame): void => {
     if (!workers.authenticate(workerId, credential)) return drop(connection, CLOSE.unauthorized, 'Not authorized');
     const previous = sessions.get(workerId);
@@ -178,8 +190,9 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     armSilence(connection);
     connection.peer.send(JSON.stringify({ type: 'auth.ok' }));
     // before the writes announce the worker, so no waiting job is placed on it while its tools install
-    autoProvision(connection, capabilities);
-    workers.setCapabilities(workerId, capabilities);
+    const known = withAddress(connection, capabilities);
+    autoProvision(connection, known);
+    workers.setCapabilities(workerId, known);
     workers.setStatus(workerId, 'online');
     for (const hear of [...signedInListeners]) hear(workerId, capabilities.version);
   };
@@ -200,8 +213,9 @@ export function createWorkerLink({ workers, schedule = scheduleTimeout }: Worker
     // stored on arrival, so an answer that comes after the asker gave up is not lost
     const scanned = scanOf(frame);
     if (scanned && connection.session) {
-      autoProvision(connection, scanned);
-      workers.setCapabilities(connection.session.id, scanned);
+      const known = withAddress(connection, scanned);
+      autoProvision(connection, known);
+      workers.setCapabilities(connection.session.id, known);
     }
     for (const hear of [...connection.listeners]) hear(frame);
   };

@@ -1,8 +1,9 @@
 // What this machine can really do: the shared prober (`@relay-v3/storage/machine-probe`) checks the tools; this file adds
 // the browser, which counts only once it has drawn a page, and keeps the answer fresh.
 import { parseSemver, type WorkerAiTool, type WorkerCapabilities } from '@relay-v3/contract';
-import { notReady, probeMachineCapabilities, probeSignedIn as probeAiSignedIn, type ProbeRun } from '@relay-v3/storage/machine-probe';
+import { ENVIRONMENTS_FOLDER, notReady, probeMachineCapabilities, probeSignedIn as probeAiSignedIn, type EnvRoot, type ProbeRun } from '@relay-v3/storage/machine-probe';
 import { platform } from 'node:os';
+import { join } from 'node:path';
 import { cdpBrowserDriver } from '../visual-qa/cdp';
 import type { BrowserDriver, BrowserPage } from '../visual-qa/types';
 
@@ -62,11 +63,14 @@ interface ProbeOptions {
   readonly run?: ProbeRun;
   readonly browser?: BrowserDriver;
   readonly platform?: NodeJS.Platform;
+  /** The worker's home, whose `environments` folder holds its cached project tools. */
+  readonly home?: string;
 }
 
 /** Probes every known tool, the browser and 3D drawing. */
-export async function probeCapabilities({ run, browser = cdpBrowserDriver(), platform: os = platform() }: ProbeOptions = {}): Promise<WorkerCapabilities> {
-  return probeMachineCapabilities(() => probeBrowser(browser), { platform: os, version: BUILD_VERSION, ...(run ? { run } : {}) });
+export async function probeCapabilities({ run, browser = cdpBrowserDriver(), platform: os = platform(), home }: ProbeOptions = {}): Promise<WorkerCapabilities> {
+  const envRoots = (): EnvRoot[] => (home === undefined ? [] : [{ root: join(home, ENVIRONMENTS_FOLDER) }]);
+  return probeMachineCapabilities(() => probeBrowser(browser), { platform: os, version: BUILD_VERSION, envRoots, ...(run ? { run } : {}) });
 }
 
 export interface Capabilities {

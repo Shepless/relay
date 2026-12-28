@@ -136,7 +136,7 @@ async function run(deps: WorkerDeps): Promise<number> {
     useOwnTools(deps.home);
     await supervision.sweep(); // before the folders its processes are working in are cleared
     await resetJobs(deps.home);
-    const probed = freshCapabilities(loggedProbe(deps.probe ?? probeCapabilities, (line) => ring.add(line)));
+    const probed = freshCapabilities(loggedProbe(deps.probe ?? (() => probeCapabilities({ home: deps.home })), (line) => ring.add(line)));
     const agents = createWorkerAgents({
       mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)), supervise: supervision.track, report,
       // only a known AI tool has a launcher, so only one can get as far as refusing its sign-in

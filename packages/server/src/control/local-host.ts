@@ -3,7 +3,7 @@
 // folder would break each other.
 import { isWorkerToolReady, missingInstallableTools, WORKER_BASE_PROVISION_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_PROVISIONABLE_TOOLS, type WorkerCapabilities, type WorkerProvisionableTool, type WorkerTelemetry } from '@relay-v3/contract';
 import { findChromiumBinary } from '@relay-v3/storage/cdp';
-import { probeMachineCapabilities, notReady, type BrowserProbe } from '@relay-v3/storage/machine-probe';
+import { probeMachineCapabilities, notReady, type BrowserProbe, type EnvRoot } from '@relay-v3/storage/machine-probe';
 import { installTool, osIdFromFile, pathExists, downloadScript, type DownloadScript, type ToolInstallHost } from '@relay-v3/storage/tool-installer';
 import { mkdir } from 'node:fs/promises';
 import { hostname } from 'node:os';
@@ -34,6 +34,8 @@ export interface LocalHostOptions {
   /** Called when `provisioning` or the probed capabilities change. */
   readonly changed?: () => void;
   readonly version?: string | undefined;
+  /** The folders of cached project tools on this computer, one per project. */
+  readonly environmentRoots?: () => readonly EnvRoot[];
   readonly download?: DownloadScript;
   readonly platform?: NodeJS.Platform;
   readonly uid?: number;
@@ -50,8 +52,8 @@ async function probeBrowser(): Promise<BrowserProbe> {
 }
 
 export function createLocalHost({
-  toolsDir, run, telemetry, load, changed = () => undefined, version, download = downloadScript, platform = process.platform,
-  uid = process.getuid?.() ?? 1, now = Date.now, probe = () => probeMachineCapabilities(probeBrowser, { version }),
+  toolsDir, run, telemetry, load, changed = () => undefined, version, environmentRoots, download = downloadScript, platform = process.platform,
+  uid = process.getuid?.() ?? 1, now = Date.now, probe = () => probeMachineCapabilities(probeBrowser, { version, ...(environmentRoots ? { envRoots: environmentRoots } : {}) }),
 }: LocalHostOptions) {
   let last: { readonly at: number; readonly found: WorkerCapabilities } | undefined;
   let failedAt: number | undefined;

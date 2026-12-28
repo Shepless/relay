@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { probeMachine, probeSignedIn, type BrowserProbe, type ProbeRun } from './machine-probe';
+import { localAddress, probeMachine, probeMachineCapabilities, probeSignedIn, scanCachedEnvs, type BrowserProbe, type ProbeRun } from './machine-probe';
 
 const browser = async (): Promise<BrowserProbe> => ({ browser: { ready: true }, webgl: { ready: true } });
 
@@ -62,4 +62,56 @@ test('a signed-out agy is answered as soon as it says so, not once it stops wait
     vi.unstubAllEnvs();
     await rm(bin, { recursive: true, force: true });
   }
+});
+
+test('cached tool folders are reported with their real size, newest marker time and project, skipping unmarked or missing ones', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'relay-envs-'));
+  try {
+    await mkdir(join(root, 'abc', 'deep'), { recursive: true });
+    await writeFile(join(root, 'abc', 'a.bin'), 'x'.repeat(100));
+    await writeFile(join(root, 'abc', 'deep', 'b.bin'), 'y'.repeat(50));
+    await writeFile(join(root, 'abc.ready'), '');
+    await utimes(join(root, 'abc.ready'), 5, 5);
+    await mkdir(join(root, 'half')); // being built: no marker
+    await writeFile(join(root, 'gone.ready'), ''); // marker without a folder
+    const [only, ...rest] = await scanCachedEnvs([{ root, projectId: 'p1', projectName: 'App' }, { root: join(root, 'missing') }]);
+    expect(rest).toEqual([]);
+    // directories take their own space too, so the size is at least the files' 150 bytes
+    expect(only).toMatchObject({ projectId: 'p1', projectName: 'App', key: 'abc', updatedAt: 5_000 });
+    expect(only?.sizeBytes).toBeGreaterThanOrEqual(150);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a folder that cannot be read counts as empty instead of failing the scan', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'relay-envs-'));
+  try {
+    await mkdir(join(root, 'k', 'locked'), { recursive: true });
+    await writeFile(join(root, 'k', 'locked', 'f'), 'z'.repeat(40));
+    await writeFile(join(root, 'k.ready'), '');
+    await chmod(join(root, 'k', 'locked'), 0o000);
+    expect(await scanCachedEnvs([{ root }])).toHaveLength(1);
+  } finally {
+    await chmod(join(root, 'k', 'locked'), 0o700);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the machine address is the first real IPv4, on Linux and macOS layouts alike', () => {
+  const v4 = (address: string, internal = false) => ({ address, family: 'IPv4' as const, internal, netmask: '', mac: '', cidr: null });
+  const v6 = { address: 'fe80::1', family: 'IPv6' as const, internal: false, netmask: '', mac: '', cidr: null, scopeid: 1 };
+  // Linux: lo, then eth0 with an IPv6 first
+  expect(localAddress({ lo: [v4('127.0.0.1', true)], eth0: [v6, v4('10.0.0.7')] })).toBe('10.0.0.7');
+  // macOS: lo0, a self-assigned en1, then en0
+  expect(localAddress({ lo0: [v4('127.0.0.1', true)], en1: [v4('169.254.3.4')], en0: [v4('192.168.1.5')] })).toBe('192.168.1.5');
+  expect(localAddress({ lo: [v4('127.0.0.1', true)] })).toBeUndefined();
+});
+
+test('the capabilities carry the address and cached tools only when asked for them', async () => {
+  const none = await probeMachineCapabilities(browser, { run, env: {}, interfaces: {} });
+  expect(none).not.toHaveProperty('address');
+  expect(none).not.toHaveProperty('cachedEnvs');
+  const some = await probeMachineCapabilities(browser, { run, env: {}, envRoots: () => [], interfaces: { eth0: [{ address: '10.1.1.1', family: 'IPv4', internal: false, netmask: '', mac: '', cidr: null }] } });
+  expect([some.address, some.cachedEnvs]).toEqual(['10.1.1.1', []]);
 });

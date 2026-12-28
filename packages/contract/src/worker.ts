@@ -114,6 +114,14 @@ const tools = refine(listOf(probedTool, WORKER_LIMITS.tools), (list) => {
   return new Set(names).size === names.length ? null : 'a tool is listed twice';
 });
 
+/** What a machine reports about itself beyond its tools: carried in its capabilities and shown in the fleet view. */
+const workerMachineFacts = {
+  /** The IP address or host name the machine connects from. */
+  address: optional(text(255)),
+  /** Cached project tools (environments) kept on the machine. */
+  cachedEnvs: optional(array(object({ projectId: optional(text(64)), projectName: optional(text(128)), key: text(200), sizeBytes: count, updatedAt: number({ integer: true, min: 0 }) }))),
+};
+
 /** What a worker found on its own machine. Nothing names who hosts it: placement reads only what was probed. */
 export const workerCapabilities = object({
   os: text(32),
@@ -133,6 +141,7 @@ export const workerCapabilities = object({
   provision: optional(boolean()),
   /** The Relay release the daemon runs; left out by a daemon built from source or from before it reported one, which cannot update itself. */
   version: optional(text(32)),
+  ...workerMachineFacts,
 });
 export type WorkerCapabilities = Infer<typeof workerCapabilities>;
 
@@ -153,15 +162,12 @@ const WORKER_THROTTLE_REASONS = ['cpu', 'memory', 'pressure'] as const;
 
 /** The fleet view's extra facts about one machine; every one is optional so older answers stay valid. */
 export const workerFleetFields = {
-  /** The IP address or host name the machine connects from. */
-  address: optional(text(255)),
+  ...workerMachineFacts,
   /** How many jobs it runs at once before any throttling, and why it runs fewer now. */
   baseSlots: optional(count),
   throttleReason: optional(oneOf(WORKER_THROTTLE_REASONS)),
   /** The jobs it is running now. */
   liveJobs: optional(array(object({ projectId: text(64), projectName: text(128), title: text(200), step: text(64), startedAt: number({ integer: true, min: 0 }) }))),
-  /** Cached project tools (environments) kept on the machine. */
-  cachedEnvs: optional(array(object({ projectId: optional(text(64)), projectName: optional(text(128)), key: text(200), sizeBytes: count, updatedAt: number({ integer: true, min: 0 }) }))),
   /** Check reliability: slices whose failing check the owner overruled, and when the machine was last seen. */
   reliability: optional(object({ overruledSlices: count, lastSeenAt: nullable(number({ integer: true, min: 0 })) })),
   /** AI tools the owner chose to leave signed out here. */
