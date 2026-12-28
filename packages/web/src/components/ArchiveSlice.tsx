@@ -22,7 +22,7 @@ export function archiveOf(status: SliceStatus): { readonly discards: boolean } |
 }
 
 /** Calls `roadmap.archiveSlice`; `onError` hears the reason it was refused. */
-export function useArchiveCall(projectId: string) {
+function useArchiveCall(projectId: string) {
   const socket = useTransport();
   return (sliceId: SliceId, archived: boolean, discards = false) =>
     socket.call('roadmap.archiveSlice', { sliceId, archived, ...(archived && discards ? { stopIfActive: true } : {}) }, projectId);
