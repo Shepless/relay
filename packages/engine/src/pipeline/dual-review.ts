@@ -1,9 +1,10 @@
-// A review step with `parallelModels: 2` runs two reviewers at once and rules once: the verdicts merge by severity
+// A review step with `parallelModels: 2` or `3` runs that many reviewers at once and rules once: the verdicts merge by severity
 // (`needs_decision` over `changes_needed` over an approval), and a round 2+ re-runs only the reviewers who dissented.
 import { withoutRepeatedSlots, type ReviewVerdict, type StepSlotConfig } from '@relay-v3/contract';
 
-/** The reviewers one dual review step runs at once. */
-export const DUAL_REVIEWERS = 2;
+/** How many reviewers a review step runs at once (its `parallelModels`, 1 to 3); 1 is the ordinary single review. */
+export const reviewerCount = (step: { readonly step_type: string; readonly parallelModels?: 1 | 2 | 3 | undefined }): number =>
+  step.step_type === 'review' ? step.parallelModels ?? 1 : 1;
 
 /** One acceptance-check ruling recorded by a reviewer's `verdict` tool call. */
 export interface CheckRuling {
@@ -103,13 +104,13 @@ export function mergeLookClosely(perLane: readonly { readonly by: string; readon
 const sameSlot = (a: StepSlotConfig, b: StepSlotConfig): boolean => withoutRepeatedSlots([a, b]).length === 1;
 
 /**
- * A dual review step's next round: `kept`, the `approvers` still configured in `models` whose approval stands into a
+ * A parallel review step's next round: `kept`, the `approvers` still configured in `models` whose approval stands into a
  * re-review (with every slot approved there is no dissent to re-run, so all review afresh), and `lanes`, how many
  * reviewers must run now.
  */
-export function reviewRound(approvers: readonly StepSlotConfig[], models: readonly StepSlotConfig[]): { readonly kept: readonly StepSlotConfig[]; readonly lanes: number } {
+export function reviewRound(approvers: readonly StepSlotConfig[], models: readonly StepSlotConfig[], width: number): { readonly kept: readonly StepSlotConfig[]; readonly lanes: number } {
   const active = approvers.filter((slot) => models.some((configured) => sameSlot(slot, configured)));
-  const target = Math.min(DUAL_REVIEWERS, models.length);
+  const target = Math.min(width, models.length);
   const kept = active.length >= target ? [] : active;
   return { kept, lanes: Math.max(1, target - kept.length) };
 }

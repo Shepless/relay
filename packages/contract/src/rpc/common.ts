@@ -104,7 +104,7 @@ const workflowStep: Schema<WorkflowStep> = object({
   token_or_cost_cap: optional(number({ min: 0 })),
   brief: optional(string()),
   output: optional(oneOf(STEP_OUTPUT_KINDS)),
-  parallelModels: optional(anyOf(literal(1), literal(2))),
+  parallelModels: optional(anyOf(literal(1), literal(2), literal(3))),
 });
 
 const workflowFields = {

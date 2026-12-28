@@ -12,9 +12,12 @@ test('dual-review callouts are taken in turn from each reviewer, attributed, a s
 
 test('a review round keeps prior approvals still configured and runs only the rest; with every slot approved all review afresh', () => {
   const [a, b, c] = [{ runner: 'claude', model: 'a' }, { runner: 'codex', model: 'b' }, { runner: 'claude', model: 'c' }] as const;
-  expect(reviewRound([], [a, b, c])).toEqual({ kept: [], lanes: 2 });
-  expect(reviewRound([a], [a, b, c])).toEqual({ kept: [a], lanes: 1 });
-  expect(reviewRound([c], [a, b])).toEqual({ kept: [], lanes: 2 });
-  expect(reviewRound([a, b], [a, b, c])).toEqual({ kept: [], lanes: 2 });
-  expect(reviewRound([a], [a])).toEqual({ kept: [], lanes: 1 });
+  expect(reviewRound([], [a, b, c], 2)).toEqual({ kept: [], lanes: 2 });
+  expect(reviewRound([a], [a, b, c], 2)).toEqual({ kept: [a], lanes: 1 });
+  expect(reviewRound([c], [a, b], 2)).toEqual({ kept: [], lanes: 2 });
+  expect(reviewRound([a, b], [a, b, c], 2)).toEqual({ kept: [], lanes: 2 });
+  expect(reviewRound([a], [a], 2)).toEqual({ kept: [], lanes: 1 });
+  expect(reviewRound([], [a, b, c], 3)).toEqual({ kept: [], lanes: 3 });
+  expect(reviewRound([a, b], [a, b, c], 3)).toEqual({ kept: [a, b], lanes: 1 });
+  expect(reviewRound([a, b, c], [a, b, c], 3)).toEqual({ kept: [], lanes: 3 });
 });

@@ -1029,6 +1029,45 @@ describe('dual parallel review', () => {
     expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'merge']);
   });
 
+  const triple = (): Workflow => workflow('feature', {}, { review: { models: [A, B, C], parallelModels: 3 } });
+
+  test('three reviewers run side by side and merge; two approvals with a timed-out third never approve', async () => {
+    const conn = testProject();
+    const happy = reviewers({});
+    const runner = testRunner(conn, happy.adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', triple());
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(happy.ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'opus']);
+    expect(happy.peak()).toBe(3);
+
+    const missing = testProject();
+    const { adapters, calls } = reviewers({ opus: ['crash'] });
+    const second = testRunner(missing, adapters);
+    addSlice(missing, 's1');
+    second.start('s1', triple());
+    for (let step = 0; step < 3; step++) await second.advance('s1');
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review']);
+    expect(sliceRow(missing, 's1')).toMatchObject({ state: 'active', step: 'review', hold: null });
+    expect(new RuntimeStore(missing).standingApprovers(String(runtimeRow(missing, 's1').run_id), 'review')).toEqual([A, B]);
+  });
+
+  test('a blocker beside a timed-out reviewer repairs once, then only the dissenter reviews again', async () => {
+    const conn = testProject();
+    const { adapters, calls, ran } = reviewers({
+      'gpt-5': [{ verdict: 'changes_needed', findings: ['[must] a.ts:1 crash'] }],
+      opus: ['crash'],
+    });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', triple());
+    for (let step = 0; step < 6; step++) await runner.advance('s1');
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'repair', 'test', 'review']);
+    // Round 2 skips the approver (gemini-3-pro) and re-runs the dissenter alone, holding the approver's route back.
+    expect(ran.slice(3).map(({ model }) => model)).toEqual(['gpt-5']);
+    expect(ran[3]?.reserved).toContainEqual(B);
+  });
+
   test('ignores standing approvers removed from step.models when review models are replaced', async () => {
     const conn = testProject();
     const clock = testClock();

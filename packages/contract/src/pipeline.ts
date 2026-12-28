@@ -97,7 +97,7 @@ export interface WorkflowStep {
   /** What a model step leaves behind. Absent: what its step type and worktree imply. */
   readonly output?: StepOutputKind;
   /** A review step only: how many of its top slots review at once, in owner order. Absent: 1. */
-  readonly parallelModels?: 1 | 2;
+  readonly parallelModels?: 1 | 2 | 3;
 }
 
 /** The steps of `workflow` a run executes: those not disabled. */
@@ -307,8 +307,8 @@ function outputProblem(output: StepOutputKind, step: WorkflowStep): WorkflowProb
 /** Parallel reviewers: 1 or 2, and only on a review step. */
 function parallelProblems(step: WorkflowStep): WorkflowProblem[] {
   const { parallelModels } = step;
-  const valid = parallelModels === undefined || (step.step_type === 'review' && (parallelModels === 1 || parallelModels === 2));
-  return valid ? [] : [stepProblem(step, 'parallel_models_invalid', 'parallelModels is 1 or 2, on a review step only')];
+  const valid = parallelModels === undefined || (step.step_type === 'review' && (parallelModels === 1 || parallelModels === 2 || parallelModels === 3));
+  return valid ? [] : [stepProblem(step, 'parallel_models_invalid', 'parallelModels is 1, 2 or 3, on a review step only')];
 }
 
 /** A model step's brief and output: a brief is non-blank and bounded; an output is one its workflow and step type allow. */

@@ -42,7 +42,7 @@ interface StepRow {
   token_or_cost_cap: number | null;
   brief: string | null;
   output: StepOutputKind | null;
-  parallel_models: 1 | 2 | null;
+  parallel_models: 1 | 2 | 3 | null;
 }
 
 type Effort = NonNullable<StepSlotConfig['effort']>;

@@ -3,7 +3,7 @@
 import { describeProblem, problem, type DispatchId, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { approves, DUAL_REVIEWERS, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewRound } from './dual-review';
+import { approves, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewerCount, reviewRound } from './dual-review';
 import { commitMoves, holdOf, stepLabel, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { attachPaired } from './paired';
@@ -423,7 +423,7 @@ export class WorkflowRunner {
 
   /** Runs one dispatch and settles it (or ends it unsettled, to run again); false when it was interrupted from outside. */
   private async dispatch(rt: SliceRuntime, workflowStep: WorkflowStep): Promise<boolean> {
-    if (workflowStep.step_type === 'review' && workflowStep.parallelModels === DUAL_REVIEWERS) return this.dispatchDual(rt, workflowStep);
+    if (reviewerCount(workflowStep) > 1) return this.dispatchDual(rt, workflowStep);
     const at = this.now();
     const step = withDeadline(rt.workflow, workflowStep);
     const { id, attempt } = this.conn.transaction(() => {
@@ -478,12 +478,12 @@ export class WorkflowRunner {
   }
 
   /**
-   * A dual review: the top two reviewer slots rule at once, in owner order, and their verdicts settle as one on the first
+   * A dual review: the top reviewer slots (up to three) rule at once, in owner order, and their verdicts settle as one on the first
    * dispatch that carries the merged ruling. A reviewer whose runner crashes is replaced by the next slot inside its own
    * lane, so its peer is never cancelled. From round 2 only the reviewers that did not approve run again.
    */
   private async dispatchDual(rt: SliceRuntime, step: WorkflowStep): Promise<boolean> {
-    const { kept, lanes: laneCount } = reviewRound(this.store.standingApprovers(rt.runId, step.step_name), step.models);
+    const { kept, lanes: laneCount } = reviewRound(this.store.standingApprovers(rt.runId, step.step_name), step.models, reviewerCount(step));
     const at = this.now();
     const round = randomUUID();
     const opened = this.conn.transaction(() => {

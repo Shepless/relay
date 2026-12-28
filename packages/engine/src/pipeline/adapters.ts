@@ -14,7 +14,7 @@ import { externalFor, type ExternalMcp } from '../acp/external-mcp';
 import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { changedPaths, revParse, runGit } from '../git/git';
-import { DUAL_REVIEWERS, reviewRound } from './dual-review';
+import { reviewerCount, reviewRound } from './dual-review';
 import { loadReviewHistory, rereviewSection, scopeWarningsSection, type ReviewScope } from './review-scope';
 import { fetchRemoteTarget, MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { rollupOf, type RanCheck } from '../execution/check-execution';
@@ -206,9 +206,9 @@ export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: A
   const tried = rt.triedRoutes.filter((t) => t.step === step.step_name);
   const failed = tried.filter((t) => t.executionFailed).map((t) => t.route);
   // A dual re-review runs only its dissenters: a standing approver's free slot must not hide that they cannot run.
-  const dual = step.step_type === 'review' && step.parallelModels === DUAL_REVIEWERS;
+  const dual = reviewerCount(step) > 1;
   // As many lanes as `WorkflowRunner.dispatchDual` opens: each needs its own slot, or the round fails on the lane left without one.
-  const { kept, lanes } = dual ? reviewRound(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models) : { kept: [], lanes: 1 };
+  const { kept, lanes } = dual ? reviewRound(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models, reviewerCount(step)) : { kept: [], lanes: 1 };
   // Kept approvers and routes given to earlier lanes are taken off the slots rather than excluded, so an exhausted hold names only the routes that failed.
   let routable = withoutSlots(step, kept);
   for (let lane = 0; lane < lanes; lane += 1) {
@@ -1318,7 +1318,7 @@ async function buildScope(
 async function reviewScopeOf(
   conn: SqlConnection, runId: string, build: Worktree, step: WorkflowStep, route: StepSlotConfig, changedFiles: readonly string[] | undefined,
 ): Promise<ReviewScope> {
-  const { round, previous, scopeWarnedFiles } = loadReviewHistory(conn, runId, step.parallelModels === DUAL_REVIEWERS ? route : undefined);
+  const { round, previous, scopeWarnedFiles } = loadReviewHistory(conn, runId, reviewerCount(step) > 1 ? route : undefined);
   const repairFiles = previous?.reviewedCommit ? await changedPaths(build.path, previous.reviewedCommit, 'HEAD').catch(() => undefined) : undefined;
   const rereview = previous ? { round, previous, repairFiles, scopeWarnedFiles } : undefined;
   return { baseCommit: build.baseCommit, changedFiles, ...(previous ? {} : { scopeWarnedFiles }), rereview };
