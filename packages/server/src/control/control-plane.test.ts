@@ -670,7 +670,7 @@ test('integrations.connections answers its listing on every op, from the window 
 
   const added = await rpc['integrations.connections']({ op: 'add', integrationKey: 'docker-registry', label: 'Hub', config: { registry: 'docker.io', username: 'me' }, secret: 'SENTINEL-token' });
   await settle();
-  expect([added.connection?.id, added.catalog.map((each) => each.key), labels(got.at(-1))]).toEqual(['c1', ['relay', 'local-docker', 'docker-registry'], [['Hub', true]]]);
+  expect([added.connection?.id, added.catalog.map((each) => each.key), labels(got.at(-1))]).toEqual(['c1', ['relay', 'local-docker', 'docker-registry', 'relay-local'], [['Hub', true]]]);
 
   // an engine reaches it over host.call, as Lead's integration tool does
   const routes = { handlers: rpc as never, project: { rpcs: {}, views: {}, streams: {} }, releases: notReleases, integrations: noIntegrations, mcp: noMcp, tokenUsage: noUsage };
