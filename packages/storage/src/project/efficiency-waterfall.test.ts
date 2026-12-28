@@ -22,7 +22,7 @@ test('slice waterfall: each step carries its latest worker session, null when it
   expect(steps.map((step) => [step.stepName, step.sessionId])).toEqual([['build', 's-build'], ['review', 's-a'], ['review', 's-b'], ['merge', null]]);
 });
 
-test('slice waterfall: parallel lanes read as try 1, an untagged second attempt keeps its number', () => {
+test('slice waterfall: first-round parallel lanes read as try 1; an untagged retry and a later round keep their numbers', () => {
   const db = migratedProjectDb();
   db.exec(`
     INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'First', 1, 1, 1);
@@ -31,8 +31,9 @@ test('slice waterfall: parallel lanes read as try 1, an untagged second attempt 
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, config_json, workflow_slug, workflow_kind, state, created_at, updated_at) VALUES
       ('l1', 'r1', 'review', 'review', 1, '{"round":"x","lane":0,"firstTry":true}', 'feature', 'delivery', 'done', 20, 20),
       ('l2', 'r1', 'review', 'review', 2, '{"round":"x","lane":1,"firstTry":true}', 'feature', 'delivery', 'done', 20, 20),
-      ('l3', 'r1', 'review', 'review', 3, '{}', 'feature', 'delivery', 'done', 30, 30);
+      ('l3', 'r1', 'review', 'review', 3, '{}', 'feature', 'delivery', 'done', 30, 30),
+      ('l4', 'r1', 'review', 'review', 4, '{"round":"y","lane":0,"firstTry":true}', 'feature', 'delivery', 'done', 40, 40);
   `);
   const steps = readSliceWaterfall(plainConnection(db), 'w')?.steps ?? [];
-  expect(steps.map((step) => step.attempt)).toEqual([1, 1, 3]);
+  expect(steps.map((step) => step.attempt)).toEqual([1, 1, 3, 4]);
 });

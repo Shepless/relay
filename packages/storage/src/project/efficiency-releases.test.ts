@@ -149,6 +149,28 @@ test('release slices: one row per slice in plan order, costs null when uncosted,
   `);
   const failedSlice = found(readReleaseSlices(plainConnection(failedDb), 'rel-new')).slices.find((s) => s.sliceId === 'f');
   expect(failedSlice).toMatchObject({ sliceId: 'f', dispatches: 2, repairs: 0, firstPass: false });
+
+  // Three approving side-by-side lanes are three first tries with no rework; the same rows untagged keep reading as retries,
+  // and a tagged second round after an earlier round is a retry too.
+  const lanesDb = smallProject();
+  lanesDb.exec(`
+    INSERT INTO slices (id, milestone_id, title, position, state, release_id, created_at, updated_at) VALUES
+      ('p', 'm1', 'Lanes', 5, 'released', 'rel-new', 1, 1), ('q', 'm1', 'Untagged', 6, 'released', 'rel-new', 1, 1),
+      ('s', 'm1', 'Second round', 7, 'released', 'rel-new', 1, 1);
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at)
+      VALUES ('rp', 'p', 'P', '[]', 'done', 100, 200), ('rq', 'q', 'Q', '[]', 'done', 100, 200), ('rs', 's', 'S', '[]', 'done', 100, 200);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, runner_kind, model_id, state, outcome, verdict,
+        required_repair, config_json, created_at, updated_at, ended_at) VALUES
+      ('p1', 'rp', 'review', 'review', 1, 'claude', 'a', 'done', 'succeeded', 'approve', 0, '{"round":"x","lane":0,"firstTry":true}', 110, 110, 120),
+      ('p2', 'rp', 'review', 'review', 2, 'codex', 'b', 'done', 'succeeded', 'approve', 0, '{"round":"x","lane":1,"firstTry":true}', 110, 110, 120),
+      ('p3', 'rp', 'review', 'review', 3, 'agy', 'c', 'done', 'succeeded', 'approve', 0, '{"round":"x","lane":2,"firstTry":true}', 110, 110, 120),
+      ('q1', 'rq', 'review', 'review', 1, 'claude', 'a', 'done', 'succeeded', 'approve', 0, '{}', 110, 110, 120),
+      ('q2', 'rq', 'review', 'review', 2, 'codex', 'b', 'done', 'succeeded', 'approve', 0, '{}', 110, 110, 120),
+      ('s1', 'rs', 'review', 'review', 1, 'claude', 'a', 'done', 'succeeded', 'approve', 0, '{"round":"x","lane":0,"firstTry":true}', 110, 110, 120),
+      ('s2', 'rs', 'review', 'review', 2, 'claude', 'a', 'done', 'succeeded', 'approve', 0, '{"round":"y","lane":0,"firstTry":true}', 130, 130, 140);
+  `);
+  const laneSlices = found(readReleaseSlices(plainConnection(lanesDb), 'rel-new')).slices;
+  expect(['p', 'q', 's'].map((id) => laneSlices.find((s) => s.sliceId === id)?.firstPass)).toEqual([true, false, false]);
 });
 
 /** A waterfall project: slice `w` with two runs; the newest has a long summary, a step with 25 check runs and a merge retest. */

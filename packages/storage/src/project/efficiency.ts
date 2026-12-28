@@ -1,7 +1,7 @@
 import { RUNNER_ABORT_KINDS, type RpcInput, type RpcOutput, type StoredDispatchCostSource, type StoredTurnCostSource } from '@relay-v3/contract';
 import type { SQLInputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
-import { costSourceOf, ESTIMATED_USD, firstTry } from './efficiency-releases';
+import { costSourceOf, ESTIMATED_USD, firstRoundLane, firstTry } from './efficiency-releases';
 
 type RankingFilter = RpcInput<'efficiency.stepRankings'>;
 type StepRanking = RpcOutput<'efficiency.stepRankings'>['rows'][number];
@@ -149,7 +149,7 @@ const REWORK = `FROM step_dispatches AS r INDEXED BY step_dispatches_run_created
         AND (intervening.created_at, intervening.rowid) > (d.created_at, d.rowid)
         AND (intervening.created_at, intervening.rowid) < (r.created_at, r.rowid)
         AND intervening.step_type <> 'repair'
-        AND NOT (intervening.step_name = d.step_name AND ${firstTry('intervening')})
+        AND NOT (intervening.step_name = d.step_name AND ${firstRoundLane('intervening')})
         AND CASE WHEN intervening.step_name = d.step_name
           THEN intervening.outcome = 'succeeded' AND intervening.required_repair = 0
           ELSE intervening.outcome IS NOT 'succeeded' OR intervening.required_repair = 1 END
@@ -195,7 +195,7 @@ const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflo
   coalesce(sum(${routeTokens('d')}) FILTER (WHERE ${firstTry('d')}), 0) AS firstAttemptTokens,
   count(${FIRST_PASS}) AS firstPassCount,
   CAST(count(${FIRST_PASS}) AS REAL) / nullif(count(CASE WHEN ${firstTry('d')} THEN 1 END), 0) AS firstPassRate,
-  CAST(sum(CASE WHEN ${firstTry('d')} THEN ${FINAL_PASS} END) AS REAL) / nullif(count(CASE WHEN d.attempt = 1 THEN 1 END), 0) AS finalPassRate,
+  CAST(sum(CASE WHEN ${firstTry('d')} THEN ${FINAL_PASS} END) AS REAL) / nullif(count(CASE WHEN ${firstTry('d')} THEN 1 END), 0) AS finalPassRate,
   sum(required_repair) AS repairCount,
   CAST(sum(required_repair) AS REAL) / count(*) AS repairRate,
   total(cost_usd) AS totalCostUsd, total(cost_usd) / count(*) AS avgCostUsd, ${COST_SPLIT},

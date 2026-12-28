@@ -16,10 +16,18 @@ const NEWEST_FIRST = 'coalesce(released_at, created_at) DESC, id DESC';
 const MEASURED = "d.runner_kind IS NOT NULL AND d.ended_at IS NOT NULL AND coalesce(d.outcome, '') <> 'interrupted'";
 
 /**
- * A first try: attempt 1, or a lane of a parallel round (tagged `firstTry` in `config_json`), whose attempt number is only its
- * slot among side-by-side lanes. Untagged rows from before lanes existed fall back to `attempt = 1`.
+ * A lane of the step's first parallel round in its run (tagged `firstTry` in `config_json`): its attempt number is only its
+ * slot among side-by-side lanes. The engine tags every round's lanes, so a lane after an earlier dispatch of the same step
+ * in another round (a re-review after a repair) is a retry, not a first try.
  */
-export const firstTry = (alias: string) => `(${alias}.attempt = 1 OR coalesce(json_extract(${alias}.config_json, '$.firstTry'), 0) = 1)`;
+export const firstRoundLane = (alias: string) => `(coalesce(json_extract(${alias}.config_json, '$.firstTry'), 0) = 1
+  AND NOT EXISTS (SELECT 1 FROM step_dispatches AS ${alias}_prior INDEXED BY step_dispatches_run_created
+    WHERE ${alias}_prior.run_id = ${alias}.run_id AND ${alias}_prior.step_name = ${alias}.step_name
+      AND (${alias}_prior.created_at, ${alias}_prior.rowid) < (${alias}.created_at, ${alias}.rowid)
+      AND json_extract(${alias}_prior.config_json, '$.round') IS NOT json_extract(${alias}.config_json, '$.round')))`;
+
+/** A first try: attempt 1, or a lane of the step's first parallel round. Untagged rows from before lanes existed fall back to `attempt = 1`. */
+export const firstTry = (alias: string) => `(${alias}.attempt = 1 OR ${firstRoundLane(alias)})`;
 
 const REWORK = `(d.step_type = 'repair' OR NOT ${firstTry('d')} OR d.required_repair = 1)`;
 

@@ -18,8 +18,8 @@ interface Dispatch {
   stepType?: 'agent' | 'review' | 'repair' | 'command' | 'merge';
   route?: [runner: string, model: string, effort: string | null];
   attempt?: number;
-  /** A side-by-side parallel lane, tagged as the engine tags it in `config_json`. */
-  lane?: boolean;
+  /** The parallel round this dispatch ran as a side-by-side lane of, tagged as the engine tags it in `config_json`. */
+  lane?: string;
   outcome?: string;
   repair?: 0 | 1;
   /** input, cache read, cache write */
@@ -53,7 +53,7 @@ function projectWith(dispatches: Dispatch[]): DatabaseSync {
     addRun.run(d.run);
     insert.run(d.id, d.run, d.step, d.stepType, d.attempt, ...d.workflow, ...d.route, d.outcome, d.repair, ...d.tokens, d.telemetry, d.cost, d.source,
       d.activeMs, d.createdAt, d.createdAt, d.ended ? d.createdAt + 1 : null, d.heartbeatAt,
-      d.lane ? JSON.stringify({ round: 'r', lane: d.attempt - 1, firstTry: true }) : '{}');
+      d.lane ? JSON.stringify({ round: d.lane, lane: 0, firstTry: true }) : '{}');
   });
   return db;
 }
@@ -194,14 +194,20 @@ test('only the failing step owns its retry or repair, even with tied timestamps 
   db.close();
 });
 
-test('three side-by-side lanes are three first tries with no rework, even when one fails and a later retry runs', async () => {
-  const lanes = ['a', 'b', 'c'].map((id, n) => ({ id, run: 'one', step: 'review', stepType: 'review' as const, route: ['claude', `m${n}`, null] as [string, string, null], attempt: n + 1, lane: true }));
-  const [a, b, c] = lanes;
-  const db = projectWith([a, { ...b, outcome: 'failed' }, c]);
-  const rows = await rank(db);
-  expect(rows.map((row) => [row.firstAttemptCount, row.reworkCostUsd])).toEqual([[1, 0], [1, 0], [1, 0]]);
+test('side-by-side lanes of a first round are first tries with no rework; a later round after a repair is rework', async () => {
+  const untagged = ['a', 'b', 'c'].map((id, n): Dispatch => ({ id, run: 'one', step: 'review', stepType: 'review', route: ['claude', `m${n}`, null], attempt: n + 1 }));
+  const lanes = untagged.map((lane): Dispatch => ({ ...lane, lane: 'r1' }));
+  const rows = await rank(projectWith(lanes.map((lane) => (lane.id === 'b' ? { ...lane, outcome: 'failed' } : lane))));
+  expect(rows.map((row) => [row.model, row.firstAttemptCount, row.reworkCostUsd, row.finalPassRate]).sort()).toEqual([['m0', 1, 0, 1], ['m1', 1, 0, 0], ['m2', 1, 0, 1]]);
   expect(rows.find((row) => row.model === 'm1')?.firstPassRate).toBe(0);
   // Legacy: the same shape without the tag still counts attempts 2 and 3 as retries.
-  const legacy = await rank(projectWith(lanes.map((lane) => ({ ...lane, lane: false }))));
+  const legacy = await rank(projectWith(untagged));
   expect(legacy.reduce((n, row) => n + row.firstAttemptCount, 0)).toBe(1);
+
+  // Two lanes ask for changes, a repair runs, and round 2 re-reviews: round 2 is rework owned by round 1, never a first try.
+  const round1 = lanes.slice(0, 2).map((lane): Dispatch => ({ ...lane, run: 'two', repair: 1 }));
+  const fix: Dispatch = { id: 'fix', run: 'two', step: 'repair', stepType: 'repair', attempt: 3 };
+  const round2 = round1.map((lane, n): Dispatch => ({ ...lane, id: `${lane.id}2`, attempt: n + 4, repair: 0, lane: 'r2' }));
+  const rounds = (await rank(projectWith([...round1, fix, ...round2]))).filter((row) => row.stepName === 'review');
+  expect(rounds.map((row) => [row.model, row.dispatches, row.firstAttemptCount, row.reworkCostUsd, row.finalPassRate]).sort()).toEqual([['m0', 2, 1, 2, 1], ['m1', 2, 1, 2, 1]]);
 });
