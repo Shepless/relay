@@ -42,6 +42,8 @@ export class WorktreeSessionService {
     private readonly conn: SqlConnection,
     private readonly worktrees: Worktrees,
     private readonly pipeline: Pick<PipelineCoordinator, 'queueHandOff'>,
+    /** Stops the live preview showing a workspace's folder (previews of other folders keep running). */
+    private readonly stopPreviewOn: (folder: string) => Promise<void> = () => Promise.resolve(),
   ) {}
 
   /** Opens the pairing workspace of conversation `sessionId`, on its own branch from `main`. */
@@ -74,6 +76,7 @@ export class WorktreeSessionService {
       if (after.handedOffAt !== null && after.sliceId !== null) return { sliceId: after.sliceId, alreadyHandedOff: true };
       throw error;
     }
+    await this.stopPreview(worktree.path);
     return { sliceId, alreadyHandedOff: false };
   }
 
@@ -82,7 +85,18 @@ export class WorktreeSessionService {
     const row = this.session(sessionId);
     if (row.handedOffAt !== null) throw new Error('This workspace was handed off to review and merge, so it can no longer be discarded here');
     if (this.conn.prepare(REPLYING).get(sessionId)) throw new Error('A reply is still running or waiting in this conversation: stop it before discarding the workspace');
+    const live = this.worktrees.live('build', 'ready').concat(this.worktrees.live('build', 'busy')).find((each) => each.id === `pair-${sessionId}`);
+    if (live) await this.stopPreview(live.path);
     await this.worktrees.discardPair(sessionId);
+  }
+
+  /** A preview that cannot be stopped must not undo a hand-off or block a discard: it is reported and the idle sweep stops it later. */
+  private async stopPreview(folder: string): Promise<void> {
+    try {
+      await this.stopPreviewOn(folder);
+    } catch (error) {
+      console.error(`relay-engine: the preview of ${folder} could not be stopped:`, error);
+    }
   }
 
   private session(sessionId: string): SessionRow {

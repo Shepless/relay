@@ -80,3 +80,33 @@ test('a target spelled through a symlink starts the listed worktree; an unlisted
   }
   expect(folders).toEqual([listed[1]!.path]);
 });
+
+test('a targeted stop ends only the preview showing that worktree, and a start falls back to the main checkout once its worktree is gone', async () => {
+  const main = { branch: 'main', path: '/repo' };
+  const work = { branch: 'pair/x', path: '/repo-work' };
+  let listed = [main, work];
+  const store = controlStore({ now: 1 });
+  const folders: string[] = [];
+  let stops = 0;
+  const adapter = {
+    kind: 'console',
+    surface: 'console',
+    capabilities: { httpProxy: false, worktrees: true },
+    start: async (_: string, request: { folder: string }) => (folders.push(request.folder), running),
+    stop: async (): Promise<Read> => (stops++, { state: 'stopped', services: [] }),
+  } as unknown as Adapter;
+  const manager = new PreviewManager({ store, adapters: [adapter], targets: async () => listed, headCommit: async () => null, domain: null, idleMs: 60_000, now: () => 1 });
+  store.projects.add({ id: 'p-1', name: 'p', path: main.path, position: 10 });
+  manager.configure('p-1', { kind: 'console', name: 'job', command: 'node' });
+
+  await manager.control('p-1', { action: 'start', target: work });
+  await manager.control('p-1', { action: 'stop', onlyOn: '/elsewhere' });
+  expect(stops).toBe(0);
+  await manager.control('p-1', { action: 'stop', onlyOn: work.path });
+  expect(stops).toBe(1);
+
+  await manager.control('p-1', { action: 'start' });
+  listed = [main];
+  await manager.control('p-1', { action: 'restart' });
+  expect(folders).toEqual([work.path, work.path, main.path]);
+});

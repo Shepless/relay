@@ -265,7 +265,7 @@ export class PreviewManager {
       case 'rebuild':
         return this.start(projectId, input, input.action);
       case 'stop':
-        return this.stop(projectId);
+        return this.stopUnlessElsewhere(projectId, input.onlyOn);
       case 'refresh':
         return this.refresh(projectId);
       case 'pin':
@@ -277,6 +277,11 @@ export class PreviewManager {
       case 'clearLogs':
         return this.adapterOf(projectId).clearLogs?.(projectId);
     }
+  }
+
+  /** Stops the preview, or with `onlyOn` only when it shows that worktree, so previews of other checkouts keep running. */
+  private async stopUnlessElsewhere(projectId: string, onlyOn: string | undefined): Promise<void> {
+    if (onlyOn === undefined || this.shown.get(projectId)?.target?.path === onlyOn) await this.stop(projectId);
   }
 
   /** Opens the running web preview in the host's Preview Browser (or brings its tab forward). */
@@ -765,7 +770,7 @@ export class PreviewManager {
     const previous = this.shown.get(projectId);
     const adapter = this.adapterOfKind(config.kind);
     const moving = previous !== undefined && previous.adapter !== adapter;
-    const target = options.target === undefined ? (moving ? null : (previous?.target ?? null)) : await this.targetOf(projectId, options.target);
+    const target = options.target === undefined ? (moving ? null : await this.lastTarget(projectId, previous?.target ?? null)) : await this.targetOf(projectId, options.target);
     if (target !== null && !adapter.capabilities.worktrees) {
       throw new PreviewError('invalid', `A ${adapter.kind} preview runs the project's own checkout, not another branch or worktree`);
     }
@@ -806,6 +811,12 @@ export class PreviewManager {
     const adapter = this.adapters.get(kind);
     if (!adapter) throw new PreviewError('invalid', `No ${kind} preview adapter is registered`);
     return adapter;
+  }
+
+  /** The target last previewed, or null (the project's own checkout) once its worktree is gone, so a plain start never fails on a stale folder. */
+  private async lastTarget(projectId: string, last: PreviewTarget | null): Promise<PreviewTarget | null> {
+    if (last === null) return null;
+    return (await findListedPath(await this.options.targets(this.folderOf(projectId)), last.path)) === undefined ? null : last;
   }
 
   /** The asked-for target as one of the project's own worktrees (null: its own checkout); any other folder is refused. */

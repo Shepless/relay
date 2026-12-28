@@ -138,7 +138,8 @@ export const PREVIEW_PROCEDURES = {
       'action',
       // `args` run a console preview's command with these arguments, this once
       object({ action: literal('start'), ...startOptions, args: optional(array(string())) }),
-      object({ action: literal('stop') }),
+      // `onlyOn`: stop only a preview showing this worktree folder (a hand-off or discard), leaving any other one running
+      object({ action: literal('stop'), onlyOn: optional(name) }),
       object({ action: literal('restart'), ...startOptions, args: optional(array(string())) }),
       object({ action: literal('rebuild'), ...startOptions }),
       object({ action: literal('refresh') }),
