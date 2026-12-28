@@ -304,11 +304,21 @@ function outputProblem(output: StepOutputKind, step: WorkflowStep): WorkflowProb
     : stepProblem(step, 'output_release_report', 'a release step only outputs a report or none');
 }
 
-/** Parallel reviewers: 1 or 2, and only on a review step. */
-function parallelProblems(step: WorkflowStep): WorkflowProblem[] {
+/** Outputs a thinking step may leave and still run several models at once: none writes files or markup. */
+const FAN_OUT_OUTPUTS: readonly StepOutputKind[] = ['report', 'slices', 'none'];
+
+/** Whether `step` may run 2 or 3 models side by side: a code review, or a read-only thinking step (never build, repair, merge, command, gate, HTML design or code). */
+function fansOut(step: WorkflowStep, { kind }: Pick<WorkflowDefinition, 'kind'>): boolean {
+  if (kind === 'release' || step.adapter !== null) return false;
+  if (step.step_type === 'review') return true;
+  return kind === 'thinking' && step.step_type === 'agent' && FAN_OUT_OUTPUTS.includes(stepOutputOf(step));
+}
+
+/** Parallel models: 1, 2 or 3; above 1 only where `fansOut` allows. */
+function parallelProblems(step: WorkflowStep, workflow: WorkflowDefinition): WorkflowProblem[] {
   const { parallelModels } = step;
-  const valid = parallelModels === undefined || (step.step_type === 'review' && (parallelModels === 1 || parallelModels === 2 || parallelModels === 3));
-  return valid ? [] : [stepProblem(step, 'parallel_models_invalid', 'parallelModels is 1, 2 or 3, on a review step only')];
+  const valid = parallelModels === undefined || ((parallelModels === 1 || ((parallelModels === 2 || parallelModels === 3) && fansOut(step, workflow))));
+  return valid ? [] : [stepProblem(step, 'parallel_models_invalid', 'parallelModels is 1, 2 or 3, and above 1 only on a review step or a thinking step that outputs a report, slices or nothing')];
 }
 
 /** A model step's brief and output: a brief is non-blank and bounded; an output is one its workflow and step type allow. */
@@ -328,14 +338,14 @@ function playbookProblems(step: WorkflowStep, { kind, usesWorktree }: WorkflowDe
 /** Model steps may list models and carry a playbook; adapter steps name an adapter and nothing else. */
 function routeProblems(step: WorkflowStep, workflow: WorkflowDefinition): WorkflowProblem[] {
   if (isModelStepType(step.step_type)) {
-    return [...(step.adapter === null ? [] : [stepProblem(step, 'adapter_forbidden', 'must not name an adapter')]), ...slotProblems(step), ...playbookProblems(step, workflow), ...parallelProblems(step)];
+    return [...(step.adapter === null ? [] : [stepProblem(step, 'adapter_forbidden', 'must not name an adapter')]), ...slotProblems(step), ...playbookProblems(step, workflow), ...parallelProblems(step, workflow)];
   }
   return [
     ...(isBlank(step.adapter) ? [stepProblem(step, 'adapter_missing', 'needs an adapter')] : []),
     ...(step.models.length === 0 ? [] : [stepProblem(step, 'models_forbidden', 'must not list models')]),
     ...(step.brief === undefined ? [] : [stepProblem(step, 'brief_forbidden', 'must not have a brief')]),
     ...(step.output === undefined ? [] : [stepProblem(step, 'output_forbidden', 'must not name an output')]),
-    ...parallelProblems(step),
+    ...parallelProblems(step, workflow),
   ];
 }
 

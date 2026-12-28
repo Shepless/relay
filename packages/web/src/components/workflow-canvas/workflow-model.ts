@@ -414,7 +414,7 @@ const STEP_WORDS: { readonly [C in FixedStepCode]: string } = {
   output_code_worktree: 'Code output needs a worktree, which this workflow doesn’t build in',
   output_release_report: 'A Release step’s output is a report or none',
   models_repeat: 'The same model is listed twice',
-  parallel_models_invalid: 'Parallel reviewers is 1, 2 or 3, and only a Review step has it',
+  parallel_models_invalid: 'Parallel models is 1, 2 or 3, and above 1 only on a Review step or a Thinking step that outputs a report, slices or nothing',
 };
 
 /** One step's problem in plain words, read from the problem's typed fields. */

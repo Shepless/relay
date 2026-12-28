@@ -16,7 +16,7 @@ import {
   type WorkflowStep,
 } from './index';
 
-const { feature, research, release, architecture } = DEFAULT_WORKFLOW_TEMPLATES;
+const { feature, research, release, architecture, ui_design: ui } = DEFAULT_WORKFLOW_TEMPLATES;
 const step = (workflow: WorkflowDefinition, name: string): WorkflowStep => workflow.steps.find((s) => s.step_name === name)!;
 const without = (workflow: WorkflowDefinition, name: string): WorkflowStep[] => workflow.steps.filter((s) => s.step_name !== name);
 
@@ -82,12 +82,28 @@ test('a step is refused when routed the wrong way, with bad models or with bad l
   ]);
 });
 
-test('parallelModels is 1, 2 or 3 and sits on a review step alone', () => {
-  const withStep = (name: string, change: object) => ({ ...feature, steps: feature.steps.map((each) => (each.step_name === name ? { ...each, ...change } : each)) });
-  expect(workflowProblems(withStep('review', { parallelModels: 2 }))).toEqual([]);
-  expect(workflowProblems(withStep('review', { parallelModels: 4 as never }))).toEqual(['review: parallelModels is 1, 2 or 3, on a review step only']);
-  expect(workflowProblems(withStep('build', { parallelModels: 2 }))).toEqual(['build: parallelModels is 1, 2 or 3, on a review step only']);
-  expect(workflowProblems(withStep('test', { parallelModels: 2 }))).toEqual(['test: parallelModels is 1, 2 or 3, on a review step only']);
+test('parallelModels: 1 anywhere, 2 or 3 only on review steps and read-only thinking steps', () => {
+  const withStep = (workflow: WorkflowDefinition, name: string, change: object): WorkflowDefinition =>
+    ({ ...workflow, steps: workflow.steps.map((each) => (each.step_name === name ? { ...each, ...change } : each)) });
+  const refused = (name: string) => [`${name}: parallelModels is 1, 2 or 3, and above 1 only on a review step or a thinking step that outputs a report, slices or nothing`];
+  for (const width of [1, 2, 3] as const) {
+    expect(workflowProblems(withStep(feature, 'review', { parallelModels: width })), `review ${width}`).toEqual([]);
+    for (const output of ['report', 'slices', 'none'] as const) expect(workflowProblems(withStep(research, 'investigate', { parallelModels: width, output })), `${output} ${width}`).toEqual([]);
+    expect(workflowProblems(withStep(research, 'investigate', { parallelModels: width, output: undefined })), `default ${width}`).toEqual([]);
+  }
+  // a thinking workflow with a worktree may review, and its code-writing step stays at one
+  const worktree: WorkflowDefinition = { ...research, usesWorktree: true };
+  expect(workflowProblems(withStep(worktree, 'investigate', { parallelModels: 3, output: 'code' }))).toEqual(refused('investigate'));
+  expect(workflowProblems(withStep(worktree, 'investigate', { parallelModels: 1, output: 'code' }))).toEqual([]);
+  expect(workflowProblems(withStep(ui, 'design', { parallelModels: 2 }))).toEqual(refused('design'));
+  expect(workflowProblems(withStep(ui, 'design', { parallelModels: 1 }))).toEqual([]);
+  // delivery model steps other than review, and every non-model step
+  for (const name of ['build', 'repair', 'test', 'merge']) expect(workflowProblems(withStep(feature, name, { parallelModels: 2 })), name).toEqual(refused(name));
+  expect(workflowProblems(withStep(feature, 'human_gate', { parallelModels: 3 }))).toEqual(refused('human_gate'));
+  expect(workflowProblems(withStep(release, release.steps[0]!.step_name, { parallelModels: 2 }))).toEqual(refused(release.steps[0]!.step_name));
+  // the width itself is bounded
+  expect(workflowProblems(withStep(feature, 'review', { parallelModels: 4 }))).toEqual(refused('review'));
+  expect(workflowProblems(withStep(feature, 'review', { parallelModels: 0 }))).toEqual(refused('review'));
 });
 
 test('a playbook brief and output sit only on model steps: a bounded brief, a known output, and a verdict on a review step alone', () => {
