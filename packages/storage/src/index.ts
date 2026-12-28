@@ -13,6 +13,7 @@ export { openProjectDatabase } from './project/database';
 export { readProjectChecks, writeProjectChecks } from './project/checks';
 export { readLegacyRelay } from './project/legacy-relay';
 export { createLocalItem, editLocalItem, listOpenLocalItems, readLocalItem, type LocalItem } from './project/local-items';
+export { insertWorkLink, linkForRequest, moveLinkToPlan, type WorkItemKey, type WorkLink } from './project/work-links';
 export { discardWorktreeSession, isWorktreeSessionDiscarded, pairedSessionSql, registerWorktreeSession } from './project/worktree-sessions';
 export { readOnboarding, readsLegacyRelay, writeOnboarding, writeProjectSetup, type ProjectSetup } from './project/onboarding';
 export { EfficiencyStore, type HealthRun } from './project/efficiency';
@@ -20,7 +21,7 @@ export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readT
 export { costSourceOf, readReleaseRollups, readReleaseSlices } from './project/efficiency-releases';
 export { readSliceWaterfall } from './project/efficiency-waterfall';
 export { kindOfStored, readEffectiveAttachments } from './roadmap/attachments';
-export { OPEN_RELEASE, RevisionConflict, RoadmapStore, writeLanded, type LandedRange } from './roadmap/store';
+export { OPEN_RELEASE, RevisionConflict, RoadmapStore, writeLanded, type LandedRange, type NewMilestone } from './roadmap/store';
 export { BlobStore } from './blobs/store';
 export { backfillQuestionSummaries, backfillToolCallSummaries, ItemPayloads, QUESTION_CARDS, toolCallOutput } from './blobs/payloads';
 export { backfillBlobSearch, searchChatItems, upsertItemSearch } from './blobs/search';

@@ -54,3 +54,14 @@ export function linkForOwner(conn: Pick<SqlConnection, 'prepare'>, owner: WorkLi
   const [column, value] = 'sliceId' in owner ? ['slice_id', owner.sliceId] : 'sessionId' in owner ? ['session_id', owner.sessionId] : ['milestone_id', owner.milestoneId];
   return conn.prepare(`SELECT ${COLUMNS} FROM work_links WHERE ${column} = ?`).get(value) as WorkLink | undefined;
 }
+
+/** The link a start request made, if that request was served before. */
+export function linkForRequest(conn: Pick<SqlConnection, 'prepare'>, requestId: string): WorkLink | undefined {
+  return conn.prepare(`SELECT ${COLUMNS} FROM work_links WHERE request_id = ?`).get(requestId) as WorkLink | undefined;
+}
+
+/** A quick task promoted into a plan: its link now belongs to the plan's milestone, keeping its item key and request. */
+export function moveLinkToPlan(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sliceId: string, milestoneId: string): void {
+  const moved = conn.prepare("UPDATE work_links SET slice_id = NULL, milestone_id = ?, kind = 'plan' WHERE slice_id = ? RETURNING id").get(milestoneId, sliceId) as { id: string } | undefined;
+  if (moved) conn.changed('work_links', moved.id);
+}

@@ -1,7 +1,7 @@
 // `slice` `save_batch`: the batch's validation (unique keys, valid plans, deps that name a slice of the batch or the project,
 // no cycle) before `RoadmapStore`'s one atomic write.
 import { computeSliceWaves, isId, SLICE_BATCH_MAX, SLICE_KINDS, validatePlan } from '@relay-v3/contract';
-import { RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { RoadmapStore, type NewMilestone, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { workflowSlugOf, type Args } from './pipeline-tools';
 
@@ -84,11 +84,28 @@ function parallelismOf({ sliceCount, waves, maxParallel, isSerialChain }: Return
   return { scope: 'batch', sliceCount, waves, maxParallel, isSerialChain, ...(warned ? { warning: SERIAL_WARNING } : {}) };
 }
 
+/** How a batch is written when it is more than the plain save: ids fixed by the caller, a milestone made with it, work written with it. */
+interface BatchOptions {
+  /** One id per slice, in order; absent, each is random. A start derives them from its request so a retry finds them. */
+  readonly ids?: readonly string[];
+  /** Made in the same transaction, as `milestoneId`'s milestone, which then need not exist. */
+  readonly milestone?: NewMilestone;
+  /** Runs in the same transaction before the slices are written; throwing refuses the whole batch. */
+  readonly inTx?: () => void;
+}
+
+/** The batch's slice ids: the caller's, checked, or random ones. */
+function idsOf({ ids, milestone }: BatchOptions, count: number, milestoneId: string): readonly string[] {
+  if (ids && ids.length !== count) throw new Error('A batch needs one id per slice');
+  if (milestone && milestone.id !== milestoneId) throw new Error('The milestone made with a batch is the one it is saved in');
+  return ids ?? Array.from({ length: count }, () => randomUUID());
+}
+
 /**
  * Plans 1 to SLICE_BATCH_MAX slices in milestone `milestoneId` in one `BEGIN IMMEDIATE` write: a slice's `deps` name a slice of the batch by its `key`
  * (before or after it) or an existing slice by id. Everything is checked first and the slices are written before their deps, so one fault writes nothing.
  */
-export function saveSliceBatch(conn: SqlConnection, args: Args, sent: Parameters<typeof workflowSlugOf>[1], now: number): BatchSaved {
+export function saveSliceBatch(conn: SqlConnection, args: Args, sent: Parameters<typeof workflowSlugOf>[1], now: number, options: BatchOptions = {}): BatchSaved {
   const { milestoneId, slices } = args;
   if (typeof milestoneId !== 'string' || !isId('milestone', milestoneId)) throw new Error('milestoneId must be the milestone the slices belong to');
   if (!Array.isArray(slices) || slices.length < 1 || slices.length > SLICE_BATCH_MAX) throw new Error(`slices must list 1 to ${SLICE_BATCH_MAX} slices`);
@@ -106,16 +123,19 @@ export function saveSliceBatch(conn: SqlConnection, args: Args, sent: Parameters
   const edges = items.map(({ deps }) => deps.flatMap((dep) => index.get(dep) ?? []));
   const found = batchWaves(edges, items);
 
-  const ids = items.map(() => randomUUID());
+  const ids = idsOf(options, items.length, milestoneId);
   const planned = items.map((item, at) => ({
     id: ids[at] as string, title: item.title, plan: item.plan, kind: item.kind, workflow: item.workflow ?? null,
     deps: item.deps.map((dep) => (index.has(dep) ? ids[index.get(dep) as number] as string : dep)),
   }));
-  const slugs = new RoadmapStore(conn, () => now).addPlannedSlices(milestoneId, planned, () => {
-    if (!conn.prepare(MILESTONE_EXISTS).get(milestoneId)) throw new Error(`No milestone ${milestoneId}`);
+  const roadmap = new RoadmapStore(conn, () => now);
+  const guard = (): void => {
+    if (!options.milestone && !conn.prepare(MILESTONE_EXISTS).get(milestoneId)) throw new Error(`No milestone ${milestoneId}`);
     const missing = missingSlices(conn, external);
     if (missing.length > 0) throw new Error(`The batch is not saved: deps name no slice of this project: ${missing.join(', ')}`);
-  });
+    options.inTx?.();
+  };
+  const slugs = options.milestone ? roadmap.addMilestonePlan(options.milestone, planned, guard) : roadmap.addPlannedSlices(milestoneId, planned, guard);
   const saved = items.map((item, at) => ({
     ...(item.key === undefined ? {} : { key: item.key }), sliceId: ids[at] as string, title: item.title, slug: slugs[at] as string,
     checks: item.checks, tasks: item.tasks, wave: found.wavesById.get(at) as number,

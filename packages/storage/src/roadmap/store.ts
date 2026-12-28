@@ -20,7 +20,7 @@ export class RevisionConflict extends Error {
   }
 }
 
-interface NewMilestone {
+export interface NewMilestone {
   readonly id: string;
   readonly title: string;
   readonly position: number;
@@ -366,17 +366,33 @@ export class RoadmapStore {
   addPlannedSlices(milestoneId: string, slices: readonly (PlannedSlice & { readonly lanes?: readonly string[] })[], guard?: () => void): string[] {
     return this.conn.transaction(() => {
       guard?.();
-      const now = this.now();
-      const slugs = slices.map((slice) => {
-        const slug = insertPlanned(this.conn, now, milestoneId, slice);
-        this.conn.changed('slices', slice.id);
-        return slug;
-      });
-      for (const slice of slices) writeDeps(this.conn, slice);
-      bumpMilestones(this.conn, now, milestoneId);
-      this.conn.changed('milestones', milestoneId);
-      return slugs;
+      return this.writePlanned(milestoneId, slices);
     });
+  }
+
+  /**
+   * Creates `milestone` and plans `slices` in it, all or none. `inTx` runs first in the same transaction, once the milestone
+   * exists: it throws to refuse, or writes what must stand or fall with the plan (a work link).
+   */
+  addMilestonePlan(milestone: NewMilestone, slices: readonly (PlannedSlice & { readonly lanes?: readonly string[] })[], inTx?: () => void): string[] {
+    return this.conn.transaction(() => {
+      this.insertMilestone(milestone);
+      inTx?.();
+      return this.writePlanned(milestone.id, slices);
+    });
+  }
+
+  private writePlanned(milestoneId: string, slices: readonly (PlannedSlice & { readonly lanes?: readonly string[] })[]): string[] {
+    const now = this.now();
+    const slugs = slices.map((slice) => {
+      const slug = insertPlanned(this.conn, now, milestoneId, slice);
+      this.conn.changed('slices', slice.id);
+      return slug;
+    });
+    for (const slice of slices) writeDeps(this.conn, slice);
+    bumpMilestones(this.conn, now, milestoneId);
+    this.conn.changed('milestones', milestoneId);
+    return slugs;
   }
 
   /**

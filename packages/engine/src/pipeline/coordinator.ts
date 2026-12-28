@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { isId, plainLabel, problem, type ReviewVerdict, type RpcHandlerMap, type RpcInput, type RpcOutput, type SliceId, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, readProjectChecks, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, readProjectChecks, moveLinkToPlan, RevisionConflict, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { clearJobRefs } from '../git/bundle';
 import type { MergeQueue } from '../git/merge-queue';
 import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests, type WaitingPullRequest } from '../git/milestone-branch';
@@ -249,7 +249,7 @@ export class PipelineCoordinator {
     this.handlers = {
       // Async, so a refused request rejects rather than throws.
       'pipeline.build': async (input) => {
-        if (input.target === 'quick') return this.buildQuick(input);
+        if (input.target === 'quick') return this.startQuick(input);
         return input.target === 'slice' ? this.build(input.sliceId, input.whenReady === true, input.leadSessionId) : this.buildReady(input.milestoneId, input.leadSessionId);
       },
       'pipeline.runWorkflow': (input) => {
@@ -535,7 +535,8 @@ export class PipelineCoordinator {
   }
 
   /** Creates a standalone quick task and queues it, both or neither; a retried `requestKey` answers the task already made. */
-  private buildQuick({ intent, title, fileHints, requestKey, leadSessionId }: Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>): { queued: SliceId[]; notice?: string } {
+  /** `buildQuick`, with `inTx` (a backlog item's work link) written in the same transaction, so the task and its link stand or fall together. */
+  startQuick({ intent, title, fileHints, requestKey, leadSessionId }: Extract<RpcInput<'pipeline.build'>, { target: 'quick' }>, inTx?: () => void): { queued: SliceId[]; notice?: string } {
     const task = { id: quickTaskId(requestKey), intent: quickIntent(intent), lanes: quickFileHints(fileHints) };
     const notice = readProjectChecks(this.conn).length === 0 ? NO_CHECK_NOTICE : undefined;
     const answer = { queued: [task.id], ...(notice ? { notice } : {}) };
@@ -545,7 +546,10 @@ export class PipelineCoordinator {
       return answer;
     }
     this.assertQuickWorkflow();
-    new RoadmapStore(this.conn, this.now).createQuickTask({ ...task, title: quickTitle(task.intent, title) }, () => this.enqueue([task.id], leadSessionId, notice));
+    new RoadmapStore(this.conn, this.now).createQuickTask({ ...task, title: quickTitle(task.intent, title) }, () => {
+      inTx?.();
+      this.enqueue([task.id], leadSessionId, notice);
+    });
     this.pump();
     return answer;
   }
@@ -595,7 +599,10 @@ export class PipelineCoordinator {
     const milestoneId = randomUUID();
     if (!isId('milestone', milestoneId)) throw new Error(`randomUUID gave a non-canonical id ${milestoneId}`);
     const next = roadmap.promoteQuickTask(sliceId, revision, { id: milestoneId, title: milestoneTitle ?? task.title, ...roadmap.nextMilestone() },
-      () => void writeMove(this.conn, { sliceId, event: 'promoted', at: this.now() }));
+      () => {
+        writeMove(this.conn, { sliceId, event: 'promoted', at: this.now() });
+        moveLinkToPlan(this.conn, sliceId, milestoneId);
+      });
     return { milestoneId, sliceId, revision: next };
   }
 

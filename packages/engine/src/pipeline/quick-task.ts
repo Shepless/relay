@@ -48,11 +48,14 @@ export function quickTitle(intent: string, title = ''): string {
   return cardTitle(title) || cardTitle(intent.split('\n').find((each) => each.trim() !== '') ?? '') || 'Quick task';
 }
 
+/** A canonical UUID derived from `seed`: the same seed always gives the same id, so a retried request finds what it made. */
+export function derivedUuid(seed: string): string {
+  return createHash('sha256').update(seed).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
+}
+
 /** The new task's id: the same for every retry of one `requestKey`, so the slice itself records that the request was served. */
 export function quickTaskId(requestKey: string | undefined): SliceId {
-  const id = requestKey === undefined
-    ? randomUUID()
-    : createHash('sha256').update(`quick-task:${requestKey}`).digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, '$1-$2-$3-$4-$5');
+  const id = requestKey === undefined ? randomUUID() : derivedUuid(`quick-task:${requestKey}`);
   if (!isId('slice', id)) throw new Error(`Quick task id ${id} is not canonical`);
   return id;
 }
