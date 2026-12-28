@@ -4,9 +4,9 @@ import { useCallback, useRef, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
 import { useTransport } from '../transport/react';
+import { AuditScheduleControl, scheduleText } from './architecture/AuditScheduleControl';
 import { DeepAuditPlan, useDeepPlan, type DeepPlanState } from './architecture/DeepAuditPlan';
 import { Button } from './relay/Button';
-import { Switch } from './relay/Form';
 import { EmptyState, FlatGroup, FlatList, FlatListRow, SettingRow } from './relay/Panel';
 import { useRemote } from './SettingsPanel';
 import { describeCron, utcText } from './trigger-schedule';
@@ -18,14 +18,8 @@ export type Reminder = Listed['reminders'][number];
 export const AUDIT_TITLE = 'Architecture Deep Audit';
 export const REMINDERS_TITLE = 'Scheduled tasks & reminders';
 
-/** Which projects the unasked daily audit covers; the engine's limit on automatic audits. */
-export const AUTO_AUDIT_COPY = 'Automatic daily Deep audits run on projects up to 8 code groups. Larger projects keep quick re-checks on flagged code, and you run full Deep audits yourself';
-
 /** When the audit runs, in one line. */
-export function auditText({ autoRefresh, active }: AuditSchedule): string {
-  if (!autoRefresh) return 'Auto-refresh off';
-  return active ? 'After merges: a Deep audit at most once a day (up to 8 code groups), plus a quick re-check of flagged code at most every 15 minutes' : 'Waiting for the first review';
-}
+export const auditText = ({ schedule, nextRunAt }: AuditSchedule): string => scheduleText(schedule, nextRunAt);
 
 /** When the code was last reviewed, how deeply, and when that last happened unasked. */
 function reviewedText({ lastReviewedAt, lastDepth, lastAutoRefreshAt }: AuditSchedule): string {
@@ -88,15 +82,13 @@ export function AuditDetail({ projectId, schedule, phone }: { readonly projectId
   return (
     <div className="flex flex-col gap-3 px-4 py-3 tabular-nums md:px-0">
       <SettingRow
-        label="Auto-refresh after merges"
-        description={schedule.active ? AUTO_AUDIT_COPY : `${auditText(schedule)}. ${AUTO_AUDIT_COPY}`}
+        label="Deep audit schedule"
+        description={auditText(schedule)}
         control={(
-          <Switch
-            touch={phone}
-            aria-label="Auto-refresh after merges"
-            checked={schedule.autoRefresh}
-            disabled={busy === 'toggle'}
-            onCheckedChange={(enabled) => run('toggle', () => socket.call('architecture.act', { op: 'setAutoRefresh', enabled }, projectId), 'Not changed')}
+          <AuditScheduleControl
+            schedule={schedule.schedule}
+            disabled={busy === 'schedule'}
+            onSave={(next) => run('schedule', () => socket.call('architecture.act', { op: 'setSchedule', schedule: next }, projectId), 'Not changed')}
           />
         )}
       />

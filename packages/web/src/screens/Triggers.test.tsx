@@ -379,14 +379,27 @@ test('the audit schedule toggles, runs Deep and links to Architecture; a pending
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: AUDIT, reminders: [{ ...REMINDER, note: '## **Check**\n#42 merged?' }] });
   expect(heading()).toBe('Architecture Deep Audit');
-  click('Auto-refresh after merges');
-  expect(document.body.textContent).toContain('Automatic daily Deep audits run on projects up to 8 code groups');
-  await screen.answer('architecture.get', { ...SCANNED, deepPlan: { ...PLAN, planId: null, reason: 'Automatic Deep audits read at most 8 groups; this one needs 12. Start it yourself to run it.' } });
-  expect(document.body.textContent).toContain('this one needs 12');
+  expect(document.body.textContent).toContain('After merges');
+  expect(document.body.textContent).not.toContain('code groups');
+  const pick = (aria: string, label: string) => {
+    const enter = (element: Element) => act(() => { element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    enter(document.querySelector(`[aria-label="${aria}"]`) as Element);
+    enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === label) as Element);
+  };
+  pick('Deep audit schedule', 'Weekly');
+  await screen.answer('architecture.act', SCANNED);
+  pick('Deep audit schedule', 'Daily');
+  await screen.answer('architecture.act', SCANNED);
+  await screen.answer('architecture.get', { ...SCANNED, deepPlan: { ...PLAN, planId: null, reason: 'This one needs 12 groups.' } });
+  expect(document.body.textContent).toContain('needs 12 groups');
   click('Run Deep now');
-  expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([{ op: 'setAutoRefresh', enabled: false }, { op: 'planDeep' }]);
+  expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([
+    { op: 'setSchedule', schedule: { mode: 'weekly', dayOfWeek: 0, hour: 3, minute: 0 } },
+    { op: 'setSchedule', schedule: { mode: 'daily', hour: 2, minute: 0 } },
+    { op: 'planDeep' },
+  ]);
   await screen.answer('architecture.act', { ...SCANNED, deepPlan: PLAN });
-  expect(screen.calls('architecture.act')).toHaveLength(2);
+  expect(screen.calls('architecture.act')).toHaveLength(3);
   click('Start Deep audit', sheet() as HTMLElement);
   expect(screen.calls('architecture.act').at(-1)?.input).toEqual({ op: 'analyze', depth: 'deep', planId: PLAN.planId });
   await press(rows()[1]);

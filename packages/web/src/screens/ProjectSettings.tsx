@@ -4,7 +4,7 @@ import { RetentionSelect } from '../components/CleanupSheet';
 import { ProjectPipelinePanel } from '../components/ProjectPipelinePanel';
 import { Monogram } from '../components/relay/Badge';
 import { RemoveProjectDialog, type RemoveTarget } from '../components/RemoveProjectDialog';
-import { AUTO_AUDIT_COPY } from '../components/ScheduledDetails';
+import { AuditScheduleControl, scheduleText } from '../components/architecture/AuditScheduleControl';
 import { Button, IconButton } from '../components/relay/Button';
 import { Input, Switch } from '../components/relay/Form';
 import { Icon, type IconName } from '../components/relay/Icon';
@@ -105,7 +105,7 @@ function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) 
   const socket = useTransport();
   const architecture = useRemote(() => socket.call('architecture.get', {}, projectId));
   const view = architecture.value;
-  const toggle = (label: string, checked: boolean, op: 'setEnabled' | 'setAutoRefresh') => (
+  const toggle = (label: string, checked: boolean, op: 'setEnabled') => (
     <Switch
       aria-label={label}
       checked={checked}
@@ -127,9 +127,15 @@ function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) 
       {view?.enabled && (
         <FlatSettingRow
           icon="refresh-cw"
-          label="Auto-check after merges"
-          description={`After your first Update map. ${AUTO_AUDIT_COPY}. Uses AI tokens`}
-          control={toggle('Auto-check after merges', view.autoRefresh, 'setAutoRefresh')}
+          label="Deep audit schedule"
+          description={`${scheduleText(view.schedule, view.nextRunAt)}. After your first Update map. Uses AI tokens`}
+          control={(
+            <AuditScheduleControl
+              schedule={view.schedule}
+              disabled={architecture.busy}
+              onSave={(schedule) => void architecture.run(() => socket.call('architecture.act', { op: 'setSchedule', schedule }, projectId))}
+            />
+          )}
         />
       )}
     </>

@@ -360,7 +360,7 @@ function SelectedTriggerBrowser({ onNew, projectId, listing, selection, phone, w
 function builtinRows({ architectureSchedule, reminders }: Listing): readonly { readonly id: Builtin; readonly title: string; readonly detail: string; readonly tone: StatusTone }[] {
   const audit = architectureSchedule === null ? [] : [{
     id: 'architecture' as const, title: AUDIT_TITLE, detail: auditText(architectureSchedule),
-    tone: (architectureSchedule.autoRefresh ? 'completed' : 'archived') as StatusTone,
+    tone: (architectureSchedule.schedule.mode !== 'manual' ? 'completed' : 'archived') as StatusTone,
   }];
   const tone: StatusTone = reminders.some((reminder) => reminder.enabled) ? 'planned' : 'archived';
   return [...audit, { id: 'reminders', title: REMINDERS_TITLE, detail: remindersText(reminders), tone }];

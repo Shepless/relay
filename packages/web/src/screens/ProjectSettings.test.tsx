@@ -108,7 +108,7 @@ test('General renames the project, previewing its new address, and says a refuse
   expect(defaults.querySelector('[role="status"]')?.textContent).toBe('Name saved');
   expect(screen.calls('global.projects.rename').at(-1)).toEqual({ projectId: 'p1', name: 'New App' });
 });
-test('General renders the Architecture map switch and toggles architecture.act setEnabled', async () => {
+test('General renders the Architecture map switch and the Deep audit schedule, saved through architecture.act', async () => {
   const screen = renderSettings();
   const archView = (enabled: boolean, autoRefresh = true) => ({
     enabled, autoRefresh, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
@@ -126,12 +126,14 @@ test('General renders the Architecture map switch and toggles architecture.act s
   act(() => toggle.click());
   await screen.answer('architecture.act', archView(true));
   expect(toggle.getAttribute('aria-checked')).toBe('true');
-  const daily = defaults.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Auto-check after merges"]')!;
-  expect(defaults.textContent).toContain('Automatic daily Deep audits run on projects up to 8 code groups');
-  act(() => daily.click());
-  await screen.answer('architecture.act', archView(true, false));
-  expect(daily.getAttribute('aria-checked')).toBe('false');
-  expect(screen.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }, { op: 'setAutoRefresh', enabled: false }]);
+  expect(defaults.textContent).toContain('After merges');
+  expect(defaults.textContent).not.toContain('code groups');
+  const enter = (element: Element) => act(() => { element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+  enter(defaults.querySelector('[aria-label="Deep audit schedule"]')!);
+  enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === 'Daily')!);
+  await screen.answer('architecture.act', { ...archView(true), schedule: { mode: 'daily', hour: 2, minute: 0 }, nextRunAt: Date.UTC(2026, 11, 29, 2) });
+  expect(defaults.textContent).toContain('Daily at 02:00 UTC · next 2026-12-29 02:00 UTC');
+  expect(screen.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }, { op: 'setSchedule', schedule: { mode: 'daily', hour: 2, minute: 0 } }]);
 });
 test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
   renderSettings(`${SETTINGS}?tab=engine`);
