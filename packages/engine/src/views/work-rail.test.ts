@@ -740,3 +740,19 @@ test.each([['d1', 'd2'], ['d2', 'd1']])('a dual review keeps its slot wait until
   expect(one.active[0]?.waitingFor).toBe('agent_slot');
   expect(grant(one, last).active[0]).not.toHaveProperty('waitingFor');
 });
+
+test('a playbook step with parallel lanes reads succeeded when a peer did, lists every lane, and adds no statement', () => {
+  const { engine, addRun } = playbookEngine();
+  addRun(2, { withCard: false });
+  const insert = engine.conn.db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, summary, config_json, attempt, created_at, updated_at, ended_at)
+    VALUES (?, ?, 'investigate', 'agent', 'ended', ?, ?, ?, ?, 3, 4, 4)`);
+  insert.run('l0', RUN(2), 'succeeded', 'Kept report "Findings": reports/a.md', '{"round":"r","lane":0}', 1);
+  insert.run('l1', RUN(2), 'failed', 'timed out', '{"round":"r","lane":1}', 2);
+  const statements: string[] = [];
+  const { playbooks } = workRailSource({ prepare: (text) => (statements.push(text), engine.conn.db.prepare(text)) }).load();
+  const [investigate] = playbooks[0]!.steps;
+  expect(investigate?.status).toBe('succeeded');
+  expect(investigate?.lanes?.map(({ lane, state }) => [lane, state])).toEqual([[0, 'succeeded'], [1, 'failed']]);
+  expect(investigate?.lanes?.[0]?.artifacts).toEqual([{ type: 'report', title: 'Findings', path: 'reports/a.md' }]);
+  expect(statements.filter((text) => text.includes('FROM step_dispatches AS d WHERE run_id IN'))).toHaveLength(1);
+});

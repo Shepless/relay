@@ -12,7 +12,7 @@ import { enabledSteps, stepOutputOf, type AbTestCard, type LifecycleState, type 
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 import { keptIn } from '../pipeline/kept-records';
-import { parkedStepName, stepStatusOf } from '../pipeline/playbook-steps';
+import { lanesOf, parkedStepName, roundOf, stepStatusOf } from '../pipeline/playbook-steps';
 import { REBASE_REPAIR, REPLAN } from '../pipeline/policy';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { projectTrack } from './track';
@@ -140,6 +140,7 @@ const PLAYBOOK_BY_ID = `SELECT 0 AS arm, ${PLAYBOOK_COLUMNS} ${PLAYBOOK_FROM.rep
 /** Every dispatch of the shown Playbook runs, oldest first, read by primary-key-bounded `run_id` seeks. */
 const DISPATCHES = `SELECT run_id AS runId, step_name AS stepName, outcome, created_at AS startedAt, ended_at AS endedAt,
     runner_kind AS runner, model_id AS model, summary,
+    json_extract(config_json, '$.round') AS round, json_extract(config_json, '$.lane') AS lane,
     (SELECT s.id FROM sessions AS s WHERE s.dispatch_id = d.id ORDER BY s.created_at DESC LIMIT 1) AS sessionId
   FROM step_dispatches AS d WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY run_id, d.rowid`;
 /** The runs that own the changed dispatches, by primary-key lookups. */
@@ -207,6 +208,8 @@ interface DispatchRow {
   readonly model: string | null;
   readonly summary: string | null;
   readonly sessionId: RailStep['sessionId'];
+  readonly round: string | null;
+  readonly lane: number | null;
 }
 
 interface RailRow extends HoldColumns {
@@ -288,11 +291,14 @@ const ORDERS: readonly [Order, Order] = [
 const keepList = <T>(old: readonly T[], next: T[]): readonly T[] =>
   old.length === next.length && old.every((slice, i) => slice === next[i]) ? old : next;
 
-/** A step's latest dispatch's runner, model and summary, each only when it has one. */
-function attemptMeta(attempt: DispatchRow | undefined): Pick<RailStep, 'runner' | 'model' | 'summary'> {
+/** A step's latest dispatch's runner, model and summary, each only when it has one; a parallel round adds every lane with the records it kept. */
+function attemptMeta(dispatches: readonly DispatchRow[], stepName: string): Pick<RailStep, 'runner' | 'model' | 'summary' | 'lanes'> {
+  const round = roundOf(dispatches, stepName);
+  const attempt = round.at(-1);
+  const lanes = lanesOf(round)?.map((lane, at) => ({ ...lane, artifacts: keptIn(round[at]?.summary ?? null) }));
   return {
     ...(attempt?.runner ? { runner: attempt.runner } : {}), ...(attempt?.model ? { model: attempt.model } : {}),
-    ...(attempt?.summary ? { summary: attempt.summary } : {}),
+    ...(attempt?.summary ? { summary: attempt.summary } : {}), ...(lanes ? { lanes } : {}),
   };
 }
 
@@ -307,7 +313,7 @@ function playbookFromCard(row: PlaybookRow, text: string, dispatches: readonly D
     runId, workflowSlug, title, objective: row.objective, state, error, createdAt: row.createdAt, updatedAt: row.updatedAt,
     steps: steps.map(({ name, type, output, status, sessionId, artifacts, startedAt, endedAt, gateNote }) => (
       { name, type, output, status, sessionId, artifacts, startedAt, endedAt, ...(gateNote === undefined ? {} : { gateNote }),
-        ...attemptMeta(dispatches.findLast((each) => each.stepName === name)) })),
+        ...attemptMeta(dispatches, name) })),
   };
 }
 
@@ -322,11 +328,12 @@ function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): 
   const steps = enabledSteps(workflow);
   const parked = parkedStepName(row, steps.map((step) => step.step_name), dispatches);
   const shown = steps.map((step): RailStep => {
-    const attempt = dispatches.findLast((each) => each.stepName === step.step_name);
+    const round = roundOf(dispatches, step.step_name);
+    const attempt = round.at(-1);
     const kept = attempt?.outcome === 'revised' ? undefined : attempt;
     return {
-      name: step.step_name, type: step.step_type, output: stepOutputOf(step), status: stepStatusOf(attempt, row, step.step_name === parked),
-      sessionId: kept?.sessionId ?? null, artifacts: keptIn(kept?.summary ?? null), startedAt: attempt?.startedAt ?? null, endedAt: attempt?.endedAt ?? null, ...attemptMeta(attempt),
+      name: step.step_name, type: step.step_type, output: stepOutputOf(step), status: stepStatusOf(round, row, step.step_name === parked),
+      sessionId: kept?.sessionId ?? null, artifacts: keptIn(kept?.summary ?? null), startedAt: attempt?.startedAt ?? null, endedAt: attempt?.endedAt ?? null, ...attemptMeta(dispatches, step.step_name),
     };
   });
   const state = open ? (row.state === 'awaiting_gate' ? 'awaiting_gate' : 'running') : (row.state as RailPlaybook['state']);

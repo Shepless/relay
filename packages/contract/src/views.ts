@@ -6,7 +6,7 @@ import { prState } from './rpc/roadmap';
 import { pairingWorkspaces } from './rpc/workspace';
 import { ABTEST_STEPS } from './abtest';
 import { STEP_OUTPUT_KINDS } from './pipeline';
-import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp } from './rpc/common';
+import { count, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
 /**
@@ -127,6 +127,8 @@ const workRailPlaybookStep = object({
   gateNote: optional(string()),
   /** The latest dispatch's runner and model, and what it reported when it ended. */
   runner: optional(name), model: optional(string()), summary: optional(string()),
+  /** Every lane of a step that ran several models side by side, in lane order; absent for a single-model step. */
+  lanes: optional(array(parallelLane)),
 });
 /** One Thinking Playbook run on Lead Chat's rail: its objective, its state and its steps, as its chat card draws them. */
 const workRailPlaybook = object({

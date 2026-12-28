@@ -38,6 +38,15 @@ export const name = string(1);
 /** Epoch milliseconds. */
 export const timestamp = number({ integer: true, min: 0 });
 export const count = number({ integer: true, min: 0 });
+
+/** One model's lane of a playbook step that ran several side by side: its transcript, what it reported and the records it kept. */
+export const parallelLane = object({
+  lane: count,
+  state: oneOf(['running', 'succeeded', 'failed', 'interrupted', 'revised']),
+  sessionId: nullable(sessionId),
+  runner: optional(name), model: optional(string()), summary: optional(string()),
+  artifacts: array(object({ type: oneOf(['report', 'design', 'screenshot']), title: string(), path: string() })),
+});
 /** How hard the host is pressed, from idle headroom to a hard floor. */
 const PRESSURE_LEVELS = ['normal', 'elevated', 'saturated', 'critical'] as const;
 export const pressureLevel = oneOf(PRESSURE_LEVELS);

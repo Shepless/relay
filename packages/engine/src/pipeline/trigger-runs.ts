@@ -9,7 +9,7 @@ import { resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { keptIn } from './kept-records';
 import { type Artifact, type PlaybookCard } from './playbook-runner';
-import { parkedStepName, stepStatusOf, type PlaybookStepStatus } from './playbook-steps';
+import { lanesOf, parkedStepName, roundOf, stepStatusOf, type LaneDetail, type PlaybookStepStatus } from './playbook-steps';
 
 interface TriggerRunStep {
   readonly name: string;
@@ -21,6 +21,8 @@ interface TriggerRunStep {
   readonly summary: string | null;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
+  /** Each lane of a step that ran several models side by side, with its own transcript, summary and kept reports; absent for a single-model step. */
+  readonly lanes?: readonly (LaneDetail<SessionId> & { readonly artifacts: readonly Artifact[] })[];
 }
 
 export interface TriggerRunItem {
@@ -63,6 +65,10 @@ interface DispatchRow {
   readonly startedAt: number;
   readonly endedAt: number | null;
   readonly sessionId: SessionId | null;
+  readonly round: string | null;
+  readonly lane: number | null;
+  readonly runner: string | null;
+  readonly model: string | null;
 }
 
 const REPORT_PREVIEW_MAX_BYTES = 16_384;
@@ -73,6 +79,7 @@ const RUNS = `SELECT id AS runId, lead_session_id AS leadSessionId, state, pipel
   FROM runs WHERE trigger_id = ? ORDER BY created_at DESC LIMIT ?`;
 // Oldest attempt first, so the last row of a step is its latest attempt.
 const DISPATCHES = `SELECT sd.run_id AS runId, sd.step_name AS stepName, sd.step_type AS stepType, sd.outcome, sd.summary, sd.last_error AS lastError,
+  sd.runner_kind AS runner, sd.model_id AS model, json_extract(sd.config_json, '$.round') AS round, json_extract(sd.config_json, '$.lane') AS lane,
   sd.cost_usd AS costUsd, sd.cost_source AS costSource, sd.created_at AS startedAt, sd.ended_at AS endedAt,
   (SELECT s.id FROM sessions s WHERE s.dispatch_id = sd.id ORDER BY s.created_at DESC LIMIT 1) AS sessionId
   FROM step_dispatches sd WHERE sd.run_id IN (SELECT value FROM json_each(?)) ORDER BY sd.run_id, sd.created_at, sd.attempt`;
@@ -116,10 +123,15 @@ function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: Playbook
     : [...new Map(dispatches.map((each) => [each.stepName, { name: each.stepName, type: each.stepType }])).values()];
   const parked = parkedStepName(run, named.map(({ name }) => name), dispatches);
   return named.map(({ name, type }) => {
-    const latest = dispatches.findLast((each) => each.stepName === name);
+    const round = roundOf(dispatches, name);
+    const latest = round.at(-1);
     const shown = latest?.outcome === 'revised' ? undefined : latest;
-    const artifacts = card?.steps.find((each) => each.name === name)?.artifacts ?? keptIn(shown?.summary ?? null);
-    return { name, type, status: stepStatusOf(latest, run, parked === name), artifacts, ...attemptOf(shown) };
+    // A round's step reads every lane's kept reports; a single attempt reads its card's (or its own summary's).
+    const kept = (each: DispatchRow | undefined): Artifact[] => keptIn(each?.summary ?? null);
+    const lanes = lanesOf(round);
+    const artifacts = card?.steps.find((each) => each.name === name)?.artifacts ?? (lanes ? round.flatMap(kept) : kept(shown));
+    const detail = lanes?.map((lane, at) => ({ ...lane, artifacts: kept(round[at]) }));
+    return { name, type, status: stepStatusOf(round, run, parked === name), artifacts, ...attemptOf(shown), ...(detail ? { lanes: detail } : {}) };
   });
 }
 

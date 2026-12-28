@@ -1,6 +1,6 @@
 import { COST_SOURCES } from '../pricing';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
-import { count, done, name, none, procedure, runId, sessionId, timestamp, triggerId } from './common';
+import { count, done, name, none, parallelLane, procedure, runId, sessionId, timestamp, triggerId } from './common';
 
 /**
  * The internal events Relay raises that a trigger may start a workflow on. The set is also the CHECK of
@@ -84,6 +84,8 @@ const runStep = object({
   summary: nullable(string()),
   startedAt: nullable(timestamp),
   endedAt: nullable(timestamp),
+  /** Every lane of a parallel step, in lane order; absent for a single-model step. */
+  lanes: optional(array(parallelLane)),
 });
 
 /** One run a trigger started, with its steps, what it cost and the head of its last report (cut at 16 KB, `reportTruncated` says so). */
