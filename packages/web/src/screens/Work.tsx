@@ -195,7 +195,9 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
   // a phone shows the linked milestone as its own page; a desktop keeps it as the rail's pick
   const drilled = phone && filter.scope === 'active' && pending.error === null ? milestoneOf(plan, linked) : undefined;
   const content = plan === null ? null : (
-    <WorkRoadmap
+    <>
+      <ArchiveShipped projectId={projectId} plan={plan} scope={filter.scope} />
+      <WorkRoadmap
       projectId={projectId}
       plan={plan}
       index={index}
@@ -220,6 +222,7 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
       quick={quick}
       lead={<><QuickTaskEntry projectId={projectId} onClick={quick.onPick} /><WorktreesEntry projectId={projectId} onClick={worktrees.list} /></>}
     />
+    </>
   );
   // quick tasks sit beside the live milestones, so a start from the archived ones returns there to show it
   const showStarted = () => {
@@ -227,8 +230,7 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
     quick.onPick();
   };
   const composer = <QuickTaskComposer projectId={projectId} onStarted={showStarted} />;
-  const shipped = filter.scope === 'active' ? (plan?.milestones ?? []).filter((each) => each.status === 'shipped') : [];
-  const body = <PlanBody phone={phone} {...pending} scope={scope}>{content !== null && shipped.length > 0 ? <>{<ArchiveShipped projectId={projectId} shipped={shipped} />}{content}</> : content}</PlanBody>;
+  const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
   const phoneHeader = drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null;
   return (
     <>
@@ -239,10 +241,12 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
 }
 
 /** One action that archives every shipped milestone still on the roadmap, through the same procedure as a single archive (the Lead's `archive_shipped`). */
-function ArchiveShipped({ projectId, shipped }: { readonly projectId: string; readonly shipped: Plan['milestones'] }) {
+function ArchiveShipped({ projectId, plan, scope }: { readonly projectId: string; readonly plan: Plan; readonly scope: ProjectRoadmapShellProps['filter']['scope'] }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const shipped = scope === 'active' ? plan.milestones.filter((each) => each.status === 'shipped') : [];
+  if (shipped.length === 0) return null;
   const run = async () => {
     setBusy(true);
     setError(null);
