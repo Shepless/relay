@@ -11,13 +11,16 @@ import { StatusBadge } from './relay/Status';
 import { PROGRESS, WorkItemPanel, type BacklogRow } from './WorkItemPanel';
 import { ago } from './work-index';
 
-type Answer = Awaited<ReturnType<ReturnType<typeof useTransport>['call']>>;
 type Listing = { readonly status: 'loading' } | { readonly status: 'fault'; readonly message: string; readonly code: string }
   | { readonly status: 'ready'; readonly rows: readonly BacklogRow[]; readonly canEdit: boolean; readonly next: string | null };
 type Show = 'open' | 'started' | 'all';
 
 const SHOWS = [{ value: 'open', label: 'Open' }, { value: 'started', label: 'Started' }, { value: 'all', label: 'All' }] as const;
-const shown = (show: Show) => (row: BacklogRow) => show === 'all' || (show === 'open') === (row.progress === 'not_started');
+/** Open is the source's own open/closed state (a started item stays open); Started is any item with linked work. */
+const shown = (show: Show) => (row: BacklogRow) => (show === 'open' ? row.open : show === 'started' ? row.progress !== 'not_started' : true);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A tracker's short key (`#412`, `PAY-204`) as is; a generated UUID cut to its first 8 characters so the title keeps the row. */
+const shortKey = (remoteId: string) => (UUID.test(remoteId) ? remoteId.slice(0, 8) : remoteId);
 
 /**
  * The backlog the project's Work source serves, read page by page (`work.get`). A source that cannot answer is a state of
@@ -31,7 +34,7 @@ function useBacklog(projectId: string) {
     const ticket = ++latest.current;
     let next: Listing;
     try {
-      const answer: Answer = await socket.call('work.get', { op: 'list', ...(cursor === null ? {} : { cursor }) }, projectId);
+      const answer = await socket.call('work.get', { op: 'list', ...(cursor === null ? {} : { cursor }) }, projectId);
       if (answer.op === 'list') next = { status: 'ready', rows: [...keep, ...answer.rows], canEdit: answer.canEdit, next: answer.next };
       else next = answer.op === 'fault' ? { status: 'fault', message: answer.fault.message, code: answer.fault.code } : { status: 'loading' };
     } catch (failure) {
@@ -82,7 +85,7 @@ function Rows({ rows, selected, onSelect }: { readonly rows: readonly BacklogRow
         const progress = PROGRESS[row.progress];
         return (
           <FlatListRow key={row.key.remoteId} selected={selected === row.key.remoteId} data-item={row.key.remoteId}>
-            <StatusRow icon={row.progress === 'not_started' ? 'circle-dashed' : 'circle-play'} code={row.key.remoteId} title={row.title}
+            <StatusRow icon={row.progress === 'not_started' ? 'circle-dashed' : 'circle-play'} code={shortKey(row.key.remoteId)} title={row.title}
               cue={row.updatedAt === null ? undefined : ago(Date.parse(row.updatedAt))}
               badge={row.progress === 'not_started' ? undefined : <StatusBadge tone={progress.tone}>{progress.word}</StatusBadge>} onClick={() => onSelect(row)} />
           </FlatListRow>
@@ -107,7 +110,7 @@ function BacklogTools({ listing, show, query, onShow, onQuery, onNew }: HeaderPr
   return (
     <>
       {source !== undefined && <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><Icon name="inbox" size={14} />{source}</span>}
-      <span className="text-xs tabular-nums text-muted-foreground">{listing.rows.filter((row) => row.progress === 'not_started').length} open</span>
+      <span className="text-xs tabular-nums text-muted-foreground">{listing.rows.filter((row) => row.open).length} open</span>
       <span className="grow" />
       <Input icon="search" type="search" aria-label="Search backlog" placeholder="Search backlog" size="sm" className="w-44 max-md:w-full" value={query} onChange={(event) => onQuery(event.target.value)} />
       <SegmentedControl size="sm" aria-label="Show" items={SHOWS} value={show} onValueChange={(next) => onShow(next as Show)} />
@@ -131,7 +134,7 @@ interface BodyProps {
 /** Loading, a source that cannot answer (calm note with Try again), or the rows with their empty and `Load more` states. */
 function BacklogBody({ projectId, listing, creating, selected, onSelect, onCreated, onCancel, reload, more }: BodyProps) {
   if (listing.status === 'loading') {
-    return <div role="status" aria-label="Loading backlog" aria-busy="true" className="flex flex-col gap-3 py-2"><Skeleton className="shimmer h-5 w-2/3" /><Skeleton className="shimmer h-5 w-1/2" /></div>;
+    return <div role="status" aria-label="Loading backlog" aria-busy="true" className="flex flex-col gap-3 px-4 py-2 md:px-0"><Skeleton className="shimmer h-5 w-2/3" /><Skeleton className="shimmer h-5 w-1/2" /></div>;
   }
   if (listing.status === 'fault') {
     return (
@@ -147,7 +150,7 @@ function BacklogBody({ projectId, listing, creating, selected, onSelect, onCreat
         <Rows rows={listing.visible} selected={selected} onSelect={onSelect} />
       </FlatList>
       {empty && <EmptyState size="inline" description={listing.rows.length === 0 ? 'Nothing in the backlog yet.' : 'No items match.'} />}
-      {listing.next !== null && <div className="py-2"><Button size="sm" variant="ghost" onClick={more}>Load more</Button></div>}
+      {listing.next !== null && <div className="px-4 py-2 md:px-0"><Button size="sm" variant="ghost" onClick={more}>Load more</Button></div>}
     </>
   );
 }
@@ -166,12 +169,12 @@ export function WorkBacklog({ projectId }: { readonly projectId: string }) {
   const body = listing.status === 'ready' ? { ...listing, visible: listing.rows.filter(shown(show)).filter((row) => row.title.toLowerCase().includes(needle)) } : listing;
   const open = listing.status === 'ready' && opened !== null ? (listing.rows.find((row) => row.key.remoteId === opened.key.remoteId) ?? opened) : null;
   return (
-    <section aria-label="Backlog" className="flex shrink-0 flex-col gap-1 border-b border-hairline px-4 py-3 md:px-6">
-      <div className="flex flex-wrap items-center gap-2">
+    <section aria-label="Backlog" className="flex shrink-0 flex-col gap-1 border-b border-hairline py-3">
+      <div className="flex flex-wrap items-center gap-2 px-4 md:px-6">
         <h3 className="title">Backlog</h3>
         {listing.status === 'ready' && <BacklogTools listing={listing} show={show} query={query} onShow={setShow} onQuery={setQuery} onNew={() => setCreating(true)} />}
       </div>
-      <div className="max-h-[40dvh] overflow-y-auto">
+      <div className="max-h-[40dvh] overflow-y-auto md:px-6">
         <BacklogBody projectId={projectId} listing={body} creating={creating} selected={open?.key.remoteId ?? null} onSelect={setOpened}
           onCreated={() => { setCreating(false); reload(); }} onCancel={() => setCreating(false)} reload={reload} more={more} />
       </div>

@@ -2,7 +2,7 @@
 import { openWire, pageRoot, renderOnWire, unmountPages } from '../transport/fake-wire';
 import { TransportProvider } from '../transport/react';
 import { TooltipProvider } from '../ui/tooltip';
-import type { HoldCode, MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
+import { validatePlan, type HoldCode, type MilestoneId, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { workHref } from '../layouts/nav';
@@ -677,28 +677,90 @@ test('m205-backlog-ui-flows: Backlog sits above In progress, creates inline only
   expect(screen.calls('work.act')).toHaveLength(2);
   expect(started).toEqual({ op: 'quick', key: ITEM, requestId: started?.requestId, intent: 'Save a card\n\nTick save at checkout.', title: 'Save a card' });
   await screen.answer('work.act', { op: 'started', started: { linkId: 'l1', kind: 'quick', sliceId: QUICK, sessionId: null, milestoneId: null, repeated: false } });
-  expect(dialog()?.textContent).toContain('Started as');
+  const linked = byLabel('Started as');
+  expect(linked.textContent).toContain('In progress');
   expect(dialog()?.textContent).not.toContain('Break into a Plan');
+  await click(button('Open', linked));
+  expect(dialog()).toBeNull();
+  expect(window.location.hash).toContain(`slice=${QUICK}`);
 });
 
-test('m205-backlog-ui-flows: a source that cannot edit offers no New item', async () => {
-  await render('#/p/p1/work', false, { ...EMPTY_BACKLOG, rows: [itemRow()] });
-  expect(() => button('New item', byLabel('Backlog'))).toThrow('no button');
+/** Opens the item's preview and answers its read. */
+async function openItem(screen: Awaited<ReturnType<typeof render>>, body: string) {
+  await click(itemRow$(byLabel('Backlog')));
+  await screen.answer('work.get', { op: 'read', detail: { row: itemRow(), body, rev: '7' } });
+}
+const startChoice = (label: string) => Array.from((dialog() as HTMLElement).querySelectorAll<HTMLElement>('[role="button"]')).find((each) => each.textContent?.startsWith(label)) as HTMLElement;
+
+test('m205-backlog-ui-flows: Break into a Plan sends a plan the engine accepts, and Worktree pairing opens a chat, pairs it, then tells it the item', async () => {
+  const screen = await render('#/p/p1/work', false, { ...EMPTY_BACKLOG, rows: [itemRow()] });
+  await openItem(screen, '## Steps\nTick save at checkout.');
+  await click(startChoice('Break into a Plan'));
+  const [plan] = screen.calls('work.act') as { op: string; milestoneTitle: string; slices: { title: string; plan: string }[] }[];
+  expect(plan).toMatchObject({ op: 'plan', key: ITEM, milestoneTitle: 'Save a card', slices: [{ title: 'Save a card' }] });
+  expect(validatePlan(plan?.slices[0]?.plan ?? '')).toMatchObject({ ok: true, checks: 1 });
+  expect(plan?.slices[0]?.plan).toContain('### Steps');
+  await screen.answer('work.act', { op: 'fault', fault: { code: 'unsupported', message: 'Plans are off.' } });
+  expect(dialog()?.textContent).toContain('Plans are off.');
+
+  await click(startChoice('Worktree pairing'));
+  expect(screen.calls('work.act')).toHaveLength(1);
+  const session = id(300);
+  await screen.answer('chat.open', { sessionId: session });
+  const [, pair] = screen.calls('work.act') as { requestId: string }[];
+  expect(pair).toEqual({ op: 'pair', key: ITEM, requestId: pair?.requestId, sessionId: session });
+  await screen.answer('work.act', { op: 'started', started: { linkId: 'l2', kind: 'pair', sliceId: null, sessionId: session, milestoneId: null, repeated: false } });
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: session, text: 'Save a card\n\n## Steps\nTick save at checkout.' }]);
+  expect(screen.calls('git.workspace')).toEqual([]);
 });
 
-test('m205-backlog-ui-states: an offline source shows a retry while In progress stays usable, and an empty one says so', async () => {
+test('m205-backlog-ui-flows: Edit saves against the read revision and explains a conflict', async () => {
+  const screen = await render('#/p/p1/work', false, { ...EMPTY_BACKLOG, canEdit: true, rows: [itemRow()] });
+  await openItem(screen, 'Tick save at checkout.');
+  await click(button('Edit', dialog() as HTMLElement));
+  type(byLabel<HTMLInputElement>('Item title'), 'Save a card for later');
+  await click(button('Save', dialog() as HTMLElement));
+  expect(screen.calls('work.act')).toEqual([{ op: 'edit', key: ITEM, title: 'Save a card for later', body: 'Tick save at checkout.', rev: '7' }]);
+  await screen.answer('work.act', { op: 'fault', fault: { code: 'conflict', message: 'stale' } });
+  expect(dialog()?.textContent).toContain('This item changed since you opened it.');
+});
+
+test('m205-backlog-ui-flows: Open, Started and All filter by the source\'s open state and linked work; a source that cannot edit offers no New item or Edit', async () => {
+  const screen = await render('#/p/p1/work', false, { ...EMPTY_BACKLOG, rows: [
+    itemRow(),
+    itemRow({ key: { ...ITEM, remoteId: 'LOCAL-13' }, title: 'Refunds', progress: 'in_progress' }),
+    itemRow({ key: { ...ITEM, remoteId: 'LOCAL-14' }, title: 'Old bug', open: false, progress: 'done' }),
+  ] });
+  const backlog = byLabel('Backlog');
+  const titles = () => Array.from(backlog.querySelectorAll('[data-item]'), (each) => each.getAttribute('data-item'));
+  expect(backlog.textContent).toContain('2 open');
+  expect(titles()).toEqual(['LOCAL-12', 'LOCAL-13']);
+  await click(seg('Started', backlog));
+  expect(titles()).toEqual(['LOCAL-13', 'LOCAL-14']);
+  await click(seg('All', backlog));
+  expect(titles()).toEqual(['LOCAL-12', 'LOCAL-13', 'LOCAL-14']);
+  expect(() => button('New item', backlog)).toThrow('no button');
+  await openItem(screen, '');
+  expect(() => button('Edit', dialog() as HTMLElement)).toThrow('no button');
+});
+
+test.each([['desktop', false], ['phone', true]])('m205-backlog-ui-states: on %s an offline source shows a retry while In progress stays usable, and an empty one says so', async (_where, phone) => {
+  if (phone) vi.stubGlobal('matchMedia', PHONE);
   const screen = await render('#/p/p1/work', false, { op: 'fault', fault: { code: 'offline', message: 'No connection.' } });
   expect(byLabel('Backlog').textContent).toContain('offline');
-  expect(card(READY)).not.toBeNull();
+  expect(phone ? byLabel('Filter') : card(READY)).not.toBeNull();
   await click(button('Try again', byLabel('Backlog')));
   expect(screen.calls('work.get')).toHaveLength(2);
   await screen.answer('work.get', EMPTY_BACKLOG);
   expect(byLabel('Backlog').textContent).toContain('Nothing in the backlog yet.');
 });
 
-test('m205-backlog-ui-states: on a phone the preview opens as a bottom sheet', async () => {
+test('m205-backlog-ui-states: on a phone the preview opens as a bottom sheet with Edit and the Start choices in reach', async () => {
   vi.stubGlobal('matchMedia', PHONE);
-  await render('#/p/p1/work', false, { ...EMPTY_BACKLOG, rows: [itemRow()] });
-  await click(itemRow$(byLabel('Backlog')));
-  expect(document.querySelector('[data-slot="sheet-content"]')?.getAttribute('data-side')).toBe('bottom');
+  const screen = await render('#/p/p1/work', false, { ...EMPTY_BACKLOG, canEdit: true, rows: [itemRow()] });
+  await openItem(screen, 'Tick save at checkout.');
+  const sheet = document.querySelector('[data-slot="sheet-content"]') as HTMLElement;
+  expect(sheet.getAttribute('data-side')).toBe('bottom');
+  expect(button('Edit', sheet.querySelector('footer') as HTMLElement)).toBeTruthy();
+  expect(startChoice('Quick task')).toBeTruthy();
 });
