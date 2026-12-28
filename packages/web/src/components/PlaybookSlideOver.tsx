@@ -8,7 +8,7 @@ import { GateBar, StopBar } from './PlaybookGateBar';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { S1StepTrack } from './StepTrack';
 import { stepLabel } from './roadmap-card-model';
-import { STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
+import { STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, liveStepOf, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
 import { ChatMarkdown } from './ChatMarkdown';
 import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
@@ -144,10 +144,7 @@ function useOpenedRecord() {
 function useWatchedStep(run: Run | null, openedStep: Step | null, title: string) {
   return useMemo(() => {
     if (openedStep === null) return null;
-    // A lane's transcript is its own session, so it is followed through the step's lanes, not the step's latest session.
-    const liveStep = run?.steps.find((step) => step.name === openedStep.name);
-    const liveLane = liveStep?.lanes?.find((lane) => lane.sessionId === openedStep.sessionId);
-    const live = liveLane !== undefined && liveStep !== undefined ? laneStepOf(liveStep, liveLane) : liveStep?.sessionId === openedStep.sessionId ? liveStep : undefined;
+    const live = liveStepOf(run?.steps, openedStep);
     return stepAgentOf(title, live ?? (openedStep.status === 'running' ? { ...openedStep, status: 'failed' } : openedStep));
   }, [openedStep, run, title]);
 }

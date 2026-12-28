@@ -154,6 +154,22 @@ test('the Architecture review under way is one Active card: its pass agent is no
   expect(window.location.hash).toBe('#/p/p1/architecture');
 });
 
+test('a step running several models is one playbook card listing each lane, its lane agents are not listed again, and a lane opens its own transcript', () => {
+  const other: RunningAgent = { ...AGENT, sessionId: '33333333-3333-4444-8555-666666666666' as SessionId, title: 'Second model' };
+  const lane = (n: number, sessionId: SessionId, model: string) => ({ lane: n, state: 'running', sessionId, runner: 'claude', model, artifacts: [] });
+  const run = {
+    runId: '11111111-2222-4333-8444-555555555555', workflowSlug: 'research', title: 'Research', objective: 'Why?', state: 'running', error: null, createdAt: 0, updatedAt: 0,
+    steps: [{ name: 'research', type: 'agent', output: 'report', status: 'running', sessionId: other.sessionId, artifacts: [], startedAt: 0, endedAt: null,
+      lanes: [lane(0, AGENT.sessionId, 'opus-5'), lane(1, other.sessionId, 'sonnet-5')] }],
+  };
+  const { agents } = renderRail({ work: { active: [], queued: [], playbooks: [run], gates: [] }, agents: [AGENT, other] });
+  expect(texts('Active')).toHaveLength(1);
+  expect(section('Active')?.textContent).not.toMatch(/Fix the parser|Second model/);
+  expect(Array.from(section('Active')?.querySelectorAll('ul[aria-label="research models"] li') ?? [], (each) => each.textContent)).toEqual(['Opus 5RunningTranscript', 'Sonnet 5RunningTranscript']);
+  act(() => rail()!.querySelector<HTMLElement>('button[aria-label="Open opus-5 transcript for research"]')!.click());
+  expect(agents).toEqual(['Why? · research']);
+});
+
 test('a Fast review shows no percentage', () => {
   const architecture = { runId: 'run', depth: 'fast', label: 'Checking code quality…', progressPct: 40, startedAt: 0, sessionId: null };
   renderRail({ work: { active: [], queued: [], playbooks: [], gates: [], architecture }, agents: [] });

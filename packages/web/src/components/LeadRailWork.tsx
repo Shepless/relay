@@ -166,7 +166,14 @@ function PlaybookRow({ run, now, onOpenPlaybook, onOpenAgent }: { readonly run: 
   return (
     <ItemCard singleLine kind="playbook" title={displaySubject(run.objective, run.title, 140)} cue={duration(now - since)}
       indicator={showSteps ? null : <StepNode state="active" label="Running" />}
-      onClick={() => onOpenPlaybook(run.runId)}>
+      onClick={() => onOpenPlaybook(run.runId)}
+      // The card itself opens the run; a lane opens its own model's transcript instead.
+      actions={active?.lanes === undefined ? null : (
+        <LaneList name={active.name} lanes={active.lanes} onOpen={(lane) => {
+          const agent = stepAgentOf(displaySubject(run.objective, run.title, 140), laneStepOf(active, lane));
+          if (agent !== null) onOpenAgent(agent);
+        }} />
+      )}>
       <WorkMetadata stepType={active?.type} activeModel={active?.model} activeRunner={active?.runner} workflow={
         <span className="inline-flex min-w-0 items-center gap-1 font-medium">
           <StepGlyph name={run.workflowSlug} />
@@ -174,15 +181,6 @@ function PlaybookRow({ run, now, onOpenPlaybook, onOpenAgent }: { readonly run: 
         </span>
       } />
       {showSteps && <S1StepTrack steps={run.steps.map(step => playbookStep(step, now))} />}
-      {active?.lanes !== undefined && (
-        // The card itself opens the run; a lane opens its own model's transcript instead.
-        <div onClick={(event) => event.stopPropagation()}>
-          <LaneList name={active.name} lanes={active.lanes} onOpen={(lane) => {
-            const agent = stepAgentOf(displaySubject(run.objective, run.title, 140), laneStepOf(active, lane));
-            if (agent !== null) onOpenAgent(agent);
-          }} />
-        </div>
-      )}
     </ItemCard>
   );
 }

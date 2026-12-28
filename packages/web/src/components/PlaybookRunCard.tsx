@@ -246,6 +246,19 @@ export const laneStepOf = <S extends Pick<PlaybookStep, 'status' | 'sessionId' |
   ...step, sessionId: lane.sessionId, status: LANE_STEP_STATUS[lane.state], runner: lane.runner, model: lane.model,
 });
 
+type LaneShape = Pick<PlaybookLane, 'state' | 'sessionId' | 'runner' | 'model'>;
+type LiveStepShape = Pick<PlaybookStep, 'name' | 'status' | 'sessionId' | 'runner' | 'model'> & { readonly lanes?: readonly LaneShape[] };
+
+/** The live step an opened transcript follows: one of the step's lanes when the opened session is a lane's (each lane is
+ * its own session), else the step itself while its latest session is still the opened one. */
+export function liveStepOf<S extends LiveStepShape>(steps: readonly S[] | undefined, opened: Pick<PlaybookStep, 'name' | 'sessionId'>): S | undefined {
+  const step = steps?.find((each) => each.name === opened.name);
+  if (step === undefined) return undefined;
+  const lane = step.lanes?.find((each) => each.sessionId === opened.sessionId);
+  if (lane !== undefined) return laneStepOf(step, lane);
+  return step.sessionId === opened.sessionId ? step : undefined;
+}
+
 /** The models a step ran side by side, one row each; a lane with a session opens its own transcript. */
 export function LaneList({ name, lanes, onOpen }: { readonly name: string; readonly lanes: readonly PlaybookLane[]; readonly onOpen: ((lane: PlaybookLane) => void) | null }) {
   return (

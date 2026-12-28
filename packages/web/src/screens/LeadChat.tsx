@@ -20,7 +20,7 @@ import { attachmentKey, attachmentStore, cardDraftStore, DEFAULT_ROUTE, feedRead
 import { LeadActivity, LeadRail, LeadShortcuts, useLeadPanel } from '../components/LeadRail';
 import type { ArchitectureReviewActions } from '../components/ArchitectureReviewCard';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
-import { playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
+import { liveStepOf, playbookGateInput, stepAgentOf, type PlaybookActions } from '../components/PlaybookRunCard';
 import type { SlashCommand } from '../components/slash-commands';
 import type { Playbook, SlashSource } from '../components/SlashCommandMenu';
 import { PlaybookSlideOver } from '../components/PlaybookSlideOver';
@@ -887,7 +887,7 @@ function usePlaybookSteps(socket: RelaySocket, projectId: string, items: readonl
   const watched = useMemo(() => {
     if (opened === null) return null;
     const { runId, title, step } = opened;
-    const live = findPlaybookRun(items, runId)?.steps.find((each) => each.name === step.name && each.sessionId === step.sessionId);
+    const live = liveStepOf(findPlaybookRun(items, runId)?.steps, step);
     return stepAgentOf(title, live ?? (step.status === 'running' ? { ...step, status: 'failed' } : step));
   }, [opened, items]);
   const close = useCallback(() => setOpened(null), []);

@@ -132,8 +132,11 @@ test('a step that ran several models lists each lane and opens that lane\'s own 
   expect(button('Open research transcript')).toBeUndefined(); // the step row defers to its lanes
   const rows = Array.from(dialog()!.querySelectorAll('ul[aria-label="research models"] li'), (each) => each.textContent);
   expect(rows).toEqual(['Opus 5SucceededTranscript', 'Sonnet 5SucceededTranscript']);
+  const before = screen.sent.length;
   act(() => button('Open sonnet-5 transcript for research').click());
-  expect(Array.from(document.querySelectorAll('[role="dialog"] h2'), (each) => each.textContent).at(-1)).toBe('Find the best launch week. · research');
+  const opened = JSON.stringify(screen.sent.slice(before));
+  expect(opened).toContain(OTHER);
+  expect(opened).not.toContain(SESSION);
 });
 const DISPATCH = '77777777-7777-4777-8777-777777777777';
 const dispatch = (name: string, over: object = {}) => ({ name, type: 'agent', status: 'succeeded', startedAt: 1_000, dispatchId: DISPATCH, ...over });
