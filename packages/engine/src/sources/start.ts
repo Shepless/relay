@@ -4,6 +4,7 @@
 // `request_id` is the record that the request was served, so no separate receipts exist.
 import { createHash } from 'node:crypto';
 import { insertWorkLink, linkForRequest, RoadmapStore, type SqlConnection, type WorkItemKey, type WorkLink } from '@relay-v3/storage';
+import type { WorktreeSessionService } from '../worktree-sessions/service';
 import type { PipelineCoordinator } from '../pipeline/coordinator';
 import { derivedUuid, quickTaskId } from '../pipeline/quick-task';
 import { saveSliceBatch } from '../tools/slice-batch';
@@ -20,6 +21,9 @@ export type StartRequest = Common & (
   | { readonly how: 'quick'; readonly intent: string; readonly title?: string; readonly fileHints?: readonly string[] }
   | { readonly how: 'plan'; readonly milestoneTitle: string; readonly goal?: string; readonly slices: readonly unknown[] }
 );
+
+/** A backlog item started as an interactive pairing chat in its own Git workspace. */
+export interface PairRequest extends Common { readonly sessionId: string }
 
 export interface Started {
   readonly link: WorkLink;
@@ -42,7 +46,23 @@ export class WorkStarter {
     private readonly coordinator: Pick<PipelineCoordinator, 'startQuick'>,
     private readonly workflows: () => Parameters<typeof workflowSlugOf>[1],
     private readonly now: () => number = Date.now,
+    private readonly pairing?: Pick<WorktreeSessionService, 'start'>,
   ) {}
+
+  /**
+   * The link is reserved with the pairing row before Git makes the workspace. A repeat of the request finishes a workspace a
+   * crash cut short and never writes a second link; once handed off, the link sits on the slice and a restart is refused.
+   */
+  async startPair(request: PairRequest): Promise<Started> {
+    if (!this.pairing) throw new Error('Pairing sessions are not available here');
+    const digest = createHash('sha256').update(JSON.stringify([request.key.source, request.key.namespace, request.key.remoteId, 'pair', request.sessionId])).digest('hex');
+    const served = linkForRequest(this.conn, request.requestId);
+    if (served && served.requestDigest !== digest) throw new Error('This start request was already used for different work.');
+    const id = derivedUuid(`work-link:${request.requestId}`);
+    const link = { ...request.key, id, requestId: request.requestId, requestDigest: digest };
+    await this.pairing.start(request.sessionId, {}, served ? undefined : () => insertWorkLink(this.conn, { ...link, kind: 'pair', owner: { sessionId: request.sessionId } }, this.now()));
+    return { link: linkForRequest(this.conn, request.requestId) as WorkLink, repeated: served !== undefined };
+  }
 
   start(request: StartRequest): Started {
     const digest = startDigest(request);

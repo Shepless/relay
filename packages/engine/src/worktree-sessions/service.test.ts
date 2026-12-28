@@ -1,11 +1,12 @@
 import type { SessionId } from '@relay-v3/contract';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { testProject, workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
+import { WorkStarter } from '../sources/start';
 import { worktreeHandlers, worktreesSource } from './handlers';
 import { WorktreeSessionService } from './service';
 
@@ -166,4 +167,29 @@ test('the one workspace procedure and its view list, diff live, start, hand off 
   expect(await act({ op: 'list' })).toMatchObject({ workspaces: [{ sessionId: OTHER, state: 'working' }, { sessionId: SESSION, state: 'handed_off', sliceId: (handed as { sliceId: string }).sliceId }] });
   await refresh({ op: 'discard', sessionId: OTHER as SessionId }, OTHER, 'discarded');
   await expect(act({ op: 'discard', sessionId: SESSION })).rejects.toThrow(/handed off/);
+});
+
+test('a backlog start reserves its link before git, a restart finishes it once, and the link moves to the slice at hand-off and outlives the chat', async () => {
+  const { conn, service, worktrees } = await setup();
+  const other = 'a0000000-0000-4000-8000-000000000002';
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${other}', 'Pair', 'claude', 'From a ticket', 'open', 1, 1)`);
+  const starter = new WorkStarter(conn, {} as never, () => null, () => 5, service);
+  const request = { key: { source: 'relay-local', namespace: '', remoteId: 'item-1' }, requestId: 'p1', sessionId: other };
+  const links = (): unknown[] => conn.prepare('SELECT slice_id AS sliceId, session_id AS sessionId FROM work_links').all();
+
+  vi.spyOn(worktrees as unknown as { makeBuild: () => Promise<never> }, 'makeBuild').mockRejectedValueOnce(new Error('git down'));
+  await expect(starter.startPair(request)).rejects.toThrow('git down');
+  expect(links()).toEqual([{ sliceId: null, sessionId: other }]);
+
+  const resumed = await starter.startPair(request);
+  expect(resumed.repeated).toBe(true);
+  expect(links()).toHaveLength(1);
+  await expect(starter.startPair({ ...request, key: { ...request.key, remoteId: 'item-2' } })).rejects.toThrow('already used for different work');
+
+  writeFileSync(join(service.liveWorkspace(other).path, 'work.txt'), 'x');
+  const { sliceId } = await service.handOff(other);
+  expect(links()).toEqual([{ sliceId, sessionId: null }]);
+  await expect(starter.startPair(request)).rejects.toThrow('already handed off');
+  conn.prepare('DELETE FROM sessions WHERE id = ?').run(other);
+  expect(links()).toEqual([{ sliceId, sessionId: null }]);
 });

@@ -21,6 +21,8 @@ const OPEN_QUESTION = `SELECT 1 FROM items INDEXED BY items_open_questions WHERE
 // Lead chats (the primary one and any other) and chats a run dispatched are never pairing conversations: registering one
 // would change its tool scope for good.
 const NOT_PAIRABLE = `SELECT 1 FROM sessions WHERE id = ? AND (is_primary_lead = 1 OR lower(agent_name) = 'lead' OR dispatch_id IS NOT NULL)`;
+// The work link follows the work: from the chat (which may be deleted) onto the slice it handed off.
+const MOVE_LINK = 'UPDATE work_links SET session_id = NULL, slice_id = ? WHERE session_id = ? RETURNING id';
 const LINK_SLICE = 'UPDATE worktree_sessions SET slice_id = ? WHERE session_id = ?';
 /** Git's marks of a merge, pick, revert or rebase left unfinished in a checkout. */
 const UNFINISHED = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'] as const;
@@ -56,10 +58,16 @@ export class WorktreeSessionService {
     private readonly stopPreviewOn: (folder: string) => Promise<void> = () => Promise.resolve(),
   ) {}
 
-  /** Opens the pairing workspace of conversation `sessionId`, on its own branch from `main`. */
-  async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}): Promise<Worktree> {
+  /**
+   * Opens the pairing workspace of conversation `sessionId`, on its own branch from `main`. `inTx` (reserving a work link)
+   * runs with the registration, before git. A repeat finishes or returns the same workspace; a handed-off one is refused.
+   */
+  async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, inTx?: () => void): Promise<Worktree> {
     if (this.conn.prepare(NOT_PAIRABLE).get(sessionId)) throw new Error('A Lead chat or a chat a run started cannot pair in a workspace: start one from its own conversation');
-    return this.worktrees.createPair(sessionId, link);
+    const existing = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
+    if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
+    const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
+    return live ?? this.worktrees.createPair(sessionId, link, undefined, inTx);
   }
 
   /**
@@ -126,6 +134,8 @@ export class WorktreeSessionService {
     if (current.discardedAt !== null) throw new Error(DISCARDED);
     this.assertQuiet(sessionId);
     this.conn.prepare(LINK_SLICE).run(sliceId, sessionId);
+    const moved = this.conn.prepare(MOVE_LINK).get(sliceId, sessionId) as { id: string } | undefined;
+    if (moved) this.conn.changed('work_links', moved.id);
     this.conn.changed('worktree_sessions', sessionId);
   }
 
@@ -142,10 +152,14 @@ export class WorktreeSessionService {
 
   /** The folder of a workspace still on disk; refused with the reason when it is missing. */
   liveWorkspace(sessionId: string): Worktree {
-    const id = `pair-${sessionId}`;
-    const found = [...this.worktrees.live('build', 'ready'), ...this.worktrees.live('build', 'busy')].find((each) => each.id === id);
+    const found = this.findLive(sessionId);
     if (!found) throw new Error('The pairing workspace is missing: it was discarded, handed off or lost');
     return found;
+  }
+
+  private findLive(sessionId: string): Worktree | undefined {
+    const id = `pair-${sessionId}`;
+    return [...this.worktrees.live('build', 'ready'), ...this.worktrees.live('build', 'busy')].find((each) => each.id === id);
   }
 
   /** The branch is the workspace's own, nothing is half merged, and no copied setup file (a `.env`) would be committed. */

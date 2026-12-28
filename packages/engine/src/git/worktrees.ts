@@ -127,9 +127,13 @@ export class Worktrees {
    * no run, recorded in `worktree_sessions` (with the milestone or slice it is for). A run later takes it over and
    * lets go of it again without it being deleted; only `discardPair` removes it.
    */
-  async createPair(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, baseCommit?: string): Promise<Worktree> {
+  async createPair(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, baseCommit?: string, inTx?: () => void): Promise<Worktree> {
     if (this.conn.prepare(LIVE_BY_ID).get(`${PAIR_PREFIX}${sessionId}`)) throw new Error('This conversation already has a pairing workspace');
-    this.conn.transaction(() => registerWorktreeSession(this.conn, { sessionId, ...link }, this.now()));
+    // `inTx` (a work link) is reserved with the row, before git runs, so a crash leaves both or neither.
+    this.conn.transaction(() => {
+      registerWorktreeSession(this.conn, { sessionId, ...link }, this.now());
+      inTx?.();
+    });
     return this.makeBuild({ id: `${PAIR_PREFIX}${sessionId}`, kind: 'build', runId: null, branch: `pair/${sessionId}` }, baseCommit, false);
   }
 
