@@ -40,7 +40,7 @@ import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
-import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type PlacedCheckOptions, type RemoteTurn } from './remote';
+import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn } from './remote';
 import { jobInputs, type JobInputs } from './job-inputs';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS } from './project-check';
@@ -369,6 +369,8 @@ function beating(now: () => number, heartbeat: () => void): () => void {
 const setUpBuild = ({ worktrees, now }: { readonly worktrees: Pick<Worktrees, 'setUpIfPending'>; readonly now: () => number }, build: Worktree, { signal, heartbeat }: Pick<StepContext, 'signal' | 'heartbeat'>): Promise<void> =>
   worktrees.setUpIfPending(build, { signal, onOutput: beating(now, heartbeat) });
 
+/** Marks the dispatch whose worker's failure this computer overruled, for the Check Health finding that names the machine. */
+const MARK_OVERRULED = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.overruled', json_object('v', 1, 'workerId', ?)) WHERE id = ?`;
 const SET_WAITING = `UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.waitingFor', ?) WHERE id = ?`;
 const CLEAR_WAITING = `UPDATE step_dispatches SET config_json = json_remove(config_json, '$.waitingFor')
   WHERE id = ? AND json_extract(config_json, '$.waitingFor') IS NOT NULL`;
@@ -485,11 +487,12 @@ async function executeChecks(
   // A check outside a slice (a merge retest, a release's clean checkout) goes to a worker only when the project needs one.
   if (deps.remoteJobs && (record || need)) {
     const placed = await placedChecks(deps.conn, record?.runId ?? randomUUID(), deps.remoteJobs, { ...options, timeoutMs: record?.step.timeout_ms ?? PLACED_TIMEOUT_MS }, lease,
-      (workerId) => { if (record) setWorker(deps, record.dispatchId, workerId); });
+      (workerId) => { if (record) setWorker(deps, record.dispatchId, workerId); }, record ? { now: deps.now } : undefined);
     options.signal.throwIfAborted();
     await assertUnmoved(record);
     placed.collision?.onCollision();
-    if (record) recordChecks(deps, record, placed.ran, docs);
+    // Acceptance is ruled from this computer's run alone; the overruled worker's failed rows are kept beside it as evidence.
+    if (record) recordChecks(deps, record, placed.ran, docs, placed.overruled);
     return outcomeOf(placed.ran);
   }
   const ran = await runChecksHere(options, lease(false));
@@ -526,9 +529,18 @@ function outcomeOf(ran: readonly RanCheck[]): CheckRun {
 }
 
 /** Keeps each run in `check_runs` (its output as a blob) and, when every check that ran passed, marks met the slice's test- and check-proved checks and, on a docs-only change (`docs`, its files), those its doc paths prove. */
-function recordChecks(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[], docs: readonly string[] | null): void {
+function recordChecks(
+  deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, ran: readonly RanCheck[], docs: readonly string[] | null, overruled?: Overruled,
+): void {
   const { conn, blobs, now } = deps;
   conn.transaction(() => {
+    if (overruled) {
+      for (const { check, result } of overruled.ran) {
+        insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
+      }
+      conn.prepare(MARK_OVERRULED).run(overruled.workerId, record.dispatchId);
+      conn.changed('step_dispatches', record.dispatchId);
+    }
     for (const { check, result } of ran) {
       insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command: check.command, cwd: check.cwd, result, at: now() });
     }

@@ -28,6 +28,15 @@ export type PlacedCheckOptions = Omit<Parameters<typeof runChecks>[0], 'env' | '
 };
 type Options = PlacedCheckOptions & { timeoutMs: number };
 
+/** Asks this computer to rule once on a recorded check a worker found failing; `now` is the injected clock the time guard reads. */
+export interface SecondOpinion { readonly now: () => number }
+
+/** Time to keep in hand beyond the worker attempt's own length, so the run here is not cut off at the step's limit. */
+const SECOND_OPINION_MARGIN_MS = 30_000;
+
+/** A worker's failure this computer found passing: both runs are kept, and the worker named as overruled. */
+export interface Overruled { readonly workerId: string; readonly ran: readonly RanCheck[] }
+
 /** Runs the checks on this computer under `lease`, the project's tools prepared once it is granted (so under its budget and turn). */
 export function runChecksHere(options: PlacedCheckOptions, lease: Leased): Promise<RanCheck[]> {
   return lease(async grant => runChecks({ ...options, env: await options.env(), lease: work => work(grant) }), options.signal);
@@ -110,11 +119,19 @@ async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, o
   }
 }
 
-/** Runs the checks where `lease` places them; `placedOn` hears the worker as they are sent to it, and null if they are then run here instead. */
+/**
+ * Runs the checks where `lease` places them; `placedOn` hears the worker as they are sent to it, and null if they are then run here instead.
+ * With a `secondOpinion`, a worker's `tests_failed` is ruled on once more here, the whole list from the start: a pass here overrules the
+ * worker (`overruled`), a failure here replaces its result, so two computers' outputs never mix. Without time left, or when this
+ * computer may not take the check, the worker's failure stands.
+ */
 export async function placedChecks(
   conn: SqlConnection, runId: string, remote: CheckJobs, options: Options, lease: (remote: boolean) => Leased, placedOn: (workerId: string | null) => void,
-) {
+  secondOpinion?: SecondOpinion,
+): Promise<{ ran: RanCheck[]; collision: Awaited<ReturnType<typeof dispatch>>['collision']; overruled?: Overruled }> {
   let sent = false;
+  let sentAt = 0;
+  let workerId: string | null = null;
   const local = async (grant: LeaseGrant) => {
     if (sent) placedOn(null);
     return { ran: await runChecksHere(options, work => work(grant)), collision: undefined };
@@ -123,10 +140,29 @@ export async function placedChecks(
   /** What the worker's run came to, when this computer is then tried instead. */
   let fromWorker: (() => Awaited<ReturnType<typeof dispatch>>) | undefined;
   let unsent = '';
+  let settled: Awaited<ReturnType<typeof dispatch>> | undefined;
+  /** This computer's ruling on the worker's failure; the worker's own result stands when this computer cannot or should not rule. */
+  const rulingHere = async (placed: Awaited<ReturnType<typeof dispatch>>) => {
+    if (!secondOpinion || !sent || rollupOf(placed.ran) !== 'tests_failed') return placed;
+    const elapsed = secondOpinion.now() - sentAt;
+    if (options.timeoutMs - elapsed < elapsed + SECOND_OPINION_MARGIN_MS) return placed;
+    try {
+      const here = await lease(false)(local, options.signal);
+      const verdict = rollupOf(here.ran);
+      if (verdict === 'passed') return { ...here, overruled: { workerId: workerId!, ran: placed.ran } };
+      // a run here that did not finish says nothing against the worker's failure
+      return verdict === 'tests_failed' ? here : placed;
+    } catch (error) {
+      if (error instanceof NoMachineError) return placed;
+      throw error;
+    }
+  };
   const place = () => lease(true)(async grant => {
     if (!grant.workerId) return local(grant);
     lost = grant.lost;
     sent = true;
+    workerId = grant.workerId;
+    sentAt = secondOpinion?.now() ?? 0;
     placedOn(grant.workerId);
     return dispatch(remote, conn, runId, options, grant);
   }, options.signal);
@@ -136,10 +172,13 @@ export async function placedChecks(
     try {
       const placed = await place();
       // one check that could not run there would hold the slice, whatever the others came to
-      if (!sent || rollupOf(placed.ran) !== 'did_not_run') return placed;
-      fromWorker = () => placed;
-      const unbooted = placed.ran.find(({ result }) => result.classification === 'did_not_run');
-      console.error(`relay-engine: a check could not run on a worker, so it runs here: ${unbooted?.result.summary ?? ''}`);
+      if (!sent || rollupOf(placed.ran) !== 'did_not_run') {
+        settled = placed;
+      } else {
+        fromWorker = () => placed;
+        const unbooted = placed.ran.find(({ result }) => result.classification === 'did_not_run');
+        console.error(`relay-engine: a check could not run on a worker, so it runs here: ${unbooted?.result.summary ?? ''}`);
+      }
     } catch (error) {
       options.signal.throwIfAborted();
       // the connection's end and the lease's cancellation arrive apart, in either order
@@ -150,6 +189,7 @@ export async function placedChecks(
   } else {
     unsent = 'Commit these changes first: uncommitted files cannot be sent to another computer.';
   }
+  if (settled) return rulingHere(settled);
   // The rerun takes a lease of its own: a worker's slot never stands in for one here. A loss made good here is deliberately
   // not counted towards the runner's hold: the check still gets its result, so there is nothing for the owner to do.
   return lease(false)(local, options.signal).catch((error: unknown) => refusedHere(error, fromWorker, unsent));

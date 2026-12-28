@@ -132,12 +132,12 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
   };
   const blobs = new BlobStore(join(dir, 'blobs'));
   const step = workflow('feature').steps.find((s) => s.step_type === 'command')!;
-  const check = (remoteJobs: RemoteJobs, suffix = '', onOutput = (): void => undefined, checks?: Parameters<typeof writeProjectChecks>[1]) => {
+  const check = (remoteJobs: RemoteJobs, suffix = '', onOutput = (): void => undefined, checks?: Parameters<typeof writeProjectChecks>[1], timeoutMs?: number) => {
     const command = 'if [ ! -f .env ]; then echo local; exit 1; fi; test "$(cat .env config/linked)" = copiedcopied && test -d config/empty'
       + ` && test "$(cat change.txt)" = slice && test "$(cat "$RELAY_CHANGED_FILES")" = change.txt && ./config/run${suffix}`;
     conn.transaction(() => writeProjectChecks(conn, checks ?? [{ cwd: '.', command }]));
     return runCheck({ conn, blobs, worktrees, leases, remoteJobs, now: Date.now }, worktree.path, new AbortController().signal, onOutput,
-      { worktree, step, sliceId: 's1', runId, dispatchId });
+      { worktree, step: timeoutMs ? { ...step, timeout_ms: timeoutMs } : step, sliceId: 's1', runId, dispatchId });
   };
   return { repo, dir, conn, blobs, leases, worktrees, runId, lost, asked, released, check, worktree, prepared, close: () => { conn.db.close(); cleanup(); } };
 }
@@ -190,7 +190,6 @@ test.each([
   ['remote-check-boot-fallback', [{ cwd: '.', command: `if [ -f .env ]; then ${MISSING}; fi` }], true, { passed: true }],
   ['remote-check-boot-fallback beside a real failure',
     [{ cwd: 'api', command: `if [ -f ../.env ]; then ${MISSING}; fi` }, { cwd: 'web', command: FAILS }], true, { passed: false, failureKind: 'tests_failed' }],
-  ['real-remote-failure-no-fallback', [{ cwd: '.', command: `if [ -f .env ]; then ${FAILS}; fi` }], false, { passed: false, failureKind: 'tests_failed' }],
 ])('%s', async (_name, checks, fallsBack, outcome) => {
   if (worker.killed) await startWorker();
   const { repo, conn, asked, check, worktree, close } = await slice();
@@ -200,6 +199,43 @@ test.each([
     expect(asked).toEqual(fallsBack ? [true, false] : [true]);
     expect(conn.prepare('SELECT DISTINCT worker_id FROM check_runs JOIN step_dispatches ON dispatch_id = step_dispatches.id').all())
       .toEqual([{ worker_id: fallsBack ? null : workerId }]);
+  } finally {
+    close();
+  }
+}, 20_000);
+
+// only the worker's checkout is given `.env`: the worker's tests fail where this computer's pass, or both fail in their own words
+const WORKER_ONLY = `if [ -f .env ]; then ${FAILS}; fi`;
+const BOTH_FAIL = 'if [ -f .env ]; then echo "AssertionError: from the worker"; else echo "AssertionError: from here"; fi; exit 1';
+test.each([
+  ['second-opinion-pass', WORKER_ONLY, {}, [true, false], { passed: true }, ['failed', 'passed'], 1],
+  ['second-opinion-fail-clean', BOTH_FAIL, {}, [true, false], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
+  ['second-opinion-local-refused', WORKER_ONLY, { needsMachine: true }, [true, false], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
+  ['second-opinion-no-time-left', WORKER_ONLY, { timeoutMs: 1000 }, [true], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
+])('%s', async (_name, command, { needsMachine, timeoutMs }: { needsMachine?: boolean; timeoutMs?: number }, asks, outcome, outcomes, marked) => {
+  if (worker.killed) await startWorker();
+  const { repo, conn, blobs, asked, check, close } = await slice(needsMachine ? { needsMachine } : {});
+  try {
+    expect(await check(jobsFor(repo), '', undefined, [{ cwd: '.', command }], timeoutMs)).toMatchObject(outcome);
+    expect(asked).toEqual(asks);
+    const rows = conn.prepare('SELECT outcome, output_hash AS hash FROM check_runs ORDER BY id').all() as { outcome: string; hash: string }[];
+    expect(rows.map((row) => row.outcome)).toEqual(outcomes);
+    expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE json_extract(config_json, '$.overruled.workerId') = ?").get(workerId)).toEqual({ n: marked });
+    // a failure that stands carries one computer's output only: this one's when it ruled, else the worker's
+    if (_name === 'second-opinion-fail-clean') expect(blobs.read(rows[0]!.hash)).toContain('from here');
+  } finally {
+    close();
+  }
+}, 20_000);
+
+test('an overruled failure is recorded whole or not at all: a marker that cannot be written leaves no rows', async () => {
+  if (worker.killed) await startWorker();
+  const { repo, conn, check, close } = await slice();
+  try {
+    conn.db.exec(`CREATE TRIGGER refuse_marker BEFORE UPDATE ON step_dispatches WHEN json_extract(NEW.config_json, '$.overruled') IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'marker refused'); END`);
+    await expect(check(jobsFor(repo), '', undefined, [{ cwd: '.', command: WORKER_ONLY }])).rejects.toThrow('marker refused');
+    expect(conn.prepare('SELECT count(*) AS n FROM check_runs').get()).toEqual({ n: 0 });
   } finally {
     close();
   }
