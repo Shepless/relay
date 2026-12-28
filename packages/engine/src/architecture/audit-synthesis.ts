@@ -161,10 +161,21 @@ function instructionLines(boundary: string): string[] {
   ];
 }
 
-/** Everything reported, within the size limit: optional files go first, then prose. Null when the identifiers alone are too much. */
+/** A duplicate is the largest compact placement. Later stages retain the original, potentially wider IDs. */
+function selectionFits(findings: SynthesisRequest['findings'], approaches: SynthesisRequest['approaches']): boolean {
+  let width = 0;
+  for (const id of findings.keys()) width = Math.max(width, id.length);
+  for (const id of approaches.keys()) width = Math.max(width, id.length);
+  const envelope = Buffer.byteLength('{"keepFindings":[],"keepApproaches":[],"duplicates":[],"reject":[]}');
+  const placement = Buffer.byteLength('{"id":"","into":""},') + 2 * width;
+  return envelope + (findings.size + approaches.size) * placement <= MAX_REPLY_BYTES;
+}
+
+/** Leave room for the selection, then trim optional files and prose to fit the payload. */
 function payloadOf(
   replies: readonly QualityReviewReply[], findings: SynthesisRequest['findings'], approaches: SynthesisRequest['approaches'],
 ): string | null {
+  if (!selectionFits(findings, approaches)) return null;
   for (const files of ROW_FILES) {
     const paths = pathTable();
     const rows = [

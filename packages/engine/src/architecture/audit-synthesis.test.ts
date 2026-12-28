@@ -142,7 +142,7 @@ const filler = (count: number, from = 0) =>
 /** Every reply a stage gets is checked as a model reply would be, before it is passed on. */
 const checked = (pick: (part: Parameters<Parameters<typeof synthesizeInStages>[1]>[0]) => ReturnType<typeof JSON.parse>) =>
   async (part: Parameters<Parameters<typeof synthesizeInStages>[1]>[0]) => {
-    const result = checkSelection(pick(part), part);
+    const result = resolveSynthesis(JSON.stringify(pick(part)), part);
     if (!result.ok) throw new Error(result.reason);
     return result.selection;
   };
@@ -151,6 +151,21 @@ test('a set too large for one prompt is folded in stages, carrying merged approa
   // Thousands of passes that found nothing cost one line, so they never crowd out what was found.
   const quiet = Array.from({ length: 3000 }, () => reply([]));
   expect(buildSynthesis([reply([bug('a.ts')]), ...quiet]).prompt).toContain('Passes: 3001 (3000 reported nothing), 1 issues');
+  // Short paths fit the prompt, but folding 680 issues into 20 exceeds the single-reply limit.
+  const short = Array.from({ length: 700 }, (_, i) => bug(`src/a${String(i + 1).padStart(3, '0')}.ts`));
+  const compact = buildSynthesis([reply(short), ...quiet.slice(0, 1200)]);
+  const folded = await synthesizeInStages(compact, checked((part) => {
+    const ids = idsOf(part.findings);
+    const keepFindings = ids.slice(0, 20);
+    return {
+      keepFindings, keepApproaches: [], reject: [],
+      duplicates: ids.slice(20).map((id, i) => ({ id, into: keepFindings[i % keepFindings.length]! })),
+    };
+  }));
+  expect(compact.prompt).toBeNull();
+  expect(folded.duplicates).toHaveLength(680);
+  expect(checkSelection(folded, compact)).toMatchObject({ ok: true, omittedFindings: 0 });
+
   const request = buildSynthesis([reply(filler(900), [
     { ...approach('gate', 'good', 'a.ts'), files: ['a1.ts', 'a2.ts', 'a3.ts', 'a4.ts', 'a5.ts', 'a6.ts'] },
     { ...approach('queue', 'rethink', 'b.ts'), driftingFiles: ['c.ts'], driftCount: 1 },
