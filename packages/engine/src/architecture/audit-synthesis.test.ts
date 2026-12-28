@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { buildSynthesis, resolveSynthesis, synthesizeInStages } from './audit-synthesis';
+import { buildSynthesis, checkSelection, resolveSynthesis, synthesizeInStages } from './audit-synthesis';
 import type { QualityReviewReply } from './quality-review';
 
 type Claim = QualityReviewReply['findings'][number];
@@ -136,32 +136,74 @@ test('aims for 20 issues with room for 6 design ones, widening only for High-pri
   expect(shortlist(70)).toEqual({ shown: 64, high: 64, design: 0, approaches: 16, omitted: 44, omittedHigh: 6 });
 });
 
-test('a set too large for one prompt is folded in stages, keeping every ID placed once', async () => {
-  const long = 'é'.repeat(500);
-  const many = Array.from({ length: 900 }, (_, i) => bug(`${'folder/'.repeat(8)}file${i}.ts`, { why: long, quoteLine: i + 1 }));
-  const request = buildSynthesis([reply(many)]);
+const LONG = 'é'.repeat(500);
+const filler = (count: number, from = 0) =>
+  Array.from({ length: count }, (_, i) => bug(`${'folder/'.repeat(8)}file${from + i}.ts`, { why: LONG, quoteLine: from + i + 1 }));
+/** Every reply a stage gets is checked as a model reply would be, before it is passed on. */
+const checked = (pick: (part: Parameters<Parameters<typeof synthesizeInStages>[1]>[0]) => ReturnType<typeof JSON.parse>) =>
+  async (part: Parameters<Parameters<typeof synthesizeInStages>[1]>[0]) => {
+    const result = checkSelection(pick(part), part);
+    if (!result.ok) throw new Error(result.reason);
+    return result.selection;
+  };
+
+test('a set too large for one prompt is folded in stages, carrying merged approaches, and the whole is checked without the reply limit', async () => {
+  const request = buildSynthesis([reply(filler(900), [
+    approach('gate', 'good', 'a.ts'), { ...approach('queue', 'rethink', 'b.ts'), driftingFiles: ['c.ts'], driftCount: 1 },
+  ])]);
   expect(request.prompt).toBeNull();
-  let prompts = 0;
-  // Each batch keeps its first issue, folds the second into it and rejects the rest.
-  const selection = await synthesizeInStages(request, async (part) => {
-    prompts += 1;
-    const [first, second, ...rest] = [...part.findings.keys()];
+  const prompts: string[] = [];
+  // Each batch keeps its first issue and approach and folds the rest into them.
+  const selection = await synthesizeInStages(request, checked((part) => {
+    prompts.push(part.prompt!);
+    const [first, ...rest] = [...part.findings.keys()];
+    const [lead, ...others] = [...part.approaches.keys()];
     return {
-      keepFindings: [first!], keepApproaches: [], duplicates: second ? [{ id: second, into: first! }] : [], reject: rest,
+      keepFindings: first ? [first] : [], keepApproaches: lead ? [lead] : [], reject: [],
+      duplicates: [...rest.map((id) => ({ id, into: first! })), ...others.map((id) => ({ id, into: lead! }))],
     };
-  });
-  expect(prompts).toBeGreaterThan(900 / 40);
-  expect(resolveSynthesis(JSON.stringify(selection), request)).toMatchObject({ ok: true });
-  expect(selection.keepFindings.length).toBeLessThanOrEqual(40);
+  }));
+  expect(prompts.length).toBeGreaterThan(900 / 40);
+  // The later comparison sees the folded approach's worse verdict and drifting file.
+  expect(prompts.at(-1)).toMatch(/^A1 rethink files=P\d+,P\d+,P\d+ /m);
+  expect(Buffer.byteLength(JSON.stringify(selection))).toBeGreaterThan(16 * 1024);
+  expect(resolveSynthesis(JSON.stringify(selection), request)).toMatchObject({ ok: false });
+  const whole = checkSelection(selection, request);
+  expect(whole).toMatchObject({ ok: true, reply: { approaches: [{ id: 'gate', status: 'rethink', driftingFiles: ['c.ts'] }] } });
 });
 
-test('a stage that keeps everything is cut down rather than looping, and High-priority bugs are never cut', async () => {
-  const long = 'é'.repeat(500);
-  const many = Array.from({ length: 700 }, (_, i) => (i < 3 ? high : bug)(`${'folder/'.repeat(8)}file${i}.ts`, { why: long, quoteLine: i + 1 }));
-  const request = buildSynthesis([reply(many)]);
-  const selection = await synthesizeInStages(request, async (part) => ({
-    keepFindings: [...part.findings.keys()], keepApproaches: [...part.approaches.keys()], duplicates: [], reject: [],
+test('a High-priority bug folded across stages into one sharing none of its files is kept, not lost', async () => {
+  const chain = [high('a.ts', { linkedFiles: ['b.ts'] }), high('b.ts', { linkedFiles: ['c.ts'] }), high('c.ts')];
+  const request = buildSynthesis([reply([...chain, ...filler(900)])]);
+  expect(request.prompt).toBeNull();
+  // F3 folds into F2 through c.ts, then F2 into F1 through b.ts; F3 and F1 share no file.
+  const selection = await synthesizeInStages(request, checked((part) => {
+    const ids = [...part.findings.keys()];
+    const rest = ids.filter((id) => !['F1', 'F2', 'F3'].includes(id));
+    if (part.findings.has('F3')) return { keepFindings: ['F1', 'F2'], keepApproaches: [], duplicates: [{ id: 'F3', into: 'F2' }], reject: rest };
+    if (part.findings.has('F2')) return { keepFindings: ['F1'], keepApproaches: [], duplicates: [{ id: 'F2', into: 'F1' }], reject: rest };
+    return { keepFindings: [], keepApproaches: [], duplicates: [], reject: ids };
   }));
-  expect(selection.keepFindings.slice(0, 3)).toEqual(['F1', 'F2', 'F3']);
-  expect(resolveSynthesis(JSON.stringify(selection), request)).toMatchObject({ ok: true });
+  expect(selection).toMatchObject({ keepFindings: ['F1', 'F3'], duplicates: [{ id: 'F2', into: 'F1' }] });
+  expect(checkSelection(selection, request)).toMatchObject({ ok: true, omittedHighPriority: 0 });
+});
+
+test('stages that keep everything are cut by the Architect\'s ranking, approaches apart, and High-priority bugs are never rejected', async () => {
+  const keepAll = checked((part) => ({
+    keepFindings: [...part.findings.keys()].reverse(), keepApproaches: [...part.approaches.keys()], duplicates: [], reject: [],
+  }));
+  const approaches = Array.from({ length: 10 }, (_, i) => approach(`a${i}`, 'good', `a${i}.ts`));
+  const mixed = buildSynthesis([reply([...[0, 1, 2].map((i) => high(`h${i}.ts`)), ...filler(700)], approaches)]);
+  const selection = await synthesizeInStages(mixed, keepAll);
+  expect(selection.keepApproaches).toHaveLength(10);
+  const shown = checkSelection(selection, mixed);
+  if (!shown.ok) throw new Error(shown.reason);
+  expect(shown.reply.findings.slice(0, 3).map((claim) => claim.path).sort()).toEqual(['h0.ts', 'h1.ts', 'h2.ts']);
+
+  // Distinct High-priority bugs alone too many for one prompt: those past the ceiling are kept aside and counted.
+  const highs = buildSynthesis([reply(Array.from({ length: 500 }, (_, i) => high(`${'deep/'.repeat(20)}h${i}.ts`, { why: LONG })))]);
+  expect(highs.prompt).toBeNull();
+  const all = await synthesizeInStages(highs, keepAll);
+  expect(all.keepFindings).toHaveLength(500);
+  expect(checkSelection(all, highs)).toMatchObject({ ok: true, omittedFindings: 436, omittedHighPriority: 436 });
 });

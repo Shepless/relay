@@ -188,6 +188,7 @@ function assemble(
 export const buildSynthesis = (replies: readonly QualityReviewReply[]): SynthesisRequest =>
   assemble(replies, numbered('F', distinctClaims(replies)), numbered('A', distinctApproaches(replies)));
 
+
 /** The Architect's picks, as the journal saves them. */
 interface Selection {
   readonly keepFindings: readonly string[];
@@ -203,6 +204,12 @@ const isSelection = ({ keepFindings, keepApproaches, duplicates, reject }: Recor
 
 const filesOf = (claim: Claim): string[] => [claim.path, ...claim.linkedFiles, ...(claim.support ?? []).map((site) => site.path)];
 
+/** Whether `claim` names one of `target`'s files: the evidence a High-priority bug needs to be folded into it. */
+function sharesFile(claim: Claim, target: Claim): boolean {
+  const shared = new Set(filesOf(target));
+  return filesOf(claim).some((path) => shared.has(path));
+}
+
 /** Why one fold is not allowed, or null. */
 function foldProblem({ id, into }: Selection['duplicates'][number], kept: Selection, request: SynthesisRequest): string | null {
   const claim = request.findings.get(id);
@@ -212,8 +219,7 @@ function foldProblem({ id, into }: Selection['duplicates'][number], kept: Select
   const target = kept.keepFindings.includes(into) ? request.findings.get(into) : undefined;
   if (!target || areaOf(target) !== areaOf(claim)) return 'An issue is folded into something that is not a kept issue of its area.';
   if (!isHighBug(claim)) return null;
-  const shared = new Set(filesOf(target));
-  return isHighBug(target) && filesOf(claim).some((path) => shared.has(path)) ? null : 'A distinct High-priority bug would be lost by folding it.';
+  return isHighBug(target) && sharesFile(claim, target) ? null : 'A distinct High-priority bug would be lost by folding it.';
 }
 
 function selectionProblem(selection: Selection, request: SynthesisRequest): string | null {
@@ -250,12 +256,15 @@ interface Synthesis {
   readonly omittedHighPriority: number;
 }
 
-/** The checked shortlist, or why the reply cannot be used. A saved selection is checked the same way. */
-export function resolveSynthesis(raw: string, request: SynthesisRequest): Synthesis | Refused {
-  if (Buffer.byteLength(raw) > MAX_REPLY_BYTES) return refused('The reply is larger than a selection may be.');
-  const json = extractJsonObject(raw, isSelection);
-  if (!json || !isSelection(json)) return refused('The reply is not one JSON object with keepFindings, keepApproaches, duplicates and reject.');
-  const { keepFindings, keepApproaches, duplicates, reject } = json as unknown as Selection;
+/**
+ * The checked shortlist of a selection over everything in `request`, or why it cannot be used. A whole staged
+ * selection, or one restored from the journal, is checked here: only a single model reply has a size limit.
+ */
+export function checkSelection(value: unknown, request: SynthesisRequest): Synthesis | Refused {
+  if (!value || typeof value !== 'object' || !isSelection(value as Record<string, unknown>)) {
+    return refused('The reply is not one JSON object with keepFindings, keepApproaches, duplicates and reject.');
+  }
+  const { keepFindings, keepApproaches, duplicates, reject } = value as Selection;
   const selection: Selection = { keepFindings, keepApproaches, duplicates: duplicates.map(({ id, into }) => ({ id, into })), reject };
   const problem = selectionProblem(selection, request);
   if (problem) return refused(problem);
@@ -272,78 +281,127 @@ export function resolveSynthesis(raw: string, request: SynthesisRequest): Synthe
   };
 }
 
+/** One model reply to the prompt of `request`: no larger than a selection may be, then checked like any selection. */
+export function resolveSynthesis(raw: string, request: SynthesisRequest): Synthesis | Refused {
+  if (Buffer.byteLength(raw) > MAX_REPLY_BYTES) return refused('The reply is larger than a selection may be.');
+  return checkSelection(extractJsonObject(raw, isSelection), request);
+}
+
 type Ask = (request: SynthesisRequest) => Promise<Selection>;
 
-/** Parts of `request`, each small enough for one prompt, in priority order. */
-function fittingBatches(request: SynthesisRequest, ids: readonly string[]): SynthesisRequest[] {
+/** Parts of `live`, each small enough for one prompt, in its order. */
+function fittingBatches(live: SynthesisRequest, ids: readonly string[]): SynthesisRequest[] {
+  const wanted = new Set(ids);
   const sub = assemble(
-    request.replies,
-    new Map([...request.findings].filter(([id]) => ids.includes(id))), new Map([...request.approaches].filter(([id]) => ids.includes(id))),
+    live.replies, new Map([...live.findings].filter(([id]) => wanted.has(id))), new Map([...live.approaches].filter(([id]) => wanted.has(id))),
   );
   if (sub.prompt !== null) return [sub];
   if (ids.length === 1) throw new Error('A Deep audit proposal cannot be listed within its prompt.');
   const half = Math.ceil(ids.length / 2);
-  return [...fittingBatches(request, ids.slice(0, half)), ...fittingBatches(request, ids.slice(half))];
+  return [...fittingBatches(live, ids.slice(0, half)), ...fittingBatches(live, ids.slice(half))];
 }
 
 /** One stage's answers over `live`, batch by batch: what each kept, folded and rejected. */
-async function foldStage(request: SynthesisRequest, live: SynthesisRequest, ask: Ask): Promise<Selection[]> {
+async function foldStage(live: SynthesisRequest, ask: Ask): Promise<Selection[]> {
   const ids = [...live.findings.keys(), ...live.approaches.keys()];
   const batches = Array.from({ length: Math.ceil(ids.length / STAGE_ROWS) }, (_, at) => ids.slice(at * STAGE_ROWS, (at + 1) * STAGE_ROWS))
-    .flatMap((batch) => fittingBatches(request, batch));
+    .flatMap((batch) => fittingBatches(live, batch));
   const answers: Selection[] = [];
   for (const batch of batches) answers.push(await ask(batch));
   return answers;
 }
 
-/** Without any shrinking, the later half of what is not a High-priority bug goes, so a stage always makes progress. */
-function trimmed(live: SynthesisRequest): { request: SynthesisRequest; reject: string[] } {
-  const droppable = [...live.findings].filter(([, claim]) => !isHighBug(claim)).map(([id]) => id)
-    .concat([...live.approaches.keys()]);
-  if (droppable.length === 0) throw new Error('The audit reported too many serious bugs to be compared in stages.');
-  const reject = droppable.slice(Math.floor(droppable.length / 2));
-  const gone = new Set(reject);
-  return {
-    reject,
-    request: assemble(live.replies, new Map([...live.findings].filter(([id]) => !gone.has(id))), new Map([...live.approaches].filter(([id]) => !gone.has(id)))),
+/** What the stages decided so far, carried into the next stage and into the final selection. */
+interface Ledger {
+  readonly folds: Map<string, string>;
+  readonly rejected: Set<string>;
+  /** High-priority bugs past what the stages could pass on: kept, ranked after everything compared. */
+  readonly overflow: string[];
+  /** Each approach with the evidence of everything folded into it so far, so a later stage sees its worst verdict. */
+  readonly approaches: Map<string, ArchitecturePattern>;
+}
+
+function record(ledger: Ledger, answer: Selection): void {
+  for (const { id, into } of answer.duplicates) {
+    ledger.folds.set(id, into);
+    const folded = ledger.approaches.get(id);
+    if (folded) ledger.approaches.set(into, joinPatterns(ledger.approaches.get(into)!, folded));
+  }
+  answer.reject.forEach((id) => ledger.rejected.add(id));
+}
+
+const sizeOf = (request: SynthesisRequest): number => request.findings.size + request.approaches.size;
+
+const carried = (request: SynthesisRequest, ledger: Ledger, findings: readonly string[], approaches: readonly string[]): SynthesisRequest =>
+  assemble(request.replies, new Map(findings.map((id) => [id, request.findings.get(id)!])), new Map(approaches.map((id) => [id, ledger.approaches.get(id)!])));
+
+/**
+ * What a stage passes on: what the Architect kept, by its ranking. When that still does not fit one prompt, each list is
+ * cut to half of what the stage was given, never below its shortlist unless that alone makes no progress. Cut issues are
+ * rejected, except High-priority bugs, which are kept aside.
+ */
+function passedOn(request: SynthesisRequest, ledger: Ledger, answers: readonly Selection[], live: SynthesisRequest): SynthesisRequest {
+  const approaches = interleave(answers.map((answer) => answer.keepApproaches));
+  const kept = interleave(answers.map((answer) => answer.keepFindings));
+  const next = carried(request, ledger, kept, approaches);
+  if (next.prompt !== null) return next;
+  const findings = [...kept.filter((id) => isHighBug(request.findings.get(id)!)), ...kept.filter((id) => !isHighBug(request.findings.get(id)!))];
+  for (const floor of [true, false]) {
+    const most = Math.max(floor ? MAX_DEEP_FINDINGS : 0, Math.ceil(live.findings.size / 2));
+    const mostApproaches = Math.max(floor ? SHORTLIST_APPROACHES : 0, Math.ceil(live.approaches.size / 2));
+    if (Math.min(most, findings.length) + Math.min(mostApproaches, approaches.length) >= sizeOf(live)) continue;
+    for (const id of findings.slice(most)) {
+      if (isHighBug(request.findings.get(id)!)) ledger.overflow.push(id);
+      else ledger.rejected.add(id);
+    }
+    approaches.slice(mostApproaches).forEach((id) => ledger.rejected.add(id));
+    return carried(request, ledger, findings.slice(0, most), approaches.slice(0, mostApproaches));
+  }
+  throw new Error('The audit reported more than can be compared in stages.');
+}
+
+/**
+ * Each fold traced to where it finally lands. A High-priority bug may only fold into one that names one of its files,
+ * and that does not carry across stages, so one whose final place shares no file with it is kept instead.
+ */
+function flattened(request: SynthesisRequest, { folds, rejected, overflow }: Ledger, last: Selection): Selection {
+  const promoted: string[] = [];
+  const home = new Map<string, string>();
+  const homeOf = (id: string): string => {
+    const known = home.get(id);
+    if (known !== undefined) return known;
+    const into = folds.get(id);
+    const target = into === undefined ? id : homeOf(into);
+    const claim = request.findings.get(id);
+    const lost = target !== id && claim !== undefined && isHighBug(claim) && !sharesFile(claim, request.findings.get(target)!);
+    if (lost) promoted.push(id);
+    home.set(id, lost ? id : target);
+    return home.get(id)!;
   };
+  const duplicates: { id: string; into: string }[] = [];
+  const reject = new Set(rejected);
+  for (const id of folds.keys()) {
+    const target = homeOf(id);
+    if (target === id) continue;
+    if (rejected.has(target)) reject.add(id);
+    else duplicates.push({ id, into: target });
+  }
+  return { keepFindings: [...last.keepFindings, ...promoted, ...overflow], keepApproaches: last.keepApproaches, duplicates, reject: [...reject] };
 }
 
 /**
  * The Architect's selection over every proposal. What fits one prompt is asked once; anything larger is folded in
- * bounded stages, each keeping a share of the proposals, until what is left fits. Folds are traced to their final target.
+ * bounded stages, each passing on at most about half of what it was given, until what is left fits.
  */
 export async function synthesizeInStages(request: SynthesisRequest, ask: Ask): Promise<Selection> {
-  const folds = new Map<string, string>();
-  const rejected = new Set<string>();
+  const ledger: Ledger = { folds: new Map(), rejected: new Set(), overflow: [], approaches: new Map(request.approaches) };
   let live = request;
   while (live.prompt === null) {
-    const before = live.findings.size + live.approaches.size;
-    const answers = await foldStage(request, live, ask);
-    for (const answer of answers) {
-      answer.duplicates.forEach(({ id, into }) => folds.set(id, into));
-      answer.reject.forEach((id) => rejected.add(id));
-    }
-    const kept = new Set(answers.flatMap((answer) => [...answer.keepFindings, ...answer.keepApproaches]));
-    live = assemble(
-      request.replies, new Map([...request.findings].filter(([id]) => kept.has(id))), new Map([...request.approaches].filter(([id]) => kept.has(id))),
-    );
-    if (live.prompt === null && live.findings.size + live.approaches.size >= before) {
-      const cut = trimmed(live);
-      cut.reject.forEach((id) => rejected.add(id));
-      live = cut.request;
-    }
+    const answers = await foldStage(live, ask);
+    answers.forEach((answer) => record(ledger, answer));
+    live = passedOn(request, ledger, answers, live);
   }
   const last = await ask(live);
-  last.duplicates.forEach(({ id, into }) => folds.set(id, into));
-  last.reject.forEach((id) => rejected.add(id));
-  const duplicates: { id: string; into: string }[] = [];
-  const reject = new Set(rejected);
-  for (const id of folds.keys()) {
-    let target = folds.get(id)!;
-    while (folds.has(target)) target = folds.get(target)!;
-    if (rejected.has(target)) reject.add(id);
-    else duplicates.push({ id, into: target });
-  }
-  return { keepFindings: last.keepFindings, keepApproaches: last.keepApproaches, duplicates, reject: [...reject] };
+  record(ledger, last);
+  return flattened(request, ledger, last);
 }

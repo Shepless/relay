@@ -1258,6 +1258,10 @@ export class ArchitectureService {
     const context: AuditContext = {
       header, labels: frozen.labels, checkoutDir: run.cwd, stored: run.stored, inventory: run.inventory, priorReview,
       suppressions: run.suppressions, answer: (index) => journal.answer(index),
+      batches: {
+        answer: (index, prompt) => journal.batchAnswer(index, prompt),
+        save: (index, prompt, reply) => journal.saveBatch(index, prompt, { route: header.routes.architect, reply }, run.signal),
+      },
     };
     const reporters = new Map<number, PassReporter>();
     const ask = async (index: number): Promise<SlotAnswer> => {

@@ -8,6 +8,7 @@ import type { ParsedBlueprintResponse } from './blueprint';
 import type { ArchitectureCandidate } from './candidates';
 import { splitAccepted, type QualityReviewReply, type Suppressions } from './quality-review';
 import type { ArchitectureReviewData, ArchitectureSemanticFinding } from './review';
+import { DEFAULT_MAX_FILES } from './scanner';
 
 export interface AuditBaseline {
   readonly findings: readonly ArchitectureSemanticFinding[];
@@ -50,8 +51,15 @@ export function baselineReview(
 }
 
 const JOURNAL_VERSION = 2;
-const MAX_HEADER_BYTES = 2 * 1024 * 1024;
+/**
+ * Room for every file the scanner can deep-parse, at up to 1 KiB each across the Reader manifests (path and digest) and
+ * the changed paths, plus 2 MiB for everything else the header freezes.
+ */
+const MAX_HEADER_BYTES = 2 * 1024 * 1024 + DEFAULT_MAX_FILES * 1024;
 const MAX_SLOT_BYTES = 128 * 1024;
+/** A whole selection places every proposal of the audit once, so it grows with the number of groups. */
+const MAX_SELECTION_BYTES = 4 * 1024 * 1024;
+const slotLimit = (kind: PassKind): number => (kind === 'synthesis' ? MAX_SELECTION_BYTES : MAX_SLOT_BYTES);
 
 type PlannedSlot =
   | { readonly kind: 'reader'; readonly partId: string | null; readonly files: readonly { readonly path: string; readonly digest: string }[] }
@@ -134,6 +142,13 @@ export function slotKey(header: AuditHeader, index: number, answers: readonly (S
   return digestOf([pass.kind, ...needed.map((answer) => digestOf(answer!.reply))]);
 }
 
+/**
+ * The key of one answered prompt of a staged synthesis at slot `key`: named by its exact text, so a retry reuses an
+ * answer only for the very same proposals. Both digests are cut to fit the 64-character slot key, keeping 120 bits each.
+ */
+export const batchKey = (key: string, prompt: string): string => `${batchPrefix(key)}${sha256(prompt).slice(0, 31)}`;
+export const batchPrefix = (key: string): string => `b:${key.slice(0, 30)}:`;
+
 type Approach = QualityReviewReply['approaches'][number];
 
 const approachOf = (approach: Approach): Approach => {
@@ -202,7 +217,7 @@ export function serializeSlot(place: SlotPlace, { route, reply }: SlotAnswer): {
   if (problem) throw new Error(`A Deep audit answer cannot be saved: ${problem}.`);
   const content = bounded(JSON.stringify({
     version: JOURNAL_VERSION, planId, key, kind: pass.kind, coveredPaths: ownedBy(pass), ...claimed,
-  }), MAX_SLOT_BYTES);
+  }), slotLimit(pass.kind));
   const saved = JSON.parse(content) as SlotAnswer;
   return { content, answer: { route: saved.route, reply: saved.reply } };
 }
@@ -216,10 +231,10 @@ function journalBlob(blobs: BlobStore, hash: string, limit: number): unknown {
 
 export function readSlot(blobs: BlobStore, hash: string, place: SlotPlace): SlotAnswer | null {
   try {
-    const saved = journalBlob(blobs, hash, MAX_SLOT_BYTES) as SlotAnswer & {
+    const pass = place.header.passes[place.index]!;
+    const saved = journalBlob(blobs, hash, slotLimit(pass.kind)) as SlotAnswer & {
       version: number; planId: string; key: string; kind: PassKind; coveredPaths: string[];
     };
-    const pass = place.header.passes[place.index]!;
     const expected = [JOURNAL_VERSION, place.planId, place.key, pass.kind, ownedBy(pass)];
     const found = [saved.version, saved.planId, saved.key, saved.kind, saved.coveredPaths];
     const problem = canonical(found) === canonical(expected) ? slotProblem(saved, place) : 'belongs to another place in the plan';

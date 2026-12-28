@@ -76,7 +76,7 @@ export interface ArchitectureScanSnapshot {
 export const SCANNER_VERSION = 8;
 
 const DEFAULT_WINDOW_DAYS = 30;
-const DEFAULT_MAX_FILES = 25_000;
+export const DEFAULT_MAX_FILES = 25_000;
 const DEFAULT_MAX_COMMITS = 5000;
 const MAX_FILE_BYTES = 512 * 1024;
 const SOURCE_BATCH_SIZE = 8;

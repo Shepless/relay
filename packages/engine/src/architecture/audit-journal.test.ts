@@ -76,7 +76,27 @@ test('restores every saved answer after a restart, and asks again only for a dam
   expect(blobs.list()).toHaveLength(3);
 
   damaged.save(2, answers[2]!, live);
-  expect(answered(AuditJournal.restore(reopen(), header))).toEqual([true, true, true, false, false]);
+  const resumed = AuditJournal.restore(reopen(), header)!;
+  expect(answered(resumed)).toEqual([true, true, true, false, false]);
+
+  // Each answered prompt of a staged synthesis is kept by its exact text, so a restarted engine asks only the rest.
+  resumed.save(3, answers[3]!, live);
+  const batch = { keepFindings: ['F1'], keepApproaches: [], duplicates: [{ id: 'F2', into: 'F1' }], reject: [] };
+  resumed.saveBatch(4, 'first prompt', { route: architect, reply: batch }, live);
+  expect(() => resumed.saveBatch(4, 'other', { route: reader, reply: batch }, live)).toThrow('another model');
+  const staged = AuditJournal.restore(reopen(), header)!;
+  expect([staged.batchAnswer(4, 'first prompt'), staged.batchAnswer(4, 'second prompt')]).toEqual([batch, undefined]);
+  staged.save(4, answers[4]!, live);
+  const finished = AuditJournal.restore(reopen(), header)!;
+  expect(finished.batchAnswer(4, 'first prompt')).toBeUndefined();
+  expect(rows()).toHaveLength(6);
+});
+
+test('a plan of 20,000 files is frozen and restored whole', () => {
+  const files = Array.from({ length: 20_000 }, (_, i) => ({ path: `src/features/area-${i % 50}/module-${String(i).padStart(5, '0')}.ts`, digest: 'f'.repeat(64) }));
+  const large: AuditHeader = { ...header, passes: [{ kind: 'reader', partId: 'p', files }, { kind: 'synthesis' }], changedPaths: files.map(({ path }) => path) };
+  AuditJournal.start(reopen(), large);
+  expect(AuditJournal.restore(reopen(), large)?.header).toEqual(large);
 });
 
 test('a changed commit, window, route or group clears the stale plan and its blobs', () => {

@@ -4,7 +4,7 @@ import type { StepSlotConfig } from '@relay-v3/contract';
 import { promptProblem } from './audit-capacity';
 import type { AuditHeader, ClaimsReply, SlotAnswer } from './audit-checkpoint';
 import type { PassKind } from './audit-plan';
-import { buildSynthesis, resolveSynthesis, synthesizeInStages } from './audit-synthesis';
+import { buildSynthesis, checkSelection, resolveSynthesis, synthesizeInStages } from './audit-synthesis';
 import type { ParsedBlueprintResponse, RepoInventory } from './blueprint';
 import { architectPasses, mergeDeepReplies, withPartResults } from './deep-review';
 import {
@@ -37,6 +37,11 @@ export interface AuditContext {
   readonly priorReview: ArchitectureReviewData | null;
   readonly suppressions: Suppressions;
   readonly answer: (index: number) => SlotAnswer | undefined;
+  /** Each answered prompt of a staged synthesis, saved by its exact text, so a retry asks only what is missing. */
+  readonly batches: {
+    readonly answer: (index: number, prompt: string) => unknown;
+    readonly save: (index: number, prompt: string, selection: SlotAnswer['reply']) => void;
+  };
 }
 
 const CLAIM_KINDS: ReadonlySet<PassKind> = new Set(['reader', 'seams', 'structure']);
@@ -101,15 +106,20 @@ function askCheck(
 
 async function askSynthesis(context: AuditContext, index: number, launch: (request: PassLaunch) => Promise<{ readonly text: string }>) {
   const request = buildSynthesis(claimReplies(context));
-  const selection = await synthesizeInStages(request, (part) => accepted(
-    launch, { index, kind: 'synthesis', prompt: part.prompt!, tools: false },
-    async (text) => {
+  const staged = request.prompt === null;
+  const selection = await synthesizeInStages(request, async (part) => {
+    const prompt = part.prompt!;
+    const saved = staged ? checkSelection(context.batches.answer(index, prompt), part) : null;
+    if (saved?.ok) return saved.selection;
+    const value = await accepted(launch, { index, kind: 'synthesis', prompt, tools: false }, async (text) => {
       const result = resolveSynthesis(text, part);
       return result.ok ? { value: result.selection } : { reason: result.reason };
-    },
-  ));
+    });
+    if (staged) context.batches.save(index, prompt, value);
+    return value;
+  });
   // Folds across stages are checked against everything proposed, exactly as a saved selection is when restored.
-  const whole = resolveSynthesis(JSON.stringify(selection), request);
+  const whole = checkSelection(selection, request);
   if (!whole.ok) throw new Error(whole.reason);
   return selection;
 }
@@ -132,7 +142,7 @@ function shortlist(context: AuditContext): { readonly reply: QualityReviewReply;
   const saved = context.answer(at);
   if (!saved) return { reply: mergeDeepReplies(replies), omittedFindings: 0 };
   const request = buildSynthesis(replies);
-  const result = resolveSynthesis(JSON.stringify(saved.reply), request);
+  const result = checkSelection(saved.reply, request);
   if (!result.ok) throw new Error(result.reason);
   return { reply: result.reply, omittedFindings: result.omittedFindings };
 }

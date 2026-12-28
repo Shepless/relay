@@ -2,7 +2,7 @@
 // answered slot. Every answer's blob is written before the row that names it, so a crash loses only what was in flight.
 import { sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import {
-  planIdOf, readHeader, readSlot, rejectCheckpoint, resumeIdentity, serializeHeader, serializeSlot, slotKey,
+  batchKey, batchPrefix, planIdOf, readHeader, readSlot, rejectCheckpoint, resumeIdentity, serializeHeader, serializeSlot, slotKey,
   type AuditHeader, type SlotAnswer,
 } from './audit-checkpoint';
 
@@ -49,6 +49,21 @@ function commitBlob({ conn, blobs }: JournalStore, content: string, commit: (has
   }
 }
 
+/** The answered prompts of a staged synthesis still to be saved, by key; anything else left in `rows` is not used. */
+function pendingBatches(header: AuditHeader, saved: readonly (SlotAnswer | undefined)[], rows: Map<string, Row>, planId: string): Map<string, string> {
+  const batches = new Map<string, string>();
+  header.passes.forEach((pass, index) => {
+    const key = pass.kind === 'synthesis' && !saved[index] ? slotKey(header, index, saved) : null;
+    if (key === null) return;
+    for (const [rowKey, row] of rows) {
+      if (!rowKey.startsWith(batchPrefix(key)) || row.planId !== planId) continue;
+      batches.set(rowKey, row.hash);
+      rows.delete(rowKey);
+    }
+  });
+  return batches;
+}
+
 export class AuditJournal {
   private constructor(
     private readonly store: JournalStore,
@@ -57,6 +72,8 @@ export class AuditJournal {
     readonly header: AuditHeader,
     /** Aligned with `header.passes`; a hole is a slot still to be asked. */
     private readonly saved: (SlotAnswer | undefined)[],
+    /** Blob hashes of the answered prompts of a staged synthesis, by `batchKey`. */
+    private readonly batches: Map<string, string>,
   ) {}
 
   /** Replaces whatever the window had pending with a new plan and no answers. */
@@ -67,7 +84,7 @@ export class AuditJournal {
       store.conn.prepare(UPSERT).run(header.windowDays, HEADER_KEY, planId, hash);
       return displaced;
     });
-    return new AuditJournal(store, planId, header, header.passes.map(() => undefined));
+    return new AuditJournal(store, planId, header, header.passes.map(() => undefined), new Map());
   }
 
   /** The window's pending audit as `restore` would resume it, or null; reads only. */
@@ -107,8 +124,9 @@ export class AuditJournal {
       saved[index] = answer;
       rows.delete(key);
     });
+    const batches = pendingBatches(header, saved, rows, head.planId);
     // What is left is damaged, or built on an answer that is.
-    return { journal: new AuditJournal(store, head.planId, header, saved), unused: [...rows.keys()] };
+    return { journal: new AuditJournal(store, head.planId, header, saved, batches), unused: [...rows.keys()] };
   }
 
   /** The saved answer of the pass at `index`. */
@@ -118,18 +136,44 @@ export class AuditJournal {
 
   /** Returns only once the answer is durable; throws, leaving nothing behind, if it cannot be or the run is over. */
   save(index: number, answer: SlotAnswer, signal: AbortSignal): void {
-    const { header, planId, store: { conn } } = this;
-    const key = slotKey(header, index, this.saved);
+    const key = slotKey(this.header, index, this.saved);
     if (key === null) throw new Error('A Deep audit answer cannot be saved before the answers it builds on.');
+    this.saved[index] = this.write(index, key, answer, signal).answer;
+  }
+
+  /** The saved answer to one prompt of the staged synthesis at `index`, or undefined when it must be asked. */
+  batchAnswer(index: number, prompt: string): SlotAnswer['reply'] | undefined {
+    const key = this.batchKeyOf(index, prompt);
+    const hash = this.batches.get(key);
+    return hash === undefined ? undefined
+      : readSlot(this.store.blobs, hash, { header: this.header, planId: this.planId, index, key })?.reply;
+  }
+
+  /** Saves the answer to one prompt of the staged synthesis at `index`, durably, so a retry asks only the rest. */
+  saveBatch(index: number, prompt: string, answer: SlotAnswer, signal: AbortSignal): void {
+    const key = this.batchKeyOf(index, prompt);
+    this.batches.set(key, this.write(index, key, answer, signal).hash);
+  }
+
+  private batchKeyOf(index: number, prompt: string): string {
+    const key = slotKey(this.header, index, this.saved);
+    if (key === null || this.header.passes[index]?.kind !== 'synthesis') throw new Error('Only a synthesis whose answers exist is staged.');
+    return batchKey(key, prompt);
+  }
+
+  private write(index: number, key: string, answer: SlotAnswer, signal: AbortSignal): { answer: SlotAnswer; hash: string } {
+    const { header, planId, store: { conn } } = this;
     const slot = serializeSlot({ header, planId, index, key }, answer);
     signal.throwIfAborted();
+    let written = '';
     commitBlob(this.store, slot.content, (hash) => {
       this.assertCurrent();
       const previous = rowOf(conn, header.windowDays, key)?.hash;
       conn.prepare(UPSERT).run(header.windowDays, key, planId, hash);
+      written = hash;
       return previous ? [previous] : [];
     });
-    this.saved[index] = slot.answer;
+    return { answer: slot.answer, hash: written };
   }
 
   /** Runs `write` and clears every pending audit in one transaction, so `write` must not open its own. */
