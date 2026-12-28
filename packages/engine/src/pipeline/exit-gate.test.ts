@@ -424,7 +424,8 @@ test('repair_then_replan: repairs running out replan once on the architecture de
         say('Revised approach: write FIXED into app.js.');
         return;
       }
-      writeIn(cwd, 'app.js', prompt.includes('Revised approach: write FIXED') ? 'export const status = "FIXED";\n' : 'export const status = "BROKEN";\n');
+      // Each broken attempt edits app.js, so the repair spends its repairs rather than holding as one that changed nothing.
+      writeIn(cwd, 'app.js', prompt.includes('Revised approach: write FIXED') ? 'export const status = "FIXED";\n' : `export const status = "BROKEN"; // attempt ${prompts.length}\n`);
     },
   });
   cleanups.push(() => engine.close());
