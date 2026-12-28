@@ -462,13 +462,14 @@ test('the main host is listed with live load and capabilities, installs one at a
   await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
   expect((await manage({ op: 'list' })).localHost?.provisioning).toBe(true);
   await expect(manage({ op: 'provisionLocal', tools: ['codex'] })).rejects.toMatchObject({ code: 'conflict' });
+  const upgraded = { ...found, cpuCores: 12 };
+  probe.mockResolvedValue(upgraded);
   finish();
   await running;
   expect(installs[0]).toEqual(expect.arrayContaining(['npm', '@anthropic-ai/claude-code@latest']));
   expect(installs).toHaveLength(1);
-  expect((await manage({ op: 'list' })).localHost?.provisioning).toBe(false);
-  // the first look, the re-probe, and the one after the install
-  expect(probe).toHaveBeenCalledTimes(3);
+  // the install ends with a fresh look at the machine
+  expect((await manage({ op: 'list' })).localHost).toMatchObject({ provisioning: false, capabilities: upgraded });
 
   // an install that ran cleanly but left the tool missing from the fresh probe is not reported as done
   const unusable = manage({ op: 'provisionLocal', tools: ['copilot'] });

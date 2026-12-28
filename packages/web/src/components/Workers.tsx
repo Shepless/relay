@@ -130,9 +130,15 @@ const gb = (memoryMb: number): string => (memoryMb / 1024).toFixed(1);
 
 const jobsOf = (slots: number): string => (slots === 1 ? 'job' : 'jobs');
 
-/** Online is only useful for agent work once at least one tool Relay can run there is signed in; a tool the owner chose to leave signed out counts as settled. */
-const signedInToRunnableTool = ({ tools }: NonNullable<Worker['capabilities']>, ignoredTools: readonly string[] = []): boolean =>
-  tools.some((tool) => (tool.signedIn === true || ignoredTools.includes(tool.name)) && (WORKER_RUNNABLE_AI_TOOLS as readonly string[]).includes(tool.name));
+/**
+ * Online is only useful for agent work once at least one tool Relay can run there is signed in. With none signed in,
+ * the machine still reads as settled when every runnable tool it reports is one the owner chose to leave signed out
+ * (a machine reporting none still needs one).
+ */
+const signedInToRunnableTool = ({ tools }: NonNullable<Worker['capabilities']>, ignoredTools: readonly string[] = []): boolean => {
+  const runnable = tools.filter((tool) => (WORKER_RUNNABLE_AI_TOOLS as readonly string[]).includes(tool.name));
+  return runnable.some((tool) => tool.signedIn === true) || (runnable.length > 0 && runnable.every((tool) => ignoredTools.includes(tool.name)));
+};
 
 /** A paused machine reads as parked whatever its connection; one still draining also says how much is left. */
 function statusOf({ status, paused, running, slots, provisioning, capabilities, ignoredTools }: Worker): { readonly tone: StatusTone; readonly label: string } {

@@ -15,28 +15,32 @@ export interface ActiveJob {
 /** Per worker, the slices whose failing check the owner overruled this week, and the latest of them. */
 export type Overruled = ReadonlyMap<string, { readonly slices: number; readonly lastSeenAt: number }>;
 
-/** The running runs one engine reports; a run is read over a short window since a running one is always among the newest. */
+/** How many of an engine's newest runs are read; `pipeline.runs` cannot yet ask for open runs alone, so a long run outlived by this many newer ones is missed. */
 const RUN_WINDOW = 20;
-const PLAYBOOK_TITLE = 'Playbook run';
+/** An open run with neither a slice nor a chat is a playbook's or a release's; both are workflow runs. */
+const WORKFLOW_TITLE = 'Workflow run';
 const CHAT_TITLE = 'Lead chat';
 
+/**
+ * One job per step dispatch running now. A run stays open while its slice is held, waits out a retry or an owner
+ * ruling, or its playbook is parked at a gate, so an open run with no running step is not a job; parallel lanes (dual
+ * review, dispatches on several machines) are one job each, on the machine running it.
+ */
 async function jobsOf(call: FleetCall, projectId: string): Promise<ActiveJob[]> {
   const { runs } = await call(projectId, 'pipeline.runs', { scope: 'list', limit: RUN_WINDOW });
   const titles = new Map<string, Promise<string>>();
   const titleOf = (sliceId: string): Promise<string> =>
     titles.get(sliceId) ?? titles.set(sliceId, call(projectId, 'roadmap.item', { target: 'slice', sliceId: sliceId as never }).then(({ title }) => title, () => sliceId)).get(sliceId)!;
-  return Promise.all(
-    runs.filter((run) => run.status === 'running').map(async (run) => {
-      const running = run.steps?.findLast((step) => step.status === 'running');
-      return {
-        projectId,
-        title: run.sliceId ? await titleOf(run.sliceId) : run.sessionId ? CHAT_TITLE : PLAYBOOK_TITLE,
-        step: running?.name ?? run.step ?? 'working',
-        startedAt: running?.startedAt ?? run.startedAt,
-        workerId: running?.workerId ?? null,
-      };
-    }),
+  const jobs = runs.filter((run) => run.status === 'running').flatMap((run) =>
+    (run.steps ?? []).filter((step) => step.status === 'running').map(async (step) => ({
+      projectId,
+      title: run.sliceId ? await titleOf(run.sliceId) : run.sessionId ? CHAT_TITLE : WORKFLOW_TITLE,
+      step: step.name,
+      startedAt: step.startedAt ?? run.startedAt,
+      workerId: step.workerId ?? null,
+    })),
   );
+  return Promise.all(jobs);
 }
 
 async function strikesOf(call: FleetCall, projectId: string): Promise<NonNullable<RpcOutput<'efficiency.report'>['checkHealth']['machines']>> {
