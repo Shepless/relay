@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
-import { architectureAuditScheduleSchema, defaultScheduleForAutoRefresh, nextAuditRunAt, scheduleToCron } from './architecture-schedule';
+import {
+  AUDIT_EVENTS, architectureAuditScheduleSchema, defaultScheduleForAutoRefresh, nextAuditRunAt, scheduleToCron,
+} from './index';
 
 const parse = (value: unknown) => architectureAuditScheduleSchema.safeParse(value).ok;
 
@@ -7,7 +9,7 @@ test('the schedule accepts each mode and rejects out-of-range days, hours and mi
   expect(parse({ mode: 'manual' })).toBe(true);
   expect(parse({ mode: 'daily', hour: 23, minute: 59 })).toBe(true);
   expect(parse({ mode: 'weekly', dayOfWeek: 6, hour: 0, minute: 0 })).toBe(true);
-  expect(parse({ mode: 'event', event: 'after_merge' })).toBe(true);
+  for (const event of AUDIT_EVENTS) expect(parse({ mode: 'event', event })).toBe(true);
   for (const bad of [
     { mode: 'daily', hour: 24, minute: 0 }, { mode: 'daily', hour: 1, minute: 60 }, { mode: 'daily', hour: -1, minute: 0 },
     { mode: 'daily', hour: 1.5, minute: 0 }, { mode: 'weekly', dayOfWeek: 7, hour: 1, minute: 0 },
@@ -30,7 +32,7 @@ test('time-based schedules become cron and compute the exact next run; manual an
   }
 });
 
-test('the old auto-refresh toggle maps to daily or manual', () => {
-  expect(defaultScheduleForAutoRefresh(true)).toMatchObject({ mode: 'daily' });
+test('the old auto-refresh toggle keeps its merge-triggered behaviour, or stays manual', () => {
+  expect(defaultScheduleForAutoRefresh(true)).toEqual({ mode: 'event', event: 'after_merge' });
   expect(defaultScheduleForAutoRefresh(false)).toEqual({ mode: 'manual' });
 });

@@ -33,7 +33,10 @@ export function nextAuditRunAt(schedule: ArchitectureAuditSchedule, cursorMs: nu
   return parsed.ok ? nextCronRun(parsed.schedule, cursorMs) : null;
 }
 
-/** The schedule a project that never chose one behaves as: the old daily refresh toggle (03:00 UTC) or manual. */
+/**
+ * The schedule a project that never chose one behaves as. The old auto-refresh toggle ran after a merge that
+ * changed something tracked (throttled to once a day in the engine's freshness check), never on a clock.
+ */
 export function defaultScheduleForAutoRefresh(autoRefresh: boolean): ArchitectureAuditSchedule {
-  return autoRefresh ? { mode: 'daily', hour: 3, minute: 0 } : { mode: 'manual' };
+  return autoRefresh ? { mode: 'event', event: 'after_merge' } : { mode: 'manual' };
 }
