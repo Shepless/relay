@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { RELAY_SUDOERS } from '@relay-v3/contract';
+import { BASE_APT_PACKAGES } from '@relay-v3/storage/tool-installer';
 import { expect, test } from 'vitest';
 import { bootstrapOverSsh, normalizeSshTarget, SSH_STEPS, workerOrigin, type BootstrapOptions, type SshOptions } from './ssh-bootstrap';
 
@@ -160,8 +162,7 @@ esac`);
     program('apt-get', 'echo "$@" >> "$HOME/packages"');
     program('useradd', 'echo "$@" > "$HOME/account"');
     program('mktemp', 'case "$1" in /etc/sudoers.d/*) echo "$HOME/rule" ;; *) PATH=$(command -p getconf PATH); exec mktemp "$@" ;; esac');
-    program('visudo', 'test "$2" = "$HOME/rule"');
-    program('mv', '[ "$3" = /etc/sudoers.d/relay ] && cat "$2" > "$HOME/sudoers"');
+    program('mv', '[ "$3" = /etc/sudoers.d/relay ] && cat "$2" > "$HOME/sudoers"; rm -f "$2"');
     program('loginctl', 'if [ "$1" = enable-linger ]; then echo "$2" > "$HOME/linger"; else echo Linger=yes; fi');
     program('systemctl', 'test "$*" = "start user@1001.service"');
     program('sudo', `[ "$1 $2 $3 $4 $5" = "-n -H -u relay --" ] || exit 9
@@ -176,15 +177,29 @@ echo "$XDG_RUNTIME_DIR $*" >> "$HOME/actions"
 if [ "$2" = pair ]; then cat > "$HOME/code"; fi`);
     expect(run().status).toBe(0);
     const read = (name: string) => readFileSync(join(home, name), 'utf8').trim();
-    expect(read('packages')).toContain('curl ca-certificates sudo dbus-user-session');
+    expect(read('packages')).toContain(`curl ca-certificates sudo dbus-user-session ${BASE_APT_PACKAGES.join(' ')}`);
     expect(read('account')).toContain('-m -s /bin/bash relay');
-    expect(read('sudoers')).toBe('relay ALL=(ALL) NOPASSWD:ALL');
+    expect(read('sudoers')).toBe(RELAY_SUDOERS.marker);
+    expect(read('sudoers')).not.toContain('NOPASSWD');
     expect(read('linger')).toBe('relay');
     expect(read('runtime')).toBe('/run/user/1001');
     expect(run(2).status).toBe(0);
     expect(run(3).status).toBe(0);
     expect(read('actions')).toBe('/run/user/1001 worker pair https://relay.example.com\n/run/user/1001 worker service install');
     expect(read('code')).toBe('SECRET-CODE');
+
+    // re-run on an account that already holds the marker: accepted, nothing rewritten
+    writeFileSync(join(home, 'account'), '');
+    rmSync(join(home, 'sudoers'));
+    program('grep', 'case "$2" in "# Relay"*) exit 0 ;; *) exit 1 ;; esac');
+    expect(run().status).toBe(0);
+    expect(existsSync(join(home, 'sudoers'))).toBe(false);
+
+    // re-run on a legacy account: its permanent rule is replaced by the marker
+    program('grep', 'case "$2" in *NOPASSWD*) exit 0 ;; *) exit 1 ;; esac');
+    expect(run()).toMatchObject({ status: 0 });
+    expect(read('sudoers')).toBe(RELAY_SUDOERS.marker);
+
     program('grep', 'exit 1');
     expect(run()).toMatchObject({ status: 1, stderr: expect.stringContaining('already in use') });
   } finally {

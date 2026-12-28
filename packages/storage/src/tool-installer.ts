@@ -22,8 +22,12 @@ const AI_CLI_INSTALL_MS = 120_000;
 const RUSTUP_INSTALLER_URL = 'https://sh.rustup.rs';
 const LONG_INSTALL_TIMEOUT_MS = 600_000;
 const OPENSCAD_APP = '/Applications/OpenSCAD.app/Contents/MacOS/OpenSCAD';
-/** Shared libraries a downloaded Chromium needs on Debian and Ubuntu; the sound library is named differently on newer releases. */
+/** Shared libraries a downloaded Chromium needs on Debian and Ubuntu. */
 const CHROMIUM_LIBS = ['libnss3', 'libatk1.0-0', 'libatk-bridge2.0-0', 'libcups2', 'libdrm2', 'libxkbcommon0', 'libxcomposite1', 'libxdamage1', 'libxfixes3', 'libxrandr2', 'libgbm1'];
+/** The sound library's names, newest release first: it was renamed on newer Debian and Ubuntu. */
+export const APT_SOUND_LIBS = ['libasound2t64', 'libasound2'] as const;
+/** The system packages every Debian or Ubuntu worker gets once, during setup as administrator: git, and what a downloaded Chromium needs. */
+export const BASE_APT_PACKAGES: readonly string[] = ['git', ...CHROMIUM_LIBS];
 
 /** Runs `command`; resolves once it exits 0, rejects with why it did not. */
 type RunTool = (command: string, args: readonly string[], timeoutMs: number) => Promise<unknown>;
@@ -187,8 +191,8 @@ async function installBrowser(host: ToolInstallHost): Promise<Caveat> {
     if (admin === null && manager === 'dnf') return systemInstall(host, { apt: [], dnf: ['chromium'] }).then(() => null);
     if (admin === null && manager === 'apt-get') {
       if ((await host.osId()) === 'debian') return systemInstall(host, { apt: ['chromium'], dnf: [] }).then(() => null);
-      await systemInstall(host, { apt: [...CHROMIUM_LIBS, 'libasound2t64'], dnf: [] })
-        .catch(() => systemInstall(host, { apt: [...CHROMIUM_LIBS, 'libasound2'], dnf: [] }));
+      await systemInstall(host, { apt: [...CHROMIUM_LIBS, APT_SOUND_LIBS[0]], dnf: [] })
+        .catch(() => systemInstall(host, { apt: [...CHROMIUM_LIBS, APT_SOUND_LIBS[1]], dnf: [] }));
     } else caveat = `needs its shared libraries, which could not be installed: ${admin ?? 'no supported package manager (apt-get or dnf) was found'}`;
   }
   await installHeadlessShell(host);

@@ -69,6 +69,12 @@ export const WORKER_PATHS = { pair: '/api/worker/pair', join: '/api/worker/join'
 /** Where a worker keeps its pairing on its own machine: `folder` in the user's home unless `variable` names another place. */
 export const WORKER_HOME = { variable: 'RELAY_WORKER_HOME', folder: '.relay-worker', pairing: 'credential.json' } as const;
 
+/**
+ * The account a Linux worker setup creates. Older setups left `policy` (permanent admin rights) in `file`; setup now writes only
+ * `marker` there, and replaces `policy` with it when run again.
+ */
+export const RELAY_SUDOERS = { file: '/etc/sudoers.d/relay', policy: 'relay ALL=(ALL) NOPASSWD:ALL', marker: '# Relay worker account: setup admin rights removed' } as const;
+
 /** The pairing exchange: the single-use code goes up in the request body, the worker's lasting identity comes back. */
 export const workerPairRequest = object({ code: text(WORKER_LIMITS.code) });
 export const workerIdentity = object({ workerId, credential: text(256) });

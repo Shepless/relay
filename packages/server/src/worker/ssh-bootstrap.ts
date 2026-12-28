@@ -2,6 +2,8 @@
 // owner would type there. The pairing code goes down the connection's standard input, never into a command line.
 import { spawn } from 'node:child_process';
 import { isIP } from 'node:net';
+import { RELAY_SUDOERS } from '@relay-v3/contract';
+import { APT_SOUND_LIBS, BASE_APT_PACKAGES } from '@relay-v3/storage/tool-installer';
 
 const INSTALLER = 'https://raw.githubusercontent.com/Shepless/relay/main/install.sh';
 /** `user@host` or an alias. A leading `-` would be read by ssh as an option. */
@@ -69,23 +71,31 @@ export function normalizeSshTarget(input: string): string | null {
 
 const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
+/**
+ * As root: the base system packages, then the `relay` account. Nothing here grants the account admin rights; the sudoers file holds
+ * only a comment. An older setup's permanent rule is replaced by it; any other existing `relay` account is refused.
+ */
 const PROVISION = `export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y --no-install-recommends curl ca-certificates sudo dbus-user-session
-policy='relay ALL=(ALL) NOPASSWD:ALL'
+apt-get install -y --no-install-recommends curl ca-certificates sudo dbus-user-session ${BASE_APT_PACKAGES.join(' ')}
+apt-get install -y --no-install-recommends ${APT_SOUND_LIBS[0]} || apt-get install -y --no-install-recommends ${APT_SOUND_LIBS[1]}
+file=${quote(RELAY_SUDOERS.file)}
+marker=${quote(RELAY_SUDOERS.marker)}
+legacy=${quote(RELAY_SUDOERS.policy)}
 if id relay >/dev/null 2>&1; then
-  if [ "$(id -u relay)" = 0 ] || ! grep -Fxq "$policy" /etc/sudoers.d/relay; then
+  if [ "$(id -u relay)" = 0 ] || ! { grep -Fxq "$marker" "$file" || grep -Fxq "$legacy" "$file"; }; then
     echo "The relay account is already in use. Connect as a non-root SSH user instead." >&2
     exit 1
   fi
 else
+  useradd -m -s /bin/bash relay
+fi
+if ! grep -Fxq "$marker" "$file" 2>/dev/null; then
   rule=$(mktemp /etc/sudoers.d/.relay-XXXXXX)
   trap 'rm -f "$rule"' EXIT
-  echo "$policy" > "$rule"
+  echo "$marker" > "$rule"
   chmod 0440 "$rule"
-  visudo -cf "$rule"
-  useradd -m -s /bin/bash relay
-  mv -f "$rule" /etc/sudoers.d/relay
+  mv -f "$rule" "$file"
   trap - EXIT
 fi
 loginctl enable-linger relay

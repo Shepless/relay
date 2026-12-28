@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { expect, test } from 'vitest';
-import { installAiCli } from './tool-installer';
+import { APT_SOUND_LIBS, BASE_APT_PACKAGES, installAiCli } from './tool-installer';
 
 test('npm CLIs install their latest release into the tools prefix with no admin rights, so installing again upgrades', async () => {
   const calls: string[] = [];
@@ -17,4 +17,11 @@ test('agy runs the downloaded official script into <tools>/bin and removes its t
   expect(existsSync(files[0]!)).toBe(false);
   await expect(installAiCli('agy', { toolsDir: '/t', download, run: async () => Promise.reject(new Error('boom')) })).rejects.toThrow('boom');
   expect(existsSync(files[1]!)).toBe(false);
+});
+
+test('the base Debian and Ubuntu packages are git and the Chromium libraries, with the sound library named separately', () => {
+  expect(BASE_APT_PACKAGES).toContain('git');
+  expect(BASE_APT_PACKAGES).toContain('libnss3');
+  expect(BASE_APT_PACKAGES.some((name) => name.startsWith('libasound'))).toBe(false);
+  expect(APT_SOUND_LIBS).toEqual(['libasound2t64', 'libasound2']);
 });
