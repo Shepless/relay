@@ -128,12 +128,13 @@ function ArchitectureDefaultRows({ projectId }: { readonly projectId: string }) 
         <FlatSettingRow
           icon="refresh-cw"
           label="Deep audit schedule"
+          stack
           description={`${scheduleText(view.schedule, view.nextRunAt)}. After your first Update map. Uses AI tokens`}
           control={(
             <AuditScheduleControl
               schedule={view.schedule}
               disabled={architecture.busy}
-              onSave={(schedule) => void architecture.run(() => socket.call('architecture.act', { op: 'setSchedule', schedule }, projectId))}
+              onSave={(schedule) => architecture.run(() => socket.call('architecture.act', { op: 'setSchedule', schedule }, projectId))}
             />
           )}
         />

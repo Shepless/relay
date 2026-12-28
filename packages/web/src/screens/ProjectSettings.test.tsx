@@ -133,7 +133,21 @@ test('General renders the Architecture map switch and the Deep audit schedule, s
   enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === 'Daily')!);
   await screen.answer('architecture.act', { ...archView(true), schedule: { mode: 'daily', hour: 2, minute: 0 }, nextRunAt: Date.UTC(2026, 11, 29, 2) });
   expect(defaults.textContent).toContain('Daily at 02:00 UTC · next 2026-12-29 02:00 UTC');
-  expect(screen.calls('architecture.act')).toEqual([{ op: 'setEnabled', enabled: true }, { op: 'setSchedule', schedule: { mode: 'daily', hour: 2, minute: 0 } }]);
+  // The time saves once, when the field is left.
+  type('Audit time (UTC)', '23:45');
+  act(() => { field('Audit time (UTC)').dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+  await screen.answer('architecture.act', { ...archView(true), schedule: { mode: 'daily', hour: 23, minute: 45 }, nextRunAt: null });
+  expect(defaults.textContent).toContain('Daily at 23:45 UTC');
+  enter(defaults.querySelector('[aria-label="Deep audit schedule"]')!);
+  enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === 'Manual only')!);
+  await screen.answer('architecture.act', { ...archView(true), schedule: { mode: 'manual' } });
+  expect(defaults.textContent).toContain('Manual only');
+  expect(screen.calls('architecture.act')).toEqual([
+    { op: 'setEnabled', enabled: true },
+    { op: 'setSchedule', schedule: { mode: 'daily', hour: 2, minute: 0 } },
+    { op: 'setSchedule', schedule: { mode: 'daily', hour: 23, minute: 45 } },
+    { op: 'setSchedule', schedule: { mode: 'manual' } },
+  ]);
 });
 test('the tab in the URL opens on load, follows the location back and forward, and an unknown one falls back to General', async () => {
   renderSettings(`${SETTINGS}?tab=engine`);

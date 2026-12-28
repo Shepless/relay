@@ -1,4 +1,5 @@
 // Picks when a project's Deep audit runs on its own; running one by hand is always possible.
+import { useEffect, useState } from 'react';
 import type { ArchitectureAuditSchedule } from '@relay-v3/contract';
 import { Input, Select } from '../relay/Form';
 import { utcText } from '../trigger-schedule';
@@ -40,25 +41,46 @@ const DEFAULTS: Record<Mode, ArchitectureAuditSchedule> = {
 
 interface Props {
   readonly schedule: ArchitectureAuditSchedule;
-  readonly onSave: (schedule: ArchitectureAuditSchedule) => void;
+  /** Settles true once saved, false once refused (the caller shows why). */
+  readonly onSave: (schedule: ArchitectureAuditSchedule) => Promise<boolean>;
   readonly disabled: boolean;
 }
 
-function TimeInput({ schedule, disabled, onSave }: Props & { readonly schedule: Extract<ArchitectureAuditSchedule, { mode: 'daily' | 'weekly' }> }) {
+type Timed = Extract<ArchitectureAuditSchedule, { mode: 'daily' | 'weekly' }>;
+
+function parseClock(value: string): { readonly hour: number; readonly minute: number } | null {
+  const match = /^(\d{2}):(\d{2})/.exec(value);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  return hour <= 23 && minute <= 59 ? { hour, minute } : null;
+}
+
+/**
+ * A native time field fires a change on every segment typed or nudged, so the draft stays local and is saved
+ * once on blur or Enter. It is never disabled mid-edit, so focus and the browser's picker survive another save.
+ */
+function TimeInput({ schedule, onSave }: { readonly schedule: Timed; readonly onSave: Props['onSave'] }) {
+  const saved = clock(schedule);
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => setDraft(saved), [saved]);
+  const commit = () => {
+    const picked = parseClock(draft);
+    if (picked === null) setDraft(saved);
+    else if (picked.hour !== schedule.hour || picked.minute !== schedule.minute) {
+      void onSave({ ...schedule, ...picked }).then((ok) => { if (!ok) setDraft(saved); });
+    }
+  };
   return (
     <Input
-      // Uncontrolled so typing is not undone while the save is in flight; a saved change remounts it.
-      key={clock(schedule)}
       type="time"
       size="sm"
       aria-label="Audit time (UTC)"
-      defaultValue={clock(schedule)}
-      disabled={disabled}
-      className="w-28 tabular-nums"
-      onChange={(event) => {
-        const [hour, minute] = event.target.value.split(':').map(Number);
-        if (hour !== undefined && minute !== undefined && !Number.isNaN(hour) && !Number.isNaN(minute)) onSave({ ...schedule, hour, minute });
-      }}
+      value={draft}
+      className="w-36 tabular-nums"
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => { if (event.key === 'Enter') commit(); }}
     />
   );
 }
@@ -72,7 +94,7 @@ export function AuditScheduleControl({ schedule, onSave, disabled }: Props) {
         value={schedule.mode}
         options={MODES}
         disabled={disabled}
-        onValueChange={(mode) => mode !== schedule.mode && onSave(DEFAULTS[mode as Mode])}
+        onValueChange={(mode) => { if (mode !== schedule.mode) void onSave(DEFAULTS[mode as Mode]); }}
       />
       {schedule.mode === 'weekly' && (
         <Select
@@ -81,10 +103,10 @@ export function AuditScheduleControl({ schedule, onSave, disabled }: Props) {
           value={String(schedule.dayOfWeek)}
           options={DAYS.map((label, index) => ({ value: String(index), label }))}
           disabled={disabled}
-          onValueChange={(day) => onSave({ ...schedule, dayOfWeek: Number(day) })}
+          onValueChange={(day) => void onSave({ ...schedule, dayOfWeek: Number(day) })}
         />
       )}
-      {(schedule.mode === 'daily' || schedule.mode === 'weekly') && <TimeInput schedule={schedule} onSave={onSave} disabled={disabled} />}
+      {(schedule.mode === 'daily' || schedule.mode === 'weekly') && <TimeInput schedule={schedule} onSave={onSave} />}
       {schedule.mode === 'event' && (
         <Select
           aria-label="Audit event"
@@ -92,7 +114,7 @@ export function AuditScheduleControl({ schedule, onSave, disabled }: Props) {
           value={schedule.event}
           options={EVENTS}
           disabled={disabled}
-          onValueChange={(event) => onSave({ mode: 'event', event: event as Event })}
+          onValueChange={(event) => void onSave({ mode: 'event', event: event as Event })}
         />
       )}
     </div>

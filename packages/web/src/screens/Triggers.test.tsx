@@ -374,7 +374,7 @@ const PLAN = {
 };
 const REMINDER = { reminderId: 'rem-1', sessionId: SESSION, sessionTitle: 'Ship notes', note: 'Report back', cron: null, dueAt: NOW + 3_600_000, enabled: true, fireCount: 0, lastFiredAt: null };
 
-test('the audit schedule toggles, runs Deep and links to Architecture; a pending reminder opens its chat or is cancelled', async () => {
+test('the audit schedule switches modes, days, times and events, runs Deep and links to Architecture; a pending reminder opens its chat or is cancelled', async () => {
   const screen = render();
   await screen.show('projectWorkflows', WORKFLOWS);
   await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: AUDIT, reminders: [{ ...REMINDER, note: '## **Check**\n#42 merged?' }] });
@@ -386,20 +386,68 @@ test('the audit schedule toggles, runs Deep and links to Architecture; a pending
     enter(document.querySelector(`[aria-label="${aria}"]`) as Element);
     enter(Array.from(document.querySelectorAll('[role="option"]')).find((each) => each.textContent === label) as Element);
   };
+  const reminders = [{ ...REMINDER, note: '## **Check**\n#42 merged?' }];
+  // Each save answers, then the engine pushes the schedule it stored, as the live view does.
+  const save = async (schedule: object, nextRunAt: number | null = null) => {
+    await screen.answer('architecture.act', SCANNED);
+    await screen.show('triggers', { triggers: [], unreadCount: 0, architectureSchedule: { ...AUDIT, schedule, nextRunAt }, reminders });
+  };
+  const time = () => document.querySelector<HTMLInputElement>('input[aria-label="Audit time (UTC)"]')!;
+  const typeTime = (value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(time(), value);
+    time().dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const leave = () => act(() => { time().dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+  const weekly = { mode: 'weekly', dayOfWeek: 0, hour: 3, minute: 0 };
   pick('Deep audit schedule', 'Weekly');
-  await screen.answer('architecture.act', SCANNED);
+  await save(weekly, Date.UTC(2026, 11, 13, 3));
+  expect(document.body.textContent).toContain('Weekly on Sunday at 03:00 UTC · next 2026-12-13 03:00 UTC');
+  pick('Audit day', 'Wednesday');
+  await save({ ...weekly, dayOfWeek: 3 });
+  // Typing a time saves nothing until the field is left, and leaving it unchanged saves nothing either.
+  typeTime('04:15');
+  expect(screen.calls('architecture.act')).toHaveLength(2);
+  leave();
+  await save({ ...weekly, dayOfWeek: 3, hour: 4, minute: 15 });
+  expect(time().disabled).toBe(false);
+  leave();
+  // A refused time goes back to the saved one.
+  typeTime('05:00');
+  leave();
+  await screen.fail('architecture.act', 'Engine is busy');
+  expect(time().value).toBe('04:15');
+  expect(document.body.textContent).toContain('Not changed');
   pick('Deep audit schedule', 'Daily');
-  await screen.answer('architecture.act', SCANNED);
+  await save({ mode: 'daily', hour: 2, minute: 0 });
+  expect(document.body.textContent).toContain('Daily at 02:00 UTC');
+  pick('Deep audit schedule', 'After an event');
+  await save({ mode: 'event', event: 'after_merge' });
+  pick('Audit event', 'After a release ships');
+  await save({ mode: 'event', event: 'release_shipped' });
+  expect(document.body.textContent).toContain('After each release');
+  pick('Audit event', 'After a milestone finishes');
+  await save({ mode: 'event', event: 'milestone_completed' });
+  expect(document.body.textContent).toContain('After each milestone');
+  pick('Deep audit schedule', 'Manual only');
+  await save({ mode: 'manual' });
+  expect(document.body.textContent).toContain('Manual only');
   await screen.answer('architecture.get', { ...SCANNED, deepPlan: { ...PLAN, planId: null, reason: 'This one needs 12 groups.' } });
   expect(document.body.textContent).toContain('needs 12 groups');
   click('Run Deep now');
   expect(screen.calls('architecture.act').map((call) => call.input)).toEqual([
-    { op: 'setSchedule', schedule: { mode: 'weekly', dayOfWeek: 0, hour: 3, minute: 0 } },
+    { op: 'setSchedule', schedule: weekly },
+    { op: 'setSchedule', schedule: { ...weekly, dayOfWeek: 3 } },
+    { op: 'setSchedule', schedule: { ...weekly, dayOfWeek: 3, hour: 4, minute: 15 } },
+    { op: 'setSchedule', schedule: { ...weekly, dayOfWeek: 3, hour: 5, minute: 0 } },
     { op: 'setSchedule', schedule: { mode: 'daily', hour: 2, minute: 0 } },
+    { op: 'setSchedule', schedule: { mode: 'event', event: 'after_merge' } },
+    { op: 'setSchedule', schedule: { mode: 'event', event: 'release_shipped' } },
+    { op: 'setSchedule', schedule: { mode: 'event', event: 'milestone_completed' } },
+    { op: 'setSchedule', schedule: { mode: 'manual' } },
     { op: 'planDeep' },
   ]);
   await screen.answer('architecture.act', { ...SCANNED, deepPlan: PLAN });
-  expect(screen.calls('architecture.act')).toHaveLength(3);
+  expect(screen.calls('architecture.act')).toHaveLength(10);
   click('Start Deep audit', sheet() as HTMLElement);
   expect(screen.calls('architecture.act').at(-1)?.input).toEqual({ op: 'analyze', depth: 'deep', planId: PLAN.planId });
   await press(rows()[1]);

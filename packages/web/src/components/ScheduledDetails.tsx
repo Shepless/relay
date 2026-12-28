@@ -39,14 +39,19 @@ export function remindersText(reminders: readonly Reminder[]): string {
 function useAction() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const run = (name: string, work: () => Promise<unknown>, failed: string) => {
+  /** Settles true once the work is done, false once it failed and the error shows. */
+  const run = (name: string, work: () => Promise<unknown>, failed: string): Promise<boolean> => {
     setBusy(name);
     setError(null);
-    work().then(
-      () => setBusy(null),
+    return work().then(
+      () => {
+        setBusy(null);
+        return true;
+      },
       (failure: unknown) => {
         setBusy(null);
         setError(`${failed}: ${messageOf(failure)}`);
+        return false;
       },
     );
   };
