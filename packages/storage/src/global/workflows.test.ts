@@ -104,7 +104,7 @@ test('a review step\'s parallelModels round-trips, and a save without it clears 
   const review = () => store.workflows.list().find((scoped) => scoped.workflow.slug === 'feature')?.workflow.steps.find((step) => step.step_name === 'review');
   store.workflows.save({ ...feature, steps: feature.steps.map((step) => (step.step_name === 'review' ? { ...step, parallelModels: 2 as const } : step)) });
   expect(review()?.parallelModels).toBe(2);
-  expect(() => db.prepare("UPDATE workflow_steps SET parallel_reviewers = 3 WHERE step_name = 'review'").run()).toThrow(/CHECK/);
+  expect(() => db.prepare("UPDATE workflow_steps SET parallel_models = 4 WHERE step_name = 'review'").run()).toThrow(/CHECK/);
   store.workflows.save(feature);
   expect(review()).not.toHaveProperty('parallelModels');
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

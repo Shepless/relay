@@ -42,7 +42,7 @@ interface StepRow {
   token_or_cost_cap: number | null;
   brief: string | null;
   output: StepOutputKind | null;
-  parallel_reviewers: 1 | 2 | null;
+  parallel_models: 1 | 2 | null;
 }
 
 type Effort = NonNullable<StepSlotConfig['effort']>;
@@ -62,7 +62,7 @@ const IN_SCOPE = 'w.project_id IS NULL OR w.project_id = ?';
 const SELECT_WORKFLOWS = `SELECT w.id, w.project_id, w.slug, w.title, w.kind, w.uses_worktree, w.on_failure, w.built_in
   FROM workflows AS w WHERE ${IN_SCOPE} ORDER BY w.slug, w.project_id`;
 const SELECT_STEPS = `SELECT s.id, s.workflow_id, s.step_name, s.step_type, s.adapter, s.enabled, s.max_retries, s.timeout_ms,
-    s.idle_timeout_ms, s.token_or_cost_cap, s.brief, s.output, s.parallel_reviewers
+    s.idle_timeout_ms, s.token_or_cost_cap, s.brief, s.output, s.parallel_models
   FROM workflows AS w JOIN workflow_steps AS s ON s.workflow_id = w.id WHERE ${IN_SCOPE} ORDER BY s.workflow_id, s.position`;
 const SELECT_SLOTS = `SELECT m.step_id, m.runner, m.model, m.effort, m.speed
   FROM workflows AS w JOIN workflow_steps AS s ON s.workflow_id = w.id JOIN workflow_step_models AS m ON m.step_id = s.id
@@ -230,7 +230,7 @@ export class Workflows {
 
   private insertSteps(workflowId: string, steps: readonly WorkflowStep[]): void {
     const insert = this.conn.prepare(`INSERT INTO workflow_steps
-      (workflow_id, position, step_name, step_type, role, adapter, enabled, max_retries, timeout_ms, idle_timeout_ms, token_or_cost_cap, brief, output, parallel_reviewers)
+      (workflow_id, position, step_name, step_type, role, adapter, enabled, max_retries, timeout_ms, idle_timeout_ms, token_or_cost_cap, brief, output, parallel_models)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`);
     steps.forEach((step, position) => {
       const { id } = insert.get(
@@ -268,7 +268,7 @@ function workflowOf(row: WorkflowRow, steps: readonly StepRow[], slots: Readonly
       ...(step.token_or_cost_cap === null ? {} : { token_or_cost_cap: step.token_or_cost_cap }),
       ...(step.brief === null ? {} : { brief: step.brief }),
       ...(step.output === null ? {} : { output: step.output }),
-      ...(step.parallel_reviewers === null ? {} : { parallelModels: step.parallel_reviewers }),
+      ...(step.parallel_models === null ? {} : { parallelModels: step.parallel_models }),
     })),
   };
 }

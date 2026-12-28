@@ -66,6 +66,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 45, name: 'flat_usage_costs' },
     { version: 46, name: 'worker_labels' },
     { version: 47, name: 'worker_ignored_tools' },
+    { version: 48, name: 'parallel_models' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -664,4 +665,25 @@ test('migration 038 keeps a host\'s settings and adds a Deep Code Reader model t
 
   settings.set({ architectureReaderModel: null });
   expect(settings.get()).toEqual({ ...legacy, notify: false });
+});
+
+test('048 widens parallel models to 1..3 in place, resets a thinking step\'s legacy 2 to 1, and keeps delivery steps, ids, models and foreign keys', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 47));
+  const at = (kind: string, id: string, parallel: number | null) => {
+    db.prepare("INSERT INTO workflows (id, slug, title, kind, uses_worktree, on_failure, built_in, updated_at) VALUES (?, ?, ?, ?, 0, 'pause_owner', 0, 1)").run(id, id, id, kind);
+    db.prepare("INSERT INTO workflow_steps (id, workflow_id, position, step_name, step_type, timeout_ms, parallel_reviewers) VALUES (?, ?, 0, 'review', 'review', 1000, ?)")
+      .run(id === 'think' ? 10 : id === 'ship' ? 20 : 30, id, parallel);
+    db.prepare("INSERT INTO workflow_step_models (step_id, position, runner, model, effort) VALUES (?, 0, 'claude', 'opus', 'high')").run(id === 'think' ? 10 : id === 'ship' ? 20 : 30);
+  };
+  at('thinking', 'think', 2);
+  at('delivery', 'ship', 2);
+  at('delivery', 'plain', null);
+
+  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+
+  expect(db.prepare('SELECT id, parallel_models AS p FROM workflow_steps ORDER BY id').all()).toEqual([{ id: 10, p: 1 }, { id: 20, p: 2 }, { id: 30, p: null }]);
+  expect(db.prepare('SELECT COUNT(*) AS n FROM workflow_step_models WHERE effort = ?').get('high')).toEqual({ n: 3 });
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(() => db.exec('UPDATE workflow_steps SET parallel_models = 3 WHERE id = 20')).not.toThrow();
+  expect(() => db.exec('UPDATE workflow_steps SET parallel_models = 4 WHERE id = 20')).toThrow(/CHECK/);
 });
