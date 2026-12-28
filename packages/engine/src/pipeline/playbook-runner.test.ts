@@ -11,6 +11,7 @@ import { composeTools } from '../tools/actions';
 import { keepRecord } from '../tools/records';
 import { ToolServer } from '../tools/server';
 import { verdictTool } from '../tools/verdict';
+import type { LeaseClient } from '../views/session';
 import { waitUntil } from './assembled.fixture';
 import { PipelineCoordinator } from './coordinator';
 import { scriptedAdapters, testProject, workflow } from './fixture';
@@ -45,7 +46,7 @@ interface Turn {
  * A playbook runner on a fresh project with Lead's chat, whose runners answer each step's prompt as `turns` says by step
  * (in order, one per dispatch), on `host`'s subscriptions and catalog (signed-in, unused Claude and Codex by default). Its `artifact` posts the record it keeps into the step's turn as Lead's tools do.
  */
-function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { subscriptions?: Subscription[]; catalog?: typeof catalog; externalMcp?: ExternalMcp } = {}) {
+function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { subscriptions?: Subscription[]; catalog?: typeof catalog; externalMcp?: ExternalMcp; leases?: LeaseClient } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-playbook-'));
   const conn = testProject();
   conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
@@ -110,7 +111,8 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   };
   const worktrees = {
     project: { repoDir: dir }, buildFor: (runId: string) => (created.includes(runId) ? { id: 'w1', path: dir } : undefined), changedFiles: () => Promise.resolve([]),
-    createBuild: (runId: string) => (created.push(runId), Promise.resolve({ id: 'w1', path: dir })),
+    // Making a copy takes a while, as `git worktree add` does: a second ask before it is made sees none yet.
+    createBuild: async (runId: string) => { await Promise.resolve(); created.push(runId); return { id: 'w1', path: dir }; },
     removeForRun: (runId: string) => (removed.push(runId), Promise.resolve()),
   } as never;
   const runners: PlaybookRunner[] = [];
@@ -118,7 +120,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>, host: { s
   const start = (): PlaybookRunner => {
     const runner = new PlaybookRunner({
       conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      snapshots, ...(host.externalMcp ? { externalMcp: host.externalMcp } : {}), recordsDir: join(dir, 'records'), onMail: (sessionId) => (mailed.push(sessionId), hooks.onMail?.()), now: () => 1_000,
+      snapshots, ...(host.externalMcp ? { externalMcp: host.externalMcp } : {}), ...(host.leases ? { leases: host.leases } : {}), recordsDir: join(dir, 'records'), onMail: (sessionId) => (mailed.push(sessionId), hooks.onMail?.()), now: () => 1_000,
     });
     runners.push(runner);
     return runner;
@@ -680,4 +682,94 @@ test('a card update that throws as a step session opens still stops its runner',
 
   expect(h.conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
   expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', error: 'Step think failed: card failed' });
+});
+
+// ---- side-by-side models on one step ----
+
+/** The models a side-by-side step lists, and the three-wide design step that hands its round to a Red Team step. */
+const THIRD = { runner: 'claude', model: 'sonnet' } as const;
+const wide = (width: 2 | 3, extra: Partial<WorkflowStep> = {}): WorkflowStep => step('design', 'agent', { models: [OPUS, GPT, THIRD].slice(0, width), parallelModels: width, ...extra });
+const wideHost = { catalog: [OPUS, GPT, THIRD].map((slot) => ({ ...slot, available: true })) };
+const lanesOf = (conn: SqlConnection, runId: string) => conn.prepare(
+  `SELECT json_extract(config_json, '$.lane') AS lane, runner_kind AS runner, model_id AS model, outcome FROM step_dispatches WHERE run_id = ? AND step_name = 'design' ORDER BY rowid`).all(runId);
+
+test('a three-model design step runs its models at once and hands a model-labeled section for each, with its own report link, to the next step; sent back, the redo tells whose earlier answer is whose', async () => {
+  const h = harness([playbook([wide(3), gate('human_gate'), step('redteam', 'agent', { output: 'none' })])], {
+    design: [{ say: 'Old A.' }, { say: 'Old B.' }, { say: 'Old C.' }, { report: 'Plan A', say: 'A.' }, { report: 'Plan B', say: 'B.' }, { report: 'Plan C', say: 'C.' }], redteam: [{ say: 'Ok.' }],
+  }, wideHost);
+  const playbooks = h.start();
+  const { runId } = playbooks.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(parked(h.conn, runId));
+  await playbooks.resolveGate(runId, false, 'Go deeper', true);
+  await waitUntil(parked(h.conn, runId));
+  expect(h.prompts[3]!.text).toMatch(/### design \(claude\/opus\)\nKept report [^\n]+\nOld A\.\n\n### design \(codex\/gpt-5\)\nKept report [^\n]+\nOld B\.\n\n### design \(claude\/sonnet\)\nKept report [^\n]+\nOld C\.\n\n### human_gate\n/);
+  await playbooks.resolveGate(runId, true);
+  await waitUntil(ended(h.conn, runId));
+
+  expect(lanesOf(h.conn, runId).slice(3)).toEqual([0, 1, 2].map((lane) => ({ lane, runner: [OPUS, GPT, THIRD][lane]!.runner, model: [OPUS, GPT, THIRD][lane]!.model, outcome: 'succeeded' })));
+  const handoff = handoffIn(h.prompts.find((each) => each.step === 'redteam')!.text);
+  const headings = handoff.split('\n').filter((line) => line.startsWith('### '));
+  expect(headings).toEqual(['### design (claude/opus)', '### design (codex/gpt-5)', '### design (claude/sonnet)', '### human_gate']);
+  expect(handoff.match(/Kept report "Plan [ABC]": \S+\.md/g)).toHaveLength(3);
+  expect(new Set(h.conn.prepare("SELECT DISTINCT json_extract(config_json, '$.round') AS round FROM step_dispatches WHERE step_name = 'design'").all()).size).toBe(2);
+  expect(cardOf(h.conn, runId).card.steps[0]).toMatchObject({ status: 'succeeded' });
+});
+
+test('one model timing out lets the step carry on with the others and names it; when every model fails, one single-model retry runs, up to the step cap', async () => {
+  const partial = harness([playbook([wide(2), step('redteam', 'agent', { output: 'none' })])], {
+    design: [{ say: 'Fine.' }, { hang: true }], redteam: [{ say: 'Ok.' }],
+  }, wideHost);
+  const playbooks = partial.start();
+  const first = playbooks.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
+  await waitUntil(() => partial.prompts.length === 2);
+  const stuck = (partial.conn.prepare("SELECT id FROM step_dispatches WHERE run_id = ? AND outcome IS NULL").get(first) as { id: string }).id;
+  playbooks.abort(stuck, 'The step ran out of time');
+  await waitUntil(ended(partial.conn, first));
+  expect(handoffIn(partial.prompts.at(-1)!.text)).toMatch(/### design \(claude\/opus\)[^]*\nFine\.\n\n### design \(codex\/gpt-5\)\nDid not answer: \S/);
+  expect(runRow(partial.conn, first)).toMatchObject({ state: 'completed' });
+
+  const dead = harness([playbook([wide(2, { max_retries: 2 })])], { design: [{ hang: true }, { hang: true }, { say: 'Alone.' }] }, wideHost);
+  const deadRunner = dead.start();
+  const second = deadRunner.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
+  await waitUntil(() => dead.prompts.length === 2);
+  for (const { id } of dead.conn.prepare('SELECT id FROM step_dispatches WHERE run_id = ? AND outcome IS NULL').all(second) as { id: string }[]) deadRunner.abort(id, 'Out of time');
+  await waitUntil(ended(dead.conn, second));
+  expect(dead.conn.prepare("SELECT json_extract(config_json, '$.round') IS NOT NULL AS wide, outcome FROM step_dispatches WHERE run_id = ? ORDER BY rowid").all(second))
+    .toEqual([{ wide: 1, outcome: 'failed' }, { wide: 1, outcome: 'failed' }, { wide: 0, outcome: 'succeeded' }]);
+});
+
+test('a stop while the models wait for a slot interrupts the whole round; a clean shutdown mid-round does too, and the resume re-runs it, making the shared copy once', async () => {
+  const gateOpen = Promise.withResolvers<void>();
+  const h = harness([playbook([wide(3)], { usesWorktree: true })], {
+    design: [{ say: 'A.', wait: gateOpen.promise }, { say: 'B.', wait: gateOpen.promise }, { hang: true }, { say: 'A2.' }, { say: 'B2.' }, { say: 'C2.' }],
+  }, wideHost);
+  const drained = h.start();
+  const { runId } = drained.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(() => h.prompts.length === 3);
+  expect(h.created).toEqual([runId]);
+
+  gateOpen.resolve();
+  await waitUntil(() => (h.conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE outcome = 'succeeded'").get() as { n: number }).n === 2);
+  await drained.close();
+  // two lanes had already answered; the drain still interrupts all three so no half-round counts as the step
+  expect(lanesOf(h.conn, runId).map((each) => (each as { outcome: string }).outcome)).toEqual(['interrupted', 'interrupted', 'interrupted']);
+
+  h.start().resume();
+  await waitUntil(ended(h.conn, runId));
+  expect(h.created).toEqual([runId]);
+  expect(lanesOf(h.conn, runId).map((each) => (each as { outcome: string }).outcome)).toEqual(['interrupted', 'interrupted', 'interrupted', 'succeeded', 'succeeded', 'succeeded']);
+
+  // The host has no free slot: each model's lease request waits until the run gives up on it.
+  let asked = 0;
+  const full: LeaseClient = {
+    requestLease: (_kind, _runId, signal) => (asked++, new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason as Error), { once: true }))),
+    renewLease: () => Promise.resolve('granted'), releaseLease: () => undefined,
+  };
+  const stopped = harness([playbook([wide(3)])], { design: [] }, { ...wideHost, leases: full });
+  const stoppable = stopped.start();
+  const second = stoppable.run({ slug: 'pb', objective: 'Design', sessionId: LEAD as never, initiatedBy: 'lead' }).runId;
+  await waitUntil(() => asked === 3);
+  await stoppable.stop(second, 'owner');
+  expect(lanesOf(stopped.conn, second).map((each) => (each as { outcome: string }).outcome)).toEqual(['interrupted', 'interrupted', 'interrupted']);
+  expect(stopped.prompts).toEqual([]);
 });

@@ -10,7 +10,7 @@
 // overnight wait and the engine may hibernate; the owner's answer (`resolveGate`) or a stop is what moves it on. The owner may
 // also send the step before the gate back (`revise`): that step's succeeded dispatch becomes `outcome = 'revised'`, the gate
 // keeps their note as a `revised` dispatch of its own, and the redo is handed both, so a restart in the redo resumes the same way.
-import { enabledSteps, isId, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { enabledSteps, isId, withoutRepeatedSlots, type DispatchHandoffKind, isModelStepType, playbookCardKey, stepOutputOf, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type TriggerId, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { pairedSessionSql, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, whileSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
@@ -19,7 +19,7 @@ import { runnerLaunch, secretEnvFor, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import type { PromptAssembler } from '../files/prompt';
-import { overrideProblem, preflight, routeStep } from '../routing/router';
+import { overrideProblem, preflight, routeStep, sameRoute } from '../routing/router';
 import { effortProblem } from '../tools/host-tools';
 import { keepRecord } from '../tools/records';
 import { ChatReads } from '../views/chat-reads';
@@ -28,7 +28,7 @@ import type { ResourceBudget } from './containment';
 import { availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, runCheck, turnUsage } from './adapters';
 import { keepMail } from './mail';
 import { saveNoticeCard } from './notice-card';
-import { DONE_STEPS, parkedGate, type ParkedGate } from './parked-gate';
+import { doneSteps, laneLabel, parkedGate, type Handed, type ParkedGate } from './parked-gate';
 import { toEnd, type StepResult } from './runner';
 import { recordDispatchHandoff, RuntimeStore } from './runtime';
 import { stepIdentity } from './step-prompts';
@@ -111,15 +111,13 @@ type OnStepSession = (sessionId: string, route: StepSlotConfig) => void;
 /** One run driven now: aborted (with why) to stop or drain it, and its dispatch in flight with that step's own abort, for the watchdog. */
 interface Driven {
   readonly abort: AbortController;
-  step: { readonly dispatchId: string; readonly abort: AbortController } | null;
+  /** Each dispatch in flight (a side-by-side round has up to three) with its own abort, by id. */
+  readonly steps: Map<string, AbortController>;
   done: Promise<void>;
 }
 
 /** How one dispatch ended, the records it kept, and whether another attempt could do better (`final`: no model can run it now). */
 interface Ran { readonly result: StepResult; readonly artifacts: readonly Artifact[]; readonly final?: true }
-
-/** What one succeeded step left (its dispatch's summary), as the steps after it are handed it. */
-interface Handed { readonly step: string; readonly summary: string | null }
 
 /** At most this much of what the steps before left is handed to a step (and mailed to Lead at the end). */
 const HANDOFF_MAX_BYTES = 24 * 1024;
@@ -129,6 +127,8 @@ const GATE_APPROVED = 'Approved by the owner.';
 const GATE_REVISED = 'The owner sent the step before this gate back with this feedback:';
 /** At most this much of one step's output is kept on its dispatch. */
 const OUTPUT_MAX_BYTES = 4000;
+/** At most this much of why a side-by-side model did not answer is handed on. */
+const FAILED_LANE_BYTES = 200;
 export const OBJECTIVE_MAX_CHARS = 8000;
 export const GATE_NOTE_MAX_CHARS = 4000;
 /** The card shows at most this much of the objective and of why the run failed. */
@@ -154,7 +154,9 @@ const PARK_RUN = "UPDATE runs SET state = 'awaiting_gate', updated_at = ? WHERE 
 const UNPARK_RUN = "UPDATE runs SET state = 'active', updated_at = ? WHERE id = ? AND ended_at IS NULL AND state = 'awaiting_gate'";
 const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL';
 /** What owner revisions left, in order: a step's output they sent back, and the gate dispatch holding their note. */
-const REVISED_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'revised' ORDER BY rowid";
+const REVISED_STEPS = `SELECT step_name AS step, summary, runner_kind AS runner, model_id AS model,
+    json_extract(config_json, '$.round') AS round, json_extract(config_json, '$.lane') AS lane
+  FROM step_dispatches WHERE run_id = ? AND outcome = 'revised' ORDER BY rowid`;
 /** Sends back every step from the redone one through the gate (`?3`, a JSON array of names), so an approved gate between them runs again too. */
 const REVISE_STEPS = `UPDATE step_dispatches SET outcome = 'revised', updated_at = ?1
   WHERE run_id = ?2 AND step_name IN (SELECT value FROM json_each(?3)) AND outcome = 'succeeded' RETURNING id`;
@@ -168,6 +170,10 @@ function clip(text: string, max: number): string {
   if (bytes(text) <= max) return text;
   return `${Buffer.from(text).subarray(0, Math.max(0, max - 3)).toString('utf8').replace(/�$/, '')}…`;
 }
+/** How many models a step's first attempt runs side by side: its `parallelModels`, at most one per distinct model it lists. */
+const laneCount = (step: WorkflowStep): number =>
+  isModelStepType(step.step_type) ? Math.max(1, Math.min(step.parallelModels ?? 1, withoutRepeatedSlots(step.models).length)) : 1;
+const laneSuffix = (lane: number | undefined): string => (lane === undefined ? '' : ` model ${lane + 1}`);
 const failed = (summary: string, route?: StepSlotConfig): Ran => ({ result: { outcome: 'failed', summary, ...(route ? { route } : {}) }, artifacts: [] });
 
 /** Why `workflow` cannot run as a playbook now; null when it can. */
@@ -225,11 +231,14 @@ function keep(kept: Artifact[], artifact: Artifact): void {
 function handoffOf(prior: readonly Handed[], recordsDir: string): string {
   if (prior.length === 0) return '';
   const header = `Records named below are kept under ${recordsDir}.`;
-  const parts = prior.map(({ step, summary }) => {
+  const parts = prior.map(({ step, summary, model, failed }) => {
+    // A side-by-side step is one section per model, headed by both, so the next step tells whose answer is whose.
+    const title = `### ${step}${model ? ` (${model})` : ''}`;
+    if (failed !== undefined) return { head: `${title}\nDid not answer: ${clip(failed.replace(/\s+/g, ' '), FAILED_LANE_BYTES)}`, prose: '' };
     const text = summary?.trim() || '(it said nothing)';
     const lines = text.split('\n');
-    if (text.startsWith(GATE_APPROVED)) return { head: [`### ${step}`, text].join('\n'), prose: '' };
-    return { head: [`### ${step}`, ...lines.filter(isKeptLine)].join('\n'), prose: lines.filter((line) => !isKeptLine(line)).join('\n').trim() };
+    if (text.startsWith(GATE_APPROVED)) return { head: [title, text].join('\n'), prose: '' };
+    return { head: [title, ...lines.filter(isKeptLine)].join('\n'), prose: lines.filter((line) => !isKeptLine(line)).join('\n').trim() };
   });
   let room = HANDOFF_MAX_BYTES - bytes(header) - parts.reduce((sum, { head }) => sum + bytes(head) + 2, 0);
   const sections = parts.map(({ head }) => head);
@@ -253,8 +262,9 @@ function revisionsOf(history: readonly Handed[]): string {
   let room = HANDOFF_MAX_BYTES - bytes(heading) - 2;
   const parts: string[] = [];
   for (let at = history.length - 1; at >= 0 && room > 64; at--) {
-    const { step, summary } = history[at]!;
-    const part = clip(`### ${step}\n${summary?.trim() || '(it said nothing)'}`, room - 2);
+    const { step, summary, model } = history[at]!;
+    // A step sent back after running side by side left one answer per model: each keeps its model in its heading.
+    const part = clip(`### ${step}${model ? ` (${model})` : ''}\n${summary?.trim() || '(it said nothing)'}`, room - 2);
     parts.unshift(part);
     room -= bytes(part) + 2;
   }
@@ -269,6 +279,8 @@ export class PlaybookRunner {
   private readonly driving = new Map<string, Driven>();
   /** Each step session running now, by its id: its runner once up, and the records it kept. */
   private readonly sessions = new Map<string, { acp: AcpSession | null; readonly artifacts: Artifact[] }>();
+  /** Each run's working copy being made or made, so concurrent lanes make it once. */
+  private readonly copies = new Map<string, Promise<string>>();
   private closed = false;
 
   constructor(private readonly options: PlaybookRunnerOptions) {
@@ -355,7 +367,7 @@ export class PlaybookRunner {
 
   /** The watchdog reaped dispatch `dispatchId`: its step's runner is ended, and the step fails (or runs again while it has retries). */
   abort(dispatchId: string, reason: string): void {
-    for (const driven of this.driving.values()) if (driven.step?.dispatchId === dispatchId) driven.step.abort.abort(new Error(reason));
+    for (const driven of this.driving.values()) driven.steps.get(dispatchId)?.abort(new Error(reason));
   }
 
   /**
@@ -381,7 +393,7 @@ export class PlaybookRunner {
 
   private drive(runId: string): void {
     if (this.closed || this.driving.has(runId)) return;
-    const driven: Driven = { abort: new AbortController(), step: null, done: Promise.resolve() };
+    const driven: Driven = { abort: new AbortController(), steps: new Map(), done: Promise.resolve() };
     this.driving.set(runId, driven);
     driven.done = this.advance(runId, driven).catch(fail(`driving playbook ${runId}`)).finally(() => {
       if (this.driving.get(runId) === driven) this.driving.delete(runId);
@@ -397,7 +409,7 @@ export class PlaybookRunner {
       card = { ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, ...change } : each)) };
       this.conn.transaction(() => this.saveCard(card, this.now()));
     };
-    const done = this.conn.prepare(DONE_STEPS).all(runId) as unknown as Handed[];
+    const done = doneSteps(this.conn, runId);
     const doneNames = new Set(done.map((each) => each.step));
     if (card.steps.some((each) => doneNames.has(each.name) && each.status !== 'succeeded')) {
       card = { ...card, steps: card.steps.map((each) => (doneNames.has(each.name) ? { ...each, status: 'succeeded' } : each)) };
@@ -421,7 +433,7 @@ export class PlaybookRunner {
         this.finish(run, card, 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
         return await this.discardCopy(runId);
       }
-      done.push({ step: step.step_name, summary: outcome.summary });
+      done.push(...outcome.handed);
       mark(step.step_name, { status: 'succeeded', artifacts: outcome.artifacts, endedAt: this.now() });
     }
     this.finish(run, card, 'completed', null);
@@ -540,43 +552,77 @@ export class PlaybookRunner {
 
   /** Removes the run's copy once the run is over (completed, failed or stopped); an open run, drained or paused, keeps it. */
   private discardCopy(runId: string): Promise<void> {
+    this.copies.delete(runId);
     return this.options.worktrees.removeForRun(runId).catch(fail(`removing playbook ${runId}'s copy`));
   }
 
   /**
    * Runs `step` once, and again on its next route while it has retries; interrupted when the run is stopped or drained.
-   * `onSession` is told each model attempt's route and step session as it opens.
+   * `onSession` is told each model attempt's route and step session as it opens. A step with `parallelModels` runs its first
+   * attempt as one round of that many models; the retries after a round where none answered are single-model.
    */
   private async runStep(
     run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: OnStepSession,
-  ): Promise<'interrupted' | { kind: 'failed'; reason: string } | { kind: 'succeeded'; summary: string; artifacts: readonly Artifact[] }> {
+  ): Promise<'interrupted' | { kind: 'failed'; reason: string } | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] }> {
     const tried: StepSlotConfig[] = [];
     let reason = 'Step failed';
     for (let attempt = 0; attempt <= step.max_retries; attempt += 1) {
-      const { id: dispatchId } = this.conn.transaction(() => this.store.openDispatch(run.runId, step, this.now()));
+      const ended = await this.attempt(run, step, prior, driven, onSession, tried, attempt === 0 ? laneCount(step) : 1);
+      if (ended === 'interrupted' || ended.kind === 'succeeded') return ended;
+      reason = ended.reason;
+      if (ended.final) break;
+      tried.push(...ended.routes);
+    }
+    return { kind: 'failed', reason };
+  }
+
+  /**
+   * One attempt: `width` dispatches opened together, each on its own model (one tagged round when more than one), run side by side.
+   * It succeeds when any answers, naming those that did not; once the run stops, every lane of the round ends interrupted (one that
+   * had finished too), so a resume runs the round again whole and never takes one lane's answer for the step's.
+   */
+  private async attempt(
+    run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven, onSession: OnStepSession, tried: readonly StepSlotConfig[], width: number,
+  ): Promise<'interrupted' | { kind: 'succeeded'; handed: Handed[]; artifacts: readonly Artifact[] } | { kind: 'failed'; reason: string; final: boolean; routes: StepSlotConfig[] }> {
+    const round = width > 1 ? randomUUID() : null;
+    const at = this.now();
+    const opened = this.conn.transaction(() => Array.from({ length: width }, (_, lane) => this.store.openDispatch(run.runId, step, at, round === null ? undefined : { round, lane, firstTry: true })));
+    const peers: StepSlotConfig[] = [];
+    // Each lane runs to its first await before the next starts, so a lane sees the routes its peers were just given.
+    const lanes = await Promise.all(opened.map(async ({ id: dispatchId }, lane): Promise<Ran> => {
       const own = new AbortController();
-      driven.step = { dispatchId, abort: own };
+      driven.steps.set(dispatchId, own);
       const signal = AbortSignal.any([driven.abort.signal, own.signal]);
       let ran: Ran;
       try {
-        ran = step.step_type === 'command' ? await this.check(run, dispatchId, signal) : await this.model(run, step, dispatchId, prior, tried, signal, onSession);
+        ran = step.step_type === 'command' ? await this.check(run, dispatchId, signal) : await this.model(run, step, dispatchId, prior, tried, signal, onSession, round === null ? undefined : { peers, lane });
       } catch (error) {
         ran = failed(reasonOf(error));
       } finally {
-        driven.step = null;
-      }
-      if (driven.abort.signal.aborted) {
-        this.store.endDispatches([dispatchId], 'interrupted', reasonOf(driven.abort.signal.reason), this.now());
-        return 'interrupted';
+        driven.steps.delete(dispatchId);
       }
       // A dispatch the watchdog already ended keeps how it recorded it.
-      this.conn.transaction(() => this.store.finishDispatch(dispatchId, toEnd(ran.result), this.now()));
-      if (ran.result.outcome === 'succeeded') return { kind: 'succeeded', summary: ran.result.summary ?? '', artifacts: ran.artifacts };
-      reason = ran.result.summary ?? reason;
-      if (ran.final) break;
-      if (ran.result.route) tried.push(ran.result.route);
+      if (!driven.abort.signal.aborted) this.conn.transaction(() => this.store.finishDispatch(dispatchId, toEnd(ran.result), this.now()));
+      return ran;
+    }));
+    if (driven.abort.signal.aborted) {
+      const [ids, why] = [opened.map(({ id }) => id), reasonOf(driven.abort.signal.reason)];
+      if (round === null) this.store.endDispatches(ids, 'interrupted', why, this.now());
+      else this.conn.transaction(() => { this.store.interruptDispatches(ids, why, this.now()); for (const id of ids) this.conn.changed('step_dispatches', id); });
+      return 'interrupted';
     }
-    return { kind: 'failed', reason };
+    const names = lanes.map(({ result }, lane) => (round === null ? '' : result.route ? `${result.route.runner}/${result.route.model}` : `lane ${lane + 1}`));
+    if (lanes.some(({ result }) => result.outcome === 'succeeded')) {
+      const handed = lanes.map(({ result }, lane): Handed => {
+        if (round === null) return { step: step.step_name, summary: result.summary ?? '' };
+        return result.outcome === 'succeeded' ? { step: step.step_name, summary: result.summary ?? '', model: names[lane]! } : { step: step.step_name, summary: null, model: names[lane]!, failed: result.summary ?? 'It failed' };
+      });
+      const artifacts: Artifact[] = [];
+      for (const ran of lanes) if (ran.result.outcome === 'succeeded') for (const each of ran.artifacts) keep(artifacts, each);
+      return { kind: 'succeeded', handed, artifacts };
+    }
+    const reason = lanes.map(({ result }, lane) => (round === null ? '' : `${names[lane]}: `) + (result.summary ?? 'Step failed')).join('; ');
+    return { kind: 'failed', reason, final: lanes.every((each) => each.final), routes: lanes.flatMap(({ result }) => result.route ?? []) };
   }
 
   /** A `command` step: the project check, in the run's copy or the repository, under a `test` lease. */
@@ -589,19 +635,22 @@ export class PlaybookRunner {
   /** A model step routed over its own slots , run under an `agent` lease. */
   private async model(
     run: Run, step: WorkflowStep, dispatchId: DispatchId, prior: readonly Handed[], tried: readonly StepSlotConfig[], signal: AbortSignal,
-    onSession: OnStepSession,
+    onSession: OnStepSession, lane?: { readonly peers: StepSlotConfig[]; readonly lane: number },
   ): Promise<Ran> {
     const snap = this.options.snapshots();
     const availability = availabilityOf(snap, this.now());
     if (!availability) return { ...failed('The host has not said yet which models it can run'), final: true };
-    const routed = routeStep({ workflowSlug: run.playbook.slug, step, tried }, availability);
+    const routed = routeStep({ workflowSlug: run.playbook.slug, step, tried: [...tried, ...(lane?.peers ?? [])] }, availability);
     if (routed.kind === 'hold') return { ...failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`), final: true };
     const { route } = routed;
+    // Models are never repeated beside each other: with no other one left to run, this lane has nothing to do.
+    if (lane?.peers.some((peer) => sameRoute(peer, route))) return failed(`No other model could run ${step.step_name} beside the others`);
+    lane?.peers.push(route);
     const launch = runnerLaunch(route.runner, availability.subscriptions, secretEnvFor(snap.secrets, route.runner));
     if (typeof launch === 'string') return failed(launch, route);
     this.store.stampRoute(dispatchId, route);
     try {
-      return await withLease(this.options.leases, 'agent', run.runId, ({ budget }) => this.turn(run, step, dispatchId, route, launch, prior, signal, budget, onSession), signal);
+      return await withLease(this.options.leases, 'agent', run.runId, ({ budget }) => this.turn(run, step, dispatchId, route, launch, prior, signal, budget, onSession, lane?.lane), signal);
     } catch (error) {
       return failed(reasonOf(error), route);
     }
@@ -610,7 +659,7 @@ export class PlaybookRunner {
   /** One turn of a fresh ACP session, ended (and its runner gone) before this settles; a step working in the run's copy is contained by `budget`. */
   private async turn(
     run: Run, step: WorkflowStep, dispatchId: DispatchId, route: StepSlotConfig, launch: RunnerLaunch,
-    prior: readonly Handed[], signal: AbortSignal, budget: ResourceBudget | undefined, onSession: OnStepSession,
+    prior: readonly Handed[], signal: AbortSignal, budget: ResourceBudget | undefined, onSession: OnStepSession, lane?: number,
   ): Promise<Ran> {
     const { conn, blobs } = this.options;
     const cwd = await this.cwdOf(run);
@@ -636,7 +685,7 @@ export class PlaybookRunner {
         const usage = turnUsage(conn, dispatchId, end.usage);
         if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: [] };
         const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);
-        const output = await this.output(run, step, dispatchId, said, live.artifacts);
+        const output = await this.output(run, step, dispatchId, said, live.artifacts, lane);
         return { ...output, result: { ...output.result, route, usage } };
       });
     } finally {
@@ -648,7 +697,7 @@ export class PlaybookRunner {
    * What a finished turn leaves, as its `output` asks: a verdict it gave, a design it saved, a report it kept (else its last
    * words kept as one), or its last words. Each step's output is kept on its dispatch, the records it kept named first.
    */
-  private async output(run: Run, step: WorkflowStep, dispatchId: string, said: string, kept: readonly Artifact[]): Promise<Ran> {
+  private async output(run: Run, step: WorkflowStep, dispatchId: string, said: string, kept: readonly Artifact[], lane?: number): Promise<Ran> {
     const kind = stepOutputOf(step);
     if (kind === 'verdict') {
       const row = this.store.recordedVerdict(dispatchId);
@@ -661,8 +710,8 @@ export class PlaybookRunner {
     if (kind === 'design' && !kept.some((each) => each.type === 'design')) return failed('The step saved no design (artifact save_design)');
     if ((kind === 'report' || kind === 'slices') && !kept.some((each) => each.type === 'report')) {
       if (!said) return failed('The step kept no report and said nothing to keep as one');
-      const title = `${run.playbook.title} ${step.step_name} ${run.runId.slice(0, 8)}`;
-      artifacts = [...kept, { type: 'report', title, path: await keepRecord(this.conn, this.options.recordsDir, 'report', title, `# ${title}\n\n${said}\n`) }];
+      const title = `${run.playbook.title} ${step.step_name} ${run.runId.slice(0, 8)}${laneSuffix(lane)}`;
+      artifacts = [...kept, { type: 'report', title, path: await keepRecord(this.conn, this.options.recordsDir, 'report', title, `# ${title}\n\n${said}\n`, lane) }];
     }
     const named = artifacts.map(({ type, title, path }) => `Kept ${type} "${title}": ${path}`);
     return { result: { outcome: 'succeeded', summary: clip([...named, said].filter(Boolean).join('\n'), OUTPUT_MAX_BYTES) }, artifacts };
@@ -702,15 +751,24 @@ export class PlaybookRunner {
       if (each.step_type !== 'gate') break;
       names.add(each.step_name);
     }
-    const history = (this.conn.prepare(REVISED_STEPS).all(run.runId) as unknown as Handed[]).filter((each) => names.has(each.step));
+    type Revised = Parameters<typeof laneLabel>[0] & { readonly step: string; readonly summary: string | null };
+    const history = (this.conn.prepare(REVISED_STEPS).all(run.runId) as unknown as Revised[]).filter((each) => names.has(each.step))
+      .map(({ step: name, summary, ...lane }): Handed => { const model = laneLabel(lane); return model === undefined ? { step: name, summary } : { step: name, summary, model }; });
     return history.length === 0 ? '' : revisionsOf(history);
   }
 
   /** Where the run's steps work: its own copy when its workflow uses one (made the first time a step needs it), else the repository. */
-  private async cwdOf(run: Run): Promise<string> {
+  private cwdOf(run: Run): Promise<string> {
     const { worktrees } = this.options;
-    if (!run.playbook.usesWorktree) return worktrees.project.repoDir;
-    return (worktrees.buildFor(run.runId) ?? await worktrees.createBuild(run.runId, `relay/playbook-${run.runId.slice(0, 8)}`)).path;
+    if (!run.playbook.usesWorktree) return Promise.resolve(worktrees.project.repoDir);
+    // Side-by-side models ask at once: they share the one copy being made rather than each making one.
+    let copy = this.copies.get(run.runId);
+    if (!copy) {
+      copy = (async () => (worktrees.buildFor(run.runId) ?? await worktrees.createBuild(run.runId, `relay/playbook-${run.runId.slice(0, 8)}`)).path)();
+      this.copies.set(run.runId, copy);
+      copy.catch(() => this.copies.delete(run.runId));
+    }
+    return copy;
   }
 
   /** Ends the run as `state` with its card, and mails Lead how it ended (what its steps left, on completion) when Lead started it and `notify`. */
@@ -737,7 +795,7 @@ export class PlaybookRunner {
   private outcomeNote(run: Run, state: RunState, error: string | null): string {
     const head = `Playbook "${run.playbook.title}" (run ${run.runId}) ${state}${error === null ? '.' : `: ${error}`}`;
     if (state !== 'completed') return head;
-    const left = handoffOf(this.conn.prepare(DONE_STEPS).all(run.runId) as unknown as Handed[], this.options.recordsDir);
+    const left = handoffOf(doneSteps(this.conn, run.runId), this.options.recordsDir);
     return left ? `${head}\n\n${left}` : head;
   }
 
