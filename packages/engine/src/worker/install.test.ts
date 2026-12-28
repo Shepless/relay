@@ -26,7 +26,11 @@ test('installs allow-listed packages into the tools folder one at a time, then r
   expect(installs.handle({ type: 'logs', requestId: 'x', lines: 1 }, session)).toBe(false);
   installs.handle({ type: 'install_tool', requestId: 'a', tool: 'claude' }, session);
   installs.handle({ type: 'install_tool', requestId: 'b', tool: 'codex' }, session);
+  // other admin work (dropping the admin rule) queues behind the installs
+  let adminWork = false;
+  const exclusive = installs.exclusive(async () => void (adminWork = true));
   await vi.waitFor(() => expect(running).toHaveLength(1));
+  expect(adminWork).toBe(false);
   const args = (pkg: string) => ['install', '--global', '--prefix', join(home, 'tools'), '--no-audit', '--no-fund', `${pkg}@latest`];
   expect(ran).toEqual([args('@anthropic-ai/claude-code')]);
 
@@ -36,6 +40,8 @@ test('installs allow-listed packages into the tools folder one at a time, then r
   await vi.waitFor(() => expect(sent).toHaveLength(2));
   expect(ran[1]).toEqual(args('@openai/codex'));
   expect(sent[0]).toMatchObject({ type: 'tool_installed', requestId: 'a', tool: 'claude', ok: true, error: null });
+  await exclusive;
+  expect(adminWork).toBe(true);
   expect(sent[1]).toMatchObject({ requestId: 'b', tool: 'codex', ok: false, error: expect.stringMatching(/^….*E404$/) });
   expect((sent[1] as Extract<WorkerFrame, { type: 'tool_installed' }>).error).toHaveLength(500);
   expect(probes).toBeGreaterThan(1);
@@ -104,7 +110,7 @@ test('a user with passwordless sudo goes through sudo, and one without says admi
   expect(withSudo.commands).toContain('sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y git');
   const without = await provisionOn({ platform: 'linux', uid: 1000, fail: ['sudo'] }, ['git', 'claude']);
   expect(without.ok).toBe(false);
-  expect(without.results[0]).toMatchObject({ tool: 'git', status: 'failed', error: expect.stringContaining('run: sudo apt-get install -y git') });
+  expect(without.results[0]).toMatchObject({ tool: 'git', status: 'failed', error: expect.stringMatching(/run this as root .*: apt-get install -y git$/) });
   expect(without.results[1]).toMatchObject({ tool: 'claude', status: 'installed' }); // one failure does not stop the rest
 });
 
@@ -129,6 +135,13 @@ test('a Linux user without admin still gets rust, and a browser from the headles
   ]);
   expect(commands).toContain('npx --yes @puppeteer/browsers install chrome-headless-shell@stable --path ' + join(home, 'tools', 'browsers'));
   expect(readlinkSync(join(home, 'tools', 'bin', 'chrome-headless-shell'))).toBe(join(home, 'tools', 'browsers', 'chrome-headless-shell'));
+});
+
+test('a browser that cannot start without admin names the root command for its package manager, with the older apt fallback', async () => {
+  const fedora = await provisionOn({ platform: 'linux', uid: 1000, fail: ['sudo', 'apt-get'], unusable: ['browser'] }, ['browser']);
+  expect(fedora.results[0]!.error).toMatch(/run this as root .*: dnf install -y chromium$/);
+  const ubuntu = await provisionOn({ platform: 'linux', uid: 1000, fail: ['sudo'], unusable: ['browser'] }, ['browser']);
+  expect(ubuntu.results[0]!.error).toMatch(/libgbm1 libasound2t64 \|\| apt-get install -y libnss3 .* libgbm1 libasound2$/);
 });
 
 test('Debian installs its own Chromium, Ubuntu avoids the Snap one', async () => {

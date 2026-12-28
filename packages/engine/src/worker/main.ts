@@ -158,7 +158,7 @@ async function run(deps: WorkerDeps): Promise<number> {
       idle: () => probed.idle(),
     });
     const installs = createToolInstalls({ home: deps.home, capabilities, supervise: supervision.track, log, installed: () => useOwnTools(deps.home), ...deps.install });
-    const adminDrop = createAdminDrop({ capabilities, log });
+    const adminDrop = createAdminDrop({ capabilities, queue: installs.exclusive, log });
     const signIns = createSignInHost({ report, ...deps.signIn, capabilities, supervise: supervision.track });
     // one per machine: a run's checks and turns share its folder, so they take turns in it
     const jobs = createWorkerJobs(deps.home, supervision.track);

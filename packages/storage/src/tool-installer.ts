@@ -105,11 +105,14 @@ async function linkIntoBin(host: ToolInstallHost, target: string, name: string):
   await symlink(target, link);
 }
 
-/** What puts `sudo` in front of a command, or an error saying why this machine cannot do admin work and the exact command an administrator can run instead. */
+/**
+ * What puts `sudo` in front of a command, or an error saying why this machine cannot do admin work. The error ends with
+ * `rootCommand`, written to be run as root as it stands, so it works on a machine without `sudo` too.
+ */
 async function adminPrefix(host: ToolInstallHost, rootCommand: string): Promise<readonly string[]> {
   if (host.uid === 0) return [];
   if (await exec(host, 'sudo', ['-n', 'true']).then(() => true, () => false)) return ['sudo', '-n'];
-  return Promise.reject(new Error(`this needs passwordless admin access (root, or sudo without a password), which this worker does not have. As an administrator on this machine, run: sudo ${rootCommand}`));
+  return Promise.reject(new Error(`this needs passwordless admin access (root, or sudo without a password), which this worker does not have. An administrator can run this as root (for example after sudo -i or su -): ${rootCommand}`));
 }
 
 async function systemPackager(host: ToolInstallHost): Promise<'apt-get' | 'dnf'> {
@@ -117,12 +120,12 @@ async function systemPackager(host: ToolInstallHost): Promise<'apt-get' | 'dnf'>
   throw new Error('no supported package manager (apt-get or dnf) was found on this machine');
 }
 
-/** Installs system packages on Linux, named per package manager. */
-async function systemInstall(host: ToolInstallHost, packages: { readonly apt: readonly string[]; readonly dnf: readonly string[] }): Promise<void> {
-  const manager = await systemPackager(host);
-  const prefix = await adminPrefix(host, manager === 'dnf' ? `dnf install -y ${packages.dnf.join(' ')}` : `apt-get install -y ${packages.apt.join(' ')}`);
+/** The packages to install, named per package manager. */
+interface SystemPackages { readonly apt: readonly string[]; readonly dnf: readonly string[] }
+
+async function installSet(host: ToolInstallHost, manager: 'apt-get' | 'dnf', prefix: readonly string[], packages: readonly string[]): Promise<void> {
   if (manager === 'dnf') {
-    const [command = '', ...args] = [...prefix, 'dnf', 'install', '-y', ...packages.dnf];
+    const [command = '', ...args] = [...prefix, 'dnf', 'install', '-y', ...packages];
     return void (await exec(host, command, args, undefined, LONG_INSTALL_TIMEOUT_MS));
   }
   // in argv, as `sudo` drops the caller's environment
@@ -131,7 +134,21 @@ async function systemInstall(host: ToolInstallHost, packages: { readonly apt: re
     await exec(host, command, [...apt, 'update'], undefined, LONG_INSTALL_TIMEOUT_MS);
     host.apt.listsFresh = true;
   }
-  await exec(host, command, [...apt, 'install', '-y', ...packages.apt], undefined, LONG_INSTALL_TIMEOUT_MS);
+  await exec(host, command, [...apt, 'install', '-y', ...packages], undefined, LONG_INSTALL_TIMEOUT_MS);
+}
+
+/** Installs system packages on Linux: the first of `choices` that installs, each tried only if the one before failed. */
+async function systemInstall(host: ToolInstallHost, choices: readonly SystemPackages[]): Promise<void> {
+  const manager = await systemPackager(host);
+  const sets = choices.map((choice) => (manager === 'dnf' ? choice.dnf : choice.apt));
+  const prefix = await adminPrefix(host, sets.map((set) => `${manager} install -y ${set.join(' ')}`).join(' || '));
+  for (const [index, set] of sets.entries()) {
+    try {
+      return await installSet(host, manager, prefix, set);
+    } catch (error) {
+      if (index === sets.length - 1) throw error;
+    }
+  }
 }
 
 async function brewInstall(host: ToolInstallHost, args: readonly string[]): Promise<void> {
@@ -142,7 +159,7 @@ async function brewInstall(host: ToolInstallHost, args: readonly string[]): Prom
 /** On Linux, a system package; on macOS, a Homebrew formula (or cask). */
 async function nativeInstall(host: ToolInstallHost, packages: { readonly apt: readonly string[]; readonly dnf: readonly string[]; readonly brew: readonly string[] }): Promise<void> {
   if (host.platform === 'darwin') return brewInstall(host, packages.brew);
-  if (host.platform === 'linux') return systemInstall(host, packages);
+  if (host.platform === 'linux') return systemInstall(host, [packages]);
   throw new Error(`installing this is not supported on ${host.platform}`);
 }
 
@@ -150,8 +167,8 @@ const installAi = (host: ToolInstallHost, tool: AiCli): Promise<void> =>
   installAiCli(tool, { toolsDir: host.toolsDir, download: host.download, run: (command, args, timeoutMs) => exec(host, command, args, undefined, timeoutMs) });
 
 /** Runs a system install that the tool can do without; why it could not run is kept as the caveat. */
-const optionalSystemInstall = (host: ToolInstallHost, what: string, packages: Parameters<typeof systemInstall>[1]): Promise<Caveat> =>
-  systemInstall(host, packages).then(() => null, (error: unknown) => {
+const optionalSystemInstall = (host: ToolInstallHost, what: string, choices: readonly SystemPackages[]): Promise<Caveat> =>
+  systemInstall(host, choices).then(() => null, (error: unknown) => {
     if (!(error instanceof Error) || !/admin access|package manager/.test(error.message)) throw error;
     return `needs ${what}, which could not be installed: ${error.message}`;
   });
@@ -159,7 +176,7 @@ const optionalSystemInstall = (host: ToolInstallHost, what: string, packages: Pa
 async function installCargo(host: ToolInstallHost): Promise<Caveat> {
   // building needs a C linker; a machine without one gets it only where an administrator is at hand
   const caveat = host.platform === 'linux' && !(await has(host, 'cc'))
-    ? await optionalSystemInstall(host, 'a C linker', { apt: ['build-essential'], dnf: ['gcc'] })
+    ? await optionalSystemInstall(host, 'a C linker', [{ apt: ['build-essential'], dnf: ['gcc'] }])
     : null;
   await withScript(host.download, RUSTUP_INSTALLER_URL, (file) => exec(host, 'sh', [file, '-y', '--no-modify-path', '--profile', 'minimal'], {
     CARGO_HOME: join(host.toolsDir, 'cargo'), RUSTUP_HOME: join(host.toolsDir, 'rustup'),
@@ -185,15 +202,12 @@ async function installHeadlessShell(host: ToolInstallHost): Promise<void> {
 async function installBrowser(host: ToolInstallHost): Promise<Caveat> {
   let caveat: Caveat = null;
   if (host.platform === 'linux') {
-    const admin = await adminPrefix(host, `apt-get install -y ${[...CHROMIUM_LIBS, APT_SOUND_LIBS[0]].join(' ')}`).then(() => null, (error: Error) => error.message);
     const manager = await systemPackager(host).catch(() => null);
     // Ubuntu's `chromium` package is a Snap stub that cannot run in a service, so only Debian and Fedora use their own
-    if (admin === null && manager === 'dnf') return systemInstall(host, { apt: [], dnf: ['chromium'] }).then(() => null);
-    if (admin === null && manager === 'apt-get') {
-      if ((await host.osId()) === 'debian') return systemInstall(host, { apt: ['chromium'], dnf: [] }).then(() => null);
-      await systemInstall(host, { apt: [...CHROMIUM_LIBS, APT_SOUND_LIBS[0]], dnf: [] })
-        .catch(() => systemInstall(host, { apt: [...CHROMIUM_LIBS, APT_SOUND_LIBS[1]], dnf: [] }));
-    } else caveat = `needs its shared libraries, which could not be installed: ${admin ?? 'no supported package manager (apt-get or dnf) was found'}`;
+    const own = manager === 'dnf' || (manager === 'apt-get' && (await host.osId()) === 'debian');
+    const choices = own ? [{ apt: ['chromium'], dnf: ['chromium'] }] : APT_SOUND_LIBS.map((sound) => ({ apt: [...CHROMIUM_LIBS, sound], dnf: [] }));
+    caveat = await optionalSystemInstall(host, 'its shared libraries', choices);
+    if (own && caveat === null) return null;
   }
   await installHeadlessShell(host);
   return caveat;

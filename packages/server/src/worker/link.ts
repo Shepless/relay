@@ -68,7 +68,7 @@ export function workerTransportAllowed(headers: IncomingHttpHeaders, remoteAddre
 
 type AuthFrame = Extract<WorkerFrame, { type: 'auth' }>;
 type SignInReply = Extract<WorkerFrame, { type: `signin.${string}` }>;
-type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' | 'tool_installed' | 'update_result' | 'provision_result' }>;
+type DiagnosticsReply = Extract<WorkerFrame, { type: 'reprobed' | 'logs_result' | 'tool_installed' | 'update_result' | 'provision_result' | 'admin_dropped' }>;
 /** What a listener hears. Each kind rules out the others' ids, so matching its own id is all a listener needs to tell them apart. */
 type WorkerReply =
   | (SignInReply & { readonly jobId?: undefined; readonly requestId?: undefined })
@@ -99,7 +99,7 @@ const lacksTools = (found: WorkerCapabilities): boolean => missingInstallableToo
 
 /** What a frame says a fresh scan of the machine found, for the frames that carry one. */
 const scanOf = (frame: WorkerFrame): WorkerCapabilities | undefined =>
-  (frame.type === 'signin.checked' || frame.type === 'reprobed' || frame.type === 'tool_installed' || frame.type === 'provision_result' ? frame.capabilities : undefined);
+  (frame.type === 'signin.checked' || frame.type === 'reprobed' || frame.type === 'tool_installed' || frame.type === 'provision_result' || frame.type === 'admin_dropped' ? frame.capabilities : undefined);
 
 /** The address the socket's other end connects from, without the IPv6 wrapper around an IPv4 one. */
 const peerAddressOf = (socket: Duplex): string | undefined => {

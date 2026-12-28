@@ -159,6 +159,8 @@ export function createToolInstalls({
   };
 
   return {
+    /** Runs other admin work on this machine in the same queue, so it never starts while an install is part way through. */
+    exclusive: enqueue,
     /** Takes an install or provision frame; false for any other. */
     handle(frame: ServerFrame, session: WorkerSession): boolean {
       // left unanswered if the machine cannot even be probed: the server gives up on its own
