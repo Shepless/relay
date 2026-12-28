@@ -414,6 +414,11 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   await asLead(engine, 'milestone', { action: 'unarchive', milestoneId: board.milestoneId });
   await asLead(engine, 'milestone', { action: 'unarchive', milestoneId: OLD });
   expect(await codes({})).toEqual(['M8', 'M9']);
+  // A batch archives each id (a bad id changes none); archive_shipped takes every released milestone off the roadmap.
+  await expect(asLead(engine, 'milestone', { action: 'archive', milestoneIds: [OLD, 'nope'] })).rejects.toThrow();
+  expect(await codes({ includeShipped: true })).toEqual(['M7', 'M8', 'M9']);
+  expect(await asLead(engine, 'milestone', { action: 'archive_shipped' })).toEqual({ milestoneIds: [OLD], archived: true, count: 1 });
+  expect(await asLead(engine, 'milestone', { action: 'unarchive', milestoneIds: [OLD] })).toEqual({ milestoneIds: [OLD], archived: false, count: 1 });
   engine.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${String(a)}'`);
   // Compact by default: every milestone's counts over all 5 states, its unfinished slices without outcome or plan, and no slice array when none is unfinished.
   const shownOf = async (args: Record<string, unknown>) => (await asLead(engine, 'roadmap', { action: 'status', ...args })).milestones as Shown[];

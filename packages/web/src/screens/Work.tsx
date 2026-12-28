@@ -227,13 +227,35 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
     quick.onPick();
   };
   const composer = <QuickTaskComposer projectId={projectId} onStarted={showStarted} />;
-  const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
+  const shipped = filter.scope === 'active' ? (plan?.milestones ?? []).filter((each) => each.status === 'shipped') : [];
+  const body = <PlanBody phone={phone} {...pending} scope={scope}>{content !== null && shipped.length > 0 ? <>{<ArchiveShipped projectId={projectId} shipped={shipped} />}{content}</> : content}</PlanBody>;
   const phoneHeader = drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null;
   return (
     <>
       {phone ? <PhoneWork header={phoneHeader}>{drilled === undefined && composer}{body}</PhoneWork> : <DesktopWork projectId={projectId} onQuickTask={quick.onPick} worktrees={worktrees}>{composer}{body}</DesktopWork>}
       <ArchiveToast changes={changes} />
     </>
+  );
+}
+
+/** One action that archives every shipped milestone still on the roadmap, through the same procedure as a single archive (the Lead's `archive_shipped`). */
+function ArchiveShipped({ projectId, shipped }: { readonly projectId: string; readonly shipped: Plan['milestones'] }) {
+  const socket = useTransport();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    const results = await Promise.allSettled(shipped.map((each) => socket.call('roadmap.archiveMilestone', { milestoneId: each.milestoneId, archived: true }, projectId)));
+    const failed = results.find((each): each is PromiseRejectedResult => each.status === 'rejected');
+    if (failed) setError(messageOf(failed.reason));
+    setBusy(false);
+  };
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2 text-sm">
+      <Button size="sm" disabled={busy} onClick={() => void run()}>Archive shipped ({shipped.length})</Button>
+      {error !== null && <span role="alert" className="text-destructive wrap-anywhere">{error}</span>}
+    </div>
   );
 }
 

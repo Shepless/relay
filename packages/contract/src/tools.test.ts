@@ -250,7 +250,8 @@ test('exactly-one-of rules, least lengths and least values are held, and the rul
   expect(issues('slice_run', { action: 'retry', sliceId: 's-1' })).toBeNull();
   expect(issues('roadmap', { action: 'milestone', milestoneId: 'm-1' })).toBeNull();
   expect([issues('milestone', { action: 'archive', milestoneId: 'm-1' }), issues('roadmap', { action: 'status', includeArchived: true })]).toEqual([null, null]);
-  expect(issues('milestone', { action: 'unarchive' })?.join()).toContain('action "unarchive" with milestoneId');
+  expect([issues('milestone', { action: 'archive', milestoneIds: ['m-1', 'm-2'] }), issues('milestone', { action: 'archive_shipped' }), issues('slice', { action: 'unarchive', sliceIds: ['s-1'] })]).toEqual([null, null, null]);
+  expect(issues('milestone', { action: 'archive', milestoneIds: [] })).not.toBeNull();
   expect([issues('slice', { action: 'attach', sliceId: 's-1', path: 'designs/x.html', note: 'Use the header' }), issues('milestone', { action: 'detach', milestoneId: 'm-1', path: 'qa/x.png' })])
     .toEqual([null, null]);
   expect(issues('slice', { action: 'attach', sliceId: 's-1' })?.join()).toContain('action "attach" with sliceId, path');

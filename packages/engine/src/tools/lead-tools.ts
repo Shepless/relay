@@ -96,6 +96,13 @@ function depsOf({ deps }: Args): string[] | undefined {
 }
 
 /** `args` checked as procedure `name` takes them, so a tool and the owner's screen accept the same thing. */
+/** `args[list]` (1 to 100 ids, each once) for a batch; refused when `args[single]` is also given or the list is empty or too long. */
+function batchOf(args: Args, list: string, single: string): unknown[] {
+  const ids = args[list];
+  if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100) throw new Error(`${list} must name 1 to 100 ids`);
+  if (args[single] !== undefined) throw new Error(`give ${single} or ${list}, not both`);
+  return [...new Set(ids)];
+}
 const input = <N extends RpcName>(name: N, args: Args): RpcInput<N> => RPC_CATALOG[name].input.parse(args) as RpcInput<N>;
 
 /**
@@ -540,16 +547,37 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
     return row;
   };
   /** Archives milestone `milestoneId` or brings it back, as the owner's roadmap does. */
-  const archive = async (args: Args, archived: boolean): Promise<{ milestoneId: string; archived: boolean }> => {
-    const { milestoneId } = input('roadmap.archiveMilestone', { milestoneId: args.milestoneId, archived });
-    await project['roadmap.archiveMilestone']({ milestoneId, archived });
-    return { milestoneId, archived };
+  const archiveEach = async (ids: readonly unknown[], archived: boolean): Promise<string[]> => {
+    // Every id is checked before the first change, so a bad one in a batch changes nothing.
+    const asked = ids.map((milestoneId) => input('roadmap.archiveMilestone', { milestoneId, archived }));
+    for (const each of asked) await project['roadmap.archiveMilestone'](each);
+    return asked.map((each) => each.milestoneId);
+  };
+  const archive = async (args: Args, archived: boolean): Promise<{ milestoneId: string; archived: boolean } | { milestoneIds: string[]; archived: boolean; count: number }> => {
+    if (args.milestoneIds === undefined) {
+      const [milestoneId] = await archiveEach([args.milestoneId], archived);
+      return { milestoneId: milestoneId as string, archived };
+    }
+    const milestoneIds = await archiveEach(batchOf(args, 'milestoneIds', 'milestoneId'), archived);
+    return { milestoneIds, archived, count: milestoneIds.length };
+  };
+  /** Archives every released milestone still on the roadmap. */
+  const archiveShipped = async (): Promise<{ milestoneIds: string[]; archived: true; count: number }> => {
+    const ids = roadmapPlan(conn, 'active', () => planSource(conn).load()).milestones.filter((each) => each.status === 'shipped' && each.archivedAt == null).map((each) => each.milestoneId);
+    const milestoneIds = await archiveEach(ids, true);
+    return { milestoneIds, archived: true, count: milestoneIds.length };
   };
   /** Archives slice `sliceId` or brings it back through the pipeline, which stops a running one first when asked. */
-  const archiveOne = async (args: Args, archived: boolean): Promise<{ sliceId: string; archived: boolean }> => {
-    const asked = input('roadmap.archiveSlice', { sliceId: args.sliceId, archived, ...(archived && args.stopIfActive !== undefined ? { stopIfActive: args.stopIfActive } : {}) });
-    await archiveSlice(asked);
-    return { sliceId: asked.sliceId, archived };
+  const archiveOne = async (args: Args, archived: boolean): Promise<{ sliceId: string; archived: boolean } | { sliceIds: string[]; archived: boolean; count: number }> => {
+    const ask = (sliceId: unknown) => input('roadmap.archiveSlice', { sliceId, archived, ...(archived && args.stopIfActive !== undefined ? { stopIfActive: args.stopIfActive } : {}) });
+    if (args.sliceIds === undefined) {
+      const asked = ask(args.sliceId);
+      await archiveSlice(asked);
+      return { sliceId: asked.sliceId, archived };
+    }
+    const asked = batchOf(args, 'sliceIds', 'sliceId').map(ask);
+    for (const each of asked) await archiveSlice(each);
+    return { sliceIds: asked.map((each) => each.sliceId), archived, count: asked.length };
   };
   /** A milestone's or slice's `attach` and `detach`, through the owner's procedures: a record attached must be saved, one detached need not be. */
   const attachments = (target: 'milestone' | 'slice'): Record<'attach' | 'detach', ToolHandler> => {
@@ -628,6 +656,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
       ...attachments('milestone'),
       archive: (args) => archive(args, true),
       unarchive: (args) => archive(args, false),
+      archive_shipped: () => archiveShipped(),
       decision: (args) => {
         const milestoneId = idOf(args, 'milestoneId', 'milestone');
         return conn.transaction(() => {
