@@ -1,6 +1,6 @@
 import { COST_SOURCES } from '../pricing';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
-import { count, done, name, none, parallelLane, procedure, runId, sessionId, timestamp, triggerId } from './common';
+import { count, done, keptRecord, name, none, parallelLane, procedure, runId, sessionId, timestamp, triggerId } from './common';
 
 /**
  * The internal events Relay raises that a trigger may start a workflow on. The set is also the CHECK of
@@ -80,7 +80,7 @@ const runStep = object({
   /** The step session of its latest attempt, whose transcript opens; null before one starts. */
   sessionId: nullable(sessionId),
   /** The reports, designs and Visual QA screenshots its output kept. */
-  artifacts: array(object({ type: oneOf(['report', 'design', 'screenshot']), title: name, path: name })),
+  artifacts: array(keptRecord),
   summary: nullable(string()),
   startedAt: nullable(timestamp),
   endedAt: nullable(timestamp),

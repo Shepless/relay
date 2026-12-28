@@ -12,7 +12,7 @@ import { enabledSteps, stepOutputOf, type AbTestCard, type LifecycleState, type 
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 import { keptIn } from '../pipeline/kept-records';
-import { lanesOf, parkedStepName, roundOf, stepStatusOf } from '../pipeline/playbook-steps';
+import { keepsRecords, lanesOf, parkedStepName, roundOf, shownAttemptOf, stepStatusOf } from '../pipeline/playbook-steps';
 import { REBASE_REPAIR, REPLAN } from '../pipeline/policy';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 import { projectTrack } from './track';
@@ -291,11 +291,16 @@ const ORDERS: readonly [Order, Order] = [
 const keepList = <T>(old: readonly T[], next: T[]): readonly T[] =>
   old.length === next.length && old.every((slice, i) => slice === next[i]) ? old : next;
 
-/** A step's latest dispatch's runner, model and summary, each only when it has one; a parallel round adds every lane with the records it kept. */
-function attemptMeta(dispatches: readonly DispatchRow[], stepName: string): Pick<RailStep, 'runner' | 'model' | 'summary' | 'lanes'> {
-  const round = roundOf(dispatches, stepName);
-  const attempt = round.at(-1);
-  const lanes = lanesOf(round)?.map((lane, at) => ({ ...lane, artifacts: keptIn(round[at]?.summary ?? null) }));
+/** A lane's kept records: none of one the owner sent back. */
+const keptBy = (attempt: DispatchRow | undefined) => (keepsRecords(attempt) ? keptIn(attempt?.summary ?? null) : []);
+
+/**
+ * A step's shown attempt's (`shownAttemptOf`) runner, model and summary, each only when it has one; a parallel round adds
+ * every lane with the records it kept.
+ */
+function attemptMeta(round: readonly DispatchRow[]): Pick<RailStep, 'runner' | 'model' | 'summary' | 'lanes'> {
+  const attempt = shownAttemptOf(round);
+  const lanes = lanesOf(round)?.map((lane, at) => ({ ...lane, artifacts: keptBy(round[at]) }));
   return {
     ...(attempt?.runner ? { runner: attempt.runner } : {}), ...(attempt?.model ? { model: attempt.model } : {}),
     ...(attempt?.summary ? { summary: attempt.summary } : {}), ...(lanes ? { lanes } : {}),
@@ -313,7 +318,7 @@ function playbookFromCard(row: PlaybookRow, text: string, dispatches: readonly D
     runId, workflowSlug, title, objective: row.objective, state, error, createdAt: row.createdAt, updatedAt: row.updatedAt,
     steps: steps.map(({ name, type, output, status, sessionId, artifacts, startedAt, endedAt, gateNote }) => (
       { name, type, output, status, sessionId, artifacts, startedAt, endedAt, ...(gateNote === undefined ? {} : { gateNote }),
-        ...attemptMeta(dispatches, name) })),
+        ...attemptMeta(roundOf(dispatches, name)) })),
   };
 }
 
@@ -330,10 +335,10 @@ function playbookFromRun(row: PlaybookRow, dispatches: readonly DispatchRow[]): 
   const shown = steps.map((step): RailStep => {
     const round = roundOf(dispatches, step.step_name);
     const attempt = round.at(-1);
-    const kept = attempt?.outcome === 'revised' ? undefined : attempt;
+    // A round's step reads every lane's kept records, as a trigger's run history does.
     return {
       name: step.step_name, type: step.step_type, output: stepOutputOf(step), status: stepStatusOf(round, row, step.step_name === parked),
-      sessionId: kept?.sessionId ?? null, artifacts: keptIn(kept?.summary ?? null), startedAt: attempt?.startedAt ?? null, endedAt: attempt?.endedAt ?? null, ...attemptMeta(dispatches, step.step_name),
+      sessionId: shownAttemptOf(round)?.sessionId ?? null, artifacts: round.flatMap(keptBy), startedAt: attempt?.startedAt ?? null, endedAt: attempt?.endedAt ?? null, ...attemptMeta(round),
     };
   });
   const state = open ? (row.state === 'awaiting_gate' ? 'awaiting_gate' : 'running') : (row.state as RailPlaybook['state']);

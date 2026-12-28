@@ -6,7 +6,7 @@ import { prState } from './rpc/roadmap';
 import { pairingWorkspaces } from './rpc/workspace';
 import { ABTEST_STEPS } from './abtest';
 import { STEP_OUTPUT_KINDS } from './pipeline';
-import { count, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp } from './rpc/common';
+import { count, keptRecord, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
 /**
@@ -117,12 +117,10 @@ const workRailSlice = object({
   ...activeDispatch, stepStartedAt: optional(timestamp),
   stepIndex: optional(count), stepTotal: optional(count),
 });
-/** A record a playbook step kept: a report, a design or a Visual QA screenshot, by its path under the project's records. */
-const playbookArtifact = object({ type: oneOf(['report', 'design', 'screenshot']), title: string(), path: string() });
 /** One enabled step of a playbook run, with the step session of its latest model attempt (null before one starts, and for a `command` step). */
 const workRailPlaybookStep = object({
   name, type: string(), output: oneOf(STEP_OUTPUT_KINDS), status: oneOf(['pending', 'running', 'waiting', 'succeeded', 'failed', 'stopped']),
-  sessionId: nullable(sessionId), artifacts: array(playbookArtifact), startedAt: nullable(timestamp), endedAt: nullable(timestamp),
+  sessionId: nullable(sessionId), artifacts: array(keptRecord), startedAt: nullable(timestamp), endedAt: nullable(timestamp),
   /** What the owner said as they approved this gate step; absent otherwise. */
   gateNote: optional(string()),
   /** The latest dispatch's runner and model, and what it reported when it ended. */

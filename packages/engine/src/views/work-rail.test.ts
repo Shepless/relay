@@ -752,6 +752,7 @@ test('a playbook step with parallel lanes reads succeeded when a peer did, lists
   const { playbooks } = workRailSource({ prepare: (text) => (statements.push(text), engine.conn.db.prepare(text)) }).load();
   const [investigate] = playbooks[0]!.steps;
   expect(investigate?.status).toBe('succeeded');
+  expect([investigate?.summary, investigate?.artifacts.map(({ path }) => path)]).toEqual(['Kept report "Findings": reports/a.md', ['reports/a.md']]);
   expect(investigate?.lanes?.map(({ lane, state }) => [lane, state])).toEqual([[0, 'succeeded'], [1, 'failed']]);
   expect(investigate?.lanes?.[0]?.artifacts).toEqual([{ type: 'report', title: 'Findings', path: 'reports/a.md' }]);
   expect(statements.filter((text) => text.includes('FROM step_dispatches AS d WHERE run_id IN'))).toHaveLength(1);

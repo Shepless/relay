@@ -41,21 +41,33 @@ export function parkedStepName(run: PlaybookRunState, stepNames: readonly string
 }
 
 /**
- * A step's status from its latest round (`roundOf`). A `revised` attempt (sent back by the owner) is unfinished even once the run
- * ended, and so is an `interrupted` one (the engine drained) of an open run: the step runs again, or, when parked, waits for the
- * owner. A round whose lanes are all through succeeded when any lane did, whatever the last lane to end said.
+ * A step's status from its latest round (`roundOf`). A round with a `revised` lane (sent back by the owner) is unfinished even
+ * once the run ended, and so is a drained one (an `interrupted` lane, nothing succeeded or still going) of an open run: the step
+ * runs again, or, when parked, waits for the owner. A round whose lanes are all through succeeded when any lane did, whatever
+ * the last lane to end said.
  */
 export function stepStatusOf(round: readonly StepAttempt[], run: PlaybookRunState, parked: boolean): PlaybookStepStatus {
   const open = run.endedAt === null;
   const unfinished = parked ? 'waiting' : 'pending';
-  const latest = round.at(-1);
-  if (!latest) return unfinished;
+  if (round.length === 0 || round.some((each) => each.outcome === 'revised')) return unfinished;
   const stillGoing = open && round.some((each) => each.endedAt === null && each.outcome === null);
   if (!stillGoing && round.some((each) => each.outcome === 'succeeded')) return 'succeeded';
-  if (latest.outcome === 'revised' || (open && latest.outcome === 'interrupted')) return unfinished;
-  if (open && stillGoing) return 'running';
+  if (stillGoing) return 'running';
+  if (open && round.some((each) => each.outcome === 'interrupted')) return unfinished;
   return run.state === 'stopped' ? 'stopped' : 'failed';
 }
+
+/**
+ * The attempt a step reads its session, summary, runner and model from: the last lane that succeeded, else the latest. None
+ * for a round the owner sent back, whose sessions and notes belong to the sent-back attempt, not the step's redo.
+ */
+export function shownAttemptOf<T extends StepAttempt>(round: readonly T[]): T | undefined {
+  if (round.some((each) => each.outcome === 'revised')) return undefined;
+  return round.findLast((each) => each.outcome === 'succeeded') ?? round.at(-1);
+}
+
+/** Whether a lane's kept records still stand: a sent-back (`revised`) lane's are hidden, as a single sent-back attempt's are. */
+export const keepsRecords = (attempt: StepAttempt | undefined): boolean => attempt !== undefined && attempt.outcome !== 'revised';
 
 /** One lane of a parallel round, as a view lists it. */
 export interface LaneDetail<S extends string = string> {

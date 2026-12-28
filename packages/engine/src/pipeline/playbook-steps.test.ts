@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { lanesOf, parkedStepName, roundOf, stepStatusOf } from './playbook-steps';
+import { keepsRecords, lanesOf, parkedStepName, roundOf, shownAttemptOf, stepStatusOf } from './playbook-steps';
 
 const attempt = (stepName: string, outcome: string | null, lane: number | null = null, round: string | null = lane === null ? null : 'r1') =>
   ({ stepName, outcome, endedAt: outcome === null ? null : 5, round, lane, sessionId: `s-${lane ?? 0}`, summary: `lane ${lane}` });
@@ -11,6 +11,19 @@ test('a round with a failed last lane and a succeeded peer reads succeeded, and 
   expect(roundOf(attempts, 'design')).toHaveLength(3);
   expect(stepStatusOf(roundOf(attempts, 'design'), ended, false)).toBe('succeeded');
   expect(parkedStepName(open, ['design', 'approve'], attempts)).toBe('approve');
+  expect(shownAttemptOf(roundOf(attempts, 'design'))?.sessionId).toBe('s-0');
+});
+
+test('a sent-back round with a failed peer, or a drained one, is unfinished and shows no attempt or records', () => {
+  const sentBack = roundOf([attempt('design', 'revised', 0), attempt('design', 'failed', 1)], 'design');
+  expect(stepStatusOf(sentBack, { state: 'running', endedAt: null }, false)).toBe('pending');
+  expect(stepStatusOf(sentBack, { state: 'stopped', endedAt: 9 }, true)).toBe('waiting');
+  expect(parkedStepName(open, ['design', 'approve'], sentBack)).toBe('design');
+  expect(shownAttemptOf(sentBack)).toBeUndefined();
+  expect(sentBack.map(keepsRecords)).toEqual([false, true]);
+  const drained = roundOf([attempt('design', 'interrupted', 0), attempt('design', 'failed', 1)], 'design');
+  expect(stepStatusOf(drained, { state: 'running', endedAt: null }, false)).toBe('pending');
+  expect(stepStatusOf(drained, ended, false)).toBe('failed');
 });
 
 test('a round reads running while any lane is open, failed when every lane failed, and a reopened lane replaces its earlier attempt', () => {

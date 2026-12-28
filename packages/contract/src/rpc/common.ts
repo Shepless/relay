@@ -39,13 +39,15 @@ export const name = string(1);
 export const timestamp = number({ integer: true, min: 0 });
 export const count = number({ integer: true, min: 0 });
 
+/** A record a playbook step kept: a report, a design or a Visual QA screenshot, by its path under the project's records. */
+export const keptRecord = object({ type: oneOf(['report', 'design', 'screenshot']), title: name, path: name });
 /** One model's lane of a playbook step that ran several side by side: its transcript, what it reported and the records it kept. */
 export const parallelLane = object({
   lane: count,
   state: oneOf(['running', 'succeeded', 'failed', 'interrupted', 'revised']),
   sessionId: nullable(sessionId),
   runner: optional(name), model: optional(string()), summary: optional(string()),
-  artifacts: array(object({ type: oneOf(['report', 'design', 'screenshot']), title: string(), path: string() })),
+  artifacts: array(keptRecord),
 });
 /** How hard the host is pressed, from idle headroom to a hard floor. */
 const PRESSURE_LEVELS = ['normal', 'elevated', 'saturated', 'critical'] as const;

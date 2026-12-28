@@ -20,6 +20,7 @@ test('a trigger run reads a parallel step as succeeded with every lane, in the s
   const [run] = await readTriggerRuns(counted as never, TRIGGER as never, 5, undefined);
   const [step] = run!.steps;
   expect(step?.status).toBe('succeeded');
+  expect([step?.summary, step?.artifacts.map(({ path }) => path)]).toEqual(['Kept report "Findings": reports/a.md', ['reports/a.md']]);
   expect(step?.lanes?.map(({ lane, state, artifacts }) => [lane, state, artifacts.length])).toEqual([[0, 'succeeded', 1], [1, 'failed', 0]]);
   expect(statements).toHaveLength(3);
 });

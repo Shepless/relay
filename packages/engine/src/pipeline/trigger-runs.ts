@@ -9,7 +9,7 @@ import { resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { keptIn } from './kept-records';
 import { type Artifact, type PlaybookCard } from './playbook-runner';
-import { lanesOf, parkedStepName, roundOf, stepStatusOf, type LaneDetail, type PlaybookStepStatus } from './playbook-steps';
+import { keepsRecords, lanesOf, parkedStepName, roundOf, shownAttemptOf, stepStatusOf, type LaneDetail, type PlaybookStepStatus } from './playbook-steps';
 
 interface TriggerRunStep {
   readonly name: string;
@@ -110,9 +110,8 @@ function cardsOf(conn: SqlConnection, runs: readonly RunRow[]): Map<string, Play
   }));
 }
 
-// A `revised` attempt's session and summary (the owner's note) belong to the sent-back attempt, not the step's redo.
-const attemptOf = (latest: DispatchRow | undefined) =>
-  ({ sessionId: latest?.sessionId ?? null, summary: latest?.summary ?? null, startedAt: latest?.startedAt ?? null, endedAt: latest?.endedAt ?? null });
+const attemptOf = (shown: DispatchRow | undefined) =>
+  ({ sessionId: shown?.sessionId ?? null, summary: shown?.summary ?? null, startedAt: shown?.startedAt ?? null, endedAt: shown?.endedAt ?? null });
 
 /** The run's steps in workflow order, else (no steps in its snapshot) in the order they were first dispatched. */
 function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: PlaybookCard | undefined): TriggerRunStep[] {
@@ -124,10 +123,9 @@ function stepsOf(run: RunRow, dispatches: readonly DispatchRow[], card: Playbook
   const parked = parkedStepName(run, named.map(({ name }) => name), dispatches);
   return named.map(({ name, type }) => {
     const round = roundOf(dispatches, name);
-    const latest = round.at(-1);
-    const shown = latest?.outcome === 'revised' ? undefined : latest;
+    const shown = shownAttemptOf(round);
     // A round's step reads every lane's kept reports; a single attempt reads its card's (or its own summary's).
-    const kept = (each: DispatchRow | undefined): Artifact[] => keptIn(each?.summary ?? null);
+    const kept = (each: DispatchRow | undefined): Artifact[] => (keepsRecords(each) ? keptIn(each?.summary ?? null) : []);
     const lanes = lanesOf(round);
     const artifacts = card?.steps.find((each) => each.name === name)?.artifacts ?? (lanes ? round.flatMap(kept) : kept(shown));
     const detail = lanes?.map((lane, at) => ({ ...lane, artifacts: kept(round[at]) }));
