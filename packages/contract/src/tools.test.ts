@@ -63,7 +63,7 @@ test('an action tool names each of its actions with what it needs, uses every fi
   }
   const shown = (name: string, role: 'lead' | 'chat' | 'worker') => roleSchema(name, { role }).properties?.action?.enum;
   expect([shown('preview', 'lead'), shown('preview', 'worker')]).toEqual([actionsOf('preview'), ['exec']]);
-  expect([shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['write_report', 'save_design', 'visual_qa'], ['save', 'remove', 'save_batch', 'attach', 'detach']]);
+  expect([shown('artifact', 'worker'), shown('slice', 'chat')]).toEqual([['write_report', 'save_design', 'visual_qa'], ['save', 'remove', 'save_batch', 'archive', 'unarchive', 'attach', 'detach']]);
   expect(roleSchema('preview', { role: 'worker' }).properties).not.toHaveProperty('target');
   expect(roleSchema('tests_run', { role: 'worker' })).toBe(TOOL_REGISTRY.tests_run?.inputSchema);
 });

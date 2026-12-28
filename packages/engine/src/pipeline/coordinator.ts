@@ -73,7 +73,7 @@ function restartMove(from: string | null, plan: RestartPlan | null): { event: st
     : { event: 'owner_feedback', step, data: { restartAt: step, from, reason, note } };
 }
 type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve'
-  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'roadmap.promote' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.setVersion' | 'release.landMilestone'>;
+  | 'pipeline.runWorkflow' | 'pipeline.abTest' | 'roadmap.promote' | 'roadmap.archiveSlice' | 'release.decide' | 'release.cut' | 'release.editNotes' | 'release.setVersion' | 'release.landMilestone'>;
 
 /** The `release.decide` decisions that carry the owner's choice of companion images. */
 const OVERRIDES_IMAGES: ReadonlySet<string> = new Set(['go', 'set_images']);
@@ -271,6 +271,7 @@ export class PipelineCoordinator {
       },
       'pipeline.putBack': async ({ sliceId, reason }) => (await this.putBack(sliceId, reason), DONE),
       'roadmap.promote': (input) => this.promoteQuickTask(input),
+      'roadmap.archiveSlice': (input) => this.archiveSlice(input),
       'pipeline.revert': ({ sliceId }) => Promise.resolve({ sliceId: addRevertSlice(conn, this.now, sliceId) }),
       'pipeline.resolve': async (input) => {
         if (input.of === 'playbookGate') {
@@ -589,6 +590,20 @@ export class PipelineCoordinator {
     const next = roadmap.promoteQuickTask(sliceId, revision, { id: milestoneId, title: milestoneTitle ?? task.title, ...roadmap.nextMilestone() },
       () => void writeMove(this.conn, { sliceId, event: 'promoted', at: this.now() }));
     return { milestoneId, sliceId, revision: next };
+  }
+
+  /**
+   * Archives a slice or quick task, or brings it back. A queued, building or held one is put back first only with
+   * `stopIfActive` (its unfinished work is discarded); otherwise the store refuses it, saying why.
+   */
+  private async archiveSlice({ sliceId, archived, stopIfActive }: RpcInput<'roadmap.archiveSlice'>): Promise<RpcOutput<'roadmap.archiveSlice'>> {
+    const slice = this.conn.prepare(PROMOTING).get(sliceId) as { state: string; hold: string | null } | undefined;
+    if (!slice) throw problem('slice_gone', undefined, `No slice ${sliceId}`);
+    const inFlight = slice.state === 'queued' || slice.state === 'active' || (slice.state === 'planned' && slice.hold !== null);
+    if (archived && inFlight && stopIfActive) await this.putBack(sliceId, 'Archived');
+    const { revision } = this.conn.prepare(PROMOTING).get(sliceId) as { revision: number };
+    new RoadmapStore(this.conn, this.now).archiveSlice(sliceId, revision, archived);
+    return DONE;
   }
 
   private enqueue(sliceIds: readonly string[], leadSessionId?: string, notice?: string): void {

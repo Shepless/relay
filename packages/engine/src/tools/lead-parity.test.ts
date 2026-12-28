@@ -384,7 +384,10 @@ const PLAN: readonly Plan[] = [
   },
   {
     // the pipeline procedures answer without changing anything here: only what Lead sends is at stake
-    tool: 'slice', calls: one({ action: 'promote', sliceId: S1, revision: 1, milestoneTitle: 'Bigger', stopIfActive: true }),
+    tool: 'slice', calls: () => [
+      { action: 'promote', sliceId: S1, revision: 1, milestoneTitle: 'Bigger', stopIfActive: true },
+      { action: 'archive', sliceId: S1, stopIfActive: true }, { action: 'unarchive', sliceId: S1 },
+    ],
   },
   {
     tool: 'slice',

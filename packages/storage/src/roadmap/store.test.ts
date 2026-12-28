@@ -179,6 +179,44 @@ test('archiving a milestone is refused while a slice is queued or active or a re
   expect(() => store.archiveMilestone('m07', 2, true)).toThrow(RevisionConflict);
 });
 
+test('archiving a slice is refused while it is queued, active or in an open release, keeps its runs, and drops the dependencies on and of it', () => {
+  const db = roadmapDb();
+  const announced: Announced[] = [];
+  const store = new RoadmapStore(plainConnection(db, announced), () => 9);
+  const row = (id: string): unknown => db.prepare('SELECT archived_at, revision FROM slices WHERE id = ?').get(id);
+  db.exec("UPDATE slices SET state = 'queued' WHERE id = 's001'; UPDATE slices SET state = 'active' WHERE id = 's002'");
+  expect(() => store.archiveSlice('s001', 1, true)).toThrow(/is queued/);
+  expect(() => store.archiveSlice('s002', 1, true)).toThrow(/is active/);
+  db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', NULL, 'r1', 'T', 'main', 'running', 1, 1)");
+  db.exec("UPDATE slices SET state = 'completed', release_id = 'r1' WHERE id = 's001'");
+  expect(() => store.archiveSlice('s001', 1, true)).toThrow(/open release/);
+  expect([row('s001'), row('s002')]).toEqual([{ archived_at: null, revision: 1 }, { archived_at: null, revision: 1 }]);
+
+  // A completed slice with a run archives; s003 depended on it and s004 is what it depended on: both links go.
+  db.exec("UPDATE slices SET release_id = NULL WHERE id = 's001'; DELETE FROM slice_dependencies");
+  db.exec("INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('s003', 's001'), ('s001', 's004')");
+  db.exec("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run1', 's001', 'o', '{}', 'passed', 1, 1)");
+  announced.length = 0;
+  expect(store.archiveSlice('s001', 1, true)).toBe(2);
+  expect(row('s001')).toEqual({ archived_at: 9, revision: 2 });
+  expect(db.prepare('SELECT count(*) AS n FROM slice_dependencies').get()).toEqual({ n: 0 });
+  expect(db.prepare("SELECT count(*) AS n FROM runs WHERE slice_id = 's001'").get()).toEqual({ n: 1 });
+  expect(row('s003')).toEqual({ archived_at: null, revision: 2 });
+  expect(announced).toEqual(expect.arrayContaining([['slices', 's001'], ['slices', 's003'], ['slices', 's004']]));
+
+  expect(store.archiveSlice('s001', 2, false)).toBe(3);
+  expect(row('s001')).toEqual({ archived_at: null, revision: 3 });
+  expect(() => store.archiveSlice('s001', 2, true)).toThrow(RevisionConflict);
+
+  // A planned slice archives, and so does a released one whose release has shipped; archiving it again changes nothing.
+  expect(store.archiveSlice('s003', 2, true)).toBe(3);
+  db.exec("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at, released_at) VALUES ('r2', NULL, 'r2', 'T', 'main', 'released', 1, 1, 5)");
+  db.exec("UPDATE slices SET state = 'released', release_id = 'r2' WHERE id = 's002'");
+  expect(store.archiveSlice('s002', 1, true)).toBe(2);
+  expect(store.archiveSlice('s002', 2, true)).toBe(2);
+  expect([row('s002'), row('s003')]).toEqual([{ archived_at: 9, revision: 2 }, { archived_at: 9, revision: 3 }]);
+});
+
 test('an annotation screenshot attaches as a jpg', () => {
   const store = new RoadmapStore(plainConnection(roadmapDb()), () => 5);
   expect(store.attachRecord('slices', 's001', 1, 'qa/annotate-1.jpg')).toBe(2);

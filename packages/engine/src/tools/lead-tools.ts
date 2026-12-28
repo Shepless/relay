@@ -43,7 +43,7 @@ const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeli
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.item', 'chat.transcript', 'chat.itemBlob', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
   'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff',
-  'architecture.get', 'architecture.act', 'roadmap.promote', 'git.workspace'] as const;
+  'architecture.get', 'architecture.act', 'roadmap.promote', 'roadmap.archiveSlice', 'git.workspace'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.cleanup' | 'files.settings';
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
@@ -150,7 +150,7 @@ function questionsOf(args: Args): Update[] {
   return questions;
 }
 
-function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesProcedure | 'roadmap.promote'>): ToolParts {
+function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesProcedure | 'roadmap.promote' | 'roadmap.archiveSlice'>): ToolParts {
   const { conn } = places;
   const now = places.now ?? Date.now;
   const attachments = new RoadmapStore(conn, now);
@@ -196,7 +196,7 @@ function leadTools(places: LeadToolPlaces, procedures: Pick<Procedures, FilesPro
     attachToSlice(caller, captures.map(({ path }) => path));
     return { ok: true, captures, issues: result.issues };
   };
-  const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows, procedures['roadmap.promote']);
+  const roadmap = roadmapTools(conn, places.blobs, places.recordsDir, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows, procedures);
   return {
     ...roadmap,
     ...filesTools(procedures),
@@ -517,7 +517,7 @@ function statusQuickTasks(conn: SqlConnection, state: string | undefined) {
     .map(({ sliceId, title, state: at, currentStep, hold }) => ({ sliceId, title, state: at, currentStep, hold }));
 }
 
-function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows'], promote: RpcHandlerMap['roadmap.promote']): ToolParts {
+function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows'], { 'roadmap.promote': promote, 'roadmap.archiveSlice': archiveSlice }: Pick<RpcHandlerMap, 'roadmap.promote' | 'roadmap.archiveSlice'>): ToolParts {
   const roadmap = new RoadmapStore(conn, now);
   const project = projectHandlers(conn, now, blobs, recordsDir);
   const current = <K extends keyof Current>(kind: K, of: string): Current[K] => {
@@ -530,6 +530,12 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
     const { milestoneId } = input('roadmap.archiveMilestone', { milestoneId: args.milestoneId, archived });
     await project['roadmap.archiveMilestone']({ milestoneId, archived });
     return { milestoneId, archived };
+  };
+  /** Archives slice `sliceId` or brings it back through the pipeline, which stops a running one first when asked. */
+  const archiveOne = async (args: Args, archived: boolean): Promise<{ sliceId: string; archived: boolean }> => {
+    const asked = input('roadmap.archiveSlice', { sliceId: args.sliceId, archived, ...(archived && args.stopIfActive !== undefined ? { stopIfActive: args.stopIfActive } : {}) });
+    await archiveSlice(asked);
+    return { sliceId: asked.sliceId, archived };
   };
   /** A milestone's or slice's `attach` and `detach`, through the owner's procedures: a record attached must be saved, one detached need not be. */
   const attachments = (target: 'milestone' | 'slice'): Record<'attach' | 'detach', ToolHandler> => {
@@ -618,6 +624,8 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
     },
     slice: {
       ...attachments('slice'),
+      archive: (args) => archiveOne(args, true),
+      unarchive: (args) => archiveOne(args, false),
       /** A quick task that outgrew itself becomes a milestone of its own, through the owner's procedure. */
       promote: async (args, caller) => {
         const promoted = await promote(input('roadmap.promote', {

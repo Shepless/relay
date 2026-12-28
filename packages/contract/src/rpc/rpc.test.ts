@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(114);
+  expect(names.length).toBeLessThanOrEqual(115);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -134,6 +134,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   { name: 'terminal.resize', input: { rows: 24, cols: 80 }, output: { ok: true }, bad: { rows: 0, cols: 80 }, badPath: '$.rows' },
   { name: 'global.projects.add', input: { op: 'clone', url: 'https://github.com/o/r.git', folder: 'r', branch: 'dev' }, output: { projectId: 'p1', said: null }, bad: { op: 'clone', url: 'https://github.com/o/r.git', branch: 1 }, badPath: '$.branch' },
   { name: 'global.projects.add', input: { op: 'init', path: '/w/new', name: 'New' }, output: { projectId: 'p1', said: null }, bad: { op: 'init', name: 'New' }, badPath: '$.path' },
+  { name: 'roadmap.archiveSlice', input: { sliceId: SLICE, archived: true, stopIfActive: false }, output: { ok: true }, bad: { sliceId: SLICE, archived: 'yes' }, badPath: '$.archived' },
   { name: 'roadmap.tick', input: { sliceId: SLICE, task: 2, done: true }, output: { ok: true }, bad: { sliceId: 'S-1', task: 2, done: true }, badPath: '$.sliceId' },
   {
     name: 'roadmap.attach', input: { target: 'slice', sliceId: SLICE, path: 'designs/board.html', note: 'Use its header' }, output: { ok: true },
@@ -1083,8 +1084,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 114, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(114);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 115, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(115);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

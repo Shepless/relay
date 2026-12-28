@@ -67,6 +67,18 @@ test('a held task also needs confirmation', async () => {
   expect(one('SELECT hold_code FROM slices')).toEqual({ hold_code: null });
 });
 
+test('archiving a building task stops it only when confirmed, keeps its run and leaves it archived', async () => {
+  const { pipeline, sliceId, removed, one, building } = await queuedTask();
+  const runId = building();
+  const archive = (stopIfActive?: boolean) => pipeline.handlers['roadmap.archiveSlice']({ sliceId, archived: true, ...(stopIfActive === undefined ? {} : { stopIfActive }) });
+  await expect(archive()).rejects.toThrow('is active');
+  expect(removed).toEqual([]);
+  await archive(true);
+  expect(removed).toEqual([runId]);
+  expect(one('SELECT state, archived_at IS NOT NULL AS archived FROM slices')).toEqual({ state: 'planned', archived: 1 });
+  expect(one('SELECT state FROM runs')).toEqual({ state: 'stopped' });
+});
+
 test.each([
   ['a stale revision', {}, { revision: 1 }, 'at revision'],
   ['a completed task', { state: 'completed' }, {}, 'is completed'],

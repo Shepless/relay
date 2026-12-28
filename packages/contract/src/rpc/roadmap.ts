@@ -58,6 +58,8 @@ export const ROADMAP_PROCEDURES = {
               checks: optional(object({ met: count, total: count })),
               tasks: optional(object({ done: count, total: count })),
               updatedAt: optional(timestamp),
+              /** When the slice was archived: set only on an archived one. */
+              archivedAt: optional(timestamp),
               /** Its place in the build queue while it is queued. */
               queuedSeq: optional(nullable(count)),
               /** The branch and pull request it was delivered by, and the branch it landed on, once it has. */
@@ -104,6 +106,11 @@ export const ROADMAP_PROCEDURES = {
   'roadmap.detach': procedure(discriminated('target', object({ ...toSlice.shape, path: recordPath }), object({ ...toMilestone.shape, path: recordPath })), done),
   /** Archives a milestone (refused while a slice of it is queued or active or a release of it is open), or brings it back. */
   'roadmap.archiveMilestone': procedure(object({ milestoneId, archived: boolean() }), done),
+  /**
+   * Archives a slice or standalone quick task (refused while it is queued or active or in an open release; a queued or
+   * active one is stopped first with `stopIfActive`), or brings it back. Its history stays; its dependencies are dropped.
+   */
+  'roadmap.archiveSlice': procedure(object({ sliceId, archived: boolean(), stopIfActive: optional(boolean()) }), done),
   /** The project's house rules; `set` with `""` clears them. `importedFromV2At`: when they were last imported from v2, if ever. */
   'roadmap.rules': procedure(
     discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() })),

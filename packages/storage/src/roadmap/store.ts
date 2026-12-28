@@ -166,6 +166,17 @@ const MILESTONE_IN_FLIGHT = `SELECT title,
   (SELECT count(*) FROM releases WHERE ${OPEN_RELEASE} AND id IN
     (SELECT id FROM releases WHERE milestone_id = ?1 UNION SELECT release_id FROM slices WHERE milestone_id = ?1 AND release_id IS NOT NULL)) AS releases
   FROM milestones WHERE id = ?1`;
+/** Whether slice `?1` is archived, and what keeps it from being archived: it is queued or running, or pinned to a release not yet shipped. */
+const SLICE_IN_FLIGHT = `SELECT s.title, s.state, s.revision, (s.archived_at IS NOT NULL) AS archived, (r.id IS NOT NULL) AS open_release FROM slices AS s
+  LEFT JOIN releases AS r ON r.id = s.release_id AND r.${OPEN_RELEASE} WHERE s.id = ?1`;
+type SliceInFlight = { title: string; state: string; revision: number; archived: number; open_release: number };
+/** Throws, saying why, when the slice is queued or active or pinned to a release not yet shipped. */
+function assertArchivable({ title, state, open_release }: SliceInFlight): void {
+  if (state !== 'queued' && state !== 'active' && open_release !== 1) return;
+  throw new Error(`Slice "${title}" is ${open_release === 1 ? 'in an open release' : state}: only a planned, completed or released slice outside an open release can be archived`);
+}
+/** The slices that depend on slice `?1` or that it depends on, so archiving it leaves none waiting on it. */
+const SLICE_NEIGHBOURS = 'SELECT slice_id AS id FROM slice_dependencies WHERE depends_on_id = ?1 UNION SELECT depends_on_id FROM slice_dependencies WHERE slice_id = ?1';
 /** The attachments column naming each owner. */
 const OWNER_COLUMN: Record<Revised, string> = { milestones: 'milestone_id', slices: 'slice_id' };
 /** The decisions and investigations a milestone's removal takes by cascade. */
@@ -225,6 +236,36 @@ export class RoadmapStore {
       }
       const next = this.bump('milestones', id, revision, [['archived_at', archived ? this.now() : null]]).revision;
       this.conn.changed('milestones', id);
+      return next;
+    });
+  }
+
+  /**
+   * Archives slice `id` (a milestone's, or a standalone quick task: sets `archived_at`), or brings it back when `archived`
+   * is false; returns its new revision (the same one, changing nothing, when it already is as asked). Its runs and costs stay. Archiving is refused, saying why, while the slice is queued
+   * or active or pinned to a release not yet shipped. It also drops the dependencies on and of it, so no sibling waits on
+   * an archived slice (bringing it back does not restore them), and re-announces the slices and milestone that changed.
+   */
+  archiveSlice(id: string, revision: number, archived: boolean): number {
+    return this.conn.transaction(() => {
+      const at = this.now();
+      let neighbours: { id: string }[] = [];
+      const busy = this.conn.prepare(SLICE_IN_FLIGHT).get(id) as SliceInFlight | undefined;
+      // Already as asked: nothing changes, so its archive time and place in the archived list stay.
+      if (busy && busy.revision === revision && (busy.archived === 1) === archived) return revision;
+      if (archived) {
+        if (busy) assertArchivable(busy);
+        neighbours = this.conn.prepare(SLICE_NEIGHBOURS).all(id) as { id: string }[];
+      }
+      const { revision: next, milestoneId } = this.bump('slices', id, revision, [['archived_at', archived ? at : null]]);
+      if (neighbours.length > 0) {
+        this.conn.prepare('DELETE FROM slice_dependencies WHERE slice_id = ?1 OR depends_on_id = ?1').run(id);
+        this.conn.prepare(bumpDependents(`SELECT value FROM json_each(?2)`)).all(at, JSON.stringify(neighbours.map((slice) => slice.id)));
+      }
+      if (milestoneId !== null) bumpMilestones(this.conn, at, milestoneId);
+      this.conn.changed('slices', id);
+      for (const slice of neighbours) this.conn.changed('slices', slice.id);
+      this.announceMilestone(milestoneId);
       return next;
     });
   }

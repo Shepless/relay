@@ -341,7 +341,7 @@ const ACTION_SETS = {
       path: recordPath, note: str(`The note: ${ATTACH_NOTE}.`),
       revision: int('The revision `roadmap` "slice" showed when its plan was read (required by "save" with sliceId, and by "promote"): refused if the slice changed since.', 1),
       milestoneTitle: text(`The new milestone's title ("promote"; default the task's title), ${OWNER_WORDS}.`),
-      stopIfActive: bool('Stop a queued, building or held quick task and remove its unfinished worktree before promoting it ("promote").'),
+      stopIfActive: bool('Stop a queued, building or held quick task and remove its unfinished worktree before promoting ("promote") or archiving ("archive") it.'),
     },
     actions: {
       save: { does: 'Add a slice, or change a planned one; to change one, its revision is required, so a newer edit is not overwritten.', needs: ['title', 'plan'], takes: ['sliceId', 'revision', 'kind', 'milestoneId', 'workflowSlug', 'deps'] },
@@ -350,6 +350,8 @@ const ACTION_SETS = {
         + 'Plan a contract-first diamond (A → {B, C} → D) so slices build in parallel: name the files each edits, and never chain them by list order. Answers each slice\'s wave and the batch\'s parallelism.', needs: ['milestoneId', 'slices'] },
       move: { does: 'Move a planned slice to another milestone.', needs: ['sliceId', 'milestoneId'], takes: ['afterSliceId'] },
       promote: { does: 'Turn a quick task that outgrew itself into a new milestone, keeping its history and attachments. It is not built by "Build ready" until you plan it with "save". A queued, building or held one needs stopIfActive, which discards its unfinished work.', needs: ['sliceId', 'revision'], takes: ['milestoneTitle', 'stopIfActive'] },
+      archive: { does: 'Archive a planned, completed or released slice or quick task (not one in an open release): it leaves the active lists but keeps its history; its dependencies are dropped. A queued or building one needs stopIfActive.', needs: ['sliceId'], takes: ['stopIfActive'] },
+      unarchive: { does: 'Bring an archived slice or quick task back.', needs: ['sliceId'] },
       attach: { does: `Attach to a slice ${ATTACHED}; its own note wins over its milestone's.`, needs: ['sliceId', 'path'], takes: ['note'] },
       detach: { ...DETACH, needs: ['sliceId', 'path'] },
     },
