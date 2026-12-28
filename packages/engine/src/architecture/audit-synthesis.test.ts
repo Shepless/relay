@@ -38,7 +38,7 @@ test('certain repeats are merged and High-priority bugs lead, before the Archite
     ['a.ts', 'trouble', 10], ['d.ts', 'watch', 10], ['a.ts', 'watch', 40],
   ]);
   expect([...request.approaches]).toMatchObject([['A1', { status: 'rethink', files: ['a.ts', 'b.ts'] }]]);
-  expect(request.prompt).toContain('G3: 0 issues, 0 approaches');
+  expect(request.prompt).toContain('Passes: 3 (1 reported nothing), 5 issues and 2 approaches before repeats were merged');
   expect(request.prompt).toContain('F1 bug HIGH fragile at=P1:10 | Breaks in a.ts.');
 });
 
@@ -148,9 +148,13 @@ const checked = (pick: (part: Parameters<Parameters<typeof synthesizeInStages>[1
   };
 
 test('a set too large for one prompt is folded in stages, carrying merged approaches, and the whole is checked without the reply limit', async () => {
+  // Thousands of passes that found nothing cost one line, so they never crowd out what was found.
+  const quiet = Array.from({ length: 3000 }, () => reply([]));
+  expect(buildSynthesis([reply([bug('a.ts')]), ...quiet]).prompt).toContain('Passes: 3001 (3000 reported nothing), 1 issues');
   const request = buildSynthesis([reply(filler(900), [
-    approach('gate', 'good', 'a.ts'), { ...approach('queue', 'rethink', 'b.ts'), driftingFiles: ['c.ts'], driftCount: 1 },
-  ])]);
+    { ...approach('gate', 'good', 'a.ts'), files: ['a1.ts', 'a2.ts', 'a3.ts', 'a4.ts', 'a5.ts', 'a6.ts'] },
+    { ...approach('queue', 'rethink', 'b.ts'), driftingFiles: ['c.ts'], driftCount: 1 },
+  ]), ...quiet]);
   expect(request.prompt).toBeNull();
   const prompts: string[] = [];
   // Each batch keeps its first issue and approach and folds the rest into them.
@@ -164,8 +168,9 @@ test('a set too large for one prompt is folded in stages, carrying merged approa
     };
   }));
   expect(prompts.length).toBeGreaterThan(900 / 40);
-  // The later comparison sees the folded approach's worse verdict and drifting file.
-  expect(prompts.at(-1)).toMatch(/^A1 rethink files=P\d+,P\d+,P\d+ /m);
+  // The later comparison sees the folded approach's worse verdict and, past a full list of its other files, the drifting one.
+  const [, drift] = /^A1 rethink files=(?:P\d+,){6}\+1 drift=(P\d+) \| /m.exec(prompts.at(-1)!) ?? [];
+  expect(prompts.at(-1)).toContain(`\n${drift} "c.ts"\n`);
   expect(Buffer.byteLength(JSON.stringify(selection))).toBeGreaterThan(16 * 1024);
   expect(resolveSynthesis(JSON.stringify(selection), request)).toMatchObject({ ok: false });
   const whole = checkSelection(selection, request);

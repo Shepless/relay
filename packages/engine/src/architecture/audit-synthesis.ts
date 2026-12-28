@@ -128,15 +128,22 @@ function findingRow(id: string, claim: Claim, paths: Paths, files: number): Row 
   return rowOf(head, `${claim.why} ${claim.costToOwner}`, MAX_FINDING_ROW_BYTES);
 }
 
+/** Drifting files are listed apart from the others, so a full file list can never hide the evidence of a worse verdict. */
 function approachRow(id: string, approach: ArchitecturePattern, paths: Paths, files: number): Row {
-  const all = [...new Set([...approach.files, ...approach.driftingFiles])];
-  const head = `${id} ${approach.status} files=${fileList(all, Math.max(1, files), paths)}`;
+  const drifting = new Set(approach.driftingFiles);
+  const most = Math.max(1, files);
+  const head = `${id} ${approach.status} files=${fileList(approach.files.filter((path) => !drifting.has(path)), most, paths)}`
+    + (drifting.size > 0 ? ` drift=${fileList([...drifting], most, paths)}` : '');
   return rowOf(head, `${clip(approach.title, MAX_TITLE_BYTES)} | ${approach.rule}`, MAX_APPROACH_ROW_BYTES);
 }
 
-/** Every pass is counted, including those that reported nothing. */
-const groupLines = (replies: readonly QualityReviewReply[]): string[] =>
-  replies.map((reply, at) => `G${at + 1}: ${reply.findings.length} issues, ${reply.approaches.length} approaches`);
+/** Every pass is counted, including those that reported nothing, in one line whatever the number of passes. */
+function passesLine(replies: readonly QualityReviewReply[]): string {
+  const quiet = replies.filter((reply) => reply.findings.length === 0 && reply.approaches.length === 0).length;
+  const issues = replies.reduce((sum, reply) => sum + reply.findings.length, 0);
+  const approaches = replies.reduce((sum, reply) => sum + reply.approaches.length, 0);
+  return `Passes: ${replies.length} (${quiet} reported nothing), ${issues} issues and ${approaches} approaches before repeats were merged`;
+}
 
 function instructionLines(boundary: string): string[] {
   return [
@@ -146,6 +153,7 @@ function instructionLines(boundary: string): string[] {
     '- keepFindings / keepApproaches: what the owner should see, most important first.',
     '- duplicates: the same cause as a kept one. "id" is folded "into" that kept id: issues into issues of the same area (bug or structure), approaches into approaches.',
     '- reject: not worth the owner\'s attention.',
+    'An approach\'s drift= files are where the code strays from it: evidence that stays with whatever it is folded into.',
     'A HIGH issue is never rejected. Keep it, or fold it only into a kept HIGH issue with the same cause that names one of its files.',
     `Aim to keep at most ${SHORTLIST_FINDINGS} issues (more only when distinct HIGH issues need the room), including up to ${RESERVED_DESIGN} of the strongest structure ones, and at most ${SHORTLIST_APPROACHES} approaches.`,
     'Return ONLY one JSON object (no prose, no Markdown):',
@@ -164,7 +172,7 @@ function payloadOf(
       ...[...approaches].map(([id, approach]) => approachRow(id, approach, paths, files)),
     ];
     const write = (prose: number): string => [
-      ...groupLines(replies), 'Files:', ...paths.lines(), 'Reported:', ...rows.map((row) => row.head + clip(row.prose, prose)),
+      passesLine(replies), 'Files:', ...paths.lines(), 'Reported:', ...rows.map((row) => row.head + clip(row.prose, prose)),
     ].join('\n');
     const room = MAX_PAYLOAD_BYTES - Buffer.byteLength(write(0));
     const share = proseShare(rows, room);
