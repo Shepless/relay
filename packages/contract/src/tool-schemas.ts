@@ -830,7 +830,9 @@ export const TOOL_SCHEMAS = {
   files_read: actionTool('Read files', 'List the project\'s files (Living Docs, reports, mock-ups, Visual QA screenshots and uploads) with what each is attached to and what made it, read one Living Doc, or preview a clean-up of unlinked files.', ACTION_SETS.files_read),
   files: actionTool('Files', 'Write a Living Doc (plain Markdown agents read on demand, or always), ask the owner to delete project files, or to clean up whole buckets of unlinked or archived ones.', ACTION_SETS.files),
   // Step dispatches of slices, playbooks, A/B tests and releases
-  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
+  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a slice, playbook, A/B test or release step, or a past worker\'s (its route, outcome, findings, transcript most recent last, and newest check runs). '
+    + 'Give a `dispatchId` to read one, or a `runId` instead to list every dispatch of that run (its parallel lanes included) with its step, lane, model and state; never both.', {}, {
+    dispatchId, runId,
     limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
     includeHandoff: bool('Also read the full text this step was handed by the one before it (default: left out).'),
   }),

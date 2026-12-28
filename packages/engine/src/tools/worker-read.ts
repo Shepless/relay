@@ -6,7 +6,7 @@ import type { DispatchId, RpcHandlerMap } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { ChatReads } from '../views/chat-reads';
 import { limitOf, transcriptPage } from './paging';
-import { idOf, type Args } from './pipeline-tools';
+import { idOf, optionalId, type Args } from './pipeline-tools';
 import type { ToolHandler } from './server';
 
 /** At most how many check runs a read shows, newest first, and how much of each one's output it ends with. */
@@ -19,6 +19,9 @@ const DISPATCH = `SELECT d.id AS dispatchId, d.run_id AS runId, r.slice_id AS sl
   d.step_type AS stepType, d.role, d.attempt, d.runner_kind AS runner, d.model_id AS model, d.effort, d.state AS dispatchState,
   d.outcome, d.ended_at AS endedAt, d.verdict, d.failure_kind AS failureKind, d.last_error AS lastError, d.summary,
   d.findings_json AS findings FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?`;
+/** Every dispatch of a run, oldest first, by `run_id`; a parallel lane carries its place in `config_json`. */
+const RUN_LANES = `SELECT id AS dispatchId, step_name AS step, json_extract(config_json, '$.lane') AS lane, runner_kind AS runner,
+  model_id AS model, state, outcome, ended_at AS endedAt FROM step_dispatches WHERE run_id = ? ORDER BY rowid`;
 /** The dispatch's newest session through `sessions_dispatch`; a worker one has the chat that started it. */
 const SESSION = `SELECT id, parent_session_id AS parent FROM sessions WHERE dispatch_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`;
 /** The dispatch's newest check runs through `check_runs_dispatch`, which keeps them in rowid order. */
@@ -91,8 +94,25 @@ async function readDispatch(places: WorkerReadPlaces, dispatchId: string, args: 
   };
 }
 
+/** The dispatches of run `runId` as a plain list: Lead reads any one of them with its `dispatchId`. */
+function readRun(conn: Pick<SqlConnection, 'prepare'>, runId: string) {
+  const rows = conn.prepare(RUN_LANES).all(runId) as { dispatchId: string; step: string; lane: number | null; runner: string | null; model: string | null; state: string; outcome: string | null; endedAt: number | null }[];
+  if (rows.length === 0) throw new Error(`No dispatches of run ${runId} in this project`);
+  return {
+    runId,
+    dispatches: rows.map(({ dispatchId, step, lane, runner, model, state, outcome, endedAt }) => ({
+      dispatchId, step, lane: lane === null ? null : lane + 1, runner, model, state: endedAt === null ? 'running' : outcome ?? state,
+    })),
+  };
+}
+
 /** `worker_read`: read-only, any dispatch of this project, whoever started it. */
 export function workerReadTool({ conn, blobs, pipeline }: { readonly conn: SqlConnection; readonly blobs: BlobStore; readonly pipeline: WorkerReadPlaces['pipeline'] }): ToolHandler {
   const reads = new ChatReads(conn, (hash) => blobs.read(hash));
-  return (args) => readDispatch({ conn, blobs, reads, pipeline }, idOf(args, 'dispatchId', 'dispatch'), args);
+  return async (args) => {
+    const runId = optionalId(args, 'runId', 'run');
+    if (runId === undefined) return readDispatch({ conn, blobs, reads, pipeline }, idOf(args, 'dispatchId', 'dispatch'), args);
+    if (args.dispatchId !== undefined) throw new Error('give either dispatchId or runId, not both');
+    return readRun(conn, runId);
+  };
 }

@@ -17,6 +17,9 @@ const WORKER_D = '00000000-0000-4000-8000-000000000d01';
 const BUILD_D = '00000000-0000-4000-8000-000000000d02';
 const TEST_D = '00000000-0000-4000-8000-000000000d03';
 const MERGE_D = '00000000-0000-4000-8000-000000000d04';
+const FAN_RUN = '00000000-0000-4000-8000-0000000000f1';
+const LANE_A = '00000000-0000-4000-8000-000000000e01';
+const LANE_B = '00000000-0000-4000-8000-000000000e02';
 const lead: ToolCaller = { role: 'lead', sessionId: LEAD, dispatchId: null };
 const builder = (dispatchId: string): ToolCaller => ({ role: 'worker', sessionId: 'sb', dispatchId: dispatchId as ToolCaller['dispatchId'] });
 
@@ -44,6 +47,10 @@ function setup() {
       ('${BUILD_D}', 'rs', 'build', 'agent', 'build', 2, 'codex', 'gpt', 'medium', 'ended', 'failed', NULL, 'runner_error', 'Runner died', 'Half done', '[{"title":"x"}]', 1, 1, 2),
       ('${TEST_D}', 'rs', 'test', 'command', NULL, 1, NULL, NULL, NULL, 'ended', 'failed', NULL, 'tests_failed', 'Tests failed', NULL, NULL, 3, 3, 4),
       ('${MERGE_D}', 'rs', 'merge', 'merge', NULL, 1, NULL, NULL, NULL, 'ended', 'completed', NULL, NULL, NULL, NULL, NULL, 5, 5, 6);
+    INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${FAN_RUN}', '${OTHER_CHAT}', 'Compare', '{}', 'running', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, config_json, state, outcome, created_at, updated_at, ended_at) VALUES
+      ('${LANE_A}', '${FAN_RUN}', 'think', 'agent', 'plan', 1, 'claude', 'opus', '{"round":1,"lane":0}', 'ended', 'completed', 1, 1, 2),
+      ('${LANE_B}', '${FAN_RUN}', 'think', 'agent', 'plan', 2, 'codex', 'gpt', '{"round":1,"lane":1}', 'running', NULL, 1, 1, NULL);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at) VALUES
       ('sw', 'Coder', 'claude', 'sonnet', '${WORKER_D}', '${OTHER_CHAT}', 'open', 1, 1), ('sb', 'Coder', 'codex', 'gpt', '${BUILD_D}', NULL, 'closed', 1, 1);
     INSERT INTO slice_checklist (slice_id, position, text, done) VALUES ('s1', 1, 'First', 0), ('s1', 2, 'Second', 0);`);
@@ -125,4 +132,15 @@ test('task_done is shown to a slice\'s builder only, and ticks the task of the s
 
   expect(taskDone({ task: 2 }, builder(BUILD_D))).toEqual({ ticked: 2 });
   expect(conn.prepare('SELECT position, done FROM slice_checklist ORDER BY position').all()).toEqual([{ position: 1, done: 0 }, { position: 2, done: 1 }]);
+});
+
+test('worker_read lists every lane of a run, and refuses a run id given with a dispatch id or an unknown run', async () => {
+  const { read } = setup();
+  expect(await read({ runId: FAN_RUN }, lead)).toEqual({ runId: FAN_RUN, dispatches: [
+    { dispatchId: LANE_A, step: 'think', lane: 1, runner: 'claude', model: 'opus', state: 'completed' },
+    { dispatchId: LANE_B, step: 'think', lane: 2, runner: 'codex', model: 'gpt', state: 'running' },
+  ] });
+  await expect(read({ runId: FAN_RUN, dispatchId: LANE_A }, lead)).rejects.toThrow('not both');
+  await expect(read({}, lead)).rejects.toThrow('dispatchId is needed');
+  await expect(read({ runId: '00000000-0000-4000-8000-0000000000f2' }, lead)).rejects.toThrow('No dispatches');
 });
