@@ -135,12 +135,12 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
 
   bridge.receive({ type: 'host.error', callId: 5, error: { code: 'failed', message: 'no recipe saved' } });
   bridge.receive({ type: 'host.answer', callId: 2, answer: { name: 'preview.configure', output: { ok: true } } });
-  bridge.receive({ type: 'preview.error', callId: 4, error: { code: 'failed', message: 'no such service' } });
+  bridge.receive({ type: 'preview.error', callId: 4, error: { code: 'failed', message: 'no such service', detail: 'exit 1: boom' } });
   bridge.receive({ type: 'preview.answer', callId: 1, answer: { tool: 'logs', output: { lines: ['up'] } } });
   bridge.receive({ type: 'host.answer', callId: 99, answer: { name: 'preview.configure', output: { ok: true } } });
   expect(await saved).toEqual({ ok: true });
   expect(await logs).toEqual({ lines: ['up'] });
-  await expect(exec).rejects.toThrow('no such service');
+  await expect(exec).rejects.toThrow('no such service\n\nTechnical details:\nexit 1: boom');
   await expect(refused).rejects.toThrow('no recipe saved');
 
   bridge.close(new Error('the engine is draining'));

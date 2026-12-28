@@ -5,6 +5,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { problemArgs } from '../ws/project-served';
 import { PreviewError } from './errors';
 
 /** The longest line kept whole: a longer one (or output with no newline at all) is cut into lines of this size. */
@@ -22,6 +23,10 @@ const PORT_ATTEMPTS = 5;
 export interface Exit {
   readonly code: number | null;
   readonly reason: string;
+  /** The signal that ended it, when one did. */
+  readonly signal?: NodeJS.Signals;
+  /** Set when it never started. */
+  readonly unstarted?: true;
 }
 
 /** The newest `max` lines pushed, in constant time per push whatever the output rate. */
@@ -117,7 +122,7 @@ export function vettedFolder(folder: string, cwd: string | undefined): string {
     if (!statSync(inside).isDirectory()) throw new PreviewError('invalid', `The folder ${label} is not a directory`);
   } catch (error) {
     if (error instanceof PreviewError) throw error;
-    throw new PreviewError('invalid', `The folder ${label} cannot be used: ${error instanceof Error ? error.message : String(error)}`);
+    throw new PreviewError('invalid', ...problemArgs('preview_folder_unusable', { folder: label }, error instanceof Error ? error.message : String(error)));
   }
   return inside;
 }
@@ -186,8 +191,8 @@ function drainStdio(child: ChildProcess, timeoutMs = DRAIN_MS): Promise<void> {
  */
 export async function exitOf(child: ChildProcess): Promise<Exit> {
   const exit = await new Promise<Exit>((done) => {
-    child.once('exit', (code, signal) => done({ code, reason: code === null ? `was ended by ${signal ?? 'a signal'}` : `exited with ${code}` }));
-    child.once('error', (error) => done({ code: null, reason: `could not be started (${error.message})` }));
+    child.once('exit', (code, signal) => done({ code, reason: code === null ? `was ended by ${signal ?? 'a signal'}` : `exited with ${code}`, ...(signal ? { signal } : {}) }));
+    child.once('error', (error) => done({ code: null, reason: `could not be started (${error.message})`, unstarted: true }));
   });
   await drainStdio(child);
   return exit;

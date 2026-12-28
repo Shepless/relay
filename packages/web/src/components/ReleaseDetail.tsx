@@ -1,4 +1,4 @@
-import { sliceStatusOf, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { sliceStatusOf, splitDetails, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
@@ -188,12 +188,22 @@ function Overview(props: ReleaseDetailBodyProps) {
 const isVerifying = (release: Release): boolean => (release.state === 'pending' || release.state === 'running') && release.publishPhase == null;
 
 function ReleaseFailed({ release, phone }: { readonly release: Release; readonly phone: boolean }) {
-  const detail = release.lastError?.trim() || 'No reason was recorded';
-  if (release.publishPhase == null) {
-    return <Callout tone="destructive" icon="circle-alert" stacked={phone} title="Verify failed in the clean worktree" description={`${detail}. Nothing was published. Fix it and retry, or dismiss this cut.`} />;
-  }
-  const suffix = pastPublishPoint(release) ? 'Fix it and retry to finish publishing.' : 'Nothing was pushed. Fix it and retry, or dismiss this cut.';
-  return <Callout tone="destructive" icon="circle-alert" stacked={phone} title="Publish failed" description={`${detail}. ${suffix}`} />;
+  const { sentence, details } = splitDetails(release.lastError?.trim() || 'No reason was recorded');
+  const detail = sentence.replace(/\.$/, '');
+  const verify = release.publishPhase == null;
+  const suffix = verify ? 'Nothing was published. Fix it and retry, or dismiss this cut.'
+    : pastPublishPoint(release) ? 'Fix it and retry to finish publishing.' : 'Nothing was pushed. Fix it and retry, or dismiss this cut.';
+  return (
+    <>
+      <Callout tone="destructive" icon="circle-alert" stacked={phone} title={verify ? 'Verify failed in the clean worktree' : 'Publish failed'} description={`${detail}. ${suffix}`} />
+      {details !== null && (
+        <details className="min-w-0 text-xs text-muted-foreground">
+          <summary className="cursor-pointer">Technical details</summary>
+          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono">{details}</pre>
+        </details>
+      )}
+    </>
+  );
 }
 
 /** What a release in flight says about itself under its track: why it failed, its notices, or the clean-worktree check it is on. */

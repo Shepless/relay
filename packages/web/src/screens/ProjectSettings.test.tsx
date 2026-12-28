@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ADAPTER_CAPABILITIES } from '@relay-v3/contract';
 import { openWire, pageRoot, unmountPages } from '../transport/fake-wire';
 import { act, type ReactNode } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -259,4 +260,19 @@ test('General uploads, detects and resets the project icon, refusing a file over
   await screen.fail('global.projects.setIcon', 'disk full');
   expect(row().querySelector('[role="alert"]')?.textContent).toBe('Not saved: Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(screen.calls('global.projects.setIcon').slice(1)).toEqual([{ op: 'detect', projectId: 'p1' }, { op: 'clear', projectId: 'p1' }]);
+});
+
+test('a preview restart that fails after the save says the settings were saved; any other failure says they were not', async () => {
+  const screen = renderSettings(`${SETTINGS}?tab=pipeline`);
+  await screen.show('preview', { state: 'stopped', surface: 'web', capabilities: ADAPTER_CAPABILITIES['web-process'].capabilities, config: null, url: null, pinned: false, services: [], adapter: 'web-process', target: null, targets: [] });
+  click('Local dev server');
+  type('Run command', 'npm run dev');
+  click('Save', region('Preview') ?? document);
+  await screen.fail('preview.configure', 'disk full');
+  expect(document.body.textContent).toContain('Not saved: disk full');
+  click('Save', region('Preview') ?? document);
+  await screen.fail('preview.configure', 'Saved, but the preview couldn’t restart. “web” stopped.');
+  expect(document.body.textContent).toContain('Saved, but the preview couldn’t restart. “web” stopped.');
+  expect(document.body.textContent).not.toContain('Not saved');
+  expect(button('Save', region('Preview') ?? document).disabled).toBe(true);
 });

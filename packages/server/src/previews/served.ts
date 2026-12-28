@@ -1,6 +1,8 @@
 // The browser's side of previews: the `preview.*` procedures, the `preview` view and the `previewLog` stream, served
 // by the server's `PreviewManager` itself, so a preview is shown and driven even while the project's engine is cold.
-import type { ProjectServices } from '../ws/project-served';
+import { describeProblem } from '@relay-v3/contract';
+import { CodedError, problemArgs, type ProjectServices } from '../ws/project-served';
+import { PreviewError } from './errors';
 import type { PreviewManager } from './manager';
 
 /** How often a followed preview's logs are read for new lines: the adapters answer their latest lines, they do not push. */
@@ -23,7 +25,7 @@ export function previewServices(manager: PreviewManager, repeat: Repeat): Projec
       },
       'preview.configure': async (projectId, { config, startNew }) => {
         manager.configure(projectId, config);
-        if (startNew) await manager.control(projectId, { action: 'restart' });
+        if (startNew) await manager.control(projectId, { action: 'restart' }).catch((error: unknown) => Promise.reject(restartFailed(error)));
         return OK;
       },
       'preview.detect': (projectId) => manager.detect(projectId),
@@ -36,6 +38,19 @@ export function previewServices(manager: PreviewManager, repeat: Repeat): Projec
         followLogs(() => manager.logs(projectId, service === undefined ? { lines: LOG_TAIL } : { service, lines: LOG_TAIL }).then(({ lines }) => lines), emit, fail, (run) => repeat(LOG_POLL_MS, run)),
     },
   };
+}
+
+/** A restart that failed after the config was saved: it says both, so nobody takes the settings for lost. */
+function restartFailed(error: unknown): PreviewError {
+  const found = error instanceof CodedError ? error : null;
+  const raw = error instanceof Error ? error.message : String(error);
+  const known = found?.problem;
+  const cause = known ? describeProblem(known.reason, known.params) : null;
+  return new PreviewError(found?.code ?? 'failed', ...problemArgs(
+    'preview_restart_failed',
+    { cause: cause ? [cause.body, cause.nextStep].filter(Boolean).join(' ') : raw },
+    known?.detail,
+  ));
 }
 
 /**

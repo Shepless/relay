@@ -1,3 +1,4 @@
+import { splitDetails } from '@relay-v3/contract';
 import type { PreviewAdapterKind } from '@relay-v3/contract';
 import { useId, type ComponentProps, type ReactNode } from 'react';
 import { projectHref } from '../../layouts/nav';
@@ -116,7 +117,7 @@ function servicesOf({ config, services }: Status): string | null {
 /** What the card says beside the kind of preview: its activity and pin, or why it failed. */
 function Detail({ status, stopping, offline }: { readonly status: Status; readonly stopping: boolean; readonly offline: boolean }) {
   if (status.state === 'failed') {
-    const why = status.lastError ?? (status.lastExitCode == null ? 'The preview failed' : `Exited with code ${status.lastExitCode}`);
+    const why = (status.lastError == null ? null : splitDetails(status.lastError).sentence) ?? (status.lastExitCode == null ? 'The preview failed' : `Exited with code ${status.lastExitCode}`);
     return <span className="min-w-0 wrap-anywhere text-destructive">{why}</span>;
   }
   const activity = activityOf(status, stopping, offline);

@@ -4,9 +4,13 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { ADAPTER_CAPABILITIES, legacyRecipeToConfig, type PreviewConfig } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, legacyRecipeToConfig, splitDetails, type PreviewConfig } from '@relay-v3/contract';
+import { problemArgs } from '../ws/project-served';
+import { PreviewError } from './errors';
 import { APP, NODE, previewHost, saveRecipe, SILENT, visit } from './fixture';
 import { freePorts } from './local-process';
+import { previewServices } from './served';
+import { WebComposeAdapter } from './web-compose';
 import { WebProcessAdapter } from './web-process';
 
 let host: Awaited<ReturnType<typeof previewHost>> | undefined;
@@ -15,6 +19,7 @@ const adapter = new WebProcessAdapter();
 const hosted = async () => (host = await previewHost());
 afterEach(async () => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   await adapter.stopAll();
   await host?.close();
   host = undefined;
@@ -120,7 +125,7 @@ test('a process that exits of itself is failed with its last output; one stopped
 
   // a recipe that exits at once fails its start, with its last line even when it has no newline after it
   saveRecipe(manager, 'p-a', 'printf "no such app"; exit 4');
-  await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/exited with 4: no such app$/) });
+  await expect(manager.control('p-a', { action: 'start' })).rejects.toMatchObject({ code: 'failed', message: expect.stringContaining('“web” stopped'), problem: { detail: expect.stringMatching(/exited with 4: no such app$/) } });
   expect(store.previews.get('p-a')).toMatchObject({ state: 'failed' });
 
   // stopped while it waits to answer: the start ends quietly and the preview is stopped, not failed
@@ -260,12 +265,13 @@ test('a config that cannot run is refused before the running preview is touched'
 });
 
 test('a service that exits ends the start with how and why, the others are ended, and what it printed stays readable', async () => {
-  await expect(adapter.start('p', run(services({ name: 'web', command: 'exit 5' })))).rejects.toMatchObject({ code: 'failed', message: 'The web service exited with 5' });
+  await expect(adapter.start('p', run(services({ name: 'web', command: 'exit 5' })))).rejects.toMatchObject({ code: 'failed', problem: { reason: 'preview_service_crashed', detail: 'The web service exited with 5' } });
 
   const failing = adapter.start('p', run(services({ name: 'web', command: ENV_APP, entry: true }, { name: 'job', command: 'echo boom >&2; exit 2' })));
-  await expect(failing).rejects.toMatchObject({ code: 'failed', message: 'The job service exited with 2: boom' });
+  await expect(failing).rejects.toMatchObject({ code: 'failed', message: 'The preview stopped. “job” stopped, so the preview isn’t running. Open the logs to see what it printed.', problem: { detail: 'The job service exited with 2: boom' } });
   const status = await adapter.status('p');
-  expect([status.state, status.lastError]).toEqual(['failed', 'The job service exited with 2: boom']);
+  expect(status.state).toBe('failed');
+  expect(splitDetails(status.lastError ?? '')).toEqual({ sentence: expect.stringContaining('“job” stopped'), details: 'The job service exited with 2: boom' });
   expect(status.services?.map(({ name, state }) => [name, state])).toEqual([['web', 'stopped'], ['job', 'failed']]);
   expect(alive(status.services?.[0]?.pid ?? 0)).toBe(false);
   expect((await adapter.logs('p', {})).lines).toContain('[job] boom');
@@ -274,6 +280,16 @@ test('a service that exits ends the start with how and why, the others are ended
   await expect(adapter.refresh('p')).rejects.toMatchObject({ code: 'conflict' });
   await adapter.stop('p');
   expect(await adapter.status('p')).toEqual({ state: 'stopped', services: [] });
+});
+
+test.each([
+  ['a signal from outside', 'kill -KILL $$', 'preview_service_killed', /was ended by SIGKILL|exited with 137/],
+  ['a script that may not be executed', 'touch job.sh && ./job.sh', 'preview_command_missing', /exited with 126/],
+  ['a command that is not there', 'relay-no-such-command', 'preview_command_missing', /exited with 127/],
+])('%s is worded for the owner, the exit kept as detail', async (_why, command, reason, detail) => {
+  const adapter = new WebProcessAdapter();
+  await expect(adapter.start('p', run(services({ name: 'web', command })))).rejects.toMatchObject({ problem: { reason, detail: expect.stringMatching(detail) } });
+  await adapter.stop('p');
 });
 
 test('stopping ends what a service started even when the service itself had exited, and leaves no process behind', async () => {
@@ -294,7 +310,7 @@ const serving = (host: string) => `${NODE} "require('http').createServer((q, s) 
 
 test('an entry or named-port service that listens only on IPv6 loopback fails the start saying how to fix it', async () => {
   const noGrace = new WebProcessAdapter(0);
-  const failure = (name: string) => ({ code: 'failed', message: expect.stringMatching(new RegExp(`${name} service listens only on IPv6 loopback.*127\\.0\\.0\\.1`)) });
+  const failure = (name: string) => ({ code: 'failed', message: expect.stringMatching(new RegExp(`“${name}” listens only on IPv6 loopback.*127\\.0\\.0\\.1`)) });
   await expect(noGrace.start('p', run(services({ name: 'web', command: serving('::1') })))).rejects.toMatchObject(failure('web'));
   expect((await noGrace.status('p')).services?.[0]?.state).toBe('failed');
 
@@ -316,4 +332,33 @@ test('another program already on the port\'s IPv6 loopback is not taken for the 
     await noGrace.stopAll();
     other.close();
   }
+});
+
+test('saving a config whose restart fails answers that it was saved, with the cause in plain words', async () => {
+  const { manager, store, worktrees } = await hosted();
+  const feat = { branch: 'feat', path: folder() };
+  worktrees.set('/projects/a', [{ branch: 'main', path: '/projects/a' }, feat]);
+  saveRecipe(manager, 'p-a', APP);
+  await manager.control('p-a', { action: 'start', target: feat });
+  const { rpcs } = previewServices(manager, () => () => undefined);
+  const config: PreviewConfig = { kind: 'web-process', services: [{ name: 'web', command: 'exit 4', entry: true }] };
+  await expect(rpcs['preview.configure']!('p-a', { config, startNew: true })).rejects.toMatchObject({
+    code: 'failed',
+    message: 'Saved, but the preview couldn’t restart. “web” stopped, so the preview isn’t running. Open the logs to see what it printed.',
+    problem: { reason: 'preview_restart_failed', detail: 'The web service exited with 4' },
+  });
+  expect(store.previews.get('p-a')?.config).toEqual(config);
+  // an agent's start keeps the cause, apart from the sentence
+  expect(await manager.answer('p-a', { type: 'preview.command', callId: 1, command: { tool: 'control', input: { action: 'start', target: feat } } })).toMatchObject({
+    type: 'preview.error', error: { code: 'failed', reason: 'preview_service_crashed', detail: 'The web service exited with 4' },
+  });
+});
+
+test('a preview whose address cannot be read is explained without the raw text behind it', async () => {
+  const { manager, url } = await hosted();
+  await manager.control('p-b', { action: 'start' });
+  vi.spyOn(WebComposeAdapter.prototype, 'upstream').mockRejectedValue(new PreviewError('failed', ...problemArgs('preview_compose_failed', undefined, 'relay-docker refused: 500')));
+  const page = await visit(url, '/', 'preview-p-b.example.test');
+  expect(page).toContain('Docker couldn’t start this preview');
+  expect(page).not.toMatch(/Technical details|relay-docker/);
 });

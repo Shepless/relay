@@ -63,7 +63,21 @@ const PROBLEMS = {
   no_projects_folder: (): ProblemText => ({ title: 'No folder for cloned projects', body: 'Relay hasn’t been given a folder to keep cloned projects in.', nextStep: 'Whoever installed Relay needs to set it. You can still add a folder that’s already on this computer.' }),
   worker_unavailable: (): ProblemText => ({ title: 'No computer is ready for this work', body: 'None of the connected computers can do this job right now.', nextStep: 'Check your workers in Settings.' }),
   // Preview, Docker and releases
-  docker_not_running: (): ProblemText => ({ title: 'Docker isn’t running', body: 'Relay needs Docker for this, and it isn’t answering.', nextStep: 'Start Docker, then try again.' }),
+  docker_not_running: (): ProblemText => ({ title: 'Docker isn’t running', body: 'Relay needs Docker for this, and it isn’t answering.', nextStep: 'Check Docker is installed and running, then try again.' }),
+  docker_timed_out: (p): ProblemText => ({ title: 'Docker took too long', body: `Docker took more than ${text(p, 'waited', 'a few minutes')}, so Relay stopped waiting.`, nextStep: 'Try again.' }),
+  docker_helper_not_set_up: (): ProblemText => ({ title: 'Relay’s Docker helper is not set up', body: 'This computer has no working connection to the Docker helper.', nextStep: 'Check how Relay was installed, then try again.' }),
+  docker_helper_unresponsive: (): ProblemText => ({ title: 'Relay’s Docker helper is not responding', body: 'Relay couldn’t get an answer from it.', nextStep: 'Check it is running, then try again.' }),
+  docker_helper_failed: (): ProblemText => ({ title: 'Relay’s Docker helper couldn’t do that', body: 'It reported a problem while working.', nextStep: 'Try again; if it repeats, check the helper’s logs.' }),
+  docker_remote_signin: (p): ProblemText => ({ title: 'Docker is set to use another computer', body: `Relay can only sign in to a registry with Docker on this computer, but Docker is set to use ${text(p, 'host', 'another one')}.`, nextStep: 'Switch Docker back to this computer, then try again.' }),
+  preview_service_crashed: (p): ProblemText => ({ title: 'The preview stopped', body: `“${text(p, 'service', 'The app')}” stopped, so the preview isn’t running.`, nextStep: 'Open the logs to see what it printed.' }),
+  preview_service_killed: (p): ProblemText => ({ title: 'The preview was shut down', body: `“${text(p, 'service', 'The app')}” was shut down from outside Relay.`, nextStep: 'Start the preview again, or open the logs.' }),
+  preview_command_missing: (p): ProblemText => ({ title: 'The run command didn’t work', body: `Relay couldn’t run the command for “${text(p, 'service', 'the app')}”.`, nextStep: 'Check it in Configure.' }),
+  preview_ipv6_only: (p): ProblemText => ({ title: 'Relay can’t reach the preview', body: `“${text(p, 'service', 'The app')}” listens only on IPv6 loopback (port ${text(p, 'port', 'unknown')}), but Relay connects over IPv4.`, nextStep: 'Make it listen on 127.0.0.1 (use $HOST, or a flag such as --host 127.0.0.1), then start the preview again.' }),
+  preview_folder_unusable: (p): ProblemText => ({ title: 'That folder can’t be used', body: `The folder ${text(p, 'folder', 'set for the preview')} cannot be used.`, nextStep: 'Check it exists, then fix it in Configure.' }),
+  preview_compose_failed: (): ProblemText => ({ title: 'Docker couldn’t start this preview', body: 'Docker reported a problem with the Compose setup.', nextStep: 'Check the Compose file in Configure, or open the logs for details.' }),
+  preview_restart_failed: (p): ProblemText => ({ title: 'Saved, but the preview couldn’t restart', body: text(p, 'cause', 'Open the preview to see why.') }),
+  release_image_failed: (p): ProblemText => ({ title: 'The release didn’t finish', body: `${text(p, 'image', 'The image')} couldn’t be published: ${text(p, 'cause', 'Docker reported a problem')}.` }),
+  release_command_failed: (p): ProblemText => ({ title: 'The release command failed', body: `Your release command stopped with an error (exit code ${text(p, 'code', 'unknown')}).`, nextStep: 'Fix it, then press Retry.' }),
   preview_failed: (): ProblemText => ({ title: 'The preview didn’t start', body: 'Relay couldn’t get your app running for a preview.', nextStep: 'Open the preview’s details to see why.' }),
   release_failed: (): ProblemText => ({ title: 'The release didn’t finish', body: 'Relay stopped before the release was complete.', nextStep: 'Open the release to see where it stopped.' }),
   registry_sign_in_failed: (p): ProblemText => ({ title: 'Couldn’t sign in to the registry', body: `The sign-in to ${text(p, 'registry', 'the container registry')} was refused.`, nextStep: 'Check the details in Connections.' }),
@@ -94,6 +108,17 @@ export function describeProblem(reason: ProblemReason, params: ProblemParams = {
   return detail === undefined || detail === '' ? found : { ...found, details: detail };
 }
 
+const DETAILS_MARK = '\n\nTechnical details:\n';
+
+/** A sentence followed by the raw text behind it, for places that keep a single string (a stored last error). */
+export const withDetails = (sentence: string, detail?: string): string => (detail ? `${sentence}${DETAILS_MARK}${detail}` : sentence);
+
+/** The parts of a `withDetails` string; `details` is null when it carries none. */
+export function splitDetails(value: string): { readonly sentence: string; readonly details: string | null } {
+  const at = value.indexOf(DETAILS_MARK);
+  return at === -1 ? { sentence: value, details: null } : { sentence: value.slice(0, at), details: value.slice(at + DETAILS_MARK.length) };
+}
+
 /** A reason with its named values and raw detail: what a producer throws and what rides on an error reply. */
 export const problemPayload = object({
   reason: oneOf(PROBLEM_REASONS),
@@ -106,7 +131,7 @@ export type ProblemPayload = Infer<typeof problemPayload>;
 export class ProblemError extends Error {
   constructor(readonly payload: ProblemPayload) {
     const found = describeProblem(payload.reason, payload.params, payload.detail);
-    super(`${found.title}. ${found.body}`);
+    super([`${found.title}.`, found.body, found.nextStep].filter(Boolean).join(' '));
     this.name = 'ProblemError';
   }
 }

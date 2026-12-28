@@ -1,6 +1,6 @@
 // The swappable ways a release is published. Each one is idempotent by the release's `idempotency_key`: run again
 // after a crash mid-publish, it finds its own earlier publish and answers with it instead of publishing twice.
-import type { CompanionImage, ReleaseJobOutput } from '@relay-v3/contract';
+import { describeProblem, withDetails, type CompanionImage, type ReleaseJobOutput } from '@relay-v3/contract';
 import { gitTest, revParse, runGit, type GitProject } from '../git/git';
 import { runCommand, type RunCommand } from '../git/github';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -127,7 +127,7 @@ export async function gitTagAndPush(project: TagProject, request: TagRequest): P
 async function ensureGitHubRelease(repoDir: string, run: RunCommand, version: string, notes: string): Promise<void> {
   if ((await run('gh', ['release', 'view', version], repoDir)).ok) return;
   const created = await run('gh', ['release', 'create', version, '--verify-tag', '--title', version, '--notes-file', '-'], repoDir, notes.trim() || version);
-  if (!created.ok) throw new Error(`Tag ${version} is pushed, but its GitHub Release could not be created: ${created.reason}`);
+  if (!created.ok) throw new Error(withDetails(`Tag ${version} is pushed, but its GitHub Release could not be created`, created.reason));
 }
 
 /** The commit a publish is pinned to: the one the release pinned, else the main branch's head now. */
@@ -188,16 +188,22 @@ const TERMINAL_JOB_STATUS = new Set<ReleaseJobOutput['status']>(['succeeded', 'f
 /** Output kept on a failed job's message: the runner keeps and scrubs 8 KB; the last lines are what says why Docker failed. */
 const FAILURE_TAIL_CHARS = 2_000;
 
-/** The job's short reason followed by the last lines of its (already scrubbed) output, cut at a line start when it is cut at all. */
-function failureDetail(error: string | null, outputTail: string): string {
-  const trimmed = outputTail.trim();
+/** The last lines of `output`, cut at a line start when it is cut at all. */
+function lastLines(output: string): string {
+  const trimmed = output.trim();
   let tail = trimmed.slice(-FAILURE_TAIL_CHARS);
   if (tail.length < trimmed.length) {
     const newline = tail.indexOf('\n');
     if (newline !== -1) tail = tail.slice(newline + 1);
   }
-  if (!error) return tail;
-  return tail ? `${error}\n${tail}` : error;
+  return tail;
+}
+
+/** A plain sentence naming the image, then the job's (already scrubbed) output as technical details. */
+function jobFailure(subject: string, job: ReleaseJobOutput): string {
+  const cause = job.error?.replace(/\.$/, '') ?? (job.status === 'cancelled' ? 'the job was cancelled' : 'Docker reported a problem');
+  const { body } = describeProblem('release_image_failed', { image: subject, cause });
+  return withDetails(body, lastLines(job.outputTail));
 }
 
 type StartJob = Extract<HostInput<'host.release.job'>, { op: 'start' }>;
@@ -214,7 +220,7 @@ async function runJob(jobs: ReleaseJobs, start: StartJob, signal: AbortSignal, h
     for (;;) {
       if (job.status === 'succeeded') return job;
       if (job.status === 'failed' || job.status === 'cancelled') {
-        throw new Error(`${subject} ${start.phase} ${job.status}: ${failureDetail(job.error, job.outputTail)}`);
+        throw new Error(jobFailure(subject, job));
       }
       await pause(pollMs, signal);
       heartbeat();
@@ -404,7 +410,7 @@ export function commandPublisher(run: CommandRunner, command: string): PublishAd
     async publish(request) {
       const { idempotencyKey, version, signal } = request;
       const { exitCode, output } = await run(command, { RELAY_RELEASE_KEY: idempotencyKey, RELAY_RELEASE_VERSION: version }, signal, request);
-      if (exitCode !== 0) throw new Error(`Release command exited ${exitCode}: ${output.trim().slice(-500)}`);
+      if (exitCode !== 0) throw new Error(withDetails(describeProblem('release_command_failed', { code: exitCode }).body, output.trim().slice(-500)));
       return { version, commitId: null };
     },
   };

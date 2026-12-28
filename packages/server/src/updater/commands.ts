@@ -36,6 +36,24 @@ function signalGroup(pid: number, signal: NodeJS.Signals, fallback = true): void
   }
 }
 
+/** How long a command ran for, as the owner reads it. */
+function duration(ms: number): string {
+  const [count, unit] = ms >= 60_000 ? [Math.round(ms / 60_000), 'minute'] : [Math.max(1, Math.round(ms / 1_000)), 'second'];
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
+/** What a command that outran its limit says: the one wording `dockerTrouble` reads back. */
+export const tookTooLong = (what: string, ms: number): string => `${what} took more than ${duration(ms)}, so Relay stopped waiting`;
+
+const UNREACHABLE = /cannot connect to the docker daemon|failed to connect to the docker api|error during connect|connect to the docker daemon socket|docker daemon is not running|spawn docker ENOENT/i;
+
+/** What Docker's own output says went wrong, when it is one of the two things the owner can act on. */
+export function dockerTrouble(output: string): { readonly kind: 'unreachable' } | { readonly kind: 'timeout'; readonly waited: string } | null {
+  const waited = /docker took more than (\d+ (?:minute|second)s?)/i.exec(output)?.[1];
+  if (waited !== undefined) return { kind: 'timeout', waited };
+  return UNREACHABLE.test(output) ? { kind: 'unreachable' } : null;
+}
+
 /**
  * Runs commands with exactly `env` (plus each call's `extraEnv`) as their environment, each in its own process group:
  * past its timeout the group gets `SIGTERM`, then `SIGKILL` after a grace period, so no grandchild outlives the call.
@@ -84,7 +102,7 @@ export function commandRunner(env: NodeJS.ProcessEnv, graceMs: number = KILL_GRA
       };
       child.once('error', (error) => finish(1, error.message));
       child.once('close', (code, signal) => {
-        const why = timedOut ? `${cmd} timed out after ${timeoutMs} ms` : overflowed ? `${cmd} output exceeded ${MAX_OUTPUT} bytes` : signal ? `${cmd} stopped by ${signal}` : '';
+        const why = timedOut ? tookTooLong(cmd, timeoutMs) : overflowed ? `${cmd} output exceeded ${MAX_OUTPUT} bytes` : signal ? `${cmd} stopped by ${signal}` : '';
         finish(timedOut || overflowed ? 1 : (code ?? 1), why); // a command that trapped SIGTERM and exited 0 still failed
       });
     });

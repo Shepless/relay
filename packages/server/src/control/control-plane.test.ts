@@ -1095,7 +1095,7 @@ test("an engine's host.release.job reaches the updater for its own project only,
   // with no sidecar configured, the engine is told so as a host error, not left waiting
   const unconfigured = new UpdaterClient({ baseUrl: 'http://127.0.0.1:1', token: '', now: () => 0 });
   expect(await answerOf({ op: 'poll', jobId: 'j1' }, { ...routes, releases: unconfigured })).toMatchObject({
-    type: 'host.error', error: { code: 'failed', message: expect.stringMatching(/relay-docker is not configured/) },
+    type: 'host.error', error: { code: 'failed', message: expect.stringMatching(/Docker helper is not set up/), reason: 'docker_helper_not_set_up', detail: 'RELAY_DOCKER_TOKEN is not set.' },
   });
 });
 

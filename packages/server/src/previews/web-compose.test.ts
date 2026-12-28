@@ -30,10 +30,11 @@ async function sidecar(status: number, body: string): Promise<{ url: string; hea
 
 const adapter = (baseUrl: string) => new WebComposeAdapter({ baseUrl, token: 'docker-secret' });
 
-async function expectRefusal(baseUrl: string, expected: RegExp): Promise<void> {
+async function expectRefusal(baseUrl: string, reason: string, detail: RegExp): Promise<void> {
   const error = await adapter(baseUrl).refresh('p-a').catch((caught: unknown) => caught);
   expect(error).toBeInstanceOf(PreviewError);
-  expect((error as PreviewError).message).toMatch(expected);
+  expect((error as PreviewError).problem).toMatchObject({ reason, detail: expect.stringMatching(detail) });
+  expect((error as PreviewError).message).not.toMatch(/relay-docker|[{}]/);
 }
 
 describe('WebComposeAdapter talking to relay-docker', () => {
@@ -44,19 +45,29 @@ describe('WebComposeAdapter talking to relay-docker', () => {
     expect(mock.headers[0]?.['x-updater-token']).toBeUndefined();
   });
 
-  it('names relay-docker when it cannot be reached', async () => {
+  it('says the helper is not responding when it cannot be reached', async () => {
     const mock = await sidecar(200, '{}');
     await new Promise((resolve) => opened.pop()?.close(resolve));
-    await expectRefusal(mock.url, /^relay-docker could not be reached: /);
+    await expectRefusal(mock.url, 'docker_helper_unresponsive', /./);
   });
 
   it.each([
-    [401, '{"error":"Bad token"}', /^relay-docker refused: 401 /],
-    [500, '{"error":"boom"}', /^relay-docker refused: 500 /],
-    [200, 'not json', /^relay-docker answered \/refresh outside its contract$/],
-    [200, '{"state":"bogus"}', /^relay-docker answered status outside its contract$/],
-  ])('names relay-docker when it answers %i %s', async (status, body, expected) => {
-    await expectRefusal((await sidecar(status, body)).url, expected);
+    [401, '{"error":"Bad token"}', 'docker_helper_not_set_up', /^relay-docker refused: 401 /],
+    [500, '{"ok":false,"message":"docker compose -p failed (1): no such service"}', 'preview_compose_failed', /no such service/],
+    [500, '{"ok":false,"message":"docker compose -p failed (1): docker took more than 5 minutes, so Relay stopped waiting"}', 'docker_timed_out', /compose/],
+    [500, '{"ok":false,"message":"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"}', 'docker_not_running', /docker\.sock/],
+    [200, 'not json', 'docker_helper_failed', /answered \/refresh outside its contract$/],
+    [200, '{"state":"bogus"}', 'docker_helper_failed', /answered status outside its contract$/],
+  ])('words a sidecar answer of %i %s', async (status, body, reason, detail) => {
+    await expectRefusal((await sidecar(status, body)).url, reason, detail);
+  });
+
+  it.each([
+    [400, 'The recipe has no service web', 'invalid'],
+    [404, 'The preview has no service x', 'notFound'],
+  ])('keeps the sidecar’s own words for a deliberate %i refusal', async (status, said, code) => {
+    const mock = await sidecar(status, JSON.stringify({ ok: false, message: said }));
+    await expect(adapter(mock.url).refresh('p-a')).rejects.toMatchObject({ code, message: said, problem: undefined });
   });
 
   it('aborts a stalled sidecar request with PreviewError(failed)', async () => {
@@ -71,7 +82,7 @@ describe('WebComposeAdapter talking to relay-docker', () => {
     const error = await timed.status('p-a').catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(PreviewError);
     expect((error as PreviewError).code).toBe('failed');
-    expect((error as PreviewError).message).toMatch(/^relay-docker could not be reached: /);
+    expect((error as PreviewError).message).toMatch(/^Relay’s Docker helper is not responding\./);
   });
 
   it('selects distinct per-operation timeouts for read, exec, and lifecycle calls', async () => {

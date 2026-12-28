@@ -225,7 +225,7 @@ describe('build', () => {
     spawn.processes[0]?.write('ERROR: failed to solve\n');
     spawn.processes[0]?.exit(1);
     await ended(releases, 'p-a', job.id);
-    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'docker build failed (1)', output: 'ERROR: failed to solve\n' });
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'The image build failed', output: 'ERROR: failed to solve\n' });
 
     expect((await releases.start('p-a', REQUEST)).status).toBe(202);
     await spawned(spawn, 2);
@@ -418,7 +418,7 @@ describe('push', () => {
     const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
     await settle();
     expect(spawn.processes).toEqual([]);
-    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('build it first') });
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('Press Retry to build it again') });
   });
 
   test('a shared tag another build has moved since fails the push before any tag is pushed', async () => {
@@ -427,7 +427,7 @@ describe('push', () => {
     const { job } = await releases.start('p-a', { ...REQUEST, phase: 'push' });
     await ended(releases, 'p-a', job.id);
     expect(spawn.processes).toEqual([]);
-    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('relay/app:latest is not the image') });
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('relay/app:latest is no longer the image') });
   });
 
   test('building again after a shared tag moved re-points it without a rebuild, so the retried push succeeds; a succeeded push is not redone', async () => {
@@ -467,7 +467,7 @@ describe('push', () => {
     spawn.processes[0]?.exit(0);
     await ended(releases, 'p-a', job.id);
     expect(spawn.processes.map((p) => p.line)).toEqual(['docker push localhost:5000/relay/app:1.4.0']);
-    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('relay/app:latest is not the image') });
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('relay/app:latest is no longer the image') });
   });
 
   test('tagsToRemove keeps the current version and the newest others, in semver order, ignoring non-semver tags', () => {
@@ -526,7 +526,7 @@ describe('registry credentials', () => {
 
     expect(existsSync(dir)).toBe(false);
     const done = releases.get('p-a', job.id);
-    expect(done).toMatchObject({ state: 'failed', message: 'docker build failed (1)' });
+    expect(done).toMatchObject({ state: 'failed', message: 'The image build failed' });
     expect(JSON.stringify(done)).not.toContain('sentinel-s3cret');
     expect(JSON.stringify(done)).not.toContain(BASIC);
   });
@@ -852,6 +852,25 @@ describe('verify', () => {
     await ended(releases, 'p-a', ok.job.id);
   });
 
+  test('an unreachable daemon, a second release and a failed archive are worded plainly, raw text left in the output or the log', async () => {
+    // verbatim from `docker ps` 29.10.2 against a socket nothing listens on
+    const down = 'failed to connect to the docker API at unix:///var/run/docker.sock; check if the path is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no such file or directory\n';
+    const { releases, spawn } = jobs();
+    const { job } = await releases.start('p-a', REQUEST);
+    await spawned(spawn);
+    await expect(releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-9' })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/^Another image build for this project is still running\./) });
+    spawn.processes[0]?.write(down);
+    spawn.processes[0]?.exit(1);
+    await ended(releases, 'p-a', job.id);
+    expect(releases.get('p-a', job.id)).toMatchObject({ message: 'Docker isn’t running, or Relay can’t reach it', output: down });
+
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unarchivable = new ReleaseJobs({ run: async () => ({ code: 128, output: 'fatal: not a valid object name' }), spawn: spawn.spawn, projectPath: () => checkout(), worktreesRoot: () => '/w' });
+    await expect(unarchivable.start('p-a', REQUEST)).rejects.toMatchObject({ status: 400, message: expect.stringMatching(/^Relay could not prepare a clean copy[^]*free disk space$/) });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('not a valid object name'));
+    logged.mockRestore();
+  });
+
   test('a non-zero exit fails the job with the command\'s output kept', async () => {
     const { releases, spawn } = jobs(checkout(), built().run);
     const { job } = await releases.start('p-a', VERIFY);
@@ -859,7 +878,7 @@ describe('verify', () => {
     spawn.processes[0]?.write('smoke test failed\n');
     spawn.processes[0]?.exit(3);
     await ended(releases, 'p-a', job.id);
-    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'verify command failed (3)', output: 'smoke test failed\n' });
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'Your verify command failed (exit code 3)', output: 'smoke test failed\n' });
   });
 
   test('a command that times out fails the job as timed out', async () => {
@@ -870,7 +889,7 @@ describe('verify', () => {
     const releases = new ReleaseJobs({ run: withArchive(dir, built().run, []), spawn: timedOut, projectPath: () => dir, worktreesRoot: () => join(dir, '..', 'worktrees') });
     const { job } = await releases.start('p-a', VERIFY);
     await ended(releases, 'p-a', job.id);
-    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'verify command timed out' });
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'Your verify command took more than 5 minutes, so Relay stopped waiting' });
   });
 
   test('an image that was not built for this release is not verified', async () => {
@@ -878,7 +897,7 @@ describe('verify', () => {
     const { job } = await releases.start('p-a', VERIFY);
     await ended(releases, 'p-a', job.id);
     expect(spawn.processes).toEqual([]);
-    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('build it first') });
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('Press Retry to build it again') });
   });
 
   test('{{image}} expands everywhere and only to a reference without shell metacharacters', () => {
@@ -905,7 +924,7 @@ describe('commandRunner', () => {
     const run = commandRunner({ PATH: process.env['PATH'] }, 50);
     const result = await run(process.execPath, ['-e', leader], 500);
     const pid = Number(/grandchild (\d+)/.exec(result.output)?.[1]);
-    expect(result).toMatchObject({ code: 1, output: expect.stringContaining('timed out after 500 ms') });
+    expect(result).toMatchObject({ code: 1, output: expect.stringContaining('took more than 1 second, so Relay stopped waiting') });
     expect(Number.isInteger(pid)).toBe(true);
     await vi.waitFor(() => expect(alive(pid)).toBe(false));
   });
@@ -913,7 +932,7 @@ describe('commandRunner', () => {
   test('a timed-out command that traps SIGTERM and exits 0 still reports failure', async () => {
     const script = 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000)';
     const result = await commandRunner({ PATH: process.env['PATH'] }, 50)(process.execPath, ['-e', script], 300);
-    expect(result).toMatchObject({ code: 1, output: expect.stringContaining('timed out after 300 ms') });
+    expect(result).toMatchObject({ code: 1, output: expect.stringContaining('took more than 1 second, so Relay stopped waiting') });
   });
 });
 

@@ -3,7 +3,7 @@ import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { CodedError, type ProjectServices } from '../ws/project-served';
+import { CodedError, replyErrorOf, type ProjectServices } from '../ws/project-served';
 import { addProjectHandlers } from './add-project';
 import { HostInbox } from './host-inbox';
 import { projectIconHandlers } from './project-icon';
@@ -552,8 +552,7 @@ export async function answerHostCall(routes: HostRoutes, projectId: string, { ca
   try {
     return { type: 'host.answer', callId, answer: await runHostCall(routes, projectId, call) };
   } catch (error) {
-    const code = error instanceof CodedError ? error.code : 'failed';
-    return { type: 'host.error', callId, error: { code, message: error instanceof Error ? error.message : String(error) } };
+    return { type: 'host.error', callId, error: replyErrorOf(error) };
   }
 }
 

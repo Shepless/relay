@@ -57,15 +57,15 @@ const failureOf = async (outputTail: string, error: string | null): Promise<stri
 test('a failed job carries its short error and the last whole lines of its output, bounded', async () => {
   const lines = Array.from({ length: 400 }, (_, index) => `#${index} step output`);
   const message = await failureOf(`${lines.join('\n')}\nerror: failed to solve: exit code 1\n`, 'docker build failed (1)');
-  expect(message).toMatch(/build failed: docker build failed \(1\)\n#\d+ step output\n/);
+  expect(message).toMatch(/^The image couldn’t be published: docker build failed \(1\)\.\n\nTechnical details:\n#\d+ step output\n/);
   expect(message.endsWith('error: failed to solve: exit code 1')).toBe(true);
   expect(message).not.toContain('#0 step output');
   expect(message.length).toBeLessThan(2_200);
 });
 
 test.each([
-  { name: 'an empty tail gives the error alone', tail: '', error: 'docker build failed (1)', expected: 'build failed: docker build failed (1)' },
-  { name: 'no error falls back to the tail', tail: 'boom\n', error: null, expected: 'build failed: boom' },
+  { name: 'an empty tail gives the sentence alone', tail: '', error: 'The image build failed', expected: 'published: The image build failed.' },
+  { name: 'no error keeps the output as details only', tail: 'boom\n', error: null, expected: 'published: Docker reported a problem.\n\nTechnical details:\nboom' },
 ])('a failed job with $name', async ({ tail, error, expected }) => {
   expect((await failureOf(tail, error)).endsWith(expected)).toBe(true);
 });
@@ -191,7 +191,7 @@ test.each([
     await expect(registryPublisher(jobs, { repoDir: repo.repo, mainBranch: 'main' }, COMPANION_TARGET, 1).publish({
       idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal, publishPlan: await companionPlan(),
       onPhase: (phase) => seen.push(phase), onImagePublished: (image) => recorded.push(image),
-    })).rejects.toThrow(`The image "Updater" (acme/updater) ${fails.split(':')[0]} failed: docker said no`);
+    })).rejects.toThrow('The image "Updater" (acme/updater) couldn’t be published: docker said no.');
     expect([...new Set(seen)]).toEqual(phases);
     expect(started.some((job) => job.phase === 'push')).toBe(false);
     expect(recorded).toEqual([]);
@@ -225,7 +225,7 @@ test.each(['tag', 'registry'] as const)('a %s publish asking for a GitHub Releas
       : registryPublisher(jobs, project, { registry: 'ghcr.io', image: 'team/app', githubRelease: true }, 1, run);
     const publish = () => publisher.publish({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: 'Fixes', signal });
 
-    await expect(publish()).rejects.toThrow('GitHub Release could not be created: HTTP 502');
+    await expect(publish()).rejects.toThrow('its GitHub Release could not be created\n\nTechnical details:\nHTTP 502');
     expect(sh(repo.repo, 'tag', '--list')).toBe('v1.0.0');
     expect(started.some((job) => job.phase === 'push')).toBe(false);
     await publish();

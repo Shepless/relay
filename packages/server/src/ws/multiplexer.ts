@@ -1,5 +1,5 @@
-import { ProblemError, SchemaError, type ProblemPayload, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToast, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
-import { CodedError, ProjectScope, type ProjectServices } from './project-served';
+import { SchemaError, type ProblemPayload, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcOutput, type ServerLifecycle, type ServerToast, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
+import { CodedError, ProjectScope, replyErrorOf, type ProjectServices } from './project-served';
 import { parseClient, safeJson, WatchPresence, type ClientMessage } from './client';
 import type { Peer } from './socket';
 import type { PolledViewName, PolledViewService } from './server-view';
@@ -503,7 +503,5 @@ function problemOf({ reason, params, detail }: RpcError): ProblemPayload | undef
 
 function errorOf(error: unknown): RpcError {
   if (error instanceof SchemaError) return { code: 'invalid', message: error.message };
-  if (error instanceof CodedError) return { code: error.code, message: error.message, ...error.problem };
-  if (error instanceof ProblemError) return { code: 'failed', message: error.message, ...error.payload };
-  return { code: 'failed', message: error instanceof Error ? error.message : String(error) };
+  return replyErrorOf(error);
 }

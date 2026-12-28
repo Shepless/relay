@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TAIL_BYTES, trimTailBytes, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
+import { dockerTrouble, TAIL_BYTES, tookTooLong, trimTailBytes, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
 import { matchesRepoDigest, redactSecret, withDockerConfig, type RegistryAuth } from './registry';
 import { checkoutOf, contextInsideCheckout, insideCheckout, isValidProjectId, Refusal, worktreeOf, type ProjectPath, type WorktreesRoot } from './workspace';
 
@@ -90,11 +90,12 @@ export interface ReleaseJobDeps extends JobCommands {
   readonly maxJobs?: number;
 }
 
-/** One long command of a job: `label` names it in the job's failure. */
+/** One long command of a job: `label` says what it was doing and `failure` what to say when it exits non-zero. */
 interface StepCommand {
   readonly cmd: string;
   readonly args: readonly string[];
   readonly label: string;
+  readonly failure: (code: number) => string;
   readonly timeoutMs: number;
   readonly extraEnv: Readonly<Record<string, string>>;
   readonly omitEnv?: readonly string[];
@@ -113,6 +114,8 @@ interface BuildSource {
   release(): Promise<void>;
 }
 
+const BUSY = 'Another image build for this project is still running. Wait for it to finish, then press Retry';
+const NOT_COPIED = 'Relay could not prepare a clean copy of this release’s code. Press Retry; if it repeats, check free disk space';
 const MAX_JOBS = 64;
 const SOURCE_PREFIX = 'relay-release-';
 const KEEP_VERSIONS = 3;
@@ -297,6 +300,8 @@ export function tagsToRemove(tags: readonly string[], current: string, keep: num
   return versions.filter((v) => !kept.has(v.tag)).map((v) => v.tag);
 }
 
+const changed = (ref: string): string => `${ref} is no longer the image built for this release. Press Retry to build it again`;
+
 const baseOf = (request: ReleaseRequest): string => `${request.registry}/${request.image}`;
 
 /** The image a verify and a digest read are about, and the one a skipped build is recognised by: the first tag. */
@@ -307,6 +312,12 @@ interface Workspace {
   readonly dir: string;
   readonly dockerfile: string;
   readonly context: string;
+}
+
+/** The refusal for a source that could not be copied out; what git or tar said goes to the log. */
+function notCopied(step: string, output: string): Refusal {
+  console.error(`relay-docker: could not ${step} the release's source: ${output.trim().slice(-500)}`);
+  return new Refusal(400, NOT_COPIED);
 }
 
 /** At start-up: removes the source folders a killed process could not clean up. Answers how many it removed. */
@@ -345,7 +356,7 @@ export class ReleaseJobs {
     const id = releaseJobId(projectId, request);
     const pending = this.reservations.get(projectId);
     if (pending) {
-      if (pending.id !== id) throw new Refusal(409, `Release job ${pending.id} is already being prepared for this project`);
+      if (pending.id !== id) throw new Refusal(409, BUSY);
       return { status: 200, job: await pending.ready };
     }
     const attached = this.admit(projectId, id);
@@ -391,7 +402,7 @@ export class ReleaseJobs {
       return { status: 200, job: this.viewOf(existing) };
     }
     const busy = [...this.jobs.values()].find((job) => job.view.projectId === projectId && job.view.state === 'running');
-    if (busy) throw new Refusal(409, `Release job ${busy.view.id} (${busy.view.phase} ${busy.view.version}) is already running for this project`);
+    if (busy) throw new Refusal(409, BUSY);
     return undefined;
   }
 
@@ -405,7 +416,7 @@ export class ReleaseJobs {
     if (request.worktreePath !== null) {
       const dir = await worktreeOf(projectPath, worktreesRoot, projectId, request.worktreePath, run);
       const head = await run('git', ['-C', dir, 'rev-parse', 'HEAD'], QUERY_MS);
-      if (head.code !== 0 || !head.output.trim().startsWith(request.commitId)) throw new Refusal(400, `The worktree is not at commit ${request.commitId}`);
+      if (head.code !== 0 || !head.output.trim().startsWith(request.commitId)) throw new Refusal(400, 'The copy of the code prepared for this build no longer matches the release. Press Retry');
       return { dir, release: async () => undefined };
     }
     const parent = await mkdtemp(join(tmpdir(), SOURCE_PREFIX));
@@ -414,10 +425,10 @@ export class ReleaseJobs {
       const dir = join(parent, 'src');
       const tar = join(parent, 'src.tar');
       const archived = await run('git', ['-C', checkout, 'archive', '--format=tar', '-o', tar, request.commitId], GIT_MS);
-      if (archived.code !== 0) throw new Refusal(400, `Commit ${request.commitId} could not be archived`);
+      if (archived.code !== 0) throw notCopied('archive', archived.output);
       await mkdir(dir);
       const unpacked = await run('tar', ['-xf', tar, '-C', dir], GIT_MS);
-      if (unpacked.code !== 0) throw new Refusal(400, `Commit ${request.commitId} could not be unpacked`);
+      if (unpacked.code !== 0) throw notCopied('unpack', unpacked.output);
       // the tree is all a build reads: the archive would otherwise hold a second copy of the repository until the job ends
       await rm(tar, { force: true });
       return { dir, release };
@@ -537,19 +548,20 @@ export class ReleaseJobs {
   /** Runs one long command as the job's current step, failing the job on a non-zero exit. */
   private async step(job: Job, command: StepCommand): Promise<void> {
     if (job.cancelled) throw new Error('Cancelled');
-    const { cmd, args, label, ...options } = command;
+    const { cmd, args, label, failure, ...options } = command;
     const running = job.commands.spawn(cmd, args, options);
     job.current = running;
     const result = await running.done;
     job.current = null;
     job.log = this.tailOf(job, result.output);
     if (result.cancelled || job.cancelled) throw new Error('Cancelled');
-    if (result.timedOut) throw new Error(`${label} timed out`);
-    if (result.code !== 0) throw new Error(`${label} failed (${result.code})`);
+    if (result.timedOut) throw new Error(tookTooLong(label, options.timeoutMs));
+    if (result.code !== 0) throw new Error(dockerTrouble(result.output)?.kind === 'unreachable' ? 'Docker isn’t running, or Relay can’t reach it' : failure(result.code));
   }
 
   private docker(args: readonly string[], timeoutMs: number, extraEnv: Readonly<Record<string, string>>): StepCommand {
-    return { cmd: 'docker', args, label: `docker ${args[0]}`, timeoutMs, extraEnv };
+    const [label, failure] = args[0] === 'push' ? ['Sending the image to the registry', 'Sending the image to the registry failed'] : ['Building the image', 'The image build failed'];
+    return { cmd: 'docker', args, label, failure: () => failure, timeoutMs, extraEnv };
   }
 
   /** The local image's labels, or null when there is no such image. */
@@ -582,7 +594,7 @@ export class ReleaseJobs {
       // A later release may have moved the other tags (`latest`) since; re-point them at this image (cheap, idempotent).
       for (const tag of others) {
         const tagged = await job.commands.run('docker', ['tag', `${base}:${primary}`, `${base}:${tag}`], QUERY_MS);
-        if (tagged.code !== 0) throw new Error(`docker tag failed (${tagged.code})`);
+        if (tagged.code !== 0) throw new Error('Docker couldn’t label the image it had already built');
       }
       return { skipped: true };
     }
@@ -612,9 +624,9 @@ export class ReleaseJobs {
   private async verify(job: Job, dir: string): Promise<Record<string, never>> {
     const { request } = job;
     const image = primaryRefOf(request);
-    if (!this.matches(await this.labelsOf(job, image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
+    if (!this.matches(await this.labelsOf(job, image), request)) throw new Error(changed(image));
     await this.step(job, {
-      cmd: 'sh', args: ['-c', expandVerifyCommand(request.verifyCommand!, image)], label: 'verify command', timeoutMs: VERIFY_MS, cwd: dir,
+      cmd: 'sh', args: ['-c', expandVerifyCommand(request.verifyCommand!, image)], label: 'Your verify command', failure: (code) => `Your verify command failed (exit code ${code})`, timeoutMs: VERIFY_MS, cwd: dir,
       omitEnv: ['DOCKER_CONFIG', 'NODE_ENV'],
       extraEnv: {
         RELAY_BUILT_IMAGE: image, RELAY_RELEASE_VERSION: request.version, RELAY_RELEASE_COMMIT: request.commitId, RELAY_IMAGE_ID: request.imageId,
@@ -627,10 +639,10 @@ export class ReleaseJobs {
     const { request } = job;
     const base = baseOf(request);
     const image = primaryRefOf(request);
-    if (!this.matches(await this.labelsOf(job, image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
+    if (!this.matches(await this.labelsOf(job, image), request)) throw new Error(changed(image));
     const id = await this.idOf(job, image);
     const requireSameImage = async (ref: string): Promise<void> => {
-      if (id === null || (await this.idOf(job, ref)) !== id) throw new Error(`${ref} is not the image built for this release; build it first`);
+      if (id === null || (await this.idOf(job, ref)) !== id) throw new Error(changed(ref));
     };
     // Another build may have moved a shared tag (`latest`) since: every tag must still name the verified image before any
     // is pushed, and again right before its own push, as the pushes before it can take minutes.

@@ -1,5 +1,7 @@
-import type { ProblemPayload, RpcInput, RpcName, RpcOutput, ServerToEngine, StreamDelta, ViewPatch } from '@relay-v3/contract';
+import { problem, ProblemError, type ProblemParams, type ProblemPayload, type ProblemReason } from '@relay-v3/contract';
+import type { EngineToServer, RpcInput, RpcName, RpcOutput, ServerToEngine, StreamDelta, ViewPatch } from '@relay-v3/contract';
 
+type RpcError = Extract<EngineToServer, { type: 'rpc.error' }>['error'];
 type ViewRef = Extract<ServerToEngine, { type: 'view.sub' }>['view'];
 type StreamRef = Extract<ServerToEngine, { type: 'stream.sub' }>['stream'];
 type ViewValue = ViewPatch['view'];
@@ -14,11 +16,24 @@ export class CodedError extends Error {
   constructor(
     readonly code: 'invalid' | 'notFound' | 'conflict' | 'failed',
     message: string,
-    /** The reason the page words itself; `message` stays for older pages. */
+    /** The reason the page words itself, raw text in its `detail` only; `message` stays for older pages. */
     readonly problem?: ProblemPayload,
   ) {
     super(message);
   }
+}
+
+/** The message and payload of a refusal with a known reason, as `new CodedError(code, ...problemArgs(...))` takes them. */
+export function problemArgs(reason: ProblemReason, params?: ProblemParams, detail?: string): [message: string, payload: ProblemPayload] {
+  const { message, payload } = problem(reason, params, detail);
+  return [message, payload];
+}
+
+/** A thrown error as a reply carries it: its code, its sentence and, when known, the reason with the raw text in `detail`. */
+export function replyErrorOf(error: unknown): RpcError {
+  if (error instanceof CodedError) return { code: error.code, message: error.message, ...error.problem };
+  if (error instanceof ProblemError) return { code: 'failed', message: error.message, ...error.payload };
+  return { code: 'failed', message: error instanceof Error ? error.message : String(error) };
 }
 
 /**

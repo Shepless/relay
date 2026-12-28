@@ -2,7 +2,7 @@
 // (and so of the sidecar). It runs any number of projects' previews at once, each on its own origin, with the adapter
 // and branch/worktree each was started with, stops the idle ones unless pinned, and answers the engines' forwarded
 // `preview_*` tool calls.
-import { isDnsLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewLabelsOf, type EngineToServer, type PreviewAdapter, type PreviewAdapterKind, type PreviewConfig, type PreviewStart, type PreviewTarget, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
+import { isDnsLabel, PREVIEW_HOST_PREFIX, previewHostUrl, previewLabelsOf, withDetails, type EngineToServer, type PreviewAdapter, type PreviewAdapterKind, type PreviewConfig, type PreviewStart, type PreviewTarget, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import { findListedPath, type GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -12,6 +12,7 @@ import { AnnotateLimiter, serveAnnotate, type Annotate, type Enrich } from './an
 import type { PreviewBrowserManager } from './browser';
 import { annotationWithCapture } from './browser-session';
 import { BRIDGE_ANNOTATE_PATH } from './dev-bridge';
+import { CodedError, replyErrorOf } from '../ws/project-served';
 import { PreviewError } from './errors';
 import { externalAvailable } from './external';
 import { placeholderPage, wantsHtml } from './placeholder';
@@ -481,8 +482,7 @@ export class PreviewManager {
     try {
       return { type: 'preview.answer', callId, answer: await this.run(projectId, command) };
     } catch (error) {
-      const code = error instanceof PreviewError ? error.code : 'failed';
-      return { type: 'preview.error', callId, error: { code, message: error instanceof Error ? error.message : String(error) } };
+      return { type: 'preview.error', callId, error: replyErrorOf(error) };
     }
   }
 
@@ -870,7 +870,7 @@ export class PreviewManager {
       upstream = await this.adapterOf(projectId).upstream(projectId);
       if (upstream !== null) this.touch(projectId, row.lastActiveAt);
     } catch (error) {
-      return { status: 502, error: `The preview could not be reached: ${reasonOf(error)}`, state: 'failed' };
+      return { status: 502, error: `The preview could not be reached: ${replyErrorOf(error).message}`, state: 'failed' };
     }
     if (upstream === null) return notRunning(row.state);
     const { config } = row;
@@ -1002,7 +1002,9 @@ export class PreviewManager {
 const pinnedPorts = (config: PreviewConfig | null): number[] =>
   config?.kind === 'web-process' ? config.services.flatMap((service) => (typeof service.port === 'number' ? [service.port] : [])) : [];
 
-const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** What is kept of a failure: its sentence, followed by the raw text behind it when it has one. */
+const reasonOf = (error: unknown): string =>
+  error instanceof Error ? withDetails(error.message, error instanceof CodedError ? error.problem?.detail : undefined) : String(error);
 
 /** A preview with no upstream to forward to yet: one still starting says so, so its placeholder can reload until it answers. */
 const notRunning = (state: Status['state']): { status: number; error: string; state: Status['state'] } =>

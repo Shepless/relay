@@ -1,6 +1,6 @@
 // Pipeline stage 3, Preview: how the project's app runs for you to try. Reads the live `preview` view and saves the
 // choice as a `PreviewConfig` through `preview.configure`; the running state and its link sit beside the fields.
-import type { PreviewConfig, RpcOutput } from '@relay-v3/contract';
+import { describeProblem, type PreviewConfig, type RpcOutput } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { navigate, projectHref } from '../layouts/nav';
 import { messageOf } from '../transport/error';
@@ -129,9 +129,16 @@ function PreviewForm({ projectId, preview }: { readonly projectId: string; reado
   const save = () => {
     if (next === null) return;
     setState({ busy: true, error: null });
+    const saved = () => setOverride({ of: preview.config, config: next });
     socket.call('preview.configure', { config: next, startNew }, projectId).then(
-      () => (setOverride({ of: preview.config, config: next }), setState({ busy: false, error: null })),
-      (failure: unknown) => setState({ busy: false, error: `Not saved: ${messageOf(failure)}` }),
+      () => (saved(), setState({ busy: false, error: null })),
+      (failure: unknown) => {
+        const message = messageOf(failure);
+        // the settings are saved before the restart, so a failed restart is not a failed save
+        const restartOnly = message.startsWith(describeProblem('preview_restart_failed').title);
+        if (restartOnly) saved();
+        setState({ busy: false, error: restartOnly ? message : `Not saved: ${message}` });
+      },
     );
   };
   return (

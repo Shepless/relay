@@ -1,7 +1,7 @@
 // The engine's one hop to its host for agents' tools: it runs no previews and never opens `global.db`, so a preview
 // command goes over IPC as a `preview.command` (answered by `preview.answer`/`preview.error`) and a host procedure as a
 // `host.call` (answered by `host.answer`/`host.error`), each paired with its answer by `callId`.
-import { engineToServer, type EngineToServer, type ServerToEngine } from '@relay-v3/contract';
+import { engineToServer, withDetails, type EngineToServer, type ServerToEngine } from '@relay-v3/contract';
 
 type PreviewCommand = Extract<EngineToServer, { type: 'preview.command' }>['command'];
 type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
@@ -42,7 +42,7 @@ export class HostBridge {
     if (!call) return;
     this.waiting.delete(reply.callId);
     if (reply.type === 'preview.answer' || reply.type === 'host.answer') call.resolve(reply.answer.output);
-    else call.reject(new Error(reply.error.message));
+    else call.reject(new Error(withDetails(reply.error.message, reply.error.detail)));
   }
 
   /** Refuses every call still waiting, and every later one, as when the engine drains. */

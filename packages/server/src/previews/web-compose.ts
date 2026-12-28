@@ -4,6 +4,8 @@
 // sidecar's own vetting. Either way every container reported is checked to be this project's own preview container
 // before it is shown or used.
 import { ADAPTER_CAPABILITIES, type PreviewAdapter, type PreviewStart, type RpcOutput } from '@relay-v3/contract';
+import { problemArgs } from '../ws/project-served';
+import { dockerProblemArgs, refusalCodeOf } from './docker-problem';
 import { PreviewError } from './errors';
 import type { LocalComposeBackend } from './local-compose';
 import { snapshotPage } from './snapshot';
@@ -194,9 +196,9 @@ export class WebComposeAdapter implements PreviewAdapter {
       answer = await fetch(url, { method, headers, ...(body && { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeoutMs) });
       text = await answer.text();
     } catch (error) {
-      throw new PreviewError('failed', `relay-docker could not be reached: ${message(error)}`);
+      throw new PreviewError('failed', ...problemArgs('docker_helper_unresponsive', undefined, message(error)));
     }
-    if (!answer.ok) throw new PreviewError(answer.status === 404 ? 'notFound' : 'failed', `relay-docker refused: ${answer.status} ${text}`);
+    if (!answer.ok) throw refused(answer.status, text);
     try {
       return JSON.parse(text) as unknown;
     } catch {
@@ -229,6 +231,27 @@ function isContainer(value: unknown): value is SidecarContainer {
 
 const isState = (value: unknown): value is RunState => typeof value === 'string' && RUN_STATES.includes(value);
 
-const sidecarBroke = (what: string): PreviewError => new PreviewError('failed', `relay-docker answered ${what} outside its contract`);
+const sidecarBroke = (what: string): PreviewError =>
+  new PreviewError('failed', ...problemArgs('docker_helper_failed', undefined, `relay-docker answered ${what} outside its contract`));
+
+/** The sidecar's refusal: what it refuses on purpose in its own words, a rejected token, or what Docker said about the Compose project. */
+function refused(status: number, body: string): PreviewError {
+  const raw = `relay-docker refused: ${status} ${body}`;
+  const code = refusalCodeOf(status);
+  const said = saidIn(body);
+  if (code !== 'failed' && said !== null) return new PreviewError(code, said);
+  if (status === 401) return new PreviewError(code, ...problemArgs('docker_helper_not_set_up', undefined, raw));
+  return new PreviewError(code, ...dockerProblemArgs(new Error(raw), 'preview_compose_failed'));
+}
+
+/** The `message` of a sidecar's JSON answer, or null when it carries none. */
+function saidIn(body: string): string | null {
+  try {
+    const said = (JSON.parse(body) as { message?: unknown } | null)?.message;
+    return typeof said === 'string' && said !== '' ? said : null;
+  } catch {
+    return null;
+  }
+}
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));

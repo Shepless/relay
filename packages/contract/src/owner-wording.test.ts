@@ -4,7 +4,7 @@ import {
   AI_TOOL_LABELS, ARCH_LABELS, CAPABILITY_CHIP_LABELS, CHECK_OUTCOME_LABELS, CHECK_PHASE_LABELS, EFFORT_LABELS, FAILURE_KIND_LABELS, OS_LABELS,
   RESERVED_STEP_LABELS, STEP_TYPE_LABELS, TIMELINE_EVENT_LABELS, modelLabel, ownerLabel, plainLabel, platformLabel, projectDisplayName, readinessLabel, routeLabel, toolLabel,
 } from './owner-labels';
-import { PROBLEM_REASONS, ProblemError, describeProblem, problem, problemPayload } from './owner-problems';
+import { PROBLEM_REASONS, ProblemError, describeProblem, problem, problemPayload, splitDetails, withDetails } from './owner-problems';
 
 // An identifier leaking through looks like snake_case, a dotted name, a path, or an ID.
 const INTERNAL = /[a-z]+_[a-z]+|[a-z]\.[a-z]+\(|\/home|[0-9a-f]{8}-|\bundefined\b|\bnull\b|\[object/;
@@ -60,4 +60,9 @@ test('error replies carry a structured reason, and legacy replies still parse', 
   expect(thrown).toBeInstanceOf(ProblemError);
   expect(thrown.message).toContain('notes.md is already in this project.');
   expect(problemPayload.safeParse(thrown.payload).ok).toBe(true);
+});
+
+test('raw text travels after the sentence and comes apart again', () => {
+  expect(splitDetails(withDetails('It failed', 'exit 1\nboom'))).toEqual({ sentence: 'It failed', details: 'exit 1\nboom' });
+  expect(splitDetails(withDetails('It failed'))).toEqual({ sentence: 'It failed', details: null });
 });

@@ -1,10 +1,11 @@
 // The local web-process preview adapter: plain, non-Docker services (1 to 8) run straight from the project's folder (or a
 // branch's worktree), each as its own process group. The entry service is shown; each is given `$PORT`. Every service is
 // tracked strictly by the direct child the server spawned and an HTTP or TCP probe of its port: no `lsof`, no port scan.
-import { ADAPTER_CAPABILITIES, type PreviewAdapter, type PreviewConfig, type PreviewStart } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, withDetails, type PreviewAdapter, type PreviewConfig, type PreviewStart, type ProblemReason } from '@relay-v3/contract';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { problemArgs } from '../ws/project-served';
 import { PreviewError } from './errors';
 import { collectLines, endGroup, exitOf, failureText, freePorts, Lanes, productEnv, Ring, stopEach, vettedFolder, type Exit } from './local-process';
 import { snapshotPage } from './snapshot';
@@ -154,7 +155,7 @@ export class WebProcessAdapter implements PreviewAdapter {
       return next;
     });
     await waitReady(run, [spawned], this.ipv6GraceMs);
-    if (crashedIn(run, spawned)) throw new PreviewError('failed', describeFailure(spawned));
+    if (crashedIn(run, spawned)) throw new PreviewError('failed', ...failureOf(spawned));
     return this.status(projectId);
   }
 
@@ -307,16 +308,31 @@ function stepsOf(run: Run): NonNullable<Status['steps']> {
   return [{ label: 'Worktree ready', state: 'done' }, ...services];
 }
 
-/** Why a service failed, in words, with its last output. */
-const describeFailure = (service: Service): string => `The ${service.name} service ${failureText(service.ipv6Only ? ipv6Reason(service.port) : (service.exit?.reason ?? 'failed'), service.logs.tail())}`;
+/** The exit codes a shell answers when the command cannot be executed (126) or is not found (127), or when a signal ended what it ran (128 + the signal). */
+const UNRUNNABLE = new Set([126, 127]);
+const SIGNALLED = new Set([130, 137, 143]);
 
-const ipv6Reason = (port: number): string =>
-  `listens only on IPv6 loopback ([::1]:${port}), but the preview connects over IPv4. Make it listen on 127.0.0.1 (use $HOST, or a flag such as --host 127.0.0.1), then start the preview again`;
+function reasonFor({ exit, ipv6Only }: Service): ProblemReason {
+  if (ipv6Only) return 'preview_ipv6_only';
+  if (exit?.unstarted || UNRUNNABLE.has(exit?.code ?? 0)) return 'preview_command_missing';
+  return exit?.signal || SIGNALLED.has(exit?.code ?? 0) ? 'preview_service_killed' : 'preview_service_crashed';
+}
+
+/** Why a service failed, in plain words; its exit and last output ride along as technical detail. */
+function failureOf(service: Service): ReturnType<typeof problemArgs> {
+  const raw = `The ${service.name} service ${failureText(service.ipv6Only ? `listens only on [::1]:${service.port}` : (service.exit?.reason ?? 'failed'), service.logs.tail())}`;
+  return problemArgs(reasonFor(service), { service: service.name, port: service.port }, raw);
+}
+
+const describeFailure = (service: Service): string => {
+  const [sentence, { detail }] = failureOf(service);
+  return withDetails(sentence, detail);
+};
 
 /** Ends what a failed start left running, keeps the run to read, and returns the failure to report. */
 async function abandon(run: Run, crashed: Service): Promise<PreviewError> {
   run.halted = true;
-  const failure = new PreviewError('failed', describeFailure(crashed));
+  const failure = new PreviewError('failed', ...failureOf(crashed));
   await endAll(run);
   return failure;
 }

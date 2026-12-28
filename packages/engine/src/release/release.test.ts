@@ -271,7 +271,7 @@ test('a failed image build leaves git untouched; a crash in the git or push phas
   const broken = sidecar(undefined, (phase) => (phase === 'build' ? 'failed' : 'succeeded'));
   const phases: PublishPhase[] = [];
   await expect(registryPublisher(broken.jobs, project, TARGET, 1).publish({ ...request(), commitId, onPhase: (phase) => phases.push(phase) }))
-    .rejects.toThrow('The image build failed: docker said no');
+    .rejects.toThrow('The image couldn’t be published: docker said no.');
   expect(phases).toEqual(['build', 'build']);
   expect(sh(repo, 'tag', '--list')).toBe('');
   expect(sh(remote, 'tag', '--list')).toBe('');
@@ -279,7 +279,7 @@ test('a failed image build leaves git untouched; a crash in the git or push phas
   // The image push fails once, after the tag was made and pushed: the retry keeps the very same tag object.
   const flaky = sidecar(undefined, (phase, starts) => (phase === 'push' && starts === 1 ? 'failed' : 'succeeded'));
   const publisher = registryPublisher(flaky.jobs, project, TARGET, 1);
-  await expect(publisher.publish({ ...request(), commitId })).rejects.toThrow('The image push failed');
+  await expect(publisher.publish({ ...request(), commitId })).rejects.toThrow('The image couldn’t be published');
   const tag = sh(repo, 'rev-parse', 'refs/tags/v1.0.0');
   expect(sh(remote, 'rev-parse', 'refs/tags/v1.0.0')).toBe(tag);
   commit(repo, { 'more.txt': 'main moved\n' });

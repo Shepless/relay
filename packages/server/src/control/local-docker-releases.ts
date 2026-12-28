@@ -6,12 +6,11 @@ import { commandRunner, commandSpawner } from '../updater/commands';
 import { sweepDockerConfigs } from '../updater/registry';
 import { ReleaseJobs, sweepReleaseSources, type JobCommands, type ReleaseJobDeps } from '../updater/release-jobs';
 import { Refusal } from '../updater/workspace';
-import { CodedError } from '../ws/project-served';
+import { CodedError, problemArgs } from '../ws/project-served';
+import { dockerProblemArgs, REFUSAL_CODES } from '../previews/docker-problem';
 import { dockerEnvOf } from '../previews/local-compose';
 import { dockerEndpointOf, type DockerEndpointSource } from './docker-endpoint';
 import { releaseJobOf, type UpdaterClient } from './server-ops';
-
-const CODES = { 400: 'invalid', 403: 'invalid', 404: 'notFound', 409: 'conflict' } as const;
 
 type ReleaseJobsApi = Pick<UpdaterClient, 'startReleaseJob' | 'pollReleaseJob' | 'cancelReleaseJob'>;
 export type LocalDockerReleasesOptions = Omit<ReleaseJobDeps, 'run' | 'spawn'> & {
@@ -43,7 +42,7 @@ export class LocalDockerReleases implements ReleaseJobsApi {
       const { env, remote } = await this.endpoint();
       // the private `DOCKER_CONFIG` holds no contexts, so Docker would silently use the default daemon instead
       if (auth !== undefined && remote !== null) {
-        throw new CodedError('conflict', `Authenticated release jobs need a local Docker daemon, but the active Docker context points at ${remote}. Switch to a local context and try again, or restart Relay with DOCKER_HOST set.`);
+        throw new CodedError('conflict', ...problemArgs('docker_remote_signin', { host: remote }, `The active Docker context points at ${remote}; switch to a local context, or restart Relay with DOCKER_HOST set.`));
       }
       return releaseJobOf({ job: (await this.jobs.start(projectId, body, auth, commandsOf(env))).job });
     });
@@ -68,8 +67,8 @@ export class LocalDockerReleases implements ReleaseJobsApi {
       return await call();
     } catch (error) {
       if (error instanceof CodedError) throw error;
-      if (error instanceof Refusal) throw new CodedError(CODES[error.status], error.message);
-      throw new CodedError('failed', `Docker could not run the release job: ${error instanceof Error ? error.message : String(error)}`);
+      if (error instanceof Refusal) throw new CodedError(REFUSAL_CODES[error.status], error.message);
+      throw new CodedError('failed', ...dockerProblemArgs(error, 'release_failed'));
     }
   }
 }

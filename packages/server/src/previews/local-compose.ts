@@ -4,6 +4,8 @@
 import { commandRunner, type RunCommand } from '../updater/commands';
 import { Previews, type PreviewDeps, type StartRequest } from '../updater/previews';
 import { Refusal } from '../updater/workspace';
+import { problemArgs } from '../ws/project-served';
+import { dockerProblemArgs, REFUSAL_CODES } from './docker-problem';
 import { PreviewError } from './errors';
 
 /** The only variables Docker and Compose see: Relay's own secrets (`RELAY_*`) never reach a recipe or Dockerfile. */
@@ -30,8 +32,6 @@ export interface LocalComposeOptions extends Omit<PreviewDeps, 'run' | 'host'> {
 
 type Preview = Awaited<ReturnType<Previews['status']>>;
 
-const CODES = { 400: 'invalid', 403: 'invalid', 404: 'notFound', 409: 'conflict' } as const;
-
 export class LocalComposeBackend {
   private readonly previews: Previews;
 
@@ -46,7 +46,7 @@ export class LocalComposeBackend {
 
   async start(projectId: string, request: StartRequest): Promise<Preview> {
     if (!(await this.options.isReady())) {
-      throw new PreviewError('failed', 'Docker with Compose is not available on this host. Install Docker, start it, and make sure `docker compose` works, then start the preview again.');
+      throw new PreviewError('failed', ...problemArgs('docker_not_running', undefined, 'Docker with Compose is not available on this host: check that `docker compose` works.'));
     }
     return this.guard(() => this.previews.start(projectId, request));
   }
@@ -81,8 +81,8 @@ export class LocalComposeBackend {
       return await call();
     } catch (error) {
       if (error instanceof PreviewError) throw error;
-      if (error instanceof Refusal) throw new PreviewError(CODES[error.status], error.message);
-      throw new PreviewError('failed', `Docker could not run the preview: ${error instanceof Error ? error.message : String(error)}`);
+      if (error instanceof Refusal) throw new PreviewError(REFUSAL_CODES[error.status], error.message);
+      throw new PreviewError('failed', ...dockerProblemArgs(error, 'preview_compose_failed'));
     }
   }
 }

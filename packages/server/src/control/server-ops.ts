@@ -10,7 +10,8 @@ import { delimiter, join } from 'node:path';
 import { TRANSCRIBER_COMMANDS } from '../http/media';
 import type { RegistryScheme } from '../updater/registry';
 import { runSqlite } from '../updater/sqlite-worker';
-import { CodedError } from '../ws/project-served';
+import { dockerProblemArgs, refusalCodeOf } from '../previews/docker-problem';
+import { CodedError, problemArgs } from '../ws/project-served';
 
 /** What the server needs of the sidecar's `/status`. */
 export interface UpdaterStatus {
@@ -191,7 +192,7 @@ export class UpdaterClient {
 
   /** One request; throws the sidecar's own message for any answer but 2xx, and a plain one when it cannot be reached. */
   private async call(method: 'GET' | 'POST', path: string, timeoutMs: number, json?: object): Promise<unknown> {
-    if (this.options.token === '') throw new CodedError('failed', 'relay-docker is not configured: RELAY_DOCKER_TOKEN is not set.');
+    if (this.options.token === '') throw new CodedError('failed', ...problemArgs('docker_helper_not_set_up', undefined, 'RELAY_DOCKER_TOKEN is not set.'));
     const headers: Record<string, string> = { 'x-docker-token': this.options.token };
     if (json !== undefined) headers['content-type'] = 'application/json';
     let answer: Response;
@@ -203,14 +204,25 @@ export class UpdaterClient {
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      throw new CodedError('failed', `relay-docker could not be reached: ${describe(error)}`);
+      throw new CodedError('failed', ...problemArgs('docker_helper_unresponsive', undefined, describe(error)));
     }
     const body = (await answer.json().catch(() => null)) as { message?: unknown } | null;
     if (answer.ok) return body ?? {};
-    const message = typeof body?.message === 'string' ? body.message : `relay-docker answered ${answer.status}`;
-    const code = answer.status === 409 ? 'conflict' : answer.status === 404 ? 'notFound' : answer.status === 400 ? 'invalid' : 'failed';
-    throw new CodedError(code, message);
+    throw refusalOf(answer.status, typeof body?.message === 'string' ? body.message : null);
   }
+}
+
+/**
+ * The sidecar's non-2xx answer. What it refuses on purpose (400, 403, 404, 409) is already written for the owner and is kept;
+ * anything else is its own failure or Docker's, whose text is technical detail.
+ */
+function refusalOf(status: number, said: string | null): CodedError {
+  const code = refusalCodeOf(status);
+  if (code !== 'failed' && said !== null) return new CodedError(code, said);
+  const raw = `relay-docker answered ${status}${said === null ? '' : `: ${said}`}`;
+  if (status === 401) return new CodedError(code, ...problemArgs('docker_helper_not_set_up', undefined, raw));
+  if (said === null) return new CodedError(code, ...problemArgs('docker_helper_unresponsive', undefined, raw));
+  return new CodedError(code, ...dockerProblemArgs(new Error(raw), 'docker_helper_failed'));
 }
 
 /** What a release job is started with: the sidecar's `POST /releases/:id/jobs` body, never naming a project. */
@@ -255,7 +267,7 @@ export function releaseJobOf(body: unknown): ReleaseJobOutput {
   const job = ((body as { job?: unknown } | null)?.job ?? {}) as Record<string, unknown>;
   const { phase, state: status } = job as { phase: ReleaseJobOutput['phase']; state: ReleaseJobOutput['status'] };
   if (text(job['id']) === '' || text(job['image']) === '' || !JOB_PHASES.has(phase) || !JOB_STATES.has(status)) {
-    throw new CodedError('failed', 'relay-docker answered a release job it could not describe');
+    throw new CodedError('failed', ...problemArgs('docker_helper_failed', undefined, 'relay-docker answered a release job it could not describe'));
   }
   const ended = status === 'failed' || status === 'cancelled';
   return {

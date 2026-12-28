@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { ADAPTER_CAPABILITIES, type PreviewConfig } from '@relay-v3/contract';
+import { ADAPTER_CAPABILITIES, withDetails, type PreviewConfig } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -177,6 +177,11 @@ test('Failed: the callout names the failure with its log tail, Ask Lead to fix g
   click(control('Ask Lead to fix'));
   await screen.answer('chat.open', { sessionId: SESSION });
   expect(screen.calls('chat.send').at(-1)?.call?.input).toEqual({ kind: 'message', sessionId: SESSION, text: expect.stringContaining('boom') });
+  // a failure Relay can explain leads with the explanation; the raw output is folded away
+  screen.show(web('failed', { lastExitCode: 127, lastError: withDetails('The run command didn’t work.', 'exited with 127: sh: vitee: not found') }), 2);
+  expect(textOf('main section')).toEqual(expect.stringContaining('The run command didn’t work.'));
+  expect(textOf('main section')).not.toEqual(expect.stringContaining('code 127'));
+  expect(find('main section details pre').textContent).toBe('exited with 127: sh: vitee: not found');
   click(control('Restart'));
   expect(screen.calls('preview.control').at(-1)?.call?.input).toEqual({ action: 'restart' });
   click(control('Open logs'));

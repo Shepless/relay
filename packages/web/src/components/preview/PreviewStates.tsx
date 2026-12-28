@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import { splitDetails, type RpcOutput } from '@relay-v3/contract';
 import { useEffect, useState, type ReactNode } from 'react';
 import { messageOf } from '../../transport/error';
 import { useTransport } from '../../transport/react';
@@ -168,17 +168,32 @@ export function Starting({ status }: { readonly status: Status }) {
   );
 }
 
-/** What went wrong in a failed start: the service that failed and its exit code, or the preview's own last error. */
-function failureOf(status: Status): { readonly title: string; readonly tail: string | null } {
+interface Failure {
+  readonly title: string;
+  readonly description: string;
+  /** The raw output behind it. */
+  readonly tail: string | null;
+  /** The description already says why, so the raw output stays folded away. */
+  readonly explained: boolean;
+}
+
+const NOT_RUNNING = 'The product is not running.';
+
+/** Names what failed by how it ended: a 0 exit code is a previous run's clean exit, never the cause of a failed start. */
+function endingOf(name: string | undefined, code: number | null): string {
+  if (code === null || code === 0) return name === undefined ? 'Preview failed to start' : `${name} failed`;
+  return `${name ?? 'Preview'} exited with code ${code}`;
+}
+
+/** What went wrong in a failed start: Relay's own explanation when it has one, else the service that failed and its exit code. */
+function failureOf(status: Status): Failure {
   const service = status.services.find((each) => each.state === 'failed');
-  // a 0 exit code is a previous run's clean exit, never the cause of a failed start
-  const rawCode = service?.exitCode ?? status.lastExitCode ?? null;
-  const code = rawCode === 0 ? null : rawCode;
   // the processes run with colour on: their codes are noise on screen and in Lead's chat
   const raw = service?.detail ?? status.lastError ?? null;
   const tail = raw === null ? null : stripAnsi(raw);
-  if (service !== undefined) return { title: code === null ? `${service.name} failed` : `${service.name} exited with code ${code}`, tail };
-  return { title: code === null ? 'Preview failed to start' : `Preview exited with code ${code}`, tail };
+  const { sentence, details } = splitDetails(tail ?? '');
+  if (details !== null) return { title: endingOf(service?.name, null), description: sentence, tail: details, explained: true };
+  return { title: endingOf(service?.name, service?.exitCode ?? status.lastExitCode ?? null), description: NOT_RUNNING, tail, explained: false };
 }
 
 interface FailedProps {
@@ -193,15 +208,16 @@ interface FailedProps {
 /** A failed start: why, and the three things to do about it. */
 export function Failed({ projectId, status, phone, busy, onRestart, onLogs }: FailedProps) {
   const lead = useAskLead(projectId);
-  const { title, tail } = failureOf(status);
-  const askFix = () => lead.ask(`The preview failed: ${title}.${tail === null ? '' : `\n\nLast output:\n${tail.slice(-TAIL_CHARS)}`}\n\nPlease find the cause and fix it.`);
+  const { title, description, tail, explained } = failureOf(status);
+  const output = tail === null ? null : <pre className="code max-h-48 overflow-auto rounded-md bg-background p-3 whitespace-pre-wrap break-words text-muted-foreground">{tail}</pre>;
+  const askFix = () => lead.ask(`The preview failed: ${title}.${explained ? ` ${description}` : ''}${tail === null ? '' : `\n\nLast output:\n${tail.slice(-TAIL_CHARS)}`}\n\nPlease find the cause and fix it.`);
   return (
     <Centered>
       <Callout
         tone="destructive"
         icon="triangle-alert"
         title={title}
-        description="The product is not running."
+        description={description}
         stacked={phone}
         actions={
           <>
@@ -211,7 +227,12 @@ export function Failed({ projectId, status, phone, busy, onRestart, onLogs }: Fa
           </>
         }
       >
-        {tail === null ? null : <pre className="code max-h-48 overflow-auto rounded-md bg-background p-3 whitespace-pre-wrap break-words text-muted-foreground">{tail}</pre>}
+        {explained ? (
+          <details className="small min-w-0 text-muted-foreground">
+            <summary className="mb-1 cursor-pointer">Technical details</summary>
+            {output}
+          </details>
+        ) : output}
       </Callout>
       <LeadNote projectId={projectId} ask={lead} />
     </Centered>

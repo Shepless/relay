@@ -1,3 +1,4 @@
+import { splitDetails } from '@relay-v3/contract';
 import type { RpcOutput } from '@relay-v3/contract';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { Button } from './relay/Button';
@@ -78,7 +79,7 @@ function noticesOf(release: Release): readonly ReactNode[] {
   const phase = publishPhaseText(release);
   return [
     phase !== null && <p key="phase" className="text-muted-foreground"><span role="status">{phase}</span><StepElapsed release={release} /></p>,
-    release.state === 'held' && <p key="failed" className="text-destructive">{`Release failed: ${release.lastError?.trim() || 'no reason was recorded'}`}</p>,
+    release.state === 'held' && <p key="failed" className="text-destructive">{`Release failed: ${splitDetails(release.lastError?.trim() || 'no reason was recorded').sentence}`}</p>,
     release.notYet && <p key="held" className="text-muted-foreground">{release.notYetNote === null ? 'Held back for now.' : `Held back: ${release.notYetNote}`}</p>,
   ].filter((notice) => notice !== false);
 }

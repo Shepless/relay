@@ -28,7 +28,7 @@ describe('LocalComposeBackend', () => {
     const { docker, backend } = setup([], false);
     const error = await backend.start('p-a', { composeFile: 'compose.yml' }).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(PreviewError);
-    expect((error as PreviewError).message).toMatch(/Install Docker/);
+    expect((error as PreviewError).message).toMatch(/Check Docker is installed and running/);
     expect(docker.calls).toEqual([]);
   });
 
@@ -37,7 +37,7 @@ describe('LocalComposeBackend', () => {
     await expect(backend.exec('p-a', 'not an id', 'ls')).rejects.toMatchObject({ code: 'invalid' });
     await expect(backend.restartService('p-a', 'db')).rejects.toMatchObject({ code: 'notFound' });
     const broken = new LocalComposeBackend({ run: async () => ({ code: 1, output: 'daemon down' }), projectPath: () => '/work/p-a', worktreesRoot: () => '/w', isReady: () => true });
-    await expect(broken.status('p-a')).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/daemon down/) });
+    await expect(broken.status('p-a')).rejects.toMatchObject({ code: 'failed', message: expect.stringMatching(/^Docker couldn’t start this preview\./), problem: { reason: 'preview_compose_failed', detail: expect.stringContaining('daemon down') } });
   });
 
   it('passes only the minimal Docker environment', async () => {

@@ -54,7 +54,7 @@ test('the updater status is read once per 10 s however many ask, and is null whe
   await new Promise<void>((resolve) => server!.close(() => resolve()));
   server = undefined;
   for (const token of ['', TOKEN]) expect(await new UpdaterClient({ baseUrl: closed, token, now: () => 0 }).status()).toBeNull();
-  await expect(new UpdaterClient({ baseUrl: closed, token: TOKEN, now: () => 0 }).backup()).rejects.toThrow(/could not be reached/);
+  await expect(new UpdaterClient({ baseUrl: closed, token: TOKEN, now: () => 0 }).backup()).rejects.toThrow(/Docker helper is not responding/);
 });
 
 test('a custom statusTtlMs keeps the status for 5 min, and invalidateStatusCache drops it at once', async () => {
@@ -224,7 +224,7 @@ test('backup, docker prune, update and restart reach the sidecar, and a job alre
   let release = () => {};
   const { baseUrl, docker, updater } = await sidecar(new Promise((resolve) => (release = resolve)));
   const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => 0 });
-  await expect(new UpdaterClient({ baseUrl, token: 'wrong', now: () => 0 }).dockerPrune()).rejects.toThrow(/X-Docker-Token/);
+  await expect(new UpdaterClient({ baseUrl, token: 'wrong', now: () => 0 }).dockerPrune()).rejects.toThrow(/Docker helper is not set up/);
 
   await client.backup();
   await client.dockerPrune();
@@ -389,6 +389,7 @@ test('release jobs are started, polled and cancelled on the sidecar under the pi
       const [status, body] = req.url?.endsWith('/cancel')
         ? [200, { ok: true, job: { ...view, state: 'cancelled', message: 'Cancelled', finishedAt: 1_250 } }]
         : req.url?.includes('/jobs/gone') ? [404, { ok: false, message: 'No release job gone' }]
+        : req.url?.includes('/jobs/foreign') ? [403, { ok: false, message: '/tmp/x is not a worktree of this project' }]
         : req.method === 'GET' ? [200, { ok: true, job: { ...view, state: 'succeeded', digest: 'reg:5000/app@sha256:feed', finishedAt: 1_400 } }]
         : [202, { ok: true, job: view }];
       res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -405,12 +406,14 @@ test('release jobs are started, polled and cancelled on the sidecar under the pi
   expect(await client.pollReleaseJob('p/a', 'j1')).toMatchObject({ status: 'succeeded', digest: 'reg:5000/app@sha256:feed', durationMs: 400, error: null });
   expect(await client.cancelReleaseJob('p/a', 'j1')).toMatchObject({ status: 'cancelled', error: 'Cancelled', durationMs: 250 });
   await expect(client.pollReleaseJob('p/a', 'gone')).rejects.toMatchObject({ code: 'notFound', message: 'No release job gone' });
+  await expect(client.pollReleaseJob('p/a', 'foreign')).rejects.toMatchObject({ code: 'invalid', message: '/tmp/x is not a worktree of this project' });
   await expect(client.pollReleaseJob('p/a', '..')).rejects.toMatchObject({ code: 'invalid' });
   await expect(client.startReleaseJob('..', request)).rejects.toMatchObject({ code: 'invalid' });
 
   // the project and job are path segments, escaped so neither can reach another route
   expect(seen.map(({ method, url }) => `${method} ${url}`)).toEqual([
     'POST /releases/p%2Fa/jobs', 'GET /releases/p%2Fa/jobs/j1', 'POST /releases/p%2Fa/jobs/j1/cancel', 'GET /releases/p%2Fa/jobs/gone',
+    'GET /releases/p%2Fa/jobs/foreign',
   ]);
   expect(seen.every(({ token }) => token === TOKEN)).toBe(true);
   expect(seen[0]!.body).toEqual(request);
@@ -420,6 +423,6 @@ test('release jobs are started, polled and cancelled on the sidecar under the pi
   expect(seen.at(-1)!.body).toEqual({ ...request, auth });
   seen.pop();
 
-  await expect(new UpdaterClient({ baseUrl: 'http://127.0.0.1:1', token: '', now: () => 0 }).startReleaseJob('p-a', request)).rejects.toThrow(/not configured/);
-  expect(seen).toHaveLength(4);
+  await expect(new UpdaterClient({ baseUrl: 'http://127.0.0.1:1', token: '', now: () => 0 }).startReleaseJob('p-a', request)).rejects.toThrow(/Docker helper is not set up/);
+  expect(seen).toHaveLength(5);
 });
