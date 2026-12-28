@@ -87,7 +87,7 @@ export class WorktreeSessionService {
 
   private session(sessionId: string): SessionRow {
     const row = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
-    if (!row) throw new Error(`No pairing workspace for conversation ${sessionId}`);
+    if (!row) throw new Error('This conversation has no pairing workspace');
     return row;
   }
 
