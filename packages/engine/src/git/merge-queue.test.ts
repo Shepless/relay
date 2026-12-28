@@ -395,7 +395,7 @@ test('pull_request mode pushes the slice, opens, edits and auto-merges its pull 
   const conn = testProject();
   setSettings(conn, "delivery_mode = 'pull_request'");
   const replies: Record<string, { ok: true; stdout: string } | { ok: false; reason: string }> = {
-    's1': { ok: true, stdout: '[]' }, 's2': { ok: true, stdout: '[]' }, 's3': { ok: true, stdout: '[{"number":9,"url":"https://github.com/o/r/pull/9"}]' },
+    's1': { ok: true, stdout: '[]' }, 's2': { ok: true, stdout: '[]' }, 's3': { ok: true, stdout: '[{"isCrossRepository":false,"number":9,"url":"https://github.com/o/r/pull/9"}]' },
   };
   let current = 's1';
   let autoReply: { ok: true; stdout: string } | { ok: false; reason: string } = { ok: true, stdout: '' };

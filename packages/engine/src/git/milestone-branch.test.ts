@@ -224,7 +224,7 @@ test('landing as a pull request pushes the branch and opens one combined pull re
   expect(conn.prepare("SELECT pr_number AS n, pr_state AS state FROM milestones WHERE id = 'm1'").get()).toEqual({ n: 5, state: 'open' });
   expect(branchName(conn)).toEqual({ branch: BRANCH });
 
-  open = '[{"number":5,"url":"https://github.com/o/r/pull/5"}]';
+  open = '[{"isCrossRepository":false,"number":5,"url":"https://github.com/o/r/pull/5"}]';
   expect(await landMilestoneBranch(deps, 'm1', 'pull_request', never)).toMatchObject({ ok: true });
   expect(calls.filter((call) => call.startsWith('gh pr edit 5'))).toHaveLength(1);
 });
