@@ -106,7 +106,7 @@ export function WorkerAiTools({ worker, availableVersions, provisioning, onState
     <div className="flex min-w-0 flex-col border-t border-hairline pt-1">
       {WORKER_RUNNABLE_AI_TOOLS.map((tool) => (
         <div key={tool} className="flex min-h-11 min-w-0 items-center gap-3 md:min-h-8">
-          <span className="small min-w-0 flex-1 truncate">{AI_TOOL_LABELS[tool]}</span>
+          <ToolName tool={tool} version={capabilities.tools.find((each) => each.name === tool && each.ready)?.version} />
           {controls(tool)}
         </div>
       ))}
@@ -246,9 +246,9 @@ export function LocalAiTools({ capabilities, subscriptions, onState }: {
     <div className="flex min-w-0 flex-col border-t border-hairline pt-1">
       {WORKER_RUNNABLE_AI_TOOLS.map((tool) => {
         const probed = capabilities.tools.find((each) => each.name === tool);
-        if (probed?.ready !== true || probed.signedIn === undefined) return <LocalToolRow key={tool} tool={tool}><ToolStatus tone="planned" label={probed?.ready === true ? 'Installed' : 'Not installed'} /></LocalToolRow>;
+        if (probed?.ready !== true || probed.signedIn === undefined) return <LocalToolRow key={tool} tool={tool} version={probed?.ready === true ? probed.version : undefined}><ToolStatus tone="planned" label={probed?.ready === true ? 'Installed' : 'Not installed'} /></LocalToolRow>;
         return (
-          <LocalToolRow key={tool} tool={tool}>
+          <LocalToolRow key={tool} tool={tool} version={probed.version}>
             <ToolStatus tone={probed.signedIn ? 'completed' : 'planned'} label={probed.signedIn ? 'Signed in' : 'Signed out'} />
             {probed.signedIn
               ? <Button size="sm" loading={pending === tool} disabled={pending !== null} aria-label={`Sign out of ${AI_TOOL_LABELS[tool]}`} onClick={() => signOut(tool)}>Sign out</Button>
@@ -261,10 +261,20 @@ export function LocalAiTools({ capabilities, subscriptions, onState }: {
   );
 }
 
-function LocalToolRow({ tool, children }: { readonly tool: WorkerAiTool; readonly children: ReactNode }) {
+/** An AI tool's name with, when installed, its version in quiet tabular text. */
+function ToolName({ tool, version }: { readonly tool: WorkerAiTool; readonly version: string | undefined }) {
+  return (
+    <span className="small flex min-w-0 flex-1 items-baseline gap-1.5">
+      <span className="truncate">{AI_TOOL_LABELS[tool]}</span>
+      {version !== undefined && <span className="text-xs text-muted-foreground tabular-nums">{version}</span>}
+    </span>
+  );
+}
+
+function LocalToolRow({ tool, version, children }: { readonly tool: WorkerAiTool; readonly version: string | undefined; readonly children: ReactNode }) {
   return (
     <div className="flex min-h-11 min-w-0 items-center gap-3 md:min-h-8">
-      <span className="small min-w-0 flex-1 truncate">{AI_TOOL_LABELS[tool]}</span>
+      <ToolName tool={tool} version={version} />
       {children}
     </div>
   );

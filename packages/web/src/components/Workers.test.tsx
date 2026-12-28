@@ -57,7 +57,7 @@ test('join requests are decided at the top, and a card is one headline until ope
   expect(named('Waiting to join')).toBeNull();
   expect(named('box').textContent).toContain('Needs sign-in'); // online, but no runnable AI tool is signed in
   await act(async () => vi.advanceTimersByTimeAsync(5000)); // a fresh reading to answer
-  const signedIn = [{ name: 'git', version: '2.45', ready: true }, { name: 'codex', ready: true, signedIn: true }, { name: 'copilot', ready: true }];
+  const signedIn = [{ name: 'git', version: '2.45', ready: true }, { name: 'python3', ready: false, problem: 'not installed' }, { name: 'codex', version: '0.9.1', ready: true, signedIn: true }, { name: 'copilot', ready: true }];
   await screen.answer({ ...state, requests: [], workers: [{ ...state.workers[0], capabilities: { ...state.workers[0]!.capabilities, tools: signedIn } }] });
 
   for (const fact of ['Online', '1 / 4 jobs', 'CPU 12%', 'RAM 2.0 / 8.0 GB', 'Linux · Intel/AMD', '16 cores', '32 GB']) expect(named('box').textContent).toContain(fact);
@@ -69,8 +69,12 @@ test('join requests are decided at the top, and a card is one headline until ope
   expect(screen.inputs().at(-1)).toEqual({ op: 'list' });
 
   await expand();
-  expect(named('box').textContent).toContain('Git 2.45');
+  expect(named('box').textContent).toContain('Git2.45');
+  expect(named('box').textContent).toContain('Tools');
   expect(named('box').textContent).not.toContain('Copilot');
+  // optional languages that are not installed stay out of the strip; an AI tool shows its version once, beside its name in its row
+  expect(named('box').textContent).not.toContain('Python');
+  expect(named('box').textContent?.match(/0\.9\.1/g)).toHaveLength(1);
   expect(named('box').textContent).toContain('Browser · needs attention');
   expect(named('box').textContent).toContain('3D graphics');
   expect(document.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
@@ -261,7 +265,7 @@ test('the main host heads the list like a worker card, and offers re-probing and
   expect(card.textContent).not.toContain('Git');
 
   await click(card.querySelector('button[aria-expanded]') as HTMLElement);
-  expect(card.textContent).toContain('Git 2.45');
+  expect(card.textContent).toContain('Git2.45');
   for (const fact of ['Uptime1d', 'Active engines2 / 5', 'Free disk50 GB of 200 GB']) expect(card.textContent).toContain(fact);
   await click(button('Install all missing'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal', tools: ['browser', 'claude', 'agy'] });
@@ -271,11 +275,12 @@ test('the main host heads the list like a worker card, and offers re-probing and
 
   // an unprobed WebGL alone is not installable, so nothing is left to "install all"; Copilot stays listed here
   const ready = (name: string) => ({ name, ready: true, signedIn: true });
-  const complete = { ...capabilities, tools: ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy', 'copilot'].map(ready), browser: { ready: true }, webgl: { ready: false } };
+  const complete = { ...capabilities, tools: ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy', 'copilot'].map(ready), browser: { ready: true }, webgl: { ready: false, problem: 'not checked: this computer only looks for a browser' } };
   await click(button('Re-probe'));
   await screen.answer({ ...state, localHost: { ...localHost, capabilities: complete } });
   expect(button('Install all missing')).toBeUndefined();
   expect(named('mac').textContent).toContain('GitHub Copilot');
+  expect(named('mac').textContent).not.toContain('3D graphics');
 
   await click(button('Re-probe'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });

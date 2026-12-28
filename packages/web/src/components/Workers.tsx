@@ -360,23 +360,36 @@ function MachineLabels({ labels, onSave }: { readonly labels: readonly string[];
   );
 }
 
-/** The tools the worker found on its own machine; hovering one that is not ready says why. Copilot cannot run on a remote worker, so its card hides it. */
+const AI_TOOL_NAMES: ReadonlySet<string> = new Set(WORKER_RUNNABLE_AI_TOOLS);
+/** Languages a machine may simply not need: shown only once installed, so a healthy machine carries no noisy failures. */
+const OPTIONAL_TOOLS: ReadonlySet<string> = new Set(['python3', 'cargo', 'openscad']);
+/** The main host cannot draw a page, so its WebGL probe reports this instead of a result (see NOT_DRAWN in the server's local-host). */
+const isUnchecked = (probe: { readonly ready: boolean; readonly problem?: string | undefined }): boolean => !probe.ready && probe.problem?.startsWith('not checked') === true;
+
+/** The machine's own tools (Claude, Codex and Gemini have rows below; Copilot has none, so the main host's strip keeps it); hovering one that is not ready says why. */
 function Capabilities({ capabilities, hideCopilot = false }: { readonly capabilities: Worker['capabilities']; readonly hideCopilot?: boolean }) {
   if (capabilities === null) return <span className="small text-muted-foreground">Capabilities appear once the machine connects.</span>;
   const { tools, browser, webgl } = capabilities;
-  const probes = [...(hideCopilot ? tools.filter((tool) => tool.name !== 'copilot') : tools), { name: 'browser', version: undefined, ...browser }, { name: 'webgl', version: undefined, ...webgl }];
+  const probes = [
+    ...tools.filter((tool) => !AI_TOOL_NAMES.has(tool.name) && !(hideCopilot && tool.name === 'copilot') && (tool.ready || !OPTIONAL_TOOLS.has(tool.name))),
+    { name: 'browser', version: undefined, ...browser },
+    ...(isUnchecked(webgl) ? [] : [{ name: 'webgl', version: undefined, ...webgl }]),
+  ];
   return (
-    <div className="flex min-w-0 flex-wrap gap-1.5">
-      {probes.map((probe) => {
-        const wrong = readinessLabel(probe);
-        return (
-          <span key={probe.name} title={probe.ready ? undefined : probe.problem} className="inline-flex max-w-full">
-            <Chip icon={probe.ready ? 'check' : 'x'}>
-              {toolLabel(probe.name)}{probe.version === undefined ? '' : ` ${probe.version}`}{wrong === null ? '' : ` · ${wrong}`}
-            </Chip>
-          </span>
-        );
-      })}
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="small text-muted-foreground">Tools</span>
+      <div className="flex min-w-0 flex-wrap gap-1.5">
+        {probes.map((probe) => {
+          const wrong = readinessLabel(probe);
+          return (
+            <span key={probe.name} title={probe.ready ? undefined : probe.problem} className={cn('inline-flex h-6 max-w-full items-center gap-1.5 rounded-sm border px-2 text-xs', probe.ready ? 'border-hairline bg-secondary' : 'border-destructive/30 bg-destructive/5')}>
+              <StatusIcon tone={probe.ready ? 'completed' : 'failed'} size={12} />
+              <span className="truncate font-medium">{toolLabel(probe.name)}{wrong === null ? '' : ` · ${wrong}`}</span>
+              {probe.version !== undefined && <span className="text-muted-foreground tabular-nums">{probe.version}</span>}
+            </span>
+          );
+        })}
+      </div>
     </div>
   );
 }
