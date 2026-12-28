@@ -546,39 +546,69 @@ export class ArchitectureService {
   }
 
   /** A release shipped or a milestone finished: runs the Deep audit when the schedule asks for that event and sources changed. */
-  onEvent(event: 'release_shipped' | 'milestone_completed'): void {
+  onEvent(event: 'release_shipped' | 'milestone_completed'): Promise<void> {
     const { schedule } = readAuditScheduleConfig(this.options.conn);
-    if (schedule.mode !== 'event' || schedule.event !== event) return;
-    this.runScheduledAudit(DEFAULT_WINDOW_DAYS);
+    if (schedule.mode !== 'event' || schedule.event !== event) return Promise.resolve();
+    return this.runScheduledAudit(DEFAULT_WINDOW_DAYS);
   }
 
-  /** Runs every audit a time-based schedule has made due; the periodic timer calls it, and `start` once to catch up. */
-  runDueSchedule(): void {
+  /** Runs every audit a time-based schedule has made due; the periodic timer calls it, and `start` once to catch up.
+   *  Settles once that run (if it started) ends; it never rejects. */
+  runDueSchedule(): Promise<void> {
     const { conn } = this.options;
-    if (!this.isIdle() || !isArchitectureEnabled(conn)) return;
+    if (!this.isIdle() || !isArchitectureEnabled(conn)) return Promise.resolve();
     const dueAt = nextScheduledRunAt(conn);
-    if (dueAt !== null && this.now() >= dueAt) this.runScheduledAudit(DEFAULT_WINDOW_DAYS);
+    return dueAt !== null && this.now() >= dueAt ? this.runScheduledAudit(DEFAULT_WINDOW_DAYS) : Promise.resolve();
   }
 
   /** Scans fresh, then audits only when the scan shows a source file changed or no complete audit stands for it; else spends nothing. */
-  private runScheduledAudit(windowDays: ArchitectureWindowDays): void {
+  private async runScheduledAudit(windowDays: ArchitectureWindowDays): Promise<void> {
     const { conn } = this.options;
     if (!this.isIdle() || this.scheduledRun || !isArchitectureEnabled(conn)) return;
     const nowMs = this.now();
     this.scheduledRun = true;
     // Claimed before the first await, so the next tick or a second event cannot start another and a skipped run is not retried at once.
     recordAutoRefresh(conn, nowMs);
-    void this.runScan(windowDays)
-      .then(() => (this.canAutoAnalyze('deep') && this.isIdle() ? this.refreshDeep(windowDays, nowMs) : undefined))
-      .catch((error: unknown) => { if (!this.closed) console.warn('relay-engine: scheduled architecture audit failed', error); })
-      .finally(() => { this.scheduledRun = false; });
+    try {
+      await this.runScan(windowDays);
+      if (this.canAutoAnalyze('deep') && await this.sourceChangedSinceAudit(windowDays) && this.isIdle()) {
+        await this.refreshDeep(windowDays, nowMs, 'scheduled');
+      }
+    } catch (error: unknown) {
+      if (!this.closed) console.warn('relay-engine: scheduled architecture audit failed', error);
+    } finally {
+      this.scheduledRun = false;
+    }
+  }
+
+  /**
+   * Whether a scheduled audit has anything to judge: true without a complete current-version Deep audit, or when the map is due
+   * or a source file it tracks changed since that audit's commit. A commit touching only docs or config costs nothing.
+   */
+  private async sourceChangedSinceAudit(windowDays: ArchitectureWindowDays): Promise<boolean> {
+    const target = this.autoTarget(windowDays);
+    if (!target) return false;
+    const { stored } = target;
+    const review = stored.review ?? null;
+    const audit = review?.deepAudit;
+    if (!review || audit?.state !== 'complete' || isReviewVersionStale(review) || isMapDue(stored, review)) return true;
+    const changed = await computeChangedSinceReview(this.options.repoDir, stored, audit.commitSha, readSuppressions(this.options.conn), this.abort.signal);
+    const tracked = reviewedPaths(review, stored.files, stored.candidates ?? []);
+    return changed.some((path) => tracked.has(path) || review.auditedFiles?.[path] !== undefined);
+  }
+
+  /** When the host must wake the engine for a time-based Deep audit; null while Architecture is off or nothing is scheduled.
+   *  Read from the database alone, so the drain still reports it after `close`. */
+  nextScheduleAt(): number | null {
+    const { conn } = this.options;
+    return isArchitectureEnabled(conn) ? nextScheduledRunAt(conn) : null;
   }
 
   /** Keeps one periodic timer while the schedule is time-based, none otherwise. */
   private syncScheduleTimer(): void {
     const { mode } = readAuditScheduleConfig(this.options.conn).schedule;
     const timed = !this.closed && (mode === 'daily' || mode === 'weekly');
-    if (timed && !this.scheduleTimer) this.scheduleTimer = setInterval(() => this.runDueSchedule(), SCHEDULE_TICK_MS).unref();
+    if (timed && !this.scheduleTimer) this.scheduleTimer = setInterval(() => void this.runDueSchedule(), SCHEDULE_TICK_MS).unref();
     if (!timed && this.scheduleTimer) { clearInterval(this.scheduleTimer); this.scheduleTimer = undefined; }
   }
 
@@ -698,7 +728,7 @@ export class ArchitectureService {
     this.started = true;
     for (const sessionId of chatsWithUnreadReport(this.options.conn)) this.options.onMail?.(sessionId);
     this.syncScheduleTimer();
-    this.runDueSchedule();
+    void this.runDueSchedule();
   }
 
   /** The review under way, as the work rail shows it; read from memory alone. */
@@ -869,13 +899,20 @@ export class ArchitectureService {
     return this.isOpen() && this.analyses.size === 0 && !this.planningRefresh;
   }
 
-  /** The reviewed snapshot a daily refresh would update, or null while the map or refreshes are off or nothing is reviewed yet. */
-  private refreshTarget(windowDays: ArchitectureWindowDays) {
+  /** The latest snapshot an automatic audit would update, or null while the map or refreshes are off or nothing is scanned. */
+  private autoTarget(windowDays: ArchitectureWindowDays) {
     const { conn } = this.options;
     if (!this.isOpen() || !isArchitectureEnabled(conn) || !readAutoRefresh(conn).autoRefresh) return null;
     const row = latestSnapshotRow(conn, windowDays);
     const stored = row ? parseStoredSnapshot(row.snapshotJson) : null;
-    return row && stored?.review?.reviewCommitId ? { rowId: row.id, stored, review: stored.review } : null;
+    return row && stored ? { rowId: row.id, stored } : null;
+  }
+
+  /** The reviewed snapshot a merge's refresh would update: a merge never starts a first review. */
+  private refreshTarget(windowDays: ArchitectureWindowDays) {
+    const target = this.autoTarget(windowDays);
+    const review = target?.stored.review;
+    return target && review?.reviewCommitId ? { ...target, review } : null;
   }
 
   /** A skipped audit cools down for a day like a run one, without being reported as a run. */
@@ -908,11 +945,11 @@ export class ArchitectureService {
   }
 
   /** Runs the automatic audit unless it cannot start; `skipped` once its reason is saved instead. */
-  private async refreshDeep(windowDays: ArchitectureWindowDays, nowMs: number): Promise<'settled' | 'skipped'> {
+  private async refreshDeep(windowDays: ArchitectureWindowDays, nowMs: number, trigger: 'merge' | 'scheduled' = 'merge'): Promise<'settled' | 'skipped'> {
     const { conn } = this.options;
     const plan = await this.planRefresh(windowDays);
     // The owner may have turned refreshes or the map off, and a scan may have saved a newer row, while it was planned.
-    const latest = this.refreshTarget(windowDays);
+    const latest = trigger === 'scheduled' ? this.autoTarget(windowDays) : this.refreshTarget(windowDays);
     if (!latest || !this.isIdle() || plan.state === 'current') return 'settled';
     if (plan.state === 'blocked') {
       this.refreshRetryAt = null;

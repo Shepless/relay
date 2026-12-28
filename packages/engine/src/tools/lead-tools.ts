@@ -353,7 +353,7 @@ function checkingSummary(checking: ArchitectureView['checking']) {
 
 function baseArchitectureSummary(view: ArchitectureView) {
   return {
-    enabled: view.enabled, autoRefresh: view.autoRefresh, lastAutoRefreshAt: view.lastAutoRefreshAt, hasSnapshot: view.hasSnapshot, commitSha: view.commitSha, reviewCommitId: view.reviewCommitId,
+    enabled: view.enabled, autoRefresh: view.autoRefresh, lastAutoRefreshAt: view.lastAutoRefreshAt, schedule: view.schedule, nextRunAt: view.nextRunAt, hasSnapshot: view.hasSnapshot, commitSha: view.commitSha, reviewCommitId: view.reviewCommitId,
     historyUnavailable: view.historyUnavailable, hasBuildHistory: view.hasBuildHistory ?? false, truncated: view.truncated,
     windowDays: view.windowDays, scannedAt: view.scannedAt, fileCount: view.fileCount, auditableFileCount: view.auditableFileCount,
     healthPct: view.healthPct, watchPct: view.watchPct, troublePct: view.troublePct,
@@ -410,7 +410,8 @@ function coreArchitectureSummary(view: ArchitectureView) {
     if (fitsSummary(summary)) return summary;
   }
   return {
-    enabled: view.enabled, hasSnapshot: view.hasSnapshot, truncated: view.truncated, summaryTruncated: true, windowDays: view.windowDays,
+    enabled: view.enabled, schedule: view.schedule, nextRunAt: view.nextRunAt,
+    hasSnapshot: view.hasSnapshot, truncated: view.truncated, summaryTruncated: true, windowDays: view.windowDays,
     fileCount: view.fileCount, auditableFileCount: view.auditableFileCount, troubleCount: view.troubleCount, watchCount: view.watchCount, findingCounts: base.findingCounts,
     // Which models audited how much, and what is running now, are bounded and always kept.
     review: view.review && { ...view.review, systemSummary: clip(view.review.systemSummary, 200) },

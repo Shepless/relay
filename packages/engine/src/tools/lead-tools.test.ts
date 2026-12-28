@@ -1206,8 +1206,9 @@ test('a Relay-sized architecture summary keeps roles, flows, patterns and findin
   const many = <T>(count: number, make: (i: number) => T): T[] => Array.from({ length: count }, (_, i) => make(i));
   const words = (length: number): string => 'word '.repeat(length / 5);
   const counts = { troubleCount: 1, watchCount: 2, tone: 'trouble', statusLabel: '1 trouble spot' };
+  const schedule = { mode: 'weekly', dayOfWeek: 1, hour: 6, minute: 0 };
   const summary = await architectureSummaryOf({
-    truncated: false,
+    truncated: false, schedule, nextRunAt: 42,
     checking: { active: false, done: 4, total: 4, progressPct: 100, error: null, files: many(200, (i) => ({ path: `packages/engine/src/f${i}.ts` })), steps: many(4, () => ({ label: words(40) })) },
     parts: many(10, (i) => ({ id: `packages/p${i}`, name: `Part ${i}`, path: `packages/p${i}`, fileCount: 90, totalLines: 9000, summary: words(120), ...counts })),
     roles: many(10, (i) => ({ id: `role-${i}`, tierId: 'core', kind: 'internal', optional: false, name: `Role ${i}`, summary: words(160), paths: [`packages/p${i}`], partId: `packages/p${i}`, ...counts })),
@@ -1221,7 +1222,7 @@ test('a Relay-sized architecture summary keeps roles, flows, patterns and findin
     history: many(30, (i) => ({ scannedAt: i, healthPct: 90 })),
   });
   expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThanOrEqual(15_500);
-  expect(summary).toMatchObject({ truncated: false, summaryTruncated: true, findingCounts: { total: 22, open: 20, mayBeFixed: 0, trouble: 5, watch: 15, keptAsIs: 2 } });
+  expect(summary).toMatchObject({ truncated: false, summaryTruncated: true, schedule, nextRunAt: 42, findingCounts: { total: 22, open: 20, mayBeFixed: 0, trouble: 5, watch: 15, keptAsIs: 2 } });
   expect([summary.roles, summary.flows, summary.patterns, summary.findings].map((list) => list.length)).toEqual([10, 16, 16, 20]);
   expect(summary.checking).not.toHaveProperty('files');
   expect(summary.checking).not.toHaveProperty('steps');

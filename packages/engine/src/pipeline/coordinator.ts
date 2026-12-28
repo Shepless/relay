@@ -9,6 +9,7 @@ import { landMilestoneBranch, syncOpenPrStates, type MergedPullRequests, type Wa
 import type { Worktrees } from '../git/worktrees';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ReleaseAdapters, ReleaseRunnerOptions } from '../release/runner';
+import { readySlice } from '../release/store';
 import { preflight } from '../routing/router';
 import { parallelSlicesOf, type Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
@@ -90,6 +91,11 @@ type RunningLanding = { readonly how: MergeMode; readonly done: Promise<Landing>
 const MERGED_MILESTONE_PR = "SELECT pr_number AS prNumber, pr_url AS prUrl FROM milestones WHERE id = ? AND pr_state = 'merged' AND branch_name IS NULL";
 const MILESTONE_MERGE_MODE = 'SELECT milestone_merge_mode AS mode FROM project_settings WHERE id = 1';
 /** A completed slice of a just-landed milestone still on no release: syncing it gives `auto_on_milestone` its milestone release. */
+/** A milestone whose every slice is done and on the target branch, whatever the release cadence (`?` its id). */
+const MILESTONE_DONE = `SELECT 1 AS done FROM milestones AS m WHERE m.id = ? AND EXISTS (SELECT 1 FROM slices WHERE milestone_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM slices AS o WHERE o.milestone_id = m.id
+    AND (o.state NOT IN ('completed', 'released') OR (o.state = 'completed' AND NOT (${readySlice('o')}))))`;
+const SLICE_MILESTONE = 'SELECT milestone_id AS id FROM slices WHERE id = ?';
 const LANDED_UNPINNED = "SELECT id FROM slices WHERE milestone_id = ? AND state = 'completed' AND release_id IS NULL LIMIT 1";
 
 const WATCHDOG_INTERVAL_MS = 15_000;
@@ -998,7 +1004,8 @@ export class PipelineCoordinator {
     const releaseId = this.releases.sliceDone(sliceId);
     const runId = this.runtime.load(sliceId)?.runId;
     if (runId) await this.options.worktrees.removeForRun(runId);
-    if (releaseId) { this.options.onMilestoneCompleted?.(); this.prepareRelease(releaseId); }
+    this.milestonesDone([this.milestoneOf(sliceId)]);
+    if (releaseId) this.prepareRelease(releaseId);
     this.options.onMerged?.();
   }
 
@@ -1019,9 +1026,11 @@ export class PipelineCoordinator {
   pullRequestsMerged({ sliceIds, milestoneIds }: MergedPullRequests): void {
     for (const sliceId of sliceIds) {
       const releaseId = this.releases.sliceDone(sliceId);
-      if (releaseId) { this.options.onMilestoneCompleted?.(); this.prepareRelease(releaseId); }
+      if (releaseId) this.prepareRelease(releaseId);
     }
     for (const milestoneId of milestoneIds) this.milestoneLanded(milestoneId);
+    // Several slices of one milestone may land in one sync: it finished once.
+    this.milestonesDone([...sliceIds.map((sliceId) => this.milestoneOf(sliceId)), ...milestoneIds]);
     if (sliceIds.length > 0 && milestoneIds.length === 0) this.options.onMerged?.();
   }
 
@@ -1029,8 +1038,18 @@ export class PipelineCoordinator {
   private milestoneLanded(milestoneId: string): void {
     const row = this.conn.prepare(LANDED_UNPINNED).get(milestoneId) as { id: string } | undefined;
     const releaseId = row ? this.releases.sliceDone(row.id) : null;
-    if (releaseId) { this.options.onMilestoneCompleted?.(); this.prepareRelease(releaseId); }
+    if (releaseId) this.prepareRelease(releaseId);
     this.options.onMerged?.();
+  }
+
+  private milestoneOf(sliceId: string): string | null {
+    return (this.conn.prepare(SLICE_MILESTONE).get(sliceId) as { id: string | null } | undefined)?.id ?? null;
+  }
+
+  /** Tells `onMilestoneCompleted` once when any of `milestoneIds` just finished, independent of release cadence and open releases. */
+  private milestonesDone(milestoneIds: readonly (string | null)[]): void {
+    const done = [...new Set(milestoneIds)].some((id) => id !== null && this.conn.prepare(MILESTONE_DONE).get(id) !== undefined);
+    if (done) this.options.onMilestoneCompleted?.();
   }
 
   private prepareRelease(releaseId: string): void { if (this.releases.prepare(releaseId)) this.driveRelease(releaseId); }

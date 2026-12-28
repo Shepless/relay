@@ -253,7 +253,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'files.readDoc': { path: 'docs/rules.md', title: 'Rules', summary: 'House rules', alwaysInclude: true, body: 'Be plain', bytes: 8, mtimeMs: 1 },
   'architecture.get': {
     enabled: false,
-    autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
@@ -262,7 +262,7 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   },
   'architecture.act': {
     enabled: true,
-    autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,

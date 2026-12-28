@@ -508,14 +508,25 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
   expect(chat.reports()).toEqual([]);
 });
 
-test('a chosen schedule starts the Deep audit on its clock or event, never on a merge, and skips for free when nothing changed', async () => {
+test('a chosen schedule starts the Deep audit on its clock or event, never on a merge, and skips for free when no source changed', async () => {
   const { service, prompts, clock, merge } = await reviewedProject(async () => NO_QUALITY, () => [], 'resolved');
   const DAY = 86_400_000;
   const lastAt = async () => (await service.get()).lastAutoRefreshAt;
-  const settled = async (before: number | null) => eventually(async () => {
-    expect(await lastAt()).not.toBe(before);
-    expect((await service.get()).checking.active).toBe(false);
-  });
+  /** A due run, retried while the last audit may still be closing out (which defers it to the next tick). */
+  const runDue = async () => {
+    const before = await lastAt();
+    // Each try settles once the run it started ends.
+    await eventually(async () => { await service.runDueSchedule(); expect(await lastAt()).not.toBe(before); });
+  };
+  /** `event` starts an audit that asks the AI again, once `other` started nothing. */
+  const audits = async (event: 'release_shipped' | 'milestone_completed', other: typeof event) => {
+    const ran = prompts.length;
+    await service.onEvent(other);
+    expect(prompts).toHaveLength(ran);
+    const before = await lastAt();
+    await eventually(async () => { await service.onEvent(event); expect(await lastAt()).not.toBe(before); });
+    expect(prompts.length).toBeGreaterThan(ran);
+  };
 
   await service.setSchedule({ mode: 'daily', hour: 3, minute: 0 });
   expect(await service.get()).toMatchObject({ schedule: { mode: 'daily', hour: 3, minute: 0 }, nextRunAt: expect.any(Number), autoRefresh: true });
@@ -523,27 +534,31 @@ test('a chosen schedule starts the Deep audit on its clock or event, never on a 
   expect(prompts).toHaveLength(1);
 
   clock.now += DAY;
-  service.runDueSchedule();
-  await eventually(async () => expect((await service.get()).review?.depth).toBe('deep'));
-  await settled(null);
+  await runDue();
+  expect((await service.get()).review?.depth).toBe('deep');
   const ran = prompts.length;
   expect(ran).toBeGreaterThan(1);
 
-  const audited = await lastAt();
+  // A commit touching only docs moves HEAD, yet the due audit spends nothing.
+  await merge({ 'docs/notes.md': 'Notes\n' });
   clock.now += DAY;
-  // The finished audit may still be closing out, which defers a due run to the next tick.
-  await eventually(async () => { service.runDueSchedule(); expect(await lastAt()).not.toBe(audited); });
-  await settled(audited);
+  await runDue();
   expect(prompts).toHaveLength(ran);
 
-  await service.setSchedule({ mode: 'event', event: 'milestone_completed' });
+  await service.setSchedule({ mode: 'weekly', dayOfWeek: 1, hour: 6, minute: 0 });
   await merge({ [LOGIN]: 'export const login = 2;\n' });
-  service.onEvent('release_shipped');
   expect(prompts).toHaveLength(ran);
-  const before = await lastAt();
-  await eventually(async () => { service.onEvent('milestone_completed'); expect(await lastAt()).not.toBe(before); });
-  await eventually(() => expect(prompts.length).toBeGreaterThan(ran));
-  await settled(before);
+  clock.now += 7 * DAY;
+  await runDue();
+  expect(prompts.length).toBeGreaterThan(ran);
+
+  await service.setSchedule({ mode: 'event', event: 'release_shipped' });
+  await merge({ [LOGIN]: 'export const login = 3;\n' });
+  await audits('release_shipped', 'milestone_completed');
+
+  await service.setSchedule({ mode: 'event', event: 'milestone_completed' });
+  await merge({ [LOGIN]: 'export const login = 4;\n' });
+  await audits('milestone_completed', 'release_shipped');
 
   await service.setSchedule({ mode: 'manual' });
   expect(await service.get()).toMatchObject({ autoRefresh: false, nextRunAt: null });
@@ -2378,8 +2393,8 @@ test('a Deep plan counts the files and names both models without asking any mode
   expect(await service.planDeep(undefined, { readerModel: { runner: 'claude', model: 'opus' } })).toMatchObject({ state: 'ready' });
 });
 
-test('a Deep audit of more than 8 or 32 groups is ready and starts without confirmation', async () => {
-  const { service, repoDir, asked } = auditedFixture();
+test('a Deep audit of more than 8 or 32 groups is ready and starts without confirmation, also after a merge', async () => {
+  const { service, repoDir, asked } = auditedFixture({ debounceMs: 0 });
   addGroups(repoDir, 9);
   const plan = await service.planDeep();
   expect(plan).toMatchObject({ state: 'ready', planId: expect.any(String) });
@@ -2393,6 +2408,12 @@ test('a Deep audit of more than 8 or 32 groups is ready and starts without confi
   const huge = await service.planDeep();
   expect(huge).toMatchObject({ state: 'ready', reason: null });
   expect(huge.chunks).toBeGreaterThan(32);
+
+  // The default after-merge schedule audits every group on its own, never refusing for their count.
+  const readers = asked.filter(({ pass }) => pass === 'reader').length;
+  service.onPostMerge();
+  await eventually(async () => expect((await service.get()).review?.deepAudit).toMatchObject({ state: 'complete', chunks: huge.chunks }));
+  expect(asked.filter(({ pass }) => pass === 'reader').length - readers).toBe(huge.chunks);
 });
 
 test('only a Reader and synthesis are refused every tool by a real runner', async () => {

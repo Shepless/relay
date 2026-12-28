@@ -182,9 +182,9 @@ const pipeline = new PipelineCoordinator({
   playbooks,
   abTests,
   onMerged: () => architecture.onPostMerge(),
-  onMilestoneCompleted: () => architecture.onEvent('milestone_completed'),
+  onMilestoneCompleted: () => void architecture.onEvent('milestone_completed'),
   onReleased: (release, milestoneIds) => {
-    architecture.onEvent('release_shipped');
+    void architecture.onEvent('release_shipped');
     triggers.onEvent('release_shipped', { releaseId: release.id, milestoneIds: milestoneIds.join(','), version: release.version });
   },
   ...liveAdapters({

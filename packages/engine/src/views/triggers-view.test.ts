@@ -12,6 +12,7 @@ import { TriggerEngine } from '../pipeline/triggers';
 import { EngineSession } from './session';
 import { ReminderEngine } from '../pipeline/reminders';
 import { SCANNER_VERSION, type ArchitectureScanSnapshot } from '../architecture/scanner';
+import { ArchitectureService } from '../architecture/service';
 import { latestSnapshotRow, saveSnapshotRow, setArchitectureEnabled, setAutoRefresh, updateSnapshotReview } from '../architecture/store';
 import { triggersSource } from './triggers-view';
 
@@ -49,9 +50,11 @@ const openRuns = (conn: ReturnType<typeof openProjectDatabase>) => ({
  * An engine session serving its project's triggers over a real `TriggerEngine`, whose playbook runs are plain `runs`
  * rows (open until ended by hand) and whose minute timer is held here: `ticking()` says whether it still runs.
  */
-function engine() {
+function engine({ beforeStart }: { beforeStart?: (conn: ReturnType<typeof openProjectDatabase>) => void } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-triggers-view-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  beforeStart?.(conn);
+  const architecture = new ArchitectureService({ conn, repoDir: dir, now: () => T0 });
   const sent: EngineToServer[] = [];
   let ticking = false;
   const playbooks = openRuns(conn);
@@ -62,7 +65,7 @@ function engine() {
   const reminders = new ReminderEngine({ conn, onMail: () => undefined, now: () => T0, setTimer: () => () => undefined });
   const session = new EngineSession({
     conn, blobs: new BlobStore(join(dir, 'blobs')),
-    send: (message) => sent.push(message), triggers, reminders, version: '3.0.0', onClosed: () => undefined, now: () => T0, summaryDebounceMs: 0,
+    send: (message) => sent.push(message), triggers, reminders, architecture, version: '3.0.0', onClosed: () => undefined, now: () => T0, summaryDebounceMs: 0,
   });
   cleanups.push(async () => {
     await session.drain();
@@ -79,7 +82,7 @@ function engine() {
   const view = (): unknown => sent.findLast((m) => m.type === 'view.patch')?.view;
   const syncs = (): unknown[] => sent.filter((m) => m.type === 'sync.triggers');
   const objectives = (): string[] => (conn.prepare('SELECT objective FROM runs ORDER BY rowid').all() as { objective: string }[]).map((row) => row.objective);
-  return { conn, session, triggers, reminders, sent, rpc, view, syncs, objectives, ticking: () => ticking };
+  return { conn, session, triggers, reminders, architecture, sent, rpc, view, syncs, objectives, ticking: () => ticking };
 }
 
 test('the triggers view reads again for a trigger write or a run a trigger started, and runs no query for any other run', () => {
@@ -205,6 +208,31 @@ test('a milestone release completing fires an enabled release_shipped trigger wi
 
   const objectives = (conn.prepare('SELECT objective FROM runs WHERE release_id IS NULL').all() as { objective: string }[]).map((row) => row.objective);
   expect(objectives).toEqual([expect.stringMatching(new RegExp(`^After release[\\s\\S]*- releaseId: ${releaseId}\\n- milestoneId: m1\\n- version: v1\\.0\\.0$`))]);
+});
+
+test('a timed Deep audit schedule wakes the hibernated engine: sync.triggers carries its next run from start through the drain', async () => {
+  const daily = { mode: 'daily', hour: 3, minute: 0 } as const;
+  /** The next 03:00 UTC after T0. */
+  const NEXT = Date.UTC(2026, 11, 10, 3);
+  const e = engine({ beforeStart: (conn) => {
+    setArchitectureEnabled(conn, true);
+    conn.prepare('UPDATE project_settings SET architecture_schedule_json = ?, architecture_schedule_updated_at = ? WHERE id = 1').run(JSON.stringify(daily), T0);
+  } });
+  expect(e.syncs()).toEqual([{ type: 'sync.triggers', nextScheduleAt: NEXT, hasPreviewTrigger: false }]);
+
+  await e.rpc('architecture.act', { op: 'setSchedule', schedule: { mode: 'weekly', dayOfWeek: 1, hour: 6, minute: 0 } });
+  await settle();
+  expect(e.syncs().at(-1)).toMatchObject({ nextScheduleAt: Date.UTC(2026, 11, 14, 6) });
+
+  await e.rpc('architecture.act', { op: 'setEnabled', enabled: false });
+  await settle();
+  expect(e.syncs().at(-1)).toMatchObject({ nextScheduleAt: null });
+
+  await e.rpc('architecture.act', { op: 'setSchedule', schedule: daily });
+  setArchitectureEnabled(e.conn, true);
+  await settle();
+  await e.session.drain();
+  expect(e.sent.slice(-2)).toEqual([{ type: 'sync.triggers', nextScheduleAt: NEXT, hasPreviewTrigger: false }, { type: 'lifecycle.drained' }]);
 });
 
 test('the view lists the audit schedule only while the map is on, and reminders with their chat, live until cancelled', async () => {

@@ -196,8 +196,9 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     },
   };
   const mailed: string[] = [];
+  let milestonesCompleted = 0;
   const pipeline = new PipelineCoordinator({
-    conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), ...wired,
+    conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), onMilestoneCompleted: () => { milestonesCompleted += 1; }, ...wired,
     ...(existsSync(join(dir, 'worker-jobs')) ? { remoteJobsDir: join(dir, 'worker-jobs') } : {}),
     // Only GitHub is stood in for: the live landing adapters' git work is real.
     ...(github && 'milestoneLanding' in wired ? { milestoneLanding: { ...wired.milestoneLanding, run: github } } : {}),
@@ -228,7 +229,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     sessions.splice(sessions.indexOf(session), 1);
     crashed.push(conn);
   };
-  return { conn, blobs, session, pipeline, sent, calls, published, mailed, connect, view, crash, repo: wired.repo, heard: wired.heard };
+  return { conn, blobs, session, pipeline, sent, calls, published, mailed, milestonesCompleted: () => milestonesCompleted, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }
 
 /**
@@ -312,6 +313,8 @@ describe('Work mutations run live through relay-engine', () => {
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => state(e, 's1') === 'completed', true);
     expect(releaseState(e)).toBeUndefined();
+    // No release opens under the manual cadence, yet the milestone's last slice landing still finishes it.
+    await until(() => e.milestonesCompleted() === 1, true);
 
     await expect(rpc(e, 'release.cut', { version: 'next' })).rejects.toThrow('not a semver version');
     expect(releaseState(e)).toBeUndefined();
@@ -452,7 +455,9 @@ describe('Work mutations run live through relay-engine', () => {
     const e = await engine(project({ s1: 'docs' }));
     await e.connect();
     e.conn.prepare("UPDATE slices SET state = 'completed', pr_state = 'merged', landed_branch = 'main' WHERE id = ?").run(ids.s1);
-    e.pipeline.pullRequestsMerged({ sliceIds: [ids.s1], milestoneIds: [] });
+    // Its PR and its milestone's landing reported in one sync finish the milestone once.
+    e.pipeline.pullRequestsMerged({ sliceIds: [ids.s1], milestoneIds: [M1] });
+    expect(e.milestonesCompleted()).toBe(1);
     await until(() => releaseState(e) === 'awaiting_gate', true);
     expect(e.conn.prepare('SELECT milestone_id AS milestoneId FROM releases').get()).toEqual({ milestoneId: M1 });
   });

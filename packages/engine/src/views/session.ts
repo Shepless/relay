@@ -311,7 +311,7 @@ export interface EngineSessionOptions {
    */
   readonly reminders?: Pick<ReminderEngine, 'nextScheduleAt' | 'scheduled' | 'cancel' | 'clearSent' | 'close'>;
   /** Codebase architecture scanner & incremental AI review service; closed with the drain. */
-  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'planDeep' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'setSchedule' | 'railState' | 'close'>;
+  readonly architecture?: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'planDeep' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'setSchedule' | 'nextScheduleAt' | 'railState' | 'close'>;
   /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
   readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the project checks they started (after the chats' runners). */
@@ -697,11 +697,9 @@ export class EngineSession {
   }
 
   private onDbChange(change: { readonly table: string; readonly entityId: string | number }): void {
-    const { triggers, reminders } = this.options;
+    const { triggers } = this.options;
     if (['slices', 'releases', 'runs', 'project_settings'].includes(change.table)) this.scheduleSync('sync.summary');
-    if ((change.table === 'workflow_triggers' && triggers) || (change.table === 'chat_reminders' && reminders)) {
-      this.scheduleSync('sync.triggers');
-    }
+    if (this.movesWakeHint(change.table)) this.scheduleSync('sync.triggers');
     if (change.table === 'inbox_state') this.snoozes.arm();
     if (this.inboxHead.tables.has(change.table)) {
       const ids = this.headChanges.get(change.table) ?? new Set();
@@ -712,6 +710,13 @@ export class EngineSession {
     if (triggers && change.table === 'baselines') queueMicrotask(() => this.fireOnBaseline(triggers, change.entityId));
   }
 
+  /** Whether a write to `table` may move what `sync.triggers` tells the host: a trigger, a reminder, or the audit schedule. */
+  private movesWakeHint(table: string): boolean {
+    const { triggers, reminders, architecture } = this.options;
+    return (table === 'workflow_triggers' && !!triggers) || (table === 'chat_reminders' && !!reminders)
+      || (table === 'project_settings' && !!architecture);
+  }
+
   private closeSchedulers(): void {
     this.snoozes.close();
     this.options.wakes?.close();
@@ -720,15 +725,19 @@ export class EngineSession {
   }
 
   private sendTriggersSync(): void {
-    if (this.options.triggers || this.options.reminders) this.options.send(this.triggersSync());
+    if (this.options.triggers || this.options.reminders || this.options.architecture) this.options.send(this.triggersSync());
   }
 
-  /** What the host wakes this engine by once it hibernates: the earliest trigger or reminder schedule, and whether a preview crash fires anything. */
+  /**
+   * What the host wakes this engine by once it hibernates: the earliest trigger, reminder or timed Deep audit schedule,
+   * and whether a preview crash fires anything.
+   */
   private triggersSync(): Extract<EngineToServer, { type: 'sync.triggers' }> {
-    const { triggers, reminders } = this.options;
+    const { triggers, reminders, architecture } = this.options;
     const summary = triggers ? triggers.scheduleSummary() : { nextScheduleAt: null, hasPreviewTrigger: false };
-    const reminderAt = reminders?.nextScheduleAt() ?? null;
-    const nextScheduleAt = summary.nextScheduleAt === null ? reminderAt : reminderAt === null ? summary.nextScheduleAt : Math.min(summary.nextScheduleAt, reminderAt);
+    const times = [summary.nextScheduleAt, reminders?.nextScheduleAt() ?? null, architecture?.nextScheduleAt() ?? null]
+      .filter((at): at is number => at !== null);
+    const nextScheduleAt = times.length > 0 ? Math.min(...times) : null;
     return { type: 'sync.triggers', nextScheduleAt, hasPreviewTrigger: summary.hasPreviewTrigger };
   }
 
