@@ -98,7 +98,8 @@ async function slice({ needsMachine = false, tools }: { needsMachine?: boolean; 
   const [runId, dispatchId] = [randomUUID(), randomUUID()];
   addSlice(conn, 's1', 'active');
   conn.prepare("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, 's1', 'Check', '[]', 'active', 1, 1)").run(runId);
-  conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES (?, ?, 'test', 'command', 'running', 1, 1)").run(dispatchId, runId);
+  conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES (?, ?, 'test', 'command', 'running', ?, ?)")
+    .run(dispatchId, runId, Date.now(), Date.now());
   conn.db.exec("INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES ('s1', 1, 'tests', 'Pass', 'tests', 0)");
   if (needsMachine || tools !== undefined) {
     const declared = { version: 1, os: [process.platform], ...(needsMachine ? { requires: ['gpu'] } : {}), ...(tools === undefined ? {} : { setup: 'tools.sh', path: ['bin'] }) };
@@ -211,11 +212,13 @@ test.each([
   ['second-opinion-pass', WORKER_ONLY, {}, [true, false], { passed: true }, ['failed', 'passed'], 1],
   ['second-opinion-fail-clean', BOTH_FAIL, {}, [true, false], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
   ['second-opinion-local-refused', WORKER_ONLY, { needsMachine: true }, [true, false], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
-  ['second-opinion-no-time-left', WORKER_ONLY, { timeoutMs: 1000 }, [true], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
-])('%s', async (_name, command, { needsMachine, timeoutMs }: { needsMachine?: boolean; timeoutMs?: number }, asks, outcome, outcomes, marked) => {
+  // the step began long before the send (a lease wait, say): the worker's few seconds fit, but the step's limit is nearly spent
+  ['second-opinion-no-time-left', WORKER_ONLY, { timeoutMs: 600_000, startedAgoMs: 582_000 }, [true], { passed: false, failureKind: 'tests_failed' }, ['failed'], 0],
+])('%s', async (_name, command, { needsMachine, timeoutMs, startedAgoMs }: { needsMachine?: boolean; timeoutMs?: number; startedAgoMs?: number }, asks, outcome, outcomes, marked) => {
   if (worker.killed) await startWorker();
   const { repo, conn, blobs, asked, check, close } = await slice(needsMachine ? { needsMachine } : {});
   try {
+    if (startedAgoMs) conn.prepare('UPDATE step_dispatches SET created_at = ?').run(Date.now() - startedAgoMs);
     expect(await check(jobsFor(repo), '', undefined, [{ cwd: '.', command }], timeoutMs)).toMatchObject(outcome);
     expect(asked).toEqual(asks);
     const rows = conn.prepare('SELECT outcome, output_hash AS hash FROM check_runs ORDER BY id').all() as { outcome: string; hash: string }[];
@@ -223,6 +226,8 @@ test.each([
     expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE json_extract(config_json, '$.overruled.workerId') = ?").get(workerId)).toEqual({ n: marked });
     // a failure that stands carries one computer's output only: this one's when it ruled, else the worker's
     if (_name === 'second-opinion-fail-clean') expect(blobs.read(rows[0]!.hash)).toContain('from here');
+    // the dispatch names the computer whose result stands
+    expect(conn.prepare('SELECT worker_id AS id FROM step_dispatches').get()).toEqual({ id: marked || _name === 'second-opinion-fail-clean' ? null : workerId });
   } finally {
     close();
   }

@@ -40,7 +40,7 @@ import type { UnifiedHold } from './fsm';
 import { REBASE_REPAIR, REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { excerptFailures } from './log-excerpt';
 import { evaluateCheckHealth, keptOutput } from '../efficiency/check-health';
-import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn } from './remote';
+import { BuildMovedError, openRemoteTurn, placedChecks, runChecksHere, type Overruled, type PlacedCheckOptions, type RemoteTurn, type SecondOpinion } from './remote';
 import { jobInputs, type JobInputs } from './job-inputs';
 import { RemoteJobError, type RemoteJobs } from './remote-jobs';
 import { insertCheckRun, parallelOf, PLACED_TIMEOUT_MS } from './project-check';
@@ -487,7 +487,7 @@ async function executeChecks(
   // A check outside a slice (a merge retest, a release's clean checkout) goes to a worker only when the project needs one.
   if (deps.remoteJobs && (record || need)) {
     const placed = await placedChecks(deps.conn, record?.runId ?? randomUUID(), deps.remoteJobs, { ...options, timeoutMs: record?.step.timeout_ms ?? PLACED_TIMEOUT_MS }, lease,
-      (workerId) => { if (record) setWorker(deps, record.dispatchId, workerId); }, record ? { now: deps.now } : undefined);
+      (workerId) => { if (record) setWorker(deps, record.dispatchId, workerId); }, record ? secondOpinionOf(deps, record) : undefined);
     options.signal.throwIfAborted();
     await assertUnmoved(record);
     placed.collision?.onCollision();
@@ -526,6 +526,14 @@ function outcomeOf(ran: readonly RanCheck[]): CheckRun {
     return `The project check${check.cwd === '.' ? '' : ` in ${check.cwd}`}: ${result.summary}${log}\n${excerptFailures(result.output.trim(), tail)}`;
   }).join('\n\n');
   return { passed: false, failureKind: rollupOf(ran) as FailureKind, summary };
+}
+
+const SELECT_DISPATCH_START = 'SELECT created_at AS createdAt FROM step_dispatches WHERE id = ?';
+
+/** The step's limit runs out `timeout_ms` after its dispatch was created, as the watchdog reaps it (`watchdog.ts` `broken`). */
+function secondOpinionOf(deps: Pick<CheckDeps, 'conn' | 'now'>, record: CheckRecord): SecondOpinion {
+  const { createdAt } = deps.conn.prepare(SELECT_DISPATCH_START).get(record.dispatchId) as { createdAt: number };
+  return { now: deps.now, deadline: createdAt + (record.step.timeout_ms ?? PLACED_TIMEOUT_MS) };
 }
 
 /** Keeps each run in `check_runs` (its output as a blob) and, when every check that ran passed, marks met the slice's test- and check-proved checks and, on a docs-only change (`docs`, its files), those its doc paths prove. */

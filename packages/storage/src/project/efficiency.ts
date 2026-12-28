@@ -309,7 +309,9 @@ const BETWEEN = `FROM step_dispatches AS x INDEXED BY step_dispatches_run_create
 /**
  * From each passed run `p` back to the check step before its own, where the same command in the same folder must have
  * failed its tests: a check that was skipped or replaced says nothing. A commit between the two (a head other than the
- * one built before the failure) means something changed. The bounded span drives it (CROSS JOIN fixes the order).
+ * one built before the failure) means something changed. A check whose worker's failure this computer overruled
+ * (`$.overruled`) passed, so its kept failed rows are evidence against the worker, never a failure a repair answered.
+ * The bounded span drives it (CROSS JOIN fixes the order).
  */
 const SELECT_UNCHANGED_REPAIRS = `SELECT c.cwd AS cwd, coalesce(c.slice_id, f.run_id) AS workId, c.output_hash AS outputHash, f.created_at AS createdAt
   FROM check_runs AS p
@@ -319,6 +321,7 @@ const SELECT_UNCHANGED_REPAIRS = `SELECT c.cwd AS cwd, coalesce(c.slice_id, f.ru
     ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)
   CROSS JOIN check_runs AS c INDEXED BY check_runs_dispatch ON c.dispatch_id = f.id AND c.cwd = p.cwd AND c.command = p.command
   WHERE p.id > ? AND p.id <= ? AND p.outcome = 'passed' AND f.created_at >= ?
+    AND json_extract(f.config_json, '$.overruled') IS NULL
     AND c.classification = 'tests_failed' AND c.output_hash IS NOT NULL
     AND EXISTS (SELECT 1 ${BETWEEN} AND x.step_type = 'repair')
     AND NOT EXISTS (SELECT 1 ${BETWEEN} AND x.head_commit IS NOT NULL

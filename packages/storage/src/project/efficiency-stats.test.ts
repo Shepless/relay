@@ -228,6 +228,9 @@ test('unchangedRepairs() reads only failed checks whose own command passed next,
   cycle([API], null, [API]); // the step failed on something else
   cycle([FAILED], 'c2', [API]); // a commit fixed it
   add('command', null, [FAILED]); add('command', null, [API]); // no repair
+  // a worker's failure overruled here: the check passed, so the later repair answered nothing it found
+  const overruled = cycle([FAILED, API], null, [API]);
+  db.prepare(`UPDATE step_dispatches SET config_json = json_object('overruled', json_object('v', 1, 'workerId', 'w')) WHERE id = ?`).run(`d${overruled}`);
 
   const { rows, sql } = readAndPlan(db, (store) => store.unchangedRepairs({ after: 0, last: 1_000 }, 0));
   expect(rows).toEqual([besideAnother, sameHead].map((failedAt) => ({ cwd: 'api', workId: 'r', outputHash: String(failedAt).padStart(64, '0'), createdAt: failedAt })));

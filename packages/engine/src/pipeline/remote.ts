@@ -28,8 +28,11 @@ export type PlacedCheckOptions = Omit<Parameters<typeof runChecks>[0], 'env' | '
 };
 type Options = PlacedCheckOptions & { timeoutMs: number };
 
-/** Asks this computer to rule once on a recorded check a worker found failing; `now` is the injected clock the time guard reads. */
-export interface SecondOpinion { readonly now: () => number }
+/**
+ * Asks this computer to rule once on a recorded check a worker found failing. `deadline` is when the step's limit runs out,
+ * counted from the dispatch's start as the watchdog counts it (so lease waits before the send count too); `now` is the injected clock.
+ */
+export interface SecondOpinion { readonly now: () => number; readonly deadline: number }
 
 /** Time to keep in hand beyond the worker attempt's own length, so the run here is not cut off at the step's limit. */
 const SECOND_OPINION_MARGIN_MS = 30_000;
@@ -144,14 +147,16 @@ export async function placedChecks(
   /** This computer's ruling on the worker's failure; the worker's own result stands when this computer cannot or should not rule. */
   const rulingHere = async (placed: Awaited<ReturnType<typeof dispatch>>) => {
     if (!secondOpinion || !sent || rollupOf(placed.ran) !== 'tests_failed') return placed;
-    const elapsed = secondOpinion.now() - sentAt;
-    if (options.timeoutMs - elapsed < elapsed + SECOND_OPINION_MARGIN_MS) return placed;
+    const now = secondOpinion.now();
+    if (secondOpinion.deadline - now < now - sentAt + SECOND_OPINION_MARGIN_MS) return placed;
     try {
-      const here = await lease(false)(local, options.signal);
-      const verdict = rollupOf(here.ran);
-      if (verdict === 'passed') return { ...here, overruled: { workerId: workerId!, ran: placed.ran } };
+      // the dispatch keeps naming the worker until this computer's verdict replaces its result
+      const ran = await lease(false)(grant => runChecksHere(options, work => work(grant)), options.signal);
+      const verdict = rollupOf(ran);
       // a run here that did not finish says nothing against the worker's failure
-      return verdict === 'tests_failed' ? here : placed;
+      if (verdict !== 'passed' && verdict !== 'tests_failed') return placed;
+      placedOn(null);
+      return verdict === 'passed' ? { ran, collision: undefined, overruled: { workerId: workerId!, ran: placed.ran } } : { ran, collision: undefined };
     } catch (error) {
       if (error instanceof NoMachineError) return placed;
       throw error;
