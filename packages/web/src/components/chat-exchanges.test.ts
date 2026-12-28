@@ -87,6 +87,15 @@ test('a screenshot is a kept record: a turn_artifact notice and a playbook step 
     text: JSON.stringify({ runId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', workflowSlug: 'qa', title: 'QA', objective: '', initiatedBy: 'owner', state: 'completed', steps: [{ name: 'shoot', status: 'succeeded', artifacts: [shot] }], error: null }),
   };
   expect(findPlaybookRun([run], '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as RunId)?.steps[0]?.artifacts).toEqual([shot]);
+
+  // parallel lanes ride the step; a single lane (or none, as on older cards) leaves the step as it was
+  const A = '11111111-1111-4111-8111-111111111111';
+  const lane = (n: number, state: string, sessionId: string | null) => ({ lane: n, state, sessionId, runner: 'claude', model: `m${n}` });
+  const lanesOf = (lanes: object[]) => findPlaybookRun([{ ...run, text: JSON.stringify({ ...JSON.parse(run.kind === 'notice' ? run.text : '{}'), steps: [{ name: 'shoot', status: 'succeeded', lanes }] }) }], '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d' as RunId)?.steps[0]?.lanes;
+  expect(lanesOf([lane(0, 'succeeded', A), lane(1, 'failed', null), { lane: 2, state: 'bogus' }])).toEqual([
+    { lane: 0, state: 'succeeded', sessionId: A, runner: 'claude', model: 'm0' }, { lane: 1, state: 'failed', sessionId: null, runner: 'claude', model: 'm1' },
+  ]);
+  expect(lanesOf([lane(0, 'succeeded', A)])).toBeUndefined();
 });
 
 test('a playbook parked at its gate reads awaiting_gate with its waiting gate step, and a settled gate keeps its note', () => {

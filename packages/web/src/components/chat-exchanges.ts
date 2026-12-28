@@ -79,6 +79,17 @@ export interface PlaybookStep {
   readonly endedAt: number | null;
   /** What the owner said as they approved this gate step, when they said anything. */
   readonly gateNote?: string;
+  /** Every model lane of a step that ran several side by side, in lane order; absent on single-model steps and older cards. */
+  readonly lanes?: readonly PlaybookLane[];
+}
+
+/** One model's lane of a parallel playbook step: its own session, so its own transcript. */
+export interface PlaybookLane {
+  readonly lane: number;
+  readonly state: 'running' | 'succeeded' | 'failed' | 'interrupted' | 'revised';
+  readonly sessionId: SessionId | null;
+  readonly runner?: string;
+  readonly model?: string;
 }
 
 /** A playbook run, as the engine's `playbook_run` notice carries it (JSON in its text). */
@@ -159,6 +170,7 @@ function proposalFrom({ id, pack, file, summary }: Record<string, unknown>, stat
 }
 
 const RUN_STATES: ReadonlySet<string> = new Set<PlaybookRun['state']>(['running', 'awaiting_gate', 'completed', 'failed', 'stopped']);
+const LANE_STATES: ReadonlySet<string> = new Set<PlaybookLane['state']>(['running', 'succeeded', 'failed', 'interrupted', 'revised']);
 const STEP_STATUSES: ReadonlySet<string> = new Set<PlaybookStepStatus>(['pending', 'running', 'waiting', 'succeeded', 'failed', 'stopped']);
 const time = (value: unknown): number | null => (typeof value === 'number' ? value : null);
 /** Each card read once per revision: a revised notice is a new item object, so a regroup re-reads only what changed. */
@@ -200,7 +212,23 @@ function playbookStepFrom(raw: unknown): PlaybookStep[] {
     name, type: str(type) ? type : 'agent', status: status as PlaybookStepStatus, artifacts: kept,
     ...playbookAttemptOf(step), startedAt: time(startedAt), endedAt: time(endedAt),
     ...(str(gateNote) ? { gateNote } : {}),
+    ...playbookLanesOf(step.lanes),
   }];
+}
+
+/** The lanes of a parallel step; nothing for a single-model step or a card from before lanes. */
+function playbookLanesOf(raw: unknown): Pick<PlaybookStep, 'lanes'> | null {
+  if (!Array.isArray(raw)) return null;
+  const lanes = raw.flatMap((each: unknown): PlaybookLane[] => {
+    if (typeof each !== 'object' || each === null) return [];
+    const { lane, state, sessionId, runner, model } = each as Record<string, unknown>;
+    if (typeof lane !== 'number' || typeof state !== 'string' || !LANE_STATES.has(state)) return [];
+    return [{
+      lane, state: state as PlaybookLane['state'], sessionId: str(sessionId) && isId('session', sessionId) ? sessionId : null,
+      ...(str(runner) ? { runner } : {}), ...(str(model) ? { model } : {}),
+    }];
+  });
+  return lanes.length > 1 ? { lanes } : null;
 }
 
 function playbookAttemptOf({ sessionId, runner, model, effort }: Record<string, unknown>): Pick<PlaybookStep, 'sessionId' | 'runner' | 'model' | 'effort'> {

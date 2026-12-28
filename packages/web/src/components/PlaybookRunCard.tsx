@@ -6,7 +6,7 @@ import { formatElapsed } from './update-splash-state';
 import { stepLabel } from './roadmap-card-model';
 import { S1StepTrack, StepNode } from './StepTrack';
 import { Textarea } from '../ui/textarea';
-import type { PlaybookRun, PlaybookStep } from './chat-exchanges';
+import type { PlaybookLane, PlaybookRun, PlaybookStep } from './chat-exchanges';
 import { CardStatus, CardActions, InlineCard } from './InlineCard';
 import { plainTitle, remainingMarkdown } from './display-subject';
 import { Button } from './relay/Button';
@@ -221,7 +221,8 @@ function RunDetails({ run, actions, recordUrl, openRecord, track = false }: Play
       <ol className="-mx-2 flex min-w-0 flex-col gap-0.5" aria-label="Steps">
         {run.steps.map((step) => (
           <li key={step.name} className="min-w-0">
-            <StepRow step={step} quiet={track} onOpen={actions !== null && step.sessionId !== null ? () => actions.openStep(run, step) : null} />
+            <StepRow step={step} quiet={track} onOpen={actions !== null && step.sessionId !== null && step.lanes === undefined ? () => actions.openStep(run, step) : null} />
+            {step.lanes !== undefined && <LaneList name={step.name} lanes={step.lanes} onOpen={actions === null ? null : (lane) => actions.openStep(run, laneStepOf(step, lane))} />}
             <div className="flex min-w-0 flex-col gap-1 pl-4">
               <StepKept step={step} recordUrl={recordUrl} openRecord={openRecord} />
             </div>
@@ -230,6 +231,35 @@ function RunDetails({ run, actions, recordUrl, openRecord, track = false }: Play
       </ol>
       {run.error !== null && <p className="small break-words text-destructive">{run.error}</p>}
     </div>
+  );
+}
+
+const LANE_WORD: Readonly<Record<PlaybookLane['state'], string>> = {
+  running: 'Running', succeeded: 'Succeeded', failed: 'Failed', interrupted: 'Interrupted', revised: 'Replaced',
+};
+const LANE_STEP_STATUS: Readonly<Record<PlaybookLane['state'], PlaybookStep['status']>> = {
+  running: 'running', succeeded: 'succeeded', failed: 'failed', interrupted: 'stopped', revised: 'succeeded',
+};
+
+/** A lane as a step of its own, so the step's transcript opener opens that model's session, not the step's latest. */
+export const laneStepOf = <S extends Pick<PlaybookStep, 'status' | 'sessionId' | 'runner' | 'model'>>(step: S, lane: Pick<PlaybookLane, 'state' | 'sessionId' | 'runner' | 'model'>): S => ({
+  ...step, sessionId: lane.sessionId, status: LANE_STEP_STATUS[lane.state], runner: lane.runner, model: lane.model,
+});
+
+/** The models a step ran side by side, one row each; a lane with a session opens its own transcript. */
+export function LaneList({ name, lanes, onOpen }: { readonly name: string; readonly lanes: readonly PlaybookLane[]; readonly onOpen: ((lane: PlaybookLane) => void) | null }) {
+  return (
+    <ul aria-label={`${name} models`} className="flex min-w-0 flex-col gap-0.5 pl-4">
+      {lanes.map((lane) => (
+        <li key={lane.lane} className="flex min-h-7 min-w-0 items-center gap-2">
+          {lane.model === undefined ? <span className="small">Model {lane.lane + 1}</span> : <ModelBadge model={lane.model} runner={lane.runner} size={14} className="inline-flex min-w-0 items-center gap-1" />}
+          <span className="caption text-muted-foreground">{LANE_WORD[lane.state]}</span>
+          {onOpen !== null && lane.sessionId !== null && (
+            <Button size="sm" variant="ghost" className="ml-auto shrink-0 px-1 text-xs text-primary" iconRight="arrow-right" aria-label={`Open ${lane.model ?? `model ${lane.lane + 1}`} transcript for ${name}`} onClick={() => onOpen(lane)}>Transcript</Button>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 

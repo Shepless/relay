@@ -122,6 +122,19 @@ test('the human gate keeps a draft across tabs, requires feedback to revise and 
   expect(screen.actions.stop).toHaveBeenCalledWith(RUN);
   act(() => button('Artifacts').click());
 });
+test('a step that ran several models lists each lane and opens that lane\'s own transcript', () => {
+  const screen = open();
+  const OTHER = '99999999-9999-4999-8999-999999999999' as SessionId;
+  const lane = (n: number, sessionId: SessionId, model: string) => ({ lane: n, state: 'succeeded', sessionId, runner: 'claude', model, artifacts: [] });
+  const done = run('completed');
+  screen.show({ ...done, steps: [{ ...done.steps[0]!, lanes: [lane(0, SESSION, 'opus-5'), lane(1, OTHER, 'sonnet-5')] }] });
+  act(() => button('Transcript').click());
+  expect(button('Open research transcript')).toBeUndefined(); // the step row defers to its lanes
+  const rows = Array.from(dialog()!.querySelectorAll('ul[aria-label="research models"] li'), (each) => each.textContent);
+  expect(rows).toEqual(['Opus 5SucceededTranscript', 'Sonnet 5SucceededTranscript']);
+  act(() => button('Open sonnet-5 transcript for research').click());
+  expect(Array.from(document.querySelectorAll('[role="dialog"] h2'), (each) => each.textContent).at(-1)).toBe('Find the best launch week. · research');
+});
 const DISPATCH = '77777777-7777-4777-8777-777777777777';
 const dispatch = (name: string, over: object = {}) => ({ name, type: 'agent', status: 'succeeded', startedAt: 1_000, dispatchId: DISPATCH, ...over });
 test('each step shows its latest dispatch\'s tokens and a handoff pill that unfolds, read from pipeline.runs by run id', async () => {

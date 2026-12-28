@@ -7,7 +7,7 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import type { ViewValue } from '../transport/ws';
 import { elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { RAIL_ENTER_MOTION, RAIL_EXIT_MS, RailGroup } from './lead-rail-parts';
-import { playbookStepMs, spent, TRACK_STATE } from './PlaybookRunCard';
+import { LaneList, laneStepOf, playbookStepMs, spent, stepAgentOf, TRACK_STATE } from './PlaybookRunCard';
 import { reviewTitle } from './ArchitectureReviewCard';
 import { formatElapsed } from './update-splash-state';
 import { Progress } from './relay/Form';
@@ -60,7 +60,7 @@ function railWorkOf(value: ViewValue<'workRail'>): RailWork {
   const queued = value.queued.map((slice, index) => ({ slice, status: sliceStatusOf(slice, { queuePosition: index + 1 }) }));
   const playbooks = value.playbooks.filter((run) => run.state === 'running');
   const architecture = value.architecture ?? null;
-  const shownSessions = new Set(value.playbooks.flatMap((run) => run.steps.flatMap((step) => (step.sessionId === null ? [] : [step.sessionId]))));
+  const shownSessions = new Set(value.playbooks.flatMap((run) => run.steps.flatMap((step) => [step.sessionId, ...(step.lanes?.map((lane) => lane.sessionId) ?? [])].filter((id) => id !== null))));
   if (architecture?.sessionId) shownSessions.add(architecture.sessionId);
   const abTests = value.abTests ?? [];
   for (const { sessionIds } of abTests) for (const id of sessionIds) shownSessions.add(id);
@@ -159,7 +159,7 @@ function playbookStep(step: RailPlaybook['steps'][number], now: number) {
 }
 
 /** A playbook run as a rail card, opening its inspector. */
-function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void }) {
+function PlaybookRow({ run, now, onOpenPlaybook, onOpenAgent }: { readonly run: RailPlaybook; readonly now: number; readonly onOpenPlaybook: (runId: RunId) => void; readonly onOpenAgent: (agent: RunningAgent) => void }) {
   const active = run.steps.find(step => step.status === 'running');
   const since = active?.startedAt ?? run.createdAt;
   const showSteps = run.steps.length > 1;
@@ -174,6 +174,15 @@ function PlaybookRow({ run, now, onOpenPlaybook }: { readonly run: RailPlaybook;
         </span>
       } />
       {showSteps && <S1StepTrack steps={run.steps.map(step => playbookStep(step, now))} />}
+      {active?.lanes !== undefined && (
+        // The card itself opens the run; a lane opens its own model's transcript instead.
+        <div onClick={(event) => event.stopPropagation()}>
+          <LaneList name={active.name} lanes={active.lanes} onOpen={(lane) => {
+            const agent = stepAgentOf(displaySubject(run.objective, run.title, 140), laneStepOf(active, lane));
+            if (agent !== null) onOpenAgent(agent);
+          }} />
+        </div>
+      )}
     </ItemCard>
   );
 }
@@ -334,7 +343,7 @@ export function ActiveWork({ running, playbooks, abTests, agents, architecture, 
         <SliceCard key={item.slice.sliceId} {...item} now={now} onOpenSlice={onOpenSlice} onViewCode={onViewCode} worker={workers.get(item.slice.activeWorkerId ?? '')} machineName={machineName} />
       ))}
       {playbooks.map((run) => (
-        <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} />
+        <PlaybookRow key={run.runId} run={run} now={now} onOpenPlaybook={onOpenPlaybook} onOpenAgent={onOpenAgent} />
       ))}
       {abTests.map((test) => (
         <AbTestRow key={test.runId} test={test} now={now} onOpenAgent={onOpenAgent} projectId={projectId} />

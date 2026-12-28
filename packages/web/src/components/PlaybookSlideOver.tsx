@@ -8,7 +8,7 @@ import { GateBar, StopBar } from './PlaybookGateBar';
 import { SegmentedControl } from './relay/SegmentedControl';
 import { S1StepTrack } from './StepTrack';
 import { stepLabel } from './roadmap-card-model';
-import { STEP_WORD, TRACK_STATE, RUN_STYLE, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
+import { STEP_WORD, TRACK_STATE, RUN_STYLE, LaneList, laneStepOf, stepAgentOf, type PlaybookActions } from './PlaybookRunCard';
 import { ChatMarkdown } from './ChatMarkdown';
 import { plainTitle, playbookObjective } from './display-subject';
 import { Skeleton } from './relay/Extras';
@@ -144,7 +144,10 @@ function useOpenedRecord() {
 function useWatchedStep(run: Run | null, openedStep: Step | null, title: string) {
   return useMemo(() => {
     if (openedStep === null) return null;
-    const live = run?.steps.find((step) => step.name === openedStep.name && step.sessionId === openedStep.sessionId);
+    // A lane's transcript is its own session, so it is followed through the step's lanes, not the step's latest session.
+    const liveStep = run?.steps.find((step) => step.name === openedStep.name);
+    const liveLane = liveStep?.lanes?.find((lane) => lane.sessionId === openedStep.sessionId);
+    const live = liveLane !== undefined && liveStep !== undefined ? laneStepOf(liveStep, liveLane) : liveStep?.sessionId === openedStep.sessionId ? liveStep : undefined;
     return stepAgentOf(title, live ?? (openedStep.status === 'running' ? { ...openedStep, status: 'failed' } : openedStep));
   }, [openedStep, run, title]);
 }
@@ -278,7 +281,7 @@ function Transcript({ projectId, run, details, onOpenStep }: RunPanelProps & {
       {!run.steps.some((step) => step.sessionId !== null) && <p className="text-muted-foreground">No step transcripts yet.</p>}
       <ol className="flex min-w-0 flex-col" aria-label="Step transcripts">
         {run.steps.map((step, index) => (
-          <StepItem key={step.name} step={step} dispatch={details.byStep.get(step.name)} projectId={projectId} number={index + 1} now={now} onOpen={step.sessionId === null ? null : () => onOpenStep(step)} />
+          <StepItem key={step.name} step={step} dispatch={details.byStep.get(step.name)} projectId={projectId} number={index + 1} now={now} onOpen={step.sessionId === null || step.lanes !== undefined ? null : () => onOpenStep(step)} onOpenStep={onOpenStep} />
         ))}
       </ol>
     </>
@@ -292,6 +295,7 @@ interface StepItemProps {
   readonly number: number;
   readonly now: number;
   readonly onOpen: (() => void) | null;
+  readonly onOpenStep: (step: Step) => void;
 }
 
 /** A step's latest dispatch: its token spend, and the handoff it passed on when one was kept. */
@@ -305,7 +309,7 @@ function StepDispatchDetails({ projectId, dispatch }: { readonly projectId: stri
 }
 
 /** One step on the vertical stepper: status icon on the connector line, name, route pill, time, and what it said. */
-function StepItem({ step, projectId, dispatch, number, now, onOpen }: StepItemProps) {
+function StepItem({ step, projectId, dispatch, number, now, onOpen, onOpenStep }: StepItemProps) {
   return (
     <TimelineRow name={step.name} status={step.status} label={STEP_WORD[step.status]}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -315,6 +319,7 @@ function StepItem({ step, projectId, dispatch, number, now, onOpen }: StepItemPr
         {step.startedAt !== null && <span className="caption text-muted-foreground">{stepTime(step, now)}</span>}
         {onOpen !== null && <TranscriptButton name={step.name} onOpen={onOpen} />}
       </div>
+      {step.lanes !== undefined && <LaneList name={step.name} lanes={step.lanes} onOpen={(lane) => onOpenStep(laneStepOf(step, lane))} />}
       {dispatch !== undefined && <StepDispatchDetails projectId={projectId} dispatch={dispatch} />}
       {step.summary !== undefined && step.summary !== '' && <p className="small break-words text-muted-foreground">{plainTitle(step.summary)}</p>}
       {step.gateNote !== undefined && <p className="caption break-words text-muted-foreground">Your note: {step.gateNote}</p>}
