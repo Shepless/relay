@@ -324,5 +324,5 @@ test('Test registry access checks the primary and every companion repository and
   expect(document.querySelector('[aria-label="Registry access"]')).toBeNull();
   click(button('Test registry access'));
   await screen.fail('integrations.connections', 'registry unreachable');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('registry unreachable');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Relay couldn’t do that. Something went wrong on Relay’s side.');
 });

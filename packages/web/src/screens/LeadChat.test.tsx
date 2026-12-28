@@ -597,10 +597,11 @@ test('Switch model opens workflow settings and waits for an explicit retry of th
   expect(call).toMatchObject({ projectId: 'p-a', call: { input: { sliceId: THIRD_SLICE, of: 'failure', settle: 'retry' } } });
   expect(textButton('Allow').disabled).toBe(true);
   await act(async () => void screen.say({ type: 'rpc.error', callId: call?.callId, error: { code: 'failed', message: 'Retry failed' } }));
-  expect(feedText()).toContain('Retry failed');
+  expect(feedText()).toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
+  expect(feedText()).not.toContain('Retry failed');
   act(() => retry().click());
   await screen.answer('pipeline.resolve', { ok: true });
-  expect(feedText()).not.toContain('Retry failed');
+  expect(feedText()).not.toContain('Relay couldn’t do that. Something went wrong on Relay’s side.');
   expect(retry().disabled).toBe(true);
   update(2, false);
   expect(maybeButton('Retry with updated models')).toBeUndefined();
