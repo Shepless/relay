@@ -11,6 +11,7 @@ export {
   type CheckTrial, type FolderSearch, type FoundFolders,
 } from './checks';
 export * from './pipeline';
+export * from './work';
 export { ARCHITECTURE_EXCEPTIONS_LABEL, ARCHITECTURE_SEVERITY_LABELS, ARCHITECTURE_STATUS_LABELS, architectureKindLabel, OWNER_VOICE_RULE } from './voice';
 export { cleanPlainText } from './plain-text';
 export * from './subscriptions';

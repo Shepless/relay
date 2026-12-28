@@ -22,9 +22,11 @@ export function readLocalItem(conn: Pick<SqlConnection, 'prepare'>, id: string):
   return conn.prepare(`SELECT ${COLUMNS} FROM local_items WHERE id = ?`).get(id) as LocalItem | undefined;
 }
 
-/** Open items oldest first, served by the partial open-list index. */
-export function listOpenLocalItems(conn: Pick<SqlConnection, 'prepare'>, limit: number): LocalItem[] {
-  return conn.prepare(`SELECT ${COLUMNS} FROM local_items WHERE closed_at IS NULL ORDER BY created_at, id LIMIT ?`).all(limit) as unknown as LocalItem[];
+/** Open items oldest first, served by the partial open-list index; `after` resumes just past the last item of the previous page. */
+export function listOpenLocalItems(conn: Pick<SqlConnection, 'prepare'>, limit: number, after?: { readonly createdAt: number; readonly id: string }): LocalItem[] {
+  const from = after ? 'AND (created_at, id) > (?, ?)' : '';
+  const args = after ? [after.createdAt, after.id, limit] : [limit];
+  return conn.prepare(`SELECT ${COLUMNS} FROM local_items WHERE closed_at IS NULL ${from} ORDER BY created_at, id LIMIT ?`).all(...args) as unknown as LocalItem[];
 }
 
 /** Edits an item only if the caller saw its current revision; false means someone else changed it first. */
