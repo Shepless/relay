@@ -41,7 +41,7 @@ test('status and capabilities read back as they were set', () => {
   store.workers.setStatus(first, 'online');
   store.workers.setCapabilities(first, capabilities);
 
-  expect(store.workers.list()[0]).toEqual({ id: first, name: 'box', status: 'online', paused: false, labels: [], capabilities, createdAt: 10, lastSeenAt: 20 });
+  expect(store.workers.list()[0]).toEqual({ id: first, name: 'box', status: 'online', paused: false, labels: [], ignoredTools: [], capabilities, createdAt: 10, lastSeenAt: 20 });
 });
 
 test('a pause outlasts a restart and reconnection until resumed, and a revoked worker takes none', () => {
@@ -59,6 +59,16 @@ test('a pause outlasts a restart and reconnection until resumed, and a revoked w
 
   reopened.workers.revoke(first);
   expect(reopened.workers.setPaused(first, true)).toBe(false);
+});
+
+test('signed-out AI tools are kept per machine and only valid ones are stored', () => {
+  const { store } = paired();
+  expect(store.workers.setIgnoredTools(first, ['claude', 'agy'])).toBe(true);
+  store.workers.setLocalIgnoredTools(['codex']);
+  expect(store.workers.list()[0]!.ignoredTools).toEqual(['claude', 'agy']);
+  expect(store.workers.localIgnoredTools()).toEqual(['codex']);
+  expect(() => store.workers.setIgnoredTools(first, ['claude', 'claude'])).toThrow();
+  expect(() => store.workers.setLocalIgnoredTools(['copilot' as 'claude'])).toThrow();
 });
 
 test('labels are kept per machine and only valid ones are stored', () => {

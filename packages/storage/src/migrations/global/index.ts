@@ -45,6 +45,7 @@ import retireInboxTypes from './043_retire_inbox_types';
 import workerPaused from './044_worker_paused';
 import flatUsageCosts from './045_flat_usage_costs';
 import workerLabels from './046_worker_labels';
+import workerIgnoredTools from './047_worker_ignored_tools';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -94,4 +95,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 44, name: 'worker_paused', sql: workerPaused },
   { version: 45, name: 'flat_usage_costs', sql: flatUsageCosts },
   { version: 46, name: 'worker_labels', sql: workerLabels },
+  { version: 47, name: 'worker_ignored_tools', sql: workerIgnoredTools },
 ];

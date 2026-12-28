@@ -2,7 +2,7 @@ import { INBOX_ALERT_KEYS, type InboxAlertKey } from '../inbox-policy';
 import { CHECK_TRIAL_OUTCOMES } from '../checks';
 import { environmentArch, environmentOs, machineLabels } from '../environment';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from '../schema';
-import { WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
+import { WORKER_AI_TOOLS, WORKER_INSTALLABLE_AI_TOOLS, WORKER_LIMITS, workerCapabilities, workerFleetFields, workerIgnoredTools, workerId, workerLogCount, workerLogFields, workerName, workerProvisionResults, workerProvisionTools, workerTelemetry } from '../worker';
 import { count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { AI_DOC_FILES, legacyRelaySchema } from './project';
 import { launchConfigSchema, registryAgentSchema, subscriptionAuthFlowSchema, subscriptionPresetSchema, subscriptionSchema, toolBridgeSchema } from './subscriptions';
@@ -430,6 +430,8 @@ export const GLOBAL_PROCEDURES = {
       object({ op: literal('setPaused'), workerId, paused: boolean() }),
       /** Replaces a machine's labels: the worker's, or this computer's when `workerId` is left out. */
       object({ op: literal('setLabels'), workerId: optional(workerId), labels: machineLabels }),
+      /** Replaces the AI tools left signed out on a machine: the worker's, or this computer's when `workerId` is left out. */
+      object({ op: literal('setIgnoredTools'), workerId: optional(workerId), tools: workerIgnoredTools }),
       /** `host` is `user@host` or an SSH alias known to the server's computer; setup runs in the background. */
       object({ op: literal('sshSetup'), host: name, name: optional(workerName), serverUrl: name }),
       object({ op: literal('approveJoin'), requestId: name }),
@@ -476,6 +478,7 @@ export const GLOBAL_PROCEDURES = {
         signIns: array(object({ tool: oneOf(WORKER_AI_TOOLS), flow: subscriptionAuthFlowSchema })),
         /** Missing tools are being installed on it now. */
         provisioning: optional(boolean()),
+        ...workerFleetFields,
       })),
       /** The newest version known for each AI tool this server tracks (what its subscriptions report as available, else current). */
       availableVersions: optional(array(object({ tool: oneOf(WORKER_INSTALLABLE_AI_TOOLS), version: refine(string(1), (v) => (v.length <= 100 ? null : 'too long')) }))),
@@ -489,6 +492,7 @@ export const GLOBAL_PROCEDURES = {
         capabilities: nullable(workerCapabilities),
         provisioning: boolean(),
         labels: array(string()),
+        ...workerFleetFields,
         /** How long this server has run, the project engines awake out of all projects, and the disk Relay's home is on. */
         uptimeMs: optional(count),
         activeEngines: optional(count),

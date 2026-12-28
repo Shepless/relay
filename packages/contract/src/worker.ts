@@ -144,6 +144,30 @@ export const isWorkerToolReady = (found: WorkerCapabilities, tool: WorkerProvisi
 export const missingInstallableTools = (found: WorkerCapabilities, allowed: readonly WorkerProvisionableTool[]): readonly WorkerProvisionableTool[] =>
   allowed.filter((tool) => !isWorkerToolReady(found, tool));
 
+/** AI tools the owner chose to leave signed out on one machine, each at most once. */
+export const workerIgnoredTools = refine(listOf(oneOf(WORKER_RUNNABLE_AI_TOOLS), WORKER_RUNNABLE_AI_TOOLS.length), (tools) =>
+  (new Set(tools).size === tools.length ? null : 'a tool is listed twice'));
+
+/** Why a machine runs fewer jobs at once than its hardware allows. */
+const WORKER_THROTTLE_REASONS = ['cpu', 'memory', 'pressure'] as const;
+
+/** The fleet view's extra facts about one machine; every one is optional so older answers stay valid. */
+export const workerFleetFields = {
+  /** The IP address or host name the machine connects from. */
+  address: optional(text(255)),
+  /** How many jobs it runs at once before any throttling, and why it runs fewer now. */
+  baseSlots: optional(count),
+  throttleReason: optional(oneOf(WORKER_THROTTLE_REASONS)),
+  /** The jobs it is running now. */
+  liveJobs: optional(array(object({ projectId: text(64), projectName: text(128), title: text(200), step: text(64), startedAt: number({ integer: true, min: 0 }) }))),
+  /** Cached project tools (environments) kept on the machine. */
+  cachedEnvs: optional(array(object({ projectId: optional(text(64)), projectName: optional(text(128)), key: text(200), sizeBytes: count, updatedAt: number({ integer: true, min: 0 }) }))),
+  /** Check reliability: slices whose failing check the owner overruled, and when the machine was last seen. */
+  reliability: optional(object({ overruledSlices: count, lastSeenAt: nullable(number({ integer: true, min: 0 })) })),
+  /** AI tools the owner chose to leave signed out here. */
+  ignoredTools: optional(workerIgnoredTools),
+};
+
 /** Live load a worker reports on each heartbeat; optional on the wire so older workers stay valid. */
 export const workerTelemetry = object({
   cpuPercent: number({ min: 0, max: 100 }),

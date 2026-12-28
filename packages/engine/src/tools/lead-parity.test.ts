@@ -725,6 +725,7 @@ const PLAN: readonly Plan[] = [
       { action: 'install_tool', workerId: WORKER_MACHINE, aiTool: 'copilot' },
       { action: 'provision_local', tools: ['copilot'] }, { action: 'reprobe_local' },
       { action: 'set_labels', workerId: WORKER_MACHINE, labels: ['gpu'] }, { action: 'set_labels', labels: [] },
+      { action: 'set_ignored_tools', workerId: WORKER_MACHINE, ignoredTools: ['claude'] }, { action: 'set_ignored_tools', ignoredTools: [] },
       { action: 'pair', name: 'box', serverUrl: 'https://relay.example.com' },
     ],
     proves: () => {
@@ -748,6 +749,8 @@ const PLAN: readonly Plan[] = [
       expect(sent).toContainEqual({ op: 'reprobeLocal' });
       expect(sent).toContainEqual({ op: 'setLabels', workerId: WORKER_MACHINE, labels: ['gpu'] });
       expect(sent).toContainEqual({ op: 'setLabels', labels: [] });
+      expect(sent).toContainEqual({ op: 'setIgnoredTools', workerId: WORKER_MACHINE, tools: ['claude'] });
+      expect(sent).toContainEqual({ op: 'setIgnoredTools', tools: [] });
       expect(sent.at(-1)).toEqual({ op: 'pair', name: 'box', serverUrl: 'https://relay.example.com' });
     },
   },

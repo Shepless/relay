@@ -238,6 +238,13 @@ export function createWorkerControl({
     return { logs: { workerId: worker.id, ...(await link.logs(worker.id, input.lines ?? DEFAULT_LOG_LINES)), fetchedAt: now() } };
   };
 
+  /** A per-machine setting: this computer's when `id` is left out, else the worker's, which must not be revoked. */
+  const setMachine = (id: WorkerId | undefined, local: () => void, remote: (id: WorkerId) => boolean): void => {
+    if (id === undefined) return local();
+    find(id);
+    if (!remote(id)) throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
+  };
+
   /** Applies a change; a revoked worker's socket is then closed by the server's watch on the `workers` table. */
   const apply = (input: Exclude<RpcInput<'global.workers'>, SignInOp | MachineOp | LocalOp>): Pairing | undefined => {
     switch (input.op) {
@@ -254,12 +261,10 @@ export function createWorkerControl({
         if (!workers.setPaused(input.workerId, input.paused)) throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
         return undefined;
       case 'setLabels':
-        if (input.workerId === undefined) {
-          workers.setLocalLabels(input.labels);
-          return undefined;
-        }
-        find(input.workerId);
-        if (!workers.setLabels(input.workerId, input.labels)) throw new CodedError('conflict', 'That worker has been revoked; pair the machine again');
+        setMachine(input.workerId, () => workers.setLocalLabels(input.labels), (id) => workers.setLabels(id, input.labels));
+        return undefined;
+      case 'setIgnoredTools':
+        setMachine(input.workerId, () => workers.setLocalIgnoredTools(input.tools), (id) => workers.setIgnoredTools(id, input.tools));
         return undefined;
       case 'sshSetup':
         startSetup(input);
@@ -330,7 +335,7 @@ export function createWorkerControl({
   const localView = (): RpcOutput<'global.workers'>['localHost'] => {
     if (!localHost) return undefined;
     const { running, slots, telemetry, capabilities, provisioning } = localHost.snapshot();
-    return { name: machineNameOf(), version, running, slots, telemetry, capabilities, provisioning, labels: workers.localLabels(), ...hostStats?.() };
+    return { name: machineNameOf(), version, running, slots, telemetry, capabilities, provisioning, labels: workers.localLabels(), ignoredTools: workers.localIgnoredTools(), ...hostStats?.() };
   };
 
   /** Asked once per process; a key that cannot be read or made is not retried on every poll. */

@@ -1,4 +1,4 @@
-import { machineLabels, type WorkerCapabilities, type WorkerId } from '@relay-v3/contract';
+import { machineLabels, workerIgnoredTools, type WorkerCapabilities, type WorkerRunnableAiTool, type WorkerId } from '@relay-v3/contract';
 import { createHash } from 'node:crypto';
 import type { SqlConnection } from '../migrations/runner';
 import { writeOne } from './write';
@@ -15,13 +15,17 @@ interface Worker {
   readonly paused: boolean;
   /** What the owner says it has. */
   readonly labels: string[];
+  /** AI tools the owner leaves signed out on it. */
+  readonly ignoredTools: WorkerRunnableAiTool[];
   /** What it last reported; null until it first has. */
   readonly capabilities: WorkerCapabilities | null;
   readonly createdAt: number;
   readonly lastSeenAt: number | null;
 }
 
-type WorkerRow = Omit<Worker, 'capabilities' | 'paused' | 'labels'> & { capabilitiesJson: string | null; paused: number; labelsJson: string };
+type WorkerRow = Omit<Worker, 'capabilities' | 'paused' | 'labels' | 'ignoredTools'> & {
+  capabilitiesJson: string | null; paused: number; labelsJson: string; ignoredToolsJson: string;
+};
 
 // A credential is a long random token, not a password, so one unsalted SHA-256 is enough and can be looked up by index.
 const hashOf = (credential: string): string => createHash('sha256').update(credential).digest('hex');
@@ -53,14 +57,15 @@ export class Workers {
   list(): Worker[] {
     const rows = this.conn
       .prepare(
-        `SELECT id, name, status, paused, labels_json AS labelsJson, capabilities_json AS capabilitiesJson, created_at AS createdAt, last_seen_at AS lastSeenAt
+        `SELECT id, name, status, paused, labels_json AS labelsJson, ignored_tools_json AS ignoredToolsJson, capabilities_json AS capabilitiesJson, created_at AS createdAt, last_seen_at AS lastSeenAt
         FROM workers ORDER BY created_at, id`,
       )
       .all() as unknown as WorkerRow[];
-    return rows.map(({ capabilitiesJson, labelsJson, paused, ...row }) => ({
+    return rows.map(({ capabilitiesJson, labelsJson, ignoredToolsJson, paused, ...row }) => ({
       ...row,
       paused: paused === 1,
       labels: JSON.parse(labelsJson) as string[],
+      ignoredTools: JSON.parse(ignoredToolsJson) as WorkerRunnableAiTool[],
       capabilities: capabilitiesJson === null ? null : (JSON.parse(capabilitiesJson) as WorkerCapabilities),
     }));
   }
@@ -93,6 +98,21 @@ export class Workers {
 
   setLocalLabels(labels: readonly string[]): void {
     writeOne(this.conn, WORKERS, 'local', 'UPDATE settings SET local_labels_json = ? WHERE id = 1', JSON.stringify(machineLabels.parse(labels)));
+  }
+
+  /** Replaces the AI tools left signed out on the worker; false when there is no such worker or it is revoked. */
+  setIgnoredTools(id: WorkerId, tools: readonly WorkerRunnableAiTool[]): boolean {
+    return writeOne(this.conn, WORKERS, id, "UPDATE workers SET ignored_tools_json = ? WHERE id = ? AND status <> 'revoked'", JSON.stringify(workerIgnoredTools.parse(tools)), id);
+  }
+
+  /** The AI tools left signed out on this computer: it has no worker row. */
+  localIgnoredTools(): WorkerRunnableAiTool[] {
+    const row = this.conn.prepare('SELECT local_ignored_tools_json AS json FROM settings WHERE id = 1').get();
+    return JSON.parse(row!['json'] as string) as WorkerRunnableAiTool[];
+  }
+
+  setLocalIgnoredTools(tools: readonly WorkerRunnableAiTool[]): void {
+    writeOne(this.conn, WORKERS, 'local', 'UPDATE settings SET local_ignored_tools_json = ? WHERE id = 1', JSON.stringify(workerIgnoredTools.parse(tools)));
   }
 
   /** Stores what the worker probed; false when there is no such worker or it is revoked. */

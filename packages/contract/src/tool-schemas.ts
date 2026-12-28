@@ -21,7 +21,7 @@ import { LEGACY_RELAY_MODES } from './rpc/project';
 import { TEST_IMAGES_MAX } from './rpc/integrations';
 import { TRIGGER_EVENT_KINDS, TRIGGER_RUNS_MAX } from './rpc/triggers';
 import { TOOL_BRIDGES } from './subscriptions';
-import { WORKER_AI_TOOLS, WORKER_LIMITS, WORKER_PROVISIONABLE_TOOLS } from './worker';
+import { WORKER_AI_TOOLS, WORKER_LIMITS, WORKER_PROVISIONABLE_TOOLS, WORKER_RUNNABLE_AI_TOOLS } from './worker';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
 
@@ -680,6 +680,7 @@ const ACTION_SETS = {
       methodId: text('How to sign in, when the tool offers more than one way (claude: claudeai, console, sso).'),
       tools: list(choice(WORKER_PROVISIONABLE_TOOLS, 'One tool.'), 'Only these tools ("provision"); none is every missing base one.', 16),
       lines: int(`How many of the latest log lines to read, 1 to ${WORKER_LIMITS.logLines} (default 200).`, 1),
+      ignoredTools: list(choice(WORKER_RUNNABLE_AI_TOOLS, 'One AI tool to leave signed out.'), 'The AI tools to leave signed out on the machine ("set_ignored_tools"); [] clears it.', WORKER_RUNNABLE_AI_TOOLS.length),
       labels: list(text('One machine label: lowercase letters, digits, ".", "_", "+" or "-".'), 'The machine\'s complete label list ("set_labels"); [] clears it.', ENVIRONMENT_LIMITS.requires),
     },
     actions: {
@@ -696,6 +697,7 @@ const ACTION_SETS = {
       reprobe_local: { does: 'Scan the main Relay host\'s tools and capabilities again now.' },
       reprobe: { does: 'Scan an online worker\'s tools and capabilities again now (can take a few minutes).', needs: ['workerId'] },
       set_labels: { does: 'Replace the custom machine labels a project\'s "requires" is matched against, on a worker or (workerId omitted) the main Relay host; "list" answers them under labels.', needs: ['labels'], takes: ['workerId'] },
+      set_ignored_tools: { does: 'Replace the AI tools intentionally left signed out ("Leave signed out") on a worker or (workerId omitted) the main Relay host, so they are not reported as needing sign-in; "list" answers them under ignoredTools.', needs: ['ignoredTools'], takes: ['workerId'] },
       logs: { does: 'Read an online worker daemon\'s recent log lines, secrets removed.', needs: ['workerId'], takes: ['lines'] },
       pair: { does: 'Ask the owner to issue a single-use pairing code (valid ten minutes) for a new worker machine.', takes: ['name', 'serverUrl'] },
       setup_over_ssh: { does: 'Ask the owner to install, pair and start a worker on a Linux or macOS machine over SSH; progress shows in "list" under setups.', needs: ['host', 'serverUrl'], takes: ['name'] },
