@@ -89,6 +89,7 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
   'pipeline.resolve#of=gate.approve': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.note': 'The owner\'s gate approval, above.',
   'pipeline.resolve#of=gate.revise': 'The owner\'s gate approval, above.',
+  'preview.control#action=stop.onlyOn': 'Only a pairing workspace\'s hand-off or discard stops the preview of its own folder; Lead stops the preview outright (preview stop).',
   'pipeline.tests#op=run': 'tests_run runs the project checks on the repository or a slice copy directly.',
   'chat.send#kind=answer': 'Answers to a question card are the owner\'s: an agent never answers for them.',
   'chat.send#kind=answer.sessionId': 'The owner\'s answers, above.',
