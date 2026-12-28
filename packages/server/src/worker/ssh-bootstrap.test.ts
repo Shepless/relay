@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RELAY_SUDOERS } from '@relay-v3/contract';
-import { BASE_APT_PACKAGES } from '@relay-v3/storage/tool-installer';
+import { APT_SOUND_LIBS, BASE_APT_PACKAGES } from '@relay-v3/storage/tool-installer';
 import { expect, test } from 'vitest';
 import { bootstrapOverSsh, normalizeSshTarget, SSH_STEPS, workerOrigin, type BootstrapOptions, type SshOptions } from './ssh-bootstrap';
 
@@ -153,16 +153,21 @@ esac`);
     expect(run().status).toBe(0);
     expect(readFileSync(join(home, 'fetched'), 'utf8')).not.toContain('nodejs.org');
 
-    // Simulate a fresh root login. Confine privileged commands to the test directory.
+    // Simulate a root login. Privileged commands are confined to the test directory: the sudoers file is `$HOME/sudoers`, and every
+    // file published there is also logged so a rule written and later overwritten is still seen.
     program('id', `case "$1" in
   relay) test -f "$HOME/account" ;;
   -un) echo relay ;;
   *) if [ "$2" = relay ] || [ "$AS_RELAY" = yes ]; then echo 1001; else echo 0; fi ;;
 esac`);
-    program('apt-get', 'echo "$@" >> "$HOME/packages"');
+    // packages are installed as root, before the switch to the worker account; an older release has no time64 sound library
+    program('apt-get', `[ "$AS_RELAY" = yes ] && exit 9
+[ -f "$HOME/old-release" ] && [ "$4" = ${APT_SOUND_LIBS[0]} ] && exit 100
+echo "$@" >> "$HOME/packages"`);
     program('useradd', 'echo "$@" > "$HOME/account"');
+    program('cat', 'if [ "$1" = /etc/sudoers.d/relay ]; then set -- "$HOME/sudoers"; fi\nPATH=$(command -p getconf PATH); exec cat "$@"');
     program('mktemp', 'case "$1" in /etc/sudoers.d/*) echo "$HOME/rule" ;; *) PATH=$(command -p getconf PATH); exec mktemp "$@" ;; esac');
-    program('mv', '[ "$3" = /etc/sudoers.d/relay ] && cat "$2" > "$HOME/sudoers"; rm -f "$2"');
+    program('mv', '[ "$3" = /etc/sudoers.d/relay ] || exit 9\ncat "$2" > "$HOME/sudoers"; { cat "$2"; echo ---; } >> "$HOME/published"; rm -f "$2"');
     program('loginctl', 'if [ "$1" = enable-linger ]; then echo "$2" > "$HOME/linger"; else echo Linger=yes; fi');
     program('systemctl', 'test "$*" = "start user@1001.service"');
     program('sudo', `[ "$1 $2 $3 $4 $5" = "-n -H -u relay --" ] || exit 9
@@ -175,33 +180,74 @@ echo 'echo "$XDG_RUNTIME_DIR" > "$HOME/runtime"' > "$4"`);
     writeProgram(home, '.relay/bin/relay', `[ "$AS_RELAY" = yes ] || exit 9
 echo "$XDG_RUNTIME_DIR $*" >> "$HOME/actions"
 if [ "$2" = pair ]; then cat > "$HOME/code"; fi`);
-    expect(run().status).toBe(0);
-    const read = (name: string) => readFileSync(join(home, name), 'utf8').trim();
-    expect(read('packages')).toContain(`curl ca-certificates sudo dbus-user-session ${BASE_APT_PACKAGES.join(' ')}`);
-    expect(read('account')).toContain('-m -s /bin/bash relay');
-    expect(read('sudoers')).toBe(RELAY_SUDOERS.marker);
-    expect(read('sudoers')).not.toContain('NOPASSWD');
-    expect(read('linger')).toBe('relay');
-    expect(read('runtime')).toBe('/run/user/1001');
-    expect(run(2).status).toBe(0);
-    expect(run(3).status).toBe(0);
-    expect(read('actions')).toBe('/run/user/1001 worker pair https://relay.example.com\n/run/user/1001 worker service install');
-    expect(read('code')).toBe('SECRET-CODE');
 
-    // re-run on an account that already holds the marker: accepted, nothing rewritten
-    writeFileSync(join(home, 'account'), '');
-    rmSync(join(home, 'sudoers'));
-    program('grep', 'case "$2" in "# Relay"*) exit 0 ;; *) exit 1 ;; esac');
-    expect(run().status).toBe(0);
-    expect(existsSync(join(home, 'sudoers'))).toBe(false);
+    // each root run gets its own writable copy of the prepared machine, seeded with the files given
+    const copies: string[] = [];
+    const root = (seed: Record<string, string> = {}) => {
+      const machine = mkdtempSync(join(tmpdir(), 'relay-ssh-root-'));
+      copies.push(machine);
+      cpSync(home, machine, { recursive: true });
+      for (const [name, body] of Object.entries(seed)) writeFileSync(join(machine, name), body);
+      const step = (index: number) => spawnSync('sh', ['-c', calls[index]!.args.at(-1)!], {
+        env: { HOME: machine, PATH: process.env.PATH }, encoding: 'utf8', input: calls[index]!.options.input, timeout: 5000,
+      });
+      const read = (name: string) => (existsSync(join(machine, name)) ? readFileSync(join(machine, name), 'utf8').trim() : null);
+      return { result: step(1), step, read, published: () => (read('published') ?? '').split('\n---').map((rule) => rule.trim()).filter(Boolean) };
+    };
+    try {
+      const sound = (libs: readonly string[]) => libs.map((lib) => `install -y --no-install-recommends ${lib}`);
+      const fresh = root();
+      expect(fresh.result.status).toBe(0);
+      expect(fresh.read('packages')!.split('\n')).toEqual([
+        'update',
+        `install -y --no-install-recommends curl ca-certificates sudo dbus-user-session ${BASE_APT_PACKAGES.join(' ')}`,
+        ...sound([APT_SOUND_LIBS[0]]),
+      ]);
+      expect(fresh.read('account')).toContain('-m -s /bin/bash relay');
+      expect(fresh.read('sudoers')).toBe(RELAY_SUDOERS.marker);
+      expect(fresh.published()).toEqual([RELAY_SUDOERS.marker]);
+      expect(fresh.read('linger')).toBe('relay');
+      expect(fresh.read('runtime')).toBe('/run/user/1001');
+      expect([fresh.step(2).status, fresh.step(3).status]).toEqual([0, 0]);
+      expect(fresh.read('actions')).toBe('/run/user/1001 worker pair https://relay.example.com\n/run/user/1001 worker service install');
+      expect(fresh.read('code')).toBe('SECRET-CODE');
+      expect(fresh.published()).toEqual([RELAY_SUDOERS.marker]);
+      // the other steps neither carry nor publish an admin rule
+      for (const step of [0, 2, 3]) expect(calls[step]!.args.at(-1)).not.toContain('NOPASSWD');
 
-    // re-run on a legacy account: its permanent rule is replaced by the marker
-    program('grep', 'case "$2" in *NOPASSWD*) exit 0 ;; *) exit 1 ;; esac');
-    expect(run()).toMatchObject({ status: 0 });
-    expect(read('sudoers')).toBe(RELAY_SUDOERS.marker);
+      // Debian 12 and older Ubuntu: the time64 sound library is missing, so the older one is installed
+      const older = root({ 'old-release': '' });
+      expect(older.result.status).toBe(0);
+      expect(older.read('packages')!.split('\n').slice(2)).toEqual(sound([APT_SOUND_LIBS[1]]));
 
-    program('grep', 'exit 1');
-    expect(run()).toMatchObject({ status: 1, stderr: expect.stringContaining('already in use') });
+      // re-run on an account that already holds the marker: accepted, nothing rewritten
+      const marked = root({ account: '', sudoers: `${RELAY_SUDOERS.marker}\n` });
+      expect(marked.result.status).toBe(0);
+      expect(marked.published()).toEqual([]);
+      expect(marked.read('sudoers')).toBe(RELAY_SUDOERS.marker);
+
+      // re-run on a legacy account: its permanent rule is replaced by the marker
+      const legacy = root({ account: '', sudoers: `${RELAY_SUDOERS.policy}\n` });
+      expect(legacy.result.status).toBe(0);
+      expect(legacy.read('sudoers')).toBe(RELAY_SUDOERS.marker);
+      expect(legacy.published()).toEqual([RELAY_SUDOERS.marker]);
+
+      // anything else is refused untouched: an account this setup never made, other rules, or the marker beside a permanent rule
+      for (const seed of [
+        { account: '' },
+        { account: '', sudoers: 'relay ALL=(root) NOPASSWD:/usr/bin/apt-get\n' },
+        { account: '', sudoers: `${RELAY_SUDOERS.marker}\n${RELAY_SUDOERS.policy}\n` },
+        { account: '', sudoers: `${RELAY_SUDOERS.policy}\nrelay ALL=(root) NOPASSWD:/usr/bin/apt-get\n` },
+        { sudoers: 'other ALL=(ALL) NOPASSWD:ALL\n' },
+      ]) {
+        const refused = root(seed);
+        expect(refused.result, JSON.stringify(seed)).toMatchObject({ status: 1, stderr: expect.stringContaining('already in use') });
+        expect(refused.read('sudoers')).toBe(seed.sudoers?.trim() ?? null);
+        expect(refused.published()).toEqual([]);
+      }
+    } finally {
+      for (const machine of copies) rmSync(machine, { recursive: true, force: true });
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

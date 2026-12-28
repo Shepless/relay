@@ -73,27 +73,32 @@ const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /**
  * As root: the base system packages, then the `relay` account. Nothing here grants the account admin rights; the sudoers file holds
- * only a comment. An older setup's permanent rule is replaced by it; any other existing `relay` account is refused.
+ * only a comment. The whole file is compared, so only this setup's marker or an older setup's exact single permanent rule (replaced
+ * by the marker) is accepted; any other content, or an existing `relay` account without either, is refused untouched.
  */
 const PROVISION = `export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends curl ca-certificates sudo dbus-user-session ${BASE_APT_PACKAGES.join(' ')}
 apt-get install -y --no-install-recommends ${APT_SOUND_LIBS[0]} || apt-get install -y --no-install-recommends ${APT_SOUND_LIBS[1]}
 file=${quote(RELAY_SUDOERS.file)}
-marker=${quote(RELAY_SUDOERS.marker)}
-legacy=${quote(RELAY_SUDOERS.policy)}
-if id relay >/dev/null 2>&1; then
-  if [ "$(id -u relay)" = 0 ] || ! { grep -Fxq "$marker" "$file" || grep -Fxq "$legacy" "$file"; }; then
-    echo "The relay account is already in use. Connect as a non-root SSH user instead." >&2
-    exit 1
-  fi
+if current=$(cat "$file" 2>/dev/null); then
+  case "$current" in
+    ${quote(RELAY_SUDOERS.marker)}) rules=marker ;;
+    ${quote(RELAY_SUDOERS.policy)}) rules=legacy ;;
+    *) rules=other ;;
+  esac
 else
-  useradd -m -s /bin/bash relay
+  rules=none
 fi
-if ! grep -Fxq "$marker" "$file" 2>/dev/null; then
+if [ "$rules" = other ] || { id relay >/dev/null 2>&1 && { [ "$(id -u relay)" = 0 ] || [ "$rules" = none ]; }; }; then
+  echo "The relay account is already in use. Connect as a non-root SSH user instead." >&2
+  exit 1
+fi
+id relay >/dev/null 2>&1 || useradd -m -s /bin/bash relay
+if [ "$rules" != marker ]; then
   rule=$(mktemp /etc/sudoers.d/.relay-XXXXXX)
   trap 'rm -f "$rule"' EXIT
-  echo "$marker" > "$rule"
+  echo ${quote(RELAY_SUDOERS.marker)} > "$rule"
   chmod 0440 "$rule"
   mv -f "$rule" "$file"
   trap - EXIT
