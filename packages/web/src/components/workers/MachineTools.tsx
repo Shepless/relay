@@ -66,18 +66,23 @@ export function BaseTools({ capabilities }: { readonly capabilities: Worker['cap
   );
 }
 
-/** Whether this machine can enforce the safety box for jobs, with the plain reason when it only partly can or cannot. Nothing from an older worker that does not report it. */
+/** The safety box row's word, tone and plain reason; a worker too old to report it says so rather than leaving the owner guessing. */
+function safetyBoxState(sandbox: NonNullable<Worker['capabilities']>['sandbox']) {
+  if (sandbox === undefined) return { word: 'Not reported', tone: 'planned', why: 'This worker has not reported its safety box status. Updating it to the latest Relay will.' } as const;
+  if (sandbox.level === 'available') return { word: 'Ready', tone: 'completed', why: sandbox.note } as const;
+  return { word: 'Unavailable', tone: 'failed', why: sandbox.problem } as const;
+}
+
+/** Whether this machine can enforce the safety box for jobs, with the plain reason when it only partly can, cannot, or has not said. */
 export function SafetyBox({ capabilities }: { readonly capabilities: Worker['capabilities'] }) {
-  const sandbox = capabilities?.sandbox;
-  if (sandbox === undefined) return null;
-  const ready = sandbox.level === 'available';
-  const why = ready ? sandbox.note : sandbox.problem;
+  if (!capabilities) return null;
+  const { word, tone, why } = safetyBoxState(capabilities.sandbox);
   return (
     <section aria-label="Safety box" className="flex min-w-0 flex-col gap-1.5">
       <SectionLabel>Safety box</SectionLabel>
       <div className="flex min-w-0 items-center gap-1.5 small">
-        <StatusIcon tone={ready ? 'completed' : 'failed'} size={14} />
-        <span className="font-medium">{ready ? 'Ready' : 'Unavailable'}</span>
+        <StatusIcon tone={tone} size={14} />
+        <span className="font-medium">{word}</span>
       </div>
       {why !== undefined && <p className="small wrap-anywhere text-muted-foreground">{why}</p>}
     </section>

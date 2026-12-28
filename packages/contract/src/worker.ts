@@ -67,6 +67,14 @@ const commitSha = branded('40-character commit hash', (value: string): value is 
 /** Where a worker reaches the server: it redeems a pairing code once over HTTP, then opens its WebSocket. */
 export const WORKER_PATHS = { pair: '/api/worker/pair', join: '/api/worker/join', link: '/api/worker/link' } as const;
 
+/**
+ * Capability fields a server from before them rejects, closing the connection. A worker lists the ones it has in the link
+ * URL's `accepts` query (an older server ignores the query), and sends one only once `auth.ok` names it back; an older
+ * worker sends no query, so it is never sent an `auth.ok` field it would reject.
+ */
+export const WORKER_LINK_FEATURES = ['sandbox'] as const;
+export const WORKER_LINK_ACCEPTS = 'accepts';
+
 /** Where a worker keeps its pairing on its own machine: `folder` in the user's home unless `variable` names another place. */
 export const WORKER_HOME = { variable: 'RELAY_WORKER_HOME', folder: '.relay-worker', pairing: 'credential.json' } as const;
 
@@ -151,7 +159,7 @@ export const workerCapabilities = object({
   provision: optional(boolean()),
   /** Whether the worker has no admin rights, Relay's old permanent rule, or some other setup. Reported only by a daemon that answers `drop_admin`. */
   admin: optional(oneOf(WORKER_ADMIN_STATES)),
-  /** Whether this machine enforces the safety box for jobs. Present only from a daemon that can run boxed jobs. */
+  /** Whether this machine enforces the safety box for jobs. Present only from a daemon that can run boxed jobs, and sent only to a server whose `auth.ok` accepts it. */
   sandbox: optional(sandboxCapability),
   /** The Relay release the daemon runs; left out by a daemon built from source or from before it reported one, which cannot update itself. */
   version: optional(text(32)),
@@ -398,7 +406,8 @@ export type WorkerFrame = Infer<typeof workerFrame>;
 /** Sent by the server, over the connection the worker opened. */
 const serverFrame = discriminated(
   'type',
-  object({ type: literal('auth.ok') }),
+  /** `accepts` lists the `WORKER_LINK_FEATURES` the worker asked about that this server takes; left out when none. */
+  object({ type: literal('auth.ok'), accepts: optional(listOf(oneOf(WORKER_LINK_FEATURES), WORKER_LINK_FEATURES.length)) }),
   /** `runId` lets a worker keep one working folder for a run's jobs. */
   object({ type: literal('job.start'), jobId, runId, inputCommit: commitSha, work }),
   object({ type: literal('job.input'), jobId, chunk }),

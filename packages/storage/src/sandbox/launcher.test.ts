@@ -1,10 +1,11 @@
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { accessOf, PROVIDER_HOME_ENTRIES, type SandboxPolicy } from '@relay-v3/contract';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { effectivePolicy, LANDLOCK_PL, readableRoots, realSandboxHost, sandboxCommand, type SandboxHost } from './launcher';
+import { probeSandbox } from './probe';
 
 const tree: Record<string, string[]> = { '/': ['bin', 'etc', 'home', 'tmp'], '/home': ['u', 'other'], '/home/u': ['.ssh', 'work', 'proj'], '/home/u/proj': ['a'] };
 const fakeHost = (over: Partial<SandboxHost> = {}): SandboxHost => ({
@@ -128,6 +129,14 @@ describe.skipIf(!live)('real box enforcement', () => {
     const perlEnv = run('printf %s "$PERL5OPT|$RELAY_SANDBOX_ENV_0"', { ...process.env, PERL5LIB: lib, PERL5OPT: '-MRelayMarker' });
     expect(perlEnv.stdout).toBe('-MRelayMarker|');
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('the machine probe runs its real check here, finds the box enforced and leaves no folder behind', async () => {
+    const probes = () => readdirSync(scratch).filter((name) => name.startsWith('.relay-sandbox-probe-'));
+    expect(await probeSandbox({ home: scratch })).toEqual(process.platform === 'darwin'
+      ? { level: 'available', mechanism: 'seatbelt' }
+      : expect.objectContaining({ level: 'available', mechanism: 'landlock' }));
+    expect(probes()).toEqual([]);
   });
 
   // Each installed, signed-in tool must still read its sign-in from a swapped Home that only links its read-only sign-in
