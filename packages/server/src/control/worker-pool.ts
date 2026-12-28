@@ -66,7 +66,15 @@ export interface Choice {
   /** Why no worker fits the `need`; set only when one was asked for and none does. */
   readonly unmet?: NoMatch | undefined;
   /** The least loaded of those with room, if any; `load` is its {@link loadScore}. */
-  readonly worker?: { readonly id: string; readonly slots: number; readonly load: number } | undefined;
+  readonly worker?: Placed | undefined;
+  /** Every worker with room for the job, `worker` among them; lets a heavy check weigh them by speed. */
+  readonly roomy: readonly Placed[];
+}
+
+interface Placed {
+  readonly id: string;
+  readonly slots: number;
+  readonly load: number;
 }
 
 type Workers = Pick<GlobalStore['workers'], 'list'>;
@@ -96,7 +104,8 @@ export class WorkerPool {
       listed ??= this.workers.list();
       const fit = listed.flatMap((worker) => (this.open(worker) && worker.capabilities && (!tool || has(worker.capabilities, tool)) && (!need || !this.unfit(worker, need)) ? [{ id: worker.id, slots: workerSlots(worker.capabilities), kindSlots: workerSlots(worker.capabilities, kind) }] : []));
       const unmet = need && fit.length === 0 ? closest(listed.length === 0 ? [] : listed.flatMap((worker) => this.unfit(worker, need) ?? [])) : undefined;
-      return { qualified: fit.length > 0, unmet, worker: this.leastLoaded(fit, kind) };
+      const roomy = this.withRoom(fit, kind);
+      return { qualified: fit.length > 0, unmet, worker: leastLoaded(roomy), roomy: roomy.map(({ worker }) => worker) };
     };
   }
 
@@ -140,22 +149,30 @@ export class WorkerPool {
     });
   }
 
-  /**
-   * The worker with the lowest {@link loadScore}, then the fewest jobs; none when every one is full or saturated.
-   * A worker is full when it is at its cap for `kind` or at its overall cap.
-   */
-  private leastLoaded(fit: readonly { id: string; slots: number; kindSlots: number }[], kind: WorkKind): Choice['worker'] {
+  /** The workers with room for `kind`: not at their cap for it or overall, not saturated. */
+  private withRoom(fit: readonly { id: string; slots: number; kindSlots: number }[], kind: WorkKind): Roomy[] {
     const running = this.running();
     const ofKind = this.running(kind);
     const telemetries = this.telemetries();
-    let best: { worker: { id: string; slots: number; load: number }; jobs: number } | undefined;
+    const roomy: Roomy[] = [];
     for (const { id, slots, kindSlots } of fit) {
       const jobs = running.get(id) ?? 0;
       if ((ofKind.get(id) ?? 0) >= kindSlots) continue;
       const load = loadScore({ jobs, slots, ...telemetryLoad(telemetries.get(id)) });
-      if (load === Infinity) continue;
-      if (!best || load < best.worker.load || (load === best.worker.load && jobs < best.jobs)) best = { worker: { id, slots, load }, jobs };
+      if (load !== Infinity) roomy.push({ worker: { id, slots, load }, jobs });
     }
-    return best?.worker;
+    return roomy;
   }
+}
+
+interface Roomy {
+  readonly worker: Placed;
+  readonly jobs: number;
+}
+
+/** The worker with the lowest {@link loadScore}, then the fewest jobs; none when there are none. */
+function leastLoaded(roomy: readonly Roomy[]): Placed | undefined {
+  let best: Roomy | undefined;
+  for (const each of roomy) if (!best || each.worker.load < best.worker.load || (each.worker.load === best.worker.load && each.jobs < best.jobs)) best = each;
+  return best?.worker;
 }

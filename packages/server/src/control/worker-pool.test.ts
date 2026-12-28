@@ -33,7 +33,7 @@ test('scheduler-matches-worker-ai-tool: only a worker with the tool installed an
   addWorker(store, 'lapsed', { tools: [{ name: 'codex', ready: true, signedIn: false }] });
   addWorker(store, 'other', { tools: [{ name: 'claude', ready: true, signedIn: true }] });
 
-  expect(workers.survey('agent', 'codex')()).toEqual({ qualified: false, worker: undefined });
+  expect(workers.survey('agent', 'codex')()).toMatchObject({ qualified: false, worker: undefined, roomy: [] });
   expect(workers.survey('agent', 'claude')().worker?.id).toBe('other');
   addWorker(store, 'older', { tools: [{ name: 'codex', ready: true }] }); // says nothing of sign-in
   expect(workers.survey('agent', 'codex')().worker?.id).toBe('older');
@@ -59,7 +59,7 @@ test('a paused worker takes no new job but keeps the ones it is running, until r
   workers.occupy('l1', one, 'p-a');
 
   store.workers.setPaused(one, true);
-  expect(workers.survey()()).toEqual({ qualified: false, worker: undefined });
+  expect(workers.survey()()).toMatchObject({ qualified: false, worker: undefined, roomy: [] });
   expect(workers.lost()).toEqual([]);
   expect(workers.running()).toEqual(new Map([[one, 1]]));
 
@@ -75,7 +75,7 @@ test('pool-excludes-provisioning-workers: a worker takes no job while provisioni
   const one = addWorker(store, 'one');
   const survey = () => new WorkerPool(store.workers, undefined, (id) => installing && id === one).survey()();
 
-  expect(survey()).toEqual({ qualified: false, worker: undefined });
+  expect(survey()).toMatchObject({ qualified: false, worker: undefined, roomy: [] });
   installing = false;
   expect(survey().worker?.id).toBe(one);
 });
@@ -97,7 +97,19 @@ test('headroom-balanced-placement: live processor and memory steer jobs to the l
   telemetry.set('two', reading(10, 950)); // now memory saturated
   expect(workers.survey()().worker?.id).toBe('one');
   telemetry.set('one', reading(90, 100));
-  expect(workers.survey()()).toEqual({ qualified: true, worker: undefined });
+  expect(workers.survey()()).toMatchObject({ qualified: true, worker: undefined, roomy: [] });
+});
+
+test('fastest-check-placement: a survey lists every worker with room for the kind, least loaded first choice', () => {
+  const { store, pool: workers } = pool();
+  const big = addWorker(store, 'big', { cores: 16, gb: 64 }); // 4 test slots
+  const small = addWorker(store, 'small', { cores: 4, gb: 4 }); // 1 test slot
+  workers.occupy('l1', small, 'p-a', 'test');
+  expect(workers.survey('test')().roomy.map(({ id }) => id)).toEqual([big]);
+  workers.vacate('l1');
+  const choice = workers.survey('test')();
+  expect(choice.roomy.map(({ id }) => id)).toEqual([big, small]);
+  expect(choice.worker?.id).toBe(big);
 });
 
 test('a full or saturated machine scores as no room, otherwise by its tighter of slots and processor (memory only saturates)', () => {

@@ -466,6 +466,65 @@ test('headroom-balanced-placement: a worker with room is preferred even when bus
   expect(leases.status().leases[0]).toMatchObject({ kind: 'agent', active: 1 });
 });
 
+/** Runs three checks of p-a at once (one per machine: 'one', 'two', this computer), ending each after its own time. */
+function trainSpeeds(setup: ReturnType<typeof arbiter>, ms: { one: number; two: number; local: number }) {
+  const { answers, askRemote, release, clock, leases } = setup;
+  for (const id of ['a', 'b', 'c']) askRemote('p-a', id, 'test');
+  const placed = answers();
+  const machines = placed.map((each) => workerOf(each) ?? 'local');
+  const by = { one: ms.one, two: ms.two, local: ms.local } as Record<string, number>;
+  const start = clock.now;
+  for (const [at, each] of placed.entries()) {
+    clock.now = start + by[machines[at]!]!;
+    leases.receive('p-a', { type: 'lease.renew', requestId: `r${at}`, leaseId: leaseOf(each) });
+    release('p-a', leaseOf(each));
+  }
+  answers();
+  return machines;
+}
+
+test('fastest-check-placement: a heavy check goes to the machine that finished this project fastest, and spills to the next when it is busy', () => {
+  const setup = arbiter({ cores: 8, vars: {} });
+  const { answers, askRemote, store } = setup;
+  const one = addWorker(store, 'one', { cores: 4, gb: 4 });
+  const two = addWorker(store, 'two', { cores: 4, gb: 4 });
+  const trained = trainSpeeds(setup, { one: 50_000, two: 20_000, local: 8_000 });
+  expect(new Set(trained)).toEqual(new Set([one, two, 'local']));
+
+  const where = () => {
+    askRemote('p-a', `n${Math.random()}`, 'test');
+    return answers().map((each) => workerOf(each) ?? 'local');
+  };
+  // fastest first; this computer has two check slots; once full, the next check spills to the next fastest with room
+  expect([where(), where(), where(), where()].flat()).toEqual(['local', 'local', two, one]);
+});
+
+test('clean-duration-recording: a lease that lapsed without release does not teach the speeds', () => {
+  const setup = arbiter({ cores: 64, vars: {} });
+  const { answers, askRemote, store, clock, leases } = setup;
+  const one = addWorker(store, 'one', { cores: 4, gb: 4 });
+  addWorker(store, 'two', { cores: 4, gb: 4 });
+  for (const id of ['a', 'b', 'c']) askRemote('p-a', id, 'test');
+  const placed = answers();
+  // every lease lapses (never renewed) and is then released too late to count
+  clock.now += 10 * 60_000;
+  leases.tick();
+  for (const each of placed) setup.release('p-a', leaseOf(each));
+  askRemote('p-a', 'again', 'test');
+  // with no speeds learnt, the first candidate (a worker) keeps winning as at the start
+  expect(answers().map(workerOf)).toEqual([one]);
+});
+
+test('agent-offloading-preserved: an AI turn still goes to a worker with room before this computer, however fast this computer is', () => {
+  const setup = arbiter({ cores: 64, vars: {} });
+  const { answers, askRemote, store } = setup;
+  const one = addWorker(store, 'one', { cores: 4, gb: 4 });
+  addWorker(store, 'two', { cores: 4, gb: 4 });
+  trainSpeeds(setup, { one: 50_000, two: 50_000, local: 5_000 });
+  askRemote('p-a', 'turn');
+  expect(answers().map(workerOf)).toEqual([one]);
+});
+
 test('lease-arbiter-remote-integration: a job that can run remotely falls back to this computer until a worker appears', () => {
   const { answers, ask, askRemote, store, leases } = arbiter();
   askRemote('p-a', 'a1'); // no worker yet

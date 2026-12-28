@@ -1,6 +1,7 @@
 import { matchMachine, type EngineToServer, type MachineFacts, type MachineNeed, type ServerToEngine, type WorkerRunnableAiTool, type WorkerTelemetry } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { bestCheckMachine, MachineSpeedTracker } from './machine-speed';
 import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceBudget, type ResourceGovernor } from './governor';
 import { closest, loadScore, refusalOf, WorkerPool, type Choice, type NoMatch, type WorkKind } from './worker-pool';
 
@@ -101,6 +102,8 @@ export class LeaseArbiter {
   /** Per project and kind, the decayed hold time of leases that ended (`score` as of `at`). */
   private readonly decayed = new Map<string, { score: number; at: number }>();
   private readonly window = new ProjectWindow();
+  /** How long heavy checks really took per project and machine; ranks where the next one runs. */
+  private readonly speeds = new MachineSpeedTracker();
   private readonly pool: WorkerPool;
   private anyoneWaited = false;
   /** Open `holdIdleWork` holds: while any is open, `agent` and `chat` requests only wait. */
@@ -149,6 +152,8 @@ export class LeaseArbiter {
     // a lease this server never granted to this project is not this engine's to give back
     if (!lease || lease.projectId !== projectId) return;
     if (projectId !== HOST) this.store.leases.release(scopeOf(lease), leaseId);
+    // only a check that ran to its normal end says how fast its machine is: a lapsed or lost lease may have been cut short
+    if (lease.kind === 'test' && projectId !== HOST && lease.expiresAt > this.options.now()) this.speeds.record(projectId, machineKeyOf(lease.workerId), this.options.now() - lease.grantedAt);
     this.end(leaseId, lease, this.options.now());
     this.grantFreed(lease);
   }
@@ -428,10 +433,33 @@ export class LeaseArbiter {
     const localLoad = this.localLoad(kind, capacity);
     const ready = new Map<Waiter, Placement>();
     for (const waiter of this.waiters[kind]) {
-      const placement = placementFor(waiter, survey, this.fitsHere(waiter) ? localLoad : undefined);
+      const placement = this.placementFor(kind, waiter, survey, this.fitsHere(waiter) ? localLoad : undefined);
       if (placement) ready.set(waiter, placement);
     }
     return ready;
+  }
+
+  /**
+   * Where a job that can run remotely goes. An AI turn goes to the best worker with room, else this computer. A heavy
+   * check goes to whichever machine, worker or this computer, is expected to finish soonest (see `bestCheckMachine`).
+   * `localLoad` is undefined while this computer has no free slot. A saturated worker is never offered, but a saturated
+   * computer (`localLoad` Infinity) still takes the job when no worker can: its own pressure already shrinks its slots
+   * through the governor's `capFor`, so it is throttled rather than refused.
+   */
+  private placementFor(kind: LeaseKind, waiter: Waiter, survey: Survey | undefined, localLoad: number | undefined): Placement | undefined {
+    const choice = waiter.remote ? survey?.(waiter.tool, waiter.need) : undefined;
+    if (kind === 'test' && choice?.worker && waiter.projectId !== HOST) return this.fastestCheck(waiter.projectId, choice, localLoad);
+    if (choice?.worker) return { worker: choice.worker };
+    return localLoad === undefined ? undefined : {};
+  }
+
+  /** The worker or this computer expected to finish a check of `projectId` soonest; `choice.worker` is known to exist. */
+  private fastestCheck(projectId: string, choice: Choice, localLoad: number | undefined): Placement {
+    const local = machineKeyOf(undefined);
+    const candidates = choice.roomy.map(({ id, load }) => ({ machineKey: machineKeyOf(id), load }));
+    if (localLoad !== undefined && localLoad < Infinity) candidates.push({ machineKey: local, load: localLoad });
+    const best = bestCheckMachine(this.speeds, projectId, candidates);
+    return best === local ? {} : { worker: choice.roomy.find(({ id }) => machineKeyOf(id) === best) ?? choice.worker };
   }
 
   private machine(): MachineFacts {
@@ -550,17 +578,8 @@ export class LeaseArbiter {
   }
 }
 
-/**
- * Where a job that can run remotely goes: whichever of the best worker and this computer has more live headroom (a
- * tie goes to the worker), and the one that has room if only one does. `localLoad` is undefined while this computer has no free slot. A saturated worker is never offered, but a
- * saturated computer (`localLoad` Infinity) still takes the job when no worker can: its own pressure already shrinks
- * its slots through the governor's `capFor`, so it is throttled rather than refused.
- */
-function placementFor(waiter: Waiter, survey: Survey | undefined, localLoad: number | undefined): Placement | undefined {
-  const choice = waiter.remote ? survey?.(waiter.tool, waiter.need) : undefined;
-  if (choice?.worker) return { worker: choice.worker };
-  return localLoad === undefined ? undefined : {};
-}
+/** The speed tracker's name for a machine: a worker by id, or this computer when `workerId` is undefined. */
+const machineKeyOf = (workerId: string | undefined): string => (workerId === undefined ? 'local' : `worker:${workerId}`);
 
 /** A decayed hold score as it stands at `now`. */
 const decay = (past: { readonly score: number; readonly at: number }, now: number): number => past.score * Math.exp(-(now - past.at) / HOLD_DECAY_MS);
