@@ -235,6 +235,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'integrations.mcp': { servers: [{ id: 'm1', name: 'Docs', transport: 'http', url: 'https://mcp.example.com/mcp', authMode: 'oauth', entries: [{ kind: 'header', key: 'X-Team', sealed: true }], usedByProjects: 1 }] },
   'integrations.mcpBindings': { bindings: [] },
 };
+const ITEM = { source: 'relay-local', namespace: '', remoteId: 'item-1' };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'pipeline.dispatchHandoff': { dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'Do it', fromStep: null }, 'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'roadmap.promote': { milestoneId: M1, sliceId: S1, revision: 2 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 
@@ -242,6 +243,8 @@ const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'chat.transcript': { items: [{ id: 7, kind: 'lead_handover', text: 'The brief' }] },
   // the one procedure answers a list for each call: a card only reads the list, and every other answer is unread here
   'git.workspace': { op: 'list', workspaces: [{ sessionId: CHAT, title: 'Pairing', state: 'working', branch: `pair/${CHAT}`, milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null }] }, 'chat.inbox': {},
+  // one procedure answers each op: a fault is a valid answer to every call, so the tool's reply is what each call proves
+  'work.get': { op: 'fault', fault: { code: 'offline', message: 'No network' } }, 'work.act': { op: 'fault', fault: { code: 'conflict', message: 'Changed' } },
   'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
   'files.cleanup': {
     buckets: {
@@ -470,6 +473,17 @@ const PLAN: readonly Plan[] = [
       await expect(p.call('release', { action: 'decide', releaseId: 'rel-train', decision: 'notYet', imageOverrides: { signer: true } })).rejects.toThrow('imageOverrides go with');
       await expect(p.call('release', { action: 'decide', releaseId: 'rel-missing', decision: 'go' })).rejects.toThrow('No open release rel-missing');
     },
+  },
+  {
+    tool: 'work',
+    calls: () => [
+      ...acts('list', {}, { cursor: 'c', limit: 5 }), ...acts('read', ITEM), ...acts('create', { title: 'Idea', body: 'Text' }),
+      ...acts('edit', { ...ITEM, title: 'Idea', body: 'More', rev: '1' }),
+      ...acts('quick', { ...ITEM, requestId: 'r1', previewDigest: 'd', intent: 'Fix it', title: 'Fix', fileHints: ['a.ts'] }),
+      ...acts('plan', { ...ITEM, requestId: 'r2', previewDigest: 'd', milestoneTitle: 'Plan', goal: 'Ship', slices: [{ title: 'A', plan: 'p' }] }),
+      ...acts('pair', { ...ITEM, requestId: 'r3', previewDigest: 'd', sessionId: CHAT }),
+    ],
+    proves: () => expect(reached.filter(({ name }) => name === 'work.act').map(({ input }) => (input as { op: string }).op)).toEqual(['create', 'edit', 'quick', 'plan', 'pair']),
   },
   {
     tool: 'workspace',

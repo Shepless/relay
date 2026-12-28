@@ -7,7 +7,7 @@ import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
-const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal', 'architecture', 'project'];
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'preview', 'release', 'efficiency', 'triggers', 'files', 'integrations', 'git', 'terminal', 'architecture', 'project', 'work'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
 const TRIGGER = '7a1c0b52-3d4e-4f60-8a9b-0c1d2e3f4a5b';
@@ -51,7 +51,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
 test('the rpc catalog stays within its size bounds and covers exactly the declared namespaces', () => {
   const names = Object.keys(RPC_CATALOG);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(115);
+  expect(names.length).toBeLessThanOrEqual(117);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -447,6 +447,11 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     },
     bad: { op: 'keepAsIs', findingKey: '', keptAsIs: true },
     badPath: '$.findingKey',
+  },
+  {
+    name: 'work.act', input: { op: 'plan', key: { source: 'relay-local', namespace: '', remoteId: 'i1' }, requestId: 'r1', milestoneTitle: 'Plan', slices: [{ title: 'A', plan: 'p', deps: ['B'] }] },
+    output: { op: 'started', started: { linkId: 'l1', kind: 'plan', sliceId: null, sessionId: null, milestoneId: SLICE, repeated: false } },
+    bad: { op: 'quick', key: { source: 'relay-local', namespace: '', remoteId: 'i1' }, intent: 'Do it' }, badPath: '$.requestId',
   },
 ];
 
@@ -1088,8 +1093,8 @@ test('global.subscriptions.change takes a mcp or cli tool bridge on add and edit
   expect(input.safeParse({ op: 'edit', id: 'claude', toolBridge: 'http' })).toMatchObject({ ok: false, issues: [{ path: '$.toolBridge' }] });
 });
 
-test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 115, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
-  expect(Object.keys(RPC_CATALOG)).toHaveLength(115);
+test('global.subscriptions.signIn validates all 6 ops while keeping RPC_CATALOG at 117, plus PROVIDER_AUTH_SPECS and isAllowedAuthUrl', () => {
+  expect(Object.keys(RPC_CATALOG)).toHaveLength(117);
   const { input, output } = RPC_CATALOG['global.subscriptions.signIn'];
   const ops = [
     { op: 'start', id: 'claude', methodId: 'claudeai' },

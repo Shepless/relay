@@ -51,12 +51,13 @@ export interface WorkPage {
   readonly next: string | null;
 }
 
-/** One backlog. `edit` exists exactly when `capabilities.edit` is true. */
+/** One backlog. `edit` and `create` exist exactly when `capabilities.edit` is true. */
 export interface WorkSourceAdapter {
   readonly capabilities: WorkCapabilities;
   list(input: { readonly cursor: string | null; readonly limit: number }): Promise<WorkResult<WorkPage>>;
   read(key: Key): Promise<WorkResult<Detail>>;
   edit?(key: Key, brief: Brief): Promise<WorkResult<Detail>>;
+  create?(draft: { readonly title: string; readonly body: string }): Promise<WorkResult<Detail>>;
 }
 
 /** The three ways to start work from an item, and the request id that makes a repeated press start it once. */

@@ -38,6 +38,14 @@ export class WorkService {
     return edit.call(source.value, key, brief);
   }
 
+  async create(draft: { readonly title: string; readonly body: string }): Promise<WorkResult<Detail>> {
+    const source = this.source();
+    if (!source.ok) return source;
+    const { capabilities, create } = source.value;
+    if (!capabilities.edit || !create) return unsupported('This backlog is read-only here. Add the item where it lives.');
+    return create.call(source.value, draft);
+  }
+
   private source(): WorkResult<WorkSourceAdapter> {
     const binding = this.bindings.areaBinding('work');
     if (binding.problem) return unsupported(binding.problem);

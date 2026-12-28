@@ -29,6 +29,10 @@ import { createRemoteJobs } from './pipeline/remote-jobs';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
+import { workHandlers } from './sources/handlers';
+import { LocalWorkSource } from './sources/local-work';
+import { WorkService } from './sources/work';
+import { WorkStarter } from './sources/start';
 import { worktreeHandlers, worktreesSource } from './worktree-sessions/handlers';
 import { WorktreeSessionService } from './worktree-sessions/service';
 import { assembleLeadTools } from './tools/lead-tools';
@@ -196,6 +200,11 @@ const pipeline = new PipelineCoordinator({
 const worktreeSessions = new WorktreeSessionService(conn, worktrees, pipeline, async (folder) => {
   await bridge.preview('control', { action: 'stop', onlyOn: folder });
 });
+// The backlog: the project's bound Work source, and the one place work is started from one of its items.
+const work = workHandlers(
+  new WorkService(integrations, { 'relay-local': () => new LocalWorkSource(conn) }),
+  new WorkStarter(conn, pipeline, () => session.snapshots.workflows ?? null, Date.now, worktreeSessions),
+);
 // Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).
 const workspaceGit = new AbortController();
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
@@ -227,7 +236,7 @@ const session: EngineSession = new EngineSession({
   triggers,
   reminders,
   architecture,
-  handlers: { ...pipeline.handlers, ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
+  handlers: { ...pipeline.handlers, ...work, ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
   views: { worktrees: () => worktreesSource(conn) },
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
   // Start the trigger schedules and reminders (catching up slots missed while cold), and wake chats for review reports, only after

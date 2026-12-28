@@ -95,3 +95,13 @@ test('a start names the item, how to start it and a request id', () => {
   expect(startSchema.safeParse({ key, how: 'quick', requestId: 'r1' }).ok).toBe(true);
   expect(startSchema.safeParse({ key, how: 'milestone', requestId: 'r1' }).ok).toBe(false);
 });
+
+test('an item created through the service is listed and readable; a read-only backlog refuses to create', async () => {
+  const conn = localConn();
+  const service = new WorkService({ areaBinding: () => ({ integrationKey: 'x', connectionId: null, source: 'saved' }) }, { x: () => new LocalWorkSource(conn, () => 50) });
+  const made = ok(await service.create({ title: 'New idea', body: 'Why' }));
+  expect(made.row).toMatchObject({ title: 'New idea', open: true, progress: 'not_started' });
+  expect(ok(await service.read(made.row.key)).body).toBe('Why');
+  const readOnly = new WorkService({ areaBinding: () => ({ integrationKey: 'x', connectionId: null, source: 'saved' }) }, { x: () => new ReadOnlySource() });
+  expect(await readOnly.create({ title: 'x', body: '' })).toMatchObject({ ok: false, fault: { code: 'unsupported' } });
+});

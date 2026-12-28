@@ -800,6 +800,35 @@ const ACTION_SETS = {
       discard: { does: 'Ask the owner to throw a workspace away with everything not handed off (refused once handed off).', needs: ['sessionId'] },
     },
   },
+  work: {
+    fields: {
+      source: text('The backlog an item lives in, as "list" and "read" answer it (relay-local for Relay\'s own).'),
+      namespace: str('The board or repository the item is in; "" when the backlog has one.'),
+      remoteId: text('The item\'s id in its backlog.'),
+      cursor: str('The "next" a previous "list" answered, to read the page after it.'),
+      limit: int('How many items one page lists (default 30).', 1, 100),
+      title: text('The item\'s title ("create", "edit"), or the Quick task\'s title ("quick").'),
+      body: str('The item\'s text ("create", "edit").'),
+      rev: text('The revision "read" answered; an edit of an item that changed since is refused ("edit").'),
+      previewDigest: text('The digest of the text the owner was shown; a start whose text no longer matches is refused ("quick", "plan", "pair").'),
+      requestId: text('Your own id for this start: sending it again answers the work already made instead of making more ("quick", "plan", "pair").'),
+      intent: text('What to change, in a sentence or two of plain words ("quick").'),
+      fileHints: texts('Up to 12 files the change is likely in ("quick").'),
+      milestoneTitle: text('The milestone the plan is saved as ("plan").'),
+      goal: str('What the milestone is for ("plan").'),
+      slices: { ...list(BATCH_SLICE, `The planned slices, 1 to ${SLICE_BATCH_MAX}, as "slice" save_batch takes them ("plan").`, SLICE_BATCH_MAX), minItems: 1 },
+      sessionId: text('The pairing conversation the item is started in ("pair").'),
+    },
+    actions: {
+      list: { does: 'One page of the open items of the project\'s backlog, with how far the work started from each has come, and whether the backlog can be edited here.', takes: ['cursor', 'limit'] },
+      read: { does: 'One backlog item in full, with the revision to edit it against.', needs: ['source', 'remoteId'], takes: ['namespace'] },
+      create: { does: 'Add an item to the backlog (refused when the backlog is read-only here).', needs: ['title'], takes: ['body'] },
+      edit: { does: 'Change an item\'s title and text, if it is unchanged since the revision you read (refused when the backlog is read-only here).', needs: ['source', 'remoteId', 'title', 'body', 'rev'], takes: ['namespace'] },
+      quick: { does: 'Start a Quick task from an item, linked to it. The same requestId starts it once.', needs: ['source', 'remoteId', 'requestId', 'intent'], takes: ['namespace', 'title', 'fileHints', 'previewDigest'] },
+      plan: { does: 'Start a Build Plan from an item: a milestone with its slices, linked to the item. The same requestId starts it once.', needs: ['source', 'remoteId', 'requestId', 'milestoneTitle', 'slices'], takes: ['namespace', 'goal', 'previewDigest'] },
+      pair: { does: 'Start a pairing conversation from an item, in its own workspace, linked to the item. The same requestId starts it once.', needs: ['source', 'remoteId', 'requestId', 'sessionId'], takes: ['namespace', 'previewDigest'] },
+    },
+  },
 } satisfies Readonly<Record<string, ActionSet>>;
 
 type ActionTool = keyof typeof ACTION_SETS;
@@ -855,6 +884,7 @@ export const TOOL_SCHEMAS = {
   preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, a snapshot of a page, or what its repository suggests it runs.', ACTION_SETS.preview_read),
   preview: actionTool('Preview', 'Start, stop, restart, rebuild, refresh or pin the running product, set what it runs, or restart, write to or run a command in one of its services.', ACTION_SETS.preview),
   workspace: actionTool('Pairing workspace', 'List, start and read the live changes of pairing workspaces (a conversation working in its own checkout), and ask the owner to hand one to review and merge or to discard it.', ACTION_SETS.workspace),
+  work: actionTool('Work backlog', 'Browse the project\'s backlog (Relay\'s own or a connected tracker), read and, where it can be edited here, add or change items, and start a Quick task, a Build Plan or a pairing conversation from one.', ACTION_SETS.work),
   recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),

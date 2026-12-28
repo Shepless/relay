@@ -1,7 +1,8 @@
 // Relay Local: the built-in backlog over `local_items`. An item stores no status of its own; its progress is read from the
 // plans, quick tasks and pairing chats attached to it through `work_links`, so there is nothing to drift out of step.
 import type { Brief, Detail, Fault, Key, Row, WorkPage, WorkResult, WorkSourceAdapter } from '@relay-v3/contract';
-import { editLocalItem, listOpenLocalItems, readLocalItem, type LocalItem, type SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { createLocalItem, editLocalItem, listOpenLocalItems, readLocalItem, type LocalItem, type SqlConnection } from '@relay-v3/storage';
 
 const LOCAL_SOURCE = 'relay-local';
 const DONE_STATES = new Set(['completed', 'released']);
@@ -75,6 +76,12 @@ export class LocalWorkSource implements WorkSourceAdapter {
   async read(key: Key): Promise<WorkResult<Detail>> {
     const item = this.find(key);
     return item ? ok(this.detail(item)) : fail('not_found', 'That backlog item is gone.');
+  }
+
+  async create({ title, body }: { readonly title: string; readonly body: string }): Promise<WorkResult<Detail>> {
+    const id = randomUUID();
+    this.conn.transaction(() => createLocalItem(this.conn, { id, title, body }, this.now()));
+    return ok(this.detail(readLocalItem(this.conn, id) as LocalItem));
   }
 
   async edit(key: Key, brief: Brief): Promise<WorkResult<Detail>> {

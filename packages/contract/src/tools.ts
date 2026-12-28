@@ -143,6 +143,8 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   git_status: look(ANY, ['release.pullRequests', 'git.diff']),
   git_tidy: destroy(LEAD),
   workspace: destroy(LEAD, ['git.workspace'], {}, { hand_off: OWNER, discard: OWNER }),
+  // The project's backlog: Lead's alone, so no step of a slice, playbook or remote worker is offered it
+  work: change(LEAD, ['work.get', 'work.act']),
   relay_health: change(CHAT, ['global.server.status', 'global.host.environment'], SAME),
   efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   architecture_read: look(ANY, ['architecture.get']),
