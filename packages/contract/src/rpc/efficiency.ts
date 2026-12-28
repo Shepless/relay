@@ -108,6 +108,8 @@ const checkHealth = object({
   slowdowns: array(object({ cwd: string(), command: string(), runs: count, recentMs: count, baselineMs: count })),
   /** Test files (from the repository root) that failed, then passed though the repair changed nothing, on several slices this week. */
   flakes: array(object({ file: string(), slices: count, lastSeenAt: timestamp })),
+  /** Worker machines whose checks keep failing where the same checks pass on another computer, with the slices each affected. */
+  machines: optional(array(object({ workerId: name, slices: count, lastSeenAt: timestamp }))),
 });
 
 /** The Efficiency Advisor's rules: the model-route rules and the bad-actor rules over checks and runner aborts. */

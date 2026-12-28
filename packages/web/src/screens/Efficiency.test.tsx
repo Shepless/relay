@@ -28,6 +28,7 @@ const DAY = 86_400_000;
 const NOW = 100 * DAY;
 const MIN = 60_000;
 const SLICE_A = '11111111-1111-4111-8111-111111111111';
+const WORKER = '55555555-3333-4444-8555-666666666666';
 const SLICE_B = '22222222-2222-4222-8222-222222222222';
 const RANKING = {
   workflowSlug: 'feature', workflowKind: 'delivery', stepType: 'agent', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
@@ -313,4 +314,17 @@ test.each([
     click(action);
     expect(window.location.hash).toBe(destination);
   }
+});
+
+test('Check Health names a machine that fails checks passing elsewhere, falling back when it is not listed', async () => {
+  const screen = renderPage();
+  const health = { waits: [], slowdowns: [], flakes: [], machines: [{ workerId: WORKER, slices: 3, lastSeenAt: Date.now() }, { workerId: 'w-gone', slices: 1, lastSeenAt: Date.now() }] };
+  await screen.answer('efficiency.report', reportOf({ checkHealth: health }));
+  await screen.answer('global.workers', { serverVersion: '3.93.0', workers: [{ id: WORKER, name: 'Mac mini', status: 'online', paused: false, labels: [], capabilities: null, createdAt: 0, lastSeenAt: null, telemetry: null, running: 0, slots: 1, signIns: [] }], requests: [], setups: [] });
+  const text = section('Check health')?.textContent ?? '';
+  expect(text).toContain('Fails checks that pass on another computer');
+  expect(text).toContain('Mac mini');
+  expect(text).toContain('3 slices affected');
+  expect(text).toContain('A worker computer that is no longer listed');
+  expect(text).toContain('1 slice affected');
 });

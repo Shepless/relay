@@ -322,7 +322,7 @@ const isEmpty = (report: Report): boolean => {
   return [
     report.rows.length,
     report.checkStats.length,
-    ...Object.values(report.checkHealth).map((found) => found.length),
+    ...Object.values(report.checkHealth).map((found) => found?.length ?? 0),
     report.releases.length,
     report.failures.length,
     report.verdicts.length,
