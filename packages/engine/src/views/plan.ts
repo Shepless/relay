@@ -12,6 +12,7 @@ import type { Changes, ViewSource } from './hub';
 type Plan = RpcOutput<'roadmap.get'>;
 type MilestoneView = Plan['milestones'][number];
 type SliceView = MilestoneView['slices'][number];
+type ArchivedSliceView = NonNullable<Plan['archivedSlices']>[number];
 type Attachment = NonNullable<MilestoneView['attachments']>[number];
 type PrState = NonNullable<SliceView['prState']>;
 type Archived = NonNullable<RpcInput<'roadmap.get'>['archived']>;
@@ -108,13 +109,13 @@ const LOAD = `${PLAN_COLUMNS} WHERE ${LIVE} ${PLAN_ORDER}`;
 const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE} ${PLAN_ORDER}`;
 /** Archived milestones, newest archived first through `milestones_archived` (which holds only archived rows), each one's slices through theirs. */
 const ARCHIVED = `${PLAN_COLUMNS} WHERE m.archived_at IS NOT NULL ORDER BY m.archived_at DESC, m.id DESC, s.position, s.id`;
-/** One milestone by id, whether live or archived, with its slices in plan order. */
 /**
  * Archived slices of live milestones and archived standalone quick tasks, newest archived first through `slices_archived`;
  * an archived milestone's slices are shown under it instead.
  */
 const ARCHIVED_SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s INDEXED BY slices_archived ${RUNTIME_JOIN}
   LEFT JOIN milestones AS m ON m.id = s.milestone_id WHERE s.archived_at IS NOT NULL AND m.archived_at IS NULL ORDER BY s.archived_at DESC, s.id DESC`;
+/** One milestone by id, whether live or archived, with its slices in plan order. */
 const ONE_MILESTONE = `${PLAN_COLUMNS} WHERE m.id = ? ORDER BY s.position, s.id`;
 const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?)) AND s.archived_at IS NULL`;
 
@@ -205,23 +206,16 @@ function locate(id: string, milestone: MilestoneView | undefined): { milestone: 
 
 /**
  * What `roadmap.get` answers for `archived`: the `live` plan (as the caller already holds it), the archived milestones
- * (each with its `archivedAt`, read only when asked for), or the live ones followed by the archived.
+ * (each with its `archivedAt`, read only when asked for), or the live ones followed by the archived. An archived read
+ * also lists, apart from the milestones, the archived slices of live milestones and the archived quick tasks.
  */
 export function roadmapPlan(conn: Pick<SqlConnection, 'prepare'>, archived: Archived, live: () => Plan): Plan {
   if (archived === 'active') return live();
   const source = new PlanSource(conn);
   const old = source.archived();
-  const { byMilestone, quick } = source.archivedSlices();
-  const archivedQuickTasks = quick.length === 0 ? {} : { archivedQuickTasks: quick };
-  if (archived === 'only') {
-    const holding = byMilestone.size === 0 ? [] : live().milestones.filter((milestone) => byMilestone.has(milestone.milestoneId));
-    return { milestones: [...old, ...holding.map((milestone) => ({ ...milestone, slices: byMilestone.get(milestone.milestoneId) ?? [] }))], ...archivedQuickTasks };
-  }
-  const current = live().milestones.map((milestone) => {
-    const gone = byMilestone.get(milestone.milestoneId);
-    return gone ? { ...milestone, slices: [...milestone.slices, ...gone] } : milestone;
-  });
-  return { milestones: [...current, ...old], ...archivedQuickTasks };
+  const { slices, quick } = source.archivedSlices();
+  const lists = { ...(slices.length === 0 ? {} : { archivedSlices: slices }), ...(quick.length === 0 ? {} : { archivedQuickTasks: quick }) };
+  return { milestones: archived === 'only' ? old : [...live().milestones, ...old], ...lists };
 }
 
 /** One milestone as the plan shows it, live or archived; undefined when no milestone has `id`. */
@@ -252,16 +246,15 @@ class PlanSource implements ViewSource<Plan> {
     return [...this.build(this.conn.prepare(ARCHIVED).all() as unknown as PlanRow[], new Map()).values()];
   }
 
-  /** Archived slices of live milestones by milestone, and archived standalone quick tasks, each newest archived first. */
-  archivedSlices(): { byMilestone: Map<string, SliceView[]>; quick: SliceView[] } {
-    const byMilestone = new Map<string, SliceView[]>();
+  /** Archived slices of live milestones (each with its milestone) and archived standalone quick tasks, each newest archived first. */
+  archivedSlices(): { slices: ArchivedSliceView[]; quick: SliceView[] } {
+    const slices: ArchivedSliceView[] = [];
     const quick: SliceView[] = [];
     for (const row of this.conn.prepare(ARCHIVED_SLICES).all() as unknown as SliceRow[]) {
-      const slice = sliceView(row);
-      if (row.milestoneId === null) quick.push(slice);
-      else byMilestone.set(row.milestoneId, [...(byMilestone.get(row.milestoneId) ?? []), slice]);
+      if (row.milestoneId === null) quick.push(sliceView(row));
+      else slices.push({ ...sliceView(row), milestoneId: row.milestoneId as MilestoneId });
     }
-    return { byMilestone, quick };
+    return { slices, quick };
   }
 
   milestone(id: string): MilestoneView | undefined {

@@ -504,6 +504,13 @@ function compactMilestones(shown: readonly MilestoneView[], kept: (slice: SliceV
   });
 }
 
+/** The archived slices of live milestones and archived quick tasks an archived plan read lists apart, those kept by `kept`; each list only when it has any. */
+function archivedLists({ archivedSlices = [], archivedQuickTasks = [] }: RpcOutput<'roadmap.get'>, kept: (slice: SliceView) => boolean) {
+  const slices = archivedSlices.filter(kept).map(({ sliceId, milestoneId, title, state, archivedAt }) => ({ sliceId, milestoneId, title, state, archivedAt }));
+  const quick = archivedQuickTasks.filter(kept).map(({ sliceId, title, state, archivedAt }) => ({ sliceId, title, state, archivedAt }));
+  return { ...(slices.length === 0 ? {} : { archivedSlices: slices }), ...(quick.length === 0 ? {} : { archivedQuickTasks: quick }) };
+}
+
 /** Finished quick tasks a status read shows beside the unfinished ones, unless it asks for one state. */
 const QUICK_RECENT = 5;
 
@@ -572,9 +579,8 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         const found = plan.milestones;
         const shown = found.filter((each) => only !== undefined || args.includeShipped === true || each.archivedAt != null || each.status !== 'shipped');
         const kept = (slice: SliceView): boolean => state === undefined || slice.state === state;
-        // A read of one milestone names no standalone task.
-        const archivedQuick = (plan.archivedQuickTasks ?? []).filter(kept).map(({ sliceId, title, state: at, archivedAt }) => ({ sliceId, title, state: at, archivedAt }));
-        const quick = only === undefined ? { quickTasks: statusQuickTasks(conn, state), ...(archivedQuick.length === 0 ? {} : { archivedQuickTasks: archivedQuick }) } : {};
+        // A read of one milestone names no standalone task and no archived slice.
+        const quick = only === undefined ? { quickTasks: statusQuickTasks(conn, state), ...archivedLists(plan, kept) } : {};
         if (args.verbose === true) {
           const full = shown.map((each) => ({ ...each, parallelism: milestoneParallelism(each), ...(state === undefined ? {} : { slices: each.slices.filter(kept) }) }));
           return { milestones: full.filter((each) => state === undefined || each.slices.length > 0), ...quick };

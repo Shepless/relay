@@ -49,7 +49,7 @@ export const ROADMAP_PROCEDURES = {
   /**
    * The plan: unarchived milestones in roadmap order (`active`, the default), archived ones only, newest archived first
    * (`only`), or both, the archived after the rest (`all`).
-   * An archived read also shows each live milestone's archived slices under it (`only` lists just those) and archived quick tasks.
+   * An archived read also answers the archived slices of live milestones and archived quick tasks, each in its own list.
    */
   'roadmap.get': procedure(
     object({ archived: optional(oneOf(['active', 'only', 'all'])) }),
@@ -74,6 +74,8 @@ export const ROADMAP_PROCEDURES = {
           slices: array(planSlice),
         }),
       ),
+      /** Archived slices of live milestones (an archived milestone keeps its own), newest archived first: answered only by an `only` or `all` read. */
+      archivedSlices: optional(array(object({ ...planSlice.shape, milestoneId }))),
       /** Archived standalone quick tasks, newest archived first: answered only by an `only` or `all` read. */
       archivedQuickTasks: optional(array(planSlice)),
     }),

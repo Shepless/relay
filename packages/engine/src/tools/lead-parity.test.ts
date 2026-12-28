@@ -386,7 +386,14 @@ const PLAN: readonly Plan[] = [
   },
   {
     tool: 'milestone', calls: one({ action: 'unarchive', milestoneId: M1 }),
-    proves: async (_, p) => expect((await p.call('roadmap', { action: 'status' }) as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']),
+    proves: async (_, p) => {
+      expect((await p.call('roadmap', { action: 'status' }) as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']);
+      // An archived slice of a live milestone is listed apart, never counted or shown in its milestone.
+      p.conn.prepare('UPDATE slices SET archived_at = 44 WHERE id = ?').run(S2);
+      const all = await p.call('roadmap', { action: 'status', includeArchived: true }) as { milestones: { counts: Record<string, number> }[]; archivedSlices?: unknown };
+      expect([all.milestones.map((m) => m.counts.planned), all.archivedSlices]).toEqual([[1], [{ sliceId: S2, milestoneId: M1, title: 'Two', state: 'planned', archivedAt: 44 }]]);
+      p.conn.prepare('UPDATE slices SET archived_at = NULL WHERE id = ?').run(S2);
+    },
   },
   {
     // the pipeline procedures answer without changing anything here: only what Lead sends is at stake

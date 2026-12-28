@@ -163,12 +163,14 @@ test('roadmap.get answers archived milestones, slices and quick tasks newest fir
   const plans = read.flatMap((sql) => (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail));
   expect(plans).toContain('SEARCH m USING INDEX milestones_archived (archived_at>?)');
   expect(plans).toContain('SEARCH s USING INDEX slices_archived (archived_at>?)');
-  expect(only.milestones.map((m) => [m.milestoneId, m.archivedAt, m.slices.length])).toEqual([['a0001', 5, SLICES_EACH], ['a0002', 1, SLICES_EACH], ['m01', undefined, 1]]);
-  expect(only.milestones[2]?.slices[0]).toMatchObject({ sliceId: 'm01-s02', archivedAt: 7 });
+  // An archived slice of a live milestone is listed apart, so its live milestone never reads as archived.
+  expect(only.milestones.map((m) => [m.milestoneId, m.archivedAt, m.slices.length])).toEqual([['a0001', 5, SLICES_EACH], ['a0002', 1, SLICES_EACH]]);
+  expect(only.archivedSlices).toMatchObject([{ sliceId: 'm01-s02', milestoneId: 'm01', archivedAt: 7 }]);
   expect(only.archivedQuickTasks).toMatchObject([{ sliceId: 'q-old', archivedAt: 8, hold: { code: 'stopped' } }]);
   const all = roadmapPlan(source, 'all', () => live);
   expect(all.milestones.map((m) => m.milestoneId)).toEqual([...live.milestones.map((m) => m.milestoneId), 'a0001', 'a0002']);
-  expect(all.milestones[0]?.slices.at(-1)).toMatchObject({ sliceId: 'm01-s02', archivedAt: 7 });
+  expect(all.milestones[0]).toBe(live.milestones[0]);
+  expect(all.archivedSlices?.map((slice) => slice.sliceId)).toEqual(['m01-s02']);
   expect(all.archivedQuickTasks?.map((task) => task.sliceId)).toEqual(['q-old']);
   expect(await withinBudget(conn.db, { maxQueries: 0 }, () => roadmapPlan(source, 'active', () => live))).toBe(live);
   expect(roadmapMilestone(source, 'a0001')).toMatchObject({ milestoneId: 'a0001', archivedAt: 5 });

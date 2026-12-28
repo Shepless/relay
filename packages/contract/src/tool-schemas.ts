@@ -280,7 +280,7 @@ const ACTION_SETS = {
     fields: {
       milestoneId: text('The milestone: only it ("status"), or the one read in full ("milestone").'), sliceId: text('The slice read in full ("slice").'),
       state: choice(LIFECYCLE_STATES, 'Only slices in this state ("status").'), includeShipped: bool('Also the milestones already released ("status").'),
-      includeArchived: bool('Also the archived milestones after the rest, each live milestone\'s archived slices, and archived quick tasks ("status").'),
+      includeArchived: bool('Also the archived milestones after the rest, the archived slices of live milestones and archived quick tasks, each listed apart ("status").'),
       verbose: bool('The full plan, as before: every slice with its outcome line, finished ones too, and every attachment ("status").'),
     },
     actions: {

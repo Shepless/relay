@@ -105,10 +105,15 @@ const PROMOTING = 'SELECT title, state, hold_code AS hold, revision, milestone_i
 /** Building everything ready is milestone work only: a standalone quick task starts when launched itself, and archived milestones are history. */
 const IN_LIVE_MILESTONE = 's.milestone_id IS NOT NULL AND (SELECT archived_at FROM milestones WHERE id = s.milestone_id) IS NULL';
 const READY_ALL = `${PLANNED} AND ${IN_LIVE_MILESTONE} AND ${DEPENDENCIES_MET} ORDER BY s.milestone_id, s.position`;
-/** The title of the archived milestone a targeted build names (`milestone`) or holds the named slice (`slice`); none when live. */
+/** Refusing a build whose milestone is archived: what it names (`milestone`) or a slice inside it (`slice`). */
+const MILESTONE_ARCHIVED = (title: string) => `Milestone "${title}" is archived: bring it back before building its work`;
+/** What a targeted build must not reach, each read as the archived title or none when live, with the refusal it gives, in order. */
 const ARCHIVED_TARGET = {
-  milestone: 'SELECT title FROM milestones WHERE id = ? AND archived_at IS NOT NULL',
-  slice: 'SELECT m.title FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ? AND m.archived_at IS NOT NULL',
+  milestone: [{ sql: 'SELECT title FROM milestones WHERE id = ? AND archived_at IS NOT NULL', refusal: MILESTONE_ARCHIVED }],
+  slice: [
+    { sql: 'SELECT title FROM slices WHERE id = ? AND archived_at IS NOT NULL', refusal: (title: string) => `"${title}" is archived: restore it before building it` },
+    { sql: 'SELECT m.title FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ? AND m.archived_at IS NOT NULL', refusal: MILESTONE_ARCHIVED },
+  ],
 } as const;
 const QUICK_MADE = 'SELECT spec_markdown AS intent, lanes_json AS hints FROM slices WHERE id = ?';
 const NO_CHECK_NOTICE = 'This project has no check set up, so nothing will verify this change before it is merged.';
@@ -498,16 +503,16 @@ export class PipelineCoordinator {
     } catch (error) { fail('watchdog sweep')(error); }
   }
 
-  /** Refuses a targeted build of an archived milestone, or of a slice inside one: it must be brought back first. */
+  /** Refuses a targeted build of an archived milestone or slice, or of a slice inside an archived milestone: it must be brought back first. */
   private refuseArchived(target: keyof typeof ARCHIVED_TARGET, id: string): void {
-    const archived = this.conn.prepare(ARCHIVED_TARGET[target]).get(id) as { title: string } | undefined;
-    if (archived) throw new Error(`Milestone "${archived.title}" is archived: bring it back before building its work`);
+    for (const { sql, refusal } of ARCHIVED_TARGET[target]) {
+      const archived = this.conn.prepare(sql).get(id) as { title: string } | undefined;
+      if (archived) throw new Error(refusal(archived.title));
+    }
   }
 
   private build(sliceId: SliceId, whenReady: boolean, leadSessionId?: string): { queued: SliceId[] } {
     this.conn.transaction(() => {
-      const own = this.conn.prepare('SELECT title FROM slices WHERE id = ? AND archived_at IS NOT NULL').get(sliceId) as { title: string } | undefined;
-      if (own) throw new Error(`"${own.title}" is archived: restore it before building it`);
       this.refuseArchived('slice', sliceId);
       const waiting = (this.conn.prepare(UNMET_DEPENDENCIES).all(sliceId) as { id: string }[]).map(({ id }) => id);
       if (waiting.length > 0 && !whenReady) throw problem('slice_waiting_on_others', undefined, `Slice ${sliceId} waits on ${waiting.join(', ')}`);
