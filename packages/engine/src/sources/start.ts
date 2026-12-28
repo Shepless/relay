@@ -51,7 +51,7 @@ export class WorkStarter {
     }
     const served = linkForRequest(this.conn, request.requestId);
     if (served) {
-      if (served.requestDigest !== digest) throw new Error(`requestId ${request.requestId} was already used for different work`);
+      if (served.requestDigest !== digest) throw new Error('This start request was already used for different work.');
       return { link: served, repeated: true };
     }
     const id = derivedUuid(`work-link:${request.requestId}`);
