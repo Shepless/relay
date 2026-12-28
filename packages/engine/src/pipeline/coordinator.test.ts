@@ -882,7 +882,7 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.conn.prepare('SELECT milestone_id AS home FROM slices WHERE id = ?').get(sliceId)).toEqual({ home: live });
   });
 
-  test('an archived slice is history: build-ready skips it, a targeted build refuses it until restored, and archiving a queued one with stopIfActive puts it back first', async () => {
+  test('an archived slice is history: build-ready skips it, a targeted build refuses it until restored, and archiving a queued one needs stopIfActive, which unqueues it', async () => {
     const e = await engine(project({ s1: 'docs', s2: 'docs' }));
     await rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: true });
     await expect(rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/is archived: restore it/);

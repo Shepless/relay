@@ -596,13 +596,15 @@ export class PipelineCoordinator {
 
   /**
    * Archives a slice or quick task, or brings it back. A queued, building or held one is put back first only with
-   * `stopIfActive` (its unfinished work is discarded); otherwise the store refuses it, saying why.
+   * `stopIfActive` (its unfinished work is discarded, its workspace removed); otherwise the store refuses a queued or
+   * building one, and a held one (which the store would archive with its workspace left behind) is refused here.
    */
   private async archiveSlice({ sliceId, archived, stopIfActive }: RpcInput<'roadmap.archiveSlice'>): Promise<RpcOutput<'roadmap.archiveSlice'>> {
-    const slice = this.conn.prepare(PROMOTING).get(sliceId) as { state: string; hold: string | null } | undefined;
+    const slice = this.conn.prepare(PROMOTING).get(sliceId) as { title: string; state: string; hold: string | null } | undefined;
     if (!slice) throw problem('slice_gone', undefined, `No slice ${sliceId}`);
-    const inFlight = slice.state === 'queued' || slice.state === 'active' || (slice.state === 'planned' && slice.hold !== null);
-    if (archived && inFlight && stopIfActive) await this.putBack(sliceId, 'Archived');
+    const held = slice.state === 'planned' && slice.hold !== null;
+    if (archived && held && !stopIfActive) throw new Error(`Slice "${slice.title}" is held: confirm stopping it (stopIfActive), which discards its unfinished work, to archive it`);
+    if (archived && (held || slice.state === 'queued' || slice.state === 'active') && stopIfActive) await this.putBack(sliceId, 'Archived');
     const { revision } = this.conn.prepare(PROMOTING).get(sliceId) as { revision: number };
     new RoadmapStore(this.conn, this.now).archiveSlice(sliceId, revision, archived);
     return DONE;

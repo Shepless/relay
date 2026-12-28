@@ -15,11 +15,41 @@ export const mentionCandidate = discriminated(
 /** Where a pull request Relay raised stands. */
 export const prState = oneOf(['open', 'merged', 'closed']);
 
+/** A slice as the plan shows it. */
+const planSlice = object({
+  sliceId,
+  title: string(),
+  state: lifecycleState,
+  hold: nullable(sliceHold),
+  nextRetryAt: nullable(timestamp),
+  currentStep: nullable(name),
+  workflowSlug: name,
+  /** The release that shipped it; null until one has. */
+  releaseId: nullable(name),
+  deps: array(sliceId),
+  /** The plan's outcome as one line (`readPlan`'s `outcomeLine`). */
+  outcome: optional(string()),
+  checks: optional(object({ met: count, total: count })),
+  tasks: optional(object({ done: count, total: count })),
+  updatedAt: optional(timestamp),
+  /** When the slice was archived: set only on an archived one. */
+  archivedAt: optional(timestamp),
+  /** Its place in the build queue while it is queued. */
+  queuedSeq: optional(nullable(count)),
+  /** The branch and pull request it was delivered by, and the branch it landed on, once it has. */
+  deliveryBranch: optional(nullable(name)),
+  prNumber: optional(nullable(count)),
+  prUrl: optional(nullable(name)),
+  prState: optional(nullable(prState)),
+  landedBranch: optional(nullable(name)),
+});
+
 /** The roadmap as a plan: milestones, slices, their plans and set-up. */
 export const ROADMAP_PROCEDURES = {
   /**
    * The plan: unarchived milestones in roadmap order (`active`, the default), archived ones only, newest archived first
    * (`only`), or both, the archived after the rest (`all`).
+   * An archived read also shows each live milestone's archived slices under it (`only` lists just those) and archived quick tasks.
    */
   'roadmap.get': procedure(
     object({ archived: optional(oneOf(['active', 'only', 'all'])) }),
@@ -41,37 +71,11 @@ export const ROADMAP_PROCEDURES = {
           prNumber: optional(nullable(count)),
           prUrl: optional(nullable(name)),
           prState: optional(nullable(prState)),
-          slices: array(
-            object({
-              sliceId,
-              title: string(),
-              state: lifecycleState,
-              hold: nullable(sliceHold),
-              nextRetryAt: nullable(timestamp),
-              currentStep: nullable(name),
-              workflowSlug: name,
-              /** The release that shipped it; null until one has. */
-              releaseId: nullable(name),
-              deps: array(sliceId),
-              /** The plan's outcome as one line (`readPlan`'s `outcomeLine`). */
-              outcome: optional(string()),
-              checks: optional(object({ met: count, total: count })),
-              tasks: optional(object({ done: count, total: count })),
-              updatedAt: optional(timestamp),
-              /** When the slice was archived: set only on an archived one. */
-              archivedAt: optional(timestamp),
-              /** Its place in the build queue while it is queued. */
-              queuedSeq: optional(nullable(count)),
-              /** The branch and pull request it was delivered by, and the branch it landed on, once it has. */
-              deliveryBranch: optional(nullable(name)),
-              prNumber: optional(nullable(count)),
-              prUrl: optional(nullable(name)),
-              prState: optional(nullable(prState)),
-              landedBranch: optional(nullable(name)),
-            }),
-          ),
+          slices: array(planSlice),
         }),
       ),
+      /** Archived standalone quick tasks, newest archived first: answered only by an `only` or `all` read. */
+      archivedQuickTasks: optional(array(planSlice)),
     }),
   ),
   /**

@@ -184,6 +184,7 @@ const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
 const QUICK = '00000000-0000-4000-8000-0000000000f1';
+const ARCHIVED_QUICK = '00000000-0000-4000-8000-0000000000f2';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
 const [S1, S2] = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002'];
 const LEAD = '00000000-0000-4000-8000-00000000000f';
@@ -369,13 +370,18 @@ const PLAN: readonly Plan[] = [
   {
     tool: 'roadmap',
     calls: (p) => {
-      new RoadmapStore(p.conn).createQuickTask({ id: QUICK, title: 'Fix a typo', intent: 'Fix a typo' });
+      const store = new RoadmapStore(p.conn);
+      store.createQuickTask({ id: QUICK, title: 'Fix a typo', intent: 'Fix a typo' });
+      store.createQuickTask({ id: ARCHIVED_QUICK, title: 'Old idea', intent: 'Old idea' });
+      p.conn.prepare('UPDATE slices SET archived_at = 43 WHERE id = ?').run(ARCHIVED_QUICK);
       return [...acts('status', {}, { includeArchived: true }), { action: 'slice', sliceId: S1 }, { action: 'releases' }];
     },
     proves: ([live, all], p) => {
       expect([live, (all as { milestones: { code: string; archivedAt?: number }[] }).milestones.map(({ code, archivedAt }) => ({ code, archivedAt }))])
         .toEqual([{ milestones: [], quickTasks: [{ sliceId: QUICK, title: 'Fix a typo', state: 'planned', currentStep: null, hold: null }] }, [{ code: 'M1', archivedAt: 42 }]]);
-      p.conn.prepare('DELETE FROM slices WHERE id = ?').run(QUICK);
+      // An archived quick task is out of the live read and listed apart, to restore, only when archived ones are asked for.
+      expect((all as { archivedQuickTasks?: unknown }).archivedQuickTasks).toEqual([{ sliceId: ARCHIVED_QUICK, title: 'Old idea', state: 'planned', archivedAt: 43 }]);
+      p.conn.prepare('DELETE FROM slices WHERE id IN (?, ?)').run(QUICK, ARCHIVED_QUICK);
     },
   },
   {

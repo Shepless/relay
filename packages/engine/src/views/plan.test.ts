@@ -147,18 +147,29 @@ test('a milestone change re-reads only that milestone: added, renamed, archived,
   expect(moved.milestones.filter((m, i) => m !== after.milestones[i]).map((m) => m.milestoneId)).toEqual(['m04']);
 });
 
-test('roadmap.get answers archived milestones newest first through milestones_archived, after the live plan for all, and only the live plan reads nothing', async () => {
+test('roadmap.get answers archived milestones, slices and quick tasks newest first through their archived indexes, beside the live plan for all, and only the live plan reads nothing', async () => {
   const conn = benchmarkProject(2);
   conn.db.exec("UPDATE milestones SET archived_at = 5 WHERE id = 'a0001'");
-  let lastSql = '';
-  const source = { prepare: (sql: string) => conn.db.prepare(lastSql = sql) };
+  conn.db.exec("UPDATE slices SET archived_at = 7 WHERE id = 'm01-s02'");
+  addQuick(conn, 'q-old', 'planned', 3, 'stopped');
+  addQuick(conn, 'q-live', 'planned', 4);
+  conn.db.exec("UPDATE slices SET archived_at = 8 WHERE id = 'q-old'");
+  const read: string[] = [];
+  const source = { prepare: (sql: string) => conn.db.prepare(read[read.push(sql) - 1] ?? sql) };
   const live = planSource(conn).load();
+  expect(live.milestones[0]?.slices.map((slice) => slice.sliceId)).not.toContain('m01-s02');
 
-  const only = await withinBudget(conn.db, { maxQueries: 1 }, () => roadmapPlan(source, 'only', () => live));
-  const milestoneRead = (conn.db.prepare(`EXPLAIN QUERY PLAN ${lastSql}`).all() as { detail: string }[]).find((row) => / m\b/.test(row.detail));
-  expect(milestoneRead?.detail).toBe('SEARCH m USING INDEX milestones_archived (archived_at>?)');
-  expect(only.milestones.map((m) => [m.milestoneId, m.archivedAt, m.slices.length])).toEqual([['a0001', 5, SLICES_EACH], ['a0002', 1, SLICES_EACH]]);
-  expect(roadmapPlan(source, 'all', () => live).milestones.map((m) => m.milestoneId)).toEqual([...live.milestones.map((m) => m.milestoneId), 'a0001', 'a0002']);
+  const only = await withinBudget(conn.db, { maxQueries: 2 }, () => roadmapPlan(source, 'only', () => live));
+  const plans = read.flatMap((sql) => (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail));
+  expect(plans).toContain('SEARCH m USING INDEX milestones_archived (archived_at>?)');
+  expect(plans).toContain('SEARCH s USING INDEX slices_archived (archived_at>?)');
+  expect(only.milestones.map((m) => [m.milestoneId, m.archivedAt, m.slices.length])).toEqual([['a0001', 5, SLICES_EACH], ['a0002', 1, SLICES_EACH], ['m01', undefined, 1]]);
+  expect(only.milestones[2]?.slices[0]).toMatchObject({ sliceId: 'm01-s02', archivedAt: 7 });
+  expect(only.archivedQuickTasks).toMatchObject([{ sliceId: 'q-old', archivedAt: 8, hold: { code: 'stopped' } }]);
+  const all = roadmapPlan(source, 'all', () => live);
+  expect(all.milestones.map((m) => m.milestoneId)).toEqual([...live.milestones.map((m) => m.milestoneId), 'a0001', 'a0002']);
+  expect(all.milestones[0]?.slices.at(-1)).toMatchObject({ sliceId: 'm01-s02', archivedAt: 7 });
+  expect(all.archivedQuickTasks?.map((task) => task.sliceId)).toEqual(['q-old']);
   expect(await withinBudget(conn.db, { maxQueries: 0 }, () => roadmapPlan(source, 'active', () => live))).toBe(live);
   expect(roadmapMilestone(source, 'a0001')).toMatchObject({ milestoneId: 'a0001', archivedAt: 5 });
   expect(roadmapMilestone(source, 'm01')).toMatchObject({ milestoneId: 'm01', code: 'M1' });

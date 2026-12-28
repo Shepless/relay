@@ -67,11 +67,15 @@ test('a held task also needs confirmation', async () => {
   expect(one('SELECT hold_code FROM slices')).toEqual({ hold_code: null });
 });
 
-test('archiving a building task stops it only when confirmed, keeps its run and leaves it archived', async () => {
-  const { pipeline, sliceId, removed, one, building } = await queuedTask();
+test.each([
+  ['a building', 'is active', null],
+  ['a stopped (held) planned', 'is held', "UPDATE slices SET state = 'planned', hold_code = 'stopped', hold_message = 'Stopped by the owner', hold_since = 3"],
+] as const)('archiving %s task puts it back only when confirmed, removes its workspace, keeps its run and leaves it archived', async (_, why, hold) => {
+  const { conn, pipeline, sliceId, removed, one, building } = await queuedTask();
   const runId = building();
+  if (hold) conn.prepare(hold).run();
   const archive = (stopIfActive?: boolean) => pipeline.handlers['roadmap.archiveSlice']({ sliceId, archived: true, ...(stopIfActive === undefined ? {} : { stopIfActive }) });
-  await expect(archive()).rejects.toThrow('is active');
+  await expect(archive()).rejects.toThrow(why);
   expect(removed).toEqual([]);
   await archive(true);
   expect(removed).toEqual([runId]);

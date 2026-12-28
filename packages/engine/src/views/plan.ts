@@ -57,6 +57,7 @@ interface SliceRow extends HoldColumns {
   readonly prUrl: string | null;
   readonly prState: PrState | null;
   readonly landedBranch: string | null;
+  readonly sliceArchivedAt: number | null;
 }
 
 /** One milestone with one of its slices (all slice columns null for a milestone with none), in plan order. */
@@ -87,7 +88,8 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.cur
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checksTotal,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id AND done = 1) AS tasksDone,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id) AS tasksTotal,
-    s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl, s.pr_state AS prState, s.landed_branch AS landedBranch`;
+    s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl, s.pr_state AS prState, s.landed_branch AS landedBranch,
+    s.archived_at AS sliceArchivedAt`;
 const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, m.archived_at AS archivedAt,
     (SELECT json_group_array(json_object('path', path, 'note', note) ORDER BY path) FROM record_attachments WHERE milestone_id = m.id) AS attachmentsJson,
     m.branch_name AS branchName, m.pr_number AS milestonePrNumber, m.pr_url AS milestonePrUrl, m.pr_state AS milestonePrState,
@@ -107,6 +109,12 @@ const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?
 /** Archived milestones, newest archived first through `milestones_archived` (which holds only archived rows), each one's slices through theirs. */
 const ARCHIVED = `${PLAN_COLUMNS} WHERE m.archived_at IS NOT NULL ORDER BY m.archived_at DESC, m.id DESC, s.position, s.id`;
 /** One milestone by id, whether live or archived, with its slices in plan order. */
+/**
+ * Archived slices of live milestones and archived standalone quick tasks, newest archived first through `slices_archived`;
+ * an archived milestone's slices are shown under it instead.
+ */
+const ARCHIVED_SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s INDEXED BY slices_archived ${RUNTIME_JOIN}
+  LEFT JOIN milestones AS m ON m.id = s.milestone_id WHERE s.archived_at IS NOT NULL AND m.archived_at IS NULL ORDER BY s.archived_at DESC, s.id DESC`;
 const ONE_MILESTONE = `${PLAN_COLUMNS} WHERE m.id = ? ORDER BY s.position, s.id`;
 const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?)) AND s.archived_at IS NULL`;
 
@@ -132,6 +140,7 @@ function sliceView(row: SliceRow): SliceView {
     checks: row.checksTotal > 0 ? { met: row.checksMet, total: row.checksTotal } : { met: 0, total: plan.checks.size },
     tasks: row.tasksTotal > 0 ? { done: row.tasksDone, total: row.tasksTotal } : { done: 0, total: plan.tasks.length },
     updatedAt: row.updatedAt,
+    ...(row.sliceArchivedAt === null ? {} : { archivedAt: row.sliceArchivedAt }),
     queuedSeq: row.queuedSeq,
     ...present({ deliveryBranch: row.deliveryBranch, prNumber: row.prNumber, prUrl: row.prUrl, prState: row.prState, landedBranch: row.landedBranch }),
   };
@@ -200,8 +209,19 @@ function locate(id: string, milestone: MilestoneView | undefined): { milestone: 
  */
 export function roadmapPlan(conn: Pick<SqlConnection, 'prepare'>, archived: Archived, live: () => Plan): Plan {
   if (archived === 'active') return live();
-  const old = new PlanSource(conn).archived();
-  return { milestones: archived === 'only' ? old : [...live().milestones, ...old] };
+  const source = new PlanSource(conn);
+  const old = source.archived();
+  const { byMilestone, quick } = source.archivedSlices();
+  const archivedQuickTasks = quick.length === 0 ? {} : { archivedQuickTasks: quick };
+  if (archived === 'only') {
+    const holding = byMilestone.size === 0 ? [] : live().milestones.filter((milestone) => byMilestone.has(milestone.milestoneId));
+    return { milestones: [...old, ...holding.map((milestone) => ({ ...milestone, slices: byMilestone.get(milestone.milestoneId) ?? [] }))], ...archivedQuickTasks };
+  }
+  const current = live().milestones.map((milestone) => {
+    const gone = byMilestone.get(milestone.milestoneId);
+    return gone ? { ...milestone, slices: [...milestone.slices, ...gone] } : milestone;
+  });
+  return { milestones: [...current, ...old], ...archivedQuickTasks };
 }
 
 /** One milestone as the plan shows it, live or archived; undefined when no milestone has `id`. */
@@ -230,6 +250,18 @@ class PlanSource implements ViewSource<Plan> {
 
   archived(): MilestoneView[] {
     return [...this.build(this.conn.prepare(ARCHIVED).all() as unknown as PlanRow[], new Map()).values()];
+  }
+
+  /** Archived slices of live milestones by milestone, and archived standalone quick tasks, each newest archived first. */
+  archivedSlices(): { byMilestone: Map<string, SliceView[]>; quick: SliceView[] } {
+    const byMilestone = new Map<string, SliceView[]>();
+    const quick: SliceView[] = [];
+    for (const row of this.conn.prepare(ARCHIVED_SLICES).all() as unknown as SliceRow[]) {
+      const slice = sliceView(row);
+      if (row.milestoneId === null) quick.push(slice);
+      else byMilestone.set(row.milestoneId, [...(byMilestone.get(row.milestoneId) ?? []), slice]);
+    }
+    return { byMilestone, quick };
   }
 
   milestone(id: string): MilestoneView | undefined {

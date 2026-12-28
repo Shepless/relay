@@ -566,13 +566,15 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, recordsDir: string,
         const only = optionalId(args, 'milestoneId', 'milestone');
         const state = optionalText(args, 'state');
         const archived = args.includeArchived === true ? 'all' : 'active';
-        const found = only === undefined
-          ? roadmapPlan(conn, archived, () => planSource(conn).load()).milestones
-          : [roadmapMilestone(conn, only)].filter((each) => each !== undefined);
+        const plan: RpcOutput<'roadmap.get'> = only === undefined
+          ? roadmapPlan(conn, archived, () => planSource(conn).load())
+          : { milestones: [roadmapMilestone(conn, only)].filter((each) => each !== undefined) };
+        const found = plan.milestones;
         const shown = found.filter((each) => only !== undefined || args.includeShipped === true || each.archivedAt != null || each.status !== 'shipped');
         const kept = (slice: SliceView): boolean => state === undefined || slice.state === state;
         // A read of one milestone names no standalone task.
-        const quick = only === undefined ? { quickTasks: statusQuickTasks(conn, state) } : {};
+        const archivedQuick = (plan.archivedQuickTasks ?? []).filter(kept).map(({ sliceId, title, state: at, archivedAt }) => ({ sliceId, title, state: at, archivedAt }));
+        const quick = only === undefined ? { quickTasks: statusQuickTasks(conn, state), ...(archivedQuick.length === 0 ? {} : { archivedQuickTasks: archivedQuick }) } : {};
         if (args.verbose === true) {
           const full = shown.map((each) => ({ ...each, parallelism: milestoneParallelism(each), ...(state === undefined ? {} : { slices: each.slices.filter(kept) }) }));
           return { milestones: full.filter((each) => state === undefined || each.slices.length > 0), ...quick };
