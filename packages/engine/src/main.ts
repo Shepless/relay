@@ -90,7 +90,7 @@ const leases: LeaseClient = {
 };
 const jobsDir = join(projectDir, WORKER_JOBS_FOLDER);
 const remoteJobs = createRemoteJobs({
-  repoDir, jobsDir, send,
+  repoDir, jobsDir, projectId: basename(projectDir), send,
 });
 const onAuthFailed = (subscriptionId: string, reason: string): void => {
   send({ type: 'subscription.authFailed', subscriptionId, reason });

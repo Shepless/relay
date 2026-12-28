@@ -105,22 +105,44 @@ function HostStats({ host: { uptimeMs, activeEngines, totalEngines, disk } }: { 
   );
 }
 
+interface SavedProject {
+  readonly id: string;
+  readonly name: string | undefined;
+  readonly key: string;
+  readonly versions: number;
+  readonly sizeBytes: number;
+}
+
+/** One entry per project: each cached revision of its tools counts toward the size, and the count shows once there is more than one. */
+function groupSavedTools(envs: readonly CachedEnv[]): SavedProject[] {
+  const projects = new Map<string, SavedProject>();
+  for (const env of envs) {
+    const id = env.projectId ?? env.projectName ?? env.key;
+    const seen = projects.get(id);
+    projects.set(id, seen
+      ? { ...seen, name: seen.name ?? env.projectName, versions: seen.versions + 1, sizeBytes: seen.sizeBytes + env.sizeBytes }
+      : { id, name: env.projectName, key: env.key, versions: 1, sizeBytes: env.sizeBytes });
+  }
+  return [...projects.values()];
+}
+
 /** Project tools this machine already downloaded, so those projects start straight away here. */
 export function SavedProjectTools({ envs }: { readonly envs: readonly CachedEnv[] }) {
+  const projects = groupSavedTools(envs);
   return (
     <section aria-label="Saved project tools" className="flex min-w-0 flex-col">
-      <SectionLabel count={envs.length === 0 ? 'None yet' : envs.length}>Saved project tools</SectionLabel>
+      <SectionLabel count={projects.length === 0 ? 'None yet' : projects.length}>Saved project tools</SectionLabel>
       <p className="small pb-1 text-muted-foreground">
-        {envs.length === 0 ? 'Relay saves a project’s tools here the first time that project runs on this machine.' : 'Already downloaded, so these projects start straight away on this machine.'}
+        {projects.length === 0 ? 'Relay saves a project’s tools here the first time that project runs on this machine.' : 'Already downloaded, so these projects start straight away on this machine.'}
       </p>
       <ul className="flex min-w-0 flex-col">
-        {envs.map((env) => (
-          <li key={`${env.projectId ?? ''}:${env.key}`} className="grid min-h-9 min-w-0 grid-cols-[1.5rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 border-t border-edge py-1 first:border-t-0 md:grid-cols-[1.5rem_7rem_minmax(0,1fr)_auto_4rem]">
-            <Monogram name={env.projectName ?? env.key} />
-            <span className="label min-w-0 truncate md:col-start-2">{env.projectName ?? 'Project'}</span>
-            <span className="small hidden min-w-0 truncate text-muted-foreground md:block">{env.key}</span>
+        {projects.map((project) => (
+          <li key={project.id} className="grid min-h-9 min-w-0 grid-cols-[1.5rem_minmax(0,1fr)_auto_auto] items-center gap-x-3 border-t border-edge py-1 first:border-t-0 md:grid-cols-[1.5rem_7rem_minmax(0,1fr)_auto_4rem]">
+            <Monogram name={project.name ?? project.key} />
+            <span className="label min-w-0 truncate md:col-start-2">{project.name ?? 'Project'}</span>
+            <span className="small hidden min-w-0 truncate text-muted-foreground tabular-nums md:block">{project.versions > 1 ? `${project.versions} versions` : project.key}</span>
             <Badge variant="outline">Ready</Badge>
-            <span className="small text-right tabular-nums text-muted-foreground">{formatBytes(env.sizeBytes)}</span>
+            <span className="small text-right tabular-nums text-muted-foreground">{formatBytes(project.sizeBytes)}</span>
           </li>
         ))}
       </ul>

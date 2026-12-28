@@ -157,7 +157,7 @@ test('a machine shows the jobs it is running with a live clock, why it runs fewe
   const worker = {
     ...STATE.workers[0], running: 1, slots: 3, baseSlots: 12, throttleReason: 'cpu', liveJobs: [job], address: '203.0.113.41',
     telemetry: { cpuPercent: 91, memUsedMb: 49_152, memTotalMb: 65_536, load1m: 9 },
-    cachedEnvs: [{ projectId: 'p1', projectName: 'Atlas', key: 'node-22', sizeBytes: 142 * 1024 ** 2, updatedAt: 1 }],
+    cachedEnvs: [{ projectId: 'p1', projectName: 'Atlas', key: 'node-22', sizeBytes: 100 * 1024 ** 2, updatedAt: 1 }, { projectId: 'p1', key: 'node-24', sizeBytes: 42 * 1024 ** 2, updatedAt: 2 }],
     capabilities: { ...STATE.workers[0]!.capabilities, tools: [{ name: 'codex', ready: true, signedIn: true }] },
   };
   await screen.answer({ ...STATE, workers: [worker] });
@@ -168,7 +168,8 @@ test('a machine shows the jobs it is running with a live clock, why it runs fewe
   expect(pane.textContent).toContain('Lowered from 12, CPU busy');
   expect(pane.textContent).toContain('Atlas');
   expect(pane.textContent).toContain('Ready');
-  expect(pane.textContent).toContain('142 MB');
+  expect(pane.textContent).toContain('142 MB'); // both cached revisions of Atlas are one row
+  expect(pane.textContent).toContain('2 versions');
   await act(async () => vi.advanceTimersByTimeAsync(2000));
   expect(detail('box').textContent).toContain('24m 12s');
   await act(async () => vi.advanceTimersByTimeAsync(3000)); // the next reading is asked for
@@ -181,6 +182,7 @@ test('an AI account is left signed out from its row, and a signed-out account th
   vi.useFakeTimers();
   const screen = await render();
   await screen.answer(STATE);
+  expect(detail('box').textContent).toContain('Leave signed out');
   await click(named('Leave Codex signed out on box'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'setIgnoredTools', workerId: BOX, tools: ['codex'] });
   await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], ignoredTools: ['codex'] }] });
@@ -333,14 +335,14 @@ test('the main host heads the list with its own stats, and offers checking tools
   await screen.fail('docker missing');
   expect(card.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
 
-  // an unprobed WebGL alone is not installable, so nothing is left to "install all"; Copilot stays listed here
+  // an unprobed WebGL alone is not installable, so nothing is left to "install all"; Copilot is no base tool
   const ready = (name: string) => ({ name, ready: true, signedIn: true });
   const complete = { ...capabilities, tools: ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy', 'copilot'].map(ready), browser: { ready: true }, webgl: { ready: false, problem: 'not checked: this computer only looks for a browser' } };
   await click(button('Check tools again'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });
   await screen.answer({ ...state, localHost: { ...localHost, capabilities: complete } });
   expect(button('Install all missing')).toBeUndefined();
-  expect(detail('mac').textContent).toContain('GitHub Copilot');
+  expect(detail('mac').textContent).not.toContain('GitHub Copilot');
   expect(detail('mac').textContent).not.toContain('3D graphics');
 });
 

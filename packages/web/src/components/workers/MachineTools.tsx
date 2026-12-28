@@ -1,4 +1,4 @@
-import { readinessLabel, toolLabel, WORKER_RUNNABLE_AI_TOOLS } from '@relay-v3/contract';
+import { AI_TOOL_LABELS, readinessLabel, toolLabel } from '@relay-v3/contract';
 import { useState } from 'react';
 import { cn } from '../../ui/cn';
 import { Button } from '../relay/Button';
@@ -30,18 +30,19 @@ export function MachineLabels({ labels, onSave }: { readonly labels: readonly st
   );
 }
 
-const AI_TOOL_NAMES: ReadonlySet<string> = new Set(WORKER_RUNNABLE_AI_TOOLS);
+/** Every AI tool: each has its own place under AI accounts, so none is repeated in the base tools. */
+const AI_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(AI_TOOL_LABELS));
 /** Languages a machine may simply not need: shown only once installed, so a healthy machine carries no noisy failures. */
 const OPTIONAL_TOOLS: ReadonlySet<string> = new Set(['python3', 'cargo', 'openscad']);
 /** The main host cannot draw a page, so its WebGL probe reports this instead of a result (see NOT_DRAWN in the server's local-host). */
 const isUnchecked = (probe: { readonly ready: boolean; readonly problem?: string | undefined }): boolean => !probe.ready && probe.problem?.startsWith('not checked') === true;
 
-/** The machine's own tools (Claude, Codex and Gemini have rows in AI accounts; Copilot has none, so the main host's strip keeps it); hovering one that is not ready says why. */
-export function BaseTools({ capabilities, hideCopilot = false }: { readonly capabilities: Worker['capabilities']; readonly hideCopilot?: boolean }) {
+/** The machine's own tools, without the AI tools (those have their own section); hovering one that is not ready says why. */
+export function BaseTools({ capabilities }: { readonly capabilities: Worker['capabilities'] }) {
   if (capabilities === null) return <span className="small text-muted-foreground">Tools appear once the machine connects.</span>;
   const { tools, browser, webgl } = capabilities;
   const probes = [
-    ...tools.filter((tool) => !AI_TOOL_NAMES.has(tool.name) && !(hideCopilot && tool.name === 'copilot') && (tool.ready || !OPTIONAL_TOOLS.has(tool.name))),
+    ...tools.filter((tool) => !AI_TOOL_NAMES.has(tool.name) && (tool.ready || !OPTIONAL_TOOLS.has(tool.name))),
     { name: 'browser', version: undefined, ...browser },
     ...(isUnchecked(webgl) ? [] : [{ name: 'webgl', version: undefined, ...webgl }]),
   ];

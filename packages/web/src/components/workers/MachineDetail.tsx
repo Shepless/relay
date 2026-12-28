@@ -107,7 +107,7 @@ function MachineBody({ machine, state, onChange, onState }: DetailProps) {
         )}
       </section>
       <section aria-label="Tools" className="flex min-w-0 flex-col gap-3">
-        <BaseTools capabilities={machine.capabilities} hideCopilot={!machine.main} />
+        <BaseTools capabilities={machine.capabilities} />
         <InstallMissing offered={missing && (machine.main || (machine.online && machine.capabilities?.provision === true))} provision={provision} />
       </section>
       <SavedProjectTools envs={machine.cachedEnvs} />

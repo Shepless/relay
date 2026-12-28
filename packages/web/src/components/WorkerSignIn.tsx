@@ -133,7 +133,7 @@ function LeaveSignedOut({ tool, machine, ignored, onChange }: { readonly tool: W
   const left = ignored.includes(tool);
   return (
     <label className="small flex shrink-0 items-center gap-2 text-muted-foreground">
-      <span className="max-md:sr-only">Leave signed out</span>
+      <span>Leave signed out</span>
       <Switch checked={left} aria-label={`Leave ${AI_TOOL_LABELS[tool]} signed out on ${machine}`} onCheckedChange={(next) => onChange(next ? [...ignored, tool] : ignored.filter((each) => each !== tool))} />
     </label>
   );

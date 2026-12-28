@@ -3,7 +3,7 @@
 // reason. The browser and 3D check needs a browser driver, which lives in the engine, so the caller passes it in as a
 // callback. Node only: no SQLite, so a worker can import it.
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { arch, availableParallelism, networkInterfaces, platform as osPlatform, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { WorkerCapabilities } from '@relay-v3/contract';
@@ -205,6 +205,16 @@ const READY_SUFFIX = '.ready';
 /** Where a machine keeps its cached project tools, under a worker's home or a project's data folder. */
 export const ENVIRONMENTS_FOLDER = 'environments';
 
+/** The project a ready marker names; an empty or unreadable marker (older builds) names none. */
+async function markedProject(marker: string): Promise<string | undefined> {
+  try {
+    const { projectId } = JSON.parse(await readFile(marker, 'utf8')) as { projectId?: unknown };
+    return typeof projectId === 'string' && projectId.length > 0 && projectId.length <= 64 ? projectId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The project tool folders kept under each root: one per `<key>.ready` marker whose folder exists, with its size and the marker's last use. A missing or unreadable root has none. */
 export async function scanCachedEnvs(roots: readonly EnvRoot[]): Promise<CachedEnv[]> {
   const perRoot = await Promise.all(roots.map(async ({ root, projectId, projectName }) => {
@@ -213,7 +223,9 @@ export async function scanCachedEnvs(roots: readonly EnvRoot[]): Promise<CachedE
       const key = name.slice(0, -READY_SUFFIX.length);
       const [marker, folder] = await Promise.all([stat(join(root, name)).catch(() => null), stat(join(root, key)).catch(() => null)]);
       if (!marker?.isFile() || !folder?.isDirectory()) return null;
-      return { ...(projectId ? { projectId } : {}), ...(projectName ? { projectName } : {}), key, sizeBytes: await folderBytes(join(root, key)), updatedAt: Math.floor(marker.mtimeMs) };
+      const recorded = await markedProject(join(root, name));
+      const owner = projectId ?? recorded;
+      return { ...(owner ? { projectId: owner } : {}), ...(projectName ? { projectName } : {}), key, sizeBytes: await folderBytes(join(root, key)), updatedAt: Math.floor(marker.mtimeMs) };
     }));
     return found.filter((each): each is CachedEnv => each !== null);
   }));

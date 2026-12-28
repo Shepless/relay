@@ -29,6 +29,8 @@ interface RemoteJob {
 interface RemoteJobsOptions {
   readonly repoDir: string;
   readonly jobsDir: string;
+  /** The project these jobs are for, sent so a worker can name the tools it saves. */
+  readonly projectId?: string | undefined;
   readonly send: (message: EngineToServer) => void;
 }
 
@@ -49,13 +51,14 @@ export interface AgentLink extends WorkerJobLink {
 
 export type RemoteJobs = ReturnType<typeof createRemoteJobs>;
 
-export function createRemoteJobs({ repoDir, jobsDir, send }: RemoteJobsOptions) {
+export function createRemoteJobs({ repoDir, jobsDir, projectId, send }: RemoteJobsOptions) {
   const running = new Map<string, (frame: JobMessage['frame']) => void>();
   /** The `visual_qa` of each step now on a worker, by its dispatch. */
   const captures = new Map<string, RemoteCapture>();
   return {
     repoDir,
     jobsDir,
+    ...(projectId ? { projectId } : {}),
     /** Offers `capture` to dispatch `dispatchId`'s tool calls until the returned function is called. */
     offerCapture(dispatchId: string, capture: RemoteCapture): () => void {
       captures.set(dispatchId, capture);

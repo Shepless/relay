@@ -85,7 +85,9 @@ async function readReport(dir: string): Promise<WorkerCheckReport> {
 }
 
 /** What a check sent to a worker needs of the remote jobs: where its files go, and the link to run it. */
-export type CheckJobs = Pick<RemoteJobs, 'run' | 'jobsDir' | 'repoDir'>;
+export type CheckJobs = Pick<RemoteJobs, 'run' | 'jobsDir' | 'repoDir' | 'projectId'>;
+
+const projectOf = ({ projectId }: Pick<CheckJobs, 'projectId'>): { projectId?: string } => (projectId ? { projectId } : {});
 
 async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, options: Options, grant: LeaseGrant) {
   const { workerId, leaseId, lost } = grant;
@@ -103,7 +105,7 @@ async function dispatch(remote: CheckJobs, conn: SqlConnection, runId: string, o
       await createBundle(rootDir, { file: join(dir, WORKER_CHECK_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
       const staged = await packFiles(remote.repoDir, recipe, join(dir, WORKER_CHECK_FILES.staged), signal);
       const input: WorkerCheckInput = {
-        parallel: parallel !== undefined, recipe, staged,
+        parallel: parallel !== undefined, ...projectOf(remote), recipe, staged,
         ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }), ...(changedFiles ? { changedFiles } : {}),
       };
       await writeFile(join(dir, WORKER_CHECK_FILES.input), JSON.stringify(input), { mode: 0o600 });
@@ -255,7 +257,7 @@ export async function openRemoteTurn(remote: RemoteJobs, { conn, build, runId, d
       const recipe = readBuildRecipe(conn);
       await createBundle(build.path, { file: join(dir, WORKER_AGENT_FILES.bundle), ref: JOB_REF(jobId), tip: inputCommit }, signal);
       const staged = await packFiles(remote.repoDir, recipe, join(dir, WORKER_AGENT_FILES.staged), signal);
-      const input: WorkerAgentInput = { recipe, staged, inputs, ...(commit ? { commit } : {}) };
+      const input: WorkerAgentInput = { ...projectOf(remote), recipe, staged, inputs, ...(commit ? { commit } : {}) };
       await writeFile(join(dir, WORKER_AGENT_FILES.input), JSON.stringify(input), { mode: 0o600 });
       keeps = commit !== undefined;
       withdraw = remote.offerCapture(dispatchId, remoteCapture({ link, dir, over: () => over || gone.aborted || signal.aborted }));

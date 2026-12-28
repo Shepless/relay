@@ -84,6 +84,20 @@ test('cached tool folders are reported with their real size, newest marker time 
   }
 });
 
+test('a ready marker that records its project names it, and an empty or unreadable one names none', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'relay-envs-'));
+  try {
+    for (const [key, marker] of [['named', JSON.stringify({ projectId: 'p9' })], ['empty', ''], ['broken', '{nope']] as const) {
+      await mkdir(join(root, key));
+      await writeFile(join(root, `${key}.ready`), marker);
+    }
+    const found = await scanCachedEnvs([{ root }]);
+    expect(Object.fromEntries(found.map((each) => [each.key, each.projectId]))).toEqual({ named: 'p9', empty: undefined, broken: undefined });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('a folder that cannot be read counts as empty instead of failing the scan', async () => {
   const root = await mkdtemp(join(tmpdir(), 'relay-envs-'));
   try {

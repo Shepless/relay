@@ -50,7 +50,7 @@ export function createCheckJobs({ home, jobs, ...transfer }: JobFilesOptions & {
       const stagedFilesDir = join(incoming, 'staged');
       await unpackFiles(await fetched(WORKER_CHECK_FILES.staged), input.staged, stagedFilesDir, signal);
       const { ran, collided } = await jobs.run(
-        { jobId, runId, inputCommit, recipe: input.recipe, bundle: { file: bundle }, stagedFilesDir },
+        { jobId, runId, inputCommit, recipe: input.recipe, projectId: input.projectId, bundle: { file: bundle }, stagedFilesDir },
         { signal, onOutput: () => alive('Setting up\n') },
         (workspace, stopped) => runWorkerChecks({
           ...workspace, checks: work.checks, timeoutMs: work.timeoutMs, signal: stopped, onOutput: alive,

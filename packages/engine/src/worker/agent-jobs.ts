@@ -65,7 +65,7 @@ export function createAgentJobs({ home, jobs, agents, report = console.error, ..
       const stagedFilesDir = join(incoming, 'staged');
       await unpackFiles(await fetched(WORKER_AGENT_FILES.staged), input.staged, stagedFilesDir, signal);
       return await jobs.run(
-        { jobId, runId, inputCommit, recipe: input.recipe, bundle: { file: bundle }, stagedFilesDir },
+        { jobId, runId, inputCommit, recipe: input.recipe, projectId: input.projectId, bundle: { file: bundle }, stagedFilesDir },
         { signal },
         async ({ dir, env }, stopped) => {
           const inputs = join(dir, '..', 'inputs');

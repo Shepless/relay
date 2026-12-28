@@ -34,6 +34,17 @@ const RELIABILITY_FRESH_MS = 60_000;
 /** An AI tool as the owner knows it; the base tools (git, node, ...) are already named plainly. */
 const toolLabel = (tool: string): string => (Object.hasOwn(AI_TOOL_LABELS, tool) ? AI_TOOL_LABELS[tool as keyof typeof AI_TOOL_LABELS] : tool);
 
+type CachedEnv = NonNullable<WorkerCapabilities['cachedEnvs']>[number];
+
+/** `env` with its project and name filled in from its own marker, else from the same key's cached copy on this computer; a name that is only the ID is no name. */
+function namedEnv(env: CachedEnv, local: CachedEnv | undefined, nameOf: ((projectId: string) => string) | undefined): CachedEnv {
+  const known = env.projectId === undefined ? local : undefined;
+  const projectId = env.projectId ?? known?.projectId;
+  const resolved = projectId === undefined ? undefined : nameOf?.(projectId);
+  const projectName = env.projectName ?? known?.projectName ?? (resolved === projectId ? undefined : resolved);
+  return { ...env, ...(projectId ? { projectId } : {}), ...(projectName ? { projectName } : {}) };
+}
+
 type Pairing = NonNullable<RpcOutput<'global.workers'>['pairing']>;
 type LiveJob = NonNullable<NonNullable<RpcOutput<'global.workers'>['workers'][number]['liveJobs']>[number]>;
 type Setup = RpcOutput<'global.workers'>['setups'][number];
@@ -311,6 +322,21 @@ export function createWorkerControl({
   const jobsOn = (jobs: readonly ActiveJob[], workerId: string | null): LiveJob[] =>
     jobs.filter((job) => job.workerId === workerId).map(({ projectId, title, step, startedAt }) => ({ projectId, projectName: fleet?.projectName(projectId) ?? projectId, title, step, startedAt }));
 
+  /**
+   * Names a remote machine's saved tools: a marker that records its project gets the project's name, and one that does not
+   * (cached before markers recorded it) takes the owner of the same key on this computer, whose project folder is known.
+   */
+  const namedEnvs = (envs: WorkerCapabilities['cachedEnvs']): WorkerCapabilities['cachedEnvs'] => {
+    if (!envs) return envs;
+    const here = new Map((localHost?.snapshot().capabilities?.cachedEnvs ?? []).map((each) => [each.key, each]));
+    return envs.map((env) => namedEnv(env, here.get(env.key), fleet?.projectName));
+  };
+
+  const namedCapabilities = (found: WorkerCapabilities | null): { capabilities?: WorkerCapabilities } => {
+    const cachedEnvs = namedEnvs(found?.cachedEnvs);
+    return found && cachedEnvs ? { capabilities: { ...found, cachedEnvs } } : {};
+  };
+
   const listed = async () => {
     const running = load();
     const [jobs, strikes] = await Promise.all([liveJobs(), overruled()]);
@@ -319,6 +345,7 @@ export function createWorkerControl({
       const struck = strikes.get(worker.id);
       return {
         ...worker,
+        ...namedCapabilities(worker.capabilities),
         running: running.get(worker.id) ?? 0,
         slots,
         baseSlots: slots,

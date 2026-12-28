@@ -516,3 +516,24 @@ test('the Workers answer names each machine\'s running jobs, the main host\'s lo
   expect(after.workers[0]?.ignoredTools).toEqual(['agy']);
   expect(after.localHost?.ignoredTools).toEqual(['codex']);
 });
+
+test('a worker\'s saved tools are named by their project, and caches from before markers named it take the same key\'s owner on this computer', async () => {
+  const { store } = setup();
+  const toolsDir = await mkdtemp(join(tmpdir(), 'relay-tools-'));
+  onTestFinished(() => rm(toolsDir, { recursive: true, force: true }));
+  const env = (key: string, extra: object = {}) => ({ key, sizeBytes: 10, updatedAt: 1, ...extra });
+  const here = { ...capabilities(true), cachedEnvs: [env('old-key', { projectId: 'p-a', projectName: 'Alpha' })] };
+  const localHost = createLocalHost({ toolsDir, run: async () => ({ code: 0, output: '' }), telemetry: () => ({ cpuPercent: 1, memUsedMb: 1, memTotalMb: 8, load1m: 0 }), load: () => ({ running: 0, slots: 1 }), probe: async () => here, platform: 'linux', uid: 0 });
+  const remote = '11111111-1111-4111-8111-111111111111';
+  store.workers.create({ id: remote as never, name: 'box', credential: 'secret' });
+  store.workers.setCapabilities(remote as never, { ...capabilities(true), cachedEnvs: [env('old-key'), env('marked', { projectId: 'p-b' }), env('unknown')] });
+  const control = createWorkerControl({ workers: store.workers, localHost, fleet: { jobs: async () => [], overruled: async () => new Map(), projectName: (id) => ({ 'p-b': 'Beta' })[id] ?? id } });
+  const manage = control.handlers['global.workers'];
+  await manage({ op: 'reprobeLocal' });
+  const [worker] = (await manage({ op: 'list' })).workers;
+  expect(worker?.capabilities?.cachedEnvs).toEqual([
+    env('old-key', { projectId: 'p-a', projectName: 'Alpha' }),
+    env('marked', { projectId: 'p-b', projectName: 'Beta' }),
+    env('unknown'),
+  ]);
+});

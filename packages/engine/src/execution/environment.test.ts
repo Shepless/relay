@@ -33,6 +33,15 @@ const runs = async (): Promise<number> => (await readFile(join(checkout, '..', '
 const reason = async (promise: Promise<unknown>): Promise<EnvironmentError> => (await promise.catch((e: unknown) => e)) as EnvironmentError;
 
 describe('prepareEnvironment', () => {
+  test('the ready marker records the project the tools are for, and stays empty without one', async () => {
+    await withSetup();
+    const prepared = await prepareEnvironment(checkout, options({ projectId: 'p1' }));
+    expect(JSON.parse(await readFile(join(toolsRoot, `${prepared?.key}.ready`), 'utf8'))).toEqual({ projectId: 'p1' });
+    await declare({ setup: 'setup.sh', path: ['bin'], env: { TOOL_HOME: 'bin' }, arch: ['x64'] });
+    const plain = await prepareEnvironment(checkout, options());
+    expect(await readFile(join(toolsRoot, `${plain?.key}.ready`), 'utf8')).toBe('');
+  });
+
   test('is null without a file and refuses an invalid one or the wrong machine', async () => {
     expect(await prepareEnvironment(checkout, options())).toBeNull();
     await writeFile(join(checkout, 'relay.environment.json'), '{ nope');

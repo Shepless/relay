@@ -34,6 +34,8 @@ export interface PrepareOptions {
   readonly signal?: AbortSignal | undefined;
   readonly onOutput?: (() => void) | undefined;
   readonly onLaunch?: ((pid: number | undefined, cwd: string) => () => void) | undefined;
+  /** The project these tools are saved for; recorded in the ready marker so the Workers screen can name them. */
+  readonly projectId?: string | undefined;
   /** The clock, injected so use times and pruning are testable. */
   readonly now?: (() => number) | undefined;
 }
@@ -99,6 +101,9 @@ async function isReady(toolsRoot: string, key: string): Promise<boolean> {
   return (await stat(join(toolsRoot, key + READY_SUFFIX)).catch(() => null))?.isFile() ?? false;
 }
 
+/** What the ready marker holds: the project the tools are for, or nothing for a caller that names none. */
+const readyMarker = (projectId: string | undefined): string => (projectId ? JSON.stringify({ projectId }) : '');
+
 async function build(checkoutDir: string, env: EnvironmentV1, dir: string, marker: string, options: PrepareOptions): Promise<void> {
   const { signal, onOutput, onLaunch } = options;
   try {
@@ -108,7 +113,7 @@ async function build(checkoutDir: string, env: EnvironmentV1, dir: string, marke
       await runInstall(checkoutDir, `RELAY_TOOLS=${quote(dir)} sh ${quote(env.setup)}`, { timeoutMs: SETUP_TIMEOUT_MS, signal, onOutput, onLaunch });
     }
     await makeReadOnly(dir);
-    await writeFile(`${marker}.tmp`, '');
+    await writeFile(`${marker}.tmp`, readyMarker(options.projectId));
     await rename(`${marker}.tmp`, marker);
   } catch (error) {
     await removeFolder(dir).catch(() => undefined);

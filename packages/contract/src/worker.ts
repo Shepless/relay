@@ -206,6 +206,8 @@ export const WORKER_JOBS_FOLDER = 'worker-jobs';
 
 /** How a job's working folder is set up. */
 const jobSetup = {
+  /** The project the job belongs to, so the worker can name the tools it saves. */
+  projectId: optional(text(64)),
   recipe: object({ install: array(string()), link: array(string()), copy: array(string()) }),
   /** The recipe's `copy` and `link` files, in the order their contents follow each other in the `staged` file. */
   staged: array(object({ path: string(1), kind: oneOf(['file', 'executable', 'folder']), size: count })),

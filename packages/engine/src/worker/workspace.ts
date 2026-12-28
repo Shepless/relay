@@ -29,6 +29,8 @@ export interface WorkspaceInput {
   readonly bundle?: { readonly file: string; readonly base?: string | undefined } | undefined;
   /** The recipe's `copy` and `link` files as the main computer authorized and sent them. */
   readonly stagedFilesDir?: string | undefined;
+  /** The project the job is for, named in the saved tools' marker. */
+  readonly projectId?: string | undefined;
 }
 
 export interface RunWorkspace {
@@ -57,7 +59,7 @@ export interface WorkspaceOptions extends InstallOptions {
 export async function prepareRunWorkspace(
   home: string, input: WorkspaceInput, options: WorkspaceOptions = {},
 ): Promise<RunWorkspace> {
-  const { runId, jobId, inputCommit, recipe, bundle, stagedFilesDir } = input;
+  const { runId, jobId, inputCommit, recipe, bundle, stagedFilesDir, projectId } = input;
   if (!isId('run', runId) || !isId('job', jobId)) throw new Error('Not a run or job ID');
   const { platform, arch, ...install } = options;
   const { signal } = install;
@@ -81,7 +83,7 @@ export async function prepareRunWorkspace(
   await prepareWorkspace(dir, { ...recipe, install: [] }, { ...install, stagedFilesDir });
 
   // Before any install: the tools may be what installs need (a compiler, a package manager).
-  const tools = await prepareTools(dir, home, { ...install, platform, arch });
+  const tools = await prepareTools(dir, home, { ...install, platform, arch, projectId });
   const env = tools?.env ?? {};
   const fingerprint = await installFingerprint(dir, recipe, tools, signal);
   if (installed?.fingerprint !== fingerprint || !(await allExist(dir, installed.outputs))) {
@@ -120,9 +122,9 @@ async function suppliedFiles({ copy, link }: BuildRecipe, stagedFilesDir: string
 
 /** The project's declared tools, built or found in the worker's cache; null when it declares none. */
 function prepareTools(
-  dir: string, home: string, { platform = process.platform, arch = process.arch, signal, onOutput, onLaunch }: WorkspaceOptions,
+  dir: string, home: string, { platform = process.platform, arch = process.arch, signal, onOutput, onLaunch, projectId }: WorkspaceOptions & { readonly projectId?: string | undefined },
 ): Promise<PreparedEnvironment | null> {
-  return prepareEnvironment(dir, { toolsRoot: join(home, ENVIRONMENTS_FOLDER), platform, arch, signal, onOutput, onLaunch });
+  return prepareEnvironment(dir, { toolsRoot: join(home, ENVIRONMENTS_FOLDER), platform, arch, signal, onOutput, onLaunch, projectId });
 }
 
 /**
