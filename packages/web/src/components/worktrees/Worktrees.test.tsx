@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+import type { SessionId, SliceId } from '@relay-v3/contract';
+import { act } from 'react';
+import { afterEach, beforeAll, expect, test } from 'vitest';
+import { renderOnWire, unmountPages } from '../../transport/fake-wire';
+import { Work } from '../../screens/Work';
+
+beforeAll(() => {
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  globalThis.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} } as unknown as typeof DOMMatrixReadOnly;
+});
+afterEach(() => {
+  unmountPages();
+  document.body.innerHTML = '';
+  window.location.hash = '';
+});
+
+const SESSION = '00000000-0000-4000-8000-000000000201' as SessionId;
+const SLICE = '00000000-0000-4000-8000-000000000301' as SliceId;
+const workspace = (over: object = {}) => ({ sessionId: SESSION, title: 'A friendlier sign-in page', state: 'working', branch: `pair/${SESSION}`, milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null, ...over });
+const DIFF = { op: 'diff', diff: { source: 'worktree', baseCommit: 'a1', headCommit: 'b2', files: [], totalFiles: 3, truncatedFiles: false, totalAdditions: 16, totalDeletions: 6, slices: [], worktree: { path: '/w/pair', branch: null } } };
+const TURN = { runner: 'claude', model: 'opus', effort: null, startedAt: 1, endedAt: null, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null, telemetryQuality: null, replacedKind: null, supersedesTurnId: null };
+const ASKED = { id: 1, ordinal: 1, turnId: 1, at: 1, streaming: false, kind: 'user_message', text: 'Make sign-in friendlier', source: 'owner', attachments: [] };
+// a message waiting for a chat slot comes only in `queued`: the engine streams no turn for it until it has items
+const QUEUED = { turnId: 2, text: 'Also the error copy', attachments: [], mentions: [], at: 2, steer: false };
+const click = (element: Element | undefined) => act(() => (element as HTMLElement).click());
+// a label may hold screen-reader-only words after a no-break space
+const button = (text: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.replace(/\s+/g, ' ').trim() === text);
+const text = () => document.body.textContent ?? '';
+
+async function open(hash: string, settings: object, ws = workspace()) {
+  window.history.replaceState(null, '', hash);
+  const screen = renderOnWire(<Work projectId="p1" />);
+  await screen.show('worktrees', { workspaces: [ws] });
+  await screen.answer('release.settings', { settings });
+  return screen;
+}
+
+test('a new worktree opens its chat, gives it its copy, then sends the first message, and a retry resumes where it failed', async () => {
+  window.history.replaceState(null, '', '#/p/p1/work?view=worktrees');
+  const screen = renderOnWire(<Work projectId="p1" />);
+  await screen.show('worktrees', { workspaces: [] });
+  await screen.show('quickTasks', { tasks: [] });
+  await click(button('New worktree'));
+  const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What do you want to work on?"]') as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, 'Sort releases by date');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('Start worktree'));
+  await screen.answer('chat.open', { sessionId: SESSION });
+  await screen.fail('git.workspace', 'No room');
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  await click(button('Start worktree'));
+  expect(screen.calls('chat.open')).toHaveLength(1);
+  await screen.answer('git.workspace', { op: 'start', path: '/w/pair', branch: `pair/${SESSION}` });
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Sort releases by date' }]);
+  await screen.answer('chat.send', { ok: true });
+  expect(window.location.hash).toContain(`worktree=${SESSION}`);
+});
+
+test('while the agent replies or waits for a slot, hand-off waits with its reason; send and stop reach the agent; then hand-off says where it lands and locks the session', async () => {
+  const screen = await open(`#/p/p1/work?view=worktrees&worktree=${SESSION}`, { deliveryMode: 'pull_request', targetBranch: 'main' });
+  await screen.answer('git.workspace', DIFF);
+  await screen.stream('chat', { items: [ASKED], turnMeta: [{ ...TURN, turnId: 1, state: 'running' }], more: false });
+  expect(button('Hand off to Review & Merge')?.disabled).toBe(true);
+  expect(text()).toContain('You can hand off when it finishes');
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Queue a message for the agent"]') as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, 'Also the error copy');
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('Queue'));
+  expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Also the error copy' }]);
+  await screen.answer('chat.send', { ok: true });
+  await click(button('Stop'));
+  expect(screen.calls('chat.end')).toEqual([{ how: 'stop', sessionId: SESSION }]);
+  await screen.stream('chat', { turnMeta: [{ ...TURN, turnId: 1, state: 'stopped', endedAt: 2 }], queued: [QUEUED], more: false });
+  expect(text()).toContain('Waiting for a free slot');
+  expect(button('Hand off to Review & Merge')?.disabled).toBe(true);
+  await screen.stream('chat', { queued: [], more: false });
+  await click(button('Hand off to Review & Merge'));
+  expect(text()).toContain('Opens a pull request into main');
+  await click(button('Hand off'));
+  await screen.answer('git.workspace', { op: 'handOff', sliceId: SLICE, alreadyHandedOff: false });
+  expect(screen.calls('git.workspace')).toContainEqual({ op: 'handOff', sessionId: SESSION });
+  await screen.show('worktrees', { workspaces: [workspace({ state: 'handed_off', sliceId: SLICE, handedOffAt: 2 })] });
+  expect(text()).toContain('Read-only');
+  expect(button('Hand off to Review & Merge')).toBeUndefined();
+  expect(document.querySelector('textarea[aria-label="Message the agent"]')).toBeNull();
+  expect(document.querySelector('[aria-label="Hand-off progress"]')?.textContent).toContain('Locked');
+});
+
+test('a worktree handed off to a direct-delivery project merges into its branch, and discarding goes back to the list', async () => {
+  const screen = await open(`#/p/p1/work?view=worktrees&worktree=${SESSION}`, { deliveryMode: 'direct', targetBranch: 'main' });
+  await screen.answer('git.workspace', DIFF);
+  await click(button('Hand off to Review & Merge'));
+  expect(text()).toContain('Merges into main');
+  expect(text()).not.toContain('pull request');
+  await click(button('Keep working'));
+  await click(button('Discard worktree'));
+  expect(text()).toContain('This deletes the branch and its changes to 3 files');
+  await click(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.includes('Discard worktree')).at(-1));
+  await screen.answer('git.workspace', { op: 'discard' });
+  expect(screen.calls('git.workspace')).toContainEqual({ op: 'discard', sessionId: SESSION });
+  expect(window.location.hash).not.toContain('worktree=');
+});
