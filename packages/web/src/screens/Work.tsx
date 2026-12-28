@@ -15,6 +15,7 @@ import { MasterDetail, Rail } from '../components/relay/Templates';
 import { SliceDetailPage } from '../components/SliceSlideOver';
 import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
 import { PhoneWorkHeader, WorkScope, NO_FILTER, typesOf, type WorkFilter } from '../components/WorkFilters';
+import { WorkBacklog } from '../components/WorkBacklog';
 import { WorkRoadmap } from '../components/WorkRoadmap';
 import { navigate, projectHref, settingsOverlayHref, useLocation } from '../layouts/nav';
 import { messageOf } from '../transport/error';
@@ -229,12 +230,12 @@ function ProjectRoadmapShell({ projectId, phone, plan, pending, filter, setFilte
     setFilter((now) => ({ ...now, scope: 'active' }));
     quick.onPick();
   };
-  const composer = <QuickTaskComposer projectId={projectId} onStarted={showStarted} />;
+  const top = <><WorkBacklog projectId={projectId} /><QuickTaskComposer projectId={projectId} onStarted={showStarted} /></>;
   const body = <PlanBody phone={phone} {...pending} scope={scope}>{content}</PlanBody>;
   const phoneHeader = drilled === undefined ? <PhoneWorkHeader filter={filter} onChange={setFilter} active={plan?.milestones.length} archived={archived.plan?.milestones.length} query={query} onQuery={setQuery} /> : null;
   return (
     <>
-      {phone ? <PhoneWork header={phoneHeader}>{drilled === undefined && composer}{body}</PhoneWork> : <DesktopWork projectId={projectId} onQuickTask={quick.onPick} worktrees={worktrees}>{composer}{body}</DesktopWork>}
+      {phone ? <PhoneWork header={phoneHeader}>{drilled === undefined && top}{body}</PhoneWork> : <DesktopWork projectId={projectId} onQuickTask={quick.onPick} worktrees={worktrees}>{top}{body}</DesktopWork>}
       <ArchiveToast changes={changes} />
     </>
   );
