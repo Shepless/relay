@@ -54,6 +54,7 @@ import pairingHandedOff from './052_pairing_handed_off';
 import archiveSlices from './053_archive_slices';
 import renameParallelModels from './054_rename_parallel_models';
 import work from './055_work';
+import architectureSchedule from './056_architecture_schedule';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -112,4 +113,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 53, name: 'archive_slices', sql: archiveSlices },
   { version: 54, name: 'rename_parallel_models', sql: renameParallelModels },
   { version: 55, name: 'work', sql: work },
+  { version: 56, name: 'architecture_schedule', sql: architectureSchedule },
 ];

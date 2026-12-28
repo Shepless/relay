@@ -71,3 +71,4 @@ export {
 export * from './environment';
 export * from './owner-labels';
 export * from './owner-problems';
+export * from './architecture-schedule';
