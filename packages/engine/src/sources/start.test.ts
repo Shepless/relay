@@ -3,6 +3,7 @@ import { createLocalItem, linkForRequest, openProjectDatabase, RoadmapStore } fr
 import { expect, test } from 'vitest';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { workflow } from '../pipeline/fixture';
+import { planSource, quickTasksSource } from '../views/plan';
 import type { Snapshots } from '../views/session';
 import { workHandlers } from './handlers';
 import { LocalWorkSource } from './local-work';
@@ -40,6 +41,9 @@ test('a diamond plan with an outside edge starts as one milestone, its slices, t
   expect(count('slices')).toBe(5);
   expect(count('slice_dependencies')).toBe(5);
   expect(conn.prepare('SELECT count(*) AS n FROM slices WHERE milestone_id = ?').get(link.milestoneId)).toEqual({ n: 4 });
+  // the plan view carries the item's key on the started plan only, so its badge leads back to the item
+  const shown = planSource(conn).load().milestones;
+  expect(shown.map((each) => each.ticket)).toEqual([undefined, KEY]);
 });
 
 test('a second press answers the same work and writes nothing', () => {
@@ -72,14 +76,22 @@ test('changed text is refused, under one request id and against what was preview
   expect([count('milestones'), count('work_links')]).toEqual([0, 1]);
 });
 
-test('promoting a linked quick task moves its link onto the new milestone, keeping its origin', async () => {
+test('promoting a linked quick task moves its link onto the new milestone, keeping its origin, and the views follow the link', async () => {
   const { conn, pipeline, starter } = subject();
+  const [plans, quicks] = [planSource(conn), quickTasksSource(conn)];
+  const emptyPlan = plans.load();
   const { link } = starter.start(quick());
   const sliceId = link.sliceId as SliceId;
+  const linkChanged = new Map([['work_links', new Set([link.id])]]);
+  const listed = quicks.update(quicks.load(), linkChanged);
+  expect(listed.tasks.map((task) => task.ticket)).toEqual([KEY]);
   await pipeline.handlers['pipeline.stop']({ target: 'slice', sliceId, unqueue: true });
   const { revision } = conn.prepare('SELECT revision FROM slices WHERE id = ?').get(sliceId) as { revision: number };
   const { milestoneId } = await pipeline.handlers['roadmap.promote']({ sliceId, revision });
   expect(linkForRequest(conn, 'q1')).toMatchObject({ id: link.id, kind: 'plan', sliceId: null, milestoneId, remoteId: 'item-1', requestDigest: link.requestDigest });
+  // the link's own change re-reads the plan it now belongs to and the quick list it left
+  expect(plans.update(emptyPlan, linkChanged).milestones).toMatchObject([{ milestoneId, ticket: KEY }]);
+  expect(quicks.update(listed, linkChanged).tasks).toEqual([]);
 });
 
 test('the work procedures browse, read, edit, start and answer every source refusal as a fault', async () => {

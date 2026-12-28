@@ -1,5 +1,5 @@
 import { HoldHints } from './HoldHints';
-import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { isDone, sliceStatusOf, type Key, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { followLink, settingsOverlayHref, useLocation, type AppLocation } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -30,6 +30,7 @@ import { AgentTranscriptSlideOver } from './AgentTranscriptSlideOver';
 import { stepTranscriptOf, type TranscriptStep } from './SliceStepTrack';
 import { FailureTail, SliceTabPanel, sliceTabItems, type Run, type SliceDep, type SliceTab } from './SliceTabs';
 import { ExitPresence } from '../ui/presence';
+import { TicketLink } from './TicketLink';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
@@ -188,7 +189,7 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
   const runs = useRuns(projectId, shown);
   const changes = useSliceDiff(projectId, sliceId, movedKey(shown));
-  const { pr: planned, code, place } = usePlanSlice(projectId, sliceId, suppliedPlace);
+  const { code, place, ...planned } = usePlanSlice(projectId, sliceId, suppliedPlace);
   const actions = useActions(projectId, sliceId, onOpenSlice, onClose);
   const quick = useQuickPromotion(projectId, sliceId, planned, actions.fail);
   const { pr } = quick;
@@ -205,7 +206,7 @@ function useSliceDetail({ projectId, sliceId, place: suppliedPlace, deps, queueP
   const headerControls = shown === null ? null : <>{quick.button('sm')}<SliceActions status={shown.status} actions={actions} touch={false} inHeader onPutBack={() => setPutting(true)} /></>;
   const title = sliceTitle(item.value);
   const notice = holdOf({ tab, shown, projectId, actions, phone, changes });
-  const header = sliceHeader(label, shown, pr);
+  const header = sliceHeader(label, shown, pr, <TicketLink projectId={projectId} ticket={quick.ticket} />);
   const navigation = <SliceNavigation failed={failed} ready={shown !== null} tab={tab} onTab={setTab} />;
   const body = (
     <TabViewport order={SLICE_TAB_ORDER} value={tab} className={SLICE_BODY_CLASS}>
@@ -231,10 +232,12 @@ function FooterControls({ phone, promote, children }: { readonly phone: boolean;
 }
 
 /** What a standalone quick task adds to its detail: its pull request, what it is called in place of a roadmap place, and its promotion. */
-function useQuickPromotion(projectId: string, sliceId: SliceId, planned: PlanSlice | undefined, onError: (message: string | null) => void) {
+function useQuickPromotion(projectId: string, sliceId: SliceId, planned: { readonly pr: PlanSlice | undefined; readonly ticket: Key | undefined }, onError: (message: string | null) => void) {
   const task = useQuickTasks(projectId).tasks?.find((each) => each.sliceId === sliceId);
   return {
-    pr: planned ?? task,
+    pr: planned.pr ?? task,
+    /** The backlog item its plan or the task was started from. */
+    ticket: planned.ticket ?? task?.ticket,
     label: task === undefined ? undefined : 'Quick task',
     button: (size: 'sm' | 'md') => task && <PromoteQuickTask projectId={projectId} task={task} size={size} onError={onError} />,
   };
@@ -272,17 +275,18 @@ function SliceNavigation({ failed, ready, tab, onTab }: { failed: string | null;
 function usePlanSlice(projectId: string, sliceId: SliceId, suppliedPlace: string | undefined) {
   const plan = useLastReady(useView({ name: 'plan', projectId }));
   return useMemo(() => {
-    for (const { code, title, slices } of plan?.milestones ?? []) {
+    for (const { code, title, slices, ticket } of plan?.milestones ?? []) {
       const index = slices.findIndex((slice) => slice.sliceId === sliceId);
       if (index === -1) continue;
       const rank = index + 1;
       return {
         pr: slices[index],
+        ticket,
         code: code === null ? null : `${code}-${rank}`,
         place: suppliedPlace ?? `${code ?? title} · ${String(rank).padStart(2, '0')}`,
       };
     }
-    return { pr: undefined, code: null, place: suppliedPlace };
+    return { pr: undefined, ticket: undefined, code: null, place: suppliedPlace };
   }, [plan, sliceId, suppliedPlace]);
 }
 
@@ -335,10 +339,10 @@ function SliceContent({ projectId, sliceId, changes, shown, tab, notice, branch,
   );
 }
 
-function sliceHeader(place: string | undefined, shown: Shown | null, pr: PullRequest | undefined) {
+function sliceHeader(place: string | undefined, shown: Shown | null, pr: PullRequest | undefined, ticket: ReactNode) {
   return {
     breadcrumb: place && crumbsOf(place).filter(Boolean).join(' › '),
-    badges: shown && <SliceMetadata {...shown} pr={pr} />,
+    badges: shown && <><SliceMetadata {...shown} pr={pr} />{ticket}</>,
   };
 }
 

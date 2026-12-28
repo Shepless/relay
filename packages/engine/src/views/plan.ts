@@ -5,7 +5,7 @@
 import {
   readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RpcInput, type RpcOutput, type SliceHold, type SliceId, type ViewPatch,
 } from '@relay-v3/contract';
-import { kindOfStored, type SqlConnection } from '@relay-v3/storage';
+import { kindOfStored, linkedKeyColumn, linkedKeyOf, type SqlConnection } from '@relay-v3/storage';
 import { isDeepStrictEqual } from 'node:util';
 import type { Changes, ViewSource } from './hub';
 
@@ -75,6 +75,8 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
   readonly milestonePrNumber: number | null;
   readonly milestonePrUrl: string | null;
   readonly milestonePrState: PrState | null;
+  /** The backlog item the plan was started from, as the JSON key `linkedKeyColumn` built; null when none. */
+  readonly ticketJson: string | null;
 };
 
 /**
@@ -94,6 +96,7 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.cur
 const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, m.archived_at AS archivedAt,
     (SELECT json_group_array(json_object('path', path, 'note', note) ORDER BY path) FROM record_attachments WHERE milestone_id = m.id) AS attachmentsJson,
     m.branch_name AS branchName, m.pr_number AS milestonePrNumber, m.pr_url AS milestonePrUrl, m.pr_state AS milestonePrState,
+    ${linkedKeyColumn('milestone_id', 'm.id')} AS ticketJson,
     ${SLICE_COLUMNS}
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id AND (s.archived_at IS NULL OR m.archived_at IS NOT NULL) ${RUNTIME_JOIN}`;
 /** An archived slice drops out of its live milestone; an archived milestone keeps all its slices as history. */
@@ -117,6 +120,8 @@ const ARCHIVED_SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} 
   LEFT JOIN milestones AS m ON m.id = s.milestone_id WHERE s.archived_at IS NOT NULL AND m.archived_at IS NULL ORDER BY s.archived_at DESC, s.id DESC`;
 /** One milestone by id, whether live or archived, with its slices in plan order. */
 const ONE_MILESTONE = `${PLAN_COLUMNS} WHERE m.id = ? ORDER BY s.position, s.id`;
+/** The milestones that changed links now belong to, so a promotion or start re-reads only the plan it touched. */
+const LINKED_MILESTONES = 'SELECT milestone_id AS id FROM work_links WHERE id IN (SELECT value FROM json_each(?)) AND milestone_id IS NOT NULL';
 const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?)) AND s.archived_at IS NULL`;
 
 /** The fields of `values` that are set: a slice or milestone never delivered by branch or pull request carries none of them. */
@@ -191,9 +196,12 @@ const sameAttachments = (a: readonly Attachment[] = [], b: readonly Attachment[]
 const sameMilestoneDelivery = (a: MilestoneView, b: MilestoneView): boolean =>
   a.branchName === b.branchName && a.prNumber === b.prNumber && a.prUrl === b.prUrl && a.prState === b.prState;
 
+const sameTicket = (a: MilestoneView['ticket'], b: MilestoneView['ticket']): boolean =>
+  a === b || (a !== undefined && b !== undefined && a.source === b.source && a.namespace === b.namespace && a.remoteId === b.remoteId);
+
 function keepMilestone(old: MilestoneView | undefined, next: MilestoneView): MilestoneView {
   const same = old !== undefined && old.code === next.code && old.title === next.title && old.purpose === next.purpose
-    && old.status === next.status && sameMilestoneDelivery(old, next) && sameAttachments(old.attachments, next.attachments) && old.slices.length === next.slices.length
+    && old.status === next.status && sameMilestoneDelivery(old, next) && sameTicket(old.ticket, next.ticket) && sameAttachments(old.attachments, next.attachments) && old.slices.length === next.slices.length
     && old.slices.every((slice, i) => slice === next.slices[i]);
   return same ? old : next;
 }
@@ -228,7 +236,7 @@ export function planSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Pla
 }
 
 class PlanSource implements ViewSource<Plan> {
-  readonly tables: ReadonlySet<string> = new Set(['milestones', 'slices']);
+  readonly tables: ReadonlySet<string> = new Set(['milestones', 'slices', 'work_links']);
   /** Each slice's milestone, so a changed slice is replaced where it is. */
   private readonly home = new Map<string, string>();
   /** Each milestone's position, so a re-read milestone is put back in order. */
@@ -263,7 +271,7 @@ class PlanSource implements ViewSource<Plan> {
 
   update(current: Plan, changes: Changes): Plan {
     const byId = new Map(current.milestones.map((milestone) => [milestone.milestoneId as string, milestone]));
-    const reread = new Set([...(changes.get('milestones') ?? [])].map(String));
+    const reread = new Set([...(changes.get('milestones') ?? []), ...this.linkedMilestones(changes)].map(String));
     const replaced = this.updateSlices(byId, [...(changes.get('slices') ?? [])].map(String), reread);
     if (reread.size > 0) {
       for (const id of reread) for (const slice of byId.get(id)?.slices ?? []) this.home.delete(slice.sliceId);
@@ -278,6 +286,13 @@ class PlanSource implements ViewSource<Plan> {
     const next = this.merge(current, byId, replaced, reread);
     const unchanged = next.length === current.milestones.length && next.every((milestone, i) => milestone === current.milestones[i]);
     return unchanged ? current : { milestones: next };
+  }
+
+  /** The milestones the changed links now belong to; one indexed read, and none when no link changed. */
+  private linkedMilestones(changes: Changes): string[] {
+    const links = [...(changes.get('work_links') ?? [])].map(String);
+    if (links.length === 0) return [];
+    return (this.conn.prepare(LINKED_MILESTONES).all(JSON.stringify(links)) as { id: string }[]).map(({ id }) => id);
   }
 
   /**
@@ -326,8 +341,10 @@ class PlanSource implements ViewSource<Plan> {
     }
     const built = new Map<string, MilestoneView>();
     for (const [id, { row, attachments, slices }] of groups) {
+      const ticket = linkedKeyOf(row.ticketJson);
       const next: MilestoneView = {
         milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), ...attachments,
+        ...(ticket === undefined ? {} : { ticket }),
         ...present({ branchName: row.branchName, prNumber: row.milestonePrNumber, prUrl: row.milestonePrUrl, prState: row.milestonePrState }), slices,
         ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }), // a live milestone's view carries no archive time
       };
@@ -353,14 +370,14 @@ class PlanSource implements ViewSource<Plan> {
 
 type QuickTask = Extract<ViewPatch['view'], { name: 'quickTasks' }>['value']['tasks'][number];
 type QuickTasks = { readonly tasks: readonly QuickTask[] };
-type QuickTaskRow = Omit<QuickTask, 'hold'> & HoldColumns;
+type QuickTaskRow = Omit<QuickTask, 'hold' | 'ticket'> & HoldColumns & { readonly ticketJson: string | null };
 
 const QUICK_FINISHED_SHOWN = 50;
 const INTENT_SHOWN = 200;
 const QUICK_COLUMNS = `s.id AS sliceId, s.title, substr(s.spec_markdown, 1, ${INTENT_SHOWN}) AS intent, s.state, ${HOLD_COLUMNS},
     s.current_step AS currentStep, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.queued_seq AS queuedSeq,
     s.updated_at AS updatedAt, s.revision, s.delivery_branch AS deliveryBranch, s.pr_number AS prNumber, s.pr_url AS prUrl,
-    s.pr_state AS prState, s.landed_branch AS landedBranch, s.release_id AS releaseId`;
+    s.pr_state AS prState, s.landed_branch AS landedBranch, s.release_id AS releaseId, ${linkedKeyColumn('slice_id', 's.id')} AS ticketJson`;
 /**
  * Unfinished tasks seek `slices_active` by state, so their cost grows with live work only: walking `slices_standalone`
  * for them would step over every finished task. The finished walk `slices_standalone` newest first and stop at the LIMIT.
@@ -372,8 +389,10 @@ const QUICK_TASKS = `SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s IND
 /** Whether any changed slice is a standalone task: primary-key lookups (`+` keeps off the standalone index). */
 const QUICK_PROBE = 'SELECT 1 FROM slices WHERE id IN (SELECT value FROM json_each(?)) AND +milestone_id IS NULL LIMIT 1';
 
-const quickTask = ({ unifiedCode, holdMessage, holdSince, ...row }: QuickTaskRow): QuickTask =>
-  ({ ...row, hold: holdOf({ unifiedCode, holdMessage, holdSince, nextRetryAt: row.nextRetryAt }) });
+function quickTask({ unifiedCode, holdMessage, holdSince, ticketJson, ...row }: QuickTaskRow): QuickTask {
+  const ticket = linkedKeyOf(ticketJson);
+  return { ...row, hold: holdOf({ unifiedCode, holdMessage, holdSince, nextRetryAt: row.nextRetryAt }), ...(ticket === undefined ? {} : { ticket }) };
+}
 
 /** Standalone quick tasks, most recently updated first; re-read only when a shown or standalone slice changed. */
 export function quickTasksSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<QuickTasks> {
@@ -382,11 +401,12 @@ export function quickTasksSource(conn: Pick<SqlConnection, 'prepare'>): ViewSour
       .sort((a, b) => b.updatedAt - a.updatedAt || (a.sliceId < b.sliceId ? 1 : -1)),
   });
   return {
-    tables: new Set(['slices']),
+    tables: new Set(['slices', 'work_links']),
     load,
     update(current, changes) {
       const ids = [...(changes.get('slices') ?? [])].map(String);
-      const touched = current.tasks.some((task) => ids.includes(task.sliceId)) // promoted or removed
+      // a link changes only when work is started or promoted, so any change re-reads the bounded list
+      const touched = changes.has('work_links') || current.tasks.some((task) => ids.includes(task.sliceId)) // promoted or removed
         || conn.prepare(QUICK_PROBE).get(JSON.stringify(ids)) !== undefined;
       if (!touched) return current;
       const next = load();

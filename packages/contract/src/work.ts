@@ -15,6 +15,14 @@ export interface Key {
   readonly remoteId: string;
 }
 
+/** Longer ids (a random id) are cut to this many characters on a badge; a tracker's own short key is shown whole. */
+const TICKET_SHOWN = 8;
+
+/** The short name a ticket badge shows for an item, the same for every source. */
+export function ticketLabel(key: Key): string {
+  return key.remoteId.length > TICKET_SHOWN + 4 ? key.remoteId.slice(0, TICKET_SHOWN) : key.remoteId;
+}
+
 /** How far the work started from an item has come, derived from the attached work and never stored on the item. */
 export interface Row {
   readonly key: Key;

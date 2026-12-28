@@ -14,6 +14,7 @@ import { RailItem } from './relay/Templates';
 import { SLICE_STATUS_TONE, StatusDot } from './relay/Status';
 import { Icon } from './relay/Icon';
 import { WorkStatus } from './SliceRow';
+import { TicketLink } from './TicketLink';
 import { ago, statusText } from './work-index';
 
 /**
@@ -83,6 +84,7 @@ function QuickTaskRow({ projectId, task, selected, onOpen }: RowProps) {
       <StatusRow
         icon="wrench"
         title={plainTitle(task.title)}
+        link={<TicketLink projectId={projectId} ticket={task.ticket} />}
         cue={ago(task.updatedAt)}
         badge={<WorkStatus tone={SLICE_STATUS_TONE[status.kind]} word={statusText(status, step === null ? null : { text: step, tone: 'step' })} />}
         actions={phone ? null : promote}

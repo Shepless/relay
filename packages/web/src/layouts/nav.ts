@@ -244,7 +244,7 @@ const hasParam = (params: URLSearchParams, key: string): boolean => {
 export function navDepthOf(location: AppLocation): number {
   if (location.kind !== 'project') return 0;
   let depth = 0;
-  if (hasParam(location.params, 'milestone') || hasParam(location.params, 'release') || hasParam(location.params, 'trigger') || hasParam(location.params, 'part')) depth += 1;
+  if (hasParam(location.params, 'milestone') || hasParam(location.params, 'release') || hasParam(location.params, 'trigger') || hasParam(location.params, 'part') || hasParam(location.params, 'item')) depth += 1;
   if (hasParam(location.params, 'slice') || hasParam(location.params, 'run')) depth += 1;
   return depth;
 }
@@ -252,7 +252,7 @@ export function navDepthOf(location: AppLocation): number {
 const screenKeyOf = (location: AppLocation): string =>
   location.kind === 'project' ? `${location.kind}:${location.projectId}:${location.screen}` : location.kind;
 
-const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger', 'run', 'part'] as const;
+const DRILL_KEYS = ['milestone', 'slice', 'release', 'trigger', 'run', 'part', 'item'] as const;
 
 const drillTargetOf = (location: AppLocation): string =>
   location.kind === 'project'

@@ -38,6 +38,8 @@ export const name = string(1);
 /** Epoch milliseconds. */
 export const timestamp = number({ integer: true, min: 0 });
 export const count = number({ integer: true, min: 0 });
+/** A backlog item's address in whichever source it lives in (`Key` in `work.ts`); `namespace` is '' when the source has one board. */
+export const workKey = object({ source: name, namespace: string(), remoteId: name });
 
 /** A record a playbook step kept: a report, a design or a Visual QA screenshot, by its path under the project's records. */
 export const keptRecord = object({ type: oneOf(['report', 'design', 'screenshot']), title: name, path: name });

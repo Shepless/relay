@@ -10,6 +10,7 @@ import { MILESTONE_STATUS_TONE } from './relay/Status';
 import { MilestoneBranch } from './MilestoneBranch';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { BuildReady, plannedIn } from './BuildReady';
+import { TicketLink } from './TicketLink';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
 import type { Entry, Milestone, PlanIndex } from './work-index';
 import { Parallelism, shownWaves, WaveCue, WaveGroups } from './WorkWaves';
@@ -56,14 +57,14 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
             <ArchivedMilestones projectId={projectId} archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} />
           </div>
         ) : milestones.length === 0 ? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
-          : <MilestoneRows milestones={milestones} onDrill={onDrill} />}
+          : <MilestoneRows projectId={projectId} milestones={milestones} onDrill={onDrill} />}
       </MobileBody>
       {ready > 0 ? <MobileFooter><BuildReady projectId={projectId} count={ready} /></MobileFooter> : null}
     </>
   );
 }
 
-function MilestoneRows({ milestones, onDrill }: { readonly milestones: readonly Milestone[]; readonly onDrill: (milestoneId: MilestoneId) => void }) {
+function MilestoneRows({ projectId, milestones, onDrill }: { readonly projectId: string; readonly milestones: readonly Milestone[]; readonly onDrill: (milestoneId: MilestoneId) => void }) {
   return (
     <FlatList aria-label="Milestones">
       {milestones.map((each) => {
@@ -75,6 +76,7 @@ function MilestoneRows({ milestones, onDrill }: { readonly milestones: readonly 
               tone={tone.tone}
               code={code}
               title={each.title}
+              link={<TicketLink projectId={projectId} ticket={each.ticket} />}
               badge={tone.word}
               meta={<span className="inline-flex items-center gap-2 [&_[role=progressbar]]:h-[3px] [&_[role=progressbar]]:w-20 [&_[role=progressbar]]:shrink-0"><MilestoneProgress milestone={each} thin /><WaveCue milestone={each} /></span>}
               onClick={() => onDrill(each.milestoneId)}
@@ -111,7 +113,10 @@ function MilestonePage({ projectId, milestone, backTo, index, filter, onFilter, 
       flush
     >
       <div className="flex min-w-0 flex-col gap-3 px-4 pt-3">
-        <h2 className="title m-0 wrap-anywhere">{milestone.title}</h2>
+        <div className="flex min-w-0 items-start gap-2">
+          <h2 className="title m-0 min-w-0 flex-1 wrap-anywhere">{milestone.title}</h2>
+          <span className="flex pt-0.5"><TicketLink projectId={projectId} ticket={milestone.ticket} /></span>
+        </div>
         {milestone.purpose !== '' && <Text variant="small" muted as="p" title={milestone.purpose} className="line-clamp-2">{milestone.purpose}</Text>}
         <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-2">
           <span className="flex">

@@ -5,6 +5,7 @@ import { TooltipProvider } from '../ui/tooltip';
 import { validatePlan, type HoldCode, type MilestoneId, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { HeaderSlotOutlet, HeaderSlotProvider } from '../layouts/header-slot';
 import { workHref } from '../layouts/nav';
 import { Work } from './Work';
 beforeAll(() => {
@@ -461,16 +462,48 @@ test.each([['desktop', false], ['mobile at 390px', true]])('the %s milestone hea
     delete (window as Partial<Window>).matchMedia;
   }
 });
-test('a ?slice= deep link opens that slice inline, auto-selects its milestone, and closing it clears only ?slice', async () => {
+const TICKET = { source: 'relay-local', namespace: '', remoteId: 'LOCAL-12' };
+const ITEM_HASH = '#/p/p1/work?item=LOCAL-12&itemSource=relay-local';
+const ticketBadge = (within: ParentNode | null = document) => within?.querySelector<HTMLAnchorElement>('a[aria-label="Backlog item LOCAL-12"]') ?? null;
+
+/** Follows a ticket badge to its backlog item's preview, which reads the item from its source. */
+async function openTicket(screen: Awaited<ReturnType<typeof render>>, badge: HTMLAnchorElement | null) {
+  await click(badge as HTMLAnchorElement);
+  expect(window.location.hash).toBe(ITEM_HASH);
+  await go(window.location.hash);
+  expect(screen.calls('work.get')).toEqual([{ op: 'read', key: TICKET }]);
+  await screen.answer('work.get', { op: 'read', detail: { row: { key: TICKET, title: 'Let shoppers save a card', open: true, progress: 'in_progress', updatedAt: null }, body: 'Why it matters', rev: '1' } });
+  expect(byLabel('Backlog item LOCAL-12')?.textContent).toContain('Let shoppers save a card');
+  expect(document.body.textContent).toContain('In progress');
+}
+
+test('desktop: inside the app shell a backlog item keeps its Back to Work control in the top bar', async () => {
+  window.history.replaceState(null, '', ITEM_HASH);
+  const screen = renderOnWire(<HeaderSlotProvider><HeaderSlotOutlet /><Work projectId="p1" /></HeaderSlotProvider>);
+  await screen.answer('work.get', { op: 'fault', fault: { code: 'offline', message: 'Relay Local is offline.' } });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Relay Local is offline.');
+  await click(byLabel('Back to Work'));
+  expect(window.location.hash).toBe('#/p/p1/work');
+});
+
+test('a ?slice= deep link opens that slice inline, auto-selects its milestone, and closing it clears only ?slice; a linked plan\'s ticket badge leads to its backlog item', async () => {
   const screen = await render(`#/p/p1/work?slice=${LATER}`);
+  const [first, second] = PLAN.milestones as [Plan['milestones'][number], Plan['milestones'][number]];
+  await screen.show('plan', { milestones: [first, { ...second, ticket: TICKET }] });
   await screen.show('slice', { ...DETAIL, sliceId: LATER, state: 'planned' });
   expect(dialog()).toBeNull();
   expect(railItem('Cutover').getAttribute('aria-selected')).toBe('true');
   expect(detailHeader()?.textContent).toContain('M7 › 01');
+  expect(ticketBadge(detailHeader())?.getAttribute('href')).toBe(ITEM_HASH);
   await click(byLabel('Back to M7 · Cutover'));
   expect(detailHeader()).toBeNull();
   expect(railItem('Cutover').getAttribute('aria-selected')).toBe('true');
   expect(window.location.hash).toBe('#/p/p1/work');
+  // only the linked plan carries a badge
+  await click(railItem('Work screen'));
+  expect(ticketBadge()).toBeNull();
+  await click(railItem('Cutover'));
+  await openTicket(screen, ticketBadge());
 });
 test('a ?slice= that is no slice id opens nothing', async () => { await render('#/p/p1/work?slice=not-a-slice'); expect(dialog()).toBeNull(); expect(detailHeader()).toBeNull(); });
 test('Roadmap approval targets the selected gate', async () => {
@@ -577,6 +610,7 @@ test('quick-list-and-detail / promote-ui-warning: desktop lists it beside the mi
   const screen = await render('#/p/p1/work?view=quick');
   await screen.show('quickTasks', { tasks: [quickTask] });
   expect(railItem('Quick tasks').textContent).toContain('1 building');
+  expect(ticketBadge(card(QUICK))).toBeNull();
   await click(pressable(QUICK));
   await go(window.location.hash);
   expect(detailHeader()?.textContent).toContain('Quick task');
@@ -587,6 +621,9 @@ test('quick-list-and-detail / promote-ui-warning: desktop lists it beside the mi
   expect(screen.calls('roadmap.promote')).toEqual([]);
   await click(button('Stop and promote'));
   expect(screen.calls('roadmap.promote')).toEqual([{ sliceId: QUICK, revision: 3, stopIfActive: true }]);
+  // a task started from a backlog item carries its ticket; the badge leads there without opening the task
+  await screen.show('quickTasks', { tasks: [{ ...quickTask, ticket: TICKET }] });
+  await openTicket(screen, ticketBadge(card(QUICK)));
 });
 
 test('quick-list-and-detail: a phone opens the list as its own page, then the task', async () => {
@@ -595,16 +632,17 @@ test('quick-list-and-detail: a phone opens the list as its own page, then the ta
   await screen.show('quickTasks', { tasks: [quickTask] });
   await click(pressable(QUICK));
   await go(window.location.hash);
-  expect(window.location.hash).toContain(`slice=${QUICK}`);
+  expect(window.location.hash).toBe(`#/p/p1/work?view=quick&slice=${QUICK}`);
   expect(byLabel('Back to Quick tasks')).not.toBeNull();
 });
 
 test.each([['desktop', false], ['phone', true]])('quick-list-and-detail: on %s a notification link to a quick task goes back to the quick task list', async (_where, phone) => {
   if (phone) vi.stubGlobal('matchMedia', PHONE);
   const screen = await render(`#/p/p1/work?slice=${QUICK}`);
-  await screen.show('quickTasks', { tasks: [{ ...quickTask, prNumber: 12, prUrl: 'https://github.com/o/r/pull/12', prState: 'open' }] });
+  await screen.show('quickTasks', { tasks: [{ ...quickTask, prNumber: 12, prUrl: 'https://github.com/o/r/pull/12', prState: 'open', ticket: TICKET }] });
   await screen.show('slice', { ...DETAIL, sliceId: QUICK, state: 'active' });
   expect(document.body.textContent).toContain('#12');
+  expect(ticketBadge(detailHeader())?.getAttribute('href')).toBe(ITEM_HASH);
   await click(byLabel('Back to Quick tasks'));
   await go(window.location.hash);
   expect(window.location.hash).toBe('#/p/p1/work?view=quick');

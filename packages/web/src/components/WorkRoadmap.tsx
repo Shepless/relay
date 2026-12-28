@@ -15,6 +15,7 @@ import { QuickTaskRailItem, QuickTaskSection } from './QuickTaskSection';
 import { RoadmapGraph } from './RoadmapGraph';
 import { SliceRow, WorkRows, WorkStatus } from './SliceRow';
 import { SliceDetailPane } from './SliceSlideOver';
+import { TicketLink } from './TicketLink';
 import { cn } from '../ui/cn';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { cleared, matchingEntries, SliceFilters, type WorkFilter } from './WorkFilters';
@@ -259,6 +260,7 @@ function MilestoneDetail({ projectId, index, opened = null, onOpen, onCloseSlice
       <Row gap={2} wrap>
         {code !== null && <Text variant="caption" muted className="tabular-nums">{code}</Text>}
         <Text as="h2" variant="title" truncate>{milestone.title}</Text>
+        <TicketLink projectId={projectId} ticket={milestone.ticket} />
         <WorkStatus {...status} />
         <Spacer />
         <ButtonGroup>

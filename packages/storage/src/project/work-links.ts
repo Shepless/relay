@@ -29,6 +29,16 @@ const COLUMNS = `id, kind, source, namespace, remote_id AS remoteId, request_id 
   slice_id AS sliceId, session_id AS sessionId, milestone_id AS milestoneId, snapshot_hash AS snapshotHash,
   remote_rev AS remoteRev, target_json AS targetJson, created_at AS createdAt, ended_at AS endedAt`;
 
+/**
+ * A view's column holding its owner's live link as a JSON item key (null when unlinked): `owner` is the link's owner
+ * column and `outer` the view's column it must equal, so each row is one lookup on that owner's index.
+ */
+export const linkedKeyColumn = (owner: 'milestone_id' | 'slice_id' | 'session_id', outer: string): string =>
+  `(SELECT json_object('source', source, 'namespace', namespace, 'remoteId', remote_id) FROM work_links WHERE ${owner} = ${outer} AND ended_at IS NULL LIMIT 1)`;
+
+/** The item key `linkedKeyColumn` read; undefined when the owner has no live link. */
+export const linkedKeyOf = (json: string | null): WorkItemKey | undefined => (json === null ? undefined : (JSON.parse(json) as WorkItemKey));
+
 export function insertWorkLink(
   conn: Pick<SqlConnection, 'prepare' | 'changed'>,
   link: WorkItemKey & { readonly id: string; readonly kind: string; readonly requestId: string; readonly requestDigest: string; readonly owner: WorkLinkOwner; readonly snapshotHash?: string; readonly remoteRev?: string; readonly targetJson?: string },

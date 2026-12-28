@@ -1,6 +1,6 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
 import { GIT_PROCEDURES } from './git';
-import { milestoneId, name, procedure, sessionId, sliceId, timestamp } from './common';
+import { milestoneId, name, procedure, sessionId, sliceId, timestamp, workKey } from './common';
 
 /** Where a pairing workspace stands: `working` until it is handed to review and merge, or thrown away. */
 const workspaceState = oneOf(['working', 'handed_off', 'discarded']);
@@ -13,6 +13,8 @@ const pairingWorkspace = object({
   sessionId, title: string(), state: workspaceState, branch: name,
   milestoneId: nullable(milestoneId), sliceId: nullable(sliceId),
   createdAt: timestamp, handedOffAt: nullable(timestamp), discardedAt: nullable(timestamp),
+  /** The backlog item the conversation was started from (or, once handed off, its slice's); absent when none. */
+  ticket: optional(workKey),
 });
 
 /** Every workspace still being worked in, and the newest few that were handed off or discarded, newest first. */

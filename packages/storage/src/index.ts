@@ -13,7 +13,7 @@ export { openProjectDatabase } from './project/database';
 export { readProjectChecks, writeProjectChecks } from './project/checks';
 export { readLegacyRelay } from './project/legacy-relay';
 export { createLocalItem, editLocalItem, listOpenLocalItems, readLocalItem, type LocalItem } from './project/local-items';
-export { insertWorkLink, linkForOwner, linkForRequest, moveLinkToPlan, type WorkItemKey, type WorkLink } from './project/work-links';
+export { insertWorkLink, linkedKeyColumn, linkedKeyOf, linkForOwner, linkForRequest, moveLinkToPlan, type WorkItemKey, type WorkLink } from './project/work-links';
 export { discardWorktreeSession, isWorktreeSessionDiscarded, pairedSessionSql, registerWorktreeSession } from './project/worktree-sessions';
 export { readOnboarding, readsLegacyRelay, writeOnboarding, writeProjectSetup, type ProjectSetup } from './project/onboarding';
 export { EfficiencyStore, type HealthRun } from './project/efficiency';

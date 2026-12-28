@@ -1,5 +1,6 @@
 import { normalizePlanTier } from '@relay-v3/contract';
 import { useState, type ComponentProps, type ReactNode } from 'react';
+import { followLink } from '../../layouts/nav';
 import { cn } from '../../ui/cn';
 
 interface BadgeProps extends ComponentProps<'span'> {
@@ -13,6 +14,33 @@ export function Badge({ variant = 'neutral', className, ...rest }: BadgeProps) {
       className={cn('inline-flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs font-medium tabular-nums whitespace-nowrap', variant === 'neutral' ? 'bg-secondary text-foreground' : 'text-muted-foreground border border-raised-edge', className)}
       {...rest}
     />
+  );
+}
+
+/**
+ * The outlined ticket badge that leads a piece of work back to the backlog item it came from. It sits inside clickable
+ * rows, so a click stops at the badge instead of also opening the row (a modified click still opens a new tab); on
+ * touch an invisible margin widens its target.
+ */
+export function TicketBadge({ href, label }: { readonly href: string; readonly label: string }) {
+  return (
+    <a
+      href={href}
+      aria-label={`Backlog item ${label}`}
+      title={`Backlog item ${label}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        followLink(event);
+      }}
+      className={cn(
+        "relative inline-flex h-5 shrink-0 items-center rounded-sm border border-raised-edge px-1.5 text-xs font-medium tabular-nums whitespace-nowrap text-muted-foreground",
+        "transition-colors duration-140 ease-out hover:bg-secondary hover:text-foreground",
+        "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
+        "before:absolute before:-inset-x-1 before:-inset-y-3 before:content-[''] md:before:hidden",
+      )}
+    >
+      {label}
+    </a>
   );
 }
 

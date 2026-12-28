@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordAttachment, recordPath, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice } from './common';
+import { attachmentNote, count, done, lifecycleState, limit, milestoneId, name, procedure, recordAttachment, recordPath, sliceHold, sliceId, sliceOrMilestone, timestamp, toMilestone, toSlice, workKey } from './common';
 
 /**
  * A live milestone or slice named exactly: its id, its code (a milestone's own, a slice's `<milestone code>/<NN>` by its
@@ -71,6 +71,8 @@ export const ROADMAP_PROCEDURES = {
           prNumber: optional(nullable(count)),
           prUrl: optional(nullable(name)),
           prState: optional(nullable(prState)),
+          /** The backlog item this Build Plan was started from; absent when it was planned directly. */
+          ticket: optional(workKey),
           slices: array(planSlice),
         }),
       ),

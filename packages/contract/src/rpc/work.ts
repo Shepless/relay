@@ -1,7 +1,6 @@
 import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, record, string } from '../schema';
-import { name, procedure, sessionId } from './common';
+import { name, procedure, sessionId, workKey as key } from './common';
 
-const key = object({ source: name, namespace: string(), remoteId: name });
 const row = object({
   key, title: string(), open: boolean(), progress: oneOf(['not_started', 'in_progress', 'done']), updatedAt: nullable(string()),
 });

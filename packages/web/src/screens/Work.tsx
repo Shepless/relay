@@ -1,5 +1,6 @@
 import { isId, type MilestoneId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { BacklogItemPage } from '../components/BacklogItemPage';
 import { ArchiveToast, PlanError, shownMilestoneCode, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
 import { Button } from '../components/relay/Button';
 import { DrillPage, MobileBody } from '../components/relay/Mobile';
@@ -13,6 +14,7 @@ import { NewWorkMenu, WorktreesEntry } from '../components/worktrees/WorktreeEnt
 import { WorktreesPage } from '../components/worktrees/WorktreesPage';
 import { MasterDetail, Rail } from '../components/relay/Templates';
 import { SliceDetailPage } from '../components/SliceSlideOver';
+import { ticketOfParams } from '../components/TicketLink';
 import { ago, indexOf, sliceDetailOf, type Plan } from '../components/work-index';
 import { PhoneWorkHeader, WorkScope, NO_FILTER, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { WorkBacklog } from '../components/WorkBacklog';
@@ -27,7 +29,7 @@ import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
  * Work (`#/p/<project>/work`): the chosen project's Roadmap over the live `plan` and `baseline` views, with inline
  * slice drill-in on desktop and URL-backed `'←'` pushed pages on a phone (`?milestone=` and `?slice=`). Nothing is
  * polled: every number here is derived from the views on render. One filter state narrows the Roadmap: a list bar on
- * desktop, a form Sheet behind a header icon on a phone.
+ * desktop, a form Sheet behind a header icon on a phone. A ticket badge's link (`?item=`) opens the backlog item it names.
  */
 
 /** The ids a comma-separated hash parameter lists (`hl`, `hlm`); none when it is absent. */
@@ -68,6 +70,8 @@ function useWorkLocation(projectId: string) {
     clearHighlight: () => navigate(projectHref(projectId, 'work'), { replace: true }),
     clearSlice,
     openSlice,
+    /** The backlog item a ticket badge opened, or null. */
+    ticket: ticketOfParams(params),
     quickPicked: params.get('view') === 'quick',
     pickQuick: () => navigate(projectHref(projectId, 'work', { view: 'quick' })),
     leaveQuick: () => navigate(hrefFor(new URLSearchParams([...params].filter(([key]) => key !== 'view' && key !== 'slice' && key !== 'milestone')))),
@@ -128,10 +132,11 @@ function phoneBack(quickOpened: boolean, projectId: string, plan: Plan | null, s
 }
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
-  const { worktrees } = useWorkLocation(projectId);
+  const { worktrees, ticket } = useWorkLocation(projectId);
   if (worktrees.picked || worktrees.opened !== null) {
     return <WorktreesPage projectId={projectId} opened={worktrees.opened} onOpen={worktrees.open} onList={worktrees.list} onLeave={worktrees.leave} />;
   }
+  if (ticket !== null) return <BacklogItemPage projectId={projectId} itemKey={ticket} />;
   return <RoadmapWork projectId={projectId} />;
 }
 

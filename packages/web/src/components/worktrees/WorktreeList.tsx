@@ -4,6 +4,7 @@ import { useQuickTasks } from '../QuickTaskSection';
 import { Button } from '../relay/Button';
 import { Skeleton } from '../relay/Extras';
 import { EmptyState, FlatGroup, FlatList, FlatListRow, StatusRow } from '../relay/Panel';
+import { TicketLink } from '../TicketLink';
 import { groupWorkspaces, workspaceStateOf, type Workspace } from './worktree-state';
 
 interface ListProps {
@@ -36,7 +37,7 @@ export function WorktreeList({ projectId, onOpen, onNew }: ListProps) {
           <FlatList aria-label={`${label} worktrees`}>
             {rows.map((workspace) => (
               <FlatListRow key={workspace.sessionId}>
-                <StatusRow icon="git-branch" title={workspace.title === '' ? workspace.branch : workspace.title} cue={workspace.branch} onClick={() => onOpen(workspace.sessionId)} />
+                <StatusRow icon="git-branch" title={workspace.title === '' ? workspace.branch : workspace.title} link={<TicketLink projectId={projectId} ticket={workspace.ticket} />} cue={workspace.branch} onClick={() => onOpen(workspace.sessionId)} />
               </FlatListRow>
             ))}
           </FlatList>

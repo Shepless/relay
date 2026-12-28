@@ -56,7 +56,7 @@ test('a new worktree opens its chat, gives it its copy, then sends the first mes
   await screen.answer('git.workspace', { op: 'start', path: '/w/pair', branch: `pair/${SESSION}` });
   expect(screen.calls('chat.send')).toEqual([{ kind: 'message', sessionId: SESSION, text: 'Sort releases by date' }]);
   await screen.answer('chat.send', { ok: true });
-  expect(window.location.hash).toContain(`worktree=${SESSION}`);
+  expect(window.location.hash).toBe(`#/p/p1/work?view=worktrees&worktree=${SESSION}`);
 });
 
 test('while the agent replies or waits for a slot, hand-off waits with its reason; send and stop reach the agent; then hand-off says where it lands and locks the session', async () => {
@@ -91,9 +91,13 @@ test('while the agent replies or waits for a slot, hand-off waits with its reaso
   expect(document.querySelector('[aria-label="Hand-off progress"]')?.textContent).toContain('Locked');
 });
 
-test('a worktree handed off to a direct-delivery project merges into its branch, and discarding goes back to the list', async () => {
-  const screen = await open(`#/p/p1/work?view=worktrees&worktree=${SESSION}`, { deliveryMode: 'direct', targetBranch: 'main' });
+const TICKET = { source: 'relay-local', namespace: '', remoteId: 'LOCAL-12' };
+const ticketBadge = () => document.querySelector<HTMLAnchorElement>('a[aria-label="Backlog item LOCAL-12"]');
+
+test('a worktree handed off to a direct-delivery project merges into its branch, discarding goes back to the list, and its ticket badge leads to the backlog item', async () => {
+  const screen = await open(`#/p/p1/work?worktree=${SESSION}`, { deliveryMode: 'direct', targetBranch: 'main' }, workspace({ ticket: TICKET }));
   await screen.answer('git.workspace', DIFF);
+  expect(ticketBadge()?.closest('[data-slot="page-header"], header')).not.toBeNull();
   await click(button('Hand off to Review & Merge'));
   expect(text()).toContain('Merges into main');
   expect(text()).not.toContain('pull request');
@@ -103,5 +107,11 @@ test('a worktree handed off to a direct-delivery project merges into its branch,
   await click(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.includes('Discard worktree')).at(-1));
   await screen.answer('git.workspace', { op: 'discard' });
   expect(screen.calls('git.workspace')).toContainEqual({ op: 'discard', sessionId: SESSION });
-  expect(window.location.hash).not.toContain('worktree=');
+  expect(window.location.hash).toBe('#/p/p1/work?view=worktrees');
+  // the list row carries the same badge; pressing it opens the backlog item, not the worktree
+  await screen.show('quickTasks', { tasks: [] });
+  await click(ticketBadge() ?? undefined);
+  expect(window.location.hash).toBe('#/p/p1/work?item=LOCAL-12&itemSource=relay-local');
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  expect(screen.calls('work.get')).toEqual([{ op: 'read', key: TICKET }]);
 });

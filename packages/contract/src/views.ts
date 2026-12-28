@@ -6,7 +6,7 @@ import { prState } from './rpc/roadmap';
 import { pairingWorkspaces } from './rpc/workspace';
 import { ABTEST_STEPS } from './abtest';
 import { STEP_OUTPUT_KINDS } from './pipeline';
-import { count, keptRecord, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp } from './rpc/common';
+import { count, keptRecord, lifecycleState, milestoneId, name, parallelLane, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp, workKey } from './rpc/common';
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer, type Schema } from './schema';
 
 /**
@@ -177,6 +177,8 @@ const quickTask = object({
   revision: count,
   deliveryBranch: nullable(name), prNumber: nullable(count), prUrl: nullable(string()), prState: nullable(prState),
   landedBranch: nullable(name), releaseId: nullable(name),
+  /** The backlog item the task was started from; absent when it was asked for directly. */
+  ticket: optional(workKey),
 });
 /** Every unfinished standalone task and the 50 newest finished ones, most recently updated first. */
 const quickTasks = projectView('quickTasks', {}, object({ tasks: array(quickTask) }));

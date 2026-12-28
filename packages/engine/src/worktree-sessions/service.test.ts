@@ -184,6 +184,11 @@ test('a backlog start reserves its link before git, a restart finishes it once, 
 
   const resumed = await starter.startPair(request);
   expect(resumed.repeated).toBe(true);
+  const view = worktreesSource(conn);
+  const ticketOf = (listing: ReturnType<typeof view.load>) => listing.workspaces.find((each) => each.sessionId === other)?.ticket;
+  const listed = view.load();
+  expect(ticketOf(listed)).toEqual(request.key);
+  expect(listed.workspaces.find((each) => each.sessionId === SESSION)).not.toHaveProperty('ticket');
   expect((await starter.startPair(request)).link.id).toBe(resumed.link.id);
   await expect(starter.startPair({ ...request, requestId: 'p3' })).rejects.toThrow('already has a pairing workspace');
   expect(links()).toHaveLength(1);
@@ -192,6 +197,8 @@ test('a backlog start reserves its link before git, a restart finishes it once, 
   writeFileSync(join(service.liveWorkspace(other).path, 'work.txt'), 'x');
   const { sliceId } = await service.handOff(other);
   expect(links()).toEqual([{ sliceId, sessionId: null }]);
+  // handed off, the workspace keeps the item through its slice's link
+  expect(ticketOf(view.update(listed, new Map([['work_links', new Set([resumed.link.id])]])))).toEqual(request.key);
   await expect(starter.startPair(request)).rejects.toThrow('already handed off');
   conn.prepare('DELETE FROM sessions WHERE id = ?').run(other);
   expect(links()).toEqual([{ sliceId, sessionId: null }]);

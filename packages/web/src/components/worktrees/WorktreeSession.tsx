@@ -11,6 +11,7 @@ import { EmptyState } from '../relay/Panel';
 import { PageHeader } from '../relay/Shell';
 import { SegmentedControl } from '../relay/SegmentedControl';
 import { StatusDot } from '../relay/Status';
+import { TicketLink } from '../TicketLink';
 import { PairChat } from './PairChat';
 import { PairDiff, PairPreview, useWorkspaceDiff } from './PairStage';
 import { DiscardConfirm, HandOffModal } from './WorktreeActions';
@@ -67,7 +68,7 @@ function OpenSession({ projectId, workspace, onBack }: { readonly projectId: str
   const blocker = handOffBlocker(reply, files) ?? landing.problem;
   return (
     <>
-      <SessionHeader title={workspace.title} locked={locked} blocked={blocker !== null} onBack={onBack} onDialog={setDialog} />
+      <SessionHeader title={workspace.title} ticket={<TicketLink projectId={projectId} ticket={workspace.ticket} />} locked={locked} blocked={blocker !== null} onBack={onBack} onDialog={setDialog} />
       <div className="flex min-h-0 flex-1 flex-col">
         <SessionBanner projectId={projectId} workspace={workspace} landing={landing} blocker={blocker} files={files} />
         <Panes files={files} changes={changes} projectId={projectId} locked={locked}
@@ -116,16 +117,18 @@ function SessionDialog({ dialog, projectId, workspace, target, files, onClose, o
 
 interface HeaderProps {
   readonly title: string;
+  /** The backlog item the worktree was started from, as its badge. */
+  readonly ticket: ReactNode;
   readonly locked: boolean;
   readonly blocked: boolean;
   readonly onBack: () => void;
   readonly onDialog: (dialog: Dialog) => void;
 }
 
-function SessionHeader({ title, locked, blocked, onBack, onDialog }: HeaderProps) {
+function SessionHeader({ title, ticket, locked, blocked, onBack, onDialog }: HeaderProps) {
   return (
     <PageHeader
-      title={<span className="flex min-w-0 items-center gap-1.5"><IconButton icon="arrow-left" label="Back to worktrees" onClick={onBack} /><h1 className="title m-0 truncate">{title}</h1></span>}
+      title={<span className="flex min-w-0 items-center gap-1.5"><IconButton icon="arrow-left" label="Back to worktrees" onClick={onBack} /><h1 className="title m-0 truncate">{title}</h1>{ticket}</span>}
       meta={locked ? 'Read-only' : null}
       actions={locked ? null : (
         <>
