@@ -810,7 +810,7 @@ test('ChatRunner acquires and releases global chat leases for chat turns and def
 });
 
 /** A Lead chat with a live pairing workspace at `/pair/work`, replying through `onPrompt` on an `agent`-or-`chat` lease log, with the idle limit set. */
-async function pairingEngine(onPrompt: (turn: PromptTurn) => Promise<unknown>, pairingIdleMs: number) {
+async function pairingEngine(onPrompt: (turn: PromptTurn) => Promise<unknown>, idleMs: number | null = 60_000) {
   const held = new Set<string>();
   const events: string[] = [];
   const leases: LeaseClient = {
@@ -821,7 +821,7 @@ async function pairingEngine(onPrompt: (turn: PromptTurn) => Promise<unknown>, p
   const live = runners(onPrompt);
   let runner: ChatRunner | null = null;
   const engine = testEngine({}, undefined, (conn, blobs) => (runner = new ChatRunner({
-    conn, blobs, spawn: live.spawn, cwd: '/project', leases, pairingIdleMs, subscriptions: () => engine.session.snapshots.quota?.subscriptions ?? null,
+    conn, blobs, spawn: live.spawn, cwd: '/project', leases, pairingIdleMs: () => idleMs, subscriptions: () => engine.session.snapshots.quota?.subscriptions ?? null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] }, defaultRoute: () => defaultLeadRoute(engine.session.snapshots),
   })));
   made.push(engine);
@@ -829,23 +829,48 @@ async function pairingEngine(onPrompt: (turn: PromptTurn) => Promise<unknown>, p
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
   engine.conn.prepare("INSERT INTO worktrees (id, kind, path, branch, base_commit, state, created_at) VALUES (?, 'build', '/pair/work', 'pair/x', 'abc', 'ready', 1)").run(`pair-${sessionId}`);
   engine.conn.prepare('INSERT INTO worktree_sessions (session_id, created_at) VALUES (?, 1)').run(sessionId);
-  const send = async (): Promise<void> => { await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Go' }); await (runner as unknown as ChatRunner).sent(sessionId as SessionId); };
-  return { engine, live, held, events, send, sessionId: sessionId as SessionId };
+  const settled = (): Promise<void> => (runner as unknown as ChatRunner).sent(sessionId as SessionId);
+  const send = async (): Promise<void> => { await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Go' }); await settled(); };
+  return { engine, live, held, events, send, settled, sessionId: sessionId as SessionId };
 }
 
 test('a pairing reply runs in the workspace on an agent slot, then exits so no slot or process stays held', async () => {
-  const h = await pairingEngine(() => Promise.resolve({ stopReason: 'end_turn' }), 60_000);
+  const h = await pairingEngine(() => Promise.resolve({ stopReason: 'end_turn' }));
   await h.send();
   expect(h.live.launched[0]?.[2]).toBe('/pair/work');
   expect(h.events).toEqual(['agent']);
   expect([...h.held]).toEqual([]);
   expect([...h.live.ended]).toEqual([1]);
+  // Compacting runs in the workspace on an agent slot too, and leaves no runner alive to be reused anywhere.
+  await rpc(h.engine, 'chat.compact', { sessionId: h.sessionId });
+  await h.settled();
+  expect([...h.held]).toEqual([]);
+  expect(h.live.launched.length).toBeGreaterThan(1);
+  expect(h.live.ended.size).toBe(h.live.launched.length);
+  expect(h.live.launched.map((launch) => launch[2])).toEqual(h.live.launched.map(() => '/pair/work'));
+  expect(h.events.every((kind) => kind === 'agent')).toBe(true);
+});
+
+test('a stopped or failing pairing reply frees its slot and process', async () => {
+  const stopped = await pairingEngine(({ cancelled }) => cancelled.then(() => ({ stopReason: 'cancelled' })), null);
+  const sending = stopped.send();
+  await until(() => stopped.live.prompts.length > 0);
+  await rpc(stopped.engine, 'chat.end', { how: 'stop', sessionId: stopped.sessionId });
+  await sending;
+  expect([...stopped.held]).toEqual([]);
+  expect(stopped.live.ended.size).toBe(1);
+
+  const failing = await pairingEngine(() => Promise.reject(new Error('runner broke')));
+  await failing.send();
+  expect([...failing.held]).toEqual([]);
+  expect(failing.live.ended.size).toBe(1);
+  expect(turnsOf(failing.engine, failing.sessionId)[0]).toMatchObject({ state: 'failed' });
 });
 
 test('a hung pairing agent is stopped at the idle limit and still frees its slot and process', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const h = await pairingEngine(({ cancelled }) => cancelled.then(() => ({ stopReason: 'cancelled' })), 60_000);
+    const h = await pairingEngine(({ cancelled }) => cancelled.then(() => ({ stopReason: 'cancelled' })));
     const sending = h.send();
     await until(() => h.live.launched.length > 0 && h.live.prompts.length > 0);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -853,6 +878,7 @@ test('a hung pairing agent is stopped at the idle limit and still frees its slot
     expect([...h.held]).toEqual([]);
     expect(h.live.ended.size).toBe(1);
     expect(turnsOf(h.engine, h.sessionId)[0]).toMatchObject({ state: 'failed' });
+    expect(await kinds(h.engine, h.sessionId)).toContain('notice:This turn could not finish: The agent showed no sign of life within the idle limit and was stopped');
   } finally { vi.useRealTimers(); }
 });
 

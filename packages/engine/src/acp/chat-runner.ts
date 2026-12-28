@@ -20,7 +20,7 @@ import { settleQuestions } from '../tools/lead-tools';
 import { findReply, recordReply, replyPreview, replyText, type Reply } from '../views/chat-writes';
 import { withLease, type LeaseClient } from '../views/session';
 import { LeaseError } from '../pipeline/containment';
-import { idleWatch, pairingFolder, PAIRING_IDLE_MS } from './pairing-place';
+import { idleWatch, pairingFolder } from './pairing-place';
 import { AcpSession, type AcpSessionOptions, type RelayMcp } from './session';
 import { externalFor, type ExternalMcp } from './external-mcp';
 import type { TurnEnd } from './records';
@@ -52,13 +52,13 @@ interface ChatRunnerOptions {
   readonly onTurnUsage?: AcpSessionOptions['onTurnUsage'];
   /** Global concurrency leases (`chat`, apart from slice builds' `agent` leases) held while a chat or compaction turn runs. */
   readonly leases?: LeaseClient;
-  /** How long a pairing workspace's agent may show no sign of life before it is stopped (the build step's idle limit). */
-  readonly pairingIdleMs?: number;
+  /** How long a pairing workspace's agent may show no sign of life before it is stopped (the build step's idle limit), read per reply; null runs no watch. */
+  readonly pairingIdleMs?: () => number | null;
   readonly now?: () => number;
 }
 
 /** Where a pairing workspace's reply runs, and how it tells the idle watch the agent is alive. */
-interface Place { readonly cwd: string; readonly onActivity: () => void }
+interface Place { readonly cwd: string; readonly onActivity: () => void; readonly stalled: () => boolean }
 const PAIRING_STALLED = 'The agent showed no sign of life within the idle limit and was stopped';
 
 /** The chat a taken turn runs in: its agent, route and conversation. */
@@ -276,26 +276,17 @@ export class ChatRunner {
 
   private async run(sessionId: string, turnId: number): Promise<void> {
     const { conn } = this.options;
-    let stalled = false;
     try {
       const chat = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
       if (!chat) throw problem('chat_gone');
       const route = routeOf(this.withDefaultRoute(sessionId, chat));
       if (typeof route === 'string') throw new Error(route);
-      const folder = pairingFolder(conn, sessionId);
-      await this.withChatLease(sessionId, async () => {
+      await this.onSlot(sessionId, async (place) => {
         if (this.closed || this.retiring.has(sessionId) || !conn.prepare(STILL_RUNNING).get(turnId)) return;
-        const watch = folder === null ? null : idleWatch(this.options.pairingIdleMs ?? PAIRING_IDLE_MS, () => { stalled = true; this.starting.get(sessionId)?.abort(); this.live.get(sessionId)?.acp.kill(); });
-        try {
-          await this.replyOn(sessionId, turnId, chat, route, folder === null ? null : { cwd: folder, onActivity: () => watch?.beat() });
-        } finally {
-          watch?.stop();
-          // A pairing workspace's agent exits after each reply so it holds no slot at rest, whatever ended the reply.
-          if (folder !== null) await this.retireLive(sessionId);
-        }
-      }, folder !== null);
+        await this.replyOn(sessionId, turnId, chat, route, place);
+      });
     } catch (error) {
-      this.fail(sessionId, turnId, stalled ? PAIRING_STALLED : reasonOf(error), error instanceof LeaseError);
+      this.fail(sessionId, turnId, reasonOf(error), error instanceof LeaseError);
     } finally {
       this.idle(sessionId, turnId);
     }
@@ -303,25 +294,21 @@ export class ChatRunner {
 
   private async replyOn(sessionId: string, turnId: number, chat: ChatRoute, route: StepSlotConfig, place: Place | null): Promise<void> {
     const { conn } = this.options;
-    {
-      {
-        const acp = await this.sessionFor(sessionId, chat, route, true, place);
-        // Only an owner-input card's answers settle what was asked (a plain message or steer never does); what this turn's own answers approved runs now, and Lead is told how it went first, in place of the clicks that ran it. Relay's own turn (a wake) answers nothing: what they were asked stays open.
-        const { note, ran } = conn.prepare(SYSTEM_TURN).get(turnId) ? { note: '', ran: [] } : await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
-        if (!(await this.stillRunning(sessionId, turnId, acp))) return;
-        // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
-        const flight = this.inFlight.get(sessionId);
-        if (flight?.turnId === turnId) flight.prompted = true;
-        // A thread opened new (a first turn, a retry, a move, a runner that lost the conversation) is told the conversation so far.
-        const { fresh } = acp;
-        const { prompt, summary, brief } = this.handedOver(sessionId, turnId, fresh, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
-        const docs: { attached: readonly string[] } = { attached: [] };
-        const sent = await framed(sessionId, chat, prompt, fresh, this.options, (attached) => { docs.attached = attached; });
-        if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
-        const end = await acp.prompt(sent, 'owner', turnId);
-        await this.settleTurn(sessionId, turnId, acp, end, brief, handoffSource(turnId, summary, docs.attached));
-      }
-    }
+    const acp = await this.sessionFor(sessionId, chat, route, true, place);
+    // Only an owner-input card's answers settle what was asked (a plain message or steer never does); what this turn's own answers approved runs now, and Lead is told how it went first, in place of the clicks that ran it. Relay's own turn (a wake) answers nothing: what they were asked stays open.
+    const { note, ran } = conn.prepare(SYSTEM_TURN).get(turnId) ? { note: '', ran: [] } : await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
+    if (!(await this.stillRunning(sessionId, turnId, acp))) return;
+    // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
+    const flight = this.inFlight.get(sessionId);
+    if (flight?.turnId === turnId) flight.prompted = true;
+    // A thread opened new (a first turn, a retry, a move, a runner that lost the conversation) is told the conversation so far.
+    const { fresh } = acp;
+    const { prompt, summary, brief } = this.handedOver(sessionId, turnId, fresh, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
+    const docs: { attached: readonly string[] } = { attached: [] };
+    const sent = await framed(sessionId, chat, prompt, fresh, this.options, (attached) => { docs.attached = attached; });
+    if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
+    const end = stallOf(place, await acp.prompt(sent, 'owner', turnId));
+    await this.settleTurn(sessionId, turnId, acp, end, brief, handoffSource(turnId, summary, docs.attached));
   }
 
   /** A thread told a handover brief is kept only once a turn on it finishes: else it goes, and a new one is told again. */
@@ -428,12 +415,12 @@ export class ChatRunner {
     const { conn } = this.options;
     let unsaved: AcpSession | null = null;
     try {
-      await this.withChatLease(sessionId, async () => {
-        const ready = await this.readyCompaction(sessionId, turnId, chat, route, instructions, (fresh) => { unsaved = fresh; });
+      await this.onSlot(sessionId, async (place) => {
+        const ready = await this.readyCompaction(sessionId, turnId, chat, route, instructions, place, (fresh) => { unsaved = fresh; });
         if (!ready) return;
         const flight = this.inFlight.get(sessionId);
         if (flight?.turnId === turnId) flight.prompted = true;
-        const end = await ready.acp.prompt(ready.prompt, 'compact', turnId);
+        const end = stallOf(place, await ready.acp.prompt(ready.prompt, 'compact', turnId));
         if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
         else if (end.state === 'done' && this.compacted(sessionId, turnId, ready)) unsaved = null;
       });
@@ -454,17 +441,17 @@ export class ChatRunner {
    * What compacting turn `turnId` prompts, and on which runner: a hand-over starts a fresh one (told to `fresh`). Null once
    * a stop, close, delete, steer or drain means nothing more is sent (a new runner would write a deleted chat back).
    */
-  private async readyCompaction(sessionId: string, turnId: number, chat: ChatRoute, route: StepSlotConfig, instructions: string | undefined, fresh: (acp: AcpSession) => void): Promise<Compaction | null> {
+  private async readyCompaction(sessionId: string, turnId: number, chat: ChatRoute, route: StepSlotConfig, instructions: string | undefined, place: Place | null, fresh: (acp: AcpSession) => void): Promise<Compaction | null> {
     const { conn } = this.options;
     const wanted = (): boolean => !this.closed && !this.retiring.has(sessionId) && conn.prepare(STILL_RUNNING).get(turnId) !== undefined;
     if (!wanted()) return null;
-    const acp = await this.sessionFor(sessionId, chat, route);
+    const acp = await this.sessionFor(sessionId, chat, route, false, place);
     if (!(await this.stillRunning(sessionId, turnId, acp))) return null;
     if (compactMode(acp) === 'native') return { acp, prompt: compactPrompt('', 'native', instructions), source: { strategy: 'native_compact', turnId } };
     const summary = handoffSummaryWithMeta(conn, this.readBlob, sessionId, null);
     await this.retire(sessionId, acp);
     if (!wanted()) return null;
-    const next = await this.sessionFor(sessionId, { ...chat, thread: null }, route, true);
+    const next = await this.sessionFor(sessionId, { ...chat, thread: null }, route, true, place);
     fresh(next);
     let attachedDocs: readonly string[] = [];
     const task = afterBrief(handoverPreamble(conn, this.readBlob, sessionId), compactPrompt(summary.text, 'handoff', instructions));
@@ -481,6 +468,24 @@ export class ChatRunner {
     const blob = handoffBlob(blobs, source); // written before the transaction that keeps it
     conn.transaction(() => completeCompacted(conn, turnId, this.now(), prepareHandoff(conn, sessionId, source, blob)));
     return true;
+  }
+
+  /**
+   * `work` (a reply or compaction) on chat `sessionId`'s slot. A pairing workspace's runs in its folder on an `agent` slot under
+   * the build step's idle watch (a stall is told as such, whether the work then throws or its turn fails), and its agent exits
+   * afterwards whatever ended the work, so it holds no slot at rest.
+   */
+  private async onSlot(sessionId: string, work: (place: Place | null) => Promise<void>): Promise<void> {
+    const folder = pairingFolder(this.options.conn, sessionId);
+    await this.withChatLease(sessionId, async () => {
+      if (folder === null) return work(null);
+      let stalled = false;
+      const ms = this.options.pairingIdleMs?.() ?? null;
+      const watch = ms === null ? null : idleWatch(ms, () => { stalled = true; this.starting.get(sessionId)?.abort(); this.live.get(sessionId)?.acp.kill(); });
+      try { await work({ cwd: folder, onActivity: () => watch?.beat(), stalled: () => stalled }); }
+      catch (error) { throw stalled ? new Error(PAIRING_STALLED) : error; }
+      finally { watch?.stop(); await this.retireLive(sessionId); }
+    }, folder !== null);
   }
 
   /** A pairing workspace's reply takes an `agent` build slot (as a slice build does); every other chat takes a `chat` one. */
@@ -519,13 +524,15 @@ export class ChatRunner {
       this.assertStarting(sessionId, starting);
       // Read after the wait: the runner may have exited or been retired meanwhile.
       const live = this.live.get(sessionId);
-      const key = routeKey(route, runner, secretEnv, external.fingerprint);
+      const cwd = place?.cwd ?? this.options.cwd;
+      // The folder is keyed too, so a runner started in the project is never reused in a workspace, nor the other way round.
+      const key = routeKey(route, runner, secretEnv, external.fingerprint, cwd);
       if (live?.route === key && chat.thread !== null && isFresh(live, this.now())) return live.acp;
       await this.retireLive(sessionId);
       const { conn, blobs, spawn, tools } = this.options;
       const startedAt = this.now();
       const acp = await AcpSession.start({
-        conn, blobs, spawn, cwd: place?.cwd ?? this.options.cwd, tools, route, toolBridge: runner.toolBridge, now: this.now, resume: chat.thread, deferThreadSave, env: runner.launch.env, externalMcp: external.servers,
+        conn, blobs, spawn, cwd, tools, route, toolBridge: runner.toolBridge, now: this.now, resume: chat.thread, deferThreadSave, env: runner.launch.env, externalMcp: external.servers,
         dialect: dialectFor(runner.providerKey), agentName: chat.agent, command: [runner.launch.command, ...runner.launch.args],
         caller: { role, sessionId, dispatchId: null },
         ...listeners(this.options, place),
@@ -566,16 +573,19 @@ const listeners = ({ onAuthFailed, onTurnUsage }: ChatRunnerOptions, place: Plac
   ...(onAuthFailed ? { onAuthFailed } : {}), ...(onTurnUsage ? { onTurnUsage } : {}), ...(place ? { onActivity: place.onActivity } : {}),
 });
 
+/** `end` as told: a failed turn whose pairing agent the idle watch killed says it stalled, not that its runner exited. */
+const stallOf = (place: Place | null, end: TurnEnd): TurnEnd => (end.state === 'failed' && place?.stalled() ? { ...end, stopReason: PAIRING_STALLED } : end);
+
 /** How `acp` compacts: its own `/compact` when it offers one, else a fresh session told the chat so far. */
 const compactMode = (acp: AcpSession): 'native' | 'handoff' => (acp.supportsCommand('compact') ? 'native' : 'handoff');
 
-/** What a chat's live runner is keyed on: its route, launch and plaintext env, with its secrets and external MCP servers by fingerprint, so a change to any restarts it (including how it reaches Relay's tools). */
-function routeKey(route: StepSlotConfig, { launch, providerKey, toolBridge }: RunnerLaunch, secretEnv: Readonly<Record<string, string>> | undefined, externalFingerprint: string): string {
+/** What a chat's live runner is keyed on: its route, folder, launch and plaintext env, with its secrets and external MCP servers by fingerprint, so a change to any restarts it (including how it reaches Relay's tools). */
+function routeKey(route: StepSlotConfig, { launch, providerKey, toolBridge }: RunnerLaunch, secretEnv: Readonly<Record<string, string>> | undefined, externalFingerprint: string, cwd: string): string {
   // Omit secret keys from the plaintext env portion of the route key; secret rotation is detected via SHA-256 fingerprint.
   const baseEnv = Object.entries(launch.env)
     .filter(([envKey]) => !(secretEnv && Object.hasOwn(secretEnv, envKey)))
     .sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, toolBridge, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), externalFingerprint]);
+  return JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, toolBridge, launch.command, launch.args, baseEnv, secretFingerprint(secretEnv), externalFingerprint, cwd]);
 }
 
 /** Whether a live runner's OAuth bearer is still outside its expiry safety margin (`min(10 min, lifetime / 2)`). */

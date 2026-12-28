@@ -17,6 +17,7 @@ import { resolveTargetBranch } from './git/target-branch';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
 import { externalMcp } from './acp/external-mcp';
 import { HandoverRunner } from './acp/handover-runner';
+import { pairingIdleLimit } from './acp/pairing-place';
 import { sessionRuntimeRoot, sweepSessionRuntime } from './acp/runtime-dir';
 import { ProjectIntegrationsStore } from './integrations/registry';
 import { AbTestRunner } from './pipeline/abtest-runner';
@@ -107,6 +108,8 @@ const runner = new ChatRunner({
   executeApproval: (sessionId, only) => lead.executeApproval(sessionId, only),
   assemble,
   leases,
+  // A pairing workspace's agent is stopped after the build step's idle limit, as the project last set it.
+  pairingIdleMs: () => pairingIdleLimit(session.snapshots.workflows?.workflows),
   onAuthFailed,
   onTurnUsage,
   // A chat with no turn left to take starts the handover it asked for itself, else is woken by the mail kept for it meanwhile.
