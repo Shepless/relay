@@ -180,9 +180,12 @@ test('a backlog start reserves its link before git, a restart finishes it once, 
   vi.spyOn(worktrees as unknown as { makeBuild: () => Promise<never> }, 'makeBuild').mockRejectedValueOnce(new Error('git down'));
   await expect(starter.startPair(request)).rejects.toThrow('git down');
   expect(links()).toEqual([{ sliceId: null, sessionId: other }]);
+  await expect(starter.startPair({ ...request, requestId: 'p2' })).rejects.toThrow('already linked');
 
   const resumed = await starter.startPair(request);
   expect(resumed.repeated).toBe(true);
+  expect((await starter.startPair(request)).link.id).toBe(resumed.link.id);
+  await expect(starter.startPair({ ...request, requestId: 'p3' })).rejects.toThrow('already has a pairing workspace');
   expect(links()).toHaveLength(1);
   await expect(starter.startPair({ ...request, key: { ...request.key, remoteId: 'item-2' } })).rejects.toThrow('already used for different work');
 

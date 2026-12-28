@@ -3,7 +3,7 @@
 // one start: a repeat press answers the work already made, and the same id with different text is refused. The link's own
 // `request_id` is the record that the request was served, so no separate receipts exist.
 import { createHash } from 'node:crypto';
-import { insertWorkLink, linkForRequest, RoadmapStore, type SqlConnection, type WorkItemKey, type WorkLink } from '@relay-v3/storage';
+import { insertWorkLink, linkForOwner, linkForRequest, RoadmapStore, type SqlConnection, type WorkItemKey, type WorkLink } from '@relay-v3/storage';
 import type { WorktreeSessionService } from '../worktree-sessions/service';
 import type { PipelineCoordinator } from '../pipeline/coordinator';
 import { derivedUuid, quickTaskId } from '../pipeline/quick-task';
@@ -60,7 +60,12 @@ export class WorkStarter {
     if (served && served.requestDigest !== digest) throw new Error('This start request was already used for different work.');
     const id = derivedUuid(`work-link:${request.requestId}`);
     const link = { ...request.key, id, requestId: request.requestId, requestDigest: digest };
-    await this.pairing.start(request.sessionId, {}, served ? undefined : () => insertWorkLink(this.conn, { ...link, kind: 'pair', owner: { sessionId: request.sessionId } }, this.now()));
+    const owner = { sessionId: request.sessionId };
+    await this.pairing.start(request.sessionId, {}, served ? undefined : () => {
+      // Checked inside the registration's transaction: a chat carries one item, whatever request linked it first.
+      if (linkForOwner(this.conn, owner)) throw new Error('This conversation is already linked to a backlog item');
+      insertWorkLink(this.conn, { ...link, kind: 'pair', owner }, this.now());
+    });
     return { link: linkForRequest(this.conn, request.requestId) as WorkLink, repeated: served !== undefined };
   }
 

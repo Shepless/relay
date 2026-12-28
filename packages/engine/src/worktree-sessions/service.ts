@@ -60,13 +60,15 @@ export class WorktreeSessionService {
 
   /**
    * Opens the pairing workspace of conversation `sessionId`, on its own branch from `main`. `inTx` (reserving a work link)
-   * runs with the registration, before git. A repeat finishes or returns the same workspace; a handed-off one is refused.
+   * runs with the registration, before git. A repeat finishes or returns the same workspace; a handed-off one is refused,
+   * and so is a new reservation on a workspace already open (it would be skipped and leave the item unlinked).
    */
   async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}, inTx?: () => void): Promise<Worktree> {
     if (this.conn.prepare(NOT_PAIRABLE).get(sessionId)) throw new Error('A Lead chat or a chat a run started cannot pair in a workspace: start one from its own conversation');
     const existing = this.conn.prepare(SESSION).get(sessionId) as SessionRow | undefined;
     if (existing?.handedOffAt != null) throw new Error('This workspace was already handed off, so it cannot be started again');
     const live = existing?.discardedAt === null ? this.findLive(sessionId) : undefined;
+    if (live && inTx) throw new Error('This conversation already has a pairing workspace');
     return live ?? this.worktrees.createPair(sessionId, link, undefined, inTx);
   }
 
