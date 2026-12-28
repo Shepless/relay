@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { expect, test } from 'vitest';
 import { ENVIRONMENT_LIMITS, matchMachine, parseEnvironment, type EnvironmentV1 } from './index';
 
@@ -49,4 +52,14 @@ test('matches machines by os, arch and labels', () => {
   expect(matchMachine(need, { os: 'darwin', arch: 'arm64', labels: ['gpu'] })).toEqual({ ok: false, reason: 'missing_label', missing: ['xcode-16'] });
   expect(matchMachine(need, { os: 'darwin', arch: 'arm64' })).toMatchObject({ missing: ['xcode-16', 'gpu'] });
   expect(matchMachine(need, { os: 'darwin', arch: 'arm64', labels: ['gpu', 'xcode-16'] })).toEqual({ ok: true });
+});
+
+test("the repo's own environment file parses and points at a valid POSIX sh setup script", () => {
+  const root = resolve(__dirname, '../../..');
+  const parsed = parseEnvironment(readFileSync(resolve(root, 'relay.environment.json'), 'utf8'));
+  if (!parsed.ok) throw new Error(parsed.reason);
+  expect(parsed.value.path).toEqual(['node/bin']);
+  const script = resolve(root, parsed.value.setup ?? '');
+  expect(existsSync(script)).toBe(true);
+  expect(() => execFileSync('sh', ['-n', script])).not.toThrow();
 });

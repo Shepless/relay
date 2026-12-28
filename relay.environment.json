@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "os": ["linux", "darwin"],
+  "arch": ["x64", "arm64"],
+  "setup": "scripts/relay-setup-tools.sh",
+  "path": ["node/bin"]
+}
