@@ -756,7 +756,12 @@ test('archiving hides a chat from the list through the archive indexes, never th
     reads.list({ archived });
     const plan = conn.db.prepare(`EXPLAIN QUERY PLAN ${seen[0] ?? ''}`).all(0).map((row) => String(row.detail));
     // A walk of the partial index (which holds only the rows listed) in order, stopping at the page's limit.
-    expect(plan).toEqual([expect.stringMatching(new RegExp(`^(SCAN|SEARCH) sessions USING INDEX sessions_top_${archived === 'only' ? 'archived' : 'active'}\\b`))]);
+    // The pairing check is a primary-key probe per listed row, never a scan of `worktree_sessions`.
+    expect(plan).toEqual([
+      expect.stringMatching(new RegExp(`^(SCAN|SEARCH) sessions USING INDEX sessions_top_${archived === 'only' ? 'archived' : 'active'}\\b`)),
+      'CORRELATED SCALAR SUBQUERY 1',
+      expect.stringMatching(/^SEARCH w USING COVERING INDEX sqlite_autoindex_worktree_sessions_1 \(session_id=\?\)/),
+    ]);
   }
 
   await rpc(engine, 'chat.update', { set: 'archived', sessionId: coder, archived: false });

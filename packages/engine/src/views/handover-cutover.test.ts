@@ -8,6 +8,7 @@ import { ToolServer } from '../tools/server';
 import { stageHandover } from './chat-items';
 import { assertDeletableChats, ChatWrites } from './chat-writes';
 import { ChatQueue } from './chat-queue';
+import { ChatReads } from './chat-reads';
 import {
   commitHandover, conversationMark, handoverPreamble, reserveHandover, settleHandover, type Cutover,
 } from './handover-cutover';
@@ -180,4 +181,25 @@ test('a chat being handed over may only read, and cancel, through its tools, and
   await expect(tools.call(token, 'chat', { action: 'rename', chatId: B, title: 'x' })).resolves.toEqual({ ok: true, value: 'ran' });
   tools.revokeSession(A);
   expect(tools.has(token)).toBe(false);
+});
+
+test('a pairing conversation stays out of Lead chats, keeps its unread replies across a reopen, and locks once handed off or discarded', () => {
+  const p = project();
+  const P = id('d');
+  p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, last_notify_ordinal, last_read_ordinal, created_at, updated_at)
+    VALUES ('${P}', 'Lead', 'claude', 'idle', 2, 1, 5, 5)`);
+  p.conn.prepare('INSERT INTO worktree_sessions (session_id, slice_id, created_at) VALUES (?, ?, 1)').run(P, 'live');
+  p.conn.db.exec("UPDATE slices SET state = 'planned' WHERE id = 'live'");
+  const reads = () => new ChatReads(p.conn, (hash) => p.blobs.read(hash));
+  const ids = (): string[] => reads().list({ includeDone: true, archived: 'all' }).chats.map((chat) => chat.sessionId);
+  expect(ids()).toEqual([A]);
+  // A fresh reader over the same rows is what a restart sees: the conversation and its unread mark are still there.
+  expect(reads().item(P).chat.unread).toBe(true);
+  const writes = new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1);
+  expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'edit' })).not.toThrow();
+  p.conn.db.exec("UPDATE slices SET state = 'queued' WHERE id = 'live'");
+  expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('handed off to review');
+  p.conn.db.exec("UPDATE slices SET state = 'planned' WHERE id = 'live'; UPDATE worktree_sessions SET discarded_at = 9");
+  expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('discarded');
+  expect(() => writes.update({ set: 'read', sessionId: P as never, upTo: 2 } as never)).not.toThrow();
 });

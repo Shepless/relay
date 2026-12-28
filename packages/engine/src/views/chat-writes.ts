@@ -573,6 +573,7 @@ export class ChatWrites {
       }
       const newest = this.conn.prepare(`SELECT id FROM sessions INDEXED BY sessions_top_active
         WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL AND lower(agent_name) = 'lead'
+          AND NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = sessions.id)
         ORDER BY updated_at DESC LIMIT 1`).get() as { id: SessionId } | undefined;
       const id = newest?.id ?? this.insert(LEAD, '');
       this.conn.prepare('UPDATE sessions SET is_primary_lead = 1 WHERE id = ?').run(id);

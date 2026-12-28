@@ -36,7 +36,8 @@ const ENVELOPE_MAX_BYTES = 32 * 1024;
 
 const SOURCE = `SELECT runner_kind AS runner, model_id AS model, effort, speed, external_thread_id AS thread, draft_revision AS draftRevision,
   stopped_by_owner AS stopped, wake_failures AS failures FROM sessions
-  WHERE id = ? AND is_primary_lead = 1 AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL`;
+  WHERE id = ? AND is_primary_lead = 1 AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM worktree_sessions WHERE session_id = sessions.id)`;
 /** A side question or consult of this chat still answering, and a model move not yet run. */
 const OUTSTANDING = `SELECT
   EXISTS (SELECT 1 FROM sessions AS c JOIN turns AS t ON t.session_id = c.id AND t.state = 'running' WHERE c.parent_session_id = ?1) AS child,
@@ -62,6 +63,9 @@ const INTENT_READY = `SELECT 1 AS yes FROM lead_handover AS h JOIN turns AS t ON
   WHERE h.source = ?1 AND t.state = 'done' AND coalesce(t.stop_reason, '') <> 'cancelled'
     AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id = ?1 AND state IN ('queued', 'running'))`;
 const BEGIN_INTENT = "UPDATE lead_handover SET origin_turn_id = NULL WHERE source = ? AND request = ? AND phase = 'preparing'";
+/** A pairing conversation stops taking edits once its workspace is thrown away or its slice has left `planned` (handed to review and merge). */
+const PAIRING_LOCKED = `SELECT w.discarded_at IS NOT NULL AS discarded FROM worktree_sessions AS w LEFT JOIN slices AS s ON s.id = w.slice_id
+  WHERE w.session_id = ? AND (w.discarded_at IS NOT NULL OR s.state <> 'planned')`;
 const LOCKED = `SELECT phase FROM lead_handover WHERE source = ? AND (phase = 'committed' OR (phase = 'preparing' AND origin_turn_id IS NULL))`;
 
 const DEMOTE = `UPDATE sessions SET is_primary_lead = 0, state = 'closed', archived_at = ?1, ended_at = ?1, updated_at = ?1
@@ -217,8 +221,10 @@ export function tookOverFrom(conn: Reader, successorId: string, sourceId: string
   return conn.prepare(TOOK_OVER).get(sourceId, successorId) !== undefined;
 }
 
-/** Throws while chat `sessionId` is being handed over, and for good once it has been. */
+/** Throws while chat `sessionId` is being handed over, and for good once it has been; for good too for a pairing conversation handed off or discarded. */
 export function assertChatOpenToChange(conn: Reader, sessionId: string): void {
+  const paired = conn.prepare(PAIRING_LOCKED).get(sessionId) as { discarded: number } | undefined;
+  if (paired) throw new Error(paired.discarded === 1 ? 'This pairing workspace was discarded and can only be read' : 'This pairing conversation was handed off to review and can only be read');
   const found = conn.prepare(LOCKED).get(sessionId) as { phase: string } | undefined;
   if (!found) return;
   throw new Error(found.phase === 'committed'

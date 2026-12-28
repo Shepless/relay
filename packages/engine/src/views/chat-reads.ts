@@ -50,7 +50,10 @@ const SUMMARY_COLUMNS = `id AS sessionId, coalesce(nullif(title, ''), agent_name
 /** Closed parent for background sessions, including in projects without a Lead chat. */
 export const BACKGROUND_OWNER = 'internal:background';
 
-const TOP = `parent_session_id IS NULL AND dispatch_id IS NULL AND id <> '${BACKGROUND_OWNER}'`;
+/** A pairing conversation lives in its workspace, so it is never one of Lead's chats, lists or sent history. */
+const NOT_PAIRED = 'NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = sessions.id)';
+
+const TOP = `parent_session_id IS NULL AND dispatch_id IS NULL AND id <> '${BACKGROUND_OWNER}' AND ${NOT_PAIRED}`;
 
 /**
  * Open chats come newest first through the open-sessions index. With done ones too, chats come newest first through
@@ -145,7 +148,7 @@ const THREAD_USAGE = `SELECT coalesce(runner_kind, ?2) AS runner, model_id AS mo
  * numbered by item id; Relay's own messages are left out once read.
  */
 const TYPED = `i.kind = 'user_message' AND i.hidden = 0 AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`;
-const SENT_ALL = paged(ITEM_SELECT, TYPED, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
+const SENT_ALL = paged(ITEM_SELECT, `${TYPED} AND NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = i.session_id)`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 const SENT_IN = paged(ITEM_SELECT, `i.session_id = ? AND ${TYPED}`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 
 /**
@@ -164,7 +167,7 @@ const RUNNING = `SELECT s.id AS sessionId, s.agent_name AS agent, coalesce(nulli
   UNION ALL
   SELECT id, agent_name, coalesce(nullif(title, ''), agent_name), CASE WHEN parent_session_id IS NULL THEN 'chat' ELSE 'consult' END,
     'running', created_at, NULL FROM sessions
-  WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND lower(agent_name) <> 'lead' AND state = 'running'
+  WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND lower(agent_name) <> 'lead' AND state = 'running' AND ${NOT_PAIRED}
   ORDER BY startedAt DESC, sessionId LIMIT ?`;
 
 /** A slice held for the owner (a gate wait among them), through `slices_held`: the one predicate the Inbox's sources share. */
