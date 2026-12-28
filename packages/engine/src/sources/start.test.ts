@@ -1,10 +1,13 @@
-import type { SliceId } from '@relay-v3/contract';
+import { RPC_CATALOG, type SessionId, type SliceId, type WorkSourceAdapter } from '@relay-v3/contract';
 import { createLocalItem, linkForRequest, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
+import { workHandlers } from './handlers';
+import { LocalWorkSource } from './local-work';
 import { startDigest, WorkStarter, type StartRequest } from './start';
+import { WorkService } from './work';
 
 const PLAN = '## Outcome\nDone.\nSimpler because: reuses a path.\n## Acceptance\n- [ ] Done (proof: tests | id: done)';
 const KEY = { source: 'relay-local', namespace: '', remoteId: 'item-1' };
@@ -77,4 +80,43 @@ test('promoting a linked quick task moves its link onto the new milestone, keepi
   const { revision } = conn.prepare('SELECT revision FROM slices WHERE id = ?').get(sliceId) as { revision: number };
   const { milestoneId } = await pipeline.handlers['roadmap.promote']({ sliceId, revision });
   expect(linkForRequest(conn, 'q1')).toMatchObject({ id: link.id, kind: 'plan', sliceId: null, milestoneId, remoteId: 'item-1', requestDigest: link.requestDigest });
+});
+
+test('the work procedures browse, read, edit, start and answer every source refusal as a fault', async () => {
+  const { conn, pipeline } = subject();
+  const local = new LocalWorkSource(conn, () => 5);
+  const readOnly: WorkSourceAdapter = { capabilities: { edit: false }, list: (input) => local.list(input), read: (key) => local.read(key) };
+  const bound = (integrationKey: string) => ({ areaBinding: () => ({ integrationKey, connectionId: null, source: 'saved' as const }) });
+  const factories = { local: () => local, readOnly: () => readOnly };
+  const paired: string[] = [];
+  const pairing = { start: async (sessionId: string) => { paired.push(sessionId); return undefined as never; } };
+  const starter = new WorkStarter(conn, pipeline, () => null, () => 5, pairing);
+  const handlers = (key: string) => workHandlers(new WorkService(bound(key), factories), starter);
+  const { 'work.get': get, 'work.act': act } = handlers('local');
+  const getOut = async (input: Parameters<typeof get>[0], h = get) => RPC_CATALOG['work.get'].output.parse(await h(input));
+  const actOut = async (input: Parameters<typeof act>[0], h = act) => RPC_CATALOG['work.act'].output.parse(await h(input));
+
+  const made = await actOut({ op: 'create', title: 'Second', body: 'Why' });
+  if (made.op !== 'saved') throw new Error('not saved');
+  const first = await getOut({ op: 'list', limit: 1 });
+  expect(first).toMatchObject({ op: 'list', canEdit: true, rows: [{}] });
+  if (first.op !== 'list' || first.next === null) throw new Error('no second page');
+  expect(await getOut({ op: 'list', cursor: first.next })).toMatchObject({ rows: [{}], next: null });
+  expect(await getOut({ op: 'read', key: KEY })).toMatchObject({ op: 'read', detail: { row: { title: 'Item' }, rev: '1' } });
+  expect(await actOut({ op: 'edit', key: KEY, title: 'Renamed', body: '', rev: '1' })).toMatchObject({ op: 'saved', detail: { row: { title: 'Renamed' } } });
+  expect(await actOut({ op: 'edit', key: KEY, title: 'Stale', body: '', rev: '1' })).toMatchObject({ op: 'fault', fault: { code: 'conflict' } });
+
+  const ro = handlers('readOnly');
+  expect(await getOut({ op: 'list' }, ro['work.get'])).toMatchObject({ op: 'list', canEdit: false });
+  expect(await actOut({ op: 'create', title: 'x' }, ro['work.act'])).toMatchObject({ op: 'fault', fault: { code: 'unsupported' } });
+  expect(await getOut({ op: 'list' }, handlers('unbound')['work.get'])).toMatchObject({ op: 'fault', fault: { code: 'unsupported' } });
+
+  const missing = { ...KEY, remoteId: 'gone' };
+  expect(await actOut({ op: 'quick', key: missing, requestId: 'q-missing', intent: 'Fix it' })).toMatchObject({ op: 'fault', fault: { code: 'not_found' } });
+  expect(await actOut({ op: 'quick', key: KEY, requestId: 'q1', intent: 'Fix it' })).toMatchObject({ op: 'started', started: { kind: 'quick', repeated: false } });
+  expect(await actOut({ op: 'plan', key: made.detail.row.key, requestId: 'p1', milestoneTitle: 'Rework', slices: [slice('a')] }))
+    .toMatchObject({ op: 'started', started: { kind: 'plan', sliceId: null, repeated: false } });
+  await expect(act({ op: 'quick', key: KEY, requestId: 'q2', intent: 'Fix it', previewDigest: 'stale' })).rejects.toThrow('changed since you previewed');
+  await expect(act({ op: 'pair', key: KEY, requestId: 'pair1', sessionId: '33333333-3333-4333-8333-333333333333' as SessionId, previewDigest: 'stale' })).rejects.toThrow('changed since you previewed');
+  expect(paired).toEqual([]);
 });

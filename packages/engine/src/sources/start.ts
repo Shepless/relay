@@ -40,6 +40,13 @@ export function startDigest(request: StartRequest): string {
   return createHash('sha256').update(JSON.stringify([key.source, key.namespace, key.remoteId, how, content])).digest('hex');
 }
 
+/** Refuses a start whose text is no longer what the owner was shown. */
+function refuseStale(request: Common, digest: string): void {
+  if (request.previewDigest !== undefined && request.previewDigest !== digest) {
+    throw new Error('The text changed since you previewed it. Review it again before starting.');
+  }
+}
+
 export class WorkStarter {
   constructor(
     private readonly conn: SqlConnection,
@@ -56,6 +63,7 @@ export class WorkStarter {
   async startPair(request: PairRequest): Promise<Started> {
     if (!this.pairing) throw new Error('Pairing sessions are not available here');
     const digest = createHash('sha256').update(JSON.stringify([request.key.source, request.key.namespace, request.key.remoteId, 'pair', request.sessionId])).digest('hex');
+    refuseStale(request, digest);
     const served = linkForRequest(this.conn, request.requestId);
     if (served && served.requestDigest !== digest) throw new Error('This start request was already used for different work.');
     const id = derivedUuid(`work-link:${request.requestId}`);
@@ -71,9 +79,7 @@ export class WorkStarter {
 
   start(request: StartRequest): Started {
     const digest = startDigest(request);
-    if (request.previewDigest !== undefined && request.previewDigest !== digest) {
-      throw new Error('The text changed since you previewed it. Review it again before starting.');
-    }
+    refuseStale(request, digest);
     const served = linkForRequest(this.conn, request.requestId);
     if (served) {
       if (served.requestDigest !== digest) throw new Error('This start request was already used for different work.');
