@@ -154,9 +154,9 @@ test('a review step toggles Parallel reviewers between 1 (left out of the save) 
   const drawer = renderDrawer({ kind: 'step', step: 'review', label: 'Review' }, PROVIDERS, review);
   const parallel = () => Array.from(sheet()?.querySelectorAll<HTMLLabelElement>('label') ?? []).find((label) => label.textContent === 'Parallel reviewers (1 / 2)');
   click(parallel()?.control);
-  expect(drawer.drafts.at(-1)?.steps[0]?.parallelReviewers).toBe(2);
+  expect(drawer.drafts.at(-1)?.steps[0]?.parallelModels).toBe(2);
   click(parallel()?.control);
-  expect(drawer.drafts.at(-1)?.steps[0]).not.toHaveProperty('parallelReviewers');
+  expect(drawer.drafts.at(-1)?.steps[0]).not.toHaveProperty('parallelModels');
   reset();
   renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
   expect(parallel()).toBeUndefined();

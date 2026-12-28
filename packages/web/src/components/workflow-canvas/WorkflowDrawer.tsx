@@ -61,10 +61,10 @@ function withBrief(step: WorkflowStep, brief: string | undefined): WorkflowStep 
 }
 
 /** A review step with two parallel reviewers, or back to one (the default, which a save leaves out). */
-function withParallelReviewers(step: WorkflowStep, two: boolean): WorkflowStep {
+function withParallelModels(step: WorkflowStep, two: boolean): WorkflowStep {
   const next: { -readonly [K in keyof WorkflowStep]: WorkflowStep[K] } = { ...step };
-  if (two) next.parallelReviewers = 2;
-  else delete next.parallelReviewers;
+  if (two) next.parallelModels = 2;
+  else delete next.parallelModels;
   return next;
 }
 
@@ -158,7 +158,7 @@ function StepBody({ workflow, step, providers, onChange, onRemove, onMove, onRen
             />
           </Section>
           {step.step_type === 'review' && (
-            <ParallelReviewersRow two={step.parallelReviewers === 2} onChange={(two) => onChange(editStep(workflow, step.step_name, (each) => withParallelReviewers(each, two)))} />
+            <ParallelModelsRow two={step.parallelModels === 2} onChange={(two) => onChange(editStep(workflow, step.step_name, (each) => withParallelModels(each, two)))} />
           )}
         </>
       )}
@@ -379,7 +379,7 @@ function Field({ label, min, value, parse, onCommit }: FieldProps) {
 }
 
 /** A review step's second reviewer: on runs the top two models at once, in the order listed, and merges their verdicts. */
-function ParallelReviewersRow({ two, onChange }: { readonly two: boolean; readonly onChange: (two: boolean) => void }) {
+function ParallelModelsRow({ two, onChange }: { readonly two: boolean; readonly onChange: (two: boolean) => void }) {
   const id = useId();
   return (
     <div className="flex flex-col gap-1.5">

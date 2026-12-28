@@ -423,7 +423,7 @@ export class WorkflowRunner {
 
   /** Runs one dispatch and settles it (or ends it unsettled, to run again); false when it was interrupted from outside. */
   private async dispatch(rt: SliceRuntime, workflowStep: WorkflowStep): Promise<boolean> {
-    if (workflowStep.step_type === 'review' && workflowStep.parallelReviewers === DUAL_REVIEWERS) return this.dispatchDual(rt, workflowStep);
+    if (workflowStep.step_type === 'review' && workflowStep.parallelModels === DUAL_REVIEWERS) return this.dispatchDual(rt, workflowStep);
     const at = this.now();
     const step = withDeadline(rt.workflow, workflowStep);
     const { id, attempt } = this.conn.transaction(() => {

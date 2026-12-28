@@ -46,10 +46,10 @@ const replanning = workflow('docs', { id: 'wf-replanning', slug: 'replanning', u
 const reviewing = (models: { runner: string; model: string }[] = CODEX): Workflow => workflow('bugfix', { id: 'wf-reviewing', slug: 'reviewing', usesWorktree: false }, { review: { models } });
 const OPUS = { runner: 'claude', model: 'opus' } as const;
 /** Bug fix built in place and reviewed by codex's gpt-5 and claude's opus at once. */
-const dualReviewing: Workflow = workflow('bugfix', { id: 'wf-dual', slug: 'dual-reviewing', usesWorktree: false }, { review: { models: [...CODEX, OPUS], parallelReviewers: 2 } });
+const dualReviewing: Workflow = workflow('bugfix', { id: 'wf-dual', slug: 'dual-reviewing', usesWorktree: false }, { review: { models: [...CODEX, OPUS], parallelModels: 2 } });
 /** Bug fix built in place on codex and reviewed by claude's opus and codex's gpt-5 at once: with claude full, only one reviewer can run. */
 const dualOnCodex: Workflow = workflow('bugfix', { id: 'wf-dual-codex', slug: 'dual-on-codex', usesWorktree: false },
-  { build: { models: CODEX }, repair: { models: CODEX }, review: { models: [OPUS, ...CODEX], parallelReviewers: 2 } });
+  { build: { models: CODEX }, repair: { models: CODEX }, review: { models: [OPUS, ...CODEX], parallelModels: 2 } });
 /** Bug fix built in place whose review may spend at most 1 before the owner decides. */
 const reviewCapped: Workflow = workflow('bugfix', { id: 'wf-review-capped', slug: 'review-capped', usesWorktree: false }, { review: { models: CODEX, token_or_cost_cap: 1 } });
 /** A workflow whose build model the host no longer offers: only a slice that skips the build can start on it. */

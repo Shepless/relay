@@ -97,7 +97,7 @@ export interface WorkflowStep {
   /** What a model step leaves behind. Absent: what its step type and worktree imply. */
   readonly output?: StepOutputKind;
   /** A review step only: how many of its top slots review at once, in owner order. Absent: 1. */
-  readonly parallelReviewers?: 1 | 2;
+  readonly parallelModels?: 1 | 2;
 }
 
 /** The steps of `workflow` a run executes: those not disabled. */
@@ -255,7 +255,7 @@ type StepProblemCode =
   | 'step_name_missing' | 'step_name_reserved' | 'step_type_unknown'
   | 'adapter_forbidden' | 'adapter_missing' | 'models_forbidden' | 'brief_forbidden' | 'output_forbidden'
   | 'models_repeat' | 'brief_blank' | 'output_unknown' | 'output_review_verdict' | 'output_verdict_only_review'
-  | 'output_repair_code' | 'parallel_reviewers_invalid' | 'output_code_worktree' | 'output_release_report'
+  | 'output_repair_code' | 'parallel_models_invalid' | 'output_code_worktree' | 'output_release_report'
   | 'max_retries_invalid' | 'timeout_invalid' | 'idle_timeout_invalid' | 'cap_invalid';
 
 type WholeProblemCode =
@@ -306,9 +306,9 @@ function outputProblem(output: StepOutputKind, step: WorkflowStep): WorkflowProb
 
 /** Parallel reviewers: 1 or 2, and only on a review step. */
 function parallelProblems(step: WorkflowStep): WorkflowProblem[] {
-  const { parallelReviewers } = step;
-  const valid = parallelReviewers === undefined || (step.step_type === 'review' && (parallelReviewers === 1 || parallelReviewers === 2));
-  return valid ? [] : [stepProblem(step, 'parallel_reviewers_invalid', 'parallelReviewers is 1 or 2, on a review step only')];
+  const { parallelModels } = step;
+  const valid = parallelModels === undefined || (step.step_type === 'review' && (parallelModels === 1 || parallelModels === 2));
+  return valid ? [] : [stepProblem(step, 'parallel_models_invalid', 'parallelModels is 1 or 2, on a review step only')];
 }
 
 /** A model step's brief and output: a brief is non-blank and bounded; an output is one its workflow and step type allow. */

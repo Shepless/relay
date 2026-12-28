@@ -235,7 +235,7 @@ export class Workflows {
     steps.forEach((step, position) => {
       const { id } = insert.get(
         workflowId, position, step.step_name, step.step_type, step.role ?? null, step.adapter, flag(step.enabled),
-        step.max_retries, step.timeout_ms, step.idle_timeout_ms, step.token_or_cost_cap ?? null, step.brief ?? null, step.output ?? null, step.parallelReviewers ?? null,
+        step.max_retries, step.timeout_ms, step.idle_timeout_ms, step.token_or_cost_cap ?? null, step.brief ?? null, step.output ?? null, step.parallelModels ?? null,
       ) as { id: number };
       this.insertSlots(id, step.models);
     });
@@ -268,7 +268,7 @@ function workflowOf(row: WorkflowRow, steps: readonly StepRow[], slots: Readonly
       ...(step.token_or_cost_cap === null ? {} : { token_or_cost_cap: step.token_or_cost_cap }),
       ...(step.brief === null ? {} : { brief: step.brief }),
       ...(step.output === null ? {} : { output: step.output }),
-      ...(step.parallel_reviewers === null ? {} : { parallelReviewers: step.parallel_reviewers }),
+      ...(step.parallel_reviewers === null ? {} : { parallelModels: step.parallel_reviewers }),
     })),
   };
 }

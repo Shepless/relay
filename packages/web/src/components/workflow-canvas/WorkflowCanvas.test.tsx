@@ -77,7 +77,7 @@ test('steps and model circles carry a trash, the Trigger and Pick circles never;
   expect(button('Model 1: Opus').parentElement?.textContent).toContain('Default');
   expect(button('Step Review').textContent).not.toContain('2×');
   reset();
-  const off = renderCanvas({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_name === 'human_gate' ? { ...step, enabled: false } : step.step_name === 'review' ? { ...step, parallelReviewers: 2 } : step)) });
+  const off = renderCanvas({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_name === 'human_gate' ? { ...step, enabled: false } : step.step_name === 'review' ? { ...step, parallelModels: 2 } : step)) });
   expect(button('Step Review').textContent).toContain('2×');
   act(() => button('Enable Human gate').click());
   expect(off.calls.toggle).toHaveBeenCalledWith('human_gate', true);

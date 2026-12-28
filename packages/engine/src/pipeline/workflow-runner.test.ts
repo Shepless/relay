@@ -671,7 +671,7 @@ describe('dual parallel review', () => {
     };
     return { adapters: { ...adapters, review }, calls, contexts, ran, peak: () => peak };
   }
-  const dual = (): Workflow => workflow('feature', {}, { review: { models: [A, B, C], parallelReviewers: 2 } });
+  const dual = (): Workflow => workflow('feature', {}, { review: { models: [A, B, C], parallelModels: 2 } });
 
   test('the top two slots review at once and both approving merges directly, small notes kept on the record', async () => {
     const conn = testProject();
@@ -952,7 +952,7 @@ describe('dual parallel review', () => {
     };
     const runner = testRunner(conn, { ...adapters, review });
     addSlice(conn, 's1');
-    runner.start('s1', workflow('feature', {}, { review: { models: [high, low], parallelReviewers: 2 } }));
+    runner.start('s1', workflow('feature', {}, { review: { models: [high, low], parallelModels: 2 } }));
 
     expect(await runner.run('s1')).toEqual({ status: 'done' });
     expect(seen).toEqual(['high', 'low', 'low']);
@@ -960,12 +960,12 @@ describe('dual parallel review', () => {
   });
 
   test('clamps parallel lanes to configured models and stops fallback retries when no unused slot remains', async () => {
-    // 1 configured model with parallelReviewers: 2 opens only 1 lane (no dead second dispatch).
+    // 1 configured model with parallelModels: 2 opens only 1 lane (no dead second dispatch).
     const conn1 = testProject();
     const single = reviewers({ 'gpt-5': [{ verdict: 'approve' }] });
     const runner1 = testRunner(conn1, single.adapters);
     addSlice(conn1, 's1');
-    runner1.start('s1', workflow('feature', {}, { review: { models: [A], parallelReviewers: 2 } }));
+    runner1.start('s1', workflow('feature', {}, { review: { models: [A], parallelModels: 2 } }));
     expect(await runner1.run('s1')).toEqual({ status: 'done' });
     expect(conn1.prepare("SELECT outcome, model_id AS model FROM step_dispatches WHERE step_name = 'review'").all())
       .toEqual([{ outcome: 'succeeded', model: 'gpt-5' }]);
@@ -979,7 +979,7 @@ describe('dual parallel review', () => {
     });
     const runner2 = testRunner(conn2, twoSlots.adapters, clock);
     addSlice(conn2, 's1');
-    runner2.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelReviewers: 2 } }));
+    runner2.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelModels: 2 } }));
     for (let i = 0; i < 6; i++) await runner2.advance('s1'); // build, test, dual review R1, repair, test, dual review R2 (A crashes)
 
     expect(conn2.prepare("SELECT outcome, model_id AS model, failure_kind AS kind FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all()).toEqual([
@@ -1001,7 +1001,7 @@ describe('dual parallel review', () => {
     });
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
-    runner.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelReviewers: 2 } }));
+    runner.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelModels: 2 } }));
 
     await runner.advance('s1'); // build
     await runner.advance('s1'); // test
@@ -1015,7 +1015,7 @@ describe('dual parallel review', () => {
     expect(conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE kind = 'review_switch'").get()).toEqual({ n: 1 });
 
     // Once a replacement slot C is configured, only the missing reviewer runs (A's standing approval is preserved) and the slice merges.
-    conn.transaction(() => new RuntimeStore(conn).saveWorkflow(runId, workflow('feature', {}, { review: { models: [A, B, C], parallelReviewers: 2 } }), clock.now()));
+    conn.transaction(() => new RuntimeStore(conn).saveWorkflow(runId, workflow('feature', {}, { review: { models: [A, B, C], parallelModels: 2 } }), clock.now()));
     expect(await runner.run('s1')).toEqual({ status: 'done' });
     expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'opus']);
     expect(ran[2]?.reserved).toEqual([A]);
@@ -1034,12 +1034,12 @@ describe('dual parallel review', () => {
     });
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
-    runner.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelReviewers: 2 } }));
+    runner.start('s1', workflow('feature', {}, { review: { models: [A, B], parallelModels: 2 } }));
     for (let i = 0; i < 5; i++) await runner.advance('s1'); // build, test, R1 (A changes_needed, B approve), repair, test
 
     // Owner replaces review models from [A, B] to [C, D]: B's prior approval must not reduce Round 2 to 1 lane.
     const runId = String(runtimeRow(conn, 's1').run_id);
-    conn.transaction(() => new RuntimeStore(conn).saveWorkflow(runId, workflow('feature', {}, { review: { models: [C, D], parallelReviewers: 2 } }), clock.now()));
+    conn.transaction(() => new RuntimeStore(conn).saveWorkflow(runId, workflow('feature', {}, { review: { models: [C, D], parallelModels: 2 } }), clock.now()));
     expect(await runner.run('s1')).toEqual({ status: 'done' });
     expect(ran.map(({ model }) => model)).toEqual(['gpt-5', 'gemini-3-pro', 'opus', 'gpt-5-mini']);
     expect(ran.slice(2).every(({ reserved }) => !reserved.some((slot) => slot.model === 'gemini-3-pro'))).toBe(true);
@@ -1085,7 +1085,7 @@ describe('dual parallel review', () => {
     const conn = testProject();
     const clock = testClock();
     const { adapters } = scriptedAdapters();
-    const flow = workflow('feature', { usesWorktree: false }, { review: { models: [A, B, C], parallelReviewers: 2 } });
+    const flow = workflow('feature', { usesWorktree: false }, { review: { models: [A, B, C], parallelModels: 2 } });
     const multiCatalog = [A, B, C].map((slot) => ({ ...slot, available: true }));
     const brokenCodex = { ...subscription('codex', 0), launch: { command: '', args: [], env: {} } };
     const agySub = { ...subscription('agy', 0), launch: { command: 'agy', args: [], env: {} } };
@@ -1144,7 +1144,7 @@ describe('dual parallel review', () => {
     };
     const runner = testRunner(conn, { ...adapters, review }, clock);
     addSlice(conn, 's1');
-    runner.start('s1', workflow('feature', {}, { review: { models: [A, B, C], parallelReviewers: 2, max_retries: 0 } }));
+    runner.start('s1', workflow('feature', {}, { review: { models: [A, B, C], parallelModels: 2, max_retries: 0 } }));
 
     await runner.advance('s1'); // build
     await runner.advance('s1'); // test

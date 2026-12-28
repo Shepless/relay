@@ -1,4 +1,4 @@
-// A review step with `parallelReviewers: 2` runs two reviewers at once and rules once: the verdicts merge by severity
+// A review step with `parallelModels: 2` runs two reviewers at once and rules once: the verdicts merge by severity
 // (`needs_decision` over `changes_needed` over an approval), and a round 2+ re-runs only the reviewers who dissented.
 import { withoutRepeatedSlots, type ReviewVerdict, type StepSlotConfig } from '@relay-v3/contract';
 

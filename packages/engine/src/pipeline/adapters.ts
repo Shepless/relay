@@ -206,7 +206,7 @@ export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: A
   const tried = rt.triedRoutes.filter((t) => t.step === step.step_name);
   const failed = tried.filter((t) => t.executionFailed).map((t) => t.route);
   // A dual re-review runs only its dissenters: a standing approver's free slot must not hide that they cannot run.
-  const dual = step.step_type === 'review' && step.parallelReviewers === DUAL_REVIEWERS;
+  const dual = step.step_type === 'review' && step.parallelModels === DUAL_REVIEWERS;
   // As many lanes as `WorkflowRunner.dispatchDual` opens: each needs its own slot, or the round fails on the lane left without one.
   const { kept, lanes } = dual ? reviewRound(new RuntimeStore(conn).standingApprovers(rt.runId, step.step_name), step.models) : { kept: [], lanes: 1 };
   // Kept approvers and routes given to earlier lanes are taken off the slots rather than excluded, so an exhausted hold names only the routes that failed.
@@ -1318,7 +1318,7 @@ async function buildScope(
 async function reviewScopeOf(
   conn: SqlConnection, runId: string, build: Worktree, step: WorkflowStep, route: StepSlotConfig, changedFiles: readonly string[] | undefined,
 ): Promise<ReviewScope> {
-  const { round, previous, scopeWarnedFiles } = loadReviewHistory(conn, runId, step.parallelReviewers === DUAL_REVIEWERS ? route : undefined);
+  const { round, previous, scopeWarnedFiles } = loadReviewHistory(conn, runId, step.parallelModels === DUAL_REVIEWERS ? route : undefined);
   const repairFiles = previous?.reviewedCommit ? await changedPaths(build.path, previous.reviewedCommit, 'HEAD').catch(() => undefined) : undefined;
   const rereview = previous ? { round, previous, repairFiles, scopeWarnedFiles } : undefined;
   return { baseCommit: build.baseCommit, changedFiles, ...(previous ? {} : { scopeWarnedFiles }), rereview };

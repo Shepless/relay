@@ -52,6 +52,7 @@ import flatTurnCosts from './050_flat_turn_costs';
 import worktreeSessions from './051_worktree_sessions';
 import pairingHandedOff from './052_pairing_handed_off';
 import archiveSlices from './053_archive_slices';
+import renameParallelModels from './054_rename_parallel_models';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -108,4 +109,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 51, name: 'worktree_sessions', sql: worktreeSessions },
   { version: 52, name: 'pairing_handed_off', sql: pairingHandedOff },
   { version: 53, name: 'archive_slices', sql: archiveSlices },
+  { version: 54, name: 'rename_parallel_models', sql: renameParallelModels },
 ];

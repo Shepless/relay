@@ -19,7 +19,7 @@ import retireCoordWorkers from './017_retire_coord_workers';
 import leanWorkflowsRetireAgents from './018_lean_workflows_retire_agents';
 import retireMidnightAndHighlight from './019_retire_midnight_and_highlight';
 import previewConfig from './020_preview_config';
-import parallelReviewers from './021_parallel_reviewers';
+import parallelModels from './021_parallel_reviewers';
 import subscriptionSecrets from './022_subscription_secrets';
 import triggerWakeHints from './023_trigger_wake_hints';
 import mcpServers from './024_mcp_servers';
@@ -69,7 +69,7 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 18, name: 'lean_workflows_retire_agents', sql: leanWorkflowsRetireAgents },
   { version: 19, name: 'retire_midnight_and_highlight', sql: retireMidnightAndHighlight },
   { version: 20, name: 'preview_config', sql: previewConfig },
-  { version: 21, name: 'parallel_reviewers', sql: parallelReviewers },
+  { version: 21, name: 'parallel_reviewers', sql: parallelModels },
   { version: 22, name: 'subscription_secrets', sql: subscriptionSecrets },
   { version: 23, name: 'trigger_wake_hints', sql: triggerWakeHints },
   { version: 24, name: 'mcp_servers', sql: mcpServers },

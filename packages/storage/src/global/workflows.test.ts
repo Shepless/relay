@@ -98,15 +98,15 @@ test('a model step\'s brief and output round-trip, and a save without them clear
   expect(steps('research')?.[0]).not.toHaveProperty('output');
 });
 
-test('a review step\'s parallelReviewers round-trips, and a save without it clears it', () => {
+test('a review step\'s parallelModels round-trips, and a save without it clears it', () => {
   const { db, store } = seededHost();
   const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
   const review = () => store.workflows.list().find((scoped) => scoped.workflow.slug === 'feature')?.workflow.steps.find((step) => step.step_name === 'review');
-  store.workflows.save({ ...feature, steps: feature.steps.map((step) => (step.step_name === 'review' ? { ...step, parallelReviewers: 2 as const } : step)) });
-  expect(review()?.parallelReviewers).toBe(2);
+  store.workflows.save({ ...feature, steps: feature.steps.map((step) => (step.step_name === 'review' ? { ...step, parallelModels: 2 as const } : step)) });
+  expect(review()?.parallelModels).toBe(2);
   expect(() => db.prepare("UPDATE workflow_steps SET parallel_reviewers = 3 WHERE step_name = 'review'").run()).toThrow(/CHECK/);
   store.workflows.save(feature);
-  expect(review()).not.toHaveProperty('parallelReviewers');
+  expect(review()).not.toHaveProperty('parallelModels');
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
 
