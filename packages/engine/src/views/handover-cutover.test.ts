@@ -1,12 +1,13 @@
-import { BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { addSlice, testProject } from '../pipeline/fixture';
+import { LEAD_CHAT } from '../pipeline/playbook-runner';
 import { ToolServer } from '../tools/server';
 import { stageHandover } from './chat-items';
-import { assertDeletableChats, ChatWrites } from './chat-writes';
+import { assertDeletableChats, ChatWrites, findReply, recordReply } from './chat-writes';
 import { ChatQueue } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import {
@@ -183,23 +184,48 @@ test('a chat being handed over may only read, and cancel, through its tools, and
   expect(tools.has(token)).toBe(false);
 });
 
-test('a pairing conversation stays out of Lead chats, keeps its unread replies across a reopen, and locks once handed off or discarded', () => {
+test('a pairing conversation never reaches Lead, keeps its unread reply over a restart, and stays locked once handed off or discarded', () => {
   const p = project();
   const P = id('d');
-  p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, last_notify_ordinal, last_read_ordinal, created_at, updated_at)
-    VALUES ('${P}', 'Lead', 'claude', 'idle', 2, 1, 5, 5)`);
+  // The worst case for every Lead lookup: a running top-level chat named Lead, newer than the real one.
+  p.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('${P}', 'Lead', 'claude', 'running', 5, 50);
+    UPDATE slices SET state = 'planned' WHERE id = 'live'`);
   p.conn.prepare('INSERT INTO worktree_sessions (session_id, slice_id, created_at) VALUES (?, ?, 1)').run(P, 'live');
-  p.conn.db.exec("UPDATE slices SET state = 'planned' WHERE id = 'live'");
-  const reads = () => new ChatReads(p.conn, (hash) => p.blobs.read(hash));
-  const ids = (): string[] => reads().list({ includeDone: true, archived: 'all' }).chats.map((chat) => chat.sessionId);
-  expect(ids()).toEqual([A]);
-  // A fresh reader over the same rows is what a restart sees: the conversation and its unread mark are still there.
-  expect(reads().item(P).chat.unread).toBe(true);
   const writes = new ChatWrites(p.conn, new ChatQueue(p.conn, p.blobs, () => 1), () => 1);
-  expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'edit' })).not.toThrow();
+  writes.send({ kind: 'message', sessionId: P as never, text: 'edit' });
+  const reads = new ChatReads(p.conn, (hash) => p.blobs.read(hash));
+  const listed = reads.list({ includeDone: true, archived: 'all' });
+  expect([listed.chats.map((chat) => chat.sessionId), listed.running]).toEqual([[A], undefined]);
+  expect(reads.sent({}).messages).not.toContain('edit');
+  expect(reads.sent({ sessionId: P as never }).messages).toEqual(['edit']);
+  // Coordinator, release and playbook mail, and the primary-Lead promotion, land on A, never on the pairing chat.
+  expect(p.conn.prepare(LEAD_CHAT).get()).toEqual({ id: A });
+  p.conn.db.exec(`UPDATE sessions SET is_primary_lead = 0 WHERE id = '${A}'`);
+  expect(writes.open({ kind: 'lead' })).toEqual({ sessionId: A });
+
+  // Whatever its agent is named, its finished reply marks it unread, and that survives reopening the database.
+  p.conn.db.exec(`UPDATE sessions SET agent_name = 'Pair', state = 'idle' WHERE id = '${P}'`);
+  const turn = (p.conn.prepare(`INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES (?, 9, 'owner', 'done', 1) RETURNING id`).get(P) as { id: number }).id;
+  p.conn.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, ?, 'r1', 90, 'assistant_message', '{"text":"Done."}', 2, 2)`).run(P, turn);
+  const reply = findReply(p.conn, P, turn);
+  expect(reply && p.conn.transaction(() => recordReply(p.conn, reply, 'Done.'))).toBe(true);
+  const file = join(mkdtempSync(join(tmpdir(), 'relay-pair-')), 'project.db');
+  dirs.push(dirname(file));
+  p.conn.db.exec(`VACUUM INTO '${file}'`);
+  const reopened = openProjectDatabase(file, () => 1);
+  try {
+    expect(new ChatReads(reopened, (hash) => p.blobs.read(hash)).item(P).chat.unread).toBe(true);
+  } finally {
+    reopened.db.close();
+  }
+
+  // Handing the slice off locks it for good: putting the slice back or deleting it never re-opens it.
   p.conn.db.exec("UPDATE slices SET state = 'queued' WHERE id = 'live'");
   expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('handed off to review');
-  p.conn.db.exec("UPDATE slices SET state = 'planned' WHERE id = 'live'; UPDATE worktree_sessions SET discarded_at = 9");
+  p.conn.db.exec("UPDATE slices SET state = 'planned' WHERE id = 'live'");
+  expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('handed off to review');
+  p.conn.db.exec("UPDATE worktree_sessions SET discarded_at = 9");
   expect(() => writes.send({ kind: 'message', sessionId: P as never, text: 'late' })).toThrow('discarded');
-  expect(() => writes.update({ set: 'read', sessionId: P as never, upTo: 2 } as never)).not.toThrow();
+  expect(() => writes.update({ set: 'read', sessionId: P as never, upTo: 90 } as never)).not.toThrow();
 });

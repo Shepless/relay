@@ -82,6 +82,7 @@ test('project.db migrates once, idempotently, into 40 strict tables and one FTS5
     { version: 49, name: 'auto_push' },
     { version: 50, name: 'flat_turn_costs' },
     { version: 51, name: 'worktree_sessions' },
+    { version: 52, name: 'pairing_handed_off' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);

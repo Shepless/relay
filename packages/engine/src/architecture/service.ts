@@ -3,7 +3,7 @@
 // for a whole Fast review, one per pass of a Deep audit, whose passes run side by side and save each answer),
 // live multi-stage checking progress, cancel support, and compact RPC views.
 import { deepOptionsProblem, findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type StepSlotConfig, type ViewPatch } from '@relay-v3/contract';
-import { ItemPayloads, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, pairedSessionSql, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -241,6 +241,7 @@ type Settings = Pick<ArchitectureView, 'enabled' | 'autoRefresh' | 'lastAutoRefr
 const PRIMARY_LEAD = 'SELECT id FROM sessions WHERE is_primary_lead = 1 AND ended_at IS NULL AND archived_at IS NULL';
 const NEWEST_LEAD = `SELECT id FROM sessions INDEXED BY sessions_top_active
   WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL AND lower(agent_name) = 'lead'
+    AND NOT ${pairedSessionSql('sessions.id')}
   ORDER BY updated_at DESC LIMIT 1`;
 
 /** The open Lead chat to tell about a review the owner started; never creates one. */

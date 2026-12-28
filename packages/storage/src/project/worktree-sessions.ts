@@ -4,6 +4,11 @@ import type { SqlConnection } from '../migrations/runner';
 const INSERT = `INSERT INTO worktree_sessions (session_id, milestone_id, slice_id, created_at) VALUES (?, ?, ?, ?)
   ON CONFLICT (session_id) DO UPDATE SET milestone_id = excluded.milestone_id, slice_id = excluded.slice_id,
     created_at = excluded.created_at, discarded_at = NULL`;
+/** True when the chat in `sessionColumn` is a pairing conversation: the one rule that keeps it apart from Lead, through the table's primary key. */
+export function pairedSessionSql(sessionColumn: string): string {
+  return `EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = ${sessionColumn})`;
+}
+
 const DISCARD = 'UPDATE worktree_sessions SET discarded_at = ? WHERE session_id = ? AND discarded_at IS NULL';
 const DISCARDED = 'SELECT 1 FROM worktree_sessions WHERE session_id = ? AND discarded_at IS NOT NULL';
 

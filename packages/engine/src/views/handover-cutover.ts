@@ -3,7 +3,7 @@
 // source chat; a `preparing` row with an `origin_turn_id` is only an intent, waiting for that turn to end, and locks
 // nothing. No model or process is touched here.
 import type { RpcOutput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { pairedSessionSql, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { payloadOf, type ReadBlob, type stageHandover } from './chat-items';
 import { handoverHealth } from './handover-health';
@@ -37,7 +37,7 @@ const ENVELOPE_MAX_BYTES = 32 * 1024;
 const SOURCE = `SELECT runner_kind AS runner, model_id AS model, effort, speed, external_thread_id AS thread, draft_revision AS draftRevision,
   stopped_by_owner AS stopped, wake_failures AS failures FROM sessions
   WHERE id = ? AND is_primary_lead = 1 AND parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL
-    AND NOT EXISTS (SELECT 1 FROM worktree_sessions WHERE session_id = sessions.id)`;
+    AND NOT ${pairedSessionSql('sessions.id')}`;
 /** A side question or consult of this chat still answering, and a model move not yet run. */
 const OUTSTANDING = `SELECT
   EXISTS (SELECT 1 FROM sessions AS c JOIN turns AS t ON t.session_id = c.id AND t.state = 'running' WHERE c.parent_session_id = ?1) AS child,
@@ -63,9 +63,9 @@ const INTENT_READY = `SELECT 1 AS yes FROM lead_handover AS h JOIN turns AS t ON
   WHERE h.source = ?1 AND t.state = 'done' AND coalesce(t.stop_reason, '') <> 'cancelled'
     AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id = ?1 AND state IN ('queued', 'running'))`;
 const BEGIN_INTENT = "UPDATE lead_handover SET origin_turn_id = NULL WHERE source = ? AND request = ? AND phase = 'preparing'";
-/** A pairing conversation stops taking edits once its workspace is thrown away or its slice has left `planned` (handed to review and merge). */
-const PAIRING_LOCKED = `SELECT w.discarded_at IS NOT NULL AS discarded FROM worktree_sessions AS w LEFT JOIN slices AS s ON s.id = w.slice_id
-  WHERE w.session_id = ? AND (w.discarded_at IS NOT NULL OR s.state <> 'planned')`;
+/** A pairing conversation stops taking edits for good once its workspace is thrown away or handed to review and merge (`handed_off_at` is stamped as its slice first leaves `planned`). */
+const PAIRING_LOCKED = `SELECT discarded_at IS NOT NULL AS discarded FROM worktree_sessions
+  WHERE session_id = ? AND (discarded_at IS NOT NULL OR handed_off_at IS NOT NULL)`;
 const LOCKED = `SELECT phase FROM lead_handover WHERE source = ? AND (phase = 'committed' OR (phase = 'preparing' AND origin_turn_id IS NULL))`;
 
 const DEMOTE = `UPDATE sessions SET is_primary_lead = 0, state = 'closed', archived_at = ?1, ended_at = ?1, updated_at = ?1

@@ -2,7 +2,7 @@
 // it wrote so the `chats` view and the `chat` stream follow. A message the owner sends is kept in the chat's
 // queue (`ChatQueue`): the agent runtime takes it from there, and until then it can be edited, removed or taken back.
 import { cleanPlainText, RUNNERS, type RpcInput, type SessionId } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { pairedSessionSql, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { addModelSwitch, messageOf, payloadOf, SHOWN_KINDS, type ReadBlob } from './chat-items';
 import { settleWakeClaims } from '../acp/wakes';
@@ -128,7 +128,7 @@ function snoozeEnd(until: number, now: number): number {
 }
 
 /**
- * What turn `?2` of Lead chat `?1` said, when it was asked (not a compaction) and answered: the open question it asks,
+ * What turn `?2` of Lead chat (or pairing conversation) `?1` said, when it was asked (not a compaction) and answered: the open question it asks,
  * else its newest message, and the ordinal of the last item it shows (a runner may end a turn on an update no chat shows,
  * which a reader could never say they had reached). It is urgent when it asks that question, or the turn carried a
  * reminder or a finished report (`mail_turn`). Read through the turn's items by `items_turn`.
@@ -139,7 +139,7 @@ const REPLIED = `SELECT i.kind = 'question' AS question, i.payload_json AS paylo
     (i.kind = 'question' OR EXISTS (SELECT 1 FROM agent_mail WHERE wake_turn_id = t.id AND kind IN ('reminder', 'report'))) AS urgent
   FROM sessions AS s JOIN turns AS t ON t.id = ?2 AND t.session_id = s.id AND t.state = 'done' AND t.source <> 'compact'
     JOIN items AS i ON i.turn_id = t.id LEFT JOIN item_blobs AS b ON b.item_id = i.id
-  WHERE s.id = ?1 AND (s.is_primary_lead = 1 OR lower(s.agent_name) = 'lead') AND i.hidden = 0
+  WHERE s.id = ?1 AND (s.is_primary_lead = 1 OR lower(s.agent_name) = 'lead' OR ${pairedSessionSql('s.id')}) AND i.hidden = 0
     AND (i.kind IN ('assistant_message', 'agent_message_chunk')
       OR (i.kind = 'question' AND coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open'))
   ORDER BY (i.kind = 'question' AND coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open') DESC, i.ordinal DESC LIMIT 1`;
@@ -573,7 +573,7 @@ export class ChatWrites {
       }
       const newest = this.conn.prepare(`SELECT id FROM sessions INDEXED BY sessions_top_active
         WHERE parent_session_id IS NULL AND dispatch_id IS NULL AND ended_at IS NULL AND archived_at IS NULL AND lower(agent_name) = 'lead'
-          AND NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = sessions.id)
+          AND NOT ${pairedSessionSql('sessions.id')}
         ORDER BY updated_at DESC LIMIT 1`).get() as { id: SessionId } | undefined;
       const id = newest?.id ?? this.insert(LEAD, '');
       this.conn.prepare('UPDATE sessions SET is_primary_lead = 1 WHERE id = ?').run(id);

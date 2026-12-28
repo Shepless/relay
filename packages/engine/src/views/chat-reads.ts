@@ -3,7 +3,7 @@
 // by ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`. A message still queued
 // is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
 import { OWNER_HOLD_CODES, problem, type RpcInput, type RpcOutput } from '@relay-v3/contract';
-import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
+import { pairedSessionSql, searchChatItems, type SqlConnection } from '@relay-v3/storage';
 import { createHash } from 'node:crypto';
 import { blobText, chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 import { queuedMessages } from './chat-queue';
@@ -51,7 +51,7 @@ const SUMMARY_COLUMNS = `id AS sessionId, coalesce(nullif(title, ''), agent_name
 export const BACKGROUND_OWNER = 'internal:background';
 
 /** A pairing conversation lives in its workspace, so it is never one of Lead's chats, lists or sent history. */
-const NOT_PAIRED = 'NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = sessions.id)';
+const NOT_PAIRED = `NOT ${pairedSessionSql('sessions.id')}`;
 
 const TOP = `parent_session_id IS NULL AND dispatch_id IS NULL AND id <> '${BACKGROUND_OWNER}' AND ${NOT_PAIRED}`;
 
@@ -148,7 +148,7 @@ const THREAD_USAGE = `SELECT coalesce(runner_kind, ?2) AS runner, model_id AS mo
  * numbered by item id; Relay's own messages are left out once read.
  */
 const TYPED = `i.kind = 'user_message' AND i.hidden = 0 AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`;
-const SENT_ALL = paged(ITEM_SELECT, `${TYPED} AND NOT EXISTS (SELECT 1 FROM worktree_sessions AS w WHERE w.session_id = i.session_id)`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
+const SENT_ALL = paged(ITEM_SELECT, `${TYPED} AND NOT ${pairedSessionSql('i.session_id')}`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 const SENT_IN = paged(ITEM_SELECT, `i.session_id = ? AND ${TYPED}`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 
 /**
