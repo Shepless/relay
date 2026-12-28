@@ -1,0 +1,56 @@
+// The single link between a backlog item (by its source key) and the plan, quick task or pairing chat started from it.
+import type { SqlConnection } from '../migrations/runner';
+
+export interface WorkItemKey {
+  readonly source: string;
+  readonly namespace: string;
+  readonly remoteId: string;
+}
+
+export interface WorkLink extends WorkItemKey {
+  readonly id: string;
+  readonly kind: string;
+  readonly requestId: string;
+  readonly requestDigest: string;
+  readonly sliceId: string | null;
+  readonly sessionId: string | null;
+  readonly milestoneId: string | null;
+  readonly snapshotHash: string | null;
+  readonly remoteRev: string;
+  readonly targetJson: string | null;
+  readonly createdAt: number;
+  readonly endedAt: number | null;
+}
+
+/** Exactly one of the three owners; the table's CHECK refuses zero or several. */
+export type WorkLinkOwner = { readonly sliceId: string } | { readonly sessionId: string } | { readonly milestoneId: string };
+
+const COLUMNS = `id, kind, source, namespace, remote_id AS remoteId, request_id AS requestId, request_digest AS requestDigest,
+  slice_id AS sliceId, session_id AS sessionId, milestone_id AS milestoneId, snapshot_hash AS snapshotHash,
+  remote_rev AS remoteRev, target_json AS targetJson, created_at AS createdAt, ended_at AS endedAt`;
+
+export function insertWorkLink(
+  conn: Pick<SqlConnection, 'prepare' | 'changed'>,
+  link: WorkItemKey & { readonly id: string; readonly kind: string; readonly requestId: string; readonly requestDigest: string; readonly owner: WorkLinkOwner; readonly snapshotHash?: string; readonly remoteRev?: string; readonly targetJson?: string },
+  at: number,
+): void {
+  const o = link.owner as { sliceId?: string; sessionId?: string; milestoneId?: string };
+  conn
+    .prepare(
+      `INSERT INTO work_links (id, kind, source, namespace, remote_id, request_id, request_digest, slice_id, session_id, milestone_id, snapshot_hash, remote_rev, target_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(link.id, link.kind, link.source, link.namespace, link.remoteId, link.requestId, link.requestDigest, o.sliceId ?? null, o.sessionId ?? null, o.milestoneId ?? null, link.snapshotHash ?? null, link.remoteRev ?? '', link.targetJson ?? null, at);
+  conn.changed('work_links', link.id);
+}
+
+/** Every link started from one backlog item, newest first. */
+export function linksForItem(conn: Pick<SqlConnection, 'prepare'>, key: WorkItemKey): WorkLink[] {
+  return conn.prepare(`SELECT ${COLUMNS} FROM work_links WHERE source = ? AND namespace = ? AND remote_id = ? ORDER BY created_at DESC, id`).all(key.source, key.namespace, key.remoteId) as unknown as WorkLink[];
+}
+
+/** The link for the plan, quick task, pairing chat or milestone, if any. */
+export function linkForOwner(conn: Pick<SqlConnection, 'prepare'>, owner: WorkLinkOwner): WorkLink | undefined {
+  const [column, value] = 'sliceId' in owner ? ['slice_id', owner.sliceId] : 'sessionId' in owner ? ['session_id', owner.sessionId] : ['milestone_id', owner.milestoneId];
+  return conn.prepare(`SELECT ${COLUMNS} FROM work_links WHERE ${column} = ?`).get(value) as WorkLink | undefined;
+}
