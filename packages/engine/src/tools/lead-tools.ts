@@ -25,6 +25,7 @@ import { readActiveDispatches } from './active-dispatches';
 import { composeTools, type ToolParts } from './actions';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { hostTools } from './host-tools';
+import { workspaceTools } from './workspace-tools';
 import { opsTools } from './ops-tools';
 import { hideFromRemoteSteps, onWorker } from './remote-bridge';
 import { assertSavedRecord, keepRecord } from './records';
@@ -42,7 +43,7 @@ const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeli
   'triggers.list', 'triggers.save', 'triggers.remove', 'triggers.toggle', 'triggers.test', 'triggers.runs', 'triggers.markRead',
   'chat.list', 'chat.item', 'chat.transcript', 'chat.itemBlob', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update',
   'files.list', 'files.readDoc', 'files.saveDoc', 'files.delete', 'files.cleanup', 'files.settings', 'git.diff', 'pipeline.dispatchHandoff',
-  'architecture.get', 'architecture.act', 'roadmap.promote'] as const;
+  'architecture.get', 'architecture.act', 'roadmap.promote', 'git.workspace'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 type FilesProcedure = 'files.list' | 'files.readDoc' | 'files.saveDoc' | 'files.cleanup' | 'files.settings';
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
@@ -746,6 +747,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       architectureTools(procedures, places.architecture),
       reminderTools(places.reminders),
       releaseTools(procedures),
+      workspaceTools(procedures),
       pipelineTools({ conn, repoDir, blobs, recordsDir: places.recordsDir, pipeline: procedures, chats: procedures, host, post: places.post, jobs: testsJobs, ...(places.handovers ? { handovers: places.handovers } : {}), ...(places.leases ? { leases: places.leases } : {}), ...(places.remoteJobs ? { remoteJobs: places.remoteJobs } : {}), worktrees, now }),
       opsTools({ conn, blobs, repoDir, worktrees, host, procedures, now }),
       { worker_read: workerReadTool({ conn, blobs, pipeline: procedures }), task_done: taskDoneTool(conn, now) },

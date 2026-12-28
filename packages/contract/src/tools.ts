@@ -142,6 +142,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // Git, health and efficiency
   git_status: look(ANY, ['release.pullRequests', 'git.diff']),
   git_tidy: destroy(LEAD),
+  workspace: destroy(LEAD, ['git.workspace'], {}, { hand_off: OWNER, discard: OWNER }),
   relay_health: change(CHAT, ['global.server.status', 'global.host.environment'], SAME),
   efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   architecture_read: look(ANY, ['architecture.get']),

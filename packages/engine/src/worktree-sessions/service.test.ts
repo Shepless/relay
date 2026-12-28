@@ -1,3 +1,4 @@
+import type { SessionId } from '@relay-v3/contract';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -5,13 +6,14 @@ import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import { PipelineCoordinator, type CoordinatorOptions } from '../pipeline/coordinator';
 import { testProject, workflow } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
+import { worktreeHandlers, worktreesSource } from './handlers';
 import { WorktreeSessionService } from './service';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
 afterEach(() => repo.cleanup());
 
-const SESSION = 'a0000000-0000-4000-8000-000000000001';
+const SESSION = 'a0000000-0000-4000-8000-000000000001' as SessionId;
 
 async function setup(recipe?: Record<string, unknown>, stopped: string[] = []) {
   const conn = testProject();
@@ -122,4 +124,46 @@ test('discard refuses during a reply, removes the workspace, and can be repeated
   expect(conn.prepare('SELECT discarded_at AS at FROM worktree_sessions').get()).toEqual({ at: 1 });
   expect(() => sh(repo.repo, 'rev-parse', '--verify', 'refs/heads/pair/' + SESSION)).toThrow();
   await expect(service.handOff(SESSION)).rejects.toThrow(/discarded/);
+});
+
+test('the one workspace procedure and its view list, diff live, start, hand off and discard, and each write announces the row the view re-reads', async () => {
+  const { conn, service, worktrees, edit } = await setup();
+  const { 'git.workspace': act } = worktreeHandlers(conn, service, { conn, repoDir: repo.repo, worktrees, signal: new AbortController().signal });
+  const view = worktreesSource(conn);
+  const working = { sessionId: SESSION, title: 'Fix the header', state: 'working', branch: `pair/${SESSION}`, milestoneId: null, sliceId: null, createdAt: expect.any(Number), handedOffAt: null, discardedAt: null };
+  let current = view.load();
+  expect(current).toEqual({ workspaces: [working] });
+  // A change to a conversation the view does not list leaves it alone.
+  expect(view.update(current, new Map([['sessions', new Set(['b0000000-0000-4000-8000-00000000000b'])]]))).toBe(current);
+  const announced: [string, string | number][] = [];
+  conn.onChange(({ table, entityId }) => void announced.push([table, entityId]));
+  // Each write announces its row, and feeding the view only what was announced shows the new state.
+  const refresh = async (input: Parameters<typeof act>[0], sessionId: string, state: string) => {
+    announced.length = 0;
+    const answer = await act(input);
+    const rows = new Set(announced.filter(([table]) => table === 'worktree_sessions').map(([, id]) => id));
+    expect(rows.has(sessionId)).toBe(true);
+    const changes = new Map<string, Set<string | number>>();
+    for (const [table, id] of announced) changes.set(table, (changes.get(table) ?? new Set()).add(id));
+    current = view.update(current, changes);
+    expect(current.workspaces.find((each) => each.sessionId === sessionId)?.state).toBe(state);
+    return answer;
+  };
+  const OTHER = 'a0000000-0000-4000-8000-000000000002';
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${OTHER}', 'Pair', 'claude', 'Try a layout', 'open', 1, 1)`);
+  await refresh({ op: 'start', sessionId: OTHER as SessionId }, OTHER, 'working');
+  // Lead's own chat is never made a pairing conversation (it would change its tool scope for good).
+  const LEAD = 'a0000000-0000-4000-8000-000000000003';
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, title, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'Plan', 'open', 1, 1)`);
+  await expect(act({ op: 'start', sessionId: LEAD as SessionId })).rejects.toThrow(/Lead chat/);
+  expect(conn.prepare('SELECT count(*) AS n FROM worktree_sessions WHERE session_id = ?').get(LEAD)).toEqual({ n: 0 });
+  // a loose, untracked file is in the live diff before anything is committed
+  edit('new.txt');
+  const diff = await act({ op: 'diff', sessionId: SESSION });
+  expect(diff).toMatchObject({ op: 'diff', diff: { source: 'worktree', files: [{ path: 'new.txt', status: 'added' }] } });
+  const handed = await refresh({ op: 'handOff', sessionId: SESSION, title: 'Header fix' }, SESSION, 'handed_off');
+  expect(handed).toMatchObject({ op: 'handOff', alreadyHandedOff: false });
+  expect(await act({ op: 'list' })).toMatchObject({ workspaces: [{ sessionId: OTHER, state: 'working' }, { sessionId: SESSION, state: 'handed_off', sliceId: (handed as { sliceId: string }).sliceId }] });
+  await refresh({ op: 'discard', sessionId: OTHER as SessionId }, OTHER, 'discarded');
+  await expect(act({ op: 'discard', sessionId: SESSION })).rejects.toThrow(/handed off/);
 });

@@ -24,10 +24,13 @@ import type { HostBridge, HostInput } from './preview';
 import { projectFileLocation } from './records';
 import type { ImageOverrides } from '../release/publish-plan';
 import type { ToolParts } from './actions';
+import { handOffBlocker } from '../worktree-sessions/service';
+import { workingWorkspaceTitle } from './workspace-tools';
+import { idOf, optionalText } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
-type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'chat.inbox' | 'files.delete' | 'files.cleanup'>;
+type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.resolve' | 'pipeline.retry' | 'release.decide' | 'chat.end' | 'chat.inbox' | 'files.delete' | 'files.cleanup' | 'git.workspace'>;
 
 interface ApprovalPlaces {
   readonly conn: SqlConnection;
@@ -676,6 +679,37 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         };
       },
       run: async (args) => (await bridge.host('global.workers', { op: 'approveJoin', requestId: text(args, 'requestId') }), 'approved'),
+    },
+    // The workspace and a quiet chat are checked as the card goes up, so no card is shown whose click must fail; the engine's
+    // safety rules (a quiet chat, a safe branch) are applied again when the owner clicks
+    'workspace.hand_off': {
+      card: async (args) => {
+        const title = await workingWorkspaceTitle(pipeline, args);
+        const busy = handOffBlocker(conn, idOf(args, 'sessionId', 'session'));
+        if (busy) throw new Error(busy);
+        return {
+          title: `Hand the workspace "${title}" to review and merge? Its changes are committed and queued as a slice, and its conversation becomes read-only.`,
+          approveLabel: 'Hand off', bindings: [{ kind: 'chat', id: text(args, 'sessionId') }],
+        };
+      },
+      run: async (args) => {
+        const title = optionalText(args, 'title');
+        const intent = optionalText(args, 'intent');
+        const answer = await pipeline['git.workspace']({
+          op: 'handOff', sessionId: idOf(args, 'sessionId', 'session'), ...(title === undefined ? {} : { title }), ...(intent === undefined ? {} : { intent }),
+        });
+        return answer.op === 'handOff' ? `queued as slice ${answer.sliceId}${answer.alreadyHandedOff ? ' (it was already handed off)' : ''}` : 'handed off';
+      },
+    },
+    'workspace.discard': {
+      card: async (args) => {
+        const title = await workingWorkspaceTitle(pipeline, args);
+        return {
+          title: `Discard the workspace "${title}"? Everything changed in it that was not handed off is lost.`,
+          approveLabel: 'Discard workspace', bindings: [{ kind: 'chat', id: text(args, 'sessionId') }],
+        };
+      },
+      run: async (args) => (await pipeline['git.workspace']({ op: 'discard', sessionId: idOf(args, 'sessionId', 'session') }), 'discarded'),
     },
     // Lead's "Fix it": it starts paid work, so only the owner's click does; the alert is checked again as it runs
     'chat.fix_checks': {

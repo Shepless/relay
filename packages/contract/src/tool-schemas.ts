@@ -765,6 +765,24 @@ const ACTION_SETS = {
       keep_as_is: { does: 'Mark or unmark a finding as "Keep as-is".', needs: ['findingKey', 'keptAsIs'], takes: ['note', 'windowDays'] },
     },
   },
+  workspace: {
+    fields: {
+      sessionId: text('The pairing conversation whose workspace this is.'),
+      milestoneId: text('The milestone the workspace is started for ("start").'),
+      sliceId: text('The slice the workspace is started for ("start").'),
+      path: text('Only this file\'s changes ("diff"), a path relative to the workspace.'),
+      fullFile: bool('With path: include the unchanged context too ("diff").'),
+      title: text('The title the slice is given ("hand_off"); default is the conversation\'s title.'),
+      intent: text('What the slice is for ("hand_off"); default is the conversation\'s title.'),
+    },
+    actions: {
+      list: { does: 'Every pairing workspace being worked in, and the newest few handed off or discarded, with their branch and state.' },
+      start: { does: 'Open the pairing workspace of a conversation, on its own branch from the target branch.', needs: ['sessionId'], takes: ['milestoneId', 'sliceId'] },
+      diff: { does: 'Read what a workspace has changed so far, committed or not, as parsed hunks (a path reads one file in full).', needs: ['sessionId'], takes: ['path', 'fullFile'] },
+      hand_off: { does: 'Ask the owner to hand a workspace to review and merge: its changes are committed and queued as a slice, and the conversation becomes read-only. Refused unless nothing is running or waiting in it.', needs: ['sessionId'], takes: ['title', 'intent'] },
+      discard: { does: 'Ask the owner to throw a workspace away with everything not handed off (refused once handed off).', needs: ['sessionId'] },
+    },
+  },
 } satisfies Readonly<Record<string, ActionSet>>;
 
 type ActionTool = keyof typeof ACTION_SETS;
@@ -817,6 +835,7 @@ export const TOOL_SCHEMAS = {
   // The running product
   preview_read: actionTool('Read preview', 'Look at the running product: its status, its log, a snapshot of a page, or what its repository suggests it runs.', ACTION_SETS.preview_read),
   preview: actionTool('Preview', 'Start, stop, restart, rebuild, refresh or pin the running product, set what it runs, or restart, write to or run a command in one of its services.', ACTION_SETS.preview),
+  workspace: actionTool('Pairing workspace', 'List, start and read the live changes of pairing workspaces (a conversation working in its own checkout), and ask the owner to hand one to review and merge or to discard it.', ACTION_SETS.workspace),
   recipe: actionTool('Recipe', 'Save how the product is run or built.', ACTION_SETS.recipe),
   // Settings, set-up and the host's AI tools
   project: actionTool('Project', 'The project\'s settings, set-up items and house rules, how the host listens and signs people in, and asking the owner to remove it.', ACTION_SETS.project),

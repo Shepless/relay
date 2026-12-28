@@ -3,6 +3,7 @@ import { globalInbox, inboxCursor, projectInbox } from './rpc/inbox';
 import { hostFacts } from './rpc/global';
 import { integrationsListing } from './rpc/integrations';
 import { prState } from './rpc/roadmap';
+import { pairingWorkspaces } from './rpc/workspace';
 import { ABTEST_STEPS } from './abtest';
 import { STEP_OUTPUT_KINDS } from './pipeline';
 import { count, lifecycleState, milestoneId, name, runId, sessionId, sliceHold, sliceId, stepSlotConfig, timestamp } from './rpc/common';
@@ -48,6 +49,8 @@ const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);
 const inbox = projectView('inbox', { after: optional(inboxCursor) }, projectInbox);
 const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
 const releases = projectView('releases', {}, RPC_CATALOG['release.list'].output);
+/** Pairing workspaces: every one being worked in, and the newest few finished. */
+const worktrees = projectView('worktrees', {}, pairingWorkspaces);
 const triggers = projectView('triggers', {}, RPC_CATALOG['triggers.list'].output);
 const all = systemView('projects', projects);
 const workflows = systemView('workflows', RPC_CATALOG['global.workflows.list'].output);
@@ -186,7 +189,7 @@ const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global
 const viewRef = discriminated(
   'name',
   source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, inbox.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
-  projectWorkflows.ref, triggers.ref,
+  projectWorkflows.ref, triggers.ref, worktrees.ref,
   all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref, hostInbox.ref,
 );
 
@@ -194,7 +197,7 @@ const viewRef = discriminated(
 const viewValue = discriminated(
   'name',
   source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, inbox.value, baseline.value, releases.value,
-  quickTasks.value, preview.value, projectWorkflows.value, triggers.value,
+  quickTasks.value, preview.value, projectWorkflows.value, triggers.value, worktrees.value,
   all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value, hostInbox.value,
 );
 

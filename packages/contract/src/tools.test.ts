@@ -12,6 +12,7 @@ const LOOK_ONLY = ['ai_tools', 'architecture_read', 'chat_history', 'efficiency_
 const OWNER_CARDS = [
   'chat delete', 'chat fix_checks', 'command_run', 'files cleanup', 'files delete', 'integration mcp_remove', 'integration remove', 'milestone release', 'milestone remove', 'project remove', 'project set_host_access',
   'release decide', 'remote_workers approve_join', 'remote_workers pair', 'remote_workers setup_over_ssh', 'slice remove', 'slice_run settle', 'subscription remove', 'workflow remove', 'workflow settle_gate',
+  'workspace discard', 'workspace hand_off',
 ];
 
 const tools = Object.entries(TOOL_REGISTRY);

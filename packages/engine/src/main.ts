@@ -29,6 +29,8 @@ import { createRemoteJobs } from './pipeline/remote-jobs';
 import { ReminderEngine } from './pipeline/reminders';
 import { TriggerEngine } from './pipeline/triggers';
 import { acquireProjectLock } from './pipeline/watchdog';
+import { worktreeHandlers, worktreesSource } from './worktree-sessions/handlers';
+import { WorktreeSessionService } from './worktree-sessions/service';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
@@ -188,6 +190,12 @@ const pipeline = new PipelineCoordinator({
     deployment: async () => (await integrations.getDeployment(repoDir, process.env)).target, recordsDir, assemble, leases, remoteJobs, bridge, onAuthFailed, onTurnUsage, externalMcp: external,
   }),
 });
+// Pairing workspaces: the owner's and Lead's one way to start, hand off and discard them; a hand-off or discard stops the preview showing its folder.
+const worktreeSessions = new WorktreeSessionService(conn, worktrees, pipeline, async (folder) => {
+  await bridge.preview('control', { action: 'stop', onlyOn: folder });
+});
+// Ends a live diff's git commands when the engine closes (each is also bounded by its own timeout).
+const workspaceGit = new AbortController();
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
 // that writes into a chat's turn reaches it through the runner; one that acts on the pipeline or chats goes through the
 // session's own procedures, as the owner's window does. The engine's data folder is named after its project (`projectDataDir`).
@@ -217,7 +225,8 @@ const session: EngineSession = new EngineSession({
   triggers,
   reminders,
   architecture,
-  handlers: pipeline.handlers,
+  handlers: { ...pipeline.handlers, ...worktreeHandlers(conn, worktreeSessions, { conn, repoDir, worktrees, signal: workspaceGit.signal }) },
+  views: { worktrees: () => worktreesSource(conn) },
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
   // Start the trigger schedules and reminders (catching up slots missed while cold), and wake chats for review reports, only after
   // the server has pushed initial host snapshots (config, workflows, quota): a triggered run needs its workflow
@@ -251,6 +260,7 @@ const session: EngineSession = new EngineSession({
   leases,
   version: ENGINE_VERSION,
   onClosed: () => {
+    workspaceGit.abort();
     loopback.close().catch(fail('closing the tool listener'));
     lock.release();
     if (process.connected) process.disconnect();

@@ -55,7 +55,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   const places = {
     conn, blobs, bridge, projectId: 'p1', snapshots: () => ({ workflows: null, config: null, quota: { subscriptions: [{ id: 'work', label: 'Work', options: [] } as never] } }), repoDir: join(dir, 'repo'), recordsDir: join(dir, 'records'), now,
     pipeline: {
-      'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'), 'chat.inbox': (input: unknown) => (pipelineCalls.push({ name: 'chat.inbox', input }), Promise.resolve({})),
+      'pipeline.resolve': record('pipeline.resolve'), 'pipeline.retry': record('pipeline.retry'), 'release.decide': record('release.decide'), 'chat.end': record('chat.end'), 'git.workspace': () => Promise.resolve({ op: 'list' as const, workspaces: [] }), 'chat.inbox': (input: unknown) => (pipelineCalls.push({ name: 'chat.inbox', input }), Promise.resolve({})),
       'files.delete': (input: { paths: readonly string[] }) => (pipelineCalls.push({ name: 'files.delete', input }), Promise.resolve({ deleted: input.paths, detached: 1, freedBytes: 0 })),
       'files.cleanup': (input: { op: 'preview' | 'run' }) => (pipelineCalls.push({ name: 'files.cleanup', input }), Promise.resolve({
         buckets: {

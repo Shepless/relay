@@ -12,18 +12,20 @@ export function pairedSessionSql(sessionColumn: string): string {
 const DISCARD = 'UPDATE worktree_sessions SET discarded_at = ? WHERE session_id = ? AND discarded_at IS NULL';
 const DISCARDED = 'SELECT 1 FROM worktree_sessions WHERE session_id = ? AND discarded_at IS NOT NULL';
 
-/** Records a pairing workspace for `sessionId` (a repeat, after a failed or discarded one, starts it afresh with the new link); the conversation must exist, and a slice can have only one workspace. */
+/** Records a pairing workspace for `sessionId` (a repeat, after a failed or discarded one, starts it afresh with the new link); the conversation must exist, and a slice can have only one workspace. Runs inside the caller's transaction (which `changed` requires). */
 export function registerWorktreeSession(
-  conn: Pick<SqlConnection, 'prepare'>,
+  conn: Pick<SqlConnection, 'prepare' | 'changed'>,
   link: { readonly sessionId: string; readonly milestoneId?: string; readonly sliceId?: string },
   at: number,
 ): void {
   conn.prepare(INSERT).run(link.sessionId, link.milestoneId ?? null, link.sliceId ?? null, at);
+  conn.changed('worktree_sessions', link.sessionId);
 }
 
-/** Marks the workspace as thrown away on purpose, the only thing that lets recovery delete its folder. */
-export function discardWorktreeSession(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, at: number): void {
+/** Marks the workspace as thrown away on purpose, the only thing that lets recovery delete its folder. Runs inside the caller's transaction. */
+export function discardWorktreeSession(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: string, at: number): void {
   conn.prepare(DISCARD).run(at, sessionId);
+  conn.changed('worktree_sessions', sessionId);
 }
 
 export function isWorktreeSessionDiscarded(conn: Pick<SqlConnection, 'prepare'>, sessionId: string): boolean {

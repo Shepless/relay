@@ -18,6 +18,9 @@ const REPLYING = "SELECT 1 FROM turns WHERE session_id = ? AND state IN ('queued
 // Spelled exactly as the partial index `items_open_questions` is, so the planner seeks it.
 const OPEN_QUESTION = `SELECT 1 FROM items INDEXED BY items_open_questions WHERE kind = 'question' AND session_id = ?
   AND (payload_json IS NULL OR NOT json_valid(payload_json) OR json_extract(payload_json, '$.state') IS NULL OR json_extract(payload_json, '$.state') = 'open') LIMIT 1`;
+// Lead chats (the primary one and any other) and chats a run dispatched are never pairing conversations: registering one
+// would change its tool scope for good.
+const NOT_PAIRABLE = `SELECT 1 FROM sessions WHERE id = ? AND (is_primary_lead = 1 OR lower(agent_name) = 'lead' OR dispatch_id IS NOT NULL)`;
 const LINK_SLICE = 'UPDATE worktree_sessions SET slice_id = ? WHERE session_id = ?';
 /** Git's marks of a merge, pick, revert or rebase left unfinished in a checkout. */
 const UNFINISHED = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'REBASE_HEAD'] as const;
@@ -37,6 +40,13 @@ interface HandOff {
   readonly alreadyHandedOff: boolean;
 }
 
+/** Why the conversation is not quiet enough to hand off (a reply running or waiting, a question open), or undefined when it is. */
+export function handOffBlocker(conn: Pick<SqlConnection, 'prepare'>, sessionId: string): string | undefined {
+  if (conn.prepare(REPLYING).get(sessionId)) return 'A reply is running or waiting in this conversation: let it finish or stop it first';
+  if (conn.prepare(OPEN_QUESTION).get(sessionId)) return 'A question in this conversation is still waiting for an answer: answer it first';
+  return undefined;
+}
+
 export class WorktreeSessionService {
   constructor(
     private readonly conn: SqlConnection,
@@ -47,7 +57,8 @@ export class WorktreeSessionService {
   ) {}
 
   /** Opens the pairing workspace of conversation `sessionId`, on its own branch from `main`. */
-  start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}): Promise<Worktree> {
+  async start(sessionId: string, link: { readonly milestoneId?: string; readonly sliceId?: string } = {}): Promise<Worktree> {
+    if (this.conn.prepare(NOT_PAIRABLE).get(sessionId)) throw new Error('A Lead chat or a chat a run started cannot pair in a workspace: start one from its own conversation');
     return this.worktrees.createPair(sessionId, link);
   }
 
@@ -105,13 +116,17 @@ export class WorktreeSessionService {
     return row;
   }
 
-  /** Inside the hand-off transaction: a reply queued, a discard or another hand-off that landed while git ran wins. */
+  /**
+   * Inside the hand-off transaction: a reply queued, a discard or another hand-off that landed while git ran wins.
+   * Announces the row too, since the queue move's trigger stamps `handed_off_at` without telling the view.
+   */
   private lockAndLink(sessionId: string, sliceId: string): void {
     const current = this.session(sessionId);
     if (current.handedOffAt !== null) throw new Error('This workspace was handed off meanwhile');
     if (current.discardedAt !== null) throw new Error(DISCARDED);
     this.assertQuiet(sessionId);
     this.conn.prepare(LINK_SLICE).run(sliceId, sessionId);
+    this.conn.changed('worktree_sessions', sessionId);
   }
 
   /** The answer for a workspace already handed off; its slice may since have been deleted, but the lock stays. */
@@ -121,14 +136,15 @@ export class WorktreeSessionService {
   }
 
   private assertQuiet(sessionId: string): void {
-    if (this.conn.prepare(REPLYING).get(sessionId)) throw new Error('A reply is running or waiting in this conversation: let it finish or stop it first');
-    if (this.conn.prepare(OPEN_QUESTION).get(sessionId)) throw new Error('A question in this conversation is still waiting for an answer: answer it first');
+    const busy = handOffBlocker(this.conn, sessionId);
+    if (busy) throw new Error(busy);
   }
 
-  private liveWorkspace(sessionId: string): Worktree {
+  /** The folder of a workspace still on disk; refused with the reason when it is missing. */
+  liveWorkspace(sessionId: string): Worktree {
     const id = `pair-${sessionId}`;
     const found = [...this.worktrees.live('build', 'ready'), ...this.worktrees.live('build', 'busy')].find((each) => each.id === id);
-    if (!found) throw new Error('The pairing workspace is missing, so there is nothing to hand off');
+    if (!found) throw new Error('The pairing workspace is missing: it was discarded, handed off or lost');
     return found;
   }
 

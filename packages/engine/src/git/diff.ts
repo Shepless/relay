@@ -435,6 +435,12 @@ export async function readSliceDiff(places: DiffPlaces, sliceId: string, rawPath
   throw new Error('Worktree and merge commits for this slice are no longer available in git.');
 }
 
+/** A pairing workspace's live changes: everything since its base, committed or not, and the files git does not track yet. */
+export async function readPairDiff(places: DiffPlaces, build: { path: string; branch: string | null; baseCommit: string }, rawPath?: string, fullFile = false): Promise<Diff> {
+  const path = checkedPath(rawPath);
+  return liveSliceDiff(gitOf(places), build, fullFile ? await workingPath(build.path, path) : path, fullFile);
+}
+
 function tagCode(position: number, milestoneCode: string | null) {
   const place = String(position).padStart(2, '0');
   return milestoneCode ? `${milestoneCode}/${place}` : place;

@@ -238,7 +238,9 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
   'pipeline.dispatchHandoff': { dispatchId: DISPATCH, kind: 'plan', tokens: 1, text: 'Do it', fromStep: null }, 'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'roadmap.promote': { milestoneId: M1, sliceId: S1, revision: 2 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 
   'chat.item': { chat: { sessionId: LEAD, handover: { phase: 'idle', incoming: { from: CHAT, itemId: 7, capturedAt: 1, sourceMode: 'fork' } } }, draftRevision: 0 },
-  'chat.transcript': { items: [{ id: 7, kind: 'lead_handover', text: 'The brief' }] }, 'chat.inbox': {},
+  'chat.transcript': { items: [{ id: 7, kind: 'lead_handover', text: 'The brief' }] },
+  // the one procedure answers a list for each call: a card only reads the list, and every other answer is unread here
+  'git.workspace': { op: 'list', workspaces: [{ sessionId: CHAT, title: 'Pairing', state: 'working', branch: `pair/${CHAT}`, milestoneId: null, sliceId: null, createdAt: 1, handedOffAt: null, discardedAt: null }] }, 'chat.inbox': {},
   'files.list': { files: [], retentionDays: 30 }, 'files.delete': { deleted: ['qa/shot.png'], detached: 0, freedBytes: 3 },
   'files.cleanup': {
     buckets: {
@@ -452,6 +454,15 @@ const PLAN: readonly Plan[] = [
       await expect(p.call('release', { action: 'decide', releaseId: 'rel-train', decision: 'notYet', imageOverrides: { signer: true } })).rejects.toThrow('imageOverrides go with');
       await expect(p.call('release', { action: 'decide', releaseId: 'rel-missing', decision: 'go' })).rejects.toThrow('No open release rel-missing');
     },
+  },
+  {
+    tool: 'workspace',
+    calls: () => [
+      ...acts('list', {}), ...acts('start', { sessionId: CHAT, milestoneId: M1, sliceId: S1 }),
+      ...acts('diff', { sessionId: CHAT }, { sessionId: CHAT, path: 'a.ts', fullFile: true }),
+      ...acts('hand_off', { sessionId: CHAT, title: 'Pair work', intent: 'Finish the pairing' }), ...acts('discard', { sessionId: CHAT }),
+    ],
+    proves: () => expect(reached.filter(({ name }) => name === 'git.workspace').map(({ input }) => (input as { op: string }).op).filter((op) => op === 'handOff' || op === 'discard')).toEqual(['handOff', 'discard']),
   },
   { tool: 'tests_run', calls: one(), proves: ([run]) => expect((run as { results: { passed: boolean }[] }).results.map((r) => r.passed)).toEqual([true]) },
   {

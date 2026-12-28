@@ -14,6 +14,7 @@ import { RELEASE_PROCEDURES } from './release';
 import { ROADMAP_PROCEDURES } from './roadmap';
 import { TERMINAL_PROCEDURES } from './terminal';
 import { TRIGGER_PROCEDURES } from './triggers';
+import { WORKSPACE_PROCEDURES } from './workspace';
 
 /** The one typed RPC catalog: every procedure the web app (and Lead's tools) may call, by `namespace.procedure`. */
 export const RPC_CATALOG = {
@@ -32,6 +33,7 @@ export const RPC_CATALOG = {
   ...ARCHITECTURE_PROCEDURES,
   ...PROJECT_PROCEDURES,
   ...INBOX_PROCEDURES,
+  ...WORKSPACE_PROCEDURES,
 } as const;
 
 type RpcCatalog = typeof RPC_CATALOG;
