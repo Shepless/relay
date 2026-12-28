@@ -1,4 +1,4 @@
-import { startSchema, type Detail, Key, Row, WorkResult, WorkSourceAdapter } from '@relay-v3/contract';
+import { startSchema, type Detail, type Key, type Row, type WorkResult, type WorkSourceAdapter } from '@relay-v3/contract';
 import { createLocalItem, openConnection, migrate, PROJECT_MIGRATIONS, type SqlConnection } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
 import { LocalWorkSource } from './local-work';
@@ -73,6 +73,11 @@ test('Local refuses a stale edit and derives progress only from attached work', 
   const source = new LocalWorkSource(conn, () => 100);
   const key = (remoteId: string): Key => ({ source: 'relay-local', namespace: '', remoteId });
   expect(await source.edit(key('a'), { title: 'x', body: '', rev: '9' })).toMatchObject({ ok: false, fault: { code: 'conflict' } });
+  const before = writes(conn);
+  for (const foreign of [{ ...key('a'), source: 'fixture' }, { ...key('a'), namespace: 'board' }]) {
+    expect(await source.edit(foreign, { title: 'x', body: '', rev: '1' })).toMatchObject({ ok: false, fault: { code: 'not_found' } });
+  }
+  expect(writes(conn)).toBe(before);
 
   conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m', 'M', 1, 1, 1);
     INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('s1', 'm', 'Q', 1, 'active', 1, 1), ('s2', 'm', 'R', 2, 'released', 1, 1)`);

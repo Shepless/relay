@@ -4,7 +4,7 @@ import type { Brief, Detail, Fault, Key, WorkCapabilities, WorkPage, WorkResult,
 import type { ProjectIntegrationsStore } from '../integrations/registry';
 
 /** Builds the adapter for one integration key; a source with no factory here is not available yet. */
-export type WorkSourceFactories = Readonly<Record<string, () => WorkSourceAdapter>>;
+type WorkSourceFactories = Readonly<Record<string, () => WorkSourceAdapter>>;
 
 const unsupported = (message: string): WorkResult<never> => ({ ok: false, fault: { code: 'unsupported', message } satisfies Fault });
 

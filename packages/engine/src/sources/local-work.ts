@@ -56,6 +56,8 @@ function afterOf(cursor: string | null): { createdAt: number; id: string } | und
   return at > 0 && Number.isFinite(createdAt) ? { createdAt, id: cursor.slice(at + 1) } : undefined;
 }
 
+const isLocal = (key: Key): boolean => key.source === LOCAL_SOURCE && key.namespace === '';
+
 export class LocalWorkSource implements WorkSourceAdapter {
   readonly capabilities = { edit: true } as const;
 
@@ -76,6 +78,8 @@ export class LocalWorkSource implements WorkSourceAdapter {
   }
 
   async edit(key: Key, brief: Brief): Promise<WorkResult<Detail>> {
+    // Guard ownership before writing: a foreign key whose remoteId matches a local row must never touch it.
+    if (!isLocal(key)) return fail('not_found', 'That backlog item is gone.');
     const rev = Number(brief.rev);
     const saved = Number.isInteger(rev) && this.conn.transaction(() => editLocalItem(this.conn, key.remoteId, rev, brief, this.now()));
     const item = this.find(key);
@@ -84,7 +88,7 @@ export class LocalWorkSource implements WorkSourceAdapter {
   }
 
   private find(key: Key): LocalItem | undefined {
-    return key.source === LOCAL_SOURCE && key.namespace === '' ? readLocalItem(this.conn, key.remoteId) : undefined;
+    return isLocal(key) ? readLocalItem(this.conn, key.remoteId) : undefined;
   }
 
   private detail(item: LocalItem): Detail {
