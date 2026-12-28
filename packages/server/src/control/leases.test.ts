@@ -476,7 +476,7 @@ function trainSpeeds(setup: ReturnType<typeof arbiter>, ms: { one: number; two: 
   const start = clock.now;
   for (const [at, each] of placed.entries()) {
     clock.now = start + by[machines[at]!]!;
-    leases.receive('p-a', { type: 'lease.renew', requestId: `r${at}`, leaseId: leaseOf(each) });
+    leases.receive('p-a', { type: 'lease.renew', requestId: `r${at}`, leaseId: leaseOf(each), kind: 'test' });
     release('p-a', leaseOf(each));
   }
   answers();
@@ -499,20 +499,43 @@ test('fastest-check-placement: a heavy check goes to the machine that finished t
   expect([where(), where(), where(), where()].flat()).toEqual(['local', 'local', two, one]);
 });
 
-test('clean-duration-recording: a lease that lapsed without release does not teach the speeds', () => {
+test('clean-duration-recording: a check lease that lapsed or was lost with its worker does not teach the speeds', () => {
   const setup = arbiter({ cores: 64, vars: {} });
-  const { answers, askRemote, store, clock, leases } = setup;
+  const { answers, askRemote, store, clock, leases, release } = setup;
   const one = addWorker(store, 'one', { cores: 4, gb: 4 });
   addWorker(store, 'two', { cores: 4, gb: 4 });
-  for (const id of ['a', 'b', 'c']) askRemote('p-a', id, 'test');
-  const placed = answers();
-  // every lease lapses (never renewed) and is then released too late to count
+  trainSpeeds(setup, { one: 20_000, two: 25_000, local: 30_000 });
+  const place = (requestId: string) => {
+    askRemote('p-a', requestId, 'test');
+    const [grant] = answers();
+    return { leaseId: leaseOf(grant), on: workerOf(grant) };
+  };
+
+  // a check on the fastest worker lapses (never renewed) and is released 10 minutes later: counted, it would make
+  // `one` the slowest (20 s → 32 s) and send the next check elsewhere
+  const lapsed = place('lapsed');
+  expect(lapsed.on).toBe(one);
   clock.now += 10 * 60_000;
   leases.tick();
-  for (const each of placed) setup.release('p-a', leaseOf(each));
-  askRemote('p-a', 'again', 'test');
-  // with no speeds learnt, the first candidate (a worker) keeps winning as at the start
-  expect(answers().map(workerOf)).toEqual([one]);
+  release('p-a', lapsed.leaseId);
+  answers();
+  const afterLapse = place('after-lapse');
+  expect(afterLapse.on).toBe(one);
+  clock.now += 10_000;
+  release('p-a', afterLapse.leaseId);
+
+  // a check held 50 s when its worker disconnects is cancelled, and its late release is ignored: counted, it would
+  // make `one` slower (→ 26 s) than `two`
+  const lost = place('lost');
+  expect(lost.on).toBe(one);
+  clock.now += 50_000;
+  store.workers.setStatus(one, 'offline');
+  leases.workersChanged();
+  release('p-a', lost.leaseId);
+  store.workers.setStatus(one, 'online');
+  leases.workersChanged();
+  answers();
+  expect(place('after-disconnect').on).toBe(one);
 });
 
 test('agent-offloading-preserved: an AI turn still goes to a worker with room before this computer, however fast this computer is', () => {
