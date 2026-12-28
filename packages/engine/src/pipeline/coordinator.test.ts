@@ -52,7 +52,9 @@ const dualOnCodex: Workflow = workflow('bugfix', { id: 'wf-dual-codex', slug: 'd
   { build: { models: CODEX }, repair: { models: CODEX }, review: { models: [OPUS, ...CODEX], parallelReviewers: 2 } });
 /** Bug fix built in place whose review may spend at most 1 before the owner decides. */
 const reviewCapped: Workflow = workflow('bugfix', { id: 'wf-review-capped', slug: 'review-capped', usesWorktree: false }, { review: { models: CODEX, token_or_cost_cap: 1 } });
-const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, cappedWithoutRetries, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release'), workflow('quick', {}, { build: { models: CODEX }, repair: { models: CODEX } })];
+/** A workflow whose build model the host no longer offers: only a slice that skips the build can start on it. */
+const unrouted = workflow('docs', { id: 'wf-unrouted', slug: 'unrouted' }, { build: { models: [{ runner: 'codex', model: 'retired' }] } });
+const WORKFLOWS = [docs, unrouted, gated, reviewed, empty, inPlace, capped, cappedWithoutRetries, replanning, reviewing(), reviewCapped, dualReviewing, dualOnCodex, workflow('architecture'), workflow('research'), workflow('release'), workflow('quick', {}, { build: { models: CODEX }, repair: { models: CODEX } })];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -357,6 +359,33 @@ describe('Work mutations run live through relay-engine', () => {
 
     expect(e.conn.prepare('SELECT slice_id AS id FROM runs ORDER BY rowid').all()).toEqual([{ id: ids.s3 }, { id: ids.s1 }]);
     expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: 'The “Documentation” workflow has no step turned on, so there’s nothing to build the slice with. Turn a step on in Workflows, then try again.' } });
+  });
+
+  test('a handed-off pairing workspace starts on its own copy without a build or a build model, and one whose copy is gone holds while queued', async () => {
+    const dir = project({ s1: 'unrouted', s2: 'unrouted', s3: 'unrouted' });
+    sh(dir, 'init', '--quiet', '-b', 'main');
+    for (const [key, value] of [['user.name', 'Relay Test'], ['user.email', 'test@relay.invalid'], ['commit.gpgsign', 'false']] as const) sh(dir, 'config', key, value);
+    commit(dir, { '.gitignore': '*\n!.gitignore\n' }, 'initial');
+    const e = await engine(dir, { test: ['hang'] });
+    const worktrees = new Worktrees(e.conn, { repoDir: dir, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
+    e.conn.db.exec("INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('chat1', 'Pair', 'claude', 'idle', 1, 1), ('chat2', 'Pair', 'claude', 'idle', 1, 1)");
+    const pair = await worktrees.createPair('chat1', { sliceId: ids.s1 });
+    await worktrees.createPair('chat2', { sliceId: ids.s2 });
+    e.conn.prepare("UPDATE worktrees SET removed_at = 2, state = 'removed' WHERE id = 'pair-chat2'").run();
+    // A crash between a put-back's commit and its detach leaves the copy on the ended run: it is free to deliver from again.
+    e.conn.prepare("INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('old-run', ?, 'x', '{}', 'stopped', 1, 1, 1)").run(ids.s1);
+    e.conn.prepare("UPDATE worktrees SET run_id = 'old-run' WHERE id = ?").run(pair.id);
+    for (const name of ['s1', 's2', 's3'] as const) await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids[name] as never });
+    await e.connect();
+    await until(() => running(e, 'test') && sliceRow(e.conn, ids.s2).hold !== null && sliceRow(e.conn, ids.s3).hold !== null);
+
+    expect(e.calls).toEqual(['test']);
+    expect(worktrees.buildFor(String(runtimeRow(e.conn, ids.s1).run_id))?.id).toBe(pair.id);
+    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: expect.stringContaining('pairing workspace') } });
+    // Unpaired, the same workflow is held for its build model.
+    expect(sliceRow(e.conn, ids.s3)).toMatchObject({ state: 'queued', hold: { code: 'no_model' } });
+    expect(e.conn.prepare('SELECT slice_id AS id FROM runs WHERE ended_at IS NULL').all()).toEqual([{ id: ids.s1 }]);
+    expect(e.conn.prepare('SELECT id FROM worktrees WHERE removed_at IS NULL').all()).toEqual([{ id: pair.id }]);
   });
 
   test('stop holds a building slice and retry carries it on; unqueue and put back return slices to planned', async () => {

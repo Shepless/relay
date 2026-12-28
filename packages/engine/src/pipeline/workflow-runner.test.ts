@@ -1308,7 +1308,10 @@ describe('onFailure policies', () => {
       add.run('b', 2, 'assistant_message', JSON.stringify({ text: 'Done, sticky now' }));
       add.run('c', 3, 'user_message', JSON.stringify({ text: 'Use the existing token', source: 'owner' }));
       const pair = await worktrees.createPair('chat1', { sliceId: 's1' });
+      // The handoff commits the paired work before queuing it, so the checked commit holds it.
       writeFileSync(join(pair.path, 'built.txt'), 'built\n');
+      sh(pair.path, 'add', '-A');
+      sh(pair.path, 'commit', '--quiet', '-m', 'paired work');
       return { ...project, pair };
     }
 
@@ -1323,7 +1326,7 @@ describe('onFailure policies', () => {
           conn.prepare("UPDATE step_dispatches SET verdict = 'approve' WHERE step_type = 'review' AND ended_at IS NULL").run();
         };
         const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
-        expect(pairedWorkOf(conn, 's1')).toEqual({ sessionId: 'chat1', worktreeId: pair.id });
+        expect(pairedWorkOf(conn, 's1')).toEqual({ sessionId: 'chat1', worktreeId: pair.id, free: true });
         expect(flow.steps.filter((step) => step.enabled && step.step_type === 'agent')).toEqual([]);
         expect(flow.onFailure).toBe('repair_only');
 
@@ -1335,6 +1338,7 @@ describe('onFailure policies', () => {
 
         expect(conn.prepare('SELECT step_name AS step, head_commit AS head, worktree_id AS worktree FROM step_dispatches ORDER BY created_at, rowid').all())
           .toEqual([{ step: 'test', head: sh(pair.path, 'rev-parse', 'HEAD'), worktree: pair.id }, { step: 'review', head: null, worktree: null }]);
+        expect(sh(pair.path, 'diff', '--name-only', 'main', sh(pair.path, 'rev-parse', 'HEAD'))).toBe('built.txt');
         expect(prompts).toHaveLength(1);
         expect(prompts[0]).toContain('Keep the header sticky');
         expect(prompts[0]).toContain('Use the existing token');
@@ -1353,7 +1357,7 @@ describe('onFailure policies', () => {
       const { conn, worktrees, pair, cleanup } = await paired();
       try {
         conn.prepare("UPDATE worktrees SET removed_at = 2, state = 'removed' WHERE id = ?").run(pair.id);
-        expect(pairedWorkOf(conn, 's1')).toEqual({ sessionId: 'chat1', worktreeId: null });
+        expect(pairedWorkOf(conn, 's1')).toEqual({ sessionId: 'chat1', worktreeId: null, free: false });
         const clock = testClock();
         const flow = pairedWorkflow(workflow('feature'));
         const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, {}).steps, clock);

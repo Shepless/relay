@@ -19,7 +19,7 @@ import type { AbTestRunner } from './abtest-runner';
 import { LEAD_CHAT, type PlaybookRunner } from './playbook-runner';
 import { quickFileHints, quickIntent, quickTaskId, quickTitle } from './quick-task';
 import { laneOf, REBASE_REPAIR, repairsLeft, repairStep, RESOLVE_CONFLICT, stepNamed } from './policy';
-import { missingWorkspaceHold, pairedWorkflow, pairedWorkOf } from './paired';
+import { busyWorkspaceHold, missingWorkspaceHold, pairedWorkflow, pairedWorkOf } from './paired';
 import { nextStep, WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { LandingWatch, type LandingEnd } from './landing-watch';
@@ -832,7 +832,8 @@ export class PipelineCoordinator {
     const work = pairedWorkOf(this.conn, sliceId);
     if (!work) return { hold: startHold(found, slug, availability), workflow: found, paired: null };
     const workflow = found && pairedWorkflow(found);
-    return { hold: work.worktreeId === null ? missingWorkspaceHold() : startHold(workflow, slug, availability), workflow, paired: work.worktreeId };
+    const hold = work.worktreeId === null ? missingWorkspaceHold() : !work.free ? busyWorkspaceHold() : startHold(workflow, slug, availability);
+    return { hold, workflow, paired: work.worktreeId };
   }
 
   /** Starts one queued slice and drives it, or holds it; true when it was held. */
