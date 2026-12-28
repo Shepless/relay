@@ -65,6 +65,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 44, name: 'worker_paused' },
     { version: 45, name: 'flat_usage_costs' },
     { version: 46, name: 'worker_labels' },
+    { version: 47, name: 'worker_ignored_tools' },
   ]);
   // the historical agents table stays, retired from use: a fresh host seeds no rows and the dropped column stays dropped
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -649,6 +650,7 @@ test('migration 038 keeps a host\'s settings and adds a Deep Code Reader model t
     architecture_reader_model_effort: null, architecture_reader_model_speed: null,
     notify_inbox_json: '{}',
     local_labels_json: '[]',
+    local_ignored_tools_json: '[]',
   });
 
   const { settings } = storeAt(db, { now: 1 });
