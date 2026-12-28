@@ -882,6 +882,20 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.conn.prepare('SELECT milestone_id AS home FROM slices WHERE id = ?').get(sliceId)).toEqual({ home: live });
   });
 
+  test('an archived slice is history: build-ready skips it, a targeted build refuses it until restored, and archiving a queued one with stopIfActive puts it back first', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'docs' }));
+    await rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: true });
+    await expect(rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/is archived: restore it/);
+    expect(await rpc(e, 'pipeline.build', { target: 'ready' })).toEqual({ queued: [ids.s1] });
+    expect(state(e, 's2')).toBe('planned');
+
+    await rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: false });
+    expect(await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).toEqual({ queued: [ids.s2] });
+    await expect(rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: true })).rejects.toThrow(/only a planned, completed or released/);
+    await rpc(e, 'roadmap.archiveSlice', { sliceId: ids.s2 as never, archived: true, stopIfActive: true });
+    expect(e.conn.prepare('SELECT state, archived_at IS NOT NULL AS archived FROM slices WHERE id = ?').get(ids.s2)).toEqual({ state: 'planned', archived: 1 });
+  });
+
   test('a dual review only one of whose two slots can run now waits on quota without being dispatched, and goes on once the quota has room', async () => {
     const e = await engine(project({ s1: 'dual-on-codex' }));
     await e.connect(100);

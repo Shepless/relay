@@ -243,13 +243,15 @@ test('quick tasks list every unfinished task and the 50 newest finished in one i
   addQuick(conn, 'active', 'active', 1);
   addQuick(conn, 'queued', 'queued', 2);
   addQuick(conn, 'held', 'planned', 3, 'stopped');
+  addQuick(conn, 'gone', 'planned', 4);
+  conn.db.exec("UPDATE slices SET archived_at = 9 WHERE id = 'gone'"); // archived: out of the active list
   for (let n = 1; n <= 2_000; n += 1) addQuick(conn, `done${n}`, n % 2 ? 'completed' : 'released', 10 + n);
   conn.db.exec('COMMIT');
   let sql = '';
   const allowScans = { s: 'only the finished arm walks slices_standalone in order, stopping at its LIMIT (asserted below)' };
   const { tasks } = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => quickTasksSource({ prepare: (text) => db.prepare(sql = text) }).load());
   const details = (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail);
-  expect(details.filter((detail) => /^SCAN s\b/.test(detail))).toEqual(['SCAN s USING INDEX slices_standalone']);
+  expect(details.filter((detail) => /^SCAN s\b/.test(detail))).toEqual(['SCAN s USING INDEX slices_active_quick']);
 
   expect(tasks.map((task) => task.sliceId)).toEqual([...Array.from({ length: 50 }, (_, i) => `done${2_000 - i}`), 'held', 'queued', 'active']);
   expect(tasks.at(-3)).toMatchObject({ hold: { code: 'stopped', reason: 'held', since: 5 }, workflowSlug: 'quick' });

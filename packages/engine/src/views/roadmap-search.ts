@@ -23,10 +23,10 @@ const SEARCH = `WITH live AS (
     UNION ALL
     SELECT 'slice', s.id, m.id, m.code || '/' || printf('%02d', row_number() OVER (PARTITION BY m.id ORDER BY s.position, s.id)),
       s.title, m.position, s.position
-    FROM live AS m JOIN slices AS s INDEXED BY slices_milestone ON s.milestone_id = m.id
+    FROM live AS m JOIN slices AS s INDEXED BY slices_milestone ON s.milestone_id = m.id AND s.archived_at IS NULL
     UNION ALL
     SELECT 'slice', id, NULL, NULL, title, ${Number.MAX_SAFE_INTEGER}, -updated_at
-    FROM slices INDEXED BY slices_standalone WHERE milestone_id IS NULL
+    FROM slices INDEXED BY slices_active_quick WHERE archived_at IS NULL AND milestone_id IS NULL
   )
   SELECT kind, sliceId, milestoneId, code, title, CASE WHEN ?1 = '%' THEN 0 ELSE coalesce(code LIKE ?1 ESCAPE '\\', 0) END AS codeHit FROM found
   WHERE code LIKE ?1 ESCAPE '\\' OR title LIKE ?2 ESCAPE '\\'

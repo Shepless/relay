@@ -92,7 +92,8 @@ const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTi
     (SELECT json_group_array(json_object('path', path, 'note', note) ORDER BY path) FROM record_attachments WHERE milestone_id = m.id) AS attachmentsJson,
     m.branch_name AS branchName, m.pr_number AS milestonePrNumber, m.pr_url AS milestonePrUrl, m.pr_state AS milestonePrState,
     ${SLICE_COLUMNS}
-  FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}`;
+  FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id AND (s.archived_at IS NULL OR m.archived_at IS NOT NULL) ${RUNTIME_JOIN}`;
+/** An archived slice drops out of its live milestone; an archived milestone keeps all its slices as history. */
 const PLAN_ORDER = 'ORDER BY m.position, m.id, s.position, s.id';
 
 /**
@@ -107,7 +108,7 @@ const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?
 const ARCHIVED = `${PLAN_COLUMNS} WHERE m.archived_at IS NOT NULL ORDER BY m.archived_at DESC, m.id DESC, s.position, s.id`;
 /** One milestone by id, whether live or archived, with its slices in plan order. */
 const ONE_MILESTONE = `${PLAN_COLUMNS} WHERE m.id = ? ORDER BY s.position, s.id`;
-const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?))`;
+const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?)) AND s.archived_at IS NULL`;
 
 /** The fields of `values` that are set: a slice or milestone never delivered by branch or pull request carries none of them. */
 function present<T extends Record<string, string | number | null>>(values: T): { [K in keyof T]?: Exclude<T[K], null> } {
@@ -340,9 +341,9 @@ const QUICK_COLUMNS = `s.id AS sliceId, s.title, substr(s.spec_markdown, 1, ${IN
  * for them would step over every finished task. The finished walk `slices_standalone` newest first and stop at the LIMIT.
  */
 const QUICK_TASKS = `SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s INDEXED BY slices_active ${RUNTIME_JOIN}
-    WHERE s.state IN ('planned', 'queued', 'active') AND +s.milestone_id IS NULL)
-  UNION ALL SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s INDEXED BY slices_standalone ${RUNTIME_JOIN}
-    WHERE s.milestone_id IS NULL AND s.state IN ('completed', 'released') ORDER BY s.updated_at DESC, s.id DESC LIMIT ${QUICK_FINISHED_SHOWN})`;
+    WHERE s.state IN ('planned', 'queued', 'active') AND +s.milestone_id IS NULL AND s.archived_at IS NULL)
+  UNION ALL SELECT * FROM (SELECT ${QUICK_COLUMNS} FROM slices AS s INDEXED BY slices_active_quick ${RUNTIME_JOIN}
+    WHERE s.archived_at IS NULL AND s.milestone_id IS NULL AND s.state IN ('completed', 'released') ORDER BY s.updated_at DESC, s.id DESC LIMIT ${QUICK_FINISHED_SHOWN})`;
 /** Whether any changed slice is a standalone task: primary-key lookups (`+` keeps off the standalone index). */
 const QUICK_PROBE = 'SELECT 1 FROM slices WHERE id IN (SELECT value FROM json_each(?)) AND +milestone_id IS NULL LIMIT 1';
 

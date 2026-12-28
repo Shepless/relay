@@ -100,7 +100,7 @@ const DEPENDENCIES_MET = `NOT EXISTS (SELECT 1 FROM slice_dependencies AS d JOIN
 /** A promoted quick task still has only its plain intent: it waits for a plan (which gives it checks) before "Build ready" takes it. */
 const AWAITS_PLAN = `EXISTS (SELECT 1 FROM pipeline_events WHERE slice_id = s.id AND kind = 'promoted')
   AND NOT EXISTS (SELECT 1 FROM acceptance_checks WHERE slice_id = s.id)`;
-const PLANNED = `SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL AND NOT (${AWAITS_PLAN})`;
+const PLANNED = `SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL AND s.archived_at IS NULL AND NOT (${AWAITS_PLAN})`;
 const PROMOTING = 'SELECT title, state, hold_code AS hold, revision, milestone_id AS milestoneId FROM slices WHERE id = ?';
 /** Building everything ready is milestone work only: a standalone quick task starts when launched itself, and archived milestones are history. */
 const IN_LIVE_MILESTONE = 's.milestone_id IS NOT NULL AND (SELECT archived_at FROM milestones WHERE id = s.milestone_id) IS NULL';
@@ -506,6 +506,8 @@ export class PipelineCoordinator {
 
   private build(sliceId: SliceId, whenReady: boolean, leadSessionId?: string): { queued: SliceId[] } {
     this.conn.transaction(() => {
+      const own = this.conn.prepare('SELECT title FROM slices WHERE id = ? AND archived_at IS NOT NULL').get(sliceId) as { title: string } | undefined;
+      if (own) throw new Error(`"${own.title}" is archived: restore it before building it`);
       this.refuseArchived('slice', sliceId);
       const waiting = (this.conn.prepare(UNMET_DEPENDENCIES).all(sliceId) as { id: string }[]).map(({ id }) => id);
       if (waiting.length > 0 && !whenReady) throw problem('slice_waiting_on_others', undefined, `Slice ${sliceId} waits on ${waiting.join(', ')}`);
