@@ -111,7 +111,7 @@ test('General renames the project, previewing its new address, and says a refuse
 test('General renders the Architecture map switch and toggles architecture.act setEnabled', async () => {
   const screen = renderSettings();
   const archView = (enabled: boolean, autoRefresh = true) => ({
-    enabled, autoRefresh, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+    enabled, autoRefresh, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
     windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
     troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
     changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,

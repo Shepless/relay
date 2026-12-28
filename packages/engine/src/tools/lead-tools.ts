@@ -439,6 +439,7 @@ function architectureTools(procedures: Pick<Procedures, 'architecture.get' | 'ar
     architecture: {
       set_enabled: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setEnabled', ...args })),
       set_auto_refresh: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setAutoRefresh', ...args })),
+      set_schedule: (args) => procedures['architecture.act'](input('architecture.act', { op: 'setSchedule', ...args })),
       scan: (args) => procedures['architecture.act'](input('architecture.act', { op: 'scan', ...args })),
       plan_deep: async (args) => (await procedures['architecture.act'](input('architecture.act', { op: 'planDeep', ...args }))).deepPlan,
       // In the background: the review reports back to the calling chat, so its turn is never held.

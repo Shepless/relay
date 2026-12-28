@@ -38,6 +38,8 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
   enabled: true,
   autoRefresh: true,
   lastAutoRefreshAt: null,
+  schedule: { mode: 'event', event: 'after_merge' },
+  nextRunAt: null,
   hasSnapshot: true,
   commitSha: 'abc1234',
   reviewCommitId: 'abc1234',
@@ -139,6 +141,8 @@ const sampleView = (over: Partial<ArchView> = {}): ArchView => ({
 const emptyView = (over: Partial<ArchView> = {}): ArchView => sampleView({
   autoRefresh: true,
   lastAutoRefreshAt: null,
+  schedule: { mode: 'event', event: 'after_merge' },
+  nextRunAt: null,
   hasSnapshot: false,
   commitSha: null,
   reviewCommitId: null,

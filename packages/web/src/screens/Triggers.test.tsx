@@ -358,10 +358,10 @@ test('mobile renders FlatList -> Trigger DrillPage -> Run DrillPage -> Back -> B
   expect(document.querySelector('[data-slot="detail-header"]')).toBeNull();
 });
 
-const AUDIT = { autoRefresh: true, lastAutoRefreshAt: null, lastReviewedAt: NOW - 3_600_000, lastDepth: 'deep', active: true };
+const AUDIT = { autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, lastReviewedAt: NOW - 3_600_000, lastDepth: 'deep', active: true };
 /** What a scan answers: a map with nothing on it. */
 const SCANNED = {
-  enabled: true, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: true, commitSha: 'abc1234', reviewCommitId: null, historyUnavailable: false,
+  enabled: true, autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: true, commitSha: 'abc1234', reviewCommitId: null, historyUnavailable: false,
   hasBuildHistory: false, truncated: false, windowDays: 30, scannedAt: NOW, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0, troubleCount: 0,
   watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [],
   systemSummary: null, review: null, parts: [], links: [], tiers: [], roles: [], flows: [], patterns: [], coChangeGroups: [], findings: [], history: [],

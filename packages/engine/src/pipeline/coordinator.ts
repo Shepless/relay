@@ -51,6 +51,8 @@ export interface CoordinatorOptions {
   readonly onReleased?: ReleaseRunnerOptions['onReleased'];
   /** Told whenever a slice or milestone lands/completes, so background zero-token architecture scans stay fresh. */
   readonly onMerged?: () => void;
+  /** Told when a milestone's last slice lands, so a schedule that audits on milestone completion can start. */
+  readonly onMilestoneCompleted?: () => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
 }
@@ -996,7 +998,7 @@ export class PipelineCoordinator {
     const releaseId = this.releases.sliceDone(sliceId);
     const runId = this.runtime.load(sliceId)?.runId;
     if (runId) await this.options.worktrees.removeForRun(runId);
-    if (releaseId) this.prepareRelease(releaseId);
+    if (releaseId) { this.options.onMilestoneCompleted?.(); this.prepareRelease(releaseId); }
     this.options.onMerged?.();
   }
 
@@ -1017,7 +1019,7 @@ export class PipelineCoordinator {
   pullRequestsMerged({ sliceIds, milestoneIds }: MergedPullRequests): void {
     for (const sliceId of sliceIds) {
       const releaseId = this.releases.sliceDone(sliceId);
-      if (releaseId) this.prepareRelease(releaseId);
+      if (releaseId) { this.options.onMilestoneCompleted?.(); this.prepareRelease(releaseId); }
     }
     for (const milestoneId of milestoneIds) this.milestoneLanded(milestoneId);
     if (sliceIds.length > 0 && milestoneIds.length === 0) this.options.onMerged?.();
@@ -1027,7 +1029,7 @@ export class PipelineCoordinator {
   private milestoneLanded(milestoneId: string): void {
     const row = this.conn.prepare(LANDED_UNPINNED).get(milestoneId) as { id: string } | undefined;
     const releaseId = row ? this.releases.sliceDone(row.id) : null;
-    if (releaseId) this.prepareRelease(releaseId);
+    if (releaseId) { this.options.onMilestoneCompleted?.(); this.prepareRelease(releaseId); }
     this.options.onMerged?.();
   }
 

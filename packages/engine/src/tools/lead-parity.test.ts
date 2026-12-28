@@ -788,6 +788,7 @@ const PLAN: readonly Plan[] = [
     calls: () => [
       { action: 'set_enabled', enabled: true, windowDays: 30 },
       { action: 'set_auto_refresh', enabled: false, windowDays: 30 },
+      { action: 'set_schedule', schedule: { mode: 'weekly', dayOfWeek: 1, hour: 6, minute: 0 }, windowDays: 30 },
       { action: 'scan', windowDays: 30 },
       { action: 'plan_deep', windowDays: 30, architectModel: SLOT, readerModel: SLOT },
       { action: 'analyze', depth: 'deep', windowDays: 30, architectModel: SLOT, readerModel: SLOT, planId: 'a'.repeat(64) },

@@ -4,6 +4,7 @@
  * actions takes the one it does as `action`, and every id as `<thing>Id`; pure reads are tools of their own, apart
  * from the tools that change things, so a runner may make read calls side by side.
  */
+import { AUDIT_EVENTS } from './architecture-schedule';
 import { INBOX_ALERT_KEYS } from './inbox-policy';
 import { CANONICAL_UUID } from './ids';
 import { ABTEST_APPLY_TARGETS, ABTEST_MAX_SLICES, ABTEST_STEPS } from './abtest';
@@ -74,6 +75,15 @@ const num = (description: string): JsonSchema => ({ type: 'number', description 
 const bool = (description: string): JsonSchema => ({ type: 'boolean', description });
 const usageDays: JsonSchema = { type: 'integer', enum: [7, 30, 90], description: 'With usage: how many UTC days of token and cache burn to total, 7, 30 or 90 (default 30).' };
 const choice = (values: readonly string[], description: string): JsonSchema => ({ type: 'string', enum: values, description });
+const auditSchedule: JsonSchema = {
+  type: 'object', description: 'When the Deep audit runs on its own ("set_schedule"): {mode:"manual"}, {mode:"daily",hour,minute}, {mode:"weekly",dayOfWeek (0=Sunday),hour,minute} (all UTC), or {mode:"event",event:"release_shipped"|"milestone_completed"|"after_merge"}.',
+  properties: {
+    mode: choice(['manual', 'daily', 'weekly', 'event'], 'The kind of schedule.'),
+    hour: int('Hour of day, UTC (daily and weekly).', 0, 23), minute: int('Minute of the hour (daily and weekly).', 0, 59),
+    dayOfWeek: int('Day of the week, 0 = Sunday (weekly).', 0, 6), event: choice(AUDIT_EVENTS, 'The project event that starts an audit (event).'),
+  },
+  required: ['mode'], additionalProperties: false,
+};
 const list = (items: JsonSchema, description: string, maxItems?: number): JsonSchema => ({ type: 'array', items, description, ...(maxItems === undefined ? {} : { maxItems }) });
 const texts = (description: string): JsonSchema => list({ type: 'string' }, description);
 
@@ -752,6 +762,7 @@ const ACTION_SETS = {
     fields: {
       enabled: bool('Whether to turn on (true) or off (false) the Architecture map ("set_enabled") or its AI refresh after merges ("set_auto_refresh").'),
       windowDays,
+      schedule: auditSchedule,
       depth: choice(['fast', 'deep'], 'How far "analyze" reads: "fast" (default) is a quick pass; "deep" audits each major part in turn.'),
       architectModel: { ...stepModel, description: 'Deep audit only: the model that judges the design, for this run alone (saved settings are unchanged). Omit to inherit.' },
       readerModel: { ...stepModel, description: 'Deep audit only: the model that reads the source files, for this run alone. Omit to inherit.' },
@@ -763,6 +774,7 @@ const ACTION_SETS = {
     actions: {
       set_enabled: { does: 'Turn the Architecture map on or off for this project; turning it on runs an immediate scan and starts the initial blueprint pass when unreviewed.', needs: ['enabled'], takes: ['windowDays'] },
       set_auto_refresh: { does: 'Turn the AI refresh after merges on or off for this project (a Deep audit at most once every 24 hours, plus a quick re-check at most every 15 minutes when a merge touches flagged code).', needs: ['enabled'], takes: ['windowDays'] },
+      set_schedule: { does: 'Choose when the Deep audit runs on its own: manual, daily or weekly at a UTC time, or after a release ships, a milestone finishes or a merge lands. A run is skipped, at no token cost, when no source files changed since the last completed audit.', needs: ['schedule'], takes: ['windowDays'] },
       scan: { does: 'Run a zero-token codebase architecture scan and save a fresh snapshot.', takes: ['windowDays'] },
       plan_deep: { does: 'Say what a Deep audit would read and cost (files, groups, both models, and whether it needs confirming) without starting any model.', takes: ['architectModel', 'readerModel', 'windowDays'] },
       analyze: { does: 'Start an incremental code-reading AI Architect pass in the background (tiered roles, boundary flows, patterns, findings). Returns once started; the chat shows a live card and you are woken with the result, so do not poll or wait. A Deep audit that is blocked, already current, changed since planned or needs confirming returns {started: false, plan} instead: show the plan to the owner before passing its planId.', takes: ['depth', 'windowDays', 'architectModel', 'readerModel', 'planId'] },

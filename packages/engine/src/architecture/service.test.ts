@@ -508,6 +508,47 @@ test('between daily audits, a merge touching a flagged finding starts one scoped
   expect(chat.reports()).toEqual([]);
 });
 
+test('a chosen schedule starts the Deep audit on its clock or event, never on a merge, and skips for free when nothing changed', async () => {
+  const { service, prompts, clock, merge } = await reviewedProject(async () => NO_QUALITY, () => [], 'resolved');
+  const DAY = 86_400_000;
+  const lastAt = async () => (await service.get()).lastAutoRefreshAt;
+  const settled = async (before: number | null) => eventually(async () => {
+    expect(await lastAt()).not.toBe(before);
+    expect((await service.get()).checking.active).toBe(false);
+  });
+
+  await service.setSchedule({ mode: 'daily', hour: 3, minute: 0 });
+  expect(await service.get()).toMatchObject({ schedule: { mode: 'daily', hour: 3, minute: 0 }, nextRunAt: expect.any(Number), autoRefresh: true });
+  await merge({ [LOGIN]: 'export const login = 1;\n' });
+  expect(prompts).toHaveLength(1);
+
+  clock.now += DAY;
+  service.runDueSchedule();
+  await eventually(async () => expect((await service.get()).review?.depth).toBe('deep'));
+  await settled(null);
+  const ran = prompts.length;
+  expect(ran).toBeGreaterThan(1);
+
+  const audited = await lastAt();
+  clock.now += DAY;
+  // The finished audit may still be closing out, which defers a due run to the next tick.
+  await eventually(async () => { service.runDueSchedule(); expect(await lastAt()).not.toBe(audited); });
+  await settled(audited);
+  expect(prompts).toHaveLength(ran);
+
+  await service.setSchedule({ mode: 'event', event: 'milestone_completed' });
+  await merge({ [LOGIN]: 'export const login = 2;\n' });
+  service.onEvent('release_shipped');
+  expect(prompts).toHaveLength(ran);
+  const before = await lastAt();
+  await eventually(async () => { service.onEvent('milestone_completed'); expect(await lastAt()).not.toBe(before); });
+  await eventually(() => expect(prompts.length).toBeGreaterThan(ran));
+  await settled(before);
+
+  await service.setSchedule({ mode: 'manual' });
+  expect(await service.get()).toMatchObject({ autoRefresh: false, nextRunAt: null });
+});
+
 test('a Fast update after an audit keeps untouched findings, and keeps a later merge\'s "may be fixed" marks', async () => {
   let release!: (reply: string) => void;
   const held = new Promise<string>((resolve) => { release = resolve; });

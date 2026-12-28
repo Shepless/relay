@@ -1,6 +1,6 @@
 // SQLite persistence helpers for architecture snapshots, sparkline history, "Keep as-is" suppressions,
 // opt-in settings, and bounded review session lifecycle rows.
-import type { ArchitectureWindowDays, RpcOutput } from '@relay-v3/contract';
+import { defaultScheduleForAutoRefresh, nextAuditRunAt, type ArchitectureAuditSchedule, type ArchitectureWindowDays, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import type { ArchitectureReviewData, ReviewDepth } from './review';
@@ -45,7 +45,12 @@ const ARCH_ENABLED_QUERY = 'SELECT architecture_enabled AS enabled FROM project_
 const SET_ARCH_ENABLED = 'UPDATE project_settings SET architecture_enabled = ? WHERE id = 1';
 const AUTO_REFRESH_QUERY = `SELECT architecture_auto_refresh AS enabled, architecture_last_auto_refresh_at AS lastAt
   FROM project_settings WHERE id = 1`;
-const SET_AUTO_REFRESH = 'UPDATE project_settings SET architecture_auto_refresh = ? WHERE id = 1';
+// The old toggle wins over a schedule the owner picked earlier: clearing the schedule lets the toggle decide again.
+const SET_AUTO_REFRESH = 'UPDATE project_settings SET architecture_auto_refresh = ?, architecture_schedule_json = NULL WHERE id = 1';
+const SCHEDULE_QUERY = `SELECT architecture_schedule_json AS json, architecture_schedule_updated_at AS updatedAt
+  FROM project_settings WHERE id = 1`;
+const SET_SCHEDULE = `UPDATE project_settings SET architecture_schedule_json = ?, architecture_schedule_updated_at = ?,
+  architecture_auto_refresh = ? WHERE id = 1`;
 const SET_LAST_AUTO_REFRESH = 'UPDATE project_settings SET architecture_last_auto_refresh_at = ? WHERE id = 1';
 const UPSERT_SUPPRESSION = `INSERT INTO architecture_suppressions (finding_key, kept_as_is, note, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?) ON CONFLICT(finding_key) DO UPDATE SET kept_as_is = excluded.kept_as_is, note = excluded.note, updated_at = excluded.updated_at`;
@@ -186,13 +191,39 @@ export const readAutoRefresh = (conn: Pick<SqlConnection, 'prepare'>): { autoRef
   return { autoRefresh: row?.enabled === 1, lastAutoRefreshAt: row?.lastAt ?? null };
 };
 
+/** The chosen Deep audit schedule, or the one the old auto-refresh toggle implies while none was chosen; `updatedAt` is when it was chosen. */
+export function readAuditScheduleConfig(conn: Pick<SqlConnection, 'prepare'>): { schedule: ArchitectureAuditSchedule; updatedAt: number | null } {
+  const row = conn.prepare(SCHEDULE_QUERY).get() as { json: string | null; updatedAt: number | null } | undefined;
+  if (row?.json) return { schedule: JSON.parse(row.json) as ArchitectureAuditSchedule, updatedAt: row.updatedAt };
+  return { schedule: defaultScheduleForAutoRefresh(readAutoRefresh(conn).autoRefresh), updatedAt: row?.updatedAt ?? null };
+}
+
+/** When a time-based schedule is next due: after the later of its last automatic run and its being chosen. */
+export function nextScheduledRunAt(conn: Pick<SqlConnection, 'prepare'>): number | null {
+  const { schedule, updatedAt } = readAuditScheduleConfig(conn);
+  return nextAuditRunAt(schedule, Math.max(readAutoRefresh(conn).lastAutoRefreshAt ?? 0, updatedAt ?? 0));
+}
+
+export function setAuditSchedule(conn: SqlConnection, schedule: ArchitectureAuditSchedule, nowMs: number): void {
+  conn.transaction(() => {
+    conn.prepare(SET_SCHEDULE).run(JSON.stringify(schedule), nowMs, schedule.mode === 'manual' ? 0 : 1);
+    conn.changed('project_settings', 1);
+  });
+}
+
+/** The auto-refresh switch and schedule a view carries. */
+export function readViewSettings(conn: Pick<SqlConnection, 'prepare'>) {
+  return { ...readAutoRefresh(conn), schedule: readAuditScheduleConfig(conn).schedule, nextRunAt: nextScheduledRunAt(conn) };
+}
+
 /** The daily Deep audit as the schedules screen shows it, or null while the map is off; reads only the review's header. */
 export function readAuditSchedule(conn: Pick<SqlConnection, 'prepare'>): RpcOutput<'triggers.list'>['architectureSchedule'] {
   if (!isArchitectureEnabled(conn)) return null;
   const meta = conn.prepare(LATEST_REVIEW_META).get() as { reviewedAt: number | null; depth: 'fast' | 'deep' | null; commitId: string | null } | undefined;
   const { autoRefresh, lastAutoRefreshAt } = readAutoRefresh(conn);
   return {
-    autoRefresh, lastAutoRefreshAt, lastReviewedAt: meta?.reviewedAt ?? null, lastDepth: meta?.depth ?? null,
+    autoRefresh, lastAutoRefreshAt, schedule: readAuditScheduleConfig(conn).schedule, nextRunAt: nextScheduledRunAt(conn),
+    lastReviewedAt: meta?.reviewedAt ?? null, lastDepth: meta?.depth ?? null,
     active: autoRefresh && !!meta?.commitId,
   };
 }

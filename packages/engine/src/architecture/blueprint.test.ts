@@ -255,7 +255,7 @@ test('fusion ranks every Architect finding ahead of static ones, re-grades neith
 });
 
 const BASE_VIEW: RpcOutput<'architecture.get'> = {
-  enabled: true, autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: true, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: true,
+  enabled: true, autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: true, commitSha: null, reviewCommitId: null, historyUnavailable: false, hasBuildHistory: true,
   truncated: false, windowDays: 30, scannedAt: 1, fileCount: 42, healthPct: 0, watchPct: 2, troublePct: 98, troubleCount: 41,
   watchCount: 1, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [], changedFiles: 0, changedFilesSinceReview: 0,
   changedPathsSinceReview: [], systemSummary: null, review: null, parts: SAMPLE_PARTS, links: SAMPLE_LINKS,

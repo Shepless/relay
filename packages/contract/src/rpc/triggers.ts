@@ -1,5 +1,6 @@
 import { COST_SOURCES } from '../pricing';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
+import { architectureAuditScheduleSchema as architectureAuditSchedule } from '../architecture-schedule';
 import { count, done, keptRecord, name, none, parallelLane, procedure, runId, sessionId, timestamp, triggerId } from './common';
 
 /**
@@ -50,10 +51,13 @@ const trigger = object({
  */
 const body = { triggerId: optional(triggerId), name: optional(string()), workflowSlug: name, objective: name, enabled: optional(boolean()), cooldownMs: optional(count) };
 
-/** The built-in daily Architecture Deep audit, listed while the project's Architecture map is on. */
+/** The project's automatic Architecture Deep audit schedule, listed while the project's Architecture map is on. */
 const architectureSchedule = object({
   autoRefresh: boolean(),
   lastAutoRefreshAt: nullable(timestamp),
+  schedule: architectureAuditSchedule,
+  /** When a time-based schedule is next due; null for manual and event schedules. */
+  nextRunAt: nullable(timestamp),
   lastReviewedAt: nullable(timestamp),
   lastDepth: nullable(oneOf(['fast', 'deep'])),
   /** Whether merges can start the daily audit now: the switch is on and a first review exists. */

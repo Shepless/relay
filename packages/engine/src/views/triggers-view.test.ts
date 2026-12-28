@@ -218,7 +218,7 @@ test('the view lists the audit schedule only while the map is on, and reminders 
   const { reminderId } = e.reminders.set(chat, { note: 'Report back', afterSeconds: 60 });
   await settle();
   expect(e.view()).toMatchObject({ value: {
-    architectureSchedule: { autoRefresh: false, lastAutoRefreshAt: null, lastReviewedAt: null, lastDepth: null, active: false },
+    architectureSchedule: { autoRefresh: false, lastAutoRefreshAt: null, schedule: { mode: 'manual' }, nextRunAt: null, lastReviewedAt: null, lastDepth: null, active: false },
     reminders: [{ reminderId, sessionId: chat, sessionTitle: 'Ship notes', note: 'Report back', cron: null, dueAt: T0 + 60_000, enabled: true }],
   } });
 

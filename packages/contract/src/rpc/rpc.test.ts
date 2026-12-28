@@ -254,7 +254,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     output: {
       triggers: [TRIGGER_ROW, { ...TRIGGER_ROW, name: '', eventKind: null, cron: '0 6 * * *', enabled: false, lastFiredAt: null, lastRunId: null, lastRunStatus: null, lastReadAt: null, unread: false }],
       unreadCount: 1,
-      architectureSchedule: { autoRefresh: true, lastAutoRefreshAt: null, lastReviewedAt: 1, lastDepth: 'deep', active: true },
+      architectureSchedule: { autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'daily', hour: 3, minute: 0 }, nextRunAt: 5, lastReviewedAt: 1, lastDepth: 'deep', active: true },
       reminders: [{ reminderId: 'rem-1', sessionId: RUN, sessionTitle: 'Lead', note: 'Report back', cron: null, dueAt: 2, enabled: true, fireCount: 0, lastFiredAt: null }],
     },
     bad: { verbose: true },
@@ -386,7 +386,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     input: { windowDays: 30 },
     output: {
       enabled: false,
-      autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+      autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
       windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
       troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
       changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
@@ -438,7 +438,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     input: { op: 'keepAsIs', findingKey: 'file:src/a.ts', keptAsIs: true, note: 'Intentional' },
     output: {
       enabled: true,
-      autoRefresh: true, lastAutoRefreshAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
+      autoRefresh: true, lastAutoRefreshAt: null, schedule: { mode: 'event', event: 'after_merge' }, nextRunAt: null, hasSnapshot: false, commitSha: null, reviewCommitId: null, historyUnavailable: false, truncated: false,
       windowDays: 30, scannedAt: null, fileCount: 0, healthPct: 100, watchPct: 0, troublePct: 0,
       troubleCount: 0, watchCount: 0, cycleCount: 0, cycles: [], outdatedDocCount: 0, outdatedDocs: [],
       changedFiles: 0, changedFilesSinceReview: 0, changedPathsSinceReview: [], systemSummary: null, review: null,
@@ -498,6 +498,9 @@ test('architecture model picks and a plan id belong to a Deep audit and are neve
   for (const asked of [{ op: 'planDeep', windowDays: 7, architectModel: slot, readerModel: slot }, { op: 'analyze', depth: 'deep', readerModel: slot, planId }]) {
     expect(input.parse(asked)).toEqual(asked);
   }
+  const weekly = { op: 'setSchedule', schedule: { mode: 'weekly', dayOfWeek: 1, hour: 6, minute: 30 }, windowDays: 30 };
+  expect(input.parse(weekly)).toEqual(weekly);
+  expect(input.safeParse({ op: 'setSchedule', schedule: { mode: 'daily', hour: 24, minute: 0 } }).ok).toBe(false);
   for (const bad of [{ readerModel: null }, { architectModel: { runner: 'claude', model: '' } }, { planId: 'A'.repeat(64) }, { depth: 'thorough' }]) {
     expect(input.safeParse({ op: 'analyze', depth: 'deep', ...bad }).ok, JSON.stringify(bad)).toBe(false);
   }

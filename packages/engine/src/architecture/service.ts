@@ -2,7 +2,7 @@
 // debounced post-merge scans, code-reading AI passes (map, saved as soon as it is drawn, then quality review) under `agent` leases (one
 // for a whole Fast review, one per pass of a Deep audit, whose passes run side by side and save each answer),
 // live multi-stage checking progress, cancel support, and compact RPC views.
-import { deepOptionsProblem, findingAreaOf, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type StepSlotConfig, type ViewPatch } from '@relay-v3/contract';
+import { deepOptionsProblem, findingAreaOf, type ArchitectureAuditSchedule, type ArchitectureFindingArea, type ArchitectureWindowDays, type RpcHandlerMap, type RpcOutput, type StepSlotConfig, type ViewPatch } from '@relay-v3/contract';
 import { ItemPayloads, pairedSessionSql, sweepOrphanBlobs, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -46,8 +46,8 @@ import { scanProjectArchitecture, SCANNER_VERSION } from './scanner';
 import {
   addActiveReview, ADD_REVIEW_SESSION, CLOSE_REVIEW_SESSION, ENSURE_BACKGROUND_OWNER, LAST_ASSISTANT_ITEM, LAST_TOOL_CALL_ITEM, TOOL_CALL_ITEMS,
   listedFindingCount, isArchitectureEnabled, latestScannerVersion, latestSnapshotRow, parseStoredSnapshot,
-  latestReview, readAutoRefresh, readHistory, readSuppressions, recordAutoRefresh, saveSnapshotRow, setArchitectureEnabled,
-  saveSkippedAudit, setAutoRefresh, updateSnapshotReview, upsertSuppression, writeSnapshotReview,
+  latestReview, nextScheduledRunAt, readAuditScheduleConfig, readAutoRefresh, readHistory, readViewSettings, readSuppressions, recordAutoRefresh, saveSnapshotRow, setArchitectureEnabled,
+  saveSkippedAudit, setAuditSchedule, setAutoRefresh, updateSnapshotReview, upsertSuppression, writeSnapshotReview,
   type StoredSnapshot, type SuppressionEntry,
 } from './store';
 
@@ -233,7 +233,10 @@ async function inEmptyDir<T>(work: (dir: Pick<AnalyzePassParams, 'cwd' | 'isolat
   }
 }
 
-type Settings = Pick<ArchitectureView, 'enabled' | 'autoRefresh' | 'lastAutoRefreshAt'>;
+type Settings = Pick<ArchitectureView, 'enabled' | 'autoRefresh' | 'lastAutoRefreshAt' | 'schedule' | 'nextRunAt'>;
+
+/** How often a time-based Deep audit schedule is checked for being due. */
+const SCHEDULE_TICK_MS = 60_000;
 
 const PRIMARY_LEAD = 'SELECT id FROM sessions WHERE is_primary_lead = 1 AND ended_at IS NULL AND archived_at IS NULL';
 const NEWEST_LEAD = `SELECT id FROM sessions INDEXED BY sessions_top_active
@@ -483,6 +486,9 @@ export class ArchitectureService {
   /** When an automatic Deep audit was last found too big or unable to start, and whether one is being planned now. */
   private auditSkippedAt: number | null = null;
   private planningRefresh = false;
+  /** A scheduled audit is scanning or planning, so a second trigger cannot start another. */
+  private scheduledRun = false;
+  private scheduleTimer: NodeJS.Timeout | undefined;
   private readonly versionChecked = new Set<ArchitectureWindowDays>();
   private checking: CheckingProgress = idleChecking();
   private started = false;
@@ -496,7 +502,7 @@ export class ArchitectureService {
   async get(requestedWindow?: ArchitectureWindowDays, area?: ArchitectureFindingArea): Promise<ArchitectureView> {
     const windowDays = normalizeWindowDays(requestedWindow);
     const enabled = isArchitectureEnabled(this.options.conn);
-    const settings = (): Settings => ({ enabled, ...readAutoRefresh(this.options.conn) });
+    const settings = (): Settings => ({ enabled, ...readViewSettings(this.options.conn) });
     if (enabled) this.healInBackground(windowDays);
     const inFlight = this.scans.get(windowDays);
     if (enabled && inFlight && !latestSnapshotRow(this.options.conn, windowDays)) await inFlight;
@@ -528,7 +534,52 @@ export class ArchitectureService {
 
   async setAutoRefresh(enabled: boolean, requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
     setAutoRefresh(this.options.conn, enabled);
+    this.syncScheduleTimer();
     return this.get(requestedWindow);
+  }
+
+  /** Chooses when the Deep audit runs on its own; a time-based schedule counts from now, so choosing it never fires it at once. */
+  async setSchedule(schedule: ArchitectureAuditSchedule, requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
+    setAuditSchedule(this.options.conn, schedule, this.now());
+    this.syncScheduleTimer();
+    return this.get(requestedWindow);
+  }
+
+  /** A release shipped or a milestone finished: runs the Deep audit when the schedule asks for that event and sources changed. */
+  onEvent(event: 'release_shipped' | 'milestone_completed'): void {
+    const { schedule } = readAuditScheduleConfig(this.options.conn);
+    if (schedule.mode !== 'event' || schedule.event !== event) return;
+    this.runScheduledAudit(DEFAULT_WINDOW_DAYS);
+  }
+
+  /** Runs every audit a time-based schedule has made due; the periodic timer calls it, and `start` once to catch up. */
+  runDueSchedule(): void {
+    const { conn } = this.options;
+    if (!this.isIdle() || !isArchitectureEnabled(conn)) return;
+    const dueAt = nextScheduledRunAt(conn);
+    if (dueAt !== null && this.now() >= dueAt) this.runScheduledAudit(DEFAULT_WINDOW_DAYS);
+  }
+
+  /** Scans fresh, then audits only when the scan shows a source file changed or no complete audit stands for it; else spends nothing. */
+  private runScheduledAudit(windowDays: ArchitectureWindowDays): void {
+    const { conn } = this.options;
+    if (!this.isIdle() || this.scheduledRun || !isArchitectureEnabled(conn)) return;
+    const nowMs = this.now();
+    this.scheduledRun = true;
+    // Claimed before the first await, so the next tick or a second event cannot start another and a skipped run is not retried at once.
+    recordAutoRefresh(conn, nowMs);
+    void this.runScan(windowDays)
+      .then(() => (this.canAutoAnalyze('deep') && this.isIdle() ? this.refreshDeep(windowDays, nowMs) : undefined))
+      .catch((error: unknown) => { if (!this.closed) console.warn('relay-engine: scheduled architecture audit failed', error); })
+      .finally(() => { this.scheduledRun = false; });
+  }
+
+  /** Keeps one periodic timer while the schedule is time-based, none otherwise. */
+  private syncScheduleTimer(): void {
+    const { mode } = readAuditScheduleConfig(this.options.conn).schedule;
+    const timed = !this.closed && (mode === 'daily' || mode === 'weekly');
+    if (timed && !this.scheduleTimer) this.scheduleTimer = setInterval(() => this.runDueSchedule(), SCHEDULE_TICK_MS).unref();
+    if (!timed && this.scheduleTimer) { clearInterval(this.scheduleTimer); this.scheduleTimer = undefined; }
   }
 
   async scan(requestedWindow?: ArchitectureWindowDays): Promise<ArchitectureView> {
@@ -646,6 +697,8 @@ export class ArchitectureService {
     if (this.started || !this.isOpen()) return;
     this.started = true;
     for (const sessionId of chatsWithUnreadReport(this.options.conn)) this.options.onMail?.(sessionId);
+    this.syncScheduleTimer();
+    this.runDueSchedule();
   }
 
   /** The review under way, as the work rail shows it; read from memory alone. */
@@ -771,6 +824,8 @@ export class ArchitectureService {
 
   async close(): Promise<void> {
     this.closed = true;
+    clearInterval(this.scheduleTimer);
+    this.scheduleTimer = undefined;
     for (const timer of this.scanTimers.values()) clearTimeout(timer);
     this.scanTimers.clear();
     this.abortActiveAnalysis(ENGINE_STOPPING);
@@ -844,21 +899,22 @@ export class ArchitectureService {
     const common = {
       enabled: isArchitectureEnabled(conn), ...this.refreshSettings(), nowMs, review, changedPaths, mapChanged: isMapDue(stored, review),
     };
-    const deepDue = this.canAutoAnalyze('deep') && shouldAutoRefreshDaily({
+    const mergeAudits = (() => { const { schedule } = readAuditScheduleConfig(conn); return schedule.mode === 'event' && schedule.event === 'after_merge'; })();
+    const deepDue = mergeAudits && this.canAutoAnalyze('deep') && shouldAutoRefreshDaily({
       ...common, retryAt: this.refreshRetryAt, trackedPaths: reviewedPaths(review, stored.files, stored.candidates ?? []),
     });
     if (deepDue && await this.refreshDeep(windowDays, nowMs) !== 'skipped') return;
     await this.recheckFlagged(windowDays, deepDue ? { ...common, lastAutoRefreshAt: nowMs } : common, suppressions);
   }
 
-  /** Runs the daily audit if it is small enough to start unasked; `skipped` once its reason is saved instead. */
+  /** Runs the automatic audit unless it cannot start; `skipped` once its reason is saved instead. */
   private async refreshDeep(windowDays: ArchitectureWindowDays, nowMs: number): Promise<'settled' | 'skipped'> {
     const { conn } = this.options;
     const plan = await this.planRefresh(windowDays);
     // The owner may have turned refreshes or the map off, and a scan may have saved a newer row, while it was planned.
     const latest = this.refreshTarget(windowDays);
     if (!latest || !this.isIdle() || plan.state === 'current') return 'settled';
-    if (plan.state !== 'ready') {
+    if (plan.state === 'blocked') {
       this.refreshRetryAt = null;
       this.auditSkippedAt = nowMs;
       saveSkippedAudit(conn, latest.rowId, { ...plan, reason: skipReason(plan) });
@@ -1482,7 +1538,7 @@ export class ArchitectureService {
       signal.throwIfAborted();
       if (!target) {
         this.checking = { ...this.checking, active: false };
-        const settings = { enabled: isArchitectureEnabled(this.options.conn), ...readAutoRefresh(this.options.conn) };
+        const settings = { enabled: isArchitectureEnabled(this.options.conn), ...readViewSettings(this.options.conn) };
         return emptyView(windowDays, this.snapshotChecking(), settings);
       }
       const { rowId, stored } = target;
@@ -1604,12 +1660,13 @@ export class ArchitectureService {
 type ArchitectureHandlers = Pick<RpcHandlerMap, 'architecture.get' | 'architecture.act'>;
 
 /** Registers `architecture.get` and `architecture.act` on `EngineSession`. */
-export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'planDeep' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh'>): ArchitectureHandlers {
+export function architectureHandlers(service: Pick<ArchitectureService, 'get' | 'scan' | 'analyze' | 'planDeep' | 'cancel' | 'keepAsIs' | 'setEnabled' | 'setAutoRefresh' | 'setSchedule'>): ArchitectureHandlers {
   return {
     'architecture.get': ({ windowDays, area }) => service.get(windowDays, area),
     'architecture.act': (input) => {
       if (input.op === 'setEnabled') return service.setEnabled(input.enabled, input.windowDays);
       if (input.op === 'setAutoRefresh') return service.setAutoRefresh(input.enabled, input.windowDays);
+      if (input.op === 'setSchedule') return service.setSchedule(input.schedule, input.windowDays);
       if (input.op === 'scan') return service.scan(input.windowDays);
       if (input.op === 'analyze') {
         const { architectModel, readerModel, planId } = input;

@@ -1,4 +1,5 @@
 import { anyOf, array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer } from '../schema';
+import { architectureAuditScheduleSchema as architectureAuditSchedule } from '../architecture-schedule';
 import { count, procedure, runner, stepSlotConfig, timestamp } from './common';
 
 export const ARCHITECTURE_WINDOW_DAYS = [7, 30, 90] as const;
@@ -386,6 +387,9 @@ const architectureView = object({
   /** Whether merges may start the daily Deep audit and the quick re-checks between, and when an audit last started. */
   autoRefresh: boolean(),
   lastAutoRefreshAt: nullable(timestamp),
+  /** When the Deep audit runs on its own, and when a time-based schedule is next due (null for manual and event schedules). */
+  schedule: architectureAuditSchedule,
+  nextRunAt: nullable(timestamp),
   hasSnapshot: boolean(),
   commitSha: nullable(string()),
   reviewCommitId: nullable(string()),
@@ -445,6 +449,7 @@ export const ARCHITECTURE_PROCEDURES = {
       object({ op: literal('cancel'), windowDays: optional(windowDays) }),
       object({ op: literal('keepAsIs'), findingKey: string(1), keptAsIs: boolean(), note: optional(nullable(string())), windowDays: optional(windowDays) }),
       object({ op: literal('setEnabled'), enabled: boolean(), windowDays: optional(windowDays) }),
+      object({ op: literal('setSchedule'), schedule: architectureAuditSchedule, windowDays: optional(windowDays) }),
       object({ op: literal('setAutoRefresh'), enabled: boolean(), windowDays: optional(windowDays) }),
     ),
     architectureView,
