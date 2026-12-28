@@ -170,7 +170,7 @@ function freshRepairs(rt: SliceRuntime, resumedStep: string | null): Pick<SliceR
 }
 const REPAIR_REASON = 'Repairs ran out: a fresh repair of what failed';
 const REBASE_REPAIR_REASON = 'The rebased build failed its tests: a fresh rebase repair on the latest target branch';
-/** The run's latest settled dispatch: what its held merge last failed on. */
+/** The run's latest settled dispatch: what its held merge, or its idle repair, last failed on. */
 const LAST_SETTLED_DISPATCH = `SELECT step_name AS step, failure_kind AS failureKind FROM step_dispatches
   WHERE run_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 const DONE = { ok: true } as const;
@@ -748,6 +748,9 @@ export class PipelineCoordinator {
     const repair = repairStep(rt.workflow);
     if (!repair) return null;
     if (repairsLeft(repair, laneOf(step, rt.repairLane), rt)) return null;
+    // A repair that changed nothing held here so the retry re-checks at no AI cost: another repair would only repeat it.
+    const last = this.conn.prepare(LAST_SETTLED_DISPATCH).get(rt.runId) as { step: string; failureKind: string | null } | undefined;
+    if (last?.step === repair.step_name && last.failureKind === 'empty_build') return null;
     return this.hasUnrepairedFailure(rt.runId, step, repair.step_name) ? repair.step_name : null;
   }
 

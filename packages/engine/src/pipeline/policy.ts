@@ -15,7 +15,8 @@ export type FailureAction =
   | { readonly kind: 'rebase_repair'; readonly step: WorkflowStep }
   | { readonly kind: 'repair'; readonly step: WorkflowStep }
   | { readonly kind: 'replan' }
-  | { readonly kind: 'owner'; readonly hold: UnifiedHold };
+  /** Holds for the owner; `heldAt` names the step the slice stands on while held (default: the failed step, or the merge for a failed merge). */
+  | { readonly kind: 'owner'; readonly hold: UnifiedHold; readonly heldAt?: string };
 
 /**
  * Why a step failed, when its adapter knows (`step_dispatches.failure_kind`): tests that ran and failed, a check that
@@ -37,6 +38,7 @@ const MAX_REBASE_REPAIRS = 2;
 /** How a failed merge that is not a clash is told; the clash is `merge_failed`'s own sentence. */
 const EMPTY_BUILD_HOLD = 'The build didn’t change anything, so there’s nothing to merge. Retry to build it again.';
 const REBASED_TESTS_HOLD = 'The build fails its tests once it’s brought up to date with the main branch. Fix it on the slice’s branch, then retry the merge.';
+const IDLE_REBASE_REPAIR_HOLD = 'The repair found nothing to change. Retry to check the merge again.';
 const MERGE_FAILED_HOLD = 'The slice couldn’t be merged. Open the build to see why, then retry the merge.';
 
 const RUNNER_ABORTS: ReadonlySet<string> = new Set(RUNNER_ABORT_KINDS);
@@ -105,6 +107,11 @@ export function conflictStep(workflow: Workflow): WorkflowStep | undefined {
   return coder ? { ...coder, step_name: RESOLVE_CONFLICT, step_type: 'repair' } : undefined;
 }
 
+/** Where checks start again after a repair: the first check or review. */
+export function recheckStep(workflow: Workflow): WorkflowStep | undefined {
+  return workflow.steps.find((step) => step.enabled && (step.step_type === 'command' || step.step_type === 'review'));
+}
+
 /** The step a rebased build's failing tests are repaired on: the workflow's repair step, named `rebase_repair`. */
 function rebaseRepairStep(workflow: Workflow): WorkflowStep | undefined {
   const repair = repairStep(workflow);
@@ -116,7 +123,7 @@ function rebaseRepairStep(workflow: Workflow): WorkflowStep | undefined {
  * with no verdict at all never repairs or replans: a runner abort switches to the next reviewer at once, anything else
  * retries while it may and then holds; a check that did not run or timed out goes straight to the owner, with no retry
  * and no paid repair; a merge conflict is resolved up to three times (sibling merges can outrace a resolution) and then
- * holds; an empty build holds at once; a rebased build
+ * holds; an empty build holds at once, as does a repair that changed nothing; a rebased build
  * whose tests fail (at the merge, or on the check after a merge recovery) or a rebase repair that failed is repaired on
  * that build at once, up to twice, then holds, never blindly retried; tests that
  * failed rerun once at once, and no more; any other failed dispatch (not a verdict) retries while its step has retries
@@ -163,16 +170,30 @@ function unrun(failure: Failure): FailureAction | null {
 function faultHold(failure: Failure): FailureAction | null {
   const { failureKind, step, error, workflow } = failure;
   if (failureKind === 'did_not_run' || failureKind === 'timed_out') return owner({ code: 'check_did_not_run', stepName: step.step_name, lastError: error });
-  // An idle repair is `empty_build` too, but spends its repairs like any other failed one.
-  if (failureKind === 'empty_build' && step.step_type !== 'repair') return mergeFailed(failure);
   // A resolution that failed has already rolled back: what is left is the owner's.
   if (step.step_name === RESOLVE_CONFLICT) return mergeFailed({ ...failure, failureKind: 'merge_conflict' });
+  if (failureKind === 'empty_build') return emptyBuild(failure);
   const rebased = rebaseRepair(failure);
   if (rebased) return rebased;
   if (failureKind !== 'merge_conflict') return null;
   const resolver = conflictStep(workflow);
   const spent = (failure.conflictResolutionsUsed ?? 0) >= CONFLICT_RESOLUTIONS;
   return resolver && !spent && step.step_type === 'merge' ? { kind: 'resolve_conflict', step: resolver } : mergeFailed(failure);
+}
+
+/** An empty build holds as a failed merge. A repair that changed nothing would only repeat itself, so it holds at once too, and the owner's retry re-checks at no AI cost. */
+function emptyBuild(failure: Failure): FailureAction {
+  return failure.step.step_type === 'repair' ? idleRepair(failure) : mergeFailed(failure);
+}
+
+/** An idle merge repair holds at the merge; an idle check-lane repair holds at the check that failed it; any other holds at the repair. */
+function idleRepair(failure: Failure): FailureAction {
+  const { step, error, workflow } = failure;
+  if (step.step_name === REBASE_REPAIR) return mergeFailed(failure, IDLE_REBASE_REPAIR_HOLD);
+  const recheck = recheckStep(workflow);
+  const hold = holdOf({ code: 'escalation_exhausted', stepName: step.step_name, attempts: failure.attempt, lastError: error });
+  // Only a repair a failed check started stands on the check: an owner-feedback repair (no lane) holds at the repair, so a retry still asks for the change.
+  return failure.repairLane === 'check' && recheck?.step_type === 'command' ? { kind: 'owner', hold, heldAt: recheck.step_name } : { kind: 'owner', hold };
 }
 
 /**

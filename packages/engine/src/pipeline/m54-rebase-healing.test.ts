@@ -58,24 +58,24 @@ test('a rebased build failing its tests is repaired and lands; one its repairs c
   expect([read(repo, 'heal.txt'), read(repo, 'api-heal.txt')]).toEqual(['api v2\n', 'v2\n']);
   expect(rollbackRefs()).toBe('');
 
-  // (ii) Repairs that change nothing: both spent with nothing to re-test, then a clean merge_failed hold at the merge, main untouched by the slice.
+  // (ii) One repair that changes nothing holds at once with nothing to re-test, then a clean merge_failed hold at the merge, main untouched by the slice.
   addPlannedSlice(engine.conn, 's-stuck', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-stuck' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-stuck').hold !== null);
   expect(sliceRow(engine.conn, 's-stuck')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed' } });
   expect(steps('s-stuck')).toEqual([
     { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'tests_failed' },
-    { step: 'rebase_repair', kind: 'empty_build' }, { step: 'rebase_repair', kind: 'empty_build' },
+    { step: 'rebase_repair', kind: 'empty_build' },
   ]);
-  expect(runtimeRow(engine.conn, 's-stuck')).toMatchObject({ rebase_repairs: 2, merge_queue_seq: null });
+  expect(runtimeRow(engine.conn, 's-stuck')).toMatchObject({ rebase_repairs: 1, merge_queue_seq: null });
   expect(read(repo, 'stuck.txt')).toBeNull();
 
-  // (iii) The idle repairs may mean main was at fault, so the owner's retry re-tests at the merge first; still failing, it gets a
+  // (iii) The idle repair may mean main was at fault, so the owner's retry re-tests at the merge first; still failing, it gets a
   // fresh rebase repair, which heals it to a clean merge.
   stuckFixable = true;
   await engine.coordinator.handlers['pipeline.retry']({ target: 'slice', sliceId: 's-stuck' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-stuck').state === 'completed');
-  expect(steps('s-stuck').slice(5)).toEqual([
+  expect(steps('s-stuck').slice(4)).toEqual([
     { step: 'merge', kind: 'tests_failed' }, { step: 'rebase_repair', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: null },
   ]);
   expect([read(repo, 'stuck.txt'), read(repo, 'api-stuck.txt')]).toEqual(['api v2\n', 'v2\n']);

@@ -5,7 +5,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { approves, DUAL_REVIEWERS, hasFallbackSlot, mergeCheckRulings, mergeLookClosely, mergeRulings, reviewRound } from './dual-review';
 import { commitMoves, holdOf, stepLabel, writeMove, type HoldDetail, type Move, type Outcome, type Report, type UnifiedHold } from './fsm';
-import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
+import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { RemoteJobError } from './remote-jobs';
 import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
 
@@ -126,11 +126,6 @@ const backoff = (retry: number): number => Math.min(BACKOFF_BASE_MS * 2 ** retry
 export function nextStep(workflow: Workflow, after: string | null): WorkflowStep | undefined {
   const from = after === null ? 0 : workflow.steps.findIndex((step) => step.step_name === after) + 1;
   return workflow.steps.slice(from).find((step) => step.enabled && step.step_type !== 'repair');
-}
-
-/** Where checks start again after a repair: the first check or review. */
-function recheckStep(workflow: Workflow): WorkflowStep | undefined {
-  return workflow.steps.find((step) => step.enabled && (step.step_type === 'command' || step.step_type === 'review'));
 }
 
 /** The first enabled step of `type` in `workflow`. */
@@ -710,9 +705,10 @@ export class WorkflowRunner {
   }
 
   /** Holds after a failure; a merge that failed past its merge step (in its resolution or the check after it) holds at the merge, to retry there. */
-  private holdAfter(rt: SliceRuntime, step: WorkflowStep, counters: Counters, hold: UnifiedHold, dispatchId: DispatchId, at: number): void {
+  private holdAfter(rt: SliceRuntime, step: WorkflowStep, counters: Counters, hold: UnifiedHold, dispatchId: DispatchId, at: number, heldAt?: string): void {
     const merge = hold.code === 'merge_failed' && step.step_type !== 'merge' ? rt.workflow.steps.find((each) => each.enabled && each.step_type === 'merge') : undefined;
-    this.hold(rt, counters, hold, at, { dispatchId, ...(merge ? { step: merge.step_name } : {}) });
+    const on = heldAt ?? merge?.step_name;
+    this.hold(rt, counters, hold, at, { dispatchId, ...(on ? { step: on } : {}) });
   }
 
   private fail(rt: SliceRuntime, step: WorkflowStep, counters: Counters, failure: FailureNote, at: number): void {
@@ -730,7 +726,9 @@ export class WorkflowRunner {
     // A final attempt can exhaust both limits. Record the cap so a retry that resets it requires inspection.
     const breach = proposed.kind !== 'owner' || proposed.hold.code === 'escalation_exhausted'
       ? this.budgetBreach(rt, step) : null;
-    this.apply(rt, step, counters, failure, breach ? { kind: 'owner', hold: holdOf(breach) } : proposed, at);
+    // The breach hold stands where the proposed hold would (an idle repair stands on its check).
+    const heldAt = proposed.kind === 'owner' ? proposed.heldAt : undefined;
+    this.apply(rt, step, counters, failure, breach ? { kind: 'owner', hold: holdOf(breach), ...(heldAt ? { heldAt } : {}) } : proposed, at);
   }
 
   /** Writes what the failure policy chose for a failed dispatch: its counters and the move, in the caller's transaction. */
@@ -769,7 +767,7 @@ export class WorkflowRunner {
         this.write({ ...base, event: 'replan', step: REPLAN });
         return;
       case 'owner':
-        this.holdAfter(rt, step, counters, action.hold, failure.dispatchId, at);
+        this.holdAfter(rt, step, counters, action.hold, failure.dispatchId, at, action.heldAt);
     }
   }
 }

@@ -80,6 +80,16 @@ test('an empty build holds as merge_failed at once: it is not a conflict to reso
   expect(onFailure(failure('merge', { failureKind: 'empty_build' }))).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed' } });
 });
 
+test('a repair that changed nothing holds at once: at the merge for a rebase repair, at the check for a check-lane repair, at the repair otherwise', () => {
+  const idle = { failureKind: 'empty_build' as const };
+  const rebase = onFailure({ ...failure('repair', idle), step: stepNamed(feature, REBASE_REPAIR, null)! });
+  expect(rebase).toMatchObject({ kind: 'owner', hold: { code: 'merge_failed', reason: 'The repair found nothing to change. Retry to check the merge again.' } });
+  expect(onFailure(failure('repair', { ...idle, repairLane: 'check', checkRepairs: 1 }))).toMatchObject({ kind: 'owner', heldAt: 'test', hold: { code: 'escalation_exhausted' } });
+  const reviewLane = onFailure(failure('repair', { ...idle, repairLane: 'review', reviewRepairs: 1 }));
+  expect(reviewLane).toMatchObject({ kind: 'owner', hold: { code: 'escalation_exhausted' } });
+  expect(reviewLane).not.toHaveProperty('heldAt');
+});
+
 test('a repair reverted for straying out of scope runs again while repairs are left', () => {
   expect(onFailure(failure('repair', { failureKind: 'scope_violation' }))).toMatchObject({ kind: 'repair' });
 });
