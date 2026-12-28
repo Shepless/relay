@@ -145,6 +145,8 @@ export const workerCapabilities = object({
   toolInstall: optional(boolean()),
   /** The daemon answers `provision`, and can install `agy`: an older one would drop its connection on either. */
   provision: optional(boolean()),
+  /** Whether the worker has no admin rights, Relay's old permanent rule, or some other setup. Reported only by a daemon that answers `drop_admin`. */
+  admin: optional(oneOf(['none', 'relay_rule', 'other'])),
   /** The Relay release the daemon runs; left out by a daemon built from source or from before it reported one, which cannot update itself. */
   version: optional(text(32)),
   ...workerMachineFacts,
@@ -380,6 +382,8 @@ const workerFrame = discriminated(
   object({ type: literal('tool_installed'), requestId, tool: installableTool, ok: boolean(), error: nullable(text(500)), capabilities: workerCapabilities }),
   /** Answers `provision` once every tool has been tried, with what a fresh scan then found. */
   object({ type: literal('provision_result'), requestId, ok: boolean(), results: workerProvisionResults, capabilities: workerCapabilities }),
+  /** Answers `drop_admin`, with what a fresh scan then found. */
+  object({ type: literal('admin_dropped'), requestId, ok: boolean(), error: nullable(text(500)), capabilities: workerCapabilities }),
   /** Answers `update`. `retryable` says trying again later may work (the release is still being published, or jobs are running). A successful update is answered `ok` just before the daemon restarts into the new release. */
   object({ type: literal('update_result'), requestId, ok: boolean(), error: nullable(text(500)), retryable: optional(boolean()) }),
 );
@@ -411,6 +415,8 @@ const serverFrame = discriminated(
   object({ type: literal('install_tool'), requestId, tool: installableTool }),
   /** Installs whichever of `tools` are missing, every `WORKER_PROVISIONABLE_TOOLS` one when left out (the server always names them); `provision_result` follows. */
   object({ type: literal('provision'), requestId, tools: optional(workerProvisionTools) }),
+  /** Replaces Relay's old permanent admin rule on this worker with its marker; `admin_dropped` follows. */
+  object({ type: literal('drop_admin'), requestId }),
   /** Has an idle worker download, verify and switch to Relay release `version`, then restart. */
   object({ type: literal('update'), requestId, version: text(32) }),
   object({ type: literal('job.tool.result'), ...toolPiece, status: number({ integer: true }) }),

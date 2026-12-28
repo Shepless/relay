@@ -105,11 +105,11 @@ async function linkIntoBin(host: ToolInstallHost, target: string, name: string):
   await symlink(target, link);
 }
 
-/** What puts `sudo` in front of a command, or an error saying why this machine cannot do admin work. */
-async function adminPrefix(host: ToolInstallHost): Promise<readonly string[]> {
+/** What puts `sudo` in front of a command, or an error saying why this machine cannot do admin work and the exact command an administrator can run instead. */
+async function adminPrefix(host: ToolInstallHost, rootCommand: string): Promise<readonly string[]> {
   if (host.uid === 0) return [];
   if (await exec(host, 'sudo', ['-n', 'true']).then(() => true, () => false)) return ['sudo', '-n'];
-  return Promise.reject(new Error('this needs passwordless admin access (root, or sudo without a password), which this worker does not have'));
+  return Promise.reject(new Error(`this needs passwordless admin access (root, or sudo without a password), which this worker does not have. As an administrator on this machine, run: sudo ${rootCommand}`));
 }
 
 async function systemPackager(host: ToolInstallHost): Promise<'apt-get' | 'dnf'> {
@@ -120,7 +120,7 @@ async function systemPackager(host: ToolInstallHost): Promise<'apt-get' | 'dnf'>
 /** Installs system packages on Linux, named per package manager. */
 async function systemInstall(host: ToolInstallHost, packages: { readonly apt: readonly string[]; readonly dnf: readonly string[] }): Promise<void> {
   const manager = await systemPackager(host);
-  const prefix = await adminPrefix(host);
+  const prefix = await adminPrefix(host, manager === 'dnf' ? `dnf install -y ${packages.dnf.join(' ')}` : `apt-get install -y ${packages.apt.join(' ')}`);
   if (manager === 'dnf') {
     const [command = '', ...args] = [...prefix, 'dnf', 'install', '-y', ...packages.dnf];
     return void (await exec(host, command, args, undefined, LONG_INSTALL_TIMEOUT_MS));
@@ -185,7 +185,7 @@ async function installHeadlessShell(host: ToolInstallHost): Promise<void> {
 async function installBrowser(host: ToolInstallHost): Promise<Caveat> {
   let caveat: Caveat = null;
   if (host.platform === 'linux') {
-    const admin = await adminPrefix(host).then(() => null, (error: Error) => error.message);
+    const admin = await adminPrefix(host, `apt-get install -y ${[...CHROMIUM_LIBS, APT_SOUND_LIBS[0]].join(' ')}`).then(() => null, (error: Error) => error.message);
     const manager = await systemPackager(host).catch(() => null);
     // Ubuntu's `chromium` package is a Snap stub that cannot run in a service, so only Debian and Fedora use their own
     if (admin === null && manager === 'dnf') return systemInstall(host, { apt: [], dnf: ['chromium'] }).then(() => null);

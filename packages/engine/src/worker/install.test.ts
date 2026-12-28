@@ -104,7 +104,7 @@ test('a user with passwordless sudo goes through sudo, and one without says admi
   expect(withSudo.commands).toContain('sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y git');
   const without = await provisionOn({ platform: 'linux', uid: 1000, fail: ['sudo'] }, ['git', 'claude']);
   expect(without.ok).toBe(false);
-  expect(without.results[0]).toMatchObject({ tool: 'git', status: 'failed', error: expect.stringContaining('passwordless admin access') });
+  expect(without.results[0]).toMatchObject({ tool: 'git', status: 'failed', error: expect.stringContaining('run: sudo apt-get install -y git') });
   expect(without.results[1]).toMatchObject({ tool: 'claude', status: 'installed' }); // one failure does not stop the rest
 });
 

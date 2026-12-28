@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { localAddress, probeMachine, probeMachineCapabilities, probeSignedIn, scanCachedEnvs, type BrowserProbe, type ProbeRun } from './machine-probe';
+import { localAddress, probeAdmin, probeMachine, probeMachineCapabilities, probeSignedIn, scanCachedEnvs, type BrowserProbe, type ProbeRun } from './machine-probe';
 
 const browser = async (): Promise<BrowserProbe> => ({ browser: { ready: true }, webgl: { ready: true } });
 
@@ -123,9 +123,26 @@ test('the machine address is the first real IPv4, on Linux and macOS layouts ali
 });
 
 test('the capabilities carry the address and cached tools only when asked for them', async () => {
-  const none = await probeMachineCapabilities(browser, { run, env: {}, interfaces: {} });
+  const none = await probeMachineCapabilities(browser, { run, env: {}, interfaces: {}, platform: 'darwin' });
   expect(none).not.toHaveProperty('address');
   expect(none).not.toHaveProperty('cachedEnvs');
   const some = await probeMachineCapabilities(browser, { run, env: {}, envRoots: () => [], interfaces: { eth0: [{ address: '10.1.1.1', family: 'IPv4', internal: false, netmask: '', mac: '', cidr: null }] } });
   expect([some.address, some.cachedEnvs]).toEqual(['10.1.1.1', []]);
+});
+
+test('admin status is none, Relay\u2019s legacy rule or another setup, and only Linux non-root is asked', async () => {
+  const asked: string[] = [];
+  const sudo = (trueWorks: boolean, ruleThere: boolean): ProbeRun => async (command, args) => {
+    asked.push([command, ...args].join(' '));
+    if (args.includes('grep')) return { code: ruleThere ? 0 : 1, output: '' };
+    return { code: trueWorks ? 0 : 1, output: '' };
+  };
+  expect(await probeAdmin({ run: sudo(false, false), platform: 'linux', uid: 1000 })).toBe('none');
+  expect(await probeAdmin({ run: sudo(true, true), platform: 'linux', uid: 1000 })).toBe('relay_rule');
+  expect(await probeAdmin({ run: sudo(true, false), platform: 'linux', uid: 1000 })).toBe('other');
+  expect(asked.at(-1)).toBe('sudo -n grep -Fxq relay ALL=(ALL) NOPASSWD:ALL /etc/sudoers.d/relay');
+  asked.length = 0;
+  expect(await probeAdmin({ run: sudo(true, true), platform: 'linux', uid: 0 })).toBe('other');
+  expect(await probeAdmin({ run: sudo(true, true), platform: 'darwin', uid: 501 })).toBe('none');
+  expect(asked).toEqual([]);
 });

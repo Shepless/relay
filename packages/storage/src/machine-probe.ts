@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { arch, availableParallelism, networkInterfaces, platform as osPlatform, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { WorkerCapabilities } from '@relay-v3/contract';
+import { RELAY_SUDOERS, type WorkerCapabilities } from '@relay-v3/contract';
 
 const TOOL_TIMEOUT_MS = 60_000;
 const SIGNED_IN_TIMEOUT_MS = 20_000;
@@ -98,6 +98,8 @@ export interface ProbeEnv {
   readonly run?: ProbeRun;
   readonly platform?: NodeJS.Platform;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** 0 is root. */
+  readonly uid?: number;
 }
 
 async function signedInIn(tool: AiTool, folder: string, run: ProbeRun, env: NonNullable<ProbeEnv['env']>): Promise<boolean> {
@@ -185,6 +187,15 @@ export async function probeMachine(probeBrowser: () => Promise<BrowserProbe>, { 
   }
 }
 
+/** Linux only: without `sudo` rights `none`; with Relay's old permanent rule in its own file `relay_rule`; any other way of having admin rights (or being root) `other`. */
+export async function probeAdmin({ run = execProbe, platform = process.platform, uid = process.getuid?.() ?? 1 }: ProbeEnv = {}): Promise<NonNullable<WorkerCapabilities['admin']>> {
+  if (platform !== 'linux') return 'none';
+  if (uid === 0) return 'other';
+  if ((await run('sudo', ['-n', 'true'], tmpdir(), { timeoutMs: SIGNED_IN_TIMEOUT_MS })).code !== 0) return 'none';
+  const ruled = await run('sudo', ['-n', 'grep', '-Fxq', RELAY_SUDOERS.policy, RELAY_SUDOERS.file], tmpdir(), { timeoutMs: SIGNED_IN_TIMEOUT_MS });
+  return ruled.code === 0 ? 'relay_rule' : 'other';
+}
+
 /** Total bytes under `folder`; links are counted as themselves, and anything unreadable (or gone meanwhile) counts as zero. */
 async function folderBytes(folder: string): Promise<number> {
   const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
@@ -253,11 +264,11 @@ export interface MachineFacts {
 /** What this machine is and can do, in the shape a worker reports and the host shows for itself: one source for both. `version` is left out for a build that cannot update itself. */
 export async function probeMachineCapabilities(probeBrowser: () => Promise<BrowserProbe>, options: ProbeEnv & MachineFacts = {}): Promise<WorkerCapabilities> {
   const { version, envRoots, interfaces, ...env } = options;
-  const [found, cachedEnvs] = await Promise.all([probeMachine(probeBrowser, env), scanCachedEnvs(envRoots?.() ?? [])]);
+  const [found, cachedEnvs, admin] = await Promise.all([probeMachine(probeBrowser, env), scanCachedEnvs(envRoots?.() ?? []), probeAdmin(env)]);
   const address = localAddress(interfaces);
   return {
     os: osPlatform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
-    ...found, diagnostics: true, toolInstall: true, provision: true, ...(version ? { version } : {}),
+    ...found, diagnostics: true, toolInstall: true, provision: true, admin, ...(version ? { version } : {}),
     ...(address ? { address } : {}), ...(envRoots ? { cachedEnvs } : {}),
   };
 }
