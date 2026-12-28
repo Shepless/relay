@@ -71,7 +71,8 @@ describe('sandboxCommand', () => {
     const profile = cmd?.args[cmd.args.indexOf('-p') + 1] ?? '';
     expect(profile).not.toContain('/Users');
     const order = ['(deny file-read* (subpath (param "P0")))', '(allow file-read-metadata)', '(allow file-read* file-write* (subpath (param "W0")))'].map((rule) => profile.indexOf(rule));
-    expect(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]))).toBe(true);
+    expect(order.every((at) => at >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((x, y) => x - y));
     expect(cmd?.args.slice(-2)).toEqual(['/bin/ls', '-l']);
   });
 });
@@ -139,7 +140,7 @@ describe.skipIf(!live)('real box enforcement', () => {
   } as const;
   const pathDirs = (process.env.PATH ?? '').split(delimiter).filter((dir) => isAbsolute(dir) && existsSync(dir));
   const bareEnv = (home: string): NodeJS.ProcessEnv => ({ PATH: pathDirs.join(delimiter), HOME: home });
-  it.for(Object.keys(STATUS) as (keyof typeof STATUS)[])('%s reports signed in inside a box', (tool, { skip }) => {
+  it.for(Object.keys(STATUS) as (keyof typeof STATUS)[])('%s reports signed in inside a box', { timeout: 90_000 }, (tool, { skip }) => {
     const { args, signedIn } = STATUS[tool];
     const binary = pathDirs.map((dir) => join(dir, tool)).find((path) => existsSync(path));
     if (!binary) return skip(`${tool} is not installed`);
@@ -166,5 +167,5 @@ describe.skipIf(!live)('real box enforcement', () => {
     const out = boxed(boxHome);
     expect(out.status, out.stdout + out.stderr).toBe(0);
     expect(out.stdout + out.stderr).toMatch(signedIn);
-  }, 90_000);
+  });
 });
