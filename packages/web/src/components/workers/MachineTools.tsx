@@ -6,6 +6,7 @@ import { Chip } from '../relay/Extras';
 import { Input } from '../relay/Form';
 import { StatusIcon } from '../relay/Status';
 import type { Worker } from './model';
+import { SectionLabel } from './SectionLabel';
 
 /** The owner's own labels for a machine, which a project's `requires` is matched against; each add or remove saves the whole list. */
 export function MachineLabels({ labels, onSave }: { readonly labels: readonly string[]; readonly onSave: (labels: string[]) => void }) {
@@ -62,5 +63,23 @@ export function BaseTools({ capabilities }: { readonly capabilities: Worker['cap
         })}
       </div>
     </div>
+  );
+}
+
+/** Whether this machine can enforce the safety box for jobs, with the plain reason when it only partly can or cannot. Nothing from an older worker that does not report it. */
+export function SafetyBox({ capabilities }: { readonly capabilities: Worker['capabilities'] }) {
+  const sandbox = capabilities?.sandbox;
+  if (sandbox === undefined) return null;
+  const ready = sandbox.level === 'available';
+  const why = ready ? sandbox.note : sandbox.problem;
+  return (
+    <section aria-label="Safety box" className="flex min-w-0 flex-col gap-1.5">
+      <SectionLabel>Safety box</SectionLabel>
+      <div className="flex min-w-0 items-center gap-1.5 small">
+        <StatusIcon tone={ready ? 'completed' : 'failed'} size={14} />
+        <span className="font-medium">{ready ? 'Ready' : 'Unavailable'}</span>
+      </div>
+      {why !== undefined && <p className="small wrap-anywhere text-muted-foreground">{why}</p>}
+    </section>
   );
 }

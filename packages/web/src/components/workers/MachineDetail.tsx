@@ -9,7 +9,7 @@ import { Button, ButtonGroup } from '../relay/Button';
 import { Callout, Chip } from '../relay/Extras';
 import { StatusIcon } from '../relay/Status';
 import { AdminRights, InstallMissing, UpdateCallout, useProvision, useReprobe } from './machine-actions';
-import { BaseTools, MachineLabels } from './MachineTools';
+import { BaseTools, MachineLabels, SafetyBox } from './MachineTools';
 import { LoadCard, RunningNow, SavedProjectTools } from './MachineWork';
 import { missingBaseTools, type Change, type IgnoredTools, type Machine, type State } from './model';
 import { SectionLabel } from './SectionLabel';
@@ -110,6 +110,7 @@ function MachineBody({ machine, state, onChange, onState }: DetailProps) {
         <BaseTools capabilities={machine.capabilities} />
         <InstallMissing offered={missing && (machine.main || (machine.online && machine.capabilities?.provision === true))} provision={provision} />
       </section>
+      <SafetyBox capabilities={machine.capabilities} />
       <AdminRights machine={machine} onState={onState} />
       <SavedProjectTools envs={machine.cachedEnvs} />
       <MachineLabels labels={machine.labels} onSave={(labels) => onChange({ op: 'setLabels', ...(worker && { workerId: worker.id }), labels })} />

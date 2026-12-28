@@ -5,6 +5,7 @@
 import { MAX_PROJECT_CHECKS, normalizeCheckCwd } from './checks';
 import { isId, type JobId, type WorkerId } from './ids';
 import { count, runId, runner } from './rpc/common';
+import { sandboxCapability } from './sandbox';
 import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, refine, string, type Infer, type Schema } from './schema';
 
 const WORKER_PROTOCOL_VERSION = 1;
@@ -150,6 +151,8 @@ export const workerCapabilities = object({
   provision: optional(boolean()),
   /** Whether the worker has no admin rights, Relay's old permanent rule, or some other setup. Reported only by a daemon that answers `drop_admin`. */
   admin: optional(oneOf(WORKER_ADMIN_STATES)),
+  /** Whether this machine enforces the safety box for jobs. Present only from a daemon that can run boxed jobs. */
+  sandbox: optional(sandboxCapability),
   /** The Relay release the daemon runs; left out by a daemon built from source or from before it reported one, which cannot update itself. */
   version: optional(text(32)),
   ...workerMachineFacts,

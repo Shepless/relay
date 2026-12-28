@@ -7,6 +7,8 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'n
 import { arch, availableParallelism, networkInterfaces, platform as osPlatform, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { RELAY_SUDOERS, type WorkerCapabilities } from '@relay-v3/contract';
+import { realSandboxHost } from './sandbox/launcher';
+import { probeSandbox } from './sandbox/probe';
 
 const TOOL_TIMEOUT_MS = 60_000;
 const SIGNED_IN_TIMEOUT_MS = 20_000;
@@ -264,11 +266,11 @@ export interface MachineFacts {
 /** What this machine is and can do, in the shape a worker reports and the host shows for itself: one source for both. `version` is left out for a build that cannot update itself. */
 export async function probeMachineCapabilities(probeBrowser: () => Promise<BrowserProbe>, options: ProbeEnv & MachineFacts = {}): Promise<WorkerCapabilities> {
   const { version, envRoots, interfaces, ...env } = options;
-  const [found, cachedEnvs, admin] = await Promise.all([probeMachine(probeBrowser, env), scanCachedEnvs(envRoots?.() ?? []), probeAdmin(env)]);
+  const [found, cachedEnvs, admin, sandbox] = await Promise.all([probeMachine(probeBrowser, env), scanCachedEnvs(envRoots?.() ?? []), probeAdmin(env), probeSandbox({ host: { ...realSandboxHost, platform: env.platform ?? process.platform } })]);
   const address = localAddress(interfaces);
   return {
     os: osPlatform(), arch: arch(), cpuCores: availableParallelism(), memoryMb: Math.floor(totalmem() / (1024 * 1024)),
-    ...found, diagnostics: true, toolInstall: true, provision: true, admin, ...(version ? { version } : {}),
+    ...found, diagnostics: true, toolInstall: true, provision: true, admin, sandbox, ...(version ? { version } : {}),
     ...(address ? { address } : {}), ...(envRoots ? { cachedEnvs } : {}),
   };
 }
