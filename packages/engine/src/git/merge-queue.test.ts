@@ -11,7 +11,7 @@ import { liveAdapters, type LiveDeps } from '../pipeline/adapters';
 import { RemoteJobError, type RemoteJobs } from '../pipeline/remote-jobs';
 import type { LeaseClient } from '../views/session';
 import { PipelineCoordinator } from '../pipeline/coordinator';
-import type { StepAdapter, StepContext } from '../pipeline/runner';
+import type { StepAdapter, StepAdapters, StepContext } from '../pipeline/runner';
 import { MergeQueue, reconcileAfterRestart, type Landed, type Worktree, type WorkflowRunner, type Worktrees } from '../index';
 
 let repo: ReturnType<typeof tempRepo>;
@@ -57,6 +57,15 @@ function testQueue(conn: SqlConnection, worktrees: Worktrees, answers: boolean[]
   const queue = new MergeQueue({ conn, worktrees, retest, ...(run ? { run } : {}) });
   queue.on('landed', (event) => landed.push(event));
   return { queue, landed, retested };
+}
+
+/** Scripted steps whose check, like the real one, records the build commit it passed on. */
+function checkedAdapters(worktrees: Worktrees, merge: MergeQueue): StepAdapters {
+  const scripted = scriptedAdapters().adapters;
+  const command: StepAdapter = {
+    run: async (context) => ({ ...(await scripted.command.run(context)), headCommit: sh(String(worktrees.buildFor(context.runId)?.path), 'rev-parse', 'HEAD') }),
+  };
+  return { ...scripted, command, merge };
 }
 
 const lastError = (conn: SqlConnection, sliceId: string): unknown =>
@@ -118,7 +127,7 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   sh(repo.repo, 'checkout', '--quiet', '--detach');
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
   const { queue, landed, retested } = testQueue(conn, worktrees, [false]);
-  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  const runner = testRunner(conn, checkedAdapters(worktrees, queue), clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
   const s1Tip = sh(String(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))?.path), 'rev-parse', 'HEAD');
   const s2Path = String(worktrees.buildFor(String(runtimeRow(conn, 's2').run_id))?.path);
@@ -166,6 +175,22 @@ test('a build rebased by a merge recovery its check has not confirmed is re-test
 
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
   expect(retested).toHaveLength(1);
+  expect(landed.map(({ retested: again }) => again)).toEqual([true]);
+});
+
+test('a manual commit added to a slice branch after its check passed is re-tested before landing, even on an unmoved main', async () => {
+  const conn = testProject();
+  setCheck(conn);
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { queue, landed, retested } = testQueue(conn, worktrees);
+  const runner = testRunner(conn, checkedAdapters(worktrees, queue), testClock());
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' } });
+  const runId = String(runtimeRow(conn, 's1').run_id);
+  while (sliceRow(conn, 's1').step !== 'merge') await runner.advance('s1');
+  commit(String(worktrees.buildFor(runId)?.path), { 'manual.txt': 'm' }, 'manual');
+
+  expect(await runner.run('s1')).toEqual({ status: 'done' });
+  expect(retested.map(({ files }) => files.includes('manual.txt'))).toEqual([true]);
   expect(landed.map(({ retested: again }) => again)).toEqual([true]);
 });
 
@@ -246,7 +271,7 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one is rep
     conn, worktrees, blobs: new BlobStore(join(repo.root, 'blobs')), now: clock.now, snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
     deployment: () => Promise.reject(new Error('no release here')), spawn: () => { throw new Error('no runner here'); }, tools: undefined as never,
   });
-  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: live.mergeQueue }, clock);
+  const runner = testRunner(conn, checkedAdapters(worktrees, live.mergeQueue), clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, s3: { 'c.txt': 'c' } });
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 

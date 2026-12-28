@@ -582,7 +582,9 @@ function checkStep(deps: LiveDeps): StepAdapter {
       const recovered = new RuntimeStore(deps.conn).inMergeRecovery(runId) && await pendingResolution(deps.worktrees, runId);
       if (ran.passed) {
         if (recovered) await clearResolution(deps.worktrees, runId);
-        return { outcome: 'succeeded', summary: ran.summary };
+        // The commit that passed: a merge without a re-test lands only this exact tip. Unreadable means none is recorded, so the merge re-tests.
+        const headCommit = await revParse(build.path, 'HEAD').catch(() => undefined);
+        return { outcome: 'succeeded', summary: ran.summary, ...(headCommit ? { headCommit, worktreeId: build.id } : {}) };
       }
       if (!recovered || ran.failureKind === 'tests_failed') return failed(ran.summary, undefined, ran.failureKind);
       await rollbackResolution(deps.worktrees, build);

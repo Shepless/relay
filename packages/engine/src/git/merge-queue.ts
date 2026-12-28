@@ -71,9 +71,9 @@ const SET_SOLO = "UPDATE step_dispatches SET config_json = json_set(coalesce(con
 const PREVIOUS_MERGE = `SELECT outcome, json_extract(config_json, '$.soloNext') AS solo FROM step_dispatches
   WHERE run_id = ? AND step_name = ? AND id <> ? ORDER BY rowid DESC LIMIT 1`;
 /** Marks a merge dispatch whose own rebased tree passed: unlike a batch's pass, it vouches for the branch as it now is. */
-const SET_CHECKED = "UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.checked', json('true')) WHERE id = ?";
+const SET_CHECKED = "UPDATE step_dispatches SET config_json = json_set(coalesce(config_json, '{}'), '$.checked', json('true')), head_commit = ? WHERE id = ?";
 /** The run's latest dispatch that either may have edited the build or checked it. */
-const LAST_EDIT_OR_CHECK = `SELECT step_type AS type, outcome, json_extract(config_json, '$.checked') AS checked FROM step_dispatches
+const LAST_EDIT_OR_CHECK = `SELECT step_type AS type, outcome, json_extract(config_json, '$.checked') AS checked, head_commit AS commitId FROM step_dispatches
   WHERE run_id = ? AND (step_type IN ('agent', 'repair', 'command') OR json_extract(config_json, '$.checked') = 1)
   ORDER BY rowid DESC LIMIT 1`;
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
@@ -345,16 +345,21 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   private async landsAsTested(runId: string, main: string, tip: string): Promise<boolean> {
     const { worktrees } = this.options;
     const repo = worktrees.project.repoDir;
-    return this.hasPassedCheck(runId) && (await isAncestor(repo, main, tip)) && !(await pendingResolution(worktrees, runId))
+    return this.passedCheckAt(runId, tip) && (await isAncestor(repo, main, tip)) && !(await pendingResolution(worktrees, runId))
       && (await refOf(repo, UNTESTED_REF(runId))) === null;
   }
 
-  /** Whether the project's check passed on the run's build since its last edit; true when there is no check to pass. */
-  private hasPassedCheck(runId: string): boolean {
+  /**
+   * Whether the project's check passed on exactly `tip` since the run's last edit; true when there is no check to pass.
+   * A tip other than the commit the check recorded (a manual commit on the slice branch) or no recorded commit was never tested.
+   */
+  private passedCheckAt(runId: string, tip: string): boolean {
     const { conn } = this.options;
     if (readProjectChecks(conn).length === 0) return true;
-    const last = conn.prepare(LAST_EDIT_OR_CHECK).get(runId) as { type: string; outcome: string | null; checked: number | null } | undefined;
-    return last?.checked === 1 || (last?.type === 'command' && last.outcome === 'succeeded');
+    const last = conn.prepare(LAST_EDIT_OR_CHECK).get(runId) as
+      { type: string; outcome: string | null; checked: number | null; commitId: string | null } | undefined;
+    const passed = last?.checked === 1 || (last?.type === 'command' && last.outcome === 'succeeded');
+    return passed && last?.commitId === tip;
   }
 
   /** Rebases the build onto `main`, tests it again and lands it if it passes; gives way on a conflict. */
@@ -375,8 +380,9 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     await runGit(build.path, ['checkout', '--quiet', '-B', branch], signal);
     this.options.worktrees.events.emit({ type: 'branch.moved', branch });
     await runGit(build.path, ['update-ref', '-d', UNTESTED_REF(context.runId)], signal);
-    this.options.conn.transaction(() => this.options.conn.prepare(SET_CHECKED).run(context.dispatchId));
-    return this.finish(context, build, lane, await revParse(build.path, 'HEAD'), true);
+    const tested = await revParse(build.path, 'HEAD');
+    this.options.conn.transaction(() => this.options.conn.prepare(SET_CHECKED).run(tested, context.dispatchId));
+    return this.finish(context, build, lane, tested, true);
   }
 
   /**

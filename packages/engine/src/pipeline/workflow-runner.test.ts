@@ -623,10 +623,10 @@ describe('live delivery steps', () => {
       const steps = conn.prepare('SELECT step_name AS step, findings_json AS findings, head_commit AS head, worktree_id AS worktree FROM step_dispatches ORDER BY rowid').all();
       expect(steps).toEqual([
         { step: 'build', findings: null, head: expect.any(String), worktree: expect.any(String) },
-        { step: 'test', findings: null, head: null, worktree: null },
+        { step: 'test', findings: null, head: expect.any(String), worktree: expect.any(String) },
         { step: 'review', findings: '["Rename x"]', head: null, worktree: null },
         { step: 'repair', findings: null, head: sh(repo, 'rev-parse', 'main'), worktree: expect.any(String) },
-        { step: 'test', findings: null, head: null, worktree: null },
+        { step: 'test', findings: null, head: expect.any(String), worktree: expect.any(String) },
         { step: 'review', findings: null, head: null, worktree: null },
         { step: 'merge', findings: null, head: null, worktree: null },
       ]);
