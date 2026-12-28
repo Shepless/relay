@@ -12,6 +12,7 @@ const bindings = (target: object, source = 'saved', problem: string | null = nul
   deployment: { target, source, problem, ...(suggestedCompanions.length > 0 ? { suggestedCompanions } : {}) },
   preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
   events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+  work: { integrationKey: 'relay-local', connectionId: null, source: 'default' },
 });
 const connection = (id: string, label: string, status = 'connected') => ({
   id, integrationKey: 'docker-registry', label, config: { registry: 'docker.io', username: 'me' }, hasSecret: true, secretHint: '••••a1b2',

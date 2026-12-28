@@ -294,6 +294,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
       deployment: { target: { integrationKey: 'docker-registry', connectionId: 'c1', registry: 'ghcr.io', image: 'acme/app' }, source: 'saved', problem: null },
       preview: { integrationKey: 'local-docker', connectionId: null, source: 'saved' },
       events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+      work: { integrationKey: 'relay-local', connectionId: null, source: 'default' },
     },
     bad: { op: 'reset', area: 'billing' },
     badPath: '$.area',

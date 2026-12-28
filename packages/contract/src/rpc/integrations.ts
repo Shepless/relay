@@ -1,5 +1,5 @@
 import { companionImagesSchema, detectedCompanionSchema } from '../companions';
-import { INTEGRATION_AREAS, INTEGRATION_KEYS, integrationConnectionSchema, integrationDefinitionSchema } from '../integrations';
+import { DEPLOYMENT_KEYS, INTEGRATION_AREAS, INTEGRATION_KEYS, integrationConnectionSchema, integrationDefinitionSchema } from '../integrations';
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, refine, string } from '../schema';
 import { MCP_AUTH_MODES, MCP_ROLE_SCOPES, mcpServerSchema } from '../mcp';
 import { count, name, procedure, timestamp } from './common';
@@ -41,7 +41,7 @@ const area = oneOf(INTEGRATION_AREAS);
  * `tag` or registry target may ask for a `githubRelease`.
  */
 const deploymentTarget = object({
-  integrationKey: oneOf(INTEGRATION_KEYS),
+  integrationKey: oneOf(DEPLOYMENT_KEYS),
   mode: optional(oneOf(['none', 'tag', 'command'])),
   command: optional(name),
   connectionId: optional(name),
@@ -53,8 +53,11 @@ const deploymentTarget = object({
   githubRelease: optional(boolean()),
 });
 
-/** Which integration serves an Area other than deployment: the owner's saved binding, or the first integration that serves it. */
-const areaBinding = object({ integrationKey: oneOf(INTEGRATION_KEYS), connectionId: nullable(name), source: oneOf(['saved', 'default']) });
+/**
+ * Which integration serves an Area other than deployment: the owner's saved binding, or that Area's stated default. A
+ * saved key Relay no longer offers for the Area is echoed as stored (hence a plain name) with a `problem`, never swapped for the default.
+ */
+const areaBinding = object({ integrationKey: name, connectionId: nullable(name), source: oneOf(['saved', 'default']), problem: optional(string()) });
 
 const testStatus = nullable(number({ integer: true, min: 0 }));
 /** One repository's push check, as `images` named it. */
@@ -126,7 +129,7 @@ export const INTEGRATION_PROCEDURES = {
     discriminated(
       'op',
       object({ op: literal('get') }),
-      object({ op: literal('save'), binding: object({ area, ...deploymentTarget.shape }) }),
+      object({ op: literal('save'), binding: object({ area, ...deploymentTarget.shape, integrationKey: oneOf(INTEGRATION_KEYS) }) }),
       object({ op: literal('reset'), area }),
     ),
     object({
@@ -143,6 +146,7 @@ export const INTEGRATION_PROCEDURES = {
       }),
       preview: areaBinding,
       events: areaBinding,
+      work: areaBinding,
     }),
   ),
 } as const;

@@ -8,6 +8,7 @@ const bindings = (target: object) => ({
   deployment: { target, source: 'saved', problem: null },
   preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
   events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+  work: { integrationKey: 'relay-local', connectionId: null, source: 'default' },
 });
 const host = (state: string) => ({ version: '1', updateAvailable: null, capabilities: { gh: { installed: state !== 'missing', state, version: null, detail: null }, docker: { installed: true, state: 'ready', version: null, detail: null, daemonRunning: true, composeAvailable: true, viaSidecar: false } } });
 

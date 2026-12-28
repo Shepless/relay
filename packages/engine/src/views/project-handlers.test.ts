@@ -317,6 +317,7 @@ test('integrations.bindings answers every Area, binds and resets them, and refus
     deployment: { source: 'detected', problem: null },
     preview: { integrationKey: 'local-docker', connectionId: null, source: 'default' },
     events: { integrationKey: 'relay', connectionId: null, source: 'default' },
+    work: { integrationKey: 'relay-local', connectionId: null, source: 'default' },
   });
   // An Area takes only an integration that serves it; a registry deployment needs its connection, and its build files lie inside the repository.
   await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'events', integrationKey: 'docker-registry' } })).rejects.toThrow('docker-registry does not serve events');
@@ -332,6 +333,22 @@ test('integrations.bindings answers every Area, binds and resets them, and refus
   expect(await rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'preview', integrationKey: 'local-docker' } })).toMatchObject({
     preview: { integrationKey: 'local-docker', source: 'saved' },
   });
+  // Saving the Work Source leaves the deployment and the settings stored beside it alone; a choice Relay no longer offers is refused, not replaced.
+  await expect(rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'work', integrationKey: 'local-docker' } })).rejects.toThrow('local-docker does not serve work');
+  engine.conn.db.exec("INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES ('work', 'relay-local', NULL, '{\"keep\":1}', 1)");
+  expect(await rpc(engine, 'integrations.bindings', { op: 'save', binding: { area: 'work', integrationKey: 'relay-local' } })).toMatchObject({
+    work: { integrationKey: 'relay-local', source: 'saved' }, deployment: { target: { integrationKey: 'docker-registry', registry: 'ghcr.io' }, source: 'saved' },
+  });
+  expect(engine.conn.prepare("SELECT config_json AS c FROM project_integrations WHERE area = 'work'").get()).toEqual({ c: '{"keep":1}' });
+  engine.conn.db.exec("UPDATE project_integrations SET integration_key = 'gone' WHERE area = 'work'");
+  // A choice Relay no longer offers is flagged in place, so the other Areas (the deployment included) still read.
+  const stale = await rpc(engine, 'integrations.bindings', { op: 'get' });
+  expect(stale).toMatchObject({
+    work: { integrationKey: 'gone', source: 'saved', problem: expect.stringContaining('saved work choice "gone" is not available') },
+    deployment: { target: { integrationKey: 'docker-registry' }, source: 'saved' }, preview: { integrationKey: 'local-docker', source: 'saved' },
+  });
+  expect(stale.preview).not.toHaveProperty('problem');
+  expect(await rpc(engine, 'integrations.bindings', { op: 'reset', area: 'work' })).toMatchObject({ work: { integrationKey: 'relay-local', source: 'default' } });
   // A saved registry whose Dockerfile has since gone is flagged on read, not refused.
   rmSync(join(engine.dir, 'Dockerfile'));
   expect(await rpc(engine, 'integrations.bindings', { op: 'get' })).toMatchObject({ deployment: { source: 'saved', problem: 'The repository has no file Dockerfile' } });

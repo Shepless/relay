@@ -6,13 +6,15 @@ import { type CompanionImage } from './companions';
 import { name, timestamp } from './rpc/common';
 import { boolean, nullable, object, oneOf, optional, record, string, type Infer } from './schema';
 
-export const INTEGRATION_AREAS = ['deployment', 'preview', 'events'] as const;
+export const INTEGRATION_AREAS = ['deployment', 'preview', 'events', 'work'] as const;
 type IntegrationArea = (typeof INTEGRATION_AREAS)[number];
 
 /** How a connection signs in. Widen with `oauth_device` when an integration needs it. */
 const INTEGRATION_AUTH_MODES = ['none', 'credentials', 'token'] as const;
 
-export const INTEGRATION_KEYS = ['relay', 'local-docker', 'docker-registry'] as const;
+/** The integrations a release can publish through: the only keys a `DeploymentTarget` carries. */
+export const DEPLOYMENT_KEYS = ['relay', 'local-docker', 'docker-registry'] as const;
+export const INTEGRATION_KEYS = [...DEPLOYMENT_KEYS, 'relay-local'] as const;
 
 /** An image built from the repository and pushed to a registry, with the companion images one release pushes beside it. */
 interface RegistryImage {
@@ -47,6 +49,7 @@ const integrationAreasSchema = object({
   deployment: optional(object({ ...areaLabel, strategy: oneOf(['relay', 'oci_registry']), authenticated: boolean() })),
   preview: optional(object({ ...areaLabel, adapter: oneOf(['web-compose']) })),
   events: optional(object(areaLabel)),
+  work: optional(object(areaLabel)),
 });
 
 export const integrationDefinitionSchema = object({
@@ -113,6 +116,17 @@ export const INTEGRATION_CATALOG: readonly IntegrationDefinition[] = [
     authMode: 'credentials',
     areas: {
       deployment: { label: 'Docker / OCI Registry', strategy: 'oci_registry', authenticated: true },
+    },
+  },
+  {
+    key: 'relay-local',
+    name: 'Relay Local',
+    logo: 'relay',
+    description: "Work and backlog kept inside Relay's own roadmap.",
+    builtIn: true,
+    authMode: 'none',
+    areas: {
+      work: { label: 'Relay Local Roadmap' },
     },
   },
 ];

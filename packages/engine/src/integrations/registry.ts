@@ -120,7 +120,7 @@ function targetFrom(key: unknown, fields: Fields): DeploymentTarget | undefined 
 }
 
 /** A deployment target from a binding the owner or Lead saves, or what it still needs. */
-function targetOrThrow(key: DeploymentKey, fields: Fields): DeploymentTarget {
+function targetOrThrow(key: string, fields: Fields): DeploymentTarget {
   const target = targetFrom(key, fields);
   if (target) return target;
   const needs = key === 'relay' ? 'a mode (and a command for "command")' : key === 'docker-registry' ? 'a connectionId, registry and image' : 'a registry and image';
@@ -196,6 +196,11 @@ const DEPLOYMENT = 'deployment' satisfies Area;
 const BOUND = 'SELECT integration_key AS key, connection_id AS connectionId, config_json AS config FROM project_integrations WHERE area = ?';
 const SAVE = `INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
   ON CONFLICT (area) DO UPDATE SET integration_key = ?2, connection_id = ?3, config_json = ?4, updated_at = ?5`;
+// Saving an Area's own integration again keeps the settings stored beside it; only a different integration starts clean.
+const SAVE_AREA = `INSERT INTO project_integrations (area, integration_key, connection_id, config_json, updated_at) VALUES (?1, ?2, ?3, '{}', ?4)
+  ON CONFLICT (area) DO UPDATE SET config_json = CASE WHEN integration_key = ?2 THEN config_json ELSE '{}' END, integration_key = ?2, connection_id = ?3, updated_at = ?4`;
+/** What serves each Area other than deployment while the owner has saved nothing: stated, never inferred from catalog order. */
+const AREA_DEFAULTS = { preview: 'local-docker', events: 'relay', work: 'relay-local' } as const;
 const UNBIND = 'DELETE FROM project_integrations WHERE area = ?';
 const LEGACY = 'SELECT release_target AS value FROM project_settings WHERE id = 1';
 const CLEAR_LEGACY = 'UPDATE project_settings SET release_target = NULL WHERE id = 1';
@@ -245,25 +250,28 @@ export class ProjectIntegrationsStore {
     return valid;
   }
 
-  /** The integration serving `area`: the saved binding, else the first integration the catalog lists for it. */
-  areaBinding(area: Area): AreaBinding {
+  /**
+   * The integration serving `area`: the saved binding, else the Area's default. A saved choice Relay no longer offers is
+   * answered as stored with a `problem`, never swapped for the default, and without failing the other Areas' read.
+   */
+  areaBinding(area: Exclude<Area, 'deployment'>): AreaBinding {
     const row = this.conn.prepare(BOUND).get(area) as { key: string; connectionId: string | null } | undefined;
-    const saved = row && integrationByKey(row.key);
-    if (row && saved) return { integrationKey: saved.key, connectionId: row.connectionId, source: 'saved' };
-    const [first] = integrationsForArea(area);
-    if (!first) throw new Error(`No integration serves ${area}`);
-    return { integrationKey: first.key, connectionId: null, source: 'default' };
+    if (!row) return { integrationKey: AREA_DEFAULTS[area], connectionId: null, source: 'default' };
+    const saved = integrationByKey(row.key);
+    const binding = { integrationKey: row.key, connectionId: row.connectionId, source: 'saved' } as const;
+    if (saved && integrationsForArea(area).includes(saved)) return binding;
+    return { ...binding, problem: `The saved ${area} choice "${row.key}" is not available. Choose another or reset it to use ${AREA_DEFAULTS[area]}.` };
   }
 
   /** Binds an Area to `binding`'s integration (a deployment to its whole target); throws when the integration does not serve it. Inside a transaction. */
   saveBinding(binding: BindingSave, at: number): void {
     const { area, ...fields } = binding;
+    assertServes(area, fields.integrationKey);
     if (area === DEPLOYMENT) {
       this.saveDeployment(targetOrThrow(fields.integrationKey, fields), at);
       return;
     }
-    assertServes(area, fields.integrationKey);
-    this.conn.prepare(SAVE).run(area, fields.integrationKey, null, '{}', at);
+    this.conn.prepare(SAVE_AREA).run(area, fields.integrationKey, null, at);
   }
 
   /**

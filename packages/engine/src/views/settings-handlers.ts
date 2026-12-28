@@ -157,7 +157,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       const suggestedCompanions = suggestionsFor(target, repoDir);
       return {
         deployment: { target, source, problem: unreadable ?? deploymentProblem(target, repoDir), ...(unreadable === undefined ? {} : { unreadable: true }), ...(suggestedCompanions.length > 0 ? { suggestedCompanions } : {}) },
-        preview: store.areaBinding('preview'), events: store.areaBinding('events'),
+        preview: store.areaBinding('preview'), events: store.areaBinding('events'), work: store.areaBinding('work'),
       };
     },
     'release.settings': async (input) => {
