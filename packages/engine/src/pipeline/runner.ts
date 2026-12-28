@@ -8,7 +8,7 @@ import { commitMoves, holdOf, stepLabel, writeMove, type HoldDetail, type Move, 
 import { isRunnerAbort, laneOf, onFailure, REBASE_REPAIR, REPLAN, recheckStep, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind, type RepairLane } from './policy';
 import { attachPaired } from './paired';
 import { RemoteJobError } from './remote-jobs';
-import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
+import { RuntimeStore, WORKER_LOST, type Counters, type Decision, type DispatchEnd, type LaneTag, type SliceRuntime, type TriedRoute } from './runtime';
 
 /** What a step adapter is given for one dispatch. */
 export interface StepContext {
@@ -461,8 +461,8 @@ export class WorkflowRunner {
   }
 
   /** Opens a dispatch of `step` and records the move, inside the caller's transaction. */
-  private openStep(rt: SliceRuntime, step: WorkflowStep, at: number, round?: string): Opened {
-    const opened = this.store.openDispatch(rt.runId, step, at, round);
+  private openStep(rt: SliceRuntime, step: WorkflowStep, at: number, lane?: LaneTag): Opened {
+    const opened = this.store.openDispatch(rt.runId, step, at, lane);
     this.write({ sliceId: rt.sliceId, event: 'dispatch', runId: rt.runId, dispatchId: opened.id, at, data: { step: step.step_name, attempt: opened.attempt } });
     return opened;
   }
@@ -487,7 +487,7 @@ export class WorkflowRunner {
     const at = this.now();
     const round = randomUUID();
     const opened = this.conn.transaction(() => {
-      const lanes = Array.from({ length: laneCount }, () => this.openStep(rt, step, at, round));
+      const lanes = Array.from({ length: laneCount }, (_, lane) => this.openStep(rt, step, at, { round, lane, firstTry: true }));
       this.clearRetry(rt, at);
       return lanes;
     });
@@ -541,7 +541,7 @@ export class WorkflowRunner {
       const ended = open;
       open = this.conn.transaction(() => {
         this.store.finishDispatch(ended.id, toEnd(result), this.now());
-        return this.openStep(rt, step, this.now(), shared.round);
+        return this.openStep(rt, step, this.now(), { round: shared.round, lane, firstTry: false });
       });
     }
   }

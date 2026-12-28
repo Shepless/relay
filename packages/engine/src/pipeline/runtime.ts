@@ -105,6 +105,16 @@ export interface Decision {
   readonly reason: string;
 }
 
+/**
+ * Where a dispatch sits in a parallel round, kept in `config_json` (no table): `round` ties the lanes that ran side by side,
+ * `lane` is the lane's 0-based slot, and `firstTry` is false for a fallback a crashed lane was reopened on.
+ */
+export interface LaneTag {
+  readonly round: string;
+  readonly lane: number;
+  readonly firstTry: boolean;
+}
+
 /** The deadlines a dispatch carries in `config_json`, so the watchdog judges it without its workflow. */
 export interface DispatchDeadlines {
   readonly timeoutMs: number;
@@ -433,13 +443,13 @@ export class RuntimeStore {
     );
   }
 
-  /** Opens the next attempt of `step` in the run; `round` tags every lane of one dual review. Returns its id and attempt number. */
-  openDispatch(runId: string, step: WorkflowStep, at: number, round?: string): { id: DispatchId; attempt: number } {
+  /** Opens the next attempt of `step` in the run; `lane` tags a parallel lane (see `LaneTag`), a single-model dispatch has none. Returns its id and attempt number. */
+  openDispatch(runId: string, step: WorkflowStep, at: number, lane?: LaneTag): { id: DispatchId; attempt: number } {
     const id = randomUUID();
     if (!isId('dispatch', id)) throw new Error(`randomUUID gave a non-canonical id ${id}`);
     const { n: attempt } = this.conn.prepare(NEXT_ATTEMPT).get(runId, step.step_name) as { n: number };
-    const deadlines: DispatchDeadlines & { round?: string } = {
-      timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms, ...(round ? { round } : {}),
+    const deadlines: DispatchDeadlines & Partial<LaneTag> = {
+      timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms, ...lane,
     };
     this.conn.prepare(INSERT_DISPATCH).run(
       id, step.step_name, step.step_type, step.role ?? null, attempt, JSON.stringify(deadlines), at, at, runId,

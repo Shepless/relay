@@ -987,6 +987,13 @@ describe('dual parallel review', () => {
       { outcome: 'succeeded', model: 'gemini-3-pro', kind: null },
       { outcome: 'failed', model: 'gpt-5', kind: 'runner_error' },
     ]);
+    // Lanes carry round, slot and first-try in config_json; single-model steps stay untagged. R1 lanes 0/1 share a round; R2's lane 0 is a new round.
+    const tags = conn2.prepare("SELECT step_name AS step, json_extract(config_json, '$.round') AS round, json_extract(config_json, '$.lane') AS lane, json_extract(config_json, '$.firstTry') AS first FROM step_dispatches ORDER BY rowid").all() as { step: string; round: string | null; lane: number | null; first: number | null }[];
+    expect(tags.filter((t) => t.step !== 'review').every((t) => t.round === null && t.lane === null && t.first === null)).toBe(true);
+    const reviews = tags.filter((t) => t.step === 'review');
+    expect(reviews.map((t) => [t.lane, t.first])).toEqual([[0, 1], [1, 1], [0, 1]]);
+    expect(reviews[0]?.round).toBe(reviews[1]?.round);
+    expect(reviews[2]?.round).not.toBe(reviews[0]?.round);
     expect(runtimeRow(conn2, 's1')).toMatchObject({ retry_count: 0, next_retry_at: clock.now() });
     expect(conn2.prepare("SELECT count(*) AS n FROM pipeline_events WHERE kind = 'review_switch'").get()).toEqual({ n: 1 });
   });
