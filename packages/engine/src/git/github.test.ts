@@ -79,10 +79,16 @@ test('upsertPullRequest creates a pull request with its body on stdin and reads 
 });
 
 test('upsertPullRequest edits the open pull request from the same branch', async () => {
-  const { run, calls } = fake(out('[{"number":42,"url":"https://github.com/octo/widgets/pull/42"}]'), out('https://github.com/octo/widgets/pull/42\n'));
+  const { run, calls } = fake(out('[{"isCrossRepository":false,"number":42,"url":"https://github.com/octo/widgets/pull/42"}]'), out('https://github.com/octo/widgets/pull/42\n'));
   expect(await upsertPullRequest('/r', run, { head: 'b', base: 'main', title: 'T', body: 'new body' })).toEqual({ ok: true, value: { number: 42, url: 'https://github.com/octo/widgets/pull/42' } });
-  expect(calls[0]!.args).toEqual(['pr', 'list', '--head', 'b', '--base', 'main', '--state', 'open', '--json', 'number,url', '--limit', '1']);
+  expect(calls[0]!.args).toEqual(['pr', 'list', '--head', 'b', '--base', 'main', '--state', 'open', '--author', '@me', '--json', 'number,url,isCrossRepository']);
   expect(calls[1]).toEqual({ command: 'gh', args: ['pr', 'edit', '42', '--title', 'T', '--body-file', '-'], input: 'new body' });
+});
+
+test('upsertPullRequest ignores a same-named fork pull request and opens its own', async () => {
+  const { run, calls } = fake(out('[{"isCrossRepository":true,"number":7,"url":"https://github.com/octo/widgets/pull/7"}]'), out('https://github.com/octo/widgets/pull/43\n'));
+  expect(await upsertPullRequest('/r', run, { head: 'b', base: 'main', title: 'T', body: '' })).toEqual({ ok: true, value: { number: 43, url: 'https://github.com/octo/widgets/pull/43' } });
+  expect(calls.map((c) => c.args[1])).toEqual(['list', 'create']);
 });
 
 test('upsertPullRequest refuses an open-PR listing it cannot read instead of creating a duplicate', async () => {

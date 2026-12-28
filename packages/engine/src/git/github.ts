@@ -155,11 +155,12 @@ export async function upsertPullRequest(
   run: RunCommand,
   pr: { readonly head: string; readonly base: string; readonly title: string; readonly body: string },
 ): Promise<Outcome<PullRequestRef>> {
-  const open = await run('gh', ['pr', 'list', '--head', pr.head, '--base', pr.base, '--state', 'open', '--json', 'number,url', '--limit', '1'], repoDir);
+  const open = await run('gh', ['pr', 'list', '--head', pr.head, '--base', pr.base, '--state', 'open', '--author', '@me', '--json', 'number,url,isCrossRepository'], repoDir);
   if (!open.ok) return open;
   const existing = parseJson(open.stdout);
   if (!Array.isArray(existing)) return failed('The GitHub CLI listed open pull requests in a form Relay cannot read');
-  const found = isRecord(existing[0]) ? existing[0] : null;
+  // A fork's pull request can share this branch name; only our own same-repository one may be adopted.
+  const found = existing.find((entry): entry is Record<string, unknown> => isRecord(entry) && entry.isCrossRepository === false) ?? null;
   if (found) {
     if (typeof found.number !== 'number' || typeof found.url !== 'string') return failed('The GitHub CLI listed a pull request in a form Relay cannot read');
     const edited = await run('gh', ['pr', 'edit', String(found.number), '--title', pr.title, '--body-file', '-'], repoDir, pr.body);
