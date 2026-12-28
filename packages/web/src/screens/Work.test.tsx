@@ -623,3 +623,29 @@ test('quick-composer-start: a task started from the Archived scope shows in the 
   expect(railItem('Quick tasks').getAttribute('aria-selected')).toBe('true');
   expect(card(QUICK)).not.toBeNull();
 });
+
+test('work-ui-archive-slice: a quick task archives at once, a stopped one only after the workspace warning, with stopIfActive', async () => {
+  const screen = await render();
+  const stopped = { ...quickTask, sliceId: sid(61), title: 'Halted task', state: 'active' as const, hold: { code: 'stopped' as const, reason: 'stopped', since: 1 } };
+  await screen.show('quickTasks', { tasks: [{ ...quickTask, state: 'planned' as const, currentStep: null }, stopped] });
+  await click(railItem('Quick tasks'));
+  await click(button('Archive', card(QUICK)));
+  expect(screen.calls('roadmap.archiveSlice')).toEqual([{ sliceId: QUICK, archived: true }]);
+  await screen.answer('roadmap.archiveSlice', { ok: true });
+  await click(button('Archive', card(stopped.sliceId)));
+  expect(screen.calls('roadmap.archiveSlice')).toHaveLength(1);
+  expect(dialog()?.textContent).toContain('discards its unfinished workspace');
+  await click(button('Stop and archive', dialog() as HTMLElement));
+  expect(screen.calls('roadmap.archiveSlice').at(-1)).toEqual({ sliceId: stopped.sliceId, archived: true, stopIfActive: true });
+});
+
+test('work-ui-restore-slice: the Archived scope lists archived slices and quick tasks, and Restore brings one back and reads again', async () => {
+  const screen = await render();
+  await click(seg('Archived'));
+  await screen.answer('roadmap.get', { milestones: [], archivedSlices: [{ ...slice(LATER, 'Migrate', { archivedAt: Date.now() - HOUR }), milestoneId: M2 }], archivedQuickTasks: [slice(QUICK, 'Fix a typo', { archivedAt: Date.now() - HOUR })] });
+  expect(byLabel('Archived slices').textContent).toContain('Migrate');
+  await click(button('Restore', byLabel('Archived quick tasks')));
+  expect(screen.calls('roadmap.archiveSlice')).toEqual([{ sliceId: QUICK, archived: false }]);
+  await screen.answer('roadmap.archiveSlice', { ok: true });
+  expect(screen.calls('roadmap.get')).toHaveLength(2);
+});

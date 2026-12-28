@@ -121,7 +121,7 @@ export function WorkRoadmap(props: WorkRoadmapProps) {
     <Input type="search" icon="search" variant="quiet" size="sm" aria-label="Search milestones" placeholder="Search milestones" value={query} onChange={(event) => onQuery(event.target.value)} />
   </>;
   const empty = milestones.length === 0 && source?.milestones.length ? <EmptyState size="panel" description="No milestones match" action={<Button onClick={() => onQuery('')}>Clear search</Button>} /> : null;
-  const archiveList = { ...archived, plan: archived.plan && visible };
+  const archiveList = { ...archived, plan: archived.plan && { ...archived.plan, ...visible } };
   const body = phone ? (
     <>
       {empty && !props.drilled ? empty : <PhoneRoadmap
@@ -146,7 +146,7 @@ type ArchivedProps = Pick<WorkRoadmapProps, 'projectId' | 'archived' | 'changes'
 function ArchivedDetail({ layout, projectId, milestone, empty, archived, changes }: ArchivedProps) {
   return (
     <MasterDetail {...layout} {...(milestone && { detailHeader: <MilestoneAttachments key={milestone.milestoneId} projectId={projectId} milestone={milestone} readOnly /> })}>
-      {empty ?? <ArchivedMilestones archived={milestone ? { ...archived, plan: { milestones: [milestone] } } : archived} busy={changes.busy} onUnarchive={changes.unarchive} />}
+      {empty ?? <ArchivedMilestones projectId={projectId} archived={milestone ? { ...archived, plan: { ...archived.plan, milestones: [milestone] } } : archived} busy={changes.busy} onUnarchive={changes.unarchive} />}
     </MasterDetail>
   );
 }

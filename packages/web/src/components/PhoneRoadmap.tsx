@@ -53,7 +53,7 @@ export function PhoneRoadmap({ projectId, milestones, milestone, onDrill, backTo
         {filter.scope === 'archived' ? (
           <div className="flex min-w-0 flex-col gap-3 p-4">
             <Text variant="small" muted as="p">Showing archived milestones</Text>
-            <ArchivedMilestones archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} />
+            <ArchivedMilestones projectId={projectId} archived={archived} busy={archiveBusy} onUnarchive={onUnarchive} />
           </div>
         ) : milestones.length === 0 ? <EmptyState size="page" icon="square-kanban" title="No milestones yet" description="Milestones appear here once the Lead has planned the roadmap." />
           : <MilestoneRows milestones={milestones} onDrill={onDrill} />}

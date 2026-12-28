@@ -20,6 +20,7 @@ import { SegmentedControl } from './relay/SegmentedControl';
 import { TabViewport } from './relay/Tabs';
 import { httpUrl } from './preview/EmbedCanvas';
 import { NoteForm } from './release-parts';
+import { ARCHIVE_WARNING, archiveOf } from './ArchiveSlice';
 import { PromoteQuickTask, useQuickTasks } from './QuickTaskSection';
 import { SliceChangesTab, useSliceDiff, type SliceDiff } from './diff/SliceChangesTab';
 import type { ReviewMode } from './diff/ReviewFooter';
@@ -398,6 +399,10 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
       await socket.call('roadmap.remove', { target: 'slice', sliceId }, projectId);
       onClose();
     }),
+    archive: (discards: boolean) => run(async () => {
+      await socket.call('roadmap.archiveSlice', { sliceId, archived: true, ...(discards ? { stopIfActive: true } : {}) }, projectId);
+      onClose();
+    }),
     resolve: (input: Resolve) => run(() => socket.call('pipeline.resolve', { sliceId, ...input }, projectId)),
   };
 }
@@ -448,7 +453,9 @@ interface SliceActionsProps {
 /** The slice's actions as buttons in the sticky footer or desktop `DetailHeader`: shown in one place, never both. */
 function SliceActions({ status, actions, touch, inHeader = false, onPutBack }: SliceActionsProps) {
   const [confirming, setConfirming] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const acts = allowed(status);
+  const archivable = archiveOf(status);
   // only a slice that never ran can be deleted; anything with a run keeps its history
   const deletable = status.kind === 'planned';
   const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<boolean>>> = {
@@ -456,8 +463,9 @@ function SliceActions({ status, actions, touch, inHeader = false, onPutBack }: S
   };
   return (
     <>
-      {deletable && <ActionMenu label="Slice actions" size={inHeader ? 'sm' : 'md'} {...(touch ? { className: 'flex-none!' } : {})} items={[
-        { id: 'delete', label: 'Delete slice', icon: 'trash-2', destructive: true, disabled: actions.busy, onSelect: () => setConfirming(true) },
+      {archivable !== null && <ActionMenu label="Slice actions" size={inHeader ? 'sm' : 'md'} {...(touch ? { className: 'flex-none!' } : {})} items={[
+        { id: 'archive', label: 'Archive slice', icon: 'archive', disabled: actions.busy, onSelect: () => (archivable.discards ? setArchiving(true) : void actions.archive(false)) },
+        ...(deletable ? [{ id: 'delete', label: 'Delete slice', icon: 'trash-2' as const, destructive: true, disabled: actions.busy, onSelect: () => setConfirming(true) }] : []),
       ]} />}
       {acts.map((act) => (
         <Button key={act} variant={act === 'Build' || act === 'Retry' ? 'primary' : 'outline'} size={inHeader ? 'sm' : 'md'}
@@ -466,6 +474,17 @@ function SliceActions({ status, actions, touch, inHeader = false, onPutBack }: S
           {...(ACTION_ICON[act] && { icon: ACTION_ICON[act] })} disabled={actions.busy}
           onClick={act === 'Put back' ? onPutBack : () => void run[act]()}>{act}</Button>
       ))}
+      <ConfirmModal
+        open={archiving && archivable?.discards === true}
+        title="Archive slice"
+        message={ARCHIVE_WARNING}
+        action="Stop and archive"
+        onCancel={() => setArchiving(false)}
+        onConfirm={() => {
+          setArchiving(false);
+          void actions.archive(true);
+        }}
+      />
       <ConfirmModal
         open={confirming && deletable}
         title="Delete slice"

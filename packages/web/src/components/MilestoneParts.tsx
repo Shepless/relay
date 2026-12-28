@@ -8,6 +8,7 @@ import { Skeleton } from './relay/Extras';
 import { Progress } from './relay/Form';
 import { ActionMenu } from './relay/Menu';
 import { EmptyState, FlatList, FlatListRow, StatusRow } from './relay/Panel';
+import { ArchivedSlices } from './ArchiveSlice';
 import { AttachmentLine } from './RecordAttachments';
 import { ago, statusOf, type Milestone, type Plan } from './work-index';
 import { messageOf } from '../transport/error';
@@ -202,16 +203,17 @@ export function PlanError({ message, retry }: { readonly message: string; readon
 }
 
 /** The archived milestones, newest archived first, each with its progress, when it was archived and Unarchive. */
-export function ArchivedMilestones({ archived, busy, onUnarchive }: { readonly archived: ArchivedPlan; readonly busy: boolean; readonly onUnarchive: (milestone: Milestone) => void }) {
+export function ArchivedMilestones({ projectId, archived, busy, onUnarchive }: { readonly projectId: string; readonly archived: ArchivedPlan; readonly busy: boolean; readonly onUnarchive: (milestone: Milestone) => void }) {
   const { plan, error } = archived;
   return (
     <>
       {/* A failed re-read keeps the last list, so the error shows above it too. */}
       {error !== null && <PlanError message={error} retry={archived.reload} />}
       {plan === null ? (error === null && <Skeleton className="h-14 w-full" />)
-        : plan.milestones.length === 0 ? <EmptyState size="page" icon="archive" title="No archived milestones" description="A milestone you archive from the Roadmap waits here until you unarchive it." />
+        : plan.milestones.length === 0 && !plan.archivedSlices?.length && !plan.archivedQuickTasks?.length ? <EmptyState size="page" icon="archive" title="No archived milestones" description="A milestone you archive from the Roadmap waits here until you unarchive it." />
         : (
-          <FlatList aria-label="Archived milestones" className="max-md:-mx-4">
+          <>
+          {plan.milestones.length > 0 && <FlatList aria-label="Archived milestones" className="max-md:-mx-4">
             {plan.milestones.map((milestone) => (
               <FlatListRow key={milestone.milestoneId}>
                 <StatusRow
@@ -224,7 +226,9 @@ export function ArchivedMilestones({ archived, busy, onUnarchive }: { readonly a
                 />
               </FlatListRow>
             ))}
-          </FlatList>
+          </FlatList>}
+          <ArchivedSlices projectId={projectId} plan={plan} onChanged={archived.reload} />
+          </>
         )}
     </>
   );

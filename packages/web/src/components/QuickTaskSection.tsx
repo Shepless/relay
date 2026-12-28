@@ -4,6 +4,7 @@ import { messageOf } from '../transport/error';
 import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
+import { ArchiveSliceButton } from './ArchiveSlice';
 import { plainTitle } from './display-subject';
 import { promotionOf, type QuickTask } from './quick-task-state';
 import { Button } from './relay/Button';
@@ -71,7 +72,12 @@ function QuickTaskRow({ projectId, task, selected, onOpen }: RowProps) {
   const [error, setError] = useState<string | null>(null);
   const status = sliceStatusOf(task);
   const step = status.kind === 'building' || status.kind === 'retrying' ? task.currentStep : null;
-  const promote = promotionOf(task) === null ? null : <PromoteQuickTask projectId={projectId} task={task} onError={setError} />;
+  const promote = promotionOf(task) === null ? null : (
+    <>
+      <PromoteQuickTask projectId={projectId} task={task} onError={setError} />
+      <ArchiveSliceButton projectId={projectId} sliceId={task.sliceId} title={task.title} status={status} onError={setError} />
+    </>
+  );
   return (
     <FlatListRow selected={selected} data-slice={task.sliceId}>
       <StatusRow
