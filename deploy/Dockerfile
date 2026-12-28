@@ -4,7 +4,13 @@
 # - `relay` (UID 1000) runs relay-server and its engines and owns ~/.relay-v3 (mode 0700). It has no Docker socket.
 # - `relay-docker` (dist/relay-docker.mjs, zero dependencies) is the only container given /var/run/docker.sock.
 
-FROM --platform=$BUILDPLATFORM node:22-bookworm AS builder
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/*
+# Node.js comes from Relay's own setup script, the single source of truth shared with Relay workers.
+COPY scripts/relay-setup-tools.sh /tmp/relay-setup-tools.sh
+RUN RELAY_TOOLS=/opt/relay-tools sh /tmp/relay-setup-tools.sh && rm /tmp/relay-setup-tools.sh
+ENV PATH="/opt/relay-tools/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 WORKDIR /build
 COPY package.json package-lock.json ./
 COPY packages/contract/package.json packages/contract/
@@ -19,7 +25,14 @@ COPY . .
 ARG RELAY_VERSION=""
 RUN RELAY_VERSION="${RELAY_VERSION}" node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc && chmod -R a+rX dist
 
-FROM node:22-bookworm-slim AS runtime
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/*
+# Node.js comes from Relay's own setup script, the single source of truth shared with Relay workers.
+COPY scripts/relay-setup-tools.sh /tmp/relay-setup-tools.sh
+RUN RELAY_TOOLS=/opt/relay-tools sh /tmp/relay-setup-tools.sh && rm /tmp/relay-setup-tools.sh
+ENV PATH="/opt/relay-tools/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # The tools agents expect on a host: Python, sqlite3, jq, unzip, a C toolchain, the GitHub CLI, procps (ps, pgrep),
 # ripgrep (rg), iproute2 (ss) and headless Chromium with core fonts (CHROME_PATH) for screenshots and PDFs.
@@ -38,9 +51,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp@0.117.1 @agentclientprotocol/codex-acp \
   && npm cache clean --force
 
-# Debian's UID 1000 `node` becomes `relay` so a bind-mounted /home/relay keeps its owner.
-RUN usermod -l relay -d /home/relay -m node \
-  && groupmod -n relay node \
+# UID/GID 1000 `relay` matches the owner of a bind-mounted /home/relay.
+RUN groupadd --gid 1000 relay \
+  && useradd --uid 1000 --gid relay --create-home --home-dir /home/relay --shell /bin/bash relay \
   && install -d -m 0700 -o relay -g relay /home/relay/.relay-v3 \
   && git config --system --add safe.directory '*'
 
@@ -61,7 +74,7 @@ ENV NODE_ENV=production \
     RELAY_GLOBAL_DB=/home/relay/.relay-v3/global.db \
     NPM_CONFIG_YES=true \
     CHROME_PATH=/usr/bin/chromium \
-    PATH="/home/relay/.local/bin:/home/relay/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    PATH="/opt/relay-tools/node/bin:/home/relay/.local/bin:/home/relay/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # Files relay creates stay private to relay (mode 0700 / 0600).
 USER relay
