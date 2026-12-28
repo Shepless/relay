@@ -270,10 +270,10 @@ test('settings procedures keep house rules, the check and release settings on pr
   expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: '' })).toEqual({ content: '' });
 
   engine.conn.db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c1', 'failed', 7)");
-  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, sandbox: false, detectedChecks: [] });
   writeFileSync(join(engine.dir, 'Makefile'), 'check:\n\ttrue\n');
   expect(await rpc(engine, 'pipeline.tests', { op: 'get' })).toEqual({
-    checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, detectedChecks: [{ cwd: '.', command: 'make check' }], detectedCommand: 'make check',
+    checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, sandbox: false, detectedChecks: [{ cwd: '.', command: 'make check' }], detectedCommand: 'make check',
   });
   expect(await rpc(engine, 'pipeline.baseline', {})).toEqual({ standing: 'failing', checkedAt: 7 });
 
@@ -282,6 +282,25 @@ test('settings procedures keep house rules, the check and release settings on pr
   const settings = { byItself: true, pullRequests: false, deliveryMode: 'direct', prMergeMode: 'manual', milestoneMergeMode: 'direct', releasePolicy: 'auto_on_milestone', autoPush: true };
   expect(await rpc(engine, 'release.settings', { op: 'set', changes: { byItself: true } })).toEqual({ settings });
   expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings });
+
+  // The safety box switch: off until chosen, saved on and off again (live in the `sandbox` view), kept across a reopened database, and never another project's.
+  await engine.session.receive({ type: 'view.sub', subId: 'sandbox', view: { name: 'sandbox', projectId: 'p1' } });
+  for (const enabled of [true, false, true]) {
+    expect(await rpc(engine, 'pipeline.tests', { op: 'setSandbox', enabled })).toMatchObject({ sandbox: enabled });
+    await settle();
+  }
+  expect(patches(engine.sent, 'sandbox')).toEqual([{ enabled: false }, { enabled: true }, { enabled: false }, { enabled: true }]);
+  await engine.session.drain();
+  const reopened = testEngine({}, undefined, undefined, undefined, engine.dir);
+  made.push(reopened);
+  expect(await rpc(reopened, 'pipeline.tests', { op: 'get' })).toMatchObject({ sandbox: true });
+  expect(await rpc(reopened, 'pipeline.tests', { op: 'setSandbox', enabled: false })).toMatchObject({ sandbox: false });
+  await reopened.session.drain();
+  const again = testEngine({}, undefined, undefined, undefined, engine.dir);
+  made.push(again);
+  expect(await rpc(again, 'pipeline.tests', { op: 'get' })).toMatchObject({ sandbox: false });
+  await rpc(again, 'pipeline.tests', { op: 'setSandbox', enabled: true });
+  expect(await rpc(engineOf(), 'pipeline.tests', { op: 'get' })).toMatchObject({ sandbox: false });
 });
 
 test('project.onboarding reads live readiness, waits on a paused legacy folder, and dismisses once', async () => {
@@ -529,7 +548,7 @@ test('pipeline.tests set keeps an ordered list of folder checks, answers the leg
   const checks = [{ cwd: './game/', command: ' npm run lint ' }, { cwd: 'ticket fetcher', command: 'npm test' }];
   expect(await rpc(engine, 'pipeline.tests', { op: 'set', checks })).toEqual({
     checks: [{ cwd: 'game', command: 'npm run lint' }, { cwd: 'ticket fetcher', command: 'npm test' }], command: null, standing: 'unknown',
-    parallel: { enabled: true, collisions: 0 },
+    parallel: { enabled: true, collisions: 0 }, sandbox: false,
     detectedChecks: [{ cwd: 'ticket fetcher', command: 'npm test' }],
   });
   await expect(rpc(engine, 'pipeline.tests', { op: 'set', checks, command: 'true' })).rejects.toThrow('Provide either checks or command, not both');

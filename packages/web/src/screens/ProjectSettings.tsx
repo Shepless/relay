@@ -18,7 +18,7 @@ import { Text } from '../components/relay/Layout';
 import { useDraft, useRemote } from '../components/SettingsPanel';
 import { ErrorNote } from '../components/relay/ErrorNote';
 import { navigate, projectHref, useLocation } from '../layouts/nav';
-import { useLastReady, useTransport, useView } from '../transport/react';
+import { useLastReady, useRetryView, useTransport, useView } from '../transport/react';
 import { cn } from '../ui/cn';
 import { ConfirmModal } from '../ui/modal';
 import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
@@ -417,6 +417,7 @@ function Checks({ projectId }: { readonly projectId: string }) {
   // Only the switch's own state is taken from the answer: a fresh `checks` list would drop the owner's unsaved edits.
   const { value } = tests;
   const setParallel = (enabled: boolean) => value !== null && void tests.run(async () => ({ ...value, parallel: (await socket.call('pipeline.tests', { op: 'setParallel', enabled }, projectId)).parallel }));
+  const setSandbox = (enabled: boolean) => value !== null && void tests.run(async () => ({ ...value, sandbox: (await socket.call('pipeline.tests', { op: 'setSandbox', enabled }, projectId)).sandbox }));
   const runAll = () => send('run', () => socket.call('pipeline.tests', { op: 'run' }, projectId), 'The check could not run');
   return (
     <FlatGroup
@@ -427,6 +428,7 @@ function Checks({ projectId }: { readonly projectId: string }) {
     >
       <ChecksBody tests={tests} editor={editor} saving={mode === 'save'} saved={saved} detected={detected} onSave={save} />
       {value?.environment && <EnvironmentStatus environment={value.environment} />}
+      {value !== null && <SandboxSwitch projectId={projectId} read={value.sandbox} busy={tests.busy} onChange={setSandbox} />}
       {value !== null && hasTwoFolders(saved) && <ParallelSwitch parallel={value.parallel} busy={tests.busy} onChange={setParallel} />}
     </FlatGroup>
   );
@@ -460,6 +462,33 @@ function ParallelSwitch({ parallel, busy, onChange }: { readonly parallel: Tests
         {!parallel.enabled && parallel.collisions > 1 && <span className="caption text-muted-foreground">Turned off after checks twice failed only when run together.</span>}
       </span>
       <Switch aria-label="Run folders side by side" checked={parallel.enabled} disabled={busy} onCheckedChange={onChange} />
+    </div>
+  );
+}
+
+/**
+ * Whether delivery jobs run in a safety box: it follows the live `sandbox` view, so a change from Lead or another screen
+ * shows at once. Only a live value can be changed: until the view first arrives `read` is shown, and once the server
+ * ends the view (an engine restart) the last value may be stale, so the switch waits, disabled, for a retried one.
+ */
+function SandboxSwitch({ projectId, read, busy, onChange }: { readonly projectId: string; readonly read: boolean; readonly busy: boolean; readonly onChange: (enabled: boolean) => void }) {
+  const ref = { name: 'sandbox', projectId } as const;
+  const entry = useView(ref);
+  const retry = useRetryView(ref);
+  const live = entry.status === 'ready' ? entry.value.enabled : null;
+  return (
+    <div className="mt-2 flex min-h-11 items-center justify-between gap-3 max-md:px-4">
+      <span className="flex min-w-0 flex-col">
+        <span className="label">Run jobs in a safety box</span>
+        <span className="caption text-muted-foreground">On computers that support it, delivery jobs cannot see your Home folder, other projects or Relay&apos;s databases. On computers that do not, jobs run as usual. It is not a network wall: jobs can still reach services on your network. Each computer&apos;s support shows on the Workers screen.</span>
+        {entry.status === 'error' && (
+          <span role="alert" className="caption mt-1 flex flex-wrap items-center gap-2 text-destructive">
+            Can&apos;t show whether this is on right now.
+            <Button size="sm" onClick={retry}>Try again</Button>
+          </span>
+        )}
+      </span>
+      <Switch aria-label="Run jobs in a safety box" checked={live ?? read} disabled={busy || live === null} onCheckedChange={onChange} />
     </div>
   );
 }

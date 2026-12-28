@@ -12,7 +12,7 @@ type Sent = { readonly type: string; readonly subId?: string; readonly callId?: 
 
 /**
  * `page` (given the socket) on a fake wire: `calls` reads a call's inputs, `answer`/`fail` settle its latest call,
- * `show` pushes a view, `projects` says which project each call was sent for.
+ * `show` pushes a view, `end` has the server end it, `projects` says which project each call was sent for.
  */
 function render(page: (socket: RelaySocket) => ReactNode) {
   const { sent, events, socket } = openWire<Sent>();
@@ -27,6 +27,7 @@ function render(page: (socket: RelaySocket) => ReactNode) {
     answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     fail: (name: string, message: string, problem: object = {}) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message, ...problem } }),
     show: (name: string, value: object, rev = 1) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev, view: { name, value } }),
+    end: (name: string) => say({ type: 'sub.error', subId: sent.find((message) => message.view?.name === name)?.subId, error: { code: 'failed', message: 'The project engine stopped' } }),
   };
 }
 const SETTINGS = '#/p/p1/settings';
@@ -57,7 +58,7 @@ afterEach(() => { unmountPages(); vi.unstubAllGlobals(); window.location.hash = 
 test('General links house rules to Documents and saves the check command only once changed, says a refused save, and the tabs swap their panels and live in the URL', async () => {
   const screen = renderSettings();
   expect(tabs()).toEqual(['General*', 'Pipeline', 'Backups & Engine']);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm test' }], command: 'npm test', standing: 'failing', parallel: { enabled: true, collisions: 0 }, sandbox: false, detectedChecks: [] });
   expect(field('House rules')).toBeNull(); // edited once, in Documents
   click('Edit in Documents', region('Project defaults') as HTMLElement);
   expect(window.location.hash).toBe('#/p/p1/documents?tab=rules');
@@ -70,7 +71,7 @@ test('General links house rules to Documents and saves the check command only on
   expect(region('Checks')?.querySelector('[role="alert"] pre')?.textContent).toBe('disk full');
   expect(field('Check command').value).toBe('  npm run check '); // the edit is kept for another try
   click('Save', region('Checks') as HTMLElement);
-  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check', standing: 'unknown', parallel: { enabled: true, collisions: 0 }, detectedChecks: [] });
+  await screen.answer('pipeline.tests', { checks: [{ cwd: '.', command: 'npm run check' }], command: 'npm run check', standing: 'unknown', parallel: { enabled: true, collisions: 0 }, sandbox: false, detectedChecks: [] });
   expect(screen.calls('pipeline.tests')).toEqual([{ op: 'get' }, { op: 'set', checks: [{ cwd: '.', command: 'npm run check' }] }, { op: 'set', checks: [{ cwd: '.', command: 'npm run check' }] }]);
   expect(screen.projects()).toEqual(new Set(['p1']));
   openTab('Pipeline');
@@ -167,7 +168,7 @@ test('on a phone the tabs sit in the shared bar under the header', () => {
   expect(document.querySelector('[data-slot="mobile-tab-bar"] [role="tablist"]')).not.toBeNull();
 });
 
-const answer = (checks: { cwd: string; command: string }[], extra: object = {}) => ({ checks, command: checks.length === 1 && checks[0]?.cwd === '.' ? checks[0].command : null, standing: 'unknown', parallel: { enabled: true, collisions: 0 }, detectedChecks: [], ...extra });
+const answer = (checks: { cwd: string; command: string }[], extra: object = {}) => ({ checks, command: checks.length === 1 && checks[0]?.cwd === '.' ? checks[0].command : null, standing: 'unknown', parallel: { enabled: true, collisions: 0 }, sandbox: false, detectedChecks: [], ...extra });
 const ROOT = { cwd: '.', command: 'npm test' };
 const GAME = { cwd: 'game', command: 'npm run lint' };
 const FETCHER = { cwd: 'ticket fetcher', command: 'npm test' };
@@ -214,6 +215,30 @@ test('switching side-by-side folders off sends only that and keeps an unsaved co
   expect(toggle().getAttribute('aria-checked')).toBe('false');
   expect(Array.from(checks.querySelectorAll<HTMLInputElement>('input[aria-label="Check command"]')).map((input) => input.value)).toEqual(['npm run edited', 'npm run later']);
   expect(button('Save', checks).disabled).toBe(false);
+  const safetyBox = () => button('Run jobs in a safety box', checks);
+  const edits = () => Array.from(checks.querySelectorAll<HTMLInputElement>('input[aria-label="Check command"]')).map((input) => input.value);
+  expect(safetyBox().disabled).toBe(true); // only a live value can be changed
+  await screen.show('sandbox', { enabled: false });
+  expect(screen.views()).toContainEqual({ name: 'sandbox', projectId: 'p1' });
+  act(() => safetyBox().click());
+  await screen.answer('pipeline.tests', answer([{ ...GAME }, { ...FETCHER }], { sandbox: true }));
+  expect(screen.calls('pipeline.tests').at(-1)).toEqual({ op: 'setSandbox', enabled: true });
+  await screen.show('sandbox', { enabled: true }, 2);
+  expect(safetyBox().getAttribute('aria-checked')).toBe('true');
+  // Turned off elsewhere (Lead or another screen): the live view moves the switch without a reload or touching the edits.
+  await screen.show('sandbox', { enabled: false }, 3);
+  expect(safetyBox().getAttribute('aria-checked')).toBe('false');
+  // The engine restarts and ends the view: the last value may be stale, so the switch waits for a retried one.
+  await screen.end('sandbox');
+  expect(safetyBox().disabled).toBe(true);
+  expect(checks.querySelector('[role="alert"]')).not.toBeNull();
+  click('Try again', checks);
+  expect(safetyBox().disabled).toBe(true);
+  await screen.show('sandbox', { enabled: true });
+  expect(safetyBox().disabled).toBe(false);
+  expect(safetyBox().getAttribute('aria-checked')).toBe('true');
+  expect(checks.querySelector('[role="alert"]')).toBeNull();
+  expect(edits()).toEqual(['npm run edited', 'npm run later']);
 });
 test('Checks offers the detected checks in one click, saves them as the list, and stops offering what is saved', async () => {
   const screen = renderSettings();

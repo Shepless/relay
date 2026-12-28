@@ -81,7 +81,7 @@ const DELIVERY_SETTINGS: Readonly<Record<string, (value: string) => ReleaseChang
   auto_push: (value) => ({ autoPush: onOff(value) }),
 };
 /** Every setting the project itself keeps. */
-const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', 'file_retention_days', 'parallel_checks', ...Object.keys(DELIVERY_SETTINGS), ...Object.keys(PROJECT_COLUMNS)]);
+const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', 'file_retention_days', 'parallel_checks', 'sandbox', ...Object.keys(DELIVERY_SETTINGS), ...Object.keys(PROJECT_COLUMNS)]);
 const NOTIFY_EVENT = /^notifyEvents\.(\w+)$/;
 
 function text(args: Args, key: string): string {
@@ -151,6 +151,7 @@ export function hostTools(places: HostToolPlaces): ToolParts {
     if (setting === 'release_by_itself') return settings['release.settings']({ op: 'set', changes: { byItself: onOff(value) } });
     if (setting === 'merge_pull_requests') return settings['release.settings']({ op: 'set', changes: { pullRequests: onOff(value) } });
     if (setting === 'parallel_checks') return settings['pipeline.tests']({ op: 'setParallel', enabled: onOff(value) });
+    if (setting === 'sandbox') return settings['pipeline.tests']({ op: 'setSandbox', enabled: onOff(value) });
     const delivery = DELIVERY_SETTINGS[setting];
     if (delivery) return settings['release.settings']({ op: 'set', changes: delivery(value) });
     if (setting === 'file_retention_days') return settings['files.settings']({ op: 'set', retentionDays: /^(off|none)$/i.test(value.trim()) ? null : wholeNumber(value, 1) });

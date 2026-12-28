@@ -561,7 +561,11 @@ const PLAN: readonly Plan[] = [
       expect(legacy).toEqual({ set: 'check_command', value: expect.objectContaining({ checks: [{ cwd: '.', command: 'true' }] }) });
       await expect(p.call('project', { action: 'checks', checks: [{ cwd: 'nowhere', command: 'true' }] })).rejects.toThrow('Check folder "nowhere" does not exist');
       expect(await p.call('project', { action: 'set_setting', setting: 'parallel_checks', value: 'off' })).toMatchObject({ set: 'parallel_checks', value: { parallel: { enabled: false, collisions: 0 } } });
-      expect(await p.call('project', { action: 'checks' })).toMatchObject({ parallel: { enabled: false, collisions: 0 } });
+      expect(await p.call('project', { action: 'checks' })).toMatchObject({ parallel: { enabled: false, collisions: 0 }, sandbox: false });
+      expect(await p.call('project', { action: 'set_setting', setting: 'sandbox', value: 'on' })).toMatchObject({ set: 'sandbox', value: { sandbox: true } });
+      expect(await p.call('project', { action: 'checks' })).toMatchObject({ sandbox: true });
+      expect(await p.call('project', { action: 'set_setting', setting: 'sandbox', value: 'off' })).toMatchObject({ set: 'sandbox', value: { sandbox: false } });
+      expect(await p.call('project', { action: 'checks' })).toMatchObject({ sandbox: false });
     },
   },
   {

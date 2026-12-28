@@ -33,6 +33,7 @@ import { previewHandlers } from './preview-handlers';
 import { projectHandlers, releasesSource, sliceSource } from './project-handlers';
 import { onboardingHandlers } from './onboarding-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
+import { sandboxSource } from '../pipeline/sandbox-setting';
 import type { ReminderEngine } from '../pipeline/reminders';
 import { baselineFailure, scheduledWork, triggerHandlers, triggersSource, type Triggers } from './triggers-view';
 import { workRailSource } from './work-rail';
@@ -399,6 +400,7 @@ export class EngineSession {
       workRail: ({ runId }) => workRailSource(conn, options.architecture && (() => options.architecture!.railState()), runId),
       ...git.views,
       baseline: () => baselineSource(conn),
+      sandbox: () => sandboxSource(conn),
       releases: () => releasesSource(conn),
       quickTasks: () => quickTasksSource(conn),
       inbox: ({ after }) => inboxSource(conn, this.now, after),

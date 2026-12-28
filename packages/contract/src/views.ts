@@ -52,6 +52,8 @@ const releases = projectView('releases', {}, RPC_CATALOG['release.list'].output)
 /** Pairing workspaces: every one being worked in, and the newest few finished. */
 const worktrees = projectView('worktrees', {}, pairingWorkspaces);
 const triggers = projectView('triggers', {}, RPC_CATALOG['triggers.list'].output);
+/** Whether the project's delivery jobs run in a safety box, live so a change from Lead or another screen shows at once. */
+const sandbox = projectView('sandbox', {}, object({ enabled: boolean() }));
 const all = systemView('projects', projects);
 const workflows = systemView('workflows', RPC_CATALOG['global.workflows.list'].output);
 const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscriptions.list'].output);
@@ -191,7 +193,7 @@ const projectWorkflows = projectView('projectWorkflows', {}, RPC_CATALOG['global
 const viewRef = discriminated(
   'name',
   source.ref, plan.ref, slice.ref, roadmapScope.ref, workRail.ref, chats.ref, inbox.ref, baseline.ref, releases.ref, quickTasks.ref, preview.ref,
-  projectWorkflows.ref, triggers.ref, worktrees.ref,
+  projectWorkflows.ref, triggers.ref, worktrees.ref, sandbox.ref,
   all.ref, workflows.ref, subscriptions.ref, server.ref, host.ref, integrations.ref, hostInbox.ref,
 );
 
@@ -199,7 +201,7 @@ const viewRef = discriminated(
 const viewValue = discriminated(
   'name',
   source.value, plan.value, slice.value, roadmapScope.value, workRail.value, chats.value, inbox.value, baseline.value, releases.value,
-  quickTasks.value, preview.value, projectWorkflows.value, triggers.value, worktrees.value,
+  quickTasks.value, preview.value, projectWorkflows.value, triggers.value, worktrees.value, sandbox.value,
   all.value, workflows.value, subscriptions.value, server.value, host.value, integrations.value, hostInbox.value,
 );
 

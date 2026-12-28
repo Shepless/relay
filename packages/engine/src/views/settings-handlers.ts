@@ -17,6 +17,7 @@ import type { Leased } from '../pipeline/containment';
 import { environmentStatus, type Machine } from '../pipeline/machine-need';
 import { detectProjectChecks } from '../pipeline/detect-check';
 import { resolveCheckCwd } from '../execution/check-execution';
+import { readSandbox, setSandbox } from '../pipeline/sandbox-setting';
 import { checkCommand, checkRepository, type CheckPlacement, readParallelChecks, setParallelChecks, standaloneToolsEnv, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
@@ -132,6 +133,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
         const checks = checksToSet(input, repoDir);
         conn.transaction(() => writeProjectChecks(conn, checks));
       }
+      if (input.op === 'setSandbox') setSandbox(conn, input.enabled, (check?.now ?? Date.now)());
       if (input.op === 'setParallel') setParallelChecks(conn, input.enabled, (check?.now ?? Date.now)());
       if (input.op === 'run') {
         if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
@@ -142,7 +144,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       const checks = readProjectChecks(conn);
       const detectedChecks = repoDir === undefined ? [] : detectProjectChecks(repoDir);
       const environment = await environmentOf();
-      return { checks, parallel: readParallelChecks(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks), ...(environment ? { environment } : {}) };
+      return { checks, parallel: readParallelChecks(conn), sandbox: readSandbox(conn), command: rootCommandOf(checks), standing: readBaseline(conn).standing, detectedChecks, ...detectedCommandOf(detectedChecks), ...(environment ? { environment } : {}) };
     },
     'integrations.bindings': async (input) => {
       const store = new ProjectIntegrationsStore(conn);

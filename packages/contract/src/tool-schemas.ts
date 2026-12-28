@@ -239,7 +239,7 @@ const launch: JsonSchema = { description: 'How its tool is started ("add" and "e
 /** The project's own settings, then the host's: the names `project` `set_setting` takes. */
 const PROJECT_SETTINGS = [
   'check_command', 'release_by_itself', 'merge_pull_requests', 'target_branch', 'delivery_mode', 'pr_merge_mode', 'milestone_merge_mode', 'release_policy', 'auto_push',
-  'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days', 'parallel_checks',
+  'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days', 'file_retention_days', 'parallel_checks', 'sandbox',
   'inline_payload_max_bytes', 'theme', 'accent', 'notify', 'spillWatermarkPercent', 'leadDefault', 'architectureModel',
   'architectureDeepModel', 'architectureReaderModel', 'governorReservedCores',
   'governorTestSlots', 'governorCoresPerTest', 'governorMaxParallelSlices', 'updateConnectionId', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
@@ -513,7 +513,7 @@ const ACTION_SETS = {
     fields: {
       setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
       value: str('The new value, as text ("set_setting": on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON (or null) for leadDefault, architectureModel, architectureDeepModel and architectureReaderModel, '
-        + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days, "on" or "off" for parallel_checks: separate subfolder checks side by side), '
+        + 'a registry connection id or "none" for updateConnectionId, a whole number of days or "off" for file_retention_days, "on" or "off" for parallel_checks: separate subfolder checks side by side; "on" or "off" for sandbox: run delivery jobs in a safety box that hides host files), '
         + 'or the fix\'s value or the note ("setup").'),
       setup: choice(SETUP_ACTS, 'What to do to the set-up items: list them, or act on one.'), setupItemId: str('The set-up item acted on.'),
       scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'), content: str('The rules\' whole new text.'), note: str('One rule added as the last line.'),
