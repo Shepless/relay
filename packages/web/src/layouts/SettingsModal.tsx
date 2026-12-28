@@ -128,7 +128,7 @@ export function SettingsModal({ location, updateTo, render }: SettingsModalProps
         <Modal
           open={open}
           onOpenChange={(next) => !next && close()}
-          size={section === 'workflows' ? 'settings-wide' : 'settings'}
+          size={section === 'workflows' || section === 'workers' ? 'settings-wide' : 'settings'}
           onPointerDownOutside={keepDockClicks}
           onCloseAutoFocus={returnFocus}
           header={

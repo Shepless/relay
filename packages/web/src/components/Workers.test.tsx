@@ -3,6 +3,7 @@ import { openWire, pageRoot, unmountPages } from '../transport/fake-wire';
 import { act } from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
+import { BELOW_MD } from '../ui/use-media-query';
 import { Workers } from './Workers';
 
 Element.prototype.scrollIntoView = () => undefined;
@@ -15,7 +16,6 @@ const STATE = {
   }],
   serverVersion: '3.93.0', requests: [], setups: [],
 };
-const expand = () => click(named('box').querySelector('button[aria-expanded]') as HTMLElement);
 
 afterEach(() => { unmountPages(); vi.useRealTimers(); });
 
@@ -32,10 +32,14 @@ async function render() {
   };
 }
 const named = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`) as HTMLElement;
+/** A machine's detail pane, and its row in the list. */
+const detail = (label: string) => document.querySelector<HTMLElement>(`[role="region"][aria-label="${label}"]`) as HTMLElement;
+const row = (label: string) => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((each) => each.textContent?.includes(label)) as HTMLElement;
+const pick = (label: string) => click(row(label));
 const button = (text: string) => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement;
 const click = (element: HTMLElement) => act(async () => element.click());
 
-test('join requests are decided at the top, and a card is one headline until opened, then offers pausing and revoking', async () => {
+test('join requests are decided at the top, and the machine list shows each status, its jobs and load, and the pause and revoke actions', async () => {
   vi.useFakeTimers();
   const screen = await render();
   const telemetry = { cpuPercent: 12.4, memUsedMb: 2048, memTotalMb: 8192, load1m: 0.4 };
@@ -45,76 +49,152 @@ test('join requests are decided at the top, and a card is one headline until ope
 
   const waiting = named('Waiting to join');
   expect(waiting.textContent).toContain('ABC234');
-  expect(waiting.compareDocumentPosition(named('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(waiting.compareDocumentPosition(row('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await click(button('Approve'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'approveJoin', requestId: 'r1' });
   await screen.answer({ ...state, workers: [{ ...state.workers[0], provisioning: true }] });
-  expect(named('box').textContent).toContain('Setting up');
-  expect(named('box').textContent).not.toContain('Online');
+  expect(row('box').textContent).toContain('Setting up');
   await click(button('Deny'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'denyJoin', requestId: 'r1' });
   await screen.answer({ ...state, requests: [] });
   expect(named('Waiting to join')).toBeNull();
-  expect(named('box').textContent).toContain('Needs sign-in'); // online, but no runnable AI tool is signed in
+  expect(row('box').textContent).toContain('Needs sign-in'); // online, but no runnable AI tool is signed in
   await act(async () => vi.advanceTimersByTimeAsync(5000));
   await screen.answer({ ...state, requests: [], workers: [{ ...state.workers[0], ignoredTools: ['codex'] }] });
-  expect(named('box').textContent).not.toContain('Needs sign-in'); // a tool left signed out on purpose is not a warning
+  expect(row('box').textContent).not.toContain('Needs sign-in'); // a tool left signed out on purpose is not a warning
   await act(async () => vi.advanceTimersByTimeAsync(5000));
   const claudeSignedOut = [...state.workers[0]!.capabilities!.tools, { name: 'claude', ready: true, signedIn: false }];
   await screen.answer({ ...state, requests: [], workers: [{ ...state.workers[0], ignoredTools: ['codex'], capabilities: { ...state.workers[0]!.capabilities, tools: claudeSignedOut } }] });
-  expect(named('box').textContent).toContain('Needs sign-in'); // another runnable tool is still signed out, so nothing can run
+  expect(row('box').textContent).toContain('Needs sign-in'); // another runnable tool is still signed out, so nothing can run
   await act(async () => vi.advanceTimersByTimeAsync(5000));
-  await screen.answer({ ...state, requests: [] });
-  expect(named('box').textContent).toContain('Needs sign-in');
-  await act(async () => vi.advanceTimersByTimeAsync(5000)); // a fresh reading to answer
   const signedIn = [{ name: 'git', version: '2.45', ready: true }, { name: 'python3', ready: false, problem: 'not installed' }, { name: 'codex', version: '0.9.1', ready: true, signedIn: true }, { name: 'copilot', ready: true }];
   await screen.answer({ ...state, requests: [], workers: [{ ...state.workers[0], capabilities: { ...state.workers[0]!.capabilities, tools: signedIn } }] });
 
-  for (const fact of ['Online', '1 / 4 jobs', 'CPU 12%', 'RAM 2.0 / 8.0 GB', 'Linux · Intel/AMD', '16 cores', '32 GB']) expect(named('box').textContent).toContain(fact);
-  expect(named('box').textContent).not.toContain('Git');
-  expect(button('Revoke')).toBeUndefined();
+  for (const fact of ['Online', '1 / 4 jobs', 'CPU', '12%', 'RAM']) expect(row('box').textContent).toContain(fact);
+  const pane = detail('box');
+  for (const fact of ['Linux · Intel/AMD', '16 cores', '2.0 / 8.0 GB', '25% used', 'Check tools again', 'Saved project tools']) expect(pane.textContent).toContain(fact);
+  expect(pane.textContent).toContain('Git2.45');
+  expect(pane.textContent).not.toContain('Copilot');
+  expect(pane.textContent).not.toContain('Python'); // an optional language that is not installed stays out of the strip
+  expect(pane.textContent?.match(/0\.9\.1/g)).toHaveLength(1);
+  expect(pane.textContent).toContain('Browser · needs attention');
+  expect(pane.textContent).toContain('3D graphics');
+  expect(document.body.textContent).not.toContain('Where work runs');
 
   // the panel reads again on its own, so status and load stay current
   await act(async () => vi.advanceTimersByTimeAsync(5000));
   expect(screen.inputs().at(-1)).toEqual({ op: 'list' });
 
-  await expand();
-  expect(named('box').textContent).toContain('Git2.45');
-  expect(named('box').textContent).toContain('Tools');
-  expect(named('box').textContent).not.toContain('Copilot');
-  // optional languages that are not installed stay out of the strip; an AI tool shows its version once, beside its name in its row
-  expect(named('box').textContent).not.toContain('Python');
-  expect(named('box').textContent?.match(/0\.9\.1/g)).toHaveLength(1);
-  expect(named('box').textContent).toContain('Browser · needs attention');
-  expect(named('box').textContent).toContain('3D graphics');
-  expect(document.querySelector('[role="switch"], [role="combobox"]')).toBeNull();
-  expect(document.body.textContent).not.toContain('Where work runs');
-
-  // pausing drains: the running job is still counted until it ends; resuming restores the card
+  // pausing drains: the running job is still counted until it ends; resuming restores the machine
   await click(button('Pause'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'setPaused', workerId: BOX, paused: true });
   const paused = { ...state.workers[0]!, paused: true };
   await screen.answer({ ...state, requests: [], workers: [paused] });
-  expect(named('box').textContent).toContain('Paused · Running 1 of 4 jobs');
+  expect(row('box').textContent).toContain('Paused · finishing 1 job');
+  expect(detail('box').textContent).toContain('No new jobs while paused');
   await click(button('Resume'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'setPaused', workerId: BOX, paused: false });
   await screen.answer({ ...state, requests: [] });
-  expect(named('box').textContent).not.toContain('Paused');
-  expect(button('Pause')).toBeDefined();
+  expect(row('box').textContent).not.toContain('Paused');
 
-  await click(button('Revoke'));
+  await click(button('Revoke access…'));
   expect(screen.inputs().at(-1)).not.toMatchObject({ op: 'revoke' }); // asks first
-  await click(button('Revoke worker'));
+  await click(button('Revoke access'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'revoke', workerId: BOX });
+});
+
+test('the fleet header counts machines and jobs, and its attention button jumps to the machine that needs an update, a sign-in or a check', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  const worker = (id: string, name: string, extra: object) => ({
+    ...STATE.workers[0], id, name, running: 0,
+    capabilities: { ...STATE.workers[0]!.capabilities, version: '3.93.0', tools: [{ name: 'codex', ready: true, signedIn: true }] },
+    ...extra,
+  });
+  const capabilitiesBehind = { ...STATE.workers[0]!.capabilities, version: '3.92.0', tools: [{ name: 'codex', ready: true, signedIn: true }] };
+  const job = { projectId: 'p1', projectName: 'Atlas', title: 'Offline maps', step: 'Build', startedAt: Date.now() - 65_000 };
+  await screen.answer({
+    ...STATE,
+    workers: [
+      worker('00000000-0000-4000-8000-000000000001', 'calm', { running: 1, liveJobs: [job] }),
+      worker('00000000-0000-4000-8000-000000000002', 'stale', { capabilities: capabilitiesBehind }),
+      worker('00000000-0000-4000-8000-000000000003', 'flaky', { reliability: { overruledSlices: 3, lastSeenAt: 1 } }),
+      worker('00000000-0000-4000-8000-000000000004', 'gone', { status: 'offline' }),
+    ],
+  });
+  const header = named('All machines at a glance');
+  expect(header.textContent).toContain('3 / 4 online');
+  expect(header.textContent).toContain('1 active job across 1 project');
+  const attention = header.querySelector('button') as HTMLButtonElement;
+  expect(attention.textContent).toContain('stale · Update available');
+  expect(attention.textContent).toContain('+1 more');
+  expect(detail('calm')).not.toBeNull(); // the first machine is open until the owner picks another
+  await click(attention);
+  expect(detail('stale').textContent).toContain('Update to v3.93.0');
+  await click(button('Update'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'update', workerId: '00000000-0000-4000-8000-000000000002' });
+  await screen.fail('worker is busy');
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
+  await click(button('Update'));
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await screen.answer({ ...STATE, workers: [worker('00000000-0000-4000-8000-000000000002', 'stale', { capabilities: capabilitiesBehind })], updateResult: { workerId: '00000000-0000-4000-8000-000000000002', ok: false, error: 'disk full' } });
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Update failed: disk full');
+
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await screen.answer({ ...STATE, workers: [worker('00000000-0000-4000-8000-000000000003', 'flaky', { reliability: { overruledSlices: 3, lastSeenAt: 1 } })] });
+  expect(named('All machines at a glance').textContent).toContain('flaky · Unreliable checks');
+  expect(detail('flaky').textContent).toContain('Checks on this machine can’t be trusted right now');
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  await screen.answer({ ...STATE, workers: [worker('00000000-0000-4000-8000-000000000003', 'flaky', {})] });
+  expect(named('All machines at a glance').textContent).toContain('Nothing needs you');
+});
+
+test('a machine shows the jobs it is running with a live clock, why it runs fewer at once, and the project tools it has saved', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(10_000_000);
+  const screen = await render();
+  const job = { projectId: 'p1', projectName: 'Atlas', title: 'Offline maps on iPhone', step: 'Build', startedAt: 10_000_000 - 24 * 60_000 - 10_000 };
+  const worker = {
+    ...STATE.workers[0], running: 1, slots: 3, baseSlots: 12, throttleReason: 'cpu', liveJobs: [job], address: '203.0.113.41',
+    telemetry: { cpuPercent: 91, memUsedMb: 49_152, memTotalMb: 65_536, load1m: 9 },
+    cachedEnvs: [{ projectId: 'p1', projectName: 'Atlas', key: 'node-22', sizeBytes: 142 * 1024 ** 2, updatedAt: 1 }],
+    capabilities: { ...STATE.workers[0]!.capabilities, tools: [{ name: 'codex', ready: true, signedIn: true }] },
+  };
+  await screen.answer({ ...STATE, workers: [worker] });
+  const pane = detail('box');
+  expect(pane.textContent).toContain('203.0.113.41');
+  expect(pane.textContent).toContain('Offline maps on iPhone');
+  expect(pane.textContent).toContain('24m 10s');
+  expect(pane.textContent).toContain('Lowered from 12, CPU busy');
+  expect(pane.textContent).toContain('Atlas');
+  expect(pane.textContent).toContain('Ready');
+  expect(pane.textContent).toContain('142 MB');
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(detail('box').textContent).toContain('24m 12s');
+  await act(async () => vi.advanceTimersByTimeAsync(3000)); // the next reading is asked for
+  await screen.answer({ ...STATE, workers: [{ ...worker, running: 0, liveJobs: [], cachedEnvs: [] }] });
+  expect(detail('box').textContent).toContain('Idle');
+  expect(detail('box').textContent).toContain('None yet');
+});
+
+test('an AI account is left signed out from its row, and a signed-out account that is left that way is no longer a warning', async () => {
+  vi.useFakeTimers();
+  const screen = await render();
+  await screen.answer(STATE);
+  await click(named('Leave Codex signed out on box'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setIgnoredTools', workerId: BOX, tools: ['codex'] });
+  await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], ignoredTools: ['codex'] }] });
+  expect(detail('box').textContent).toContain('Left signed out');
+  expect(row('box').textContent).not.toContain('Needs sign-in');
+  await click(named('Leave Codex signed out on box'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setIgnoredTools', workerId: BOX, tools: [] });
 });
 
 test('signing a worker\'s tool in shows the device code the worker was given, and cancels at any point', async () => {
   vi.useFakeTimers();
   const screen = await render();
   await screen.answer(STATE);
-  await expand();
-  expect(named('box').textContent).toContain('Signed out');
-
+  expect(detail('box').textContent).toContain('Signed out');
   await click(named('Sign in to Codex on box'));
   await click(Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('ChatGPT Device Code')) as HTMLButtonElement);
   expect(screen.inputs().at(-1)).toEqual({ op: 'signIn', workerId: BOX, tool: 'codex', methodId: 'device' });
@@ -141,8 +221,7 @@ test('a missing AI tool is installed from the card where Relay can, and offers s
   const screen = await render();
   const reporting = (tools: object[]) => ({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, tools } }] });
   await screen.answer(reporting([]));
-  await expand();
-  expect(named('box').textContent).toContain('GeminiNot installed');
+  expect(detail('box').textContent).toContain('GeminiNot installed');
   expect(named('Install Codex on box')).not.toBeNull();
   expect(named('Install Gemini on box')).toBeNull();
 
@@ -163,7 +242,6 @@ test('a signed-in tool is signed out from its row, and a failure is shown', asyn
   vi.useFakeTimers();
   const screen = await render();
   await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]?.capabilities, tools: [{ name: 'codex', ready: true, signedIn: true }] } }] });
-  await expand();
   await click(named('Sign out of Codex on box'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'signOut', workerId: BOX, tool: 'codex' });
   await screen.fail('still signed in');
@@ -182,19 +260,18 @@ test('everything missing is installed with one click where the worker can, showi
   });
   const all = ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'copilot', 'agy'];
   await screen.answer(reporting(all.slice(0, -1)));
-  await expand();
   expect(named('Install Gemini on box')).not.toBeNull();
 
   await click(button('Install all missing'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'provision', workerId: BOX, tools: ['agy'] });
-  expect(named('box').textContent).toContain('Installing tools…');
+  expect(detail('box').textContent).toContain('Installing tools…');
   expect((named('Install Gemini on box') as HTMLButtonElement).disabled).toBe(true);
   await screen.answer({
     ...reporting(all.slice(0, -1)),
     provisionResult: { workerId: BOX, ok: false, results: [{ tool: 'git', status: 'already_ready', error: null }, { tool: 'agy', status: 'failed', error: 'download refused' }] },
   });
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Could not install Gemini: download refused');
-  expect(named('box').textContent).not.toContain('Installing tools…');
+  expect(detail('box').textContent).not.toContain('Installing tools…');
 
   await click(button('Install all missing'));
   expect(document.querySelector('[role="alert"]')).toBeNull();
@@ -204,7 +281,7 @@ test('everything missing is installed with one click where the worker can, showi
   // a run started elsewhere, such as on joining, is shown from what the server reports
   await act(async () => vi.advanceTimersByTimeAsync(5000));
   await screen.answer(reporting(all.slice(0, -1), { provisioning: true }));
-  expect(named('box').textContent).toContain('Installing tools…');
+  expect(detail('box').textContent).toContain('Installing tools…');
   expect((named('Install Gemini on box') as HTMLButtonElement).disabled).toBe(true);
 
   await act(async () => vi.advanceTimersByTimeAsync(5000));
@@ -218,14 +295,13 @@ test('an online worker is re-probed on request, and its log sheet reads, refresh
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => void copied.push(text) } });
   const screen = await render();
   await screen.answer(STATE);
-  await expand();
 
-  await click(button('Re-probe'));
+  await click(button('Check tools again'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobe', workerId: BOX });
-  expect(button('Re-probe').disabled).toBe(true);
+  expect(button('Check tools again').disabled).toBe(true);
   await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, cpuCores: 32 } }] });
-  expect(named('box').textContent).toContain('32 cores');
-  expect(button('Re-probe').disabled).toBe(false);
+  expect(detail('box').textContent).toContain('32 cores');
+  expect(button('Check tools again').disabled).toBe(false);
 
   await click(button('Logs'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'logs', workerId: BOX });
@@ -240,43 +316,17 @@ test('an online worker is re-probed on request, and its log sheet reads, refresh
   expect(document.body.textContent).toContain('has not logged anything');
 });
 
-test('a worker shows its version and offers Update only while behind the server, surfacing a failed update', async () => {
-  vi.useFakeTimers();
-  const screen = await render();
-  const running = (version: string) => ({ ...STATE, workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, version } }] });
-  await screen.answer(running('3.93.0'));
-  expect(named('box').textContent).toContain('v3.93.0');
-  expect(button('Update')).toBeUndefined();
-
-  await act(async () => vi.advanceTimersByTimeAsync(5000));
-  await screen.answer(running('3.92.1'));
-  expect(named('box').textContent).toContain('v3.92.1');
-  await click(button('Update'));
-  expect(screen.inputs().at(-1)).toEqual({ op: 'update', workerId: BOX });
-  await screen.fail('worker is busy');
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Something went wrong on Relay’s side.');
-
-  await click(button('Update'));
-  expect(document.querySelector('[role="alert"]')).toBeNull();
-  await screen.answer({ ...running('3.92.1'), updateResult: { workerId: BOX, ok: false, error: 'disk full' } });
-  expect(document.querySelector('[role="alert"]')?.textContent).toContain('Update failed: disk full');
-});
-
-test('the main host heads the list like a worker card, and offers re-probing and installing what is missing', async () => {
+test('the main host heads the list with its own stats, and offers checking tools again and installing what is missing', async () => {
   vi.useFakeTimers();
   const screen = await render();
   const capabilities = { ...STATE.workers[0]!.capabilities, provision: true, version: '3.93.0' };
   const localHost = { name: 'mac', version: '3.93.0', running: 2, slots: 8, telemetry: { cpuPercent: 40.2, memUsedMb: 4096, memTotalMb: 16_384, load1m: 1 }, capabilities, provisioning: false, labels: [], uptimeMs: 90_000_000, activeEngines: 2, totalEngines: 5, disk: { freeBytes: 50 * 1024 ** 3, totalBytes: 200 * 1024 ** 3 } };
   const state = { ...STATE, localHost };
   await screen.answer(state);
-  const card = named('mac');
-  expect(card.compareDocumentPosition(named('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  for (const fact of ['macMain', '2 / 8 jobs', 'CPU 40%', 'RAM 4.0 / 16.0 GB', 'Linux · Intel/AMD', '16 cores', 'v3.93.0']) expect(card.textContent).toContain(fact);
-  expect(card.textContent).not.toContain('Git');
-
-  await click(card.querySelector('button[aria-expanded]') as HTMLElement);
-  expect(card.textContent).toContain('Git2.45');
-  for (const fact of ['Uptime1d', 'Active engines2 / 5', 'Free disk50 GB of 200 GB']) expect(card.textContent).toContain(fact);
+  expect(row('mac').compareDocumentPosition(row('box')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  for (const fact of ['Main', '2 / 8 jobs']) expect(row('mac').textContent).toContain(fact);
+  const card = detail('mac'); // the main computer is open first
+  for (const fact of ['Linux · Intel/AMD', 'Relay v3.93.0', '4.0 / 16.0 GB', 'Git2.45', 'Running for1d', 'Projects awake2 of 5', 'Free disk50 GB of 200 GB']) expect(card.textContent).toContain(fact);
   await click(button('Install all missing'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'provisionLocal', tools: ['browser', 'claude', 'agy'] });
   expect(card.textContent).toContain('Installing tools…');
@@ -286,28 +336,25 @@ test('the main host heads the list like a worker card, and offers re-probing and
   // an unprobed WebGL alone is not installable, so nothing is left to "install all"; Copilot stays listed here
   const ready = (name: string) => ({ name, ready: true, signedIn: true });
   const complete = { ...capabilities, tools: ['git', 'python3', 'cargo', 'openscad', 'claude', 'codex', 'agy', 'copilot'].map(ready), browser: { ready: true }, webgl: { ready: false, problem: 'not checked: this computer only looks for a browser' } };
-  await click(button('Re-probe'));
+  await click(button('Check tools again'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });
   await screen.answer({ ...state, localHost: { ...localHost, capabilities: complete } });
   expect(button('Install all missing')).toBeUndefined();
-  expect(named('mac').textContent).toContain('GitHub Copilot');
-  expect(named('mac').textContent).not.toContain('3D graphics');
-
-  await click(button('Re-probe'));
-  expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });
-  await screen.answer({ ...state, localHost: { ...localHost, capabilities: { ...capabilities, cpuCores: 24 } } });
-  expect(card.textContent).toContain('24 cores');
+  expect(detail('mac').textContent).toContain('GitHub Copilot');
+  expect(detail('mac').textContent).not.toContain('3D graphics');
 });
 
-test('the main host lists its AI tools and signs a signed-in one out of its local subscriptions, then re-reads the host', async () => {
+test('the main host lists its AI tools, leaves one signed out, and signs a signed-in one out of its local subscriptions, then re-reads the host', async () => {
   vi.useFakeTimers();
   const screen = await render();
   const tools = [{ name: 'claude', ready: true, signedIn: true }, { name: 'codex', ready: true, signedIn: false }];
   const capabilities = { ...STATE.workers[0]!.capabilities, tools };
   const localHost = { name: 'mac', version: '3.93.0', running: 0, slots: 8, telemetry: null, capabilities, provisioning: false, labels: [] };
   await screen.answer({ ...STATE, localHost });
-  await click(named('mac').querySelector('button[aria-expanded]') as HTMLElement);
   expect(named('Sign in to Codex')).not.toBeNull();
-  expect(named('mac').textContent).toContain('Signed out');
+  expect(detail('mac').textContent).toContain('Signed out');
+  await click(named('Leave Codex signed out on mac'));
+  expect(screen.inputs().at(-1)).toEqual({ op: 'setIgnoredTools', tools: ['codex'] });
   await click(named('Sign out of Claude'));
   await act(async () => undefined);
   expect(screen.inputs().at(-1)).toEqual({ op: 'reprobeLocal' });
@@ -321,8 +368,7 @@ test('remote workers hide Copilot and offer an AI tool Update only while behind 
     workers: [{ ...STATE.workers[0], capabilities: { ...STATE.workers[0]!.capabilities, tools: [{ name: 'claude', version, ready: true, signedIn: true }] } }],
   });
   await screen.answer(reporting('2.1.0', [{ tool: 'claude', version: '2.1.0' }]));
-  await expand();
-  expect(named('box').textContent).not.toContain('Copilot');
+  expect(detail('box').textContent).not.toContain('Copilot');
   expect(named('Update Claude on box')).toBeNull();
 
   await act(async () => vi.advanceTimersByTimeAsync(5000));
@@ -338,23 +384,46 @@ test('machine labels show on a worker and on this computer, and each add or remo
   const localHost = { name: 'mac', version: '3.93.0', running: 0, slots: 8, telemetry: null, capabilities, provisioning: false, labels: ['solidworks'] };
   const state = { ...STATE, workers: [{ ...STATE.workers[0], labels: ['gpu'] }], localHost };
   await screen.answer(state);
-  await expand();
-  await click(named('mac').querySelector('button[aria-expanded]') as HTMLElement);
-  expect(named('box').textContent).toContain('gpu');
-  expect(named('mac').textContent).toContain('solidworks');
+  expect(detail('mac').textContent).toContain('solidworks');
+  await pick('box');
+  expect(detail('box').textContent).toContain('gpu');
 
   const add = async (card: string, text: string) => {
-    const field = named(card).querySelector<HTMLInputElement>('input[aria-label="New machine label"]') as HTMLInputElement;
+    const field = detail(card).querySelector<HTMLInputElement>('input[aria-label="New machine label"]') as HTMLInputElement;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, text);
       field.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await click(Array.from(named(card).querySelectorAll('button')).find((each) => each.textContent === 'Add label') as HTMLElement);
+    await click(Array.from(detail(card).querySelectorAll('button')).find((each) => each.textContent === 'Add label') as HTMLElement);
   };
   await add('box', ' Xcode-16 ');
   expect(screen.inputs().at(-1)).toEqual({ op: 'setLabels', workerId: BOX, labels: ['gpu', 'xcode-16'] });
   await click(named('Remove label gpu'));
   expect(screen.inputs().at(-1)).toEqual({ op: 'setLabels', workerId: BOX, labels: [] });
+  await pick('mac');
   await add('mac', 'gpu');
   expect(screen.inputs().at(-1)).toEqual({ op: 'setLabels', labels: ['solidworks', 'gpu'] });
+});
+
+test('on a phone the machines stack as cards with their live work, a card opens its page and Back returns to the list', async () => {
+  vi.useFakeTimers();
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => ({ matches: query === BELOW_MD, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+  try {
+    const screen = await render();
+    const job = { projectId: 'p1', projectName: 'Atlas', title: 'Offline maps', step: 'Build', startedAt: 1 };
+    await screen.answer({ ...STATE, workers: [{ ...STATE.workers[0], liveJobs: [job] }] });
+    expect(named('Live work on box').textContent).toContain('Offline maps');
+    expect(detail('box')).toBeNull();
+    expect(named('All machines at a glance')).not.toBeNull();
+
+    await pick('box');
+    expect(detail('box')).not.toBeNull();
+    expect(named('All machines at a glance')).toBeNull();
+    await click(named('Back to Machines'));
+    expect(detail('box')).toBeNull();
+    expect(row('box')).toBeDefined();
+  } finally {
+    window.matchMedia = original;
+  }
 });
